@@ -815,7 +815,20 @@ export const jaOverrides = {
         instructions: '音声の指示',
         conciseResponses: '短い音声応答',
         maxRecordingSeconds: '最大録音時間',
-        autoTts: '応答を読み上げる'
+        autoTts: '応答を読み上げる',
+        greeting: '接続時にあいさつ',
+        grokLive: {
+          model: 'Grok Voice モデル',
+          voice: 'Grok Voice の音声',
+          instructions: 'Grok Voice ペルソナ'
+        },
+        geminiLive: {
+          model: 'Gemini Live モデル',
+          voice: 'Gemini Live 音声',
+          instructions: 'Gemini Live ペルソナ',
+          googleSearch: 'Gemini Live Google 検索',
+          turnDetection: 'Gemini Live ターン検出'
+        }
       },
       stt: {
         enabled: '音声認識',
@@ -977,7 +990,21 @@ export const jaOverrides = {
       voice: {
         instructions: 'すべての音声会話で Hermes にどう話してほしいかを自分の言葉で書きます（言語、詳しさ、読み方）。音声のターンごとに送られ、GPT-Live のペルソナにも追加されます。入力したメッセージには付きません。',
         conciseResponses: '応答が読み上げられるとき、短く話しやすい文（表やコードブロックなし）で答えるよう求めます。オフにすると音声入力をキーボード入力と同じに扱います。',
-        autoTts: 'アシスタントの応答を自動で読み上げます。'
+        autoTts: 'アシスタントの応答を自動で読み上げます。',
+        greeting: '通話がつながるとすぐ、ライブ音声が短くあいさつします（「何をしましょうか？」）。',
+        grokLive: {
+          model: 'フルデュプレックス音声チャットで使用する xAI のリアルタイム音声モデル。',
+          voice: 'Grok Voice モードで使用する音声。',
+          instructions: 'Grok Voice の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。'
+        },
+        geminiLive: {
+          model: 'フルデュプレックス音声チャットで使用する Gemini Live ネイティブ音声モデル。',
+          voice: 'Gemini Live モードで使用する音声。',
+          instructions:
+            'Gemini Live の音声ペルソナに追加する指示（口調・ペース・言語）。Hermes 本体のシステムプロンプトは維持されます。',
+          googleSearch: 'Gemini Live が短い音声回答で Google 検索を参照できるようにします。',
+          turnDetection: 'Gemini Live の発話検出感度。'
+        }
       },
       stt: {
         enabled: 'ローカルまたはプロバイダーによる音声文字起こしを有効にします。',
@@ -2572,6 +2599,14 @@ export const jaOverrides = {
     transcribingDictation: '口述を文字起こし中',
     voiceControls: '音声',
     sessionControls: 'セッション設定',
+    voiceEngineGeminiLive: 'Gemini Live（フルデュプレックス、Hermes に委任）',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini API キーが必要です',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: '自動（キーがある最適なライブ音声）',
+    voiceEngineAutoPicked: name => `自動 — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice（フルデュプレックス、Hermes に委任）',
+    voiceEngineGrokLiveNeedsKey: 'xAI API キーが必要です',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: '音声口述',
     speakReplies: '返信を読み上げる',
     stopSpeakingReplies: '返信の読み上げを停止',

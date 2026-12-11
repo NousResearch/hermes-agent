@@ -81,7 +81,7 @@ VOICE_TURN_NOTE = (
 
 def voice_instructions(voice: Any) -> str:
     """``voice.instructions``: the user's own words for every voice conversation (language, tone,
-    pace), on chained spoken turns and the GPT-Live persona alike; ``""`` when unset."""
+    pace), on chained spoken turns and every live engine's persona alike; ``""`` when unset."""
     return str(voice.get("instructions") or "").strip() if isinstance(voice, dict) else ""
 
 

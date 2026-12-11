@@ -541,7 +541,7 @@ export const deOverrides = {
       liveError: 'Live-Sprache',
       liveDelegationFailed: 'Anfrage konnte nicht an Hermes übergeben werden',
       liveUnavailable: reason =>
-        `GPT-Live-Sprachchat ist nicht verfügbar: ${reason}. Stattdessen wird Sprache-zu-Text verwendet.`
+        `Live-Sprachchat ist nicht verfügbar: ${reason}. Stattdessen wird Sprache-zu-Text verwendet.`
     },
     native: {
       approvalTitle: 'Genehmigung erforderlich',
@@ -1304,6 +1304,19 @@ export const deOverrides = {
         gptLive: {
           voice: 'GPT-Live-Stimme',
           instructions: 'GPT-Live-Persona'
+        },
+        greeting: 'Beim Verbinden begrüßen',
+        grokLive: {
+          model: 'Grok Voice-Modell',
+          voice: 'Grok Voice-Stimme',
+          instructions: 'Grok Voice-Persona'
+        },
+        geminiLive: {
+          model: 'Gemini-Live-Modell',
+          voice: 'Gemini-Live-Stimme',
+          instructions: 'Gemini-Live-Persona',
+          googleSearch: 'Gemini-Live Google-Suche',
+          turnDetection: 'Gemini-Live Sprecherkennung'
         }
       },
       stt: {
@@ -1486,6 +1499,20 @@ export const deOverrides = {
           voice: 'Stimme für den GPT-Live-Modus. Eigene Stimm-IDs werden akzeptiert.',
           instructions:
             'Zusätzliche Sätze für die Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.'
+        },
+        greeting: 'Die Live-Stimme sagt ein kurzes Hallo („Hey, was kann ich tun?“), sobald ein Anruf verbunden ist.',
+        grokLive: {
+          model: 'xAI-Echtzeit-Sprachmodell für Vollduplex-Sprachchat.',
+          voice: 'Stimme für den Grok Voice-Modus.',
+          instructions: 'Zusätzliche Sätze für die Grok Voice-Persona (Ton, Tempo, Sprache). Hermes behält seinen eigenen Systemprompt.'
+        },
+        geminiLive: {
+          model: 'Natives Gemini-Live-Audiomodell für den Vollduplex-Sprachchat.',
+          voice: 'Stimme für den Gemini-Live-Modus.',
+          instructions:
+            'Zusätzliche Sätze für die Gemini-Live-Sprachpersona (Ton, Tempo, Sprache). Hermes behält seinen eigenen System-Prompt.',
+          googleSearch: 'Erlaubt Gemini Live, schnelle gesprochene Antworten mit der Google-Suche zu fundieren.',
+          turnDetection: 'Empfindlichkeit der Sprachaktivitätserkennung für Gemini-Live-Beiträge.'
         }
       },
       tts: {
@@ -4014,9 +4041,17 @@ export const deOverrides = {
     voiceEngineChained: 'Sprache-zu-Text + Hermes-Stimme',
     voiceEngineLive: 'GPT-Live (Vollduplex, delegiert an Hermes)',
     voiceEngineLiveNeedsKey: 'Benötigt einen OpenAI-API-Schlüssel',
+    voiceEngineGeminiLive: 'Gemini Live (Vollduplex, delegiert an Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Benötigt einen Gemini-API-Schlüssel',
     voiceEngineChangeFailed: 'Sprachchat-Engine konnte nicht geändert werden',
     voiceEngineChainedShort: 'Sprache-zu-Text',
     voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
+    voiceEngineAuto: 'Automatisch (beste Live-Stimme mit Schlüssel)',
+    voiceEngineAutoPicked: name => `Automatisch — ${name}`,
+    voiceEngineGrokLive: 'Grok Voice (Vollduplex, delegiert an Hermes)',
+    voiceEngineGrokLiveNeedsKey: 'Benötigt einen xAI-API-Schlüssel',
+    voiceEngineGrokLiveShort: 'Grok Voice',
     voiceDictation: 'Sprachdiktat',
     speakReplies: 'Antworten vorlesen',
     stopSpeakingReplies: 'Antworten nicht mehr vorlesen',

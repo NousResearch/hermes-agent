@@ -1,15 +1,27 @@
 import { backendScopeKey } from '@hermes/shared'
 import { atom } from 'nanostores'
 
-import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
+import type { OwnerScope } from '@/api/client'
+import {
+  fetchVoiceLiveStatus,
+  isLiveEngineMode,
+  type LiveEngineMode,
+  type LiveEngineStatus,
+  type LiveHistoryMessage,
+  type VoiceChatMode,
+  type VoiceLiveStatus
+} from '@/lib/voice-live'
+import { LIVE_ENGINES } from '@/lib/voice-live-engines'
+import { clearLiveGrants } from '@/lib/voice-live-grant'
 import { requestGatewayForActiveRoute } from '@/store/active-route-request'
 import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gateway'
 
 /**
- * `voice.voice_chat_mode` as the backend resolves it, plus whether GPT-Live can
- * actually start (an OpenAI key resolves on the gateway host). The composer
- * mounts the chained or the live conversation engine from this; refreshed with
- * the config snapshot so a Settings change applies to the next conversation.
+ * `voice.voice_chat_mode` as the backend resolves it (`auto` → the first live
+ * engine with a key), plus every live engine's readiness under the talked-to
+ * profile's keys. The composer mounts the chained or a live conversation engine
+ * from this; refreshed with the config snapshot so a Settings change applies to
+ * the next conversation.
  */
 export const $voiceLiveStatus = atom<null | VoiceLiveStatus>(null)
 
@@ -56,9 +68,37 @@ export async function refreshVoiceLiveStatus(): Promise<null | VoiceLiveStatus> 
   return flight.promise
 }
 
-/** Selected mode. `chained` until the backend answers, or when the backend predates the mode. */
-export function selectedVoiceChatMode(status: null | VoiceLiveStatus = $voiceLiveStatus.get()): 'chained' | 'gpt-live' {
-  return status?.mode === 'gpt-live' ? 'gpt-live' : 'chained'
+/** One engine's readiness, or null until the backend answers / when it predates the engine. */
+export function engineStatusFor(status: null | VoiceLiveStatus, mode: LiveEngineMode): LiveEngineStatus | null {
+  return status?.engines[mode] ?? null
+}
+
+/** The mode the next conversation mounts (`auto` already resolved by the backend).
+ *  `chained` until the backend answers, or when it predates the live engines. */
+export function selectedVoiceChatMode(
+  status: null | VoiceLiveStatus = $voiceLiveStatus.get()
+): Exclude<VoiceChatMode, 'auto'> {
+  return status?.mode ?? 'chained'
+}
+
+/** What the user picked (`auto` stays `auto`): the checked row in the engine menu. */
+export function configuredVoiceChatMode(status: null | VoiceLiveStatus = $voiceLiveStatus.get()): VoiceChatMode {
+  return status?.selected ?? 'chained'
+}
+
+/**
+ * Mint the session grant for the engine the next call would mount, so pressing
+ * the voice button does not wait on it (`voice-live-grant.ts`). Called when the
+ * start button shows or is hovered; a no-op for chained, for an engine without
+ * its key, and for GPT-Live (nothing can be made before the call).
+ */
+export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHistoryMessage[]): void {
+  const status = $voiceLiveStatus.get()
+  const mode = selectedVoiceChatMode(status)
+
+  if (isLiveEngineMode(mode) && status?.available) {
+    LIVE_ENGINES[mode].prewarm?.(owner, history())
+  }
 }
 
 /**
@@ -73,13 +113,15 @@ export function selectedVoiceChatMode(status: null | VoiceLiveStatus = $voiceLiv
  * bare profile name would resolve through this machine's pool, missing a
  * profile served only by a remote gateway.
  */
-export async function setVoiceChatMode(mode: 'chained' | 'gpt-live'): Promise<null | VoiceLiveStatus> {
+export async function setVoiceChatMode(mode: VoiceChatMode): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
   const profile = activeGatewayProfileKey()
   await requestGatewayForActiveRoute(profile, 'config.set', { key: 'voice.voice_chat_mode', profile, value: mode })
 
   writeEpoch += 1
+  // A prewarmed grant carries the old engine's persona/voice.
+  clearLiveGrants()
 
   return refreshVoiceLiveStatus()
 }

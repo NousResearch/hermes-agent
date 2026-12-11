@@ -12,14 +12,19 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { toLiveHistory } from '@/lib/voice-live'
+import { isLiveEngineMode, type LiveEngineMode } from '@/lib/voice-live'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
-import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
+import {
+  $voiceLiveStatus,
+  engineStatusFor,
+  refreshVoiceLiveStatus,
+  selectedVoiceChatMode
+} from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { resumeWakeAfterVoice } from '@/store/wake-word'
@@ -33,6 +38,7 @@ import type { ChatBarProps } from '../types'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
+import { chatLiveHistory } from './use-voice-live-prewarm'
 import { useVoiceRecorder } from './use-voice-recorder'
 
 interface UseComposerVoiceArgs {
@@ -45,6 +51,8 @@ interface UseComposerVoiceArgs {
   /** Interrupt the in-flight agent turn (Stop-button seam) — fired when the
    *  user speaks over the model while it is still generating. */
   onInterrupt?: () => Promise<void> | void
+  /** Redirect the running turn (`session.redirect`): a live voice's steer_hermes. */
+  onSteer?: ChatBarProps['onSteer']
   onSubmit: ChatBarProps['onSubmit']
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
@@ -74,6 +82,7 @@ export function useComposerVoice({
   insertText,
   maxRecordingSeconds,
   onInterrupt,
+  onSteer,
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
@@ -106,7 +115,8 @@ export function useComposerVoice({
   useEffect(() => (voiceConversationActive ? retainVoiceStreamPaint() : undefined), [voiceConversationActive])
   // Engine selection is latched at conversation START (a Settings change
   // applies to the next conversation, never mid-call).
-  const [liveEngineActive, setLiveEngineActive] = useState(false)
+  const [activeLiveMode, setActiveLiveMode] = useState<null | LiveEngineMode>(null)
+  const liveEngineActive = activeLiveMode !== null
   // Barge-in can retain a submit callback from a render where the interrupted
   // turn was still busy. Read the current gate when its transcript arrives so
   // that stale closure does not silently drop the next voice turn.
@@ -204,14 +214,8 @@ export function useComposerVoice({
     await onSubmit(text, { surface: 'voice-live', voiceContext })
   }
 
-  /** Recent text turns of this chat, as GPT-Live startup history. */
-  const seedLiveHistory = () =>
-    toLiveHistory(
-      $messages
-        .get()
-        .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
-        .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) }))
-    )
+  /** Recent text turns of this chat, as the live voice model's startup history. */
+  const seedLiveHistory = () => chatLiveHistory($messages.get())
 
   /** The tool Hermes is running right now, for quiet progress in the voice. */
   const activeToolLabel = () => {
@@ -257,10 +261,12 @@ export function useComposerVoice({
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && liveEngineActive,
+    enabled: voiceConversationActive && activeLiveMode !== null,
+    mode: activeLiveMode ?? 'gpt-live',
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
+    onSteer: onSteer ? text => onSteer(text, 'interrupt') : undefined,
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
     seedHistory: seedLiveHistory
@@ -270,25 +276,28 @@ export function useComposerVoice({
 
   /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
    *  decided in the same state batch so the other engine never sees a frame of
-   *  `enabled`. gpt-live selected but not startable (no OpenAI key on the
-   *  gateway) falls back to chained with a notice rather than a dead button. */
+   *  `enabled`. A live mode selected without its API key configured on the
+   *  gateway falls back to chained with a notice rather than a dead button. */
   const activateConversation = useCallback(() => {
     const status = $voiceLiveStatus.get()
-    let live = false
+    const mode = selectedVoiceChatMode(status)
+    let liveMode: null | LiveEngineMode = null
 
-    if (selectedVoiceChatMode(status) === 'gpt-live') {
-      if (status?.available) {
-        live = true
+    if (isLiveEngineMode(mode)) {
+      const provider = engineStatusFor(status, mode)
+
+      if (provider?.available) {
+        liveMode = mode
       } else {
         notify({
           id: 'voice-live-unavailable',
           kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
+          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured')
         })
       }
     }
 
-    setLiveEngineActive(live)
+    setActiveLiveMode(liveMode)
     setVoiceConversationActive(true)
     recordFeatureUse('voice_conversation')
   }, [t])

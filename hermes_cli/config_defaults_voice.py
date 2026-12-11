@@ -1,18 +1,43 @@
 """Voice defaults shared by configuration loaders and the gateway."""
 
 VOICE_DEFAULTS = {
-    # How the Desktop voice conversation is wired:
-    #   chained  — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
-    #   gpt-live — one full-duplex voice model (OpenAI GPT-Live) owns the mic and speaker and
-    #              DELEGATES every real request to Hermes (any model / provider you have
-    #              selected); needs an OpenAI API key. $0.05/min voice layer billing.
-    "voice_chat_mode": "chained",
+    # How the Desktop voice conversation is wired (speech/voice/live_engines.py):
+    #   auto        — the first live engine below whose key resolves for this profile
+    #                 (gpt-live, then grok-live, then gemini-live), else chained
+    #   chained     — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
+    #   gpt-live    — OpenAI GPT-Live speech-to-speech over WebRTC; needs an OpenAI API key
+    #                 ($0.05/min voice layer billing)
+    #   grok-live   — xAI Grok Voice speech-to-speech over WebSocket; needs an xAI credential
+    #   gemini-live — Google Gemini Live speech-to-speech over WebSocket; needs a Gemini API key
+    # A live engine answers small talk, general knowledge and arithmetic itself and hands real
+    # work (tools, files, accounts, current information) to Hermes, which answers with the model
+    # and tools you have selected. Existing configs keep "chained" (config migration v58).
+    "voice_chat_mode": "auto",
+    # The live voice greets you ("Hey, what can I do?") as soon as a call connects.
+    "greeting": True,
     "gpt_live": {
         "model": "gpt-live-1",
         "voice": "marin",  # marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
+    },
+    "grok_live": {
+        "model": "grok-voice-latest",
+        "voice": "eve",  # eve | ara | rex | sal | leo
+        # Extra sentences appended to the Grok Voice persona (tone, pacing, language).
+        "instructions": "",
+        # optional "api_key" overrides XAI_API_KEY / the xAI OAuth login for this mode only
+    },
+    "gemini_live": {
+        "model": "gemini-3.8-live",
+        "voice": "Laomedeia",  # Laomedeia | Puck | Kore | Charon | Fenrir | Aoede | Zephyr | ...
+        # Extra sentences appended to the Gemini Live voice persona (tone, pacing, language).
+        "instructions": "",
+        # Let Gemini ground answers with its own Google Search instead of asking Hermes.
+        "google_search": False,
+        "turn_detection": "balanced",  # patient | balanced | snappy
+        # optional "api_key" key overrides GEMINI_LIVE_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

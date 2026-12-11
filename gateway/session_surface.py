@@ -46,7 +46,7 @@ def admit_surface(params):
     if surface:
         committed['surface'] = surface
     if context:
-        committed['voice_context'] = context[:_VOICE_CONTEXT_LIMIT]
+        committed['voice_context'] = context[-_VOICE_CONTEXT_LIMIT:]  # keep the newest tail
     if interrupted:
         committed['interrupted'] = True
     if voice_turn:
@@ -71,7 +71,7 @@ def _hud_note(committed, valid_tool_names):
 
 
 def _voice_live_note(committed, valid_tool_names):
-    from speech.voice.live import voice_live_turn_note
+    from speech.voice.live_policy import voice_live_turn_note
     return voice_live_turn_note(committed.get('voice_context') or '')
 
 

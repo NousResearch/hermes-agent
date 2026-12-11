@@ -555,6 +555,19 @@ export const zhHantSettings = {
         gptLive: {
           voice: 'GPT-Live 音色',
           instructions: 'GPT-Live 人設'
+        },
+        greeting: '連線時問候',
+        grokLive: {
+          model: 'Grok Voice 模型',
+          voice: 'Grok Voice 音色',
+          instructions: 'Grok Voice 角色設定'
+        },
+        geminiLive: {
+          model: 'Gemini Live 模型',
+          voice: 'Gemini Live 音色',
+          instructions: 'Gemini Live 人設',
+          googleSearch: 'Gemini Live Google 搜尋',
+          turnDetection: 'Gemini Live 回合偵測'
         }
       },
       stt: {
@@ -735,6 +748,19 @@ export const zhHantSettings = {
         gptLive: {
           voice: 'GPT-Live 模式使用的音色，可填入自訂音色 ID。',
           instructions: '附加至即時語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。'
+        },
+        greeting: '通話一接通，即時語音就會簡短問候（「嗨，需要我做什麼？」）。',
+        grokLive: {
+          model: '用於全雙工語音聊天的 xAI 即時語音模型。',
+          voice: 'Grok Voice 模式使用的音色。',
+          instructions: 'Grok Voice 角色設定的附加說明（語氣、語速、語言）。Hermes 保留自己的系統提示詞。'
+        },
+        geminiLive: {
+          model: '用於全雙工語音聊天的 Gemini Live 原生音訊模型。',
+          voice: 'Gemini Live 模式使用的音色。',
+          instructions: '附加至 Gemini Live 語音人設的句子（語氣、語速、語言）。Hermes 會保留自己的系統提示詞。',
+          googleSearch: '允許 Gemini Live 使用 Google 搜尋輔助快速語音回覆。',
+          turnDetection: 'Gemini Live 語音活動與回合偵測靈敏度。'
         }
       },
       stt: {

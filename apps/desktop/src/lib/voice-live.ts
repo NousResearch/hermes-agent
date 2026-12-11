@@ -19,14 +19,39 @@ import { hermesApi } from '@/hermes'
  * https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live'
+/** The live (speech-to-speech) engines — `speech/voice/live_engines.py::LIVE_ENGINES`. */
+export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live'] as const
 
-export interface VoiceLiveStatus {
-  mode: VoiceChatMode
+export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
+
+/** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
+export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
+
+export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
+  return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
+}
+
+export interface LiveEngineStatus {
   available: boolean
   reason: null | string
   model: string
   voice: string
+}
+
+export interface VoiceLiveStatus {
+  /** What config says (`auto` stays `auto`). */
+  selected: VoiceChatMode
+  /** What the next conversation mounts: `auto` resolved, never `auto`. */
+  mode: Exclude<VoiceChatMode, 'auto'>
+  /** Readiness of `mode`'s engine. */
+  available: boolean
+  reason: null | string
+  model: string
+  voice: string
+  /** `voice.greeting`: the voice greets on connect. */
+  greeting: boolean
+  /** Every engine the backend knows, under the talked-to profile's keys. */
+  engines: Partial<Record<LiveEngineMode, LiveEngineStatus>>
 }
 
 export interface LiveHistoryMessage {
@@ -56,10 +81,30 @@ export interface LiveTranscriptFragment {
   endMs: number
 }
 
+export interface VoiceLiveDelegationOptions {
+  request?: string
+  action?: 'ask' | 'steer' | 'cancel'
+}
+
+export interface VoiceLiveTransport {
+  readonly connected: boolean
+  sessionId: null | string
+  activeDelegationId: null | string
+  start(history: LiveHistoryMessage[]): Promise<void>
+  think(delegationId: null | string, content: string): void
+  speak(delegationId: null | string, content: string): void
+  instruct(content: string): void
+  setMuted(muted: boolean): void
+  close(): void
+  /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
+  contextWindow(): LiveTranscriptFragment[]
+}
+
 export interface VoiceLiveHandlers {
-  /** GPT-Live asked the backend (Hermes) for help. `context` is the recent
-   *  transcript window, newest last — the delegation itself carries no text. */
-  onDelegation: (delegationId: string, context: LiveTranscriptFragment[]) => void
+  /** Live voice model asked the backend (Hermes) for help. `context` is the recent
+   *  transcript window, newest last — GPT-Live delegations carry no text, while
+   *  Gemini Live passes the explicit request/action via `options`. */
+  onDelegation: (delegationId: string, context: LiveTranscriptFragment[], options?: VoiceLiveDelegationOptions) => void
   /** Vendor-side error. `fatal` when the session is gone. */
   onError: (message: string, fatal: boolean) => void
   /** `session.closed` arrived (or the transport dropped without it). */
@@ -71,35 +116,112 @@ export interface VoiceLiveHandlers {
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
-const ICE_GATHER_TIMEOUT_MS = 10_000
+// Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor
+// answers with what it got, so never hold the call for a full gather.
+export const ICE_GATHER_TIMEOUT_MS = 400
 // Vendor cap: 500 tokens per append. ~4 chars/token, keep headroom.
 const APPEND_CHAR_LIMIT = 1_400
 // How much conversation the backend receives per delegation.
 const CONTEXT_WINDOW_MS = 5 * 60_000
-const CONTEXT_MAX_FRAGMENTS = 80
+// Bound by characters, not fragments: transcript deltas are a few words each, so a fragment cap
+// silently dropped everything but the last ~30-60s of a long spoken request. Matches the gateway's
+// voice_context limit (which keeps the newest tail).
+const CONTEXT_MAX_CHARS = 6_000
+
+function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
+  if (!raw || typeof raw !== 'object') {
+    return undefined
+  }
+
+  const record = raw as Record<string, unknown>
+
+  return {
+    available: Boolean(record.available),
+    model: typeof record.model === 'string' ? record.model : '',
+    reason: typeof record.reason === 'string' ? record.reason : null,
+    voice: typeof record.voice === 'string' ? record.voice : ''
+  }
+}
+
+function parseMode(raw: unknown): VoiceChatMode {
+  return raw === 'auto' || isLiveEngineMode(raw) ? raw : 'chained'
+}
+
+/** The status route's answer, parsed where it enters. An older backend sends only
+ *  `mode`/`available` for GPT-Live: that row is synthesized so the menu still offers it. */
+export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLiveStatus {
+  const resolved = parseMode(response.mode)
+  const mode = resolved === 'auto' ? 'chained' : resolved
+  const rawEngines = response.engines && typeof response.engines === 'object' ? response.engines : {}
+  const engines: VoiceLiveStatus['engines'] = {}
+
+  for (const engine of LIVE_ENGINE_MODES) {
+    const parsed = parseEngineStatus((rawEngines as Record<string, unknown>)[engine])
+
+    if (parsed) {
+      engines[engine] = parsed
+    }
+  }
+
+  const top = parseEngineStatus(response) ?? { available: false, model: '', reason: null, voice: '' }
+
+  if (!response.engines) {
+    engines['gpt-live'] = top
+  }
+
+  return {
+    ...top,
+    engines,
+    greeting: response.greeting === true,
+    mode,
+    selected: response.selected === undefined ? mode : parseMode(response.selected)
+  }
+}
 
 export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
   try {
-    const response = await hermesApi<{ ok: boolean } & VoiceLiveStatus>({
+    const response = await hermesApi<{ ok: boolean } & Record<string, unknown>>({
       ...profileScoped(),
       path: '/api/audio/voice-live/status'
     })
 
-    if (!response?.ok) {
-      return null
-    }
-
-    return {
-      available: Boolean(response.available),
-      mode: response.mode === 'gpt-live' ? 'gpt-live' : 'chained',
-      model: response.model,
-      reason: response.reason ?? null,
-      voice: response.voice
-    }
+    return response?.ok ? parseVoiceLiveStatus(response) : null
   } catch {
     // Older backend without the endpoint → chained.
     return null
   }
+}
+
+/** The recent conversation a delegation carries, oldest first, bounded by time and total
+ *  characters (newest kept). Shared by every engine's transcript. */
+export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
+  const last = transcript.at(-1)
+
+  if (!last) {
+    return []
+  }
+
+  const floor = last.endMs - CONTEXT_WINDOW_MS
+  const kept: LiveTranscriptFragment[] = []
+  let chars = 0
+
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const fragment = transcript[i]
+
+    if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
+      break
+    }
+
+    chars += fragment.text.length
+    kept.push(fragment)
+  }
+
+  return kept.reverse()
+}
+
+/** What a model-voiced engine is told when the call connects (`voice.greeting`'s line as the model). */
+export function greetingInstruction(greeting: string): string {
+  return `The call just connected. Greet the user now with one short line in your own words, like "${greeting}", then listen.`
 }
 
 /** Split a reply into append-sized chunks on sentence boundaries. */
@@ -187,7 +309,6 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   await new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       connection.removeEventListener('icegatheringstatechange', onState)
-      // Trickle is fine: the vendor answers with the candidates it has.
       resolve()
     }, ICE_GATHER_TIMEOUT_MS)
 
@@ -211,7 +332,7 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   })
 }
 
-export class VoiceLiveSession {
+export class VoiceLiveSession implements VoiceLiveTransport {
   readonly audio: HTMLAudioElement
   /** Whose (connection, profile) this session dials; null → the active scope.
    *  A Bot chat runs its GPT-Live session on the Bot's own profile, so the
@@ -224,6 +345,8 @@ export class VoiceLiveSession {
   private closeTimer: null | number = null
   private finalized = false
   private started = false
+  /** `voice.greeting` from the session response; said once on the first `session.started`. */
+  private greeting = ''
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
   private speakingProbe: null | number = null
@@ -262,17 +385,9 @@ export class VoiceLiveSession {
     return true
   }
 
-  /** Recent conversation, oldest first, bounded by time and count. */
+  /** Recent conversation, oldest first (see `transcriptWindow`). */
   contextWindow(): LiveTranscriptFragment[] {
-    const last = this.transcript.at(-1)
-
-    if (!last) {
-      return []
-    }
-
-    const floor = last.endMs - CONTEXT_WINDOW_MS
-
-    return this.transcript.filter(fragment => fragment.endMs >= floor).slice(-CONTEXT_MAX_FRAGMENTS)
+    return transcriptWindow(this.transcript)
   }
 
   async start(history: LiveHistoryMessage[]): Promise<void> {
@@ -331,12 +446,13 @@ export class VoiceLiveSession {
     }
 
     const response = await hermesApi<{
+      greeting?: string
       ok: boolean
       session?: { id: string }
       transport?: { sdp: string; type: string }
     }>({
       ...ownerScoped(this.owner ?? undefined),
-      body: { history, sdp },
+      body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
       timeoutMs: 45_000
@@ -347,7 +463,18 @@ export class VoiceLiveSession {
     }
 
     this.sessionId = response.session?.id ?? null
+    this.greeting = response.greeting?.trim() ?? ''
     await connection.setRemoteDescription({ sdp: response.transport.sdp, type: 'answer' })
+  }
+
+  /** The call is connected: say the configured greeting once, then record the session. */
+  private handleStarted(sessionId: string | undefined): void {
+    if (!this.started && this.greeting) {
+      this.speak(null, this.greeting)
+    }
+
+    this.started = true
+    this.sessionId = sessionId ?? this.sessionId
   }
 
   private armSpeakingProbe(stream: MediaStream): void {
@@ -395,8 +522,7 @@ export class VoiceLiveSession {
 
     switch (event.type) {
       case 'session.started':
-        this.started = true
-        this.sessionId = event.session?.id ?? this.sessionId
+        this.handleStarted(event.session?.id)
 
         return
 

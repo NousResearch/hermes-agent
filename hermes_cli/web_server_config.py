@@ -17,6 +17,7 @@ from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.voice.live_engines import VOICE_CHAT_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
 
@@ -136,6 +137,55 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
     "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
     "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
+    "voice.voice_chat_mode": _select("Desktop voice conversation engine", *VOICE_CHAT_MODES),
+    "voice.greeting": {
+        "type": "boolean",
+        "description": "The live voice greets you when a call connects",
+    },
+    "voice.gpt_live.model": {
+        "type": "string",
+        "description": "OpenAI GPT-Live voice model",
+    },
+    "voice.gpt_live.voice": {
+        "type": "string",
+        "description": "OpenAI GPT-Live voice name",
+    },
+    "voice.gpt_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for GPT-Live",
+    },
+    "voice.grok_live.model": {
+        "type": "string",
+        "description": "xAI Grok Voice realtime model",
+    },
+    "voice.grok_live.voice": {
+        "type": "string",
+        "description": "xAI Grok Voice voice name",
+    },
+    "voice.grok_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for Grok Voice",
+    },
+    "voice.gemini_live.model": {
+        "type": "string",
+        "description": "Google Gemini Live voice model",
+    },
+    "voice.gemini_live.voice": {
+        "type": "string",
+        "description": "Google Gemini Live prebuilt voice name",
+    },
+    "voice.gemini_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for Gemini Live",
+    },
+    "voice.gemini_live.google_search": {
+        "type": "boolean",
+        "description": "Allow Gemini Live built-in Google Search grounding",
+    },
+    "voice.gemini_live.turn_detection": _select(
+        "Gemini Live end-of-speech turn detection sensitivity",
+        "patient", "balanced", "snappy",
+    ),
     "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
     "dashboard.theme": _select(
         "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"

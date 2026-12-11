@@ -15,7 +15,13 @@ import { delegationPrompt, useVoiceLiveConversation } from './use-voice-live-con
 // The transport is the only seam in the live hook, so the fake session records
 // the handlers it registers (tests drive the close/error paths directly) and
 // lets `start` reject with exactly what the real `getUserMedia` would throw.
-const transport = vi.hoisted(() => ({ failure: null as unknown, handlers: [] as VoiceLiveHandlers[] }))
+const transport = vi.hoisted(() => ({
+  context: [] as { endMs: number; speaker: 'assistant' | 'user'; startMs: number; text: string }[],
+  failure: null as unknown,
+  geminiHandlers: [] as VoiceLiveHandlers[],
+  handlers: [] as VoiceLiveHandlers[],
+  sessions: [] as { speak: ReturnType<typeof vi.fn>; think: ReturnType<typeof vi.fn> }[]
+}))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
   const actual = (await importOriginal()) as Record<string, unknown>
@@ -23,14 +29,20 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   return {
     ...actual,
     VoiceLiveSession: class {
+      activeDelegationId: null | string = null
       close = vi.fn()
+      connected = true
       instruct = vi.fn()
+      sessionId: null | string = null
       setMuted = vi.fn()
       speak = vi.fn()
       think = vi.fn()
 
+      contextWindow = () => transport.context
+
       constructor(handlers: VoiceLiveHandlers) {
         transport.handlers.push(handlers)
+        transport.sessions.push(this)
       }
 
       async start(): Promise<void> {
@@ -41,6 +53,30 @@ vi.mock('@/lib/voice-live', async importOriginal => {
     }
   }
 })
+
+vi.mock('@/lib/gemini-live', () => ({
+  GeminiLiveSession: class {
+    activeDelegationId: null | string = null
+    close = vi.fn()
+    connected = true
+    instruct = vi.fn()
+    sessionId: null | string = null
+    setMuted = vi.fn()
+    speak = vi.fn()
+    think = vi.fn()
+    contextWindow = () => transport.context
+
+    constructor(handlers: VoiceLiveHandlers) {
+      transport.geminiHandlers.push(handlers)
+    }
+
+    async start(): Promise<void> {
+      if (transport.failure) {
+        throw transport.failure
+      }
+    }
+  }
+}))
 
 const voice = en.notifications.voice
 
@@ -82,6 +118,8 @@ function resetToasts() {
   clearNotifications()
   transport.failure = null
   transport.handlers.length = 0
+  transport.geminiHandlers.length = 0
+  transport.context = []
 }
 
 describe('Voice-live toast copy', () => {
@@ -140,6 +178,19 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(context).toContain('User: What is the weather in Paris?')
   })
 
+  it('keeps a long request whole across backchannels, stopping at the last real reply', () => {
+    const { prompt } = delegationPrompt([
+      { endMs: 1000, speaker: 'assistant', startMs: 0, text: 'Anything else to add?' },
+      { endMs: 2000, speaker: 'user', startMs: 1000, text: 'Yes, first prep the A2P call' },
+      { endMs: 2200, speaker: 'assistant', startMs: 2000, text: 'Mm-hmm.' },
+      { endMs: 3000, speaker: 'user', startMs: 2200, text: 'then build the dashboard' },
+      { endMs: 3200, speaker: 'assistant', startMs: 3000, text: 'Okay.' },
+      { endMs: 4000, speaker: 'user', startMs: 3200, text: 'and refresh UAT.' }
+    ])
+
+    expect(prompt).toBe('Yes, first prep the A2P call then build the dashboard and refresh UAT.')
+  })
+
   it('splits a long reply into vendor-sized commentary appends on sentence boundaries', () => {
     const sentence = 'This is a sentence about the result. '
     const chunks = chunkForCommentary(sentence.repeat(80), 400)
@@ -165,7 +216,10 @@ describe('GPT-Live delegation → Hermes turn', () => {
   })
 })
 
-describe('GPT-Live spoken stop phrase', () => {
+describe.each([
+  ['gpt-live', () => transport.handlers],
+  ['gemini-live', () => transport.geminiHandlers]
+] as const)('%s spoken stop phrase', (mode, registered) => {
   beforeEach(resetToasts)
   afterEach(() => {
     cleanup()
@@ -174,13 +228,15 @@ describe('GPT-Live spoken stop phrase', () => {
 
   async function openWithStopWord() {
     const onStopWord = vi.fn()
+    const onSubmit = vi.fn()
     const hook = renderHook(() =>
       useVoiceLiveConversation({
         busy: false,
         consumePendingResponse: vi.fn(),
         enabled: true,
+        mode,
         onStopWord,
-        onSubmit: vi.fn(),
+        onSubmit,
         pendingResponse: () => null,
         seedHistory: () => []
       })
@@ -190,10 +246,10 @@ describe('GPT-Live spoken stop phrase', () => {
       await hook.result.current.start()
     })
 
-    const handlers = transport.handlers.at(-1) as VoiceLiveHandlers
+    const handlers = registered().at(-1) as VoiceLiveHandlers
     const say = (text: string) => act(() => handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text }))
 
-    return { onStopWord, say }
+    return { handlers, onStopWord, onSubmit, say }
   }
 
   it('"Stop." followed by a request after a pause interrupts instead of ending the chat', async () => {
@@ -222,5 +278,196 @@ describe('GPT-Live spoken stop phrase', () => {
     })
 
     expect(onStopWord).toHaveBeenCalledOnce()
+  })
+
+  it('a stop-only delegation whose request transcribes late becomes the request, not a hang-up', async () => {
+    vi.useFakeTimers()
+    const { handlers, onStopWord, onSubmit } = await openWithStopWord()
+    const stop = [{ endMs: 1, speaker: 'user' as const, startMs: 0, text: 'Stop.' }]
+
+    act(() => {
+      handlers.onDelegation('d1', stop, mode === 'gpt-live' ? undefined : { action: 'ask', request: 'Stop.' })
+    })
+    transport.context = [...stop, { endMs: 2, speaker: 'user', startMs: 1, text: ' Actually, what time is it in Tokyo?' }]
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+
+    expect(onStopWord).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledWith('Stop. Actually, what time is it in Tokyo?', expect.any(String))
+  })
+
+  it('a stop-only delegation that stays bare ends the chat', async () => {
+    vi.useFakeTimers()
+    const { handlers, onStopWord, onSubmit } = await openWithStopWord()
+    const stop = [{ endMs: 1, speaker: 'user' as const, startMs: 0, text: 'Stop.' }]
+
+    transport.context = stop
+    act(() => {
+      handlers.onDelegation('d1', stop, mode === 'gpt-live' ? undefined : { action: 'ask', request: 'Stop.' })
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000)
+    })
+
+    expect(onStopWord).toHaveBeenCalledOnce()
+    expect(onSubmit).not.toHaveBeenCalled()
+  })
+})
+
+describe('Gemini Live mode in useVoiceLiveConversation', () => {
+  beforeEach(resetToasts)
+  afterEach(cleanup)
+
+  it('instantiates GeminiLiveSession, submits explicit request with voiceContext, and handles cancel', async () => {
+    const onSubmit = vi.fn()
+    const onInterrupt = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: false,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gemini-live',
+        onInterrupt,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+
+    expect(transport.geminiHandlers).toHaveLength(1)
+    expect(transport.handlers).toHaveLength(0)
+
+    const handlers = transport.geminiHandlers[0]
+    const context = [{ endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Run the test suite' }]
+
+    act(() => {
+      handlers.onDelegation('del-1', context, { action: 'ask', request: 'Run pytest on speech/voice' })
+    })
+
+    expect(onSubmit).toHaveBeenCalledWith('Run pytest on speech/voice', 'User: Run the test suite')
+    expect(hook.result.current.status).toBe('thinking')
+
+    act(() => {
+      handlers.onDelegation('del-1', context, { action: 'cancel' })
+    })
+
+    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.status).toBe('listening')
+  })
+})
+
+describe('Live engine work outlives the call', () => {
+  beforeEach(resetToasts)
+  afterEach(cleanup)
+
+  it('hanging up closes the voice only: a delegated Hermes turn still running is not interrupted', async () => {
+    const onInterrupt = vi.fn()
+    const onSubmit = vi.fn()
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onInterrupt,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    act(() => {
+      transport.handlers[0].onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'refactor the repo' }])
+    })
+    hook.rerender({ busy: true })
+
+    await act(async () => {
+      await hook.result.current.end()
+    })
+
+    expect(onSubmit).toHaveBeenCalledWith('refactor the repo', 'User: refactor the repo')
+    expect(onInterrupt).not.toHaveBeenCalled()
+  })
+
+  it('a steer redirects the running turn instead of interrupting it and starting over', async () => {
+    const onInterrupt = vi.fn()
+    const onSteer = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gemini-live',
+        onInterrupt,
+        onSteer,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await act(async () => {
+      transport.geminiHandlers[0].onDelegation('d1', [], { action: 'steer', request: 'make it Thursday' })
+    })
+
+    expect(onSteer).toHaveBeenCalledWith('make it Thursday')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onInterrupt).not.toHaveBeenCalled()
+  })
+
+  it('a busy flicker while a new chat re-homes its first turn does not drop the spoken answer', async () => {
+    vi.useFakeTimers()
+    let reply: null | { id: string; pending: boolean; text: string } = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const session = transport.sessions.at(-1)!
+    act(() => {
+      transport.handlers.at(-1)!.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200)
+    })
+    // The draft hands over to its real session: busy reads false for one beat.
+    hook.rerender({ busy: false })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(250)
+    })
+    hook.rerender({ busy: true })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_000)
+    })
+    reply = { id: 'a1', pending: false, text: 'Lisbon is 14 degrees and clear.' }
+    hook.rerender({ busy: false })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(400)
+    })
+
+    expect(session.speak).toHaveBeenCalledWith('d1', 'Lisbon is 14 degrees and clear.')
+    expect(session.think).not.toHaveBeenCalledWith('d1', expect.stringContaining('without a spoken result'))
+    vi.useRealTimers()
   })
 })

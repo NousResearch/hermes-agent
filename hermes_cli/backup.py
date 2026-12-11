@@ -29,6 +29,7 @@ from hermes_cli.backup_integrity import verify_sqlite_integrity
 from hermes_cli.backup_sqlite import _safe_copy_db
 from hermes_cli.backup_staging import prune_backup_staging, reclaim_backup_staging, staged_backup_file, warn_legacy_backup_file
 from hermes_cli.config_backend import drop_other_access, require_file_tooling, supports_file_tooling
+from hermes_cli.fs_utils import rmtree_force
 from hermes_cli.profiles_initialization import is_profile_staging
 from hermes_cli.home_data_layout import (
     BRIDGE_LOG_PARTS, HOST_MANAGED_ROOT_DIRS, PM_RUNTIME_ROOT_DIRS, PROVIDER_PLUGIN_SNAPSHOT_PARTS, SECRET_CACHE_FILES,
@@ -1026,6 +1027,38 @@ def _quick_snapshot_root(hermes_home: Optional[Path] = None) -> Path:
     return home / _QUICK_SNAPSHOTS_DIR
 
 
+# An interrupted snapshot leaves ``.<id>.<pid>.partial`` behind; the keep-N prune
+# skips those names, so without an age gate they would hold a full state.db copy forever.
+_STALE_STAGING_SECONDS = 6 * 3600
+
+
+def _discard_staging(staging_dir: Path) -> None:
+    """Best-effort, never-raising removal of an unfinished snapshot staging dir."""
+    try:
+        rmtree_force(staging_dir)
+    except OSError as exc:
+        logger.debug("Could not remove snapshot staging %s: %s", staging_dir, exc)
+
+
+def _prune_stale_staging(root: Path) -> int:
+    """Remove abandoned ``.partial`` staging dirs (older than ``_STALE_STAGING_SECONDS``)."""
+    if not root.exists():
+        return 0
+    cutoff = time.time() - _STALE_STAGING_SECONDS
+    removed = 0
+    for d in root.iterdir():
+        if not (d.name.startswith(".") and d.name.endswith(".partial")):
+            continue
+        try:
+            if d.stat().st_mtime >= cutoff:
+                continue
+            rmtree_force(d)
+            removed += 1
+        except OSError as exc:
+            logger.warning("Failed to prune partial snapshot %s: %s", d.name, exc)
+    return removed
+
+
 def _newest_first(root: Path, keep_entry) -> list[Path]:
     """Entries of *root* passing ``keep_entry``, newest (by name) first; ``[]`` if *root* is missing."""
     if not root.exists():
@@ -1205,7 +1238,7 @@ def _create_quick_snapshot_locked(
         suffix += 1
     snap_dir = root / snap_id
     staging_dir = root / f".{snap_id}.{os.getpid()}.partial"
-    shutil.rmtree(staging_dir, ignore_errors=True)
+    _discard_staging(staging_dir)
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name != "nt":
         os.chmod(root, 0o700)
@@ -1316,7 +1349,7 @@ def _create_quick_snapshot_locked(
         )
 
     if not manifest:
-        shutil.rmtree(staging_dir, ignore_errors=True)
+        _discard_staging(staging_dir)
         if failed_dbs:
             # Distinguish "nothing to snapshot" from "state.db present but unreadable"
             print(
@@ -1861,25 +1894,14 @@ def _prune_quick_snapshots(root: Path, keep: int = _QUICK_DEFAULT_KEEP) -> int:
     if not root.exists():
         return 0
 
-    dirs = sorted(
-        (
-            d
-            for d in root.iterdir()
-            if d.is_dir() and not d.name.startswith(".") and not d.name.endswith(".partial")
-        ),
-        key=lambda d: d.name,
-        reverse=True,
+    _prune_stale_staging(root)
+    snapshots = _newest_first(
+        root,
+        lambda p: p.is_dir() and not p.name.startswith(".") and not p.name.endswith(".partial"),
     )
-
-    deleted = 0
-    for d in dirs[keep:]:
-        try:
-            shutil.rmtree(d)
-            deleted += 1
-        except OSError as exc:
-            logger.warning("Failed to prune snapshot %s: %s", d.name, exc)
-
-    return deleted
+    # ``rmtree_force`` clears read-only bits (a read-only snapshot directory fails
+    # ``rmdir`` with WinError 5) and retries briefly for a handle still closing.
+    return _prune_oldest(snapshots, keep, rmtree_force, "snapshot")
 
 
 def prune_quick_snapshots(

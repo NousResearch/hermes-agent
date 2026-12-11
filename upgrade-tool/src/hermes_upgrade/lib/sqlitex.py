@@ -107,6 +107,59 @@ def transaction(conn: Connection) -> Iterator[None]:
         raise
 
 
+@contextmanager
+def savepoint(conn: Connection) -> Iterator[None]:
+    """One routine-local rollback unit, including a batch in autocommit mode."""
+    conn.execute('SAVEPOINT routine_local')
+    try:
+        yield
+        conn.execute('RELEASE routine_local')
+    except BaseException:
+        if conn.in_transaction:
+            conn.execute('ROLLBACK TO routine_local')
+            conn.execute('RELEASE routine_local')
+        raise
+
+
+def statements(script: str) -> Iterator[str]:
+    """Split trusted DDL (one statement end per line), retaining trigger bodies."""
+    buffer = ''
+    for line in script.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            yield buffer.strip()
+            buffer = ''
+    if buffer.strip():
+        raise ValueError('incomplete DDL')
+
+
+def primary_key(conn: Connection, table: str) -> tuple[str, ...]:
+    """Column names in key order, not declaration order."""
+    return tuple(c.name for c in sorted(columns(conn, table).values(), key=lambda c: c.pk) if c.pk)
+
+
+def rebuild_renaming_old(conn: Connection, table: str, legacy: str, ddl: str, copy: str,
+                         indexes: Iterable[str] = ()) -> None:
+    """Rename the old table first, retaining the exact new CREATE text and only supplied indexes.
+
+    Unlike rebuild_table, the caller controls foreign keys and may already own the transaction.
+    A stranded legacy table makes the first ALTER fail rather than overwriting it.
+    """
+    conn.execute('SAVEPOINT rebuild_old')
+    try:
+        conn.execute(f'ALTER TABLE {q(table)} RENAME TO {q(legacy)}')
+        conn.execute(ddl)
+        conn.execute(copy)
+        conn.execute(f'DROP TABLE {q(legacy)}')
+        for statement in indexes:
+            conn.execute(statement)
+    except BaseException:
+        conn.execute('ROLLBACK TO rebuild_old')
+        raise
+    finally:
+        conn.execute('RELEASE rebuild_old')
+
+
 def foreign_key_errors(conn: Connection) -> list[tuple[Any, ...]]:
     return list(map(tuple, conn.execute('PRAGMA main.foreign_key_check')))
 

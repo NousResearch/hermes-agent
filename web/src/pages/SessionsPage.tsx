@@ -1460,8 +1460,8 @@ export default function SessionsPage() {
     setPruning(true);
     try {
       const resp = await api.pruneSessions(days);
-      showToast(formatSessionPruneResult(resp), "success");
-      setPruneOpen(false);
+      showToast(formatSessionPruneResult(resp), resp.incomplete === true ? "error" : "success");
+      if (resp.incomplete !== true) setPruneOpen(false);
       loadSessions(0);
       setPage(0);
       loadStats();

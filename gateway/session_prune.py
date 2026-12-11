@@ -123,6 +123,6 @@ async def _apply(authority, filters, never_active, ids=None, empty=False):
             if committed:
                 retire_live_sessions(authority, list(committed))
             raise
-        result = {'deleted': outcome.count}
+        result = {'deleted': outcome.count, 'incomplete': bool(getattr(outcome, 'incomplete', False))}
     retire_live_sessions(authority, list(outcome.deleted_ids))
     return result

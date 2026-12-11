@@ -906,7 +906,11 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
         from hermes_cli.gateway_client import GatewayClientError
         from hermes_cli.sessions_owner import owner_prune, report_owner_failure
         try:
-            print(f"Pruned {owner_prune(args.owner_endpoint, filters=filters)['deleted']} session(s).")
+            outcome = owner_prune(args.owner_endpoint, filters=filters)
+            message = f"Pruned {outcome['deleted']} session(s)."
+            if outcome.get("incomplete"):
+                message += " Pruning did not finish; retry to remove the remaining sessions."
+            print(message)
         except (GatewayClientError, OSError, TimeoutError) as exc:
             return report_owner_failure(exc)
     elif prune:
@@ -915,7 +919,10 @@ def _cmd_prune_or_archive(args, action, *, persistence=None):
             **bounds, criteria=criteria, exclude_active_write_guards=True, media_root=_media_root())
         after_sessions_removed(persistence, persistence.scope.profile_dir, outcome.deleted_ids, reason="prune",
                                sessions_dir=_sessions_dir())
-        print(f"Pruned {outcome.count} session(s).")
+        message = f"Pruned {outcome.count} session(s)."
+        if getattr(outcome, "incomplete", False):
+            message += " Pruning did not finish; retry to remove the remaining sessions."
+        print(message)
     else:
         from session_retention import archive_sessions
         archived = archive_sessions(persistence, persistence.scope.profile_dir, **bounds, criteria=criteria)

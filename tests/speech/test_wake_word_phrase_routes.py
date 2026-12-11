@@ -55,6 +55,15 @@ def test_routing_off_answers_to_the_armed_agents_own_phrase(monkeypatch):
     assert ww.wake_phrase_routes({"profile_routing": False, "phrase": "hey hermes"}) == {"hey work": "work"}
 
 
+def test_the_loaded_phrase_wins_over_the_raw_file(monkeypatch):
+    # A managed overlay or ${VAR} resolves the phrase in load_config(); the raw file does not
+    # carry it. The detector must listen for the resolved phrase the status advertises.
+    _enable_wake("work")
+    monkeypatch.setattr(ww, "_active_profile_name", lambda: "work")
+
+    assert ww.wake_phrase_routes({"profile_routing": False, "phrase": "Computer Wake"}) == {"computer wake": "work"}
+
+
 def test_configured_phrase_wins_and_routing_off_listens_for_one_phrase(monkeypatch):
     _enable_wake("default", phrase='"hey jarvis"')
     _enable_wake("work")

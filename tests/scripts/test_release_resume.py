@@ -333,6 +333,8 @@ def test_the_sequencer_judges_a_claim_by_its_newest_run():
 # --- a retry run and the auto-waive / failure report (scripts/releases/waiver.py) -------------
 
 LEG = "Install and update E2E / windows: installer-script -> hermes-update (v0.22.0 -> HEAD) / e2e"
+# A Windows leg that passed beside LEG: auto-waive never empties a platform's update coverage.
+PASSED = "Install and update E2E / windows: installer-script -> installer-script (v0.22.0 -> HEAD) / e2e"
 BUILD = "Build signed release candidates (win32-x64) / bundled win32-x64 (sign)"
 
 
@@ -350,7 +352,7 @@ def test_a_retry_run_alone_decides_the_claims_state_and_its_auto_waivers():
         # The first run's build went red: alone, that burns the claim.
         100: {BUILD: "failure", "Stable release is green": "skipped"},
         # The retry reused nothing red, rebuilt green, and one test leg failed: auto-waived.
-        200: {BUILD: "success", LEG: "failure", "All release acceptance checks pass": "success",
+        200: {BUILD: "success", LEG: "failure", PASSED: "success", "All release acceptance checks pass": "success",
               "Stable release is green": "success"},
     }
     read: list[int] = []
@@ -464,11 +466,11 @@ def test_a_retry_gate_reads_reused_jobs_as_passed_and_auto_waives_a_red_leg(tmp_
         assert "/actions/runs/200/jobs" in argv[3], argv
         # The reused build skipped in this run; only the red leg is listed red.
         return "".join(json.dumps({"name": name, "conclusion": result, "id": None}) + "\n" for name, result in
-                       ((LEG, "failure"), (BUILD, "skipped")))
+                       ((LEG, "failure"), (PASSED, "success"), (BUILD, "skipped")))
 
     stable.gate(required, env, run=run, read_log=lambda job_id: "")
     report = json.loads((tmp_path / "report" / "failure-report.json").read_text())
     assert report["autoWaived"] == [LEG] and report["blocking"] == {}
     assert "Reused from earlier runs of the claim (passed there): candidates-win32-x64" in \
         (tmp_path / "report" / "failure-report.md").read_text()
-    assert waiver.auto_waived({LEG: "failure", BUILD: "skipped"}, [], 200) == [LEG]
+    assert waiver.auto_waived({LEG: "failure", PASSED: "success", BUILD: "skipped"}, [], 200) == [LEG]

@@ -11,6 +11,15 @@ export interface VoiceToolActivity {
   args?: Record<string, unknown>
 }
 
+/** How far the running turn has got: its current tool, finished tool steps, the todo plan's
+ *  progress when it keeps one, and its newest interim words. */
+export interface VoiceTurnProgress {
+  tool: null | VoiceToolActivity
+  stepsDone: number
+  todo?: { current?: string; done: number; total: number }
+  commentary?: string
+}
+
 /** The chained progress line a tool maps to (one cached clip per kind and locale). */
 export type VoiceProgressKind = 'code' | 'default' | 'read' | 'search'
 
@@ -70,7 +79,32 @@ export function voiceAsideNote(transcript: string): string {
   )
 }
 
-/** The quiet status note a live voice answers status questions from. */
-export function voiceProgressNote(activity: VoiceToolActivity): string {
-  return `Hermes is ${progressRow(activity.name)[1]}${activityDetail(activity.args)}. Not done yet.`
+const COMMENTARY_MAX_CHARS = 200
+
+function stepsText({ stepsDone, todo }: VoiceTurnProgress): string {
+  if (todo && todo.total > 0) {
+    const current = todo.current ? ` (current step: "${todo.current.slice(0, DETAIL_MAX_CHARS)}")` : ''
+
+    return `Hermes has done ${todo.done} of ${todo.total} planned steps${current}`
+  }
+
+  return stepsDone > 0 ? `Hermes has finished ${stepsDone} step${stepsDone === 1 ? '' : 's'}` : ''
+}
+
+/** The quiet status note a live voice answers status questions from ("Hermes has done 3 of 5 planned
+ *  steps; now reading a web page on rei.com. Latest note: "…". Not done yet."), or null with nothing
+ *  to report yet. */
+export function voiceProgressNote(progress: VoiceTurnProgress): null | string {
+  const steps = stepsText(progress)
+  const doing = progress.tool ? `${progressRow(progress.tool.name)[1]}${activityDetail(progress.tool.args)}` : ''
+  const commentary = progress.commentary?.replace(/\s+/g, ' ').trim().slice(-COMMENTARY_MAX_CHARS)
+
+  if (!steps && !doing && !commentary) {
+    return null
+  }
+
+  const head = steps && doing ? `${steps}; now ${doing}` : steps || (doing && `Hermes is ${doing}`)
+  const note = commentary ? `Latest note from Hermes: "${commentary}"` : ''
+
+  return `${[head, note].filter(Boolean).join('. ')}. Not done yet.`
 }

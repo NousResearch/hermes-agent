@@ -492,6 +492,8 @@ describe('Live voice while Hermes works', () => {
 
   interface Turn {
     reply: null | { id: string; pending: boolean; text: string }
+    steps?: number
+    todo?: { current?: string; done: number; total: number }
     tool: null | { args?: Record<string, unknown>; name: string }
   }
 
@@ -499,7 +501,7 @@ describe('Live voice while Hermes works', () => {
   async function delegating(turn: Turn) {
     const hook = renderHook(({ busy }) =>
       useVoiceLiveConversation({
-        activeTool: () => turn.tool,
+        turnProgress: () => ({ stepsDone: turn.steps ?? 0, todo: turn.todo, tool: turn.tool }),
         busy,
         // As in the app: a consumed reply is marked spoken and no longer pending.
         consumePendingResponse: () => {
@@ -546,6 +548,22 @@ describe('Live voice while Hermes works', () => {
     expect(session.think).toHaveBeenLastCalledWith('d1', 'Hermes is reading a web page on news.ycombinator.com. Not done yet.')
     expect(session.think).toHaveBeenCalledTimes(2)
     expect(session.speak).not.toHaveBeenCalled()
+  })
+
+  it('status notes carry the milestones: planned steps done, the current step, what Hermes is doing', async () => {
+    const turn: Turn = {
+      reply: null,
+      steps: 7,
+      todo: { current: 'Compare tent prices', done: 3, total: 5 },
+      tool: { args: { url: 'https://www.rei.com/c/tents' }, name: 'web_extract' }
+    }
+    const { session, wait } = await delegating(turn)
+
+    await wait(3_000)
+    expect(session.think).toHaveBeenLastCalledWith(
+      'd1',
+      'Hermes has done 3 of 5 planned steps (current step: "Compare tent prices"); now reading a web page on rei.com. Not done yet.'
+    )
   })
 
   it('a long silent task gets one spoken progress line at 12 s, then none before 32 s, never over the user', async () => {

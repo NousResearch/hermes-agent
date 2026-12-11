@@ -233,7 +233,8 @@ export function greetingInstruction(greeting: string): string {
 export function progressInstruction(note: null | string): string {
   return (
     `Hermes is still working on the user's request; it is not done. Latest status: ${note ?? 'none yet'} ` +
-    'Tell the user in one short sentence that it is still in progress, based only on that status. ' +
+    'Tell the user in one short first-person sentence how far along it is, from that status only ' +
+    '(such as "I\'ve got three of the five so far, still checking prices."). ' +
     'Do not guess the result and do not call a tool.'
   )
 }

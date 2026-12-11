@@ -13,13 +13,14 @@ import {
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { isLiveEngineMode, type LiveEngineMode } from '@/lib/voice-live'
-import { voiceAsideNote, type VoiceToolActivity } from '@/lib/voice-progress'
+import { voiceAsideNote, type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
+import { $todosBySession } from '@/store/todos'
 import {
   $voiceLiveStatus,
   engineStatusFor,
@@ -233,6 +234,29 @@ export function useComposerVoice({
 
   const activeToolLabel = () => activeTool()?.name ?? null
 
+  /** How far the running turn has got, for the live voice's status notes. */
+  const turnProgress = (): VoiceTurnProgress => {
+    const messages = $messages.get()
+    const turn = messages.slice(messages.findLastIndex(m => m.role === 'user') + 1)
+    const assistant = turn.filter(m => m.role === 'assistant' && !m.hidden)
+    const stepsDone = assistant.flatMap(m => m.parts).filter(p => p.type === 'tool-call' && p.result !== undefined).length
+    const lastText = assistant.length ? chatMessageText(assistant[assistant.length - 1]).trim() : ''
+    const todos = (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
+
+    return {
+      commentary: lastText.split(/(?<=[.!?])\s+/).at(-1) || undefined,
+      stepsDone,
+      todo: todos.length
+        ? {
+            current: todos.find(t => t.status === 'in_progress')?.content,
+            done: todos.filter(t => t.status === 'completed').length,
+            total: todos.length
+          }
+        : undefined,
+      tool: activeTool()
+    }
+  }
+
   const wakePausedRef = useRef(false)
   // Resolves once the in-flight wake.pause round-trip completes (mic released by
   // the wake listener). The conversation awaits this before opening its own mic
@@ -267,7 +291,7 @@ export function useComposerVoice({
   })
 
   const liveConversation = useVoiceLiveConversation({
-    activeTool,
+    turnProgress,
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,

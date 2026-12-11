@@ -12,7 +12,7 @@ import {
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { VoiceFloor } from '@/lib/voice-live-floor'
-import { voiceProgressNote, type VoiceToolActivity } from '@/lib/voice-progress'
+import { voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -60,8 +60,8 @@ interface VoiceLiveConversationOptions {
   consumePendingResponse: () => void
   /** Text turns to seed the live model with when the session opens. */
   seedHistory: () => LiveHistoryMessage[]
-  /** The tool running in the turn right now (quiet progress for the voice). */
-  activeTool?: () => null | VoiceToolActivity
+  /** How far the running turn has got (quiet progress for the voice). */
+  turnProgress?: () => null | VoiceTurnProgress
   beforeMicOpen?: () => Promise<void> | void
 }
 
@@ -162,7 +162,7 @@ export function useVoiceLiveConversation({
   pendingResponse,
   consumePendingResponse,
   seedHistory,
-  activeTool,
+  turnProgress,
   beforeMicOpen
 }: VoiceLiveConversationOptions) {
   const { t } = useI18n()
@@ -222,7 +222,7 @@ export function useVoiceLiveConversation({
   const wasEnabledRef = useRef(enabled)
 
   const latest = useRef({
-    activeTool,
+    turnProgress,
     beforeMicOpen,
     onFatalError,
     onInterrupt,
@@ -235,7 +235,7 @@ export function useVoiceLiveConversation({
   })
 
   latest.current = {
-    activeTool,
+    turnProgress,
     beforeMicOpen,
     onFatalError,
     onInterrupt,
@@ -551,10 +551,11 @@ export function useVoiceLiveConversation({
         idleSinceRef.current ??= Date.now()
       }
 
-      const activity = latest.current.activeTool?.() ?? null
+      const progress = latest.current.turnProgress?.() ?? null
+      const latestNote = progress && voiceProgressNote(progress)
 
-      if (activity) {
-        progressNoteRef.current = voiceProgressNote(activity)
+      if (latestNote) {
+        progressNoteRef.current = latestNote
       }
 
       const note = progressNoteRef.current

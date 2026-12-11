@@ -235,6 +235,38 @@ def test_toolset_has_keys_for_vision_accepts_codex_auth(tmp_path, monkeypatch):
     assert _toolset_has_keys("vision") is True
 
 
+def _one_plugin_toolset(monkeypatch, key="homeassistant"):
+    import tools.toolsets as _ts
+    monkeypatch.setattr(_ts, "_plugin_toolset_view", lambda: ({key}, {}))
+    monkeypatch.setattr(_ts, "_get_plugin_toolset_keys", lambda: {key})
+    monkeypatch.setattr("hermes_cli.tools_config._get_plugin_toolset_keys", lambda: {key})
+
+
+def test_a_save_that_never_offered_a_plugin_toolset_leaves_it_default_on(monkeypatch):
+    """#165292: a save whose enabled set never included a default-on plugin toolset (a stale plugin
+    cache, a builtin-only toggle) must not record it as known, or it reads as declined forever."""
+    _one_plugin_toolset(monkeypatch)
+    config = {}
+    assert "homeassistant" in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+    _save_platform_tools(config, "cli", {"web", "terminal"})
+    _save_platform_tools(config, "cli", set(_get_platform_tools(config, "cli", include_default_mcp_servers=False)))
+
+    assert "homeassistant" in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+
+
+def test_an_offered_and_unchecked_plugin_toolset_stays_off_across_later_saves(monkeypatch):
+    """A real opt-out (row shown, left unchecked) stays off, including through a later save that did
+    not show the row."""
+    _one_plugin_toolset(monkeypatch)
+    config = {}
+    _save_platform_tools(config, "cli", {"web"}, offered_plugin_toolset_keys={"homeassistant"})
+    _save_platform_tools(config, "cli", {"web", "terminal"})
+
+    assert "homeassistant" not in _get_platform_tools(config, "cli", include_default_mcp_servers=False)
+    assert config["known_plugin_toolsets"]["cli"] == ["homeassistant"]
+
+
 def test_save_platform_tools_preserves_mcp_server_names():
     """Ensure MCP server names are preserved when saving platform tools.
 
@@ -310,7 +342,7 @@ def test_first_install_nous_auto_configures_video_gen(monkeypatch):
 
     monkeypatch.setattr(
         "hermes_cli.tools_config._prompt_toolset_checklist",
-        lambda *args, **kwargs: {"video_gen"},
+        lambda *args, **kwargs: ({"video_gen"}, set()),
     )
     monkeypatch.setattr("hermes_cli.tools_config.save_config", lambda config: None)
     monkeypatch.setattr(

@@ -94,6 +94,7 @@ export interface ProfileDescribeResponse {
   model?: { default?: string; provider?: string }
   skills?: CapabilityEntry[]
   soul?: string
+  takes_offered_toolsets?: boolean
   toolsets?: CapabilityEntry[]
 }
 /** Staged advanced-config edits. Each `dirty*` flag gates one section of the
@@ -110,6 +111,8 @@ interface AdvancedConfigState {
   provider: string
   skills: CapabilityEntry[]
   soul: string
+  /** The gateway accepts `offered_toolsets` (an older one 4000s an unknown key). */
+  takesOfferedToolsets?: boolean
   toolsets: CapabilityEntry[]
 }
 interface AdvancedProfileConfigProps {
@@ -151,6 +154,7 @@ export function AdvancedProfileConfig({ bot, state, setState }: AdvancedProfileC
           soul: res.soul || '',
           skills: res.skills || [],
           toolsets: res.toolsets || [],
+          takesOfferedToolsets: res.takes_offered_toolsets === true,
           mcp: (res.mcp_servers || []).map(m => ({
             ...m,
             enabled: m.enabled !== false
@@ -470,6 +474,7 @@ export type ProfileConfigurePayload = {
   enabled_mcp_servers?: string[]
   enabled_toolsets?: string[]
   model?: string
+  offered_toolsets?: string[]
   name: string
   provider?: string
   soul?: string
@@ -480,6 +485,19 @@ interface ProfileConfigureResult {
   applied?: Record<string, boolean>
   confirm_message?: string
   confirm_required?: boolean
+}
+
+/** The toolsets section: all (or none) checked clears the pin, otherwise pin the checked set. */
+function toolsetPinPayload(
+  state: AdvancedConfigState
+): Pick<ProfileConfigurePayload, 'enabled_toolsets' | 'offered_toolsets'> {
+  const enabled = state.toolsets.filter(t => t.enabled)
+  const pin = enabled.length === state.toolsets.length || enabled.length === 0 ? [] : enabled.map(t => t.name)
+
+  // The rows shown: a plugin discovered after the editor opened is not an unchecked one.
+  return state.takesOfferedToolsets
+    ? { enabled_toolsets: pin, offered_toolsets: state.toolsets.map(t => t.name) }
+    : { enabled_toolsets: pin }
 }
 
 /** Persist only the dirty sections of the advanced editor. */
@@ -521,10 +539,7 @@ export async function applyAdvancedConfig(bot: RosterRow, state: AdvancedConfigS
   }
 
   if (state.dirtyToolsets) {
-    const all = state.toolsets.length
-    const enabled = state.toolsets.filter(t => t.enabled)
-    // All enabled (or none) = clear the pin; otherwise pin the checked set.
-    payload.enabled_toolsets = enabled.length === all || enabled.length === 0 ? [] : enabled.map(t => t.name)
+    Object.assign(payload, toolsetPinPayload(state))
   }
 
   if (state.dirtyMcp) {

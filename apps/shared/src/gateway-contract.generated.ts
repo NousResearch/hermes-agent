@@ -2352,6 +2352,7 @@ export interface ProfilesDescribeResult {
   skills?: CapabilityEntry[]
   toolsets?: ToolsetEntry[]
   toolsets_pinned?: boolean
+  takes_offered_toolsets?: boolean
   mcp_servers?: McpServerEntry[]
 }
 export interface ProfileModelPin {
@@ -2387,6 +2388,7 @@ export interface ProfilesConfigureParams {
   confirm_expensive_model?: boolean | string | null
   disabled_skills?: string[] | null
   enabled_toolsets?: string[] | null
+  offered_toolsets?: string[] | null
   enabled_mcp_servers?: string[] | null
 }
 /** ``confirm_required`` mirrors ``config.set``: a guarded model pick wrote nothing yet. */

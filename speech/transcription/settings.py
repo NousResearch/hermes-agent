@@ -77,9 +77,12 @@ def stt_provider_label(provider: str) -> str:
     key = str(provider or "").strip().lower()
     if key in BUILTIN_STT_LABELS:
         return BUILTIN_STT_LABELS[key]
-    from agent.transcription_registry import get_provider  # health: allow PLC0415 -- the registry imports this module
+    # get_provider is exported into the registry module at import (ProviderRegistry.export).
+    from agent.transcription_registry import get_provider  # ty: ignore[missing-module-member]  # health: allow PLC0415 -- the registry imports this module
     registered = get_provider(key) if key else None
     return str(getattr(registered, "display_name", "") or provider)
+
+
 # Built-in providers that upload audio to a remote API.
 CLOUD_STT_PROVIDERS = frozenset(BUILTIN_STT_PROVIDERS - {"local", "local_command"})
 

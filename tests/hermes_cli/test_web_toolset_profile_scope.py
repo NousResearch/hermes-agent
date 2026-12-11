@@ -98,7 +98,7 @@ def test_every_toolset_route_resolves_the_name_in_the_target_profile(client, met
 def test_an_unset_stt_provider_reports_what_autodetect_runs_in_that_profile(client, homes, monkeypatch):
     """Unset stt.provider is autodetect: the picker must name what a transcription would actually run
     for THIS profile (a cloud key there wins over a missing local engine), not assume Local Whisper."""
-    root, work = homes
+    _root, work = homes
     (work / ".env").write_text("GROQ_API_KEY=gsk-work\n", encoding="utf-8")
     for key in ("GROQ_API_KEY", "OPENAI_API_KEY", "VOICE_TOOLS_OPENAI_KEY", "MISTRAL_API_KEY", "XAI_API_KEY",
                 "ELEVENLABS_API_KEY", "DEEPINFRA_API_KEY", "HERMES_LOCAL_STT_COMMAND"):
@@ -149,7 +149,7 @@ def test_plugin_stt_readiness_runs_in_the_target_profiles_secret_scope(client, h
         def transcribe(self, file_path, **kwargs):
             return {"success": True, "transcript": "", "provider": self.name}
 
-    root, work = homes
+    _root, work = homes
     monkeypatch.delenv("SCOPED_ASR_KEY", raising=False)
     (work / ".env").write_text("SCOPED_ASR_KEY=work-only\n", encoding="utf-8")
     transcription_registry._reset_for_tests()

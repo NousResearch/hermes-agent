@@ -75,7 +75,8 @@ it("lists exactly main's skins, in main's order, in classic and adds Portal only
     'mono',
     'noir',
     'slate',
-    'cyberpunk'
+    'cyberpunk',
+    'iris'
   ])
 })
 

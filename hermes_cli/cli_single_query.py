@@ -82,6 +82,7 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
 
     def _quiet_turn(prompt: str) -> dict:
         result = cli.agent.run_conversation(user_message=prompt, conversation_history=cli.conversation_history)
+        cli._last_turn_result = result
         _sync_cli_session_id_from_agent(cli)
         # A goal turn's handed-back /steer: the judge, not this turn, decides whether more turns
         # run under the claim, so it goes to the worker log instead of being dropped.
@@ -126,7 +127,13 @@ def _run_kanban_goal_loop_chat(cli: HermesCLI, first_response: str) -> None:
         logger.info("%s", msg)
         print(msg, flush=True)
 
-    _run_kanban_goal_loop_q(cli, first_response, run_turn=lambda p: cli.chat(p) or "", log=_log)
+    def _chat_turn(prompt):
+        response = cli.chat(prompt) or ""
+        result = cli._last_turn_result or {}
+        return {"response": response, "failed": result.get("failed", False),
+                "failure_reason": result.get("failure_reason")}
+
+    _run_kanban_goal_loop_q(cli, first_response, run_turn=_chat_turn, log=_log)
 
 
 def _sync_cli_session_id_from_agent(cli) -> None:
@@ -346,10 +353,15 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
     # authority this process can no longer prove (round-3 finding).
     if os.environ.get("HERMES_KANBAN_GOAL_MODE") == "1" and _exit_code == 0:
         try:
+            cli._last_turn_result = result
             _run_kanban_goal_loop_q(cli, response)
+            result = cli._last_turn_result
+            _exit_code = _single_query_exit_code(result)
         except Exception as _goal_exc:
             logger.debug("kanban goal loop failed: %s", _goal_exc)
 
+    from hermes_cli.kanban_worker.policy_refusal import record_policy_refusal
+    record_policy_refusal(getattr(cli, "agent", None), result)
     if emitter is None:
         print(f"\nsession_id: {cli.session_id}", file=sys.stderr)
 
@@ -634,6 +646,8 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
                 logger.debug("kanban goal loop failed: %s", _goal_exc)
         _steer.report_undelivered_steers(_take_steers())  # handed back by a goal turn
         cli._print_exit_summary(clear_screen=False)
+        from hermes_cli.kanban_worker.policy_refusal import record_policy_refusal
+        record_policy_refusal(getattr(cli, "agent", None), cli._last_turn_result)
         # Same exit contract as `-Q`: scripts and the Kanban dispatcher read the outcome from
         # the exit code. This path used to fall through to an implicit 0 for every outcome.
         exit_single_query(_single_query_exit_code(

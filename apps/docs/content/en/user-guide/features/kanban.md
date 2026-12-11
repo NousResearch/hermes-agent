@@ -605,6 +605,19 @@ read its exit status — books the same death the same way the gateway-embedded
 dispatcher does; a worker killed before it reaches that line is a plain
 `crashed` (`pid <n> not alive`).
 
+**Provider policy refusals are not crashes.** If the final failed turn carries a reason in
+`POLICY_REFUSAL_REASONS` (content safety, data policy or a provider guardrail), the worker
+exits `77` (`EX_NOPERM`). The dispatcher records `policy_refused` and parks the card
+`blocked` on that attempt, without spending its crash budget or dispatching a replacement.
+The run metadata and `policy_refused` event retain the provider, model, typed reason and
+a redacted, bounded provider diagnostic. `last_failure_error` names the route and remedy:
+review the task, then use `hermes kanban set-model <id> <model> --provider <provider>` if
+appropriate, or revise the task, and explicitly `hermes kanban unblock <id>`.
+Both implementation and review lanes keep this hold until unblocked; review resumes in
+the review lane. There is no dispatcher fallback. Explicitly configured in-turn agent
+fallbacks are unchanged. The `77` log trailer also carries `run_id=<id>`, so an old refusal
+in an append-mode log cannot park a later attempt that crashed before writing its exit.
+
 **Agent-side prevention:** Before the worker exits, Hermes injects up to two
 synthetic nudges when it detects the model is about to stop without a terminal
 board tool call. This catches the common case where the model narrates the next
@@ -1524,6 +1537,8 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `heartbeat` | `{note?}` | Worker called `hermes kanban heartbeat $TASK` to signal liveness during long operations. |
 | `reclaimed` | `{stale_lock}` | Claim TTL expired without a completion; task goes back to `ready`. An automatic reclaim counts as one non-successful attempt toward the `gave_up` breaker (a claim that never spawned a worker would otherwise loop claim → reclaim → claim forever); an operator `reclaim` resets the counter instead. |
 | `crashed` | `{pid, claimer, exit_kind?, exit_code?, worker_output?}` | Worker PID no longer alive but TTL hadn't expired yet. `worker_output` is the tail of the worker's own log (its final response or the rendered provider error, chrome stripped, ≤ 400 chars) and is also appended to the task's `last_failure_error`, so the board shows *why* instead of only the exit code. |
+| `worker_policy_refusal` | `{provider, model, reason, message}` | Diagnostic evidence from the exact active worker claim, before its terminal exit. Secrets are redacted before the diagnostic is capped at 240 characters. Does not itself change task state. |
+| `policy_refused` | `{pid, claimer, exit_kind, exit_code, provider, model, reason, message, retry_status}` | Provider refused the final request's content/data policy. Run outcome is `policy_refused`, not `crashed`; the card becomes sticky `blocked` with `needs_input`, without charging the failure budget or changing its model/provider. |
 | `timed_out` | `{pid, elapsed_seconds, limit_seconds, sigkill}` | `max_runtime_seconds` exceeded; dispatcher SIGTERM'd (then SIGKILL'd after 5 s grace) and re-queued. |
 | `stale` | `{elapsed_seconds, last_heartbeat_at, heartbeat_age_seconds, timeout_seconds, pid, terminated}` | Task ran longer than `kanban.dispatch_stale_timeout_seconds` (default 4 h) AND no `kanban_heartbeat` arrived in the last hour. Dispatcher SIGTERM'd the host-local worker (if any), reset the task to `ready` for re-dispatch. Does NOT tick the failure counter (stale is dispatcher-side absence detection, not a worker fault). Workers running long operations should call `kanban_heartbeat` at least once an hour to avoid this. |
 | `reconciled` | `{reason, claim_lock, claim_expires, worker_pid}` | Orphaned-card reconciliation: the card was `running` with broken claim bookkeeping (`claim_lock` or `claim_expires` NULL — crash mid-claim, manual SQL, DB restore) and no live worker, so none of the TTL/crash/stale paths could ever recover it. The dispatcher requeued it to `ready` with an explanatory comment. Gated by `kanban.reconcile_orphans` in config.yaml (default `true`). |

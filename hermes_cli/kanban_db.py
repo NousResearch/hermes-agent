@@ -306,14 +306,9 @@ def _resolve_claim_ttl_seconds(ttl_seconds: Optional[int] = None) -> int:
 # fork -> /proc window can report a fresh worker dead.
 DEFAULT_CRASH_GRACE_SECONDS = 30
 
-# Worker exit "provider rate-limited": released WITHOUT counting a failure (the
-# breaker must never trip on a throttle). 75 == BSD EX_TEMPFAIL.
-KANBAN_RATE_LIMIT_EXIT_CODE = 75
-
-# Worker exit "provider rejected the configuration": credential revoked (401/403), model gone
-# (404), TLS chain broken — a retry cannot fix it, so the dispatcher parks the card blocked on
-# the FIRST occurrence instead of spending ``failure_limit`` identical spawns. 78 == BSD EX_CONFIG.
-KANBAN_TERMINAL_PROVIDER_EXIT_CODE = 78
+from hermes_cli.kanban_worker.exit import (
+    KANBAN_RATE_LIMIT_EXIT_CODE, KANBAN_POLICY_REFUSAL_EXIT_CODE, KANBAN_TERMINAL_PROVIDER_EXIT_CODE,
+)
 
 
 def _resolve_crash_grace_seconds() -> int:
@@ -2278,6 +2273,7 @@ def _extend_run_claim(conn: sqlite3.Connection, task_id: str, expires: int) -> O
 
 def release_stale_claims(
     conn: sqlite3.Connection, *, signal_fn=None, failure_limit: Optional[int] = None,
+    board: Optional[str] = None,
 ) -> int:
     """Reclaim ``running`` tasks whose claim expired; returns the count reclaimed.
 
@@ -2310,7 +2306,7 @@ def release_stale_claims(
     host_prefix = _host_prefix()
     stale = conn.execute(
         "SELECT id, claim_lock, worker_pid, worker_started_at, claim_expires, last_heartbeat_at, "
-        "       assignee "
+        "       assignee, current_run_id "
         "FROM tasks "
         "WHERE status = 'running' AND claim_expires IS NOT NULL "
         "  AND claim_expires < ?", (now,),
@@ -2325,10 +2321,13 @@ def release_stale_claims(
         # observable progress — reclaim even if the PID is alive (logic loop).
         heartbeat_stale = hb is not None and (now - hb) > DEFAULT_CLAIM_HEARTBEAT_MAX_STALE_SECONDS
         started_at = _row_get(row, "worker_started_at")
-        if (host_local and row["worker_pid"] and _worker_alive(row["worker_pid"], started_at)
-                and not heartbeat_stale):
-            _extend_live_stale_claim(conn, row, now)
-            continue
+        if host_local and row["worker_pid"]:
+            alive = _worker_alive(row["worker_pid"], started_at)
+            if alive and not heartbeat_stale:
+                _extend_live_stale_claim(conn, row, now)
+                continue
+            if not alive and _dead_worker_refused(conn, row, board):
+                continue
 
         termination = _terminate_reclaimed_worker(
             row["worker_pid"], row["claim_lock"], signal_fn=signal_fn, started_at=started_at,
@@ -4155,6 +4154,7 @@ from hermes_cli.kanban_db_dispatch import (
     DEFAULT_RATE_LIMIT_COOLDOWN_SECONDS,
     DispatchResult,
     _clear_failure_counter,
+    _dead_worker_refused,
     _defer_reclaim_for_live_worker,
     _pid_alive,
     _record_task_failure,

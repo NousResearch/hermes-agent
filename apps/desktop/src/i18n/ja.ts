@@ -1741,9 +1741,22 @@ export const jaOverrides = {
     noSkillActivity: 'スキルのアクティビティはまだありません。',
     actions: count => `${count} アクション`,
     maintenance: {
-      debugShareConfirm: 'デバッグレポートを公開ペーストにアップロードしますか？',
+      debugShare: 'デバッグ共有',
+      debugShareDesc: '完全なログを含むデバッグバンドルを Nous チームに非公開で送信します（公開ペーストではありません。14 日後に自動削除）',
+      debugShareConfirm: 'デバッグレポートを Nous チームに非公開で送信しますか？',
       debugShareConfirmDesc:
-        'サマリーを公開ペーストサービスにアップロードします：Hermes・Python・OS のバージョン、接続中のプラットフォームとツールセットの名前、設定キー名（値は含みません）、警告/エラーの件数。ログ行やメッセージ本文は含まれません。ペーストは 6 時間後に自動削除されます。paste.rs に接続できない場合は代替の dpaste.com が使われ、1 日間公開されたままとなり、早期に削除できません。'
+        'デバッグバンドルを公開ペーストではなく Nous の内部ストレージにアップロードします。システム情報（OS、Python と Hermes のバージョン、プロバイダー、設定済みの API キーの種類。キーそのものは含みません）と、エージェント/Hermes サービス/デスクトップの完全なログ（各最大 512 KB。更新ログがあればそれも含む）が含まれ、会話の内容、ツールの出力、ファイルパスが含まれている可能性があります。シークレットはアップロード前に伏せ字にされます。閲覧できるのは Nous のスタッフと許可された Discord モデレーターのみで、14 日後に自動削除されます。',
+      debugShareSend: 'Nous に送信',
+      debugShareRunning: 'Nous に送信中...',
+      debugShareSent: 'Nous チームに非公開で送信しました',
+      debugShareSentDesc: 'このリンクを開けるのは Nous のスタッフのみです。サポートスレッドでリンクまたは参照 ID を共有してください。バンドルは 14 日後に自動削除されます。',
+      debugShareViewLink: 'スタッフ用リンク',
+      debugShareReference: '参照 ID',
+      debugShareFailed: 'デバッグ共有に失敗しました',
+      copyLink: 'リンクをコピー',
+      linkCopied: 'リンクをコピーしました',
+      copyId: 'ID をコピー',
+      idCopied: '参照 ID をコピーしました'
     }
   },
 

@@ -14,6 +14,7 @@ import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
 import { enCronControl } from './en_cron_control'
 import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
+import { enDesktopHalf } from './en_desktop_half'
 import { enErrorCard } from './en_error_card'
 import { enErrorCodes } from './en_error_codes'
 import { enExternalOpenFailed } from './en_external_open'
@@ -2256,6 +2257,7 @@ export const en: Translations = {
       pinnedBadge: (sha: string) => `pinned @ ${sha}`,
       ...enPluginUpdate,
       ...enPluginUpdateAll,
+      ...enDesktopHalf,
       ...enPluginPreviewAccess,
       uninstall: 'Uninstall',
       uninstallTip: (name: string, profile: string) => `Uninstall ${name} from ${profile}`,
@@ -4543,6 +4545,8 @@ export const en: Translations = {
     terminalGatewayRemoved: 'Removed gateway',
     terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
+    terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
+    terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
     terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
     terminalDropUploadFailed: name => `Could not upload ${name}`,
     terminalDropTooLargeTitle: 'Too large to upload',

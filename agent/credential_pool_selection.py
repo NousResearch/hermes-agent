@@ -54,6 +54,12 @@ def _serving(entries: list, endpoint_url: Optional[str], as_called: AsCalled = N
             if not (url := getattr(e, "runtime_base_url", None) or getattr(e, "base_url", None)) or norm(as_called(url)) == target]
 
 
+def _endpoint_scope(entries: list, endpoint_url: Optional[str]) -> Optional[str]:
+    """``endpoint_url`` when an entry serves it, else None (every entry): a session on a configured ``model.base_url``
+    over rows that record the canonical URL (``runtime_provider._pool_entry_mode_and_url``) has no serving row."""
+    return endpoint_url if _serving(entries, endpoint_url) else None
+
+
 def borrowed_pool_root(provider: str) -> Optional[Path]:
     """Root auth.json that owns *provider*'s rows when this profile borrows a single-use pool, else None (active store)."""
     from agent.credential_pool import _borrowed_single_use_pool_root, _profile_owns_pool_provider

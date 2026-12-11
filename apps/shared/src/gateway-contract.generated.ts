@@ -819,6 +819,7 @@ export interface SharedMetricsDesktopLongFramesParams {
   day: string
   frames?: SharedMetricsDesktopLongFrameCount[]
   visible_ms?: number
+  desktop_os?: 'linux' | 'macos' | 'windows' | null
 }
 /** Long animation frames counted in one duration bucket while the window was visible. */
 export interface SharedMetricsDesktopLongFrameCount {
@@ -6145,6 +6146,19 @@ export interface ThemeValues {
   mode?: ThemeMode | null
   layout?: string | null
 }
+/** ``ctx.request_client`` (``hermes_cli/plugin_rpc.py``): a plugin's Python half asking its own desktop half. ``plugin`` is the sender's plugin id (the host routes on it, a plugin can only ask its own half); ``payload`` is the plugin's own JSON. */
+export interface PluginRequestParams {
+  session_id: string
+  plugin: string
+  name: string
+  payload?: unknown
+}
+/** ``ok`` with the handler's ``value``, or ``ok: false`` with ``error`` (no handler registered, or the handler threw). */
+export interface PluginRequestResult {
+  ok: boolean
+  value?: unknown
+  error?: string | null
+}
 /** Ask before one tool call acts on the user's computer. ``mode: always`` answers at once with a ``session`` grant; ``mode: ask`` shows a consent card (Allow once / Allow for this chat / Deny). */
 export interface DeviceAuthorizeRequestParams {
   session_id: string
@@ -7754,6 +7768,8 @@ export interface ServerRequestMap {
   'device.release': { params: DeviceReleaseRequestParams; result: DeviceReleaseResult }
   /** Masked sudo password for the Bot Screen package install; app-level (empty session). */
   'display.install.sudo': { params: DisplayInstallSudoParams; result: ValueResult }
+  /** A plugin's Python half asks the desktop half of the same plugin (ctx.onRequest). */
+  'plugin.request': { params: PluginRequestParams; result: PluginRequestResult }
   /** Click / type / scroll / annotate inside the in-app browser preview. */
   'preview.act': { params: PreviewActRequestParams; result: ValueResult }
   /** Read the in-app browser preview's text (JSON text answer). */
@@ -7790,6 +7806,7 @@ export const SERVER_REQUEST_METHODS = [
   'device.exec',
   'device.release',
   'display.install.sudo',
+  'plugin.request',
   'preview.act',
   'preview.read',
   'secret',

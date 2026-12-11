@@ -2,7 +2,7 @@
  "counts": {
   "http": {
    "keep-host-wide": 1,
-   "undecided": 372
+   "undecided": 373
   },
   "rpc": {
    "authority": 121,
@@ -247,6 +247,7 @@
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_agent_plugin_enable", "decision": "undecided", "handler": "POST /api/dashboard/agent-plugins/{name:path}/enable", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_agent_plugin_update", "decision": "undecided", "handler": "POST /api/dashboard/agent-plugins/{name:path}/update", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.dashboard_ui:post_plugin_visibility", "decision": "undecided", "handler": "POST /api/dashboard/plugins/{name:path}/visibility", "kind": "http", "ref": ""},
+  {"current_path": "hermes_cli.web_routers.desktop_plugins:adopt_desktop_plugin_half; surface: desktop_plugins", "decision": "undecided", "handler": "POST /api/desktop-plugins/adopt", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.desktop_plugins:reconcile_desktop_plugins; surface: desktop_plugins", "decision": "undecided", "handler": "POST /api/desktop-plugins/reconcile", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.config_env:reveal_env_var", "decision": "undecided", "handler": "POST /api/env/reveal", "kind": "http", "ref": ""},
   {"current_path": "hermes_cli.web_routers.files:create_managed_directory", "decision": "undecided", "handler": "POST /api/files/mkdir", "kind": "http", "ref": ""},

@@ -43,6 +43,8 @@ export interface NamingKit {
 
 /** Build the naming helpers against one document. */
 export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
+  const tied = secrets.ties(doc)
+
   const cssEscape = (value: string) =>
     typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(value) : value.replace(/["\\]/g, '\\$&')
 
@@ -53,9 +55,12 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     // secret control's contents may reach it: not a secret control's own text
     // or `value` attribute, not a secret descendant's or labelling element's
     // text, and no candidate that repeats what the control holds (a page can
-    // mirror typing into `aria-label`, `placeholder`, `title`).
+    // mirror typing into `aria-label`, `placeholder`, `title`). Nor may one
+    // repeat what a password field holds when `el` is, or sits inside, that
+    // field's label, hint, output or legend.
     const secret = secrets.isSecretControl(el)
-    const usable = (text: string) => !!text && !secrets.echoes(el, text)
+    const held = tied(el)
+    const usable = (text: string) => !!text && !secrets.echoes(el, text) && !secrets.repeats(held, text)
     const aria = el.getAttribute('aria-label') || ''
 
     if (usable(aria)) {
@@ -68,9 +73,13 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
     const read = source ? secrets.textOf(source) : { text: '', whole: true }
     const text = read.text.trim().replace(/\s+/g, ' ')
 
+    // The text is the one candidate read from the elements inside its source,
+    // so here a field's label or hint anywhere inside the source counts too.
+    const inside = source ? tied(source, true) : held
+
     // A cut-short text can hold the start of a mirrored value that `echoes`,
     // which looks for the whole value, would not recognise.
-    if ((read.whole || !secret) && usable(text)) {
+    if ((read.whole || !secret) && usable(text) && !secrets.repeats(inside.concat(held), text, !read.whole)) {
       return clamp(text, 80)
     }
 
@@ -223,7 +232,11 @@ export function namingKit(doc: Document, secrets: SecretKit): NamingKit {
       return control.value ? 'filled' : ''
     }
 
-    if (typeof control.value === 'string' && control.value) {
+    // An `<output for>` shows as its own value what its field holds, and an
+    // output's value is the text of everything inside it, a hint included.
+    const inner = el.tagName.toLowerCase() === 'output'
+
+    if (typeof control.value === 'string' && control.value && !secrets.repeats(tied(el, inner), control.value)) {
       return clamp(control.value, 60)
     }
 

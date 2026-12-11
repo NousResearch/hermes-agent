@@ -516,6 +516,66 @@ describe('annotate secret fields', () => {
     expect(picked).toContain('Password')
   })
 
+  // The same ties the act engine follows: what a password field holds must not
+  // leave the page through its label, hint, output or legend either.
+  const tied = (html: string, value = 'Made-Up-Secret-123') => {
+    const wrap = wrapped(html.replace('@', value))
+    ;(wrap.querySelector('#pw') as HTMLInputElement).value = value
+
+    return wrap.querySelector('#target')!
+  }
+
+  it.each([
+    ['label[for]', '<label id="target" for="pw">@</label><input id="pw" type="password" />'],
+    ['a wrapping label', '<label id="target">@ <input /><input id="pw" type="password" /></label>'],
+    ['an aria-labelledby source', '<b id="target" title="@">@</b><input id="pw" type="password" aria-labelledby="no target" />'],
+    ['an aria-describedby hint', '<p id="target">Mad<i>e-Up-Secret</i>-123</p><input id="pw" type="password" aria-describedby="target" />'],
+    ['a child of a hint', '<p id="hint"><a id="target">@</a></p><input id="pw" type="password" aria-describedby="hint" />'],
+    ['a wrapper around a hint', '<div id="target"><span id="hint">@</span></div><input id="pw" type="password" aria-describedby="hint" />'],
+    ['output[for]', '<input id="pw" type="password" /><output id="target" for="no pw">@</output>'],
+    ['a legend', '<fieldset><legend><b id="target">@</b></legend><input id="pw" type="password" /></fieldset>']
+  ])('redacts a copy of a password field in %s', async (_kind, html) => {
+    expect(await pick(tied(html))).not.toMatch(/Made-Up-Secret|e-Up-Secret/)
+  })
+
+  it('redacts only the part of a pick that repeats a tied password field', async () => {
+    const target = tied(
+      '<form id="target" style="padding:1px"><label for="pw">Password 1</label><input id="pw" type="password" />' +
+        '<p id="hint" class="h1">Yours: <b>@</b></p><button data-step="1">Step 1</button></form>',
+      '1'
+    )
+    target.querySelector('#pw')!.setAttribute('aria-describedby', 'hint')
+
+    const picked = JSON.parse(await pick(target)) as { html: string; text: string }
+
+    expect(picked.html).toBe(
+      '<form id="target" style="padding:1px"><label for="pw">[redacted]</label><input id="pw" type="password" ' +
+        'aria-describedby="hint" value="[redacted]"><p id="hint" class="[redacted]">Yours: <b>[redacted]</b></p>' +
+        '<button data-step="1">Step 1</button></form>'
+    )
+    expect(picked.text).toBe('[redacted]Yours: [redacted]Step 1')
+  })
+
+  it('keeps text and attributes that a hidden field happens to repeat', async () => {
+    const wrap = wrapped(
+      '<form id="target" style="padding:16px"><input type="hidden" name="step" value="1" /><button>Step 1: Continue</button></form>'
+    )
+    const picked = JSON.parse(await pick(wrap.firstElementChild!)) as { html: string; text: string }
+
+    expect(picked.html).toBe(
+      '<form id="target" style="padding:16px"><input type="hidden" name="step" value="[redacted]"><button>Step 1: Continue</button></form>'
+    )
+    expect(picked.text).toBe('Step 1: Continue')
+  })
+
+  it('picks an element whose id is not a valid selector', async () => {
+    const target = tied('<button id="target">Save changes</button><input id="pw" type="password" />')
+    target.id = 'target\nnext "x"] [y'
+    document.getElementById('pw')!.setAttribute('aria-describedby', target.id)
+
+    expect(JSON.parse(await pick(target)).text).toBe('Save changes')
+  })
+
   it('keeps a password box redacted after a show-password toggle', async () => {
     // The page prefilled one secret; the user typed another over it.
     const wrap = wrapped('<input type="password" value="Made-Up-Secret-1" />')

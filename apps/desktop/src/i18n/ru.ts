@@ -13,6 +13,7 @@ import { ruCloudSignIn } from './ru_cloud_sign_in'
 import { ruConnectorAccounts } from './ru_connector_accounts'
 import { ruConnectors } from './ru_connectors'
 import { ruCronControl } from './ru_cron_control'
+import { ruDesktopHalf } from './ru_desktop_half'
 import { ruErrorCard } from './ru_error_codes'
 import { ruErrorLayers } from './ru_error_layers'
 import { ruFirstRun } from './ru_first_run'
@@ -2505,7 +2506,7 @@ export const ruOverrides = {
       secretSet: '•••••••• (задан)',
       secretStoredAs: (env: string) =>
         `Хранится в .env профиля как ${env}, не в config.yaml. Оставьте поле пустым, чтобы сохранить текущее значение.`
-    }, ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll },
+    }, ...ruPluginPreviewAccess, ...ruPluginsTab, ...ruPluginUpdateAll, ...ruDesktopHalf },
     officialCatalog: 'Доступно для установки',
     officialPill: 'Официальный',
     tabSkills: 'Навыки',
@@ -4715,6 +4716,8 @@ export const ruOverrides = {
       'Шлюз, на котором работал этот терминал, удалён, поэтому его нельзя открыть снова. Закройте эту вкладку.',
     terminalGatewayNoShellBody:
       'У этого шлюза нет доступа к оболочке, поэтому терминал нельзя открыть снова. Закройте эту вкладку.',
+    terminalGatewayTooOldBody: 'Hermes на этом шлюзе слишком старый для удалённых терминалов. Обновите там Hermes и откройте новый терминал.',
+    terminalGatewayUnresolvedBody: 'Desktop не смог загрузить сохранённые шлюзы, поэтому этот терминал пока не может открыться. Он откроется, как только они загрузятся.',
     terminalDisconnectedBody:
       'Терминал отключён. Нажмите Enter, чтобы запустить новую оболочку; история прокрутки сохранена.',
     terminalDropUploadFailed: name => `Не удалось загрузить ${name}`,

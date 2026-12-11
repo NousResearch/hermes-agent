@@ -285,7 +285,7 @@ it('switches between Simple and Engineer bar controls without remounting the zon
   }
 })
 
-it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and restores the 48px chat bar in Engineer mode', () => {
+it('keeps a visible chat switcher in Simple mode for stacked group chat tabs and restores the 48px bar in Engineer mode', () => {
   const groupPaneId = 'plugin-workspace:hermes-bots:group:design-team'
   const dispose = panes()
   const disposeGroup = registry.register({
@@ -300,9 +300,15 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
   try {
     act(() => setInterfaceMode('simple'))
     const { container, rerender } = renderZone(group(['workspace', groupPaneId], { active: groupPaneId, id: 'main' }))
-    expect(header(container)).toBeNull()
-    expect(container.querySelector('[data-zone-tabstrip]')).toBeNull()
-    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).not.toBeNull()
+
+    // Two tabs are stacked in the chat column: the narrow strip is the only way to switch
+    // between them or close the active one, so it stays even in the chat's Simple layout.
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Design Team/ })).toBeTruthy()
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
 
     act(() => setInterfaceMode('advanced'))
     rerender(
@@ -314,6 +320,49 @@ it('hides the tab bar in Simple mode for plugin-workspace group chat tabs and re
     expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
   } finally {
     disposeGroup()
+    dispose()
+  }
+})
+
+it('keeps a visible chat switcher in Simple mode for stacked session tabs and restores the 48px bar in Engineer mode', () => {
+  const dispose = panes()
+  const disposeSession = registry.register({
+    area: 'panes',
+    data: { placement: 'main' },
+    id: 'session-tile:one',
+    render: () => <div data-testid="second-chat" />,
+    title: 'Second chat'
+  })
+  $shellChoice.set(true)
+
+  try {
+    act(() => setInterfaceMode('simple'))
+    const { container, rerender } = renderZone(
+      group(['workspace', 'session-tile:one'], { active: 'session-tile:one', id: 'main' })
+    )
+
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(screen.getByRole('tab', { name: /My chat/ })).toBeTruthy()
+    expect(screen.getByRole('tab', { name: /Second chat/ })).toBeTruthy()
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-slot="portal-simple-panel-toggle"]')).toBeNull()
+    expect(container.querySelector('[data-slot="portal-side-panel-toggle"]')).not.toBeNull()
+
+    act(() => setInterfaceMode('advanced'))
+    rerender(
+      <MemoryRouter>
+        <TreeGroup
+          node={group(['workspace', 'session-tile:one'], { active: 'session-tile:one', id: 'main' })}
+          parentAxis="column"
+          topEdge
+        />
+      </MemoryRouter>
+    )
+    expect(header(container)?.style.height).toBe('var(--portal-chat-bar-height)')
+    expect(container.querySelector('[data-zone-tabstrip]')).not.toBeNull()
+    expect(container.querySelector('[data-slot="portal-chat-bar-tools"]')).not.toBeNull()
+  } finally {
+    disposeSession()
     dispose()
   }
 })

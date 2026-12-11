@@ -4,6 +4,8 @@ import logging
 import subprocess
 import sys
 
+from hermes_cli import gateway_service_owner
+
 logger = logging.getLogger(__name__)
 
 _PROBE_ERRORS = (OSError, subprocess.TimeoutExpired, RuntimeError)
@@ -26,6 +28,10 @@ def record_service_choice(choice: str, config: dict | None = None) -> None:
 
     if choice not in {"install", "decline"}:
         raise ValueError("service_install_choice must be install or decline")
+    if user := gateway_service_owner.adopted_foreign_service_account():
+        # The active home is another account's system unit home: saving would rewrite its config.
+        print(f"Gateway service choice not saved: this home belongs to {user}.")
+        return
     current = load_config()
     current.setdefault("gateway", {})["service_install_choice"] = choice
     save_config(current)
@@ -66,6 +72,7 @@ def with_service_choice(cmd_gateway):
     """``gateway install|uninstall`` with ``--decline``: install records the opt-out and installs
     nothing; uninstall records it once login start is off. ``uninstall --keep-running`` turns off
     login start only. Without either flag: ``cmd_gateway``."""
+    @gateway_service_owner.service_operation()  # the choice recorded after the uninstall is part of it
     def run(args):
         from hermes_cli import gateway as gw
         from hermes_cli.config import is_managed, managed_error

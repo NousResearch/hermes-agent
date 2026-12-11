@@ -16,12 +16,12 @@ function playback(
   status: 'preparing' | 'speaking',
   sequence: number
 ) {
-  $voicePlayback.set({ audioElement: null, messageId: null, sequence, source, status })
+  $voicePlayback.set({ audioElement: null, messageId: null, sequence, sessionId: null, source, status })
 }
 
 beforeEach(() => {
   vi.clearAllMocks()
-  $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, source: null, status: 'idle' })
+  $voicePlayback.set({ audioElement: null, messageId: null, sequence: 0, sessionId: null, source: null, status: 'idle' })
   $wakeDetectedCount.set(0)
   $wakeWord.set({ available: true, enabled: false, listening: false, notice: '', pending: false, phrase: 'hey hermes' })
 })

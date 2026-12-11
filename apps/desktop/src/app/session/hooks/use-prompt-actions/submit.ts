@@ -471,8 +471,8 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         return false
       }
 
-      // Typing barge-in: a new send silences any in-flight spoken reply.
-      if (isVoicePlaybackActive()) {
+      // Typing barge-in: a send silences only the clip THIS session started.
+      if (isVoicePlaybackActive(guardSessionId)) {
         markVoicePlaybackInterrupted()
         stopVoicePlayback()
       }

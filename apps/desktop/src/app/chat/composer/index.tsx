@@ -265,7 +265,7 @@ function ComposerSurfaceBanners({
       {/* Portal draws dictation inside its own strip; read-aloud never has one, so its
           playback bar stays here for BOTH bodies (HADESK-378 #16). */}
       {showVoiceActivity && <VoiceActivity state={voiceActivityState} />}
-      <VoicePlaybackActivity />
+      <VoicePlaybackActivity sessionId={sessionId} />
       {Boolean(queueEdit && editingQueuedPrompt) && <QueuedEditBanner onExit={exitQueuedEdit} />}
     </>
   )

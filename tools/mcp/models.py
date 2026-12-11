@@ -323,10 +323,36 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     own = _server_key(name, scope, current=False)
     if scope is None or own in _store.servers or own in _store.lazy_configs:
         return own
+    if _launch_connection_still_bare(name, scope):
+        return name
     for key, scopes in _store.tool_scopes.items():
         if scope in scopes and _key_name(key) == name and key in _store.servers:
             return key
     return own
+
+
+def _launch_connection_still_bare(name: str, scope: Optional[str]) -> bool:
+    """True when *scope* is the routing (launch) home and *name* is still a bare-keyed connection of it.
+
+    The first multi-profile activation turns multiplexing on, then re-keys the bare-keyed connections to
+    ``(launch home, name)``. Readers take no lock, so in between a launch-profile lookup is already scoped
+    while its connection is still bare.
+
+    A bare key is only written while no profile scope applies, that is by the routing home itself, so a
+    bare key with no recorded owner is that home's connection. Only a lookup scoped to that same home gets
+    it; no other profile's scope reaches it. In a multiplexing gateway this happens only in the activation
+    window, because the re-key leaves no bare key behind. In a host that serves a routed profile without
+    multiplexing, bare keys stay for the whole process, and a lookup scoped to the routing home still gets
+    only that home's own connection.
+
+    Some callers hold ``_store.lock``. The home lookup below takes no lock (an environment read and the
+    per-path key cache), so it cannot deadlock, and it runs only after the store checks found an
+    owner-less bare key."""
+    if not (name in _store.servers or name in _store.lazy_configs) or _store.scope_keys.get(name) is not None:
+        return False
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key  # health: allow PLC0415 -- lazy runtime scope
+
+    return scope == hermes_home_key(get_routing_process_hermes_home())
 
 
 def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
@@ -383,12 +409,14 @@ def rekey_unscoped_connections(scope: str) -> None:
             for attr in _KEYED_LEDGERS:
                 ledger = getattr(_store, attr)
                 for key in [k for k in ledger if isinstance(k, str)]:
-                    ledger[(scope, key)] = ledger.pop(key)
+                    # Publish the scoped key before dropping the bare one: an unlocked reader sees one or both.
+                    ledger[(scope, key)] = ledger[key]
+                    del ledger[key]
             for attr in _KEYED_SETS:
                 keys = getattr(_store, attr)
                 bare = {k for k in keys if isinstance(k, str)}
-                keys.difference_update(bare)
                 keys.update((scope, k) for k in bare)
+                keys.difference_update(bare)
             tool_names = []
             for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
                 _store.scope_keys[key] = scope

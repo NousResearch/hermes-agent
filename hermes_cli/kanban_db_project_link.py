@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sqlite3
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -77,7 +78,7 @@ def project_from_source_task(
 def board_project_link(read_meta: Callable[[Optional[str]], dict], board: Optional[str]) -> tuple[Optional[str], Optional[str]]:
     """``(project_id, owning agent)`` a board scopes new tasks to; ``(None, None)`` when unscoped or
     its metadata is unreadable. The owner is None on boards made before it was recorded."""
-    with contextlib.suppress(Exception):
+    with contextlib.suppress(OSError, ValueError):
         meta = read_meta(board)
         project_id = (meta.get("project_id") or "").strip() or None
         return project_id, (project_id and (meta.get("project_profile") or "").strip()) or None
@@ -92,5 +93,5 @@ def lookup_project(_pdb: Any, project_id: str, owner: Optional[str]) -> Any:
     try:
         with _pdb.connect_closing() as conn:
             return _pdb.get_project(conn, project_id)
-    except Exception:
+    except (sqlite3.Error, OSError):
         return None

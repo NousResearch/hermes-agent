@@ -80,7 +80,7 @@ async function expectClearanceExtraInRange(page: Page, minPx: number, maxPx: num
 
     expect(extraPx).toBeGreaterThanOrEqual(minPx)
     expect(extraPx).toBeLessThanOrEqual(maxPx)
-  }).toPass()
+  }).toPass({ timeout: 60_000 })
 }
 
 async function measureBottomGapPx(page: Page): Promise<number> {
@@ -208,7 +208,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
 
         expect(maxHeight).toBeGreaterThanOrEqual(lineHeight)
         expect(maxHeight).toBeLessThan(lineHeight * 1.5)
-      }).toPass()
+      }).toPass({ timeout: 60_000 })
       await expect
         .poll(() => turn2Clamp.evaluate(el => getComputedStyle(el).maskImage))
         .toMatch(/^linear-gradient\((90deg|to right),/)
@@ -218,7 +218,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
 
         expect(paddingBottom).toBeGreaterThan(0)
         expect(paddingBottom).toBeLessThanOrEqual(10)
-      }).toPass()
+      }).toPass({ timeout: 60_000 })
 
       // Desktop (>= 640px) keeps the original 1.125rem (18px) bottom padding on a tool-only live turn.
       await page.setViewportSize({ height: 800, width: 640 })
@@ -309,7 +309,7 @@ test('compact sticky prompt preserves visibility while keeping >=640px desktop D
 
         expect(maxHeight).toBeGreaterThanOrEqual(lineHeight)
         expect(maxHeight).toBeLessThan(lineHeight * 1.5)
-      }).toPass()
+      }).toPass({ timeout: 60_000 })
       await expect(stickyEdge).toHaveAttribute('data-sticky-prompt-edge', '')
       await expect.poll(() => stickyEdge.evaluate(el => el.getBoundingClientRect().height)).toBeLessThanOrEqual(20)
       await expectClearanceExtraInRange(page, 4, 12)

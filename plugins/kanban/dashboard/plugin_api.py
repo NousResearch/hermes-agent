@@ -1357,7 +1357,7 @@ class CreateBoardBody(BaseModel):
     default_workdir: Optional[str] = None
     # Project (id or slug) scoping the board: default_workdir mirrors its primary repo, tasks inherit it.
     project_id: Optional[str] = None
-    # Agent whose projects.db holds project_id (any agent's, from GET /projects/all); omitted =
+    # Agent whose projects.db holds project_id (any agent's, from GET /projects?all_agents=1); omitted =
     # the requesting agent's, unrecorded, as before.
     project_profile: Optional[str] = None
     switch: bool = False
@@ -1394,13 +1394,18 @@ def _board_display_kwargs(p: BaseModel) -> dict[str, Any]:
     return {"name": p.name, "description": p.description, "icon": p.icon, "color": p.color}
 
 
-def _resolve_project(ref: Optional[str], owner: Optional[str] = None) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    """Resolve a project id/slug to ``(id, name, primary_path)`` in agent ``owner``'s store (the
-    requesting agent's when None); ``(None,)*3`` for a falsy ref, 400 when it doesn't resolve."""
+def _resolve_project(
+    ref: Optional[str], owner: Optional[str] = None,
+) -> tuple[Optional[str], Optional[str], Optional[str], Optional[str]]:
+    """Resolve a project id/slug to ``(id, name, primary_path, owner)`` in agent ``owner``'s store
+    (the requesting agent's, owner None, when not given); ``(None,)*4`` for a falsy ref, 400 when
+    it doesn't resolve or ``owner`` is not a valid agent name."""
     if not ref or not ref.strip():
-        return None, None, None
+        return None, None, None, None
     with _errors_to_500("projects unavailable"):
         from hermes_cli import projects_db as pdb
+        with _value_error_400():
+            owner = pdb.canonical_agent(owner) if owner and owner.strip() else None
         if owner:
             proj = pdb.get_profile_project(owner, ref)
         else:
@@ -1408,26 +1413,27 @@ def _resolve_project(ref: Optional[str], owner: Optional[str] = None) -> tuple[O
                 proj = pdb.get_project(pconn, ref.strip())
     if proj is None:
         raise HTTPException(status_code=400, detail=f"project {ref!r} does not exist")
-    return proj.id, proj.name, (proj.primary_path or None)
+    return proj.id, proj.name, (proj.primary_path or None), owner
 
 
-def _project_owner(raw: Optional[str]) -> Optional[str]:
-    """The canonical agent name a board's project belongs to, None when not given; 400 if invalid."""
-    if not raw or not raw.strip():
-        return None
-    from hermes_cli import profiles
-    with _value_error_400():
-        return profiles.normalize_profile_name(raw)
-
-
-def _projects_by_id() -> dict[str, Any]:
-    """Map every project id -> Project (archived included) for annotation."""
+def _project_names() -> Callable[[Optional[str], Optional[str]], Optional[str]]:
+    """``name(project_id, owner)`` for board annotation: the recorded owner's live project, else
+    the requesting agent's (archived included); None when unresolved."""
+    from hermes_cli import projects_db as pdb
     try:
-        from hermes_cli import projects_db as pdb
         with pdb.connect_closing() as pconn:
-            return {p.id: p for p in pdb.list_projects(pconn, include_archived=True)}
-    except Exception:
-        return {}
+            local = {p.id: p.name for p in pdb.list_projects(pconn, include_archived=True)}
+    except (sqlite3.Error, OSError):
+        local = {}
+
+    def name(project_id: Optional[str], owner: Optional[str]) -> Optional[str]:
+        if not project_id:
+            return None
+        if not owner:
+            return local.get(project_id)
+        proj = pdb.get_profile_project(owner, project_id)
+        return proj.name if proj else None
+    return name
 
 
 def _board_counts(slug: str) -> dict[str, int]:
@@ -1455,15 +1461,20 @@ def _default_workspace_kind(board: dict[str, Any]) -> str:
 
 def _annotate_board_meta(meta: dict) -> dict:
     meta["default_workspace_kind"] = _default_workspace_kind(meta)
-    _, meta["project_name"], _ = _resolve_project(meta.get("project_id"), meta.get("project_profile"))
+    _, meta["project_name"], _, _ = _resolve_project(meta.get("project_id"), meta.get("project_profile"))
     return meta
 
 
 @router.get("/projects")
-def list_kanban_projects():
-    """Live (non-archived) projects available for board scoping."""
+def list_kanban_projects(all_agents: bool = Query(False)):
+    """Live (non-archived) projects available for board scoping. ``all_agents``: every agent's,
+    each tagged with its owner (a board is shared by all agents while each keeps its own
+    projects; only id, slug, name and primary path are read from another agent's store)."""
     with _errors_to_500("failed to list projects"):
         from hermes_cli import projects_db as pdb
+        if all_agents:
+            return {"projects": [{"id": p.id, "name": p.name, "profile": agent}
+                                 for agent, p in pdb.list_agent_projects()]}
         with pdb.connect_closing() as pconn:
             projects = pdb.list_projects(pconn, include_archived=False)
     return {"projects": [
@@ -1472,25 +1483,12 @@ def list_kanban_projects():
         for p in projects]}
 
 
-@router.get("/projects/all")
-def list_every_agents_projects():
-    """Every agent's live projects, tagged with the owning agent, for the board project picker:
-    a board is shared by all agents while each agent keeps its own projects (only id, slug, name
-    and primary path are read from another agent's store; the picker gets id and name)."""
-    with _errors_to_500("failed to list projects"):
-        from hermes_cli import profiles, projects_db as pdb
-        return {"projects": [
-            {"id": p.id, "name": p.name, "profile": name}
-            for name in profiles.list_profile_names() for p in pdb.list_profile_projects(name)]}
-
-
 @router.get("/boards")
 def list_boards(include_archived: bool = Query(False)):
     """Every board on disk with task counts and the active slug."""
     boards = kanban_db.list_boards(include_archived=include_archived)
     current = kanban_db.get_current_board()
-    proj_map = _projects_by_id()
-    from hermes_cli import projects_db as pdb
+    project_name = _project_names()
     for b in boards:
         b["is_current"] = (b["slug"] == current)
         b["counts"] = _board_counts(b["slug"])
@@ -1499,9 +1497,7 @@ def list_boards(include_archived: bool = Query(False)):
         b["total"] = sum(n for status, n in b["counts"].items() if status != "archived")
         b["default_workspace_kind"] = _default_workspace_kind(b)
         pid = b["project_id"] = b.get("project_id") or None
-        owner = b.get("project_profile") or None
-        proj = (pdb.get_profile_project(owner, pid) if owner else proj_map.get(pid)) if pid else None
-        b["project_name"] = proj.name if proj else None
+        b["project_name"] = project_name(pid, b.get("project_profile"))
     return {"boards": boards, "current": current}
 
 
@@ -1520,8 +1516,7 @@ def create_board_endpoint(payload: CreateBoardBody):
     """Create a board. Idempotent — ``slug`` collision returns the existing one."""
     default_workdir = _validate_workdir(payload.default_workdir) if payload.default_workdir else None
     # A chosen project's primary repo becomes the default workdir unless one was passed explicitly.
-    owner = _project_owner(payload.project_profile)
-    project_id, _pname, primary_path = _resolve_project(payload.project_id, owner)
+    project_id, _pname, primary_path, owner = _resolve_project(payload.project_id, payload.project_profile)
     if primary_path and not default_workdir:
         default_workdir = primary_path
     with _value_error_400():
@@ -1545,10 +1540,10 @@ def rename_board(slug: str, payload: RenameBoardBody):
         default_workdir = _validate_workdir(raw) if raw else ""
     # A resolved project mirrors its repo into default_workdir unless the caller set it explicitly.
     project_id: Optional[str] = None
-    owner = _project_owner(payload.project_profile)
+    owner: Optional[str] = None
     if payload.project_id is not None:
         if payload.project_id.strip():
-            project_id, _pname, primary_path = _resolve_project(payload.project_id, owner)
+            project_id, _pname, primary_path, owner = _resolve_project(payload.project_id, payload.project_profile)
             if primary_path and default_workdir is None:
                 default_workdir = primary_path
         else:

@@ -447,7 +447,7 @@ export const fetchProfiles = () => call<{ profiles: KanbanProfile[] }>('/profile
 
 /** First-class Hermes projects, for scoping a board's default workspace. */
 /** Every agent's projects, each tagged with its owning agent (boards are shared by all agents). */
-export const fetchAgentProjects = () => call<{ projects: KanbanAgentProject[] }>('/projects/all')
+export const fetchAgentProjects = () => call<{ projects: KanbanAgentProject[] }>('/projects?all_agents=1')
 
 export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestration')
 

@@ -58,10 +58,7 @@ const INVISIBLE_RE = new RegExp(`[${INVISIBLE_CHARS}]|<!--[\\s\\S]*?-->`, 'g')
  * their reasoning channel; the reasoning is the text between the tags, and leaving them in let the
  * markdown preprocessing drop the whole block, so the row expanded to nothing. */
 export function reasoningDisplayText(text: string): string {
-  const unwrapped = text
-    .replace(CLOSED_BLOCK_RE, '$2')
-    .replace(LINE_OPEN_TAG_RE, '$1')
-    .replace(STRAY_CLOSE_TAG_RE, '')
+  const unwrapped = text.replace(CLOSED_BLOCK_RE, '$2').replace(LINE_OPEN_TAG_RE, '$1').replace(STRAY_CLOSE_TAG_RE, '')
 
   return separateGluedReasoningBlocks(unwrapped.trimStart())
 }

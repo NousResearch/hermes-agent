@@ -378,7 +378,9 @@ it('a guarded switch re-asks with the effort riding the confirmed re-send', asyn
   getOverlayState().confirm!.onConfirm()
   await flush()
   await flush()
-  const sends = request.mock.calls.filter(([method]) => method === 'session.mutate').map(([, params]) => params?.payload)
+  const sends = request.mock.calls
+    .filter(([method]) => method === 'session.mutate')
+    .map(([, params]) => params?.payload)
   expect(sends).toEqual([
     { model: 'pricey', reasoning: 'max' },
     { model: 'pricey', reasoning: 'max', confirm: 'tok-1' }

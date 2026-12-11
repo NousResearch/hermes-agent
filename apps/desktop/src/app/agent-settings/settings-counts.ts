@@ -11,6 +11,8 @@ import type { AgentSettingsSection } from './settings-routes'
 export interface AgentCapabilityCounts {
   nav: Partial<Record<AgentSettingsSection, number>>
   tools?: { toolsets: number; tools: number }
+  /** The Overview's Actions row: the switches the Actions page lists (one per toolset, every row it shows). */
+  actions?: { on: number; total: number }
   skills?: number
   /** Not a settings page (Connectors are set up on Capabilities): the Overview's row counts them. */
   connectors?: number
@@ -46,6 +48,7 @@ export function agentCapabilityCounts({
       schedules: jobs?.length
     },
     tools: toolSummary,
+    actions: tools && { on: tools.filter(toolset => toolset.enabled).length, total: tools.length },
     skills: skillsOn,
     connectors
   }

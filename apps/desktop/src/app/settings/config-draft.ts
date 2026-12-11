@@ -20,24 +20,26 @@ export interface ConfigSettingsDraft {
   /** Explicit removals not yet saved. Only these become `unset`: a key a snapshot merely lacks
    *  (an import that leaves a block out) stays on disk, as the merge keeps it. */
   removals: DraftRemoval[]
-  /** Keys the backend wrote itself (the STT provider pick). A save whose snapshot is no newer than
-   *  the write and still holds the value it replaced carries the written value instead; a later
-   *  choice the user made for that key stays theirs. */
-  backendWrites: BackendWrite[]
+  /** Values the backend is writing itself (the STT provider pick), in the order they were chosen.
+   *  The draft and baseline show each one from the moment it is chosen, and every saved baseline
+   *  keeps it until its write resolves, so a save queued around a pick never re-sends what the
+   *  pick replaced and the last choice of a key is the one that stays. */
+  backendPicks: BackendPick[]
   queue: Promise<void>
-}
-
-export interface BackendWrite {
-  path: readonly string[]
-  value: unknown
-  /** The draft's value for *path* when the write was asked for: what a stale snapshot still holds. */
-  previous: unknown
-  /** The draft version current when the write landed. */
-  version: number
 }
 
 /** Same config value (plain JSON data). */
 export const sameConfigValue = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+export interface BackendPick {
+  path: readonly string[]
+  value: unknown
+}
+
+/** *config* with every in-flight backend pick applied, latest last. */
+export function withBackendPicks(config: HermesConfigRecord, picks: readonly BackendPick[]): HermesConfigRecord {
+  return picks.reduce((next, pick) => withEntry(next, pick.path, pick.value), config)
+}
 
 /** The owner route retains one editor draft when its presentation changes. */
 export const ConfigSettingsDraftContext = createContext<RefObject<ConfigSettingsDraft | null> | null>(null)
@@ -85,19 +87,13 @@ export async function saveDraftSnapshot(
   const asked = pending.removals.filter(removal => removal.version <= v)
   const unset = [...new Map(asked.map(removal => [JSON.stringify(removal.path), [...removal.path]])).values()]
 
-  // A snapshot taken before a backend write landed still holds the superseded value; diffing it
-  // against the post-write baseline would send that value back.
-  const committed = pending.backendWrites
-    .filter(write => write.version >= v && sameConfigValue(entryAt(snapshot, write.path)?.value, write.previous))
-    .reduce((next, write) => withEntry(next, write.path, write.value), snapshot)
-
   const patch = unset.reduce(
     (next, path) => {
-      const recreated = entryAt(committed, path)
+      const recreated = entryAt(snapshot, path)
 
       return recreated ? withEntry(next, path, recreated.value) : next
     },
-    diffConfig(pending.baseline, committed)
+    diffConfig(pending.baseline, snapshot)
   )
 
   const result = await saveHermesConfig(patch, pending.writeScope, { unset })
@@ -109,9 +105,8 @@ export async function saveDraftSnapshot(
   // The saved snapshot becomes the new baseline, so the next autosave diffs against what's
   // actually on disk instead of the page-load (or last-baseline) copy — otherwise reverting a
   // field to its pre-save value diffs to nothing and the revert never reaches disk.
-  pending.baseline = committed
+  pending.baseline = withBackendPicks(snapshot, pending.backendPicks)
   pending.savedVersion = v
-  pending.backendWrites = pending.backendWrites.filter(write => write.version > v)
   pending.removals = pending.removals.filter(removal => removal.version > v)
 
   return patch

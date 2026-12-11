@@ -43,7 +43,13 @@ import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
-import { type ConfigSettingsDraft, ConfigSettingsDraftContext, sameConfigValue, saveDraftSnapshot } from './config-draft'
+import {
+  type BackendPick,
+  type ConfigSettingsDraft,
+  ConfigSettingsDraftContext,
+  sameConfigValue,
+  saveDraftSnapshot
+} from './config-draft'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -509,7 +515,7 @@ function ConfigSettingsInner({
         version: 0,
         savedVersion: 0,
         removals: [],
-        backendWrites: [],
+        backendPicks: [],
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
@@ -531,7 +537,8 @@ function ConfigSettingsInner({
       return
     }
 
-    if (pending.version !== pending.savedVersion || pending.removals.length > 0) {
+    // An in-flight backend pick is a pending edit too: a refetch must not paint it away.
+    if (pending.version !== pending.savedVersion || pending.removals.length > 0 || pending.backendPicks.length > 0) {
       return
     }
 
@@ -872,10 +879,10 @@ function ConfigSettingsInner({
   // The agent whose backend answers what a row can do (host probes, removals).
   const hostScope = () => writeScope ?? requestScope
 
-  // A field the backend writes itself (the STT provider pick runs `hermes tools`' selection) joins
-  // the autosave queue: an older save still in flight would otherwise cache its snapshot after the
-  // pick and paint the previous value back. Draft and baseline both take the value afterwards, so
-  // the page shows it and never re-sends it.
+  // A field the backend writes itself (the STT provider pick runs `hermes tools`' selection). The
+  // draft and baseline take the value the moment it is chosen, so later edits and saves are
+  // ordered after it and never re-send what it replaced; the write joins the autosave queue, and
+  // a failed write rolls the field back unless a newer choice replaced it meanwhile.
   const runBackendWrite = (key: string, value: unknown, write: () => Promise<unknown>) => {
     const pending = draft.current
 
@@ -883,23 +890,41 @@ function ConfigSettingsInner({
       return write()
     }
 
-    const previous = getNested(pending.config, key)
+    const path = key.split('.')
+    const pick = { path, value }
+    const before = { baseline: getNested(pending.baseline, key), config: getNested(pending.config, key) }
+    const samePath = (other: BackendPick) => other.path.join('.') === key
 
-    const run = pending.queue.then(async () => {
-      await write()
-      await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
-      // A save whose snapshot was taken while this write was in flight is queued behind it.
-      pending.backendWrites.push({ path: key.split('.'), previous, value, version: pending.version })
-      pending.baseline = setNested(pending.baseline, key, value)
+    pending.backendPicks.push(pick)
+    pending.baseline = setNested(pending.baseline, key, value)
+    pending.config = setNested(pending.config, key, value)
+    setConfig(pending.config)
 
-      // A choice the user made for this key while the write ran is newer: it stays in the draft.
-      if (sameConfigValue(getNested(pending.config, key), previous)) {
-        pending.config = setNested(pending.config, key, value)
-      }
+    const run = pending.queue
+      .then(write)
+      .then(
+        () => {
+          pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
+        },
+        (err: unknown) => {
+          pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
 
-      hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
-      setConfig(pending.config)
-    })
+          if (!pending.backendPicks.some(samePath)) {
+            pending.baseline = setNested(pending.baseline, key, before.baseline)
+
+            if (sameConfigValue(getNested(pending.config, key), value)) {
+              pending.config = setNested(pending.config, key, before.config)
+            }
+          }
+
+          throw err
+        }
+      )
+      .finally(async () => {
+        await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
+        hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
+        setConfig(pending.config)
+      })
 
     pending.queue = run.catch(() => undefined)
 

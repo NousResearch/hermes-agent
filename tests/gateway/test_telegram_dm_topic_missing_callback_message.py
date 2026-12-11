@@ -92,6 +92,31 @@ async def test_message_less_taps_from_another_user_or_a_group_fail_closed(adapte
     cm.clear_session("sk-g")
 
 
+@pytest.mark.asyncio
+async def test_message_less_exec_approval_tap_resolves_when_the_card_is_not_indexed(adapter, monkeypatch):
+    """A tap whose card the index cannot restore still answers a live approval issued to the tapper's
+    own DM (#167987): the handler binds on ``_approval_state``, not on ``query.message``. An unknown
+    approval id keeps the "already resolved" toast and resolves nothing."""
+    resolved = MagicMock(return_value=1)
+    monkeypatch.setattr("approval.gate.resolve_gateway_approval_card", resolved)
+    session_key = f"agent:main:telegram:dm:{USER}:486133"
+    await adapter.send_exec_approval(str(USER), "rm -rf probe", session_key, request_id="rid-167987")
+    approval_id = next(iter(adapter._approval_state))
+    adapter._dm_prompt_index._messages.clear()  # the reported deployment: the card is not restorable
+
+    tap = _tap(f"ea:once:{approval_id}")
+    await adapter._handle_callback_query(tap, MagicMock())
+
+    resolved.assert_called_once_with(session_key, "once", "rid-167987", actor_id=USER, extra={})
+    tap.callback_query.answer.assert_awaited()
+    assert approval_id not in adapter._approval_state
+
+    unknown = _tap("ea:once:999999")
+    await adapter._handle_callback_query(unknown, MagicMock())
+    resolved.assert_called_once()  # an id this process never issued stays refused
+    unknown.callback_query.answer.assert_awaited()
+
+
 def _native_tap(data, chat_id, message_id):
     """A tap that carries its card: the query edits the card itself."""
     message = SimpleNamespace(chat_id=chat_id, message_id=message_id, message_thread_id=486133, text="Prompt",

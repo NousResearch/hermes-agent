@@ -23,6 +23,16 @@ class ClientSurface(WireEnum):
     voice_live = "voice-live"
 
 
+class ClientOrigin(Params):
+    """Per-message originating client and input modality (persisted in ``display_metadata``)."""
+
+    client_id: str
+    input_kind: str | None = None
+    # Two installs of one app (a phone and a tablet) are different surfaces to the person reading the
+    # marker, so the device label rides the same object and the same delta.
+    device_label: str | None = None
+
+
 class PromptSubmitParams(SessionParams):
     """``text`` is normally a string; the relay / hosted paths may hand a structured (parts list)
     payload, and the busy path renders it. Truncation (rewind / edit / regenerate) needs explicit
@@ -38,6 +48,7 @@ class PromptSubmitParams(SessionParams):
     voice_turn: bool | None = None  # a spoken voice-conversation turn: runs on auxiliary.voice_chat
     # Desktop-generated large-paste preview (first ~1000 chars); TITLE input only, never the model turn.
     title_preview: str | None = None
+    client_origin: ClientOrigin | None = None
     truncate_before_user_ordinal: int | None = None
     truncate_before_row_id: int | None = None
     truncate_before_message_id: str | None = None

@@ -13,7 +13,7 @@ from persistence.core.errors import AuthorityRefusal
 
 HIDDEN = 'hidden'
 _TITLE_PREVIEW_LIMIT = 1000
-_SUBMIT_FIELDS = ('display_kind', 'title_preview')
+_SUBMIT_FIELDS = ('display_kind', 'title_preview', 'client_origin')
 _display_turn: ContextVar[tuple | None] = ContextVar('display_turn', default=None)
 _submission_turn: ContextVar[tuple | None] = ContextVar('submission_turn', default=None)
 
@@ -24,29 +24,45 @@ def submit_display_fields(params):
 
 
 def admit_display(params):
-    """Wire ``display_kind`` / ``title_preview`` -> committed ``display_v1`` (``{}`` when absent).
+    """Wire ``display_kind`` / ``title_preview`` / ``client_origin`` -> committed ``display_v1`` (``{}`` when absent).
 
     Only ``hidden`` is a client-authorable kind; anything else is refused rather than rendered,
     so a typo can never turn machine text into a visible user row."""
+    from agent.client_origin import normalize_wire_origin
+
     kind, preview = params.get('display_kind'), params.get('title_preview')
     if kind is not None and kind != HIDDEN:
         raise AuthorityRefusal('invalid_params')
     if preview is not None and not isinstance(preview, str):
         raise AuthorityRefusal('invalid_params')
+    raw_origin = params.get('client_origin')
+    try:
+        origin = normalize_wire_origin(
+            raw_origin,
+            voice_hint=bool(params.get('voice_turn') or params.get('surface') == 'voice-live'),
+        )
+    except ValueError as exc:
+        raise AuthorityRefusal('invalid_params') from exc
     committed = {}
     if kind:
         committed['kind'] = HIDDEN
     if preview and preview.strip():
         committed['title_preview'] = preview[:_TITLE_PREVIEW_LIMIT]
+    if origin is not None:
+        committed['client_origin'] = origin
     return {'display_v1': committed} if committed else {}
 
 
 def restore_display(committed):
     """A committed ``display_v1`` arriving across a process boundary (managed worker), re-checked by the
     admission validator: only an object admission itself could have committed is accepted."""
-    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview'}:
+    if not isinstance(committed, dict) or not committed or set(committed) - {'kind', 'title_preview', 'client_origin'}:
         raise AuthorityRefusal('invalid_params')
-    wire = {'display_kind': committed.get('kind'), 'title_preview': committed.get('title_preview')}
+    wire = {
+        'display_kind': committed.get('kind'),
+        'title_preview': committed.get('title_preview'),
+        'client_origin': committed.get('client_origin'),
+    }
     if admit_display(wire).get('display_v1') != committed:
         raise AuthorityRefusal('invalid_params')
     return committed
@@ -95,6 +111,9 @@ def worker_display_kwargs():
     """``run_conversation`` persistence kwargs of the managed child's single admitted turn."""
     bound = _display_turn.get()
     committed = bound[1] if bound is not None else {}
+    meta = {
+        **({'title_preview': committed['title_preview']} if committed.get('title_preview') else {}),
+        **({'client_origin': committed['client_origin']} if committed.get('client_origin') else {}),
+    }
     return {**({'persist_user_display_kind': HIDDEN} if committed.get('kind') == HIDDEN else {}),
-            **({'persist_user_display_metadata': {'title_preview': committed['title_preview']}}
-               if committed.get('title_preview') else {})}
+            **({'persist_user_display_metadata': meta} if meta else {})}

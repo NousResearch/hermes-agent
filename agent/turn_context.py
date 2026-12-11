@@ -692,7 +692,24 @@ _PER_TURN_RESET_STATE: tuple[tuple[str, Any], ...] = (
     ("_run_budget_wrapup_injected", False), ("_verification_stop_nudges", 0),
     ("_pre_verify_nudges", 0), ("_lsp_turn_end_notes", 0),
     ("_finite_completion_rounds", 0), ("_finite_completion_timed_out", False), ("_finite_completion_deadline", None),
+    ("_current_turn_origin", None), ("_current_turn_origin_token", None),
 )
+
+
+def _bind_current_turn_origin(agent: Any, messages: Any, current_turn_user_idx: Any) -> None:
+    """Resolve and bind the current turn's client origin on *agent* and the active contextvar."""
+    from agent.client_origin import resolve_current_turn_origin, set_current_turn_origin
+
+    raw_platform = getattr(agent, "platform", None)
+    fallback_platform = (
+        raw_platform
+        if raw_platform not in (None, "", "local", "tui", "cli", "desktop")
+        else None
+    )
+    agent._current_turn_origin = resolve_current_turn_origin(
+        messages, current_turn_user_idx, fallback_platform=fallback_platform
+    )
+    agent._current_turn_origin_token = set_current_turn_origin(agent._current_turn_origin)
 
 
 def _reset_per_turn_agent_state(agent: Any) -> None:
@@ -1402,6 +1419,7 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
+    _bind_current_turn_origin(agent, messages, current_turn_user_idx)
     # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
     # prompt in memory for the whole conversation and would never re-check its skills index.
     stage_skills_index_note(agent, active_system_prompt, messages)
@@ -1612,6 +1630,10 @@ def build_api_messages(
         # 'reasoning_details' is shaped by the replay policy above on chat_completions and
         # left intact for the native adapters (anthropic/bedrock rebuild signed blocks from it).
         api_messages.append(api_msg)
+
+    from agent.client_origin import apply_client_origin_markers
+
+    apply_client_origin_markers(canonical_messages, api_messages)
 
     # Rows rebuilt from the session DB carry ``[screenshot]`` lines: re-attach the newest retained
     # images on this wire copy (vision.replay_recent_images; native image input only).

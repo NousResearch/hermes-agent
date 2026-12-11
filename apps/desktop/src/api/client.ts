@@ -23,9 +23,12 @@ import {
   canonicalProfile,
   canonicalPromptParams,
   canonicalSessionKey,
+  isUnsupportedClientOriginError,
   openGatewaySocket,
   recordCanonicalOwner,
-  splitRewindSubmit
+  splitRewindSubmit,
+  stripUnsupportedClientOrigin,
+  withDefaultDesktopOrigin
 } from './canonical-protocol'
 import { DialReadiness, GATEWAY_NOT_CONNECTED_MESSAGE, remainingRequestBudget } from './dial-readiness'
 
@@ -143,6 +146,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
   /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
   private readonly dialTarget: () => GatewayDialTarget | null
   private nativeDial = false
+  private clientOriginUnsupported = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
   private readonly promptHandlers = new Set<ServerRequestHandler>()
@@ -605,12 +609,42 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return params
   }
 
-  override async request<T>(
-    method: string,
-    params: Record<string, unknown> = {},
-    timeoutMs?: number,
+  private applyClientOrigin(method: string, params: Record<string, unknown>): Record<string, unknown> {
+    if (this.clientOriginUnsupported) {
+      if ((method === 'prompt.submit' || method === 'prompt.replace_queued') && 'client_origin' in params) {
+        const { client_origin: _dropped, ...withoutOrigin } = params
+
+        return withoutOrigin
+      }
+
+      return params
+    }
+
+    return withDefaultDesktopOrigin(method, params)
+  }
+
+  private async requestWithOriginFallback<T>(
+    wireMethod: string,
+    params: Record<string, unknown>,
+    deadline: number,
     signal?: AbortSignal
   ): Promise<T> {
+    try {
+      return await super.request<T>(wireMethod, params, remainingRequestBudget(deadline, signal), signal)
+    } catch (error) {
+      const stripped = stripUnsupportedClientOrigin(params, error)
+
+      if (stripped !== null) {
+        this.clientOriginUnsupported = true
+
+        return super.request<T>(wireMethod, stripped, remainingRequestBudget(deadline, signal), signal)
+      }
+
+      throw error
+    }
+  }
+
+  override async request<T>(method: string, params: Record<string, unknown> = {}, timeoutMs?: number, signal?: AbortSignal): Promise<T> {
     const generation = this.connectionGeneration
     const deadline = requestDeadline(timeoutMs)
 
@@ -622,8 +656,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
       this.requireConnectionGeneration(generation)
     }
 
+    params = this.applyClientOrigin(method, params)
+
     if (!this.canonical) {
-      return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
+      return this.requestWithOriginFallback<T>(method, legacyParams(method, params), deadline, signal)
     }
 
     const redirected = this.canonicalRedirect<T>(method, params, timeoutMs, deadline, signal)
@@ -662,17 +698,14 @@ export class HermesGateway extends JsonRpcGatewayClient {
       let result: T
 
       try {
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+        result = await this.requestWithOriginFallback<T>(wireMethod, prepared, deadline, signal)
       } catch (error) {
-        if (!this.protocol.retryableFence(prepared, error)) {
-          throw error
-        }
-
+        if (!this.protocol.retryableFence(prepared, error)) { throw error }
         // The refusal carried the owner's current fences: one retry at them, never a loop.
         this.protocol.failure(prepared, error)
         this.requireConnectionGeneration(generation)
         prepared = this.protocol.prepare(method, params)
-        result = await super.request<T>(wireMethod, prepared, remainingRequestBudget(deadline, signal), signal)
+        result = await this.requestWithOriginFallback<T>(wireMethod, prepared, deadline, signal)
       }
 
       this.requireConnectionGeneration(generation)

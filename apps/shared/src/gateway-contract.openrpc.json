@@ -10240,6 +10240,17 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "client_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           }
         },
         "required": [
@@ -12259,6 +12270,17 @@
             "default": null,
             "title": "Title Preview"
           },
+          "client_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
           "turn_author": {
             "anyOf": [
               {
@@ -13061,6 +13083,45 @@
           }
         },
         "title": "ClientHelloParams",
+        "type": "object"
+      },
+      "ClientOrigin": {
+        "additionalProperties": false,
+        "description": "Per-message originating client and input modality (persisted in ``display_metadata``).",
+        "properties": {
+          "client_id": {
+            "title": "Client Id",
+            "type": "string"
+          },
+          "input_kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Input Kind"
+          },
+          "device_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Device Label"
+          }
+        },
+        "required": [
+          "client_id"
+        ],
+        "title": "ClientOrigin",
         "type": "object"
       },
       "ClipboardPasteParams": {
@@ -32647,7 +32708,6 @@
         "type": "object"
       },
       "ProfileCreateReceipt": {
-        "additionalProperties": false,
         "description": "What ``hermes profile create`` prints about a new profile, read on the machine (and in the\nprofile scope) that made it: built after a local create, or sent by the gateway that made it\n(``profiles.create`` with ``report``). The contract uses this type itself; a stdlib dataclass, so a\nlocal create never loads pydantic. A client treats a receipt missing a field, or with a wrong type,\nas an unknown outcome.",
         "properties": {
           "path": {
@@ -36237,6 +36297,17 @@
             ],
             "default": null,
             "title": "Title Preview"
+          },
+          "client_origin": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ClientOrigin"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "truncate_before_user_ordinal": {
             "anyOf": [

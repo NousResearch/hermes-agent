@@ -326,10 +326,16 @@ def _producer_card(event: Any) -> dict:
 
 def display_metadata_for_event(event: Any) -> dict:
     """``{"display_text": ...}`` for an internal event whose producer named an async-result card, plus the
-    ``title_preview`` (titler-only) a canonical admission committed for this exact event."""
+    ``title_preview`` / ``client_origin`` a canonical admission committed for this exact event."""
     from gateway.session_display import admission_display
-    preview = admission_display(event).get("title_preview")
-    return {**_producer_card(event), **({"title_preview": preview} if preview else {})}
+    admitted = admission_display(event)
+    preview = admitted.get("title_preview")
+    origin = admitted.get("client_origin")
+    return {
+        **_producer_card(event),
+        **({"title_preview": preview} if preview else {}),
+        **({"client_origin": origin} if origin else {}),
+    }
 
 
 def persisted_user_metadata_for_event(event: Any) -> dict:
@@ -337,6 +343,37 @@ def persisted_user_metadata_for_event(event: Any) -> dict:
     ``submission_id``, which lets a client match a send whose ack it never received to its stored row."""
     from gateway.session_display import admission_submission
     return {**display_metadata_for_event(event), **admission_submission(event)}
+
+
+def _platform_client_origin_metadata(
+    source: Any, event: Any, existing: Optional[dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Stamp server-inferred ``client_origin`` for non-local messaging adapters when absent."""
+    from agent.client_origin import CLIENT_ORIGIN_KEY, normalize_wire_origin
+    from gateway.config import Platform
+
+    if event is None or getattr(source, "platform", None) == Platform.LOCAL or getattr(event, "internal", False):
+        return {}
+    if isinstance(existing, dict) and CLIENT_ORIGIN_KEY in existing:
+        return {}
+    msg_type = getattr(event, "message_type", None)
+    is_voice = str(getattr(msg_type, "value", msg_type) or "").lower() == "voice"
+    platform_val = getattr(getattr(source, "platform", None), "value", None)
+    if not isinstance(platform_val, str) or not platform_val:
+        return {}
+    try:
+        origin = normalize_wire_origin(
+            {"client_id": platform_val, "input_kind": "voice" if is_voice else "text"}
+        )
+    except ValueError:
+        return {}
+    return {CLIENT_ORIGIN_KEY: origin} if origin is not None else {}
+
+
+def with_platform_client_origin(source: Any, event: Any, meta: dict[str, Any]) -> dict[str, Any]:
+    """Return *meta* augmented with platform-inferred ``client_origin`` when applicable."""
+    extra = _platform_client_origin_metadata(source, event, meta)
+    return {**meta, **extra} if extra else meta
 
 
 def is_machinery_display_kind(display_kind: Any) -> bool:

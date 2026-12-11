@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 
+import { desktopClientOrigin } from '@/api/canonical-protocol'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
@@ -774,7 +775,12 @@ export function useSessionTileDelegate({
         await withSessionNotFoundResume(
           runtimeId,
           storedSessionId,
-          liveId => routedRequest('prompt.submit', { session_id: liveId, text }, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS),
+          liveId =>
+            routedRequest(
+              'prompt.submit',
+              { session_id: liveId, text, client_origin: desktopClientOrigin() },
+              PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
+            ),
           {
             requestGateway: routedRequest,
             onRecovered: recoveredId => {

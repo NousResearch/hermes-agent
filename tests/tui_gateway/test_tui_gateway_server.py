@@ -10245,3 +10245,29 @@ def _setup_make_agent_mocks(monkeypatch, cfg):
 # personality prompts mangled to \uXXXX escapes. These tests pin the
 # user-visible behavior of the comment-preserving replacement so we don't
 # regress.
+
+
+# ---------------------------------------------------------------------------
+# _session_info system_prompt omission
+# ---------------------------------------------------------------------------
+# The transport type declares system_prompt optional, so an absent/empty
+# prompt must be omitted from the payload rather than sent as "".
+
+
+def test_session_info_omits_empty_system_prompt():
+    for cached in ("", None):
+        agent = types.SimpleNamespace(tools=[], model="", provider="", _cached_system_prompt=cached)
+        info = server._session_info(agent, {"session_key": "k", "history": []})
+        assert "system_prompt" not in info
+
+
+def test_session_info_omits_system_prompt_when_attribute_missing():
+    agent = types.SimpleNamespace(tools=[], model="", provider="")
+    info = server._session_info(agent, {"session_key": "k", "history": []})
+    assert "system_prompt" not in info
+
+
+def test_session_info_includes_non_empty_system_prompt():
+    agent = types.SimpleNamespace(tools=[], model="", provider="", _cached_system_prompt="You are helpful.")
+    info = server._session_info(agent, {"session_key": "k", "history": []})
+    assert info["system_prompt"] == "You are helpful."

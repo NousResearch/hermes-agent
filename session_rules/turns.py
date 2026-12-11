@@ -1819,6 +1819,11 @@ _AUTO_LOAD_SUFFIX_RE = re.compile(r'" skill is auto-loaded\. Follow its instruct
 _SKILL_DIR_NOTE_END = "then run them with the terminal tool using the absolute path."
 _AUTO_LOAD_HEADER_RE = re.compile(re.escape(_AUTO_LOAD_PREFIX) + r'([^"]*)' + _AUTO_LOAD_SUFFIX_RE.pattern)
 
+# gateway/session.py ``label_shared_sender``: a session shared across participants prefixes the
+# whole turn, skill scaffold included, with ``[Name] `` (Slack: ``[Name | Slack user <@U…>] ``).
+# ``tag_safe_display_name`` leaves no bracket, pipe or control character in the name.
+_SHARED_SENDER_LABEL_RE = re.compile(r"\[[^\[\]|\x00-\x1f]*(?: \| Slack user <@[^\s<>\[\]|]+>)?\] ")
+
 
 # Marks where a preview query joined the head and tail of a long scaffolded
 # message; ``describe_skill_invocation`` cuts there rather than show the body.
@@ -1829,9 +1834,24 @@ def extract_user_instruction_from_skill_message(content: Any) -> Optional[str]:
     """Recover the user's instruction from a slash-skill-expanded or gateway
     auto-load turn: the string unchanged when it is NOT scaffolding, the
     extracted instruction when the scaffolding carried one, or ``None`` for a
-    bare ``/skill`` invocation."""
+    bare ``/skill`` invocation. A shared session's ``[Name] `` sender label in
+    front of the scaffolding is kept on the instruction: it says who spoke."""
     if not isinstance(content, str):
         return None
+    instruction = _unwrap_skill_scaffold(content)
+    # Unlabeled scaffolding first: a header flattened onto one line (previews) also reads as a label.
+    if instruction is not content or (label := _SHARED_SENDER_LABEL_RE.match(content)) is None:
+        return instruction
+    body = content[label.end():]
+    instruction = _unwrap_skill_scaffold(body)
+    if instruction is body:
+        return content
+    return label.group() + instruction if instruction else None
+
+
+def _unwrap_skill_scaffold(content: str) -> Optional[str]:
+    """``extract_user_instruction_from_skill_message`` for an unlabeled turn: *content* itself
+    when it is not scaffolding."""
     if _AUTO_LOAD_HEADER_RE.match(content):
         # Gateway auto-load scaffolding wraps the user's typed text in the same
         # model-facing turn as the loaded skill bodies; keep only the typed text.

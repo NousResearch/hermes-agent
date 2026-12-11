@@ -139,6 +139,25 @@ class TestMemoryManagerStripsScaffolding:
         assert provider.queued == expected
         assert provider.synced == expected
 
+    def test_shared_session_label_kept_and_skill_bodies_dropped(self):
+        """A shared session labels the whole auto-load turn with its sender (#168315)."""
+        label = "[Alice | Slack user <@U07ALICE>] "
+        scaffold = "".join(
+            f'[IMPORTANT: The "{name}" skill is auto-loaded. Follow its instructions for this session.]\n'
+            f"{name} body.\n[Skill directory: /skills/{name}]\nResolve paths, {_SKILL_DIR_NOTE_END}\n\n"
+            for name in ("example", "another")
+        )
+        mgr, provider = _manager_with_recorder()
+        mgr.prefetch_all(label + scaffold + "what did we decide?")
+        mgr.queue_prefetch_all(label + scaffold + "what did we decide?")
+        mgr.sync_all(label + scaffold + "what did we decide?", "Checking.")
+        mgr.sync_all(label + scaffold, "Ready.")
+        mgr.flush_pending(timeout=5.0)
+        expected = [label + "what did we decide?"]
+        assert provider.prefetched == expected
+        assert provider.queued == expected
+        assert provider.synced == expected
+
     def test_sync_all_skips_bare_skill(self):
         mgr, provider = _manager_with_recorder()
         mgr.sync_all(_BARE_SKILL_TURN, "Done.")

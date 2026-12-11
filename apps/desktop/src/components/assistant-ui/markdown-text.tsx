@@ -46,6 +46,7 @@ import { parseMarkdownIntoBlocksCached } from '@/lib/markdown-blocks'
 import { preprocessMarkdown } from '@/lib/markdown-preprocess'
 import {
   isBlockedRemoteFileMediaPath,
+  isEligibleChatPreviewTarget,
   isFileMediaPath,
   isMarkdownDocumentPath,
   mediaImagePathFromMarkdownHref,
@@ -54,10 +55,12 @@ import {
   mediaPathFromMarkdownHref,
   validImageDimensions
 } from '@/lib/media'
-import { previewTargetFromMarkdownHref } from '@/lib/preview-targets'
+import { previewTargetFromMarkdownHref, trimAsciiSpaces } from '@/lib/preview-targets'
+import { remarkChatFileLinks } from '@/lib/remark-chat-file-links'
 import { remarkSoftBreaks } from '@/lib/remark-soft-breaks'
 import { remarkWrittenListNumbers } from '@/lib/remark-written-list-numbers'
 import { sessionRefFromMarkdownHref } from '@/lib/session-refs'
+import { DESKTOP_REHYPE_PLUGINS } from '@/lib/streamdown-rehype'
 import { TOOL_MEDIA_RENDERER_AREA } from '@/lib/tool-media-renderers'
 import { remarkTranscriptDirectives } from '@/lib/transcript-directives'
 import { cn } from '@/lib/utils'
@@ -121,8 +124,19 @@ function useCodePlugin(): CodePlugin | null {
   return plugin
 }
 
-const REMARK_PLUGINS = [
+type RemarkPluginsList = NonNullable<ComponentProps<typeof StreamdownTextPrimitive>['remarkPlugins']>
+
+const REMARK_PLUGINS: RemarkPluginsList = [
   ...Object.values(defaultRemarkPlugins),
+  remarkChatFileLinks,
+  remarkTranscriptDirectives,
+  remarkSoftBreaks,
+  remarkWrittenListNumbers
+]
+
+const REMARK_PLUGINS_NO_RELATIVE: RemarkPluginsList = [
+  ...Object.values(defaultRemarkPlugins),
+  [remarkChatFileLinks, { relative: false }],
   remarkTranscriptDirectives,
   remarkSoftBreaks,
   remarkWrittenListNumbers
@@ -257,16 +271,41 @@ function trackedLinkPreview({ children, className, props, target, text }: Tracke
   return null
 }
 
-function renderInternalMarkdownLink(href: string | undefined, children: ReactNode): ReactNode | null {
+function renderInternalMarkdownLink(
+  href: string | undefined,
+  children: ReactNode,
+  allowRelativeFileLinks: boolean
+): ReactNode | null {
   const mediaImagePath = mediaImagePathFromMarkdownHref(href)
 
   if (mediaImagePath) {
-    return <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
+    return isBlockedRemoteFileMediaPath(mediaImagePath) ? (
+      <span>{children}</span>
+    ) : (
+      <MarkdownImage alt={childrenToText(children) || mediaName(mediaImagePath)} src={mediaImagePath} />
+    )
   }
 
   const mediaPath = mediaPathFromMarkdownHref(href)
 
+  // An empty or undecodable `#media:` target names nothing to open.
+  if (!mediaPath && href?.startsWith('#media:')) {
+    return <span>{children}</span>
+  }
+
   if (mediaPath) {
+    // No owning session means no cwd, and no session to open a file through,
+    // so the `#preview/` rule applies unchanged: only a web URL or a verified
+    // local absolute path may render. Anything else would resolve against the
+    // foreground session. The validator trims ASCII spaces and the loaders do
+    // not, so a padded target is not the path that was validated.
+    if (
+      !allowRelativeFileLinks &&
+      (mediaPath !== trimAsciiSpaces(mediaPath) || !isEligibleChatPreviewTarget(mediaPath, { allowRelative: false }))
+    ) {
+      return <span>{children}</span>
+    }
+
     // A delivered markdown document is renderable content, not an opaque
     // download: route it to the preview rail (which renders .md with a
     // rendered/source toggle) instead of the download-link fallback that
@@ -277,9 +316,11 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
     // "Open <name>" anchor). Route through the preview pipeline instead —
     // the same file card + "Open preview" the bare-path markdown-link
     // branch below produces — so MEDIA: uniformly delivers the richest
-    // rendering for every file type.
+    // rendering for every file type. Keep blocked remote/UNC targets on
+    // MediaAttachment's explicit click-to-open link without auto-statting.
     const builtIn =
-      isMarkdownDocumentPath(mediaPath) || mediaKind(mediaPath) === 'file' ? (
+      !isBlockedRemoteFileMediaPath(mediaPath) &&
+      (isMarkdownDocumentPath(mediaPath) || mediaKind(mediaPath) === 'file') ? (
         <PreviewAttachment target={mediaPath} />
       ) : (
         <MediaAttachment path={mediaPath} />
@@ -292,7 +333,11 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
   const previewTarget = previewTargetFromMarkdownHref(href)
 
   if (previewTarget) {
-    return <PreviewAttachment target={previewTarget} />
+    return isEligibleChatPreviewTarget(previewTarget, { allowRelative: allowRelativeFileLinks }) ? (
+      <PreviewAttachment target={previewTarget} />
+    ) : (
+      <span>{children}</span>
+    )
   }
 
   const sessionRef = sessionRefFromMarkdownHref(href)
@@ -300,8 +345,11 @@ function renderInternalMarkdownLink(href: string | undefined, children: ReactNod
   return sessionRef ? <SessionRefLink value={sessionRef} /> : null
 }
 
-function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a'>) {
-  const internalLink = renderInternalMarkdownLink(href, children)
+function renderMarkdownLink(
+  { children, className, href, ...props }: ComponentProps<'a'>,
+  allowRelativeFileLinks: boolean
+) {
+  const internalLink = renderInternalMarkdownLink(href, children, allowRelativeFileLinks)
 
   if (internalLink) {
     return internalLink
@@ -319,6 +367,10 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
     // remote fetches it over the authenticated /api/fs bridge), so the same
     // transcript works from every machine that opens it. Media extensions
     // keep their richer inline player.
+    if (href && !href.startsWith('#') && isBlockedRemoteFileMediaPath(href)) {
+      return <span>{children}</span>
+    }
+
     const fileHref = href && !href.startsWith('#') && isFileMediaPath(href) ? href : null
 
     if (fileHref) {
@@ -376,6 +428,14 @@ function MarkdownLink({ children, className, href, ...props }: ComponentProps<'a
   return (
     <PrettyLink className={cn('wrap-anywhere', className)} fallbackLabel={fallbackLabel} href={target} {...props} />
   )
+}
+
+function MarkdownLink(props: ComponentProps<'a'>) {
+  return renderMarkdownLink(props, true)
+}
+
+function MarkdownLinkNoRelative(props: ComponentProps<'a'>) {
+  return renderMarkdownLink(props, false)
 }
 
 // Generated/inline media often arrives as image markdown — `![clip](clip.mp4)`.
@@ -508,6 +568,9 @@ interface MarkdownTextSurfaceProps {
   /** Disable artifact-card promotion for fenced blocks (reasoning text — a
    *  model's scratchpad draft must not register artifact versions). */
   disableArtifacts?: boolean
+  /** Disable workspace-relative file-link previews (`docs/guide.md`) when
+   *  rendering outside an owning session view (such as Bot Mode group rooms). */
+  allowRelativeFileLinks?: boolean
   /** Foreign history must not load images or mount live transcript directives. */
   previewOnly?: boolean
   /** Re-render the direct text nodes of paragraph-level containers (p / li /
@@ -689,6 +752,7 @@ function MarkdownCodeBlock({ artifacts, previewOnly, ...props }: MarkdownCodeBlo
 }
 
 function MarkdownTextSurface({
+  allowRelativeFileLinks,
   containerClassName,
   containerProps,
   decorateText,
@@ -722,6 +786,8 @@ function MarkdownTextSurface({
   const code = useCodePlugin()
   const plugins = useMemo(() => (code ? { math: mathPlugin, code } : { math: mathPlugin }), [code])
 
+  const allowRelative = !previewOnly && allowRelativeFileLinks !== false
+  const remarkPlugins = allowRelative ? REMARK_PLUGINS : REMARK_PLUGINS_NO_RELATIVE
   const components = useMemo(
     () =>
       ({
@@ -745,7 +811,7 @@ function MarkdownTextSurface({
               {decorateText ? decorateText(children) : children}
             </MarkdownParagraph>
           ),
-        a: previewOnly ? PreviewOnlyMarkdownLink : MarkdownLink,
+        a: previewOnly ? PreviewOnlyMarkdownLink : allowRelative ? MarkdownLink : MarkdownLinkNoRelative,
         // Inline code must not vote when an ancestor resolves `dir="auto"`
         // (HTML's algorithm skips descendants that carry their own dir),
         // mirroring the CSS isolate that already keeps it out of the
@@ -823,7 +889,7 @@ function MarkdownTextSurface({
           />
         )
       }) as StreamdownTextComponents,
-    [boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
+    [allowRelative, boxDir, decorateText, disableArtifacts, previewOnly, scratchpad]
   )
 
   if (text.length > MAX_MARKDOWN_CHARS) {
@@ -872,7 +938,8 @@ function MarkdownTextSurface({
             }
             plugins={plugins}
             preprocess={preprocessWithTailRepair}
-            remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={DESKTOP_REHYPE_PLUGINS}
+            remarkPlugins={remarkPlugins}
           />
         </TextMessagePartProvider>
       </MarkdownStreamingContext>
@@ -906,6 +973,7 @@ export function MessageTextContent({
 }: Pick<MarkdownTextSurfaceProps, 'decorateText' | 'previewOnly'> & { media?: boolean; text: string }) {
   return (
     <MarkdownTextContent
+      allowRelativeFileLinks={false}
       decorateText={decorateText}
       disableArtifacts
       isRunning={false}

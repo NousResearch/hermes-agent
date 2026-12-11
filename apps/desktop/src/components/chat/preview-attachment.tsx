@@ -3,25 +3,33 @@ import { useEffect, useRef, useState } from 'react'
 
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
-import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { type DesktopFsSessionScope, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
-import { downloadGatewayMediaFile } from '@/lib/media'
+import { downloadGatewayMediaFile, isBlockedRemoteFileMediaPath } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
 import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
+import { $connection } from '@/store/session'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import { knownOwnerForSession, ownerConnectionMode, previewScopeForRuntime } from '@/store/session-states'
 
 /** What the Electron main process said about this target's LOCAL filesystem
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
  * Download, and a bridge-less dev server can't classify. */
 type LocalTargetState = { path: string; type: 'directory' | 'file' } | { type: 'missing' } | null
 
-async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Promise<LocalTargetState> {
+async function classifyLocalTarget(
+  rawTarget: string,
+  cwd?: string | null,
+  scope?: DesktopFsSessionScope
+): Promise<LocalTargetState> {
   const bridge = window.hermesDesktop
 
   // Only the Electron host's filesystem is knowable here; a remote backend's
   // paths are not on this machine, so they keep the gateway-backed actions.
-  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode()) {
+  // Never auto-stat remote UNC/SMB or remote-host file:// paths on render.
+  if (!bridge?.normalizePreviewTarget || isDesktopFsRemoteMode(scope) || isBlockedRemoteFileMediaPath(rawTarget)) {
     return null
   }
 
@@ -46,15 +54,54 @@ async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Prom
   return null
 }
 
+interface PreviewOwnerContext {
+  ownerConnectionId?: string
+  ownerMode: 'local' | 'remote' | null
+  ownerProfile?: string
+}
+
+function resolvePreviewOwnerContext(ownerStoredId: null | string, runtimeId: null | string): PreviewOwnerContext {
+  const ownerLookupId =
+    runtimeId && knownOwnerForSession(runtimeId) ? runtimeId : ownerStoredId || runtimeId || undefined
+  const ownerScope = ownerLookupId ? knownOwnerForSession(ownerLookupId) : undefined
+  const ownerProfile = ownerLookupId && ownerScope ? previewScopeForRuntime(ownerLookupId) : undefined
+  const ownerConnectionId = ownerScope && typeof ownerScope === 'object' ? ownerScope.connectionId : undefined
+  const ownerMode = ownerScope ? ownerConnectionMode(ownerScope) : null
+
+  return { ownerConnectionId, ownerMode, ownerProfile }
+}
+
+function buildPreviewFsScope(owner: PreviewOwnerContext, sessionId: string): DesktopFsSessionScope {
+  const scopeOwner =
+    owner.ownerConnectionId || owner.ownerMode || owner.ownerProfile
+      ? {
+          ...(owner.ownerConnectionId ? { connectionId: owner.ownerConnectionId } : {}),
+          ...(owner.ownerMode ? { mode: owner.ownerMode } : {}),
+          ...(owner.ownerProfile ? { profile: owner.ownerProfile } : {})
+        }
+      : undefined
+
+  return {
+    ...(scopeOwner ? { owner: scopeOwner } : {}),
+    ...(sessionId ? { sessionId } : {})
+  }
+}
+
 export function PreviewAttachment({ target }: { target: string }) {
   const { t } = useI18n()
-  // This link lives in one session's transcript; resolve it against THAT
-  // session's cwd, not the primary chat's.
+  // This link lives in one session's transcript; resolve and open it against
+  // THAT session's cwd and owner scope, not whichever session happens to hold
+  // focus (#166225).
   const view = useSessionView()
   const cwd = useStore(view.$cwd)
   const storedId = useStore(view.$storedId)
+  const transcriptStoredId = useStore(view.$transcriptStoredId)
   const runtimeId = useStore(view.$runtimeId)
-  const sessionId = storedId || runtimeId || ''
+  const ownerStoredId = transcriptStoredId || storedId || null
+  const sessionId = ownerStoredId || runtimeId || ''
+  const connection = useStore($connection)
+  const focusedStoredId = useStore($focusedStoredSessionId)
+  const focusedIsTile = useStore($focusedSessionIsTile)
   const openSources = useStore($previewTabSources)
   const [opening, setOpening] = useState(false)
   const [downloading, setDownloading] = useState(false)
@@ -65,7 +112,11 @@ export function PreviewAttachment({ target }: { target: string }) {
   const requestTokenRef = useRef(0)
   const targetRef = useRef(target)
   const name = previewName(target)
-  const isActive = openSources.includes(target)
+  const isFocusedSession =
+    ownerStoredId !== null
+      ? ownerStoredId === focusedStoredId && (view.kind === 'tile') === focusedIsTile
+      : view.kind === 'primary' && !focusedIsTile && focusedStoredId === null
+  const isActive = isFocusedSession && openSources.includes(target)
 
   cwdRef.current = cwd
   targetRef.current = target
@@ -84,15 +135,16 @@ export function PreviewAttachment({ target }: { target: string }) {
   useEffect(() => {
     requestTokenRef.current += 1
     setOpening(false)
-  }, [cwd, target])
+  }, [cwd, ownerStoredId, runtimeId, target])
 
   // Classify the target against the local filesystem so the card offers the
   // native action instead of a Download this machine already has (#101683).
   useEffect(() => {
     let current = true
     setLocalTarget(null)
+    const fsScope = buildPreviewFsScope(resolvePreviewOwnerContext(ownerStoredId, runtimeId), sessionId)
 
-    void classifyLocalTarget(target, cwd).then(state => {
+    void classifyLocalTarget(target, cwd, fsScope).then(state => {
       if (current) {
         setLocalTarget(state)
       }
@@ -101,7 +153,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     return () => {
       current = false
     }
-  }, [cwd, target])
+  }, [connection?.mode, cwd, ownerStoredId, runtimeId, sessionId, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {
@@ -157,11 +209,19 @@ export function PreviewAttachment({ target }: { target: string }) {
     const requestToken = ++requestTokenRef.current
     const requestTarget = target
     const requestCwd = cwd
+    const requestOwnerStoredId = ownerStoredId
+    const requestRuntimeId = runtimeId
+    const requestSessionId = sessionId
 
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
+      const ownerContext = resolvePreviewOwnerContext(requestOwnerStoredId, requestRuntimeId)
+      const preview = await normalizeOrLocalPreviewTarget(
+        requestTarget,
+        requestCwd || undefined,
+        buildPreviewFsScope(ownerContext, requestSessionId)
+      )
 
       if (
         !mountedRef.current ||
@@ -176,7 +236,13 @@ export function PreviewAttachment({ target }: { target: string }) {
         throw new Error(`Could not open preview target: ${requestTarget}`)
       }
 
-      openPreview(preview)
+      openPreview(
+        preview,
+        requestOwnerStoredId,
+        requestRuntimeId,
+        ownerContext.ownerProfile,
+        ownerContext.ownerConnectionId ?? null
+      )
     } catch (error) {
       if (
         !mountedRef.current ||

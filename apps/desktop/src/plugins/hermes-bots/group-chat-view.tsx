@@ -1525,7 +1525,12 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           data-slot="group-chat-message-content"
         >
           {MessageTextContent ? (
-            <MessageTextContent decorateText={mentionText} media={!member?.remoteSource} text={entry.text} />
+            <MessageTextContent
+              decorateText={mentionText}
+              media={!member?.remoteSource}
+              previewOnly={Boolean(member?.remoteSource)}
+              text={entry.text}
+            />
           ) : Streamdown ? (
             <Streamdown components={mentionComponents}>{entry.text}</Streamdown>
           ) : (

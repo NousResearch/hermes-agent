@@ -18,7 +18,7 @@ vi.mock('@/lib/desktop-fs', () => ({
   readDesktopFileText: vi.fn()
 }))
 
-import { normalizeOrLocalPreviewTarget } from './local-preview'
+import { localPreviewTarget, normalizeOrLocalPreviewTarget } from './local-preview'
 
 const previousDesktop = window.hermesDesktop
 
@@ -83,7 +83,48 @@ describe('normalizeOrLocalPreviewTarget non-previewable results', () => {
 
     const fabricated = await normalizeOrLocalPreviewTarget('/srv/reports')
 
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
     expect(fabricated?.kind).toBe('file')
     expect(fabricated?.path).toBe('/srv/reports')
+  })
+
+  it('decodes safe Markdown percent-escapes in localPreviewTarget and rejects encoded separators or controls', () => {
+    expect(localPreviewTarget('docs/quarter%20one.md', '/workspace')?.path).toBe('/workspace/docs/quarter one.md')
+    expect(localPreviewTarget('docs/report%231.md', '/workspace')?.path).toBe('/workspace/docs/report#1.md')
+    expect(localPreviewTarget('docs/caf%C3%A9.md', '/workspace')?.path).toBe('/workspace/docs/café.md')
+    expect(localPreviewTarget('docs/100%_final.md', '/workspace')?.path).toBe('/workspace/docs/100%_final.md')
+
+    for (const bad of [
+      'docs/a%2fb.md',
+      'docs/a%2Fb.md',
+      'docs/a%5cb.md',
+      'docs/a%5Cb.md',
+      'docs/a%00b.md',
+      'docs/a%1fb.md',
+      'docs/a%7fb.md',
+      'docs/%2e%2e/secret.md',
+      'docs/%2e/a.md',
+      'docs/a\nb.md'
+    ]) {
+      expect(localPreviewTarget(bad, '/workspace'), bad).toBeNull()
+    }
+  })
+
+  it('resolves percent-encoded relative paths in remote mode without probing local native IPC', async () => {
+    isDesktopFsRemoteMode.mockReturnValue(true)
+    stubNormalization(null)
+
+    const target = await normalizeOrLocalPreviewTarget('docs/quarter%20one.md', '/srv/repo', {
+      owner: { connectionId: 'vps', mode: 'remote', profile: 'work' },
+      sessionId: 'session-remote'
+    })
+
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
+    expect(isDesktopFsRemoteMode).toHaveBeenCalledWith({
+      owner: { connectionId: 'vps', mode: 'remote', profile: 'work' },
+      sessionId: 'session-remote'
+    })
+    expect(target?.kind).toBe('file')
+    expect(target?.path).toBe('/srv/repo/docs/quarter one.md')
   })
 })

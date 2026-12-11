@@ -3,6 +3,7 @@ import { memo } from 'react'
 import { Streamdown } from 'streamdown'
 
 import { ExternalLink } from '@/lib/external-link'
+import { DESKTOP_REHYPE_PLUGINS } from '@/lib/streamdown-rehype'
 import { cn } from '@/lib/utils'
 
 // Compact markdown renderer for tool detail bodies. Same Streamdown pipeline
@@ -107,7 +108,13 @@ export const CompactMarkdown = memo(function CompactMarkdown({
 }) {
   return (
     <div className={cn('max-w-full text-xs leading-relaxed text-muted-foreground/90 wrap-anywhere', className)}>
-      <Streamdown components={COMPONENTS} controls={false} mode="static" parseIncompleteMarkdown={false}>
+      <Streamdown
+        components={COMPONENTS}
+        controls={false}
+        mode="static"
+        parseIncompleteMarkdown={false}
+        rehypePlugins={DESKTOP_REHYPE_PLUGINS}
+      >
         {text}
       </Streamdown>
     </div>

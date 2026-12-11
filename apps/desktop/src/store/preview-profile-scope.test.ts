@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import type { HermesConnection } from '@/global'
+import { $connection, $selectedStoredSessionId, _resetSessionOwnerHintsForTests } from '@/store/session'
+
+import { $rightRailActiveTabId } from './layout'
 import {
+  $previewReveal,
   $previewTabs,
+  $visiblePreviewTabs,
   dropPreviewTabsForProfile,
   newBrowserTab,
   openPreview,
@@ -96,6 +102,60 @@ describe('preview per-profile cookie scoping (#150283)', () => {
     } finally {
       setPreviewScope('default')
       dropPreviewTabsForProfile('work')
+    }
+  })
+
+  // The rail mirrors one bucket and follows the PRIMARY chat's profile, while a
+  // focused tile (every Bot Mode chat) can belong to another profile. Its open
+  // must land in the bucket on screen, or the click shows nothing (#166225).
+  it('reveals a preview opened by a focused session of another profile in the rail on screen (#166225)', () => {
+    try {
+      setPreviewScope('default')
+      dropPreviewTabsForProfile('default', false)
+      dropPreviewTabsForProfile('work', false)
+      $selectedStoredSessionId.set('session-b')
+
+      openPreview(fileTarget('/work/docs/guide.md'), 'session-b', 'runtime-b', 'work', 'conn-work')
+
+      const visible = $visiblePreviewTabs.get()
+      expect(visible.map(tab => tab.target.path)).toEqual(['/work/docs/guide.md'])
+      expect(visible[0]?.sessionId).toBe('session-b')
+      expect(visible[0]?.connectionId).toBe('conn-work')
+      expect($rightRailActiveTabId.get()).toBe(visible[0]?.id)
+      expect($previewReveal.get()?.id).toBe(visible[0]?.id)
+
+      // Re-opening re-fronts the same tab instead of minting a second one.
+      openPreview(fileTarget('/work/docs/guide.md'), 'session-b', 'runtime-b', 'work', 'conn-work')
+      expect($previewTabs.get()).toHaveLength(1)
+    } finally {
+      $selectedStoredSessionId.set(null)
+      setPreviewScope('default')
+      dropPreviewTabsForProfile('default', false)
+      dropPreviewTabsForProfile('work', false)
+    }
+  })
+
+  it('does not stamp foreground $connection when openPreview receives an explicit null ownerConnectionId', () => {
+    try {
+      _resetSessionOwnerHintsForTests({ storage: true })
+      setPreviewScope('default')
+      dropPreviewTabsForProfile('default', false)
+      $connection.set({ connectionId: 'conn-fg', mode: 'remote' } as HermesConnection)
+      $selectedStoredSessionId.set('session-unknown')
+
+      openPreview(fileTarget('/srv/unowned.md'), 'session-unknown', 'runtime-unknown', undefined, null)
+      const unowned = $previewTabs.get().find(tab => tab.target.path === '/srv/unowned.md')
+      expect(unowned?.connectionId).toBeUndefined()
+
+      // Legacy ambient open (ownerConnectionId omitted / undefined) still stamps foreground connection.
+      openPreview(fileTarget('/srv/ambient.md'), 'session-unknown', 'runtime-unknown')
+      const ambient = $previewTabs.get().find(tab => tab.target.path === '/srv/ambient.md')
+      expect(ambient?.connectionId).toBe('conn-fg')
+    } finally {
+      $connection.set(null)
+      $selectedStoredSessionId.set(null)
+      _resetSessionOwnerHintsForTests({ storage: true })
+      dropPreviewTabsForProfile('default', false)
     }
   })
 })

@@ -1,9 +1,14 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { atom } from 'nanostores'
+import { atom, type WritableAtom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { PRIMARY_SESSION_VIEW, type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { PreviewAttachment } from '@/components/chat/preview-attachment'
+import { $previewTabSources } from '@/store/preview'
 import type * as PreviewStore from '@/store/preview'
+import { $focusedSessionIsTile, $focusedStoredSessionId } from '@/store/session-focus'
+import type * as SessionFocusStore from '@/store/session-focus'
+import type * as SessionStatesStore from '@/store/session-states'
 
 // #101683 regression coverage: the delivered-file card must branch on the
 // target's LOCAL filesystem state — an existing directory opens natively with
@@ -11,10 +16,24 @@ import type * as PreviewStore from '@/store/preview'
 // re-downloading, a remote-backend file keeps the gateway-backed actions, and a
 // missing path reports instead of fabricating a preview tab.
 
-const { isDesktopFsRemoteMode, notifyError, openPreview } = vi.hoisted(() => ({
+const {
+  isDesktopFsRemoteMode,
+  knownOwnerForSession,
+  notifyError,
+  openPreview,
+  ownerConnectionMode,
+  previewScopeForRuntime
+} = vi.hoisted(() => ({
   isDesktopFsRemoteMode: vi.fn(() => false),
+  knownOwnerForSession: vi.fn<(_id?: null | string) => unknown>(() => undefined),
   notifyError: vi.fn(),
-  openPreview: vi.fn()
+  openPreview: vi.fn(),
+  ownerConnectionMode: vi.fn<(_owner: unknown) => 'local' | 'remote' | null>(owner =>
+    owner && typeof owner === 'object' && 'mode' in owner && (owner.mode === 'local' || owner.mode === 'remote')
+      ? owner.mode
+      : null
+  ),
+  previewScopeForRuntime: vi.fn<(_id?: string) => string>(() => 'default')
 }))
 
 vi.mock('@/lib/desktop-fs', () => ({
@@ -32,6 +51,23 @@ vi.mock('@/store/preview', async importOriginal => ({
   closePreviewForSource: vi.fn(),
   openPreview
 }))
+
+vi.mock('@/store/session-focus', async importOriginal => ({
+  ...(await importOriginal<typeof SessionFocusStore>()),
+  $focusedSessionIsTile: atom<boolean>(false),
+  $focusedStoredSessionId: atom<string | null>(null)
+}))
+
+vi.mock('@/store/session-states', async importOriginal => ({
+  ...(await importOriginal<typeof SessionStatesStore>()),
+  knownOwnerForSession,
+  ownerConnectionMode,
+  previewScopeForRuntime
+}))
+
+const mockFocusedSessionIsTile = $focusedSessionIsTile as unknown as WritableAtom<boolean>
+const mockFocusedStoredSessionId = $focusedStoredSessionId as unknown as WritableAtom<string | null>
+const mockPreviewTabSources = $previewTabSources as unknown as WritableAtom<string[]>
 
 const previousDesktop = window.hermesDesktop
 
@@ -67,6 +103,11 @@ describe('PreviewAttachment local target classification (#101683)', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     isDesktopFsRemoteMode.mockReturnValue(false)
+    knownOwnerForSession.mockReturnValue(undefined)
+    previewScopeForRuntime.mockReturnValue('default')
+    mockFocusedStoredSessionId.set(null)
+    mockFocusedSessionIsTile.set(false)
+    mockPreviewTabSources.set([])
   })
 
   afterEach(() => {
@@ -152,5 +193,145 @@ describe('PreviewAttachment local target classification (#101683)', () => {
 
     expect(notifyError).toHaveBeenCalled()
     expect(openPreview).not.toHaveBeenCalled()
+  })
+
+  it('resolves and opens a non-focused tile link against that tile session cwd and owner (#166225)', async () => {
+    mockFocusedStoredSessionId.set('session-a')
+    mockFocusedSessionIsTile.set(false)
+    mockPreviewTabSources.set(['docs/guide.md'])
+
+    knownOwnerForSession.mockImplementation(id =>
+      id === 'runtime-b' || id === 'session-b'
+        ? { connectionId: 'conn-b', mode: 'local', profile: 'profile-b' }
+        : undefined
+    )
+    previewScopeForRuntime.mockImplementation(id => (id === 'runtime-b' ? 'profile-b' : 'default'))
+
+    mountDesktopStub((target, baseDir) => fileTarget(`${baseDir}/${target}`))
+
+    const tileView: SessionView = {
+      ...PRIMARY_SESSION_VIEW,
+      $cwd: atom('/workspace/tile-b'),
+      $runtimeId: atom<string | null>('runtime-b'),
+      $storedId: atom<string | null>('session-b'),
+      $transcriptStoredId: atom<string | null>('session-b'),
+      kind: 'tile'
+    }
+
+    render(
+      <SessionViewProvider value={tileView}>
+        <PreviewAttachment target="docs/guide.md" />
+      </SessionViewProvider>
+    )
+
+    // Focused session is session-a (primary), so tile-b must NOT appear active
+    // even though docs/guide.md is in $previewTabSources.
+    const open = await screen.findByRole('button', { name: 'Open preview' })
+
+    await act(async () => {
+      fireEvent.click(open)
+    })
+
+    expect(window.hermesDesktop?.normalizePreviewTarget).toHaveBeenCalledWith('docs/guide.md', '/workspace/tile-b')
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/workspace/tile-b/docs/guide.md' }),
+      'session-b',
+      'runtime-b',
+      'profile-b',
+      'conn-b'
+    )
+  })
+
+  it('passes null stored owner (not focused fallback) for an unbound tile runtime', async () => {
+    mockFocusedStoredSessionId.set('session-a')
+    mockFocusedSessionIsTile.set(false)
+    knownOwnerForSession.mockImplementation(id =>
+      id === 'runtime-draft' ? { connectionId: 'conn-draft', mode: 'local', profile: 'profile-draft' } : undefined
+    )
+    previewScopeForRuntime.mockImplementation(id => (id === 'runtime-draft' ? 'profile-draft' : 'default'))
+
+    mountDesktopStub((target, baseDir) => fileTarget(`${baseDir}/${target}`))
+
+    const unboundTileView: SessionView = {
+      ...PRIMARY_SESSION_VIEW,
+      $cwd: atom('/workspace/draft'),
+      $runtimeId: atom<string | null>('runtime-draft'),
+      $storedId: atom<string | null>(null),
+      $transcriptStoredId: atom<string | null>(null),
+      kind: 'tile'
+    }
+
+    render(
+      <SessionViewProvider value={unboundTileView}>
+        <PreviewAttachment target="docs/draft.md" />
+      </SessionViewProvider>
+    )
+
+    const open = await screen.findByRole('button', { name: 'Open preview' })
+
+    await act(async () => {
+      fireEvent.click(open)
+    })
+
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/workspace/draft/docs/draft.md' }),
+      null,
+      'runtime-draft',
+      'profile-draft',
+      'conn-draft'
+    )
+  })
+
+  it('passes undefined profile and explicit null connection when the session owner is unknown', async () => {
+    knownOwnerForSession.mockReturnValue(undefined)
+    previewScopeForRuntime.mockReturnValue('default')
+    mountDesktopStub((target, baseDir) => fileTarget(`${baseDir}/${target}`))
+
+    const unknownOwnerView: SessionView = {
+      ...PRIMARY_SESSION_VIEW,
+      $cwd: atom('/workspace/unknown'),
+      $runtimeId: atom<string | null>('runtime-unknown'),
+      $storedId: atom<string | null>('session-unknown'),
+      $transcriptStoredId: atom<string | null>('session-unknown'),
+      kind: 'tile'
+    }
+
+    render(
+      <SessionViewProvider value={unknownOwnerView}>
+        <PreviewAttachment target="docs/guide.md" />
+      </SessionViewProvider>
+    )
+
+    const open = await screen.findByRole('button', { name: 'Open preview' })
+
+    await act(async () => {
+      fireEvent.click(open)
+    })
+
+    expect(previewScopeForRuntime).not.toHaveBeenCalled()
+    expect(openPreview).toHaveBeenCalledWith(
+      expect.objectContaining({ path: '/workspace/unknown/docs/guide.md' }),
+      'session-unknown',
+      'runtime-unknown',
+      undefined,
+      null
+    )
+  })
+
+  it('never auto-stats remote UNC or remote-host file:// targets on render', async () => {
+    mountDesktopStub(() => fileTarget('/should-not-run'))
+
+    render(
+      <>
+        <PreviewAttachment target={String.raw`\\evil\share\secret.md`} />
+        <PreviewAttachment target="file://evil/share/secret.md" />
+      </>
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+
+    expect(window.hermesDesktop?.normalizePreviewTarget).not.toHaveBeenCalled()
   })
 })

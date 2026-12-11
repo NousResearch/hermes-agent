@@ -1277,6 +1277,13 @@ function resolveOpenPreviewConnectionId(
     return ownerConnectionId
   }
 
+  // `null` means the caller explicitly resolved ownership and found no owning
+  // connection — never fall back to the foreground `$connection` in that case.
+  // `undefined` preserves the legacy ambient open behavior.
+  if (explicitConnectionId === null) {
+    return existingConnectionId
+  }
+
   const isForeground = owner !== null ? owner === focusedOwner : !runtimeId || runtimeId === activeRuntimeId
 
   if (isForeground) {

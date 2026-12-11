@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection } from '@/api/client'
-import { $connection } from '@/store/session'
+import { $connection, _resetSessionOwnerHintsForTests, setSessionOwnerHint } from '@/store/session'
 
 import {
   canRenameDesktopFiles,
@@ -13,6 +13,7 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   readDesktopDir,
   readDesktopFileDataUrl,
   readDesktopFileDataUrlLocalFirst,
@@ -80,6 +81,7 @@ describe('desktop filesystem facade', () => {
   beforeEach(() => {
     stubBridge()
     $connection.set(null)
+    _resetSessionOwnerHintsForTests({ storage: true })
     setApiRequestConnection(null)
     delete document.documentElement.dataset.hermesDesktopHost
   })
@@ -88,6 +90,7 @@ describe('desktop filesystem facade', () => {
     vi.unstubAllGlobals()
     vi.clearAllMocks()
     $connection.set(null)
+    _resetSessionOwnerHintsForTests({ storage: true })
     setApiRequestConnection(null)
     delete document.documentElement.dataset.hermesDesktopHost
     setDesktopFsRemotePicker(null)
@@ -662,5 +665,22 @@ describe('desktop filesystem facade', () => {
         api.mockImplementation(originalApiImpl)
       }
     }
+  })
+
+  it('classifies remote vs local mode from scoped session owner rather than foreground $connection (#166225)', () => {
+    $connection.set({ connectionId: 'local', mode: 'local', profile: 'default' } as never)
+    setSessionOwnerHint('session-remote', { connectionId: 'vps-1', mode: 'remote', profile: 'work' })
+    setSessionOwnerHint('session-local', { connectionId: 'local', mode: 'local', profile: 'default' })
+
+    expect(isDesktopFsRemoteMode({ sessionId: 'session-remote' })).toBe(true)
+    expect(isDesktopFsRemoteMode({ owner: { connectionId: 'vps-1', profile: 'work' } })).toBe(true)
+    expect(isDesktopFsRemoteMode({ sessionId: 'session-unknown' })).toBe(false)
+
+    $connection.set({ connectionId: 'vps-1', mode: 'remote', profile: 'work' } as never)
+
+    expect(isDesktopFsRemoteMode({ sessionId: 'session-local' })).toBe(false)
+    expect(isDesktopFsRemoteMode({ owner: { connectionId: 'local', profile: 'default' } })).toBe(false)
+    expect(isDesktopFsRemoteMode({ owner: { mode: 'local' } })).toBe(false)
+    expect(isDesktopFsRemoteMode({ sessionId: 'session-unknown' })).toBe(true)
   })
 })

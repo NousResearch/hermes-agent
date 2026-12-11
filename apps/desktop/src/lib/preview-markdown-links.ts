@@ -1,4 +1,12 @@
-import { previewMarkdownHref } from '@/lib/preview-targets'
+import { isBlockedRemoteFileMediaPath, isLocalFilesystemImageTarget } from '@/lib/media'
+import {
+  hasAsciiControlChar,
+  MAX_FILE_LINK_TARGET_LENGTH,
+  normalizeUrlForPrefixCheck,
+  previewMarkdownHref,
+  stripFileLinkFragment,
+  trimAsciiSpaces
+} from '@/lib/preview-targets'
 
 /**
  * Where a click in the desktop markdown preview goes.
@@ -89,19 +97,38 @@ export function rehypePreviewHeadingIds() {
 
 interface MdastNode {
   children?: MdastNode[]
+  identifier?: string
+  title?: null | string
   type: string
   url?: string
 }
 
-/** A link that names a file rather than a web resource or an in-note anchor. */
+/** A link that names a local file rather than a web resource, remote UNC/SMB
+ *  share, or in-note anchor. */
 export function isPreviewFileHref(href: string): boolean {
-  const raw = href.trim()
-
-  if (!raw || raw.startsWith('#') || raw.startsWith('//') || /^www\./i.test(raw)) {
+  if (!href || href.length > MAX_FILE_LINK_TARGET_LENGTH || hasAsciiControlChar(href)) {
     return false
   }
 
-  return !SCHEME_RE.test(raw) || /^file:/i.test(raw) || /^[A-Za-z]:[\\/]/.test(raw)
+  const raw = trimAsciiSpaces(href)
+  const prefixCheck = normalizeUrlForPrefixCheck(raw)
+
+  if (
+    !prefixCheck ||
+    prefixCheck !== raw ||
+    prefixCheck.startsWith('#') ||
+    prefixCheck.startsWith('\\') ||
+    /^www\./i.test(prefixCheck) ||
+    isBlockedRemoteFileMediaPath(raw)
+  ) {
+    return false
+  }
+
+  if (/^file:/i.test(prefixCheck)) {
+    return isLocalFilesystemImageTarget(raw)
+  }
+
+  return !SCHEME_RE.test(prefixCheck) || /^[A-Za-z]:[\\/]/.test(prefixCheck)
 }
 
 /** Remark attacher. Streamdown's hardener rewrites `../note.md` against a
@@ -109,13 +136,54 @@ export function isPreviewFileHref(href: string): boolean {
  *  `#preview/…` hash before that pass and unwrapped by the link component. */
 export function remarkPreviewFileLinks() {
   return (tree: MdastNode) => {
-    const visit = (node: MdastNode) => {
-      if (node.type === 'link' && node.url && isPreviewFileHref(node.url)) {
-        node.url = previewMarkdownHref(node.url.trim())
+    const definitions = new Map<string, { title?: null | string; url: string }>()
+
+    const collectDefinitions = (node: MdastNode) => {
+      if (node.type === 'definition' && node.identifier && typeof node.url === 'string') {
+        const key = node.identifier.toLowerCase()
+
+        if (!definitions.has(key)) {
+          definitions.set(key, { title: node.title, url: node.url })
+        }
       }
 
       for (const child of node.children ?? []) {
-        visit(child)
+        collectDefinitions(child)
+      }
+    }
+
+    collectDefinitions(tree)
+
+    const visit = (node: MdastNode) => {
+      const children = node.children
+
+      if (!children) {
+        return
+      }
+
+      for (let index = 0; index < children.length; index += 1) {
+        const child = children[index]
+
+        if (!child) {
+          continue
+        }
+
+        if (child.type === 'link' && child.url && isPreviewFileHref(child.url)) {
+          child.url = previewMarkdownHref(stripFileLinkFragment(trimAsciiSpaces(child.url)))
+        } else if (child.type === 'linkReference' && child.identifier) {
+          const definition = definitions.get(child.identifier.toLowerCase())
+
+          if (definition && isPreviewFileHref(definition.url)) {
+            children[index] = {
+              children: child.children ?? [],
+              title: definition.title ?? null,
+              type: 'link',
+              url: previewMarkdownHref(stripFileLinkFragment(trimAsciiSpaces(definition.url)))
+            }
+          }
+        }
+
+        visit(children[index])
       }
     }
 

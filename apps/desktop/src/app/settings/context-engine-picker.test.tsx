@@ -64,9 +64,9 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-async function openAgentEnginePicker(schemaOptions: string[]) {
+async function openAgentEnginePicker(schemaOptions: string[], engine: unknown = 'compressor') {
   $shellChoice.set(true)
-  getHermesConfigRecord.mockResolvedValue({ context: { engine: 'compressor' } })
+  getHermesConfigRecord.mockResolvedValue({ context: { engine } })
   getHermesConfigSchema.mockResolvedValue({
     fields: {
       'context.engine': { description: 'Context management engine', options: schemaOptions, type: 'select' }
@@ -121,3 +121,11 @@ it('keeps Built-in selectable against an older backend whose engine schema only 
 it('keeps an installed engine that happens to be named custom on a current backend', async () => {
   expect(await openAgentEnginePicker(['compressor', 'custom'])).toEqual(['Built-in', 'Custom'])
 })
+
+it.each(['default', ''])(
+  "shows a saved %j engine (an older picker's placeholder, or unset) as Built-in",
+  async engine => {
+    expect(await openAgentEnginePicker(['compressor', 'lcm'], engine)).toEqual(['Built-in', 'Lcm'])
+    expect(screen.getByRole('option', { name: 'Built-in' }).getAttribute('aria-selected')).toBe('true')
+  }
+)

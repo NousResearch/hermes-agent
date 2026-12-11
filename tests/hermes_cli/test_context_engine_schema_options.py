@@ -31,3 +31,13 @@ def test_an_engine_whose_plugin_is_gone_still_shows_as_the_current_choice():
     save_config({"context": {"engine": "removed-engine"}})
 
     assert _schema_with_dynamic_provider_options()["context.engine"]["options"] == ["compressor", "removed-engine"]
+
+
+def test_a_legacy_default_engine_reads_as_the_built_in_not_a_phantom_choice():
+    # ``default`` was the placeholder older dashboard/Desktop pickers saved; it never named an engine.
+    from hermes_cli.plugins_cmd import _get_current_context_engine
+
+    save_config({"context": {"engine": "default"}})
+
+    assert _schema_with_dynamic_provider_options()["context.engine"]["options"] == ["compressor"]
+    assert _get_current_context_engine() == "compressor"

@@ -468,6 +468,21 @@ export function enumOptionsFor(
   return current && !opts.includes(current) ? [...opts, current] : opts
 }
 
+// `context.engine` values that select the built-in compressor: unset, and the `default` placeholder older
+// pickers saved. Mirrors `_BUILTIN_ENGINE_NAMES` in plugins/context_engine/__init__.py.
+const BUILTIN_ENGINE_ALIASES = new Set(['', 'compressor', 'default'])
+
+function contextEngineValue(value: unknown): string {
+  const name = asText(value).trim()
+
+  return BUILTIN_ENGINE_ALIASES.has(name.toLowerCase()) ? 'compressor' : name
+}
+
+/** The value a config field shows: a built-in alias of `context.engine` reads as the compressor. */
+export function fieldDisplayValue(key: string, value: unknown): unknown {
+  return key === 'context.engine' ? contextEngineValue(value) : value
+}
+
 // What an older backend's `context.engine` schema offered (it never listed the compressor): names no engine answers to.
 const PLACEHOLDER_ENGINE_OPTIONS = new Set(['default', 'custom'])
 
@@ -478,7 +493,7 @@ const PLACEHOLDER_ENGINE_OPTIONS = new Set(['default', 'custom'])
 function contextEngineOptions(schemaOptions: readonly unknown[] | undefined, value: unknown): string[] {
   const names = (schemaOptions ?? []).map(String)
   const discovered = names.includes('compressor') ? names : names.filter(name => !PLACEHOLDER_ENGINE_OPTIONS.has(name))
-  const current = asText(value)
+  const current = contextEngineValue(value)
 
   return [...new Set(['compressor', ...discovered, ...(current ? [current] : [])])]
 }

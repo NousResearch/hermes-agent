@@ -536,6 +536,10 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
     if crossing_file:
         for env_key in _LEAKED_ENV_VARS_TO_CLEAR:
             os.environ.pop(env_key, None)
+        metadata = sys.modules.get("agent.model_metadata")
+        if metadata is not None:
+            # A failed localhost probe in one file must not answer the next file's HTTP probe.
+            metadata._endpoint_probe_path_cache.clear()
         _reset_web_server()
         _reset_gateway_runner()
         _reset_plugins_and_persistence()

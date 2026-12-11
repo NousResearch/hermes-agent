@@ -188,3 +188,19 @@ def test_cross_file_teardown_forgets_a_previous_files_failed_catalog_fetch(monke
     reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/hermes_cli/test_a.py")),
                                     types.SimpleNamespace(path=Path("tests/hermes_cli/test_b.py")))
     assert not plugin_catalog.live_fetch_recently_failed()
+
+
+def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
+    from agent import model_metadata
+
+    url = "http://127.0.0.1:1234"
+    client = MagicMock()
+    response = client.return_value.__enter__.return_value.get.return_value
+    response.status_code = 404
+    monkeypatch.setattr("httpx.Client", client)
+    assert model_metadata.detect_local_server_type(url) is None
+    response.status_code = 200
+
+    reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
+                                    types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
+    assert model_metadata.detect_local_server_type(url) == "lm-studio"

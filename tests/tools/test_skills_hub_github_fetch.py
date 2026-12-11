@@ -14,7 +14,7 @@ def test_pinned_file_comes_from_raw_and_spends_no_api_call(monkeypatch, raw_stat
     never install a skill with ~58+ files (remotion-best-practices: 143 calls, rate_limited).
     A pinned file now comes from raw.githubusercontent.com; a raw miss (private repo) still
     falls back to the API."""
-    import tools.skills_hub as hub
+    import tools.skills_hub_http as hub_http
     hosts = []
 
     def fake_get(url, **_kw):
@@ -22,7 +22,7 @@ def test_pinned_file_comes_from_raw_and_spends_no_api_call(monkeypatch, raw_stat
         ok = "raw.githubusercontent.com" not in url or raw_status == 200
         return httpx.Response(200 if ok else raw_status, content=b"body" if ok else b"")
 
-    monkeypatch.setattr(hub, "_skills_hub_http_get", fake_get)
+    monkeypatch.setattr(hub_http, "_skills_hub_http_get", fake_get)
     auth = MagicMock(spec=GitHubAuth)
     auth.get_headers.return_value = {}
     assert GitHubSource(auth)._fetch_file_bytes("o/r", "s/a b.md", ref="c" * 40) == b"body"
@@ -34,7 +34,7 @@ def test_unreachable_raw_host_falls_back_to_the_api_and_is_tried_once(monkeypatc
     """A DNS-poisoned or NXDOMAIN raw.githubusercontent.com (api.github.com fine) raises
     SSRFConnectionBlocked, a ValueError the raw attempt did not catch: every install failed before
     the API fallback. A dropped-packet firewall costs a 15 s timeout per file, so stop after one."""
-    import tools.skills_hub as hub
+    import tools.skills_hub_http as hub_http
     from utils.url_safety import SSRFConnectionBlocked
     hosts = []
 
@@ -44,9 +44,9 @@ def test_unreachable_raw_host_falls_back_to_the_api_and_is_tried_once(monkeypatc
             raise SSRFConnectionBlocked("DNS resolution failed for: raw.githubusercontent.com")
         return httpx.Response(200, content=b"body")
 
-    monkeypatch.setattr(hub, "is_safe_url", lambda _url: True)
-    monkeypatch.setattr(hub, "check_website_access", lambda _url: None)
-    monkeypatch.setattr(hub, "_ssrf_safe_http_get", fake_get)
+    monkeypatch.setattr(hub_http, "is_safe_url", lambda _url: True)
+    monkeypatch.setattr(hub_http, "check_website_access", lambda _url: None)
+    monkeypatch.setattr(hub_http, "_ssrf_safe_http_get", fake_get)
     auth = MagicMock(spec=GitHubAuth)
     auth.get_headers.return_value = {}
     source = GitHubSource(auth)

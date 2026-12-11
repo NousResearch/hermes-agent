@@ -2158,6 +2158,7 @@ cli:
     interrupting_again_hint: "⚡ Onderbreek agent... (druk weer Ctrl+C om geforseerd af te sluit)"
     interrupting: "⚡ Onderbreek agent..."
     suspend_unsupported: "Opskort (Ctrl+Z) word nie op Windows ondersteun nie."
+    suspend_no_job_control: "Ctrl+Z kan {agent_name} nie hier opskort nie: dit is sonder 'n werkbeheer-dop begin (tmux new-session, ssh -t), so niks kan dit met `fg` terugbring nie. Begin dit vanaf 'n dop-opdragprompt om Ctrl+Z te gebruik."
     suspended: "{agent_name} is opgeskort. Voer `fg` uit om {agent_name} terug te bring."
     steer_failed_queued: "Stuur het misluk ({error}) — in tou geplaas vir die volgende beurt."
     steered: "⏩ Gestuur: '{preview}'"

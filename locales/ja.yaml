@@ -2158,6 +2158,7 @@ cli:
     interrupting_again_hint: "⚡ エージェントを中断しています... (もう一度 Ctrl+C を押すと強制終了)"
     interrupting: "⚡ エージェントを中断しています..."
     suspend_unsupported: "サスペンド (Ctrl+Z) は Windows ではサポートされていません。"
+    suspend_no_job_control: "ここでは Ctrl+Z で {agent_name} をサスペンドできません。ジョブ制御シェルなしで起動されたため (tmux new-session、ssh -t)、`fg` で戻せません。Ctrl+Z を使うにはシェルから起動してください。"
     suspended: "{agent_name} をサスペンドしました。`fg` を実行すると {agent_name} が戻ります。"
     steer_failed_queued: "ステアに失敗しました ({error}) — 次のターンのキューに追加しました。"
     steered: "⏩ ステアしました: '{preview}'"

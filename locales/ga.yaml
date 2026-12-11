@@ -2158,6 +2158,7 @@ cli:
     interrupting_again_hint: "⚡ Ag briseadh isteach ar an ngníomhaire... (brúigh Ctrl+C arís le scor go forsáilte)"
     interrupting: "⚡ Ag briseadh isteach ar an ngníomhaire..."
     suspend_unsupported: "Ní thacaítear le fionraí (Ctrl+Z) ar Windows."
+    suspend_no_job_control: "Ní féidir le Ctrl+Z {agent_name} a chur ar fionraí anseo: tosaíodh é gan bhlaosc rialaithe jab (tmux new-session, ssh -t), mar sin ní fhéadfadh aon rud é a thabhairt ar ais le `fg`. Tosaigh ó bhlaosc é chun Ctrl+Z a úsáid."
     suspended: "Cuireadh {agent_name} ar fionraí. Rith `fg` chun {agent_name} a thabhairt ar ais."
     steer_failed_queued: "Theip ar stiúradh ({error}) — curtha i scuaine don chéad seal eile."
     steered: "⏩ Stiúrtha: '{preview}'"

@@ -2250,6 +2250,7 @@ cli:
     interrupting_again_hint: "⚡ Interrupting agent... (press Ctrl+C again to force exit)"
     interrupting: "⚡ Interrupting agent..."
     suspend_unsupported: "Suspend (Ctrl+Z) is not supported on Windows."
+    suspend_no_job_control: "Ctrl+Z can't suspend {agent_name} here: it was started without a job-control shell (tmux new-session, ssh -t), so nothing could bring it back with `fg`. Start it from a shell prompt to use Ctrl+Z."
     suspended: "{agent_name} has been suspended. Run `fg` to bring {agent_name} back."
     steer_failed_queued: "Steer failed ({error}) — queued for next turn."
     steered: "⏩ Steered: '{preview}'"

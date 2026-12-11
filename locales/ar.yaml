@@ -2158,6 +2158,7 @@ cli:
     interrupting_again_hint: "⚡ جارٍ مقاطعة الوكيل... (اضغط Ctrl+C مجددًا للخروج الإجباري)"
     interrupting: "⚡ جارٍ مقاطعة الوكيل..."
     suspend_unsupported: "التعليق (Ctrl+Z) غير مدعوم على Windows."
+    suspend_no_job_control: "لا يمكن لـ Ctrl+Z تعليق {agent_name} هنا: فقد بدأ بدون صدفة تتحكم بالمهام (tmux new-session، ssh -t)، لذا لا يمكن لشيء إعادته باستخدام `fg`. شغّله من موجّه الصدفة لاستخدام Ctrl+Z."
     suspended: "تم تعليق {agent_name}. شغّل `fg` لإعادة {agent_name}."
     steer_failed_queued: "فشل التوجيه ({error}) — أُضيف إلى قائمة الانتظار للدور التالي."
     steered: "⏩ تم التوجيه: '{preview}'"

@@ -2410,6 +2410,7 @@ cli:
     interrupting_again_hint: "⚡ Interruption de l'agent... (appuyez de nouveau sur Ctrl+C pour forcer la sortie)"
     interrupting: "⚡ Interruption de l'agent..."
     suspend_unsupported: "La suspension (Ctrl+Z) n'est pas prise en charge sous Windows."
+    suspend_no_job_control: "Ctrl+Z ne peut pas suspendre {agent_name} ici : il a été lancé sans shell de contrôle des tâches (tmux new-session, ssh -t), donc rien ne pourrait le ramener avec `fg`. Lancez-le depuis un shell pour utiliser Ctrl+Z."
     suspended: "{agent_name} a été suspendu. Exécutez `fg` pour ramener {agent_name} au premier plan."
     steer_failed_queued: "Échec de l'orientation ({error}) — mise en file pour le prochain tour."
     steered: "⏩ Orienté : '{preview}'"

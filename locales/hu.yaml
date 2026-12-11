@@ -2175,6 +2175,7 @@ cli:
     interrupting_again_hint: "⚡ Ügynök megszakítása... (Ctrl+C újra a kényszerített kilépéshez)"
     interrupting: "⚡ Ügynök megszakítása..."
     suspend_unsupported: "A felfüggesztés (Ctrl+Z) Windowson nem támogatott."
+    suspend_no_job_control: "A Ctrl+Z itt nem tudja felfüggeszteni: {agent_name} feladatvezérlő shell nélkül indult (tmux new-session, ssh -t), így semmi sem hozhatná vissza `fg`-vel. Indítsd shellből a Ctrl+Z használatához."
     suspended: "{agent_name} felfüggesztve. Az `fg` paranccsal hozhatod vissza: {agent_name}."
     steer_failed_queued: "Az irányítás nem sikerült ({error}) — sorba állítva a következő körre."
     steered: "⏩ Irányítva: '{preview}'"

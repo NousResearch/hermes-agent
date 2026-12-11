@@ -2158,6 +2158,7 @@ cli:
     interrupting_again_hint: "⚡ Прерываю агента... (нажмите Ctrl+C ещё раз для принудительного выхода)"
     interrupting: "⚡ Прерываю агента..."
     suspend_unsupported: "Приостановка (Ctrl+Z) не поддерживается в Windows."
+    suspend_no_job_control: "Ctrl+Z не может приостановить {agent_name} здесь: он запущен без оболочки с управлением заданиями (tmux new-session, ssh -t), поэтому вернуть его через `fg` было бы нечем. Запустите его из оболочки, чтобы использовать Ctrl+Z."
     suspended: "{agent_name} приостановлен. Выполните `fg`, чтобы вернуть {agent_name}."
     steer_failed_queued: "Корректировка не удалась ({error}) — поставлена в очередь на следующий ход."
     steered: "⏩ Скорректировано: '{preview}'"

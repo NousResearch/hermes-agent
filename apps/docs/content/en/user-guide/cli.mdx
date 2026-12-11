@@ -527,6 +527,8 @@ Hermes Agent has been suspended. Run `fg` to bring Hermes Agent back.
 
 Type `fg` in your shell to resume the session exactly where you left off. This is not supported on Windows.
 
+When no shell started Hermes (`tmux new-session hermes`, `ssh -t host hermes`, a terminal profile that runs `hermes` directly), there is nothing to `fg` it back, so Ctrl+Z leaves the session running and says so instead. Start Hermes from a shell prompt to use Ctrl+Z.
+
 ## Tool Progress Display
 
 The CLI shows animated feedback as the agent works:

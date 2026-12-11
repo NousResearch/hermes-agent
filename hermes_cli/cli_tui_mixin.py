@@ -1103,20 +1103,20 @@ class CLITuiMixin:
             event.app.invalidate()
 
     def _tui_handle_ctrl_z(self, event):
-        """Ctrl+Z suspends the process (Unix only)."""
+        """Ctrl+Z suspends the process (Unix only). In the session leader's group (`tmux new-session hermes`,
+        `ssh -t host hermes`) no shell can `fg` it and the kernel drops SIGTSTP, so say that instead."""
         from cli import _DIM, _RST, _cprint
-        if sys.platform == 'win32':
-            _cprint(f"\n{_DIM}{t('cli.tui.suspend_unsupported')}{_RST}")
-            event.app.invalidate()
-            return
-        import signal as _sig
-        from prompt_toolkit.application import run_in_terminal
         from hermes_cli.skin_engine import get_active_skin
         agent_name = get_active_skin().get_branding("agent_name", "Hermes Agent")
-        msg = "\n" + t("cli.tui.suspended", agent_name=agent_name)
+        if sys.platform == 'win32' or os.getpgrp() == os.getsid(0):
+            key = 'cli.tui.suspend_unsupported' if sys.platform == 'win32' else 'cli.tui.suspend_no_job_control'
+            _cprint(f"\n{_DIM}{t(key, agent_name=agent_name)}{_RST}")
+            return event.app.invalidate()
+        import signal as _sig
+        from prompt_toolkit.application import run_in_terminal
 
         def _suspend():
-            os.write(1, msg.encode())
+            os.write(1, ("\n" + t("cli.tui.suspended", agent_name=agent_name)).encode())
             os.kill(0, _sig.SIGTSTP)
         run_in_terminal(_suspend)
 

@@ -26,7 +26,7 @@ export const esRedesign: RedesignOverlay = {
         'Esto desconecta la cuenta para todos los agentes que usan la misma cuenta de Nous, no solo para este agente. Puedes volver a conectarla cuando quieras.',
       nousLine: 'Las apps de Nous siguen a tu cuenta, no al agente.',
       rulesSignIn: 'Inicia sesión para cambiar lo que el agente puede hacer aquí.',
-      appSwitch: (name: string) => `El agente puede usar ${name}`,
+      appSwitch: (name: string) => `El agente puede usar ${name}`
     },
     accounts: {
       removeBody:
@@ -790,8 +790,10 @@ export const esRedesign: RedesignOverlay = {
       'Se eliminó la máquina donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayNoShellBody:
       'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
-    terminalGatewayTooOldBody: 'El Hermes de esta máquina es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
-    terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus máquinas guardadas, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.'
+    terminalGatewayTooOldBody:
+      'El Hermes de esta máquina es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnresolvedBody:
+      'Desktop no pudo cargar sus máquinas guardadas, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.'
   },
   preview: {
     saveScopeChanged: 'Vuelve a la conexión y al agente originales para guardar este borrador.',

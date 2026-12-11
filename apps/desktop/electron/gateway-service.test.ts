@@ -40,7 +40,8 @@ const status = (overrides: Partial<GatewayServiceStatus> = {}): GatewayServiceSt
 })
 
 // Exactly what a Hermes CLI without `service-status` prints (exit 2) for `gateway service-status --json`.
-const OLDER_CLI_STDERR = "usage: hermes gateway [-h] ...\nhermes gateway: 'service-status' is not a `hermes gateway` command.\n"
+const OLDER_CLI_STDERR =
+  "usage: hermes gateway [-h] ...\nhermes gateway: 'service-status' is not a `hermes gateway` command.\n"
 
 const ok = (stdout = '') => ({ code: 0, stdout, stderr: '' })
 
@@ -79,9 +80,9 @@ test('parses the service-status contract and rejects malformed output', () => {
   expect(parseGatewayServiceStatus(`noise\n${JSON.stringify(status({ choice: 'install' }))}\n`)).toEqual(
     status({ choice: 'install' })
   )
-  expect(parseGatewayServiceStatus(JSON.stringify({ ...status(), backend: 'bogus', choice: 'maybe', reason: '' }))).toEqual(
-    status({ backend: null, choice: null, reason: null })
-  )
+  expect(
+    parseGatewayServiceStatus(JSON.stringify({ ...status(), backend: 'bogus', choice: 'maybe', reason: '' }))
+  ).toEqual(status({ backend: null, choice: null, reason: null }))
   expect(parseGatewayServiceStatus('')).toBeNull()
   expect(parseGatewayServiceStatus('{not json')).toBeNull()
   expect(parseGatewayServiceStatus('{"available":"yes","installed":false}')).toBeNull()
@@ -137,9 +138,9 @@ test('enabling installs at login without restarting the live gateway and broadca
 test('disabling uninstalls an installed service and only records the decline otherwise', async () => {
   const installed = fakeCli(status({ installed: true, enabled: true, choice: 'install' }))
 
-  await expect(createGatewayService({ run: installed.run, log: vi.fn(), broadcast: vi.fn() }).set(false)).resolves.toEqual(
-    status({ choice: 'decline' })
-  )
+  await expect(
+    createGatewayService({ run: installed.run, log: vi.fn(), broadcast: vi.fn() }).set(false)
+  ).resolves.toEqual(status({ choice: 'decline' }))
   expect(installed.calls).toEqual([STATUS, DISABLE, STATUS])
 
   const fresh = fakeCli()
@@ -171,7 +172,9 @@ test('a failed change rejects with the CLI reason, broadcasts nothing, and does 
 
   const service = createGatewayService({ run, log: vi.fn(), broadcast })
 
-  await expect(service.set(true)).rejects.toThrow('hermes gateway install failed (exit 1): App execution alias is turned off')
+  await expect(service.set(true)).rejects.toThrow(
+    'hermes gateway install failed (exit 1): App execution alias is turned off'
+  )
   expect(broadcast).not.toHaveBeenCalled()
   await expect(service.set(true)).resolves.toEqual(status({ installed: true, enabled: true }))
   expect(broadcast).toHaveBeenCalledTimes(1)
@@ -228,12 +231,18 @@ test('IPC handlers delegate to the service and coerce the enabled flag to a bool
 
 test('the default broadcast reaches every live window', async () => {
   const send = vi.fn()
-  native.windows = [{ isDestroyed: () => false, webContents: { send } }, { isDestroyed: () => true, webContents: { send } }]
+  native.windows = [
+    { isDestroyed: () => false, webContents: { send } },
+    { isDestroyed: () => true, webContents: { send } }
+  ]
 
   await createGatewayService({ run: fakeCli().run, log: vi.fn() }).set(true)
 
   expect(send).toHaveBeenCalledTimes(1)
-  expect(send).toHaveBeenCalledWith('hermes:gateway-service:changed', status({ installed: true, enabled: true, choice: 'install' }))
+  expect(send).toHaveBeenCalledWith(
+    'hermes:gateway-service:changed',
+    status({ installed: true, enabled: true, choice: 'install' })
+  )
 })
 
 test('the runner resolves the local backend per command and refuses when Hermes is absent', async () => {
@@ -250,7 +259,13 @@ test('the runner resolves the local backend per command and refuses when Hermes 
 
   await expect(run(STATUS, { label: 'status', timeoutMs: 5 })).resolves.toEqual(ok('{}'))
   expect(resolveBackend).toHaveBeenCalledWith(STATUS)
-  expect(native.ensure).toHaveBeenCalledWith(backend, '/work', '/home/u/.hermes', { PATH: '/bin' }, { label: 'status', timeoutMs: 5 })
+  expect(native.ensure).toHaveBeenCalledWith(
+    backend,
+    '/work',
+    '/home/u/.hermes',
+    { PATH: '/bin' },
+    { label: 'status', timeoutMs: 5 }
+  )
 
   const absent = gatewayServiceRunner({
     resolveBackend: async () => null,
@@ -376,14 +391,20 @@ test('windowTargetsLocalGateway accepts only the local connection and fails clos
   const noRemote = () => null
 
   expect(windowTargetsLocalGateway(null, noRemote)).toBe(true)
-  expect(windowTargetsLocalGateway({ connectionId: 'local', profile: 'default', registryScoped: true }, noRemote)).toBe(true)
-  expect(windowTargetsLocalGateway({ connectionId: 'ssh-box', profile: 'default', registryScoped: true }, noRemote)).toBe(
+  expect(windowTargetsLocalGateway({ connectionId: 'local', profile: 'default', registryScoped: true }, noRemote)).toBe(
+    true
+  )
+  expect(
+    windowTargetsLocalGateway({ connectionId: 'ssh-box', profile: 'default', registryScoped: true }, noRemote)
+  ).toBe(false)
+  expect(windowTargetsLocalGateway({ connectionId: 'cloud', profile: undefined, registryScoped: true }, noRemote)).toBe(
     false
   )
-  expect(windowTargetsLocalGateway({ connectionId: 'cloud', profile: undefined, registryScoped: true }, noRemote)).toBe(false)
-  expect(windowTargetsLocalGateway({ connectionId: null, profile: 'work', registryScoped: false }, () => ({ kind: 'remote' }))).toBe(
-    false
-  )
+  expect(
+    windowTargetsLocalGateway({ connectionId: null, profile: 'work', registryScoped: false }, () => ({
+      kind: 'remote'
+    }))
+  ).toBe(false)
   expect(
     windowTargetsLocalGateway(null, () => {
       throw new Error('unreadable connection.json')

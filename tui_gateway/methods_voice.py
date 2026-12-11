@@ -5,6 +5,7 @@ per process). Bodies are rebound onto server.py's globals (method_ctx.bind_modul
 from __future__ import annotations
 
 import contextlib
+import json
 import os
 import threading
 
@@ -345,20 +346,32 @@ def _saved_wake_enabled() -> object:
     return section.get("enabled") if isinstance(section, dict) else None
 
 
+def _saved_wake_token(value: object) -> str:
+    """A saved ``wake_word.enabled`` as an opaque token (``"null"`` when unset): a client that
+    could not get its enable saved echoes it back as ``persist_if`` so a retry only writes over
+    the same state, never over a later choice made elsewhere."""
+    return json.dumps(value, default=str)
+
+
 def _settle_enabling_gesture(transport, saved: object) -> dict | None:
     """After a ``persist: true`` start: write ``enabled: true`` only if the file still holds what
     it held when the gesture began (compare-and-set). If another surface wrote meanwhile, its
     choice is the latest intent: on stays on (nothing to write); off stops this listener and
-    returns ``None``. Otherwise the reply fields, with ``persist_error`` when the write failed."""
+    returns ``None``. Otherwise the reply fields; when the write (or the re-read) fails, the
+    listener keeps running for the session and ``persist_error`` / ``persist_if`` say so."""
     from speech.wake_word.phrases import wake_on
-    now = _saved_wake_enabled()
+    unsaved = {"enabled_persisted": False, "persist_if": _saved_wake_token(saved)}
+    try:
+        now = _saved_wake_enabled()
+    except Exception as e:  # health: allow BLE001 -- the listener already runs; an unreadable config must not orphan it, the caller reports it
+        return {**unsaved, "persist_error": str(e) or type(e).__name__}
     if now != saved:
         if wake_on(now):
             return {"enabled_persisted": False}
         _release_wake_for_transport(transport)
         return None
     error = _persist_wake_enabled(True)
-    return {"enabled_persisted": not error, "persist_error": error or None}
+    return {**unsaved, "persist_error": error} if error else {"enabled_persisted": True}
 
 
 def _owner_result(rid, field: str, ok, **extra) -> dict:
@@ -472,6 +485,10 @@ def _(rid, params: dict) -> dict:
         return refused("unavailable", hint=reqs.get("hint") or "", capture=capture_mode)
     enable_on_start = bool(params.get("persist")) and not cfg.get("enabled")
     saved_enabled = _saved_wake_enabled() if enable_on_start else None
+    # A retry of an enable that could not be saved: only over the state it was refused on.
+    if enable_on_start and params.get("persist_if") is not None \
+            and params["persist_if"] != _saved_wake_token(saved_enabled):
+        return refused("disabled_elsewhere")
     if enable_on_start:
         cfg = {**cfg, "enabled": True}
     if not wake_surface_enabled(surface, cfg):

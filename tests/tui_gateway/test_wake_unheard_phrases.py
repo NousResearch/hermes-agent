@@ -106,7 +106,7 @@ _REFUSALS = [
 ]
 
 
-def _click(monkeypatch, *, surface: str, engine, start=None) -> dict:
+def _click(monkeypatch, *, surface: str, engine, start=None, persist_if=None) -> dict:
     """An explicit gesture (persist: true) from the GUI on a profile whose config has wake off."""
     monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: {
         "enabled": False, "phrase": "hey worker", "surface": surface, "capture": "client",
@@ -120,8 +120,10 @@ def _click(monkeypatch, *, surface: str, engine, start=None) -> dict:
     server._wake_owner_transport, server._wake_owner_surface = None, ""
     token = bind_transport(transport)
     try:
-        return server.handle_request({"id": "click", "method": "wake.start",
-                                      "params": {"surface": "gui", "persist": True}})
+        params = {"surface": "gui", "persist": True}
+        if persist_if is not None:
+            params["persist_if"] = persist_if
+        return server.handle_request({"id": "click", "method": "wake.start", "params": params})
     finally:
         reset_transport(token)
         with suppress(Exception):
@@ -224,4 +226,47 @@ def test_a_listener_that_started_but_could_not_save_says_why(monkeypatch):
     assert result["started"] is True
     assert result["enabled_persisted"] is False
     assert result["persist_error"] == "read-only file system"
+    assert result["persist_if"] == "null"  # the state to retry the save over: unset
     assert "enabled" not in read_user_config_raw(config_path)["wake_word"]
+
+
+def test_a_retried_save_only_writes_over_the_state_it_was_refused_on(monkeypatch):
+    # The first enable could not be saved over an unset key ("null"). Meanwhile another surface
+    # wrote enabled: false. The retry must neither arm nor write: that off is the latest choice.
+    from hermes_constants import get_hermes_home
+
+    config_path = get_hermes_home() / "config.yaml"
+    config_path.write_text("wake_word:\n  enabled: false\n", encoding="utf-8")
+
+    result = _click(monkeypatch, surface="auto", engine=lambda _cfg: _DeafToJose(), persist_if="null")["result"]
+
+    assert result == {"started": False, "reason": "disabled_elsewhere"}
+    assert config_path.read_text(encoding="utf-8") == "wake_word:\n  enabled: false\n"
+    assert not wake_word.is_listening()
+
+    config_path.write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")  # still unset: retry may save
+    result = _click(monkeypatch, surface="auto", engine=lambda _cfg: _DeafToJose(), persist_if="null")["result"]
+
+    assert result["started"] is True and result["enabled_persisted"] is True
+
+
+def test_an_unreadable_config_after_start_keeps_the_listener_and_says_so(monkeypatch):
+    # The re-read for the compare-and-set fails after the detector already runs: the reply must
+    # still be a start (with persist_error), never an error that leaves the listener orphaned.
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text("wake_word:\n  phrase: hey worker\n", encoding="utf-8")
+    reads = iter([None])
+
+    def saved_then_unreadable():
+        value = next(reads, StopIteration)
+        if value is StopIteration:
+            raise OSError("config service unavailable")
+        return value
+
+    monkeypatch.setattr(server, "_saved_wake_enabled", saved_then_unreadable)
+
+    result = _click(monkeypatch, surface="auto", engine=lambda _cfg: _DeafToJose())["result"]
+
+    assert result["started"] is True
+    assert result["persist_error"] == "config service unavailable"

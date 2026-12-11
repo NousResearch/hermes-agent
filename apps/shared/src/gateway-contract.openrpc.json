@@ -52875,6 +52875,18 @@
             ],
             "default": null,
             "title": "Profile"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
           }
         },
         "title": "WakeStartParams",
@@ -52971,6 +52983,18 @@
             ],
             "default": null,
             "title": "Persist Error"
+          },
+          "persist_if": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist If"
           },
           "capture": {
             "anyOf": [

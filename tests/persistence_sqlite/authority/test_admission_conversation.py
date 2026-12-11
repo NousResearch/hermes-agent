@@ -10,6 +10,8 @@ import time
 import pytest
 
 from persistence.authority.admissions import ApiTargetClaim, GateRefusal, QueuedReplacement, TurnBoundary
+from persistence.conversation.lineage import CompressionChild
+from persistence.conversation.messages import NewMessage
 from persistence.core.errors import AuthorityRefusal
 from tests.persistence_sqlite.authority._support import counted_transactions, dump
 from tests.persistence_sqlite.authority._admission_support import (
@@ -145,6 +147,36 @@ def test_resolve_unknown_replays_a_resolved_row_and_is_one_write(seeded, frozen_
     after = dump(path)
     assert call() == resolved
     assert dump(path) == after
+
+
+def test_discard_long_compression_chain_unblocks_fifo_only_after_its_worker_finishes(seeded):
+    def seed(db, epoch):
+        db.create_session("root", source="cli")
+        admit(db, "root", "lost")
+        follower = admit(db, "root", "next")
+        return claim(db, "root"), follower
+
+    _, store, (head, follower) = seeded(seed)
+    tip = "root"
+    for i in range(1001):
+        child = CompressionChild(session_id=f"child-{i}", source="cli")
+        store.lineage.publish_compression_child(tip, child, [NewMessage(role="user", content="lost")],
+                                                require_compression_lease=False)
+        tip = child.session_id
+
+    epoch = store.runtime.begin_epoch(instance_id="restart")
+    store.admissions.recover(epoch=epoch)
+    result = store.admissions.resolve_unknown(epoch=epoch, admission_id=head["admission_id"],
+                                              generation=head["generation"])
+    assert result.outcome == "interrupted"
+    assert store.messages.latest_conversation_role(tip) == "assistant"
+    assert store.admissions.get(admission_id=follower["admission_id"]).status == "queued"
+
+    worker = dict(epoch=epoch, execution_id="worker", session_id=tip, generation=0)
+    store.worker_executions.register(**worker, kind="compute", adoption_secret="secret")
+    assert store.admissions.claim(epoch=epoch, session_id="root") is None
+    store.worker_executions.finish(**worker, sequence=1)
+    assert store.admissions.claim(epoch=epoch, session_id="root").admission_id == follower["admission_id"]
 
 
 def test_settle_with_a_boundary_is_one_write_and_rolls_back(seeded, frozen_clock):

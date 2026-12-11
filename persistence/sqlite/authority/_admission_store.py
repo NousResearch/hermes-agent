@@ -403,14 +403,15 @@ def _canonical_chain(conn, session_id):
     from ..conversation._store.compression import _CHAIN_STEP_SQL
     _session(conn, session_id)
     chain = [session_id]
-    for _ in range(100):
+    seen = {session_id}
+    while True:
         child = conn.execute(_CHAIN_STEP_SQL, (chain[-1],)).fetchone()
         if child is None:
             return chain
-        if child['id'] in chain:
+        if child['id'] in seen:
             raise AuthorityRefusal('admission_conflict')
+        seen.add(child['id'])
         chain.append(child['id'])
-    raise AuthorityRefusal('admission_conflict')
 
 
 def resolve_unknown_session_input(holder, *, epoch: int, admission_id: str, generation: int,

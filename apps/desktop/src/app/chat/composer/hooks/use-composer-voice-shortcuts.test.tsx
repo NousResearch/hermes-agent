@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     dictate: mocks.dictate,
-    voiceActivityState: { elapsedSeconds: 0, level: 0, status: 'idle' },
+    voiceActivityState: {
+      elapsedSeconds: 0,
+      levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+      status: 'idle'
+    },
     voiceStatus: 'idle'
   })
 }))
@@ -84,7 +88,10 @@ vi.mock('@/store/gateway', async () => {
   return { $gateway: atom(null) }
 })
 vi.mock('@/store/composer-input-history', () => ({ resetBrowseState: vi.fn() }))
-vi.mock('@/store/wake-word', () => ({ resumeWakeAfterVoice: vi.fn(async () => undefined) }))
+vi.mock('@/store/wake-word', () => ({
+  pauseWakeWord: vi.fn(async () => undefined),
+  resumeWakeAfterVoice: vi.fn(async () => undefined)
+}))
 vi.mock('../floating-target', () => ({ pinFloatingComposerCapture: vi.fn(() => undefined) }))
 
 function Composer({ disabled, target }: { disabled: boolean; target: string }) {
@@ -98,6 +105,7 @@ function Composer({ disabled, target }: { disabled: boolean; target: string }) {
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => 'spoken text'),
     sessionId: null,
+    sessionKey: null,
     target
   })
 

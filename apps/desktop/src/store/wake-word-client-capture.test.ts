@@ -6,6 +6,7 @@ const capture = vi.hoisted(() => ({
   options: null as {
     frameLength?: number
     onError?: (error: Error) => void
+    request: (method: string, params?: Record<string, unknown>) => Promise<unknown>
   } | null,
   stop: vi.fn()
 }))
@@ -18,7 +19,39 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-import { $wakeWord, applyWakeStartResult, resetWakeWordState } from './wake-word'
+// `onScreen` is the socket the agent on screen routes to right now; `release` drops a route hold.
+const sockets = vi.hoisted(() => ({
+  connectionId: null as null | string,
+  onPrimary: true,
+  onScreen: null as unknown,
+  release: vi.fn()
+}))
+
+vi.mock('@/store/gateway', () => ({
+  $gateway: { get: () => sockets.onScreen },
+  activeGatewayRoute: () => ({ connectionId: sockets.connectionId, profile: 'work' }),
+  ensureActiveGatewayOpen: async () => sockets.onScreen,
+  isActivePrimary: () => sockets.onPrimary,
+  retainGatewayForAgent: vi.fn(async () => sockets.release)
+}))
+
+import { startClientWakeCapture } from '@/lib/wake-client-capture'
+import { retainGatewayForAgent } from '@/store/gateway'
+
+import {
+  $wakeWord,
+  applyWakeStartResult,
+  applyWakeStatus,
+  armWakeWord,
+  pauseWakeWord,
+  releaseWakeForConnectionSwitch,
+  resetWakeWordState,
+  stopClientCapture,
+  toggleWakeWord,
+  wakeListenerConnectionId,
+  wakeWordProblem,
+  wakeWordUnheard
+} from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -43,5 +76,354 @@ describe('client capture failure surfacing (issue #119089)', () => {
       listening: false,
       notice: 'client wake capture hears only silence'
     })
+  })
+})
+
+describe('the off reason wins over the unheard list', () => {
+  const taken = [{ phrase: 'hey work', profile: 'work', reason: 'taken_by', taken_by: 'x' }]
+
+  it('a mic denial after a start that carried unheard phrases shows the denial', async () => {
+    vi.mocked(startClientWakeCapture).mockImplementationOnce(async () => {
+      throw new Error('Permission denied')
+    })
+
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true, unheard: taken })
+    await flush()
+
+    const state = $wakeWord.get()
+    expect(state.listening).toBe(false)
+    expect(wakeWordUnheard(state)).toEqual([])
+    expect(wakeWordProblem(state)).toBe('Permission denied')
+  })
+
+  it('an owned status after an unheard start shows its own reason', () => {
+    applyWakeStartResult({ capture: 'local', phrase: 'hey hermes', started: true, unheard: taken })
+    applyWakeStatus({ available: true, enabled: true, listening: false, reason: 'owned' } as never)
+
+    const state = $wakeWord.get()
+    expect(wakeWordUnheard(state)).toEqual([])
+    expect(wakeWordProblem(state)).toBe('another surface owns the listener')
+  })
+
+  it('the no-phrase refusal keeps its list through a plain status, and never shows a raw code', () => {
+    applyWakeStartResult({ reason: 'unheard', started: false, unheard: taken })
+    applyWakeStatus({ available: true, enabled: true, listening: false, phrase: 'hey hermes' })
+
+    const state = $wakeWord.get()
+    expect(wakeWordUnheard(state)).toEqual(taken)
+    expect(wakeWordProblem(state)).toBe('no wake phrase can be heard')
+  })
+})
+
+describe('one socket per arm', () => {
+  const fakeSocket = () => {
+    const handlers = new Set<(state: string) => void>()
+    const socket = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => {
+        handlers.add(handler)
+        handler(socket.connectionState)
+
+        return () => handlers.delete(handler)
+      },
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : method === 'wake.start'
+            ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+            : { fed: true, paused: true, stopped: true }
+      ),
+      setState: (state: string) => {
+        socket.connectionState = state
+        handlers.forEach(handler => handler(state))
+      }
+    }
+
+    return socket
+  }
+
+  const methods = (socket: ReturnType<typeof fakeSocket>) => socket.request.mock.calls.map(([method]) => method)
+
+  beforeEach(() => {
+    sockets.connectionId = null
+    sockets.onPrimary = true
+    sockets.release.mockClear()
+  })
+
+  it('feeds, pauses and stops over the socket that armed it after the agent on screen moves', async () => {
+    // The backend leases the listener to the transport that sent wake.start and refuses the
+    // rest from any other: following the route to the new agent's socket left the ear deaf
+    // and every re-toggle answered "another surface owns the listener".
+    const armed = fakeSocket()
+    const next = fakeSocket()
+    sockets.onScreen = armed
+
+    await armWakeWord()
+    await flush()
+    sockets.onScreen = next
+    await capture.options?.request('wake.feed', { pcm: 'AAAA', sample_rate: 16000 })
+    await pauseWakeWord()
+    await toggleWakeWord()
+
+    expect(methods(armed)).toEqual(['wake.status', 'wake.start', 'wake.feed', 'wake.pause', 'wake.stop'])
+    expect(next.request).not.toHaveBeenCalled()
+    // Stopped: the held route is let go, and the next start arms the agent on screen.
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    await toggleWakeWord()
+    expect(methods(next)).toEqual(['wake.start'])
+  })
+
+  it('re-arms on its own socket when that socket reconnects', async () => {
+    // The backend drops the listener with the old connection; the foreground may be another
+    // agent whose socket never blinked, so nothing else would re-arm it.
+    const armed = fakeSocket()
+    sockets.onScreen = armed
+
+    await armWakeWord()
+    await flush()
+    sockets.onScreen = fakeSocket()
+    armed.setState('closed')
+    armed.setState('open')
+    await flush()
+
+    expect(methods(armed)).toEqual(['wake.status', 'wake.start', 'wake.status', 'wake.start'])
+  })
+
+  it('holds no backend when nothing armed, so a later start lands on the agent on screen', async () => {
+    const unarmed = fakeSocket()
+    unarmed.request.mockResolvedValueOnce({ available: false, enabled: false, listening: false })
+    const next = fakeSocket()
+    sockets.onScreen = unarmed
+
+    await armWakeWord()
+    sockets.onScreen = next
+    await toggleWakeWord()
+
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    expect(methods(unarmed)).toEqual(['wake.status'])
+    expect(methods(next)).toEqual(['wake.start'])
+  })
+})
+
+describe('connection switch', () => {
+  beforeEach(() => {
+    sockets.onPrimary = true
+    sockets.release.mockClear()
+  })
+
+  it("stops the outgoing backend's ear and re-homes the next arm on the new connection", async () => {
+    // A primary-connection switch kept the old backend listening: its "hey hermes" then opened
+    // the new connection's same-named agent.
+    const ask = (socket: { request: ReturnType<typeof vi.fn> }) => socket.request.mock.calls.map(([m, p]) => [m, p])
+
+    const socket = () => ({
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : { capture: 'local', phrase: 'hey hermes', started: true, stopped: true }
+      )
+    })
+
+    const outgoing = socket()
+    const incoming = socket()
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+    sockets.release.mockClear()
+
+    await armWakeWord()
+    expect(wakeListenerConnectionId()).toBe('conn-a')
+
+    releaseWakeForConnectionSwitch()
+    await flush()
+
+    // Stopped without persisting "off", hold released, nothing armed until the new connection.
+    expect(ask(outgoing).at(-1)).toEqual(['wake.stop', {}])
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    expect($wakeWord.get()).toMatchObject({ enabled: true, listening: false })
+    expect(wakeListenerConnectionId()).toBeNull()
+
+    sockets.connectionId = 'conn-b'
+    sockets.onScreen = incoming
+    await armWakeWord()
+
+    expect(ask(incoming).map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+  })
+
+  it('keeps a listener homed on a registered secondary the switch leaves running', async () => {
+    // A connection apply closes the primary and the legacy profile pool only; a registered
+    // remote backend stays connected, so its ear must not move.
+    const remote = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : { capture: 'local', phrase: 'hey hermes', started: true }
+      )
+    }
+    sockets.connectionId = 'conn-b'
+    sockets.onPrimary = false
+    sockets.onScreen = remote
+
+    await armWakeWord()
+    releaseWakeForConnectionSwitch()
+    await flush()
+
+    expect(remote.request.mock.calls.map(([method]) => method)).toEqual(['wake.status', 'wake.start'])
+    expect(sockets.release).not.toHaveBeenCalled()
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+    expect($wakeWord.get()).toMatchObject({ listening: true })
+  })
+
+  it('does not start the old backend when the switch lands while wake.status is in flight', async () => {
+    let answerStatus: (status: unknown) => void = () => undefined
+    const outgoing = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn((method: string) =>
+        method === 'wake.status'
+          ? new Promise(resolve => (answerStatus = resolve))
+          : Promise.resolve({ started: true, stopped: true })
+      )
+    }
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+
+    const arming = armWakeWord()
+    await flush()
+    releaseWakeForConnectionSwitch()
+    answerStatus({ available: true, enabled: true, listening: false })
+    await arming
+
+    expect(outgoing.request.mock.calls.map(([method]) => method)).toEqual(['wake.status', 'wake.stop'])
+    expect($wakeWord.get()).toMatchObject({ listening: false })
+  })
+
+  it('a stale arm finishing late leaves the replacement arm its home', async () => {
+    const pendingStatus = (answers: Array<(status: unknown) => void>) => ({
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn((method: string) =>
+        method === 'wake.status'
+          ? new Promise(resolve => answers.push(resolve))
+          : Promise.resolve({ capture: 'local', phrase: 'hey hermes', started: true, stopped: true })
+      )
+    })
+    const oldAnswers: Array<(status: unknown) => void> = []
+    const newAnswers: Array<(status: unknown) => void> = []
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = pendingStatus(oldAnswers)
+    const oldArm = armWakeWord()
+    await flush()
+    releaseWakeForConnectionSwitch()
+
+    sockets.connectionId = 'conn-b'
+    sockets.onScreen = pendingStatus(newAnswers)
+    const newArm = armWakeWord()
+    await flush()
+    oldAnswers[0]?.({ available: true, enabled: true, listening: false })
+    await oldArm
+
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+
+    newAnswers[0]?.({ available: true, enabled: true, listening: false })
+    await newArm
+
+    expect($wakeWord.get()).toMatchObject({ listening: true })
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+  })
+
+  it("an old connection's mic failing late leaves the replacement listener alone", async () => {
+    // getUserMedia was still pending when the switch landed; the new connection armed and opened
+    // its own mic; then the old request failed. Its cleanup must not stop or unhome the new ear.
+    let failOldMic: (error: Error) => void = () => undefined
+    vi.mocked(startClientWakeCapture).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failOldMic = reject))
+    )
+    const socket = () => ({
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true, stopped: true }
+      )
+    })
+    const outgoing = socket()
+    const incoming = socket()
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+    await armWakeWord()
+    releaseWakeForConnectionSwitch()
+
+    sockets.connectionId = 'conn-b'
+    sockets.onScreen = incoming
+    await armWakeWord()
+    await flush()
+    failOldMic(new Error('Requested device not found'))
+    await flush()
+    await flush()
+
+    expect(incoming.request.mock.calls.map(([method]) => method)).toEqual(['wake.status', 'wake.start'])
+    expect($wakeWord.get()).toMatchObject({ listening: true, notice: '' })
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+  })
+
+  it('drops an arm still dialing its route when the switch begins', async () => {
+    // A late retain would restore the outgoing socket as home, and the next arm would reuse it.
+    let finishDial: (release: () => void) => void = () => undefined
+    vi.mocked(retainGatewayForAgent).mockImplementationOnce(
+      () => new Promise<() => void>(resolve => (finishDial = resolve))
+    )
+    const outgoing = { connectionState: 'open', onState: vi.fn(), request: vi.fn() }
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+    sockets.release.mockClear()
+
+    const arming = armWakeWord()
+    await flush()
+    releaseWakeForConnectionSwitch()
+    finishDial(sockets.release)
+    await arming
+
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    expect(outgoing.request).not.toHaveBeenCalled()
+    expect(outgoing.onState).not.toHaveBeenCalled()
+    expect(wakeListenerConnectionId()).toBeNull()
+  })
+})
+
+describe('one mic stream', () => {
+  it('keeps one stream when two arms race to open it', async () => {
+    // A reconnect re-arm and a foreground re-open can both start the capture; the stream that
+    // opens after a newer start must close, or it keeps feeding past stop and voice.
+    const opened: { active: boolean; stop: ReturnType<typeof vi.fn> }[] = []
+    const gates: (() => void)[] = []
+
+    const racing = async () => {
+      const handle = { active: true, stop: vi.fn() }
+      opened.push(handle)
+      await new Promise<void>(resolve => gates.push(resolve))
+
+      return handle
+    }
+
+    vi.mocked(startClientWakeCapture).mockImplementationOnce(racing).mockImplementationOnce(racing)
+    const started = { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+
+    applyWakeStartResult(started)
+    applyWakeStartResult(started)
+    await flush()
+    gates.forEach(open => open())
+    await flush()
+
+    expect(opened).toHaveLength(2)
+    expect(opened[0]?.stop).toHaveBeenCalled()
+    expect(opened[1]?.stop).not.toHaveBeenCalled()
+    stopClientCapture()
+    expect(opened[1]?.stop).toHaveBeenCalled()
   })
 })

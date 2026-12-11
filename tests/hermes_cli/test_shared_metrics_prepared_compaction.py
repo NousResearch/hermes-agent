@@ -41,7 +41,11 @@ def test_snapshot_reports_prepare_ahead_and_older_snapshots_still_package(tmp_pa
     assert current["compression_prepare_ahead"] == "off", "absent reads off, as the agent's default"
 
     store = SharedMetricsStore(tmp_path / "metrics.sqlite3", tmp_path / "outbox")
-    before_upgrade = {k: v for k, v in current.items() if k != "compression_prepare_ahead"}
+    # A pre-upgrade row also predates the later group chat counts and hosting.
+    before_upgrade = {
+        k: v for k, v in current.items()
+        if k not in {"compression_prepare_ahead", "hosting"} and not k.startswith("group_chat_")
+    }
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, before_upgrade, RESOURCE)
     store.record_counter(contract.INSTALL_SNAPSHOT_METRIC, {**current, "compression_prepare_ahead": "on"}, RESOURCE)
     [package_path] = store.create_and_export_package()
@@ -207,7 +211,9 @@ def test_waste_modes_say_why(monkeypatch, marks):
     _run_pass(failed, msgs, "tool-batch")
 
     rows = _events(marks)
-    assert ("discarded", "none", "wait_timeout", "none", "lt_1s") in rows
+    # The wait itself is measured, but its bucket is wall time: a loaded host can push the 0.2s
+    # deadline past 1s, so only the measured-not-"none" part is invariant.
+    assert any(r[:4] == ("discarded", "none", "wait_timeout", "none") and r[4] != "none" for r in rows), rows
     assert ("pass_cancelled", "tool_batch", "wait_timeout", "none", "none") in rows
     assert ("compaction_failed", "none", "none", "session_split_failed", "none") in rows
     assert ("pass_failed", "tool_batch", "none", "summary_auth_failure", "none") in rows

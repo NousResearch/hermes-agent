@@ -1,12 +1,15 @@
 import { type CronJob, getApiRequestConnection, getCronJobs, triggerCronJob } from '@/hermes'
+import { $desktopBoot } from '@/store/boot'
 import {
   beginCronJobsAction,
   beginCronJobsRequest,
   commitCronJobsRequest,
   type CronJobsRequest,
-  isCronJobsRequestCurrent,
+  failCronJobsRequest,
   isCronJobsScopeCurrent
 } from '@/store/cron'
+import { activeGateway } from '@/store/gateway'
+import { reconnectGateway } from '@/store/gateway-reconnect'
 
 export interface CronTriggerRefreshResult {
   jobs: CronJob[] | null
@@ -32,7 +35,7 @@ async function refreshForGeneration(profile: string, request: CronJobsRequest): 
 
     return { jobs, refreshError: null, stale: false }
   } catch (refreshError) {
-    if (!isCronJobsRequestCurrent(request)) {
+    if (!failCronJobsRequest(request, refreshError)) {
       return { jobs: null, refreshError: null, stale: true }
     }
 
@@ -42,6 +45,20 @@ async function refreshForGeneration(profile: string, request: CronJobsRequest): 
 
 export function refreshCronJobs(profile: string): Promise<CronTriggerRefreshResult> {
   return refreshForGeneration(profile, beginCronJobsRequest(cronRequestScope(profile)))
+}
+
+/** Re-establish the active connection's credentials/session after a 401/403 cron failure.
+ *  Returns true only once the active connection is ready to retry `/api/cron/jobs`. */
+export async function recoverCronAuth(): Promise<boolean> {
+  await reconnectGateway({ forceRevalidate: true })
+
+  const gateway = activeGateway()
+
+  if (gateway && gateway.connectionState !== 'open') {
+    return false
+  }
+
+  return !$desktopBoot.get().error
 }
 
 export async function mutateAndRefreshCronJobs<T>(

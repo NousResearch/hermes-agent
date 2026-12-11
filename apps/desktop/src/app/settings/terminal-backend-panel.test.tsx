@@ -161,4 +161,22 @@ describe('TerminalBackendPanel', () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(selectTerminalBackend).not.toHaveBeenCalled()
   })
+
+  it('dims an unavailable backend and never selects it, while showing why', async () => {
+    const detail = 'Hermes runs inside a container with no Docker engine attached.'
+    const rows = backends().backends.map(row =>
+      row.name === 'docker' ? { ...row, status: 'unavailable' as const, detail } : row
+    )
+    getTerminalBackends.mockResolvedValue(backends({ backends: rows }))
+    render(<TerminalBackendPanel onConfiguredChange={vi.fn()} />)
+
+    const docker = await screen.findByRole('button', { name: /Docker/ })
+    expect(docker).toHaveProperty('disabled', true)
+    expect(screen.getByText(detail)).toBeTruthy()
+
+    fireEvent.click(docker)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(confirmMock).not.toHaveBeenCalled()
+    expect(selectTerminalBackend).not.toHaveBeenCalled()
+  })
 })

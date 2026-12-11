@@ -6,10 +6,10 @@
 # the user passes one, the public https document URL being read.
 name: minicpm-ocr
 repo: https://github.com/PovedaAqui/minicpm-ocr-hermes
-sha: 5ebb76905a65fe425e229d278dc63ce67840fe69
+sha: 05f10a91b9362b1eaf4da6deaaad25e0d64ef4ad
 subdir: minicpm_ocr
 title: MiniCPM-OCR
-version: "0.6.0"
+version: "0.6.1"
 description: >-
   Read images and PDFs with MiniCPM-OCR, score every region with MiniCPM-OCR
   Jev, and keep failed regions in a durable human review queue. Four tools:
@@ -30,6 +30,7 @@ docs_url: https://github.com/PovedaAqui/minicpm-ocr-hermes#readme
 readme: true
 platforms: []
 known_issues:
+  - "A region the layout detector never finds is absent from `blocks` and carries no `failed` status, so `failed_regions: 0` means no block failed, not that every line was read; check the bbox sequence for gaps where a value should be before quoting one."
   - "Local document mode needs the official Docker image or the SDK Web Demo backend; a bare OpenAI-compatible chat server returns page text only and rejects PDFs."
   - "On a 12 GB GPU the official Docker image's default 40960-token vLLM profile OOMs; the README gives the tested 16k-context profile."
   - "ocr_verify needs the hosted Jev API or a local Jev render+score service; the parser alone does not score text."

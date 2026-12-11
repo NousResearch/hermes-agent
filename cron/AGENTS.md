@@ -1,7 +1,7 @@
 # cron/ (+ kanban) — scheduled jobs and the multi-agent work queue
 
-Applies on top of the root `AGENTS.md`. Long-form: `website/docs/developer-guide/cron-internals.md`;
-user docs `website/docs/user-guide/features/cron.md`, `kanban.md`.
+Applies on top of the root `AGENTS.md`. Long-form: `apps/docs/content/en/developer-guide/cron-internals.md`;
+user docs `apps/docs/content/en/user-guide/features/cron.md`, `kanban.md`.
 
 ## Cron
 
@@ -90,14 +90,24 @@ Hardening invariants — each guards a real failure; don't weaken without answer
   fail-closed instead of that profile's live adapters. The gate compares the liveness PID against
   `os.getpid()` — this process holds the launch `gateway.pid` AND publishes every served profile
   in `served_profiles`, so a bare liveness answer would stand cron down host-wide.
+- **A secondary profile borrows the routed primary per platform.** The tick, `gateway/cron_fire.py`,
+  and manual `cronjob` runs (`tools/cronjob_tools.py`, all via `profile_delivery_adapters`), plus
+  the restart-safe drain, build the map through `scheduler_preflight.cron_delivery_adapters` (and
+  `shared_route_serves` enforces the same per-platform ownership check): a platform the profile owns
+  a bot on (live or dropped, `_profile_bot_platforms`) is served by its own adapter alone, every
+  other platform rides the primary only for targets a route maps here — the same boundary as
+  `_is_shared_bot_satellite(profile, platform)`. Deciding from "owns any bot" left a profile with
+  e.g. its own Home Assistant adapter unable to post cron output to its routed chat.
 - **The restart-safe external worker boots itself.** `_launch_external_cron_worker` pins the
   checkout — and, on a PM install, the committed generation's `site-packages` — on the child's
   `PYTHONPATH` and marks it `_HERMES_CRON_WORKER_BOOT`; the child's package entry
   (`cron/__init__.py` → `cron/worker_bootstrap.py`, ahead of the `cron.jobs` import — `-m
   cron.scheduler` runs the package first) then runs PM's `activate_dependencies`, which
   leases the committed generation for the worker's lifetime, runs its `.pth` files and
-  activates it before the first third-party import. A failed activation is fatal: the worker
-  exits before its ownership ack (a reported dispatch failure) rather than run on an unleased
+  activates it before the first third-party import. A generation built for another Python is
+  instead dropped from the path: a venv worker keeps its own packages, PM's store Python
+  refuses. A failed activation is fatal: the worker exits before its ownership ack (a reported
+  dispatch failure) rather than run on an unleased
   generation the collector may delete. The gateway never re-runs the boot — `hermes_bootstrap`
   already did at its own launch (#122222). The worker's `__main__` imports `hermes_bootstrap`
   (`finish_worker_boot`) and runs `run_agent`'s interrupted-pull recovery before it reads the

@@ -15,7 +15,8 @@ export function ToolRunTicker({ children }: { children: ReactNode }) {
   const rows = Children.toArray(children)
 
   return (
-    <div className="tool-ticker" data-tool-ticker="">
+    // `overflow: clip` on `.tool-ticker` preserves `min-width: auto`; `min-w-0` keeps long lines from expanding grid/flex parents.
+    <div className="tool-ticker min-w-0" data-tool-ticker="">
       <div className="tool-ticker__reel" style={{ '--tool-ticker-index': rows.length - 1 } as CSSProperties}>
         {rows.map((row, index) => (
           <div className="tool-ticker__row" key={isValidElement(row) ? (row.key ?? index) : index}>

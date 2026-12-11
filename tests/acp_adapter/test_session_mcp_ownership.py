@@ -3,6 +3,8 @@
 A changed editor list re-freezes through one owner path (equal schemas keep the manifest), and a
 viewed session keeps its connections between executions instead of respawning them per turn.
 """
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import json
 from types import SimpleNamespace
@@ -15,7 +17,7 @@ from tests.acp_adapter.test_session_mcp_policy import owner, policy
 
 
 def _editor_servers():
-    from tools.mcp_tool import _servers
+    _servers = _mcp_store.servers
     return {key: server for key, server in _servers.items() if key[-1].startswith('editor_')}
 
 

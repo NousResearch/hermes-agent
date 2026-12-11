@@ -21,9 +21,9 @@ def _hits(src: str) -> list[int]:
     ("from hermes_constants import set_hermes_home_override as s\ns('/h')\n", True),
     ("import hermes_constants\nhermes_constants.set_hermes_home_override('/h')\n", True),
     ("import agent.secret_scope as ss\nss.set_secret_scope({})\n", True),
-    ("def f():\n    from tools.terminal_scope import install_profile_terminal_scope\n"
+    ("def f():\n    from terminal_backends.terminal_scope import install_profile_terminal_scope\n"
      "    install_profile_terminal_scope('/h')\n", True),
-    ("from tools.terminal_scope import set_terminal_scope\nset_terminal_scope({})\n", True),
+    ("from terminal_backends.terminal_scope import set_terminal_scope\nset_terminal_scope({})\n", True),
     # the replacement, and unrelated names that merely share a spelling
     ("from agent.runtime_scope import bind_profile_scope\nwith bind_profile_scope('/h'):\n    pass\n", False),
     ("def f(set_hermes_home_override):\n    set_hermes_home_override('/h')\n", False),

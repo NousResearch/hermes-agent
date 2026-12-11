@@ -30,6 +30,7 @@ import {
   writeProviderHome,
   type WsRecorder
 } from './harness'
+import { openWorkFolds } from './oracle'
 import { gate, type ScriptedProvider, startScriptedProvider } from './provider'
 
 const nonce = Math.random()
@@ -117,6 +118,10 @@ async function turnShape(
   page: Page,
   markers: string[]
 ): Promise<{ counts: number[]; doubled: string[]; offBottom: number; ordered: boolean }> {
+  // The narration before each call folds into "Worked for" (532a8133ae01); open the folds so it
+  // is read in place. A doubled or misordered marker stays doubled or misordered when open.
+  await openWorkFolds(page)
+
   const { offBottom, text } = await page.evaluate(() => {
     const el = ([...document.querySelectorAll('[data-slot="aui_thread-viewport"]')] as HTMLElement[]).find(
       node => node.getClientRects().length > 0

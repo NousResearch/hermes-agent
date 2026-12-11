@@ -18,7 +18,7 @@ logger = logging.getLogger(__name__)
 
 def pending_multi_entry(clarify_id: str) -> Optional[Any]:
     """The pending entry when it is a multi-select with choices, else None."""
-    from tools.clarify_gateway import get_pending
+    from approval.clarify_gateway import get_pending
     entry = get_pending(clarify_id)
     return entry if entry is not None and entry.multi_select and entry.choices else None
 
@@ -82,7 +82,7 @@ async def _toggle(adapter: Any, query: Any, clarify_id: str, entry: Any, selecte
     from plugins.platforms.telegram.adapter import _toast
     from plugins.platforms.telegram.callback_answer import answer_callback
     from plugins.platforms.telegram.telegram_send_errors import MAY_HAVE_DELIVERED, send_error_kind
-    from tools.clarify_gateway import get_pending
+    from approval.clarify_gateway import get_pending
     failure = None
     try:
         await query.edit_message_reply_markup(
@@ -117,7 +117,7 @@ async def resolve_clarify_choice(adapter: Any, query: Any, clarify_id: str, prom
     shown = resolved_text if shown is None else shown
     adapter._clarify_state.pop(clarify_id, None)
     adapter._clarify_multi.pop(clarify_id, None)
-    from tools.clarify_gateway import resolve_gateway_clarify
+    from approval.clarify_gateway import resolve_gateway_clarify
     resolved = resolve_gateway_clarify(clarify_id, resolved_text)  # a locked dict read + Event.set
     if not resolved:  # entry evicted / gateway restarted between ask and tap
         await adapter._notify_clarify_expired(query, user_display)

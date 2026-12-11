@@ -85,7 +85,9 @@ vi.mock('@/components/onboarding', () => ({ DesktopOnboardingOverlay: () => null
 vi.mock('@/components/pet/floating-pet', () => ({ FloatingPet: () => null }))
 vi.mock('@/components/remote-display-banner', () => ({ RemoteDisplayBanner: () => null }))
 vi.mock('@/components/send-diagnostics-dialog', () => ({ SendDiagnosticsHost: () => null }))
+vi.mock('@/components/shared-metrics/consent-dialog', () => ({ SharedMetricsConsentDialog: () => null }))
 vi.mock('@/components/tips', () => ({ TipHost: () => null }))
+vi.mock('../page-views', () => ({ preloadRailPagesInRedesign: () => () => undefined }))
 vi.mock('../command-palette', () => ({ CommandPalette: () => null }))
 vi.mock('../model-picker-overlay', () => ({ ModelPickerOverlay: () => null }))
 vi.mock('../model-visibility-overlay', () => ({ ModelVisibilityOverlay: () => null }))
@@ -97,7 +99,7 @@ vi.mock('../session-import', () => ({ SessionImportView: () => null }))
 vi.mock('../session-picker-overlay', () => ({ SessionPickerOverlay: () => null }))
 vi.mock('../session-switcher', () => ({ SessionSwitcher: () => null }))
 vi.mock('../settings/plugin-install-modal', () => ({ PluginInstallModal: () => null }))
-vi.mock('../shell/titlebar-controls', () => ({ TitlebarControls: () => null }))
+vi.mock('../shell/titlebar-controls', () => ({ TitlebarControls: () => null, TitlebarSessionTab: () => null }))
 vi.mock('../updates-overlay', () => ({ UpdatesOverlay: () => null }))
 vi.mock('./mcp-install-deeplink-dialog', () => ({ McpInstallDeepLinkDialog: () => null }))
 vi.mock('./surfaces', () => ({
@@ -233,5 +235,48 @@ describe('ContribWiring background queue: independent remote owner', () => {
       text: 'continue remotely'
     })
     expect(getQueuedPrompts('stored-remote')).toHaveLength(0)
+  })
+
+  // Windows/Linux collect window-drag regions in DOM/paint order. The cluster's `no-drag`
+  // rect must be painted after every wired band (the chat bar, the Simple toggle row, an
+  // overlay drag strip); mounted earlier, a later `drag` region made - □ × dead.
+  it('mounts the self-drawn cluster strictly after the wired shell content', () => {
+    const prior = window.hermesDesktop
+    window.hermesDesktop = {
+      windowControls: {
+        close: () => undefined,
+        custom: true,
+        minimize: () => undefined,
+        toggleMaximize: () => undefined
+      }
+    } as Window['hermesDesktop']
+    $connection.set({
+      ...$connection.get()!,
+      customWindowControls: true,
+      nativeChrome: { end: 144, start: 0, top: 34 },
+      nativeOverlayWidth: 144
+    })
+
+    try {
+      const { container } = render(
+        <MemoryRouter>
+          <QueryClientProvider client={queryClient}>
+            <ContribWiring>
+              <div data-testid="wired-shell">shell</div>
+            </ContribWiring>
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
+      const shell = container.querySelector<HTMLElement>('[data-testid="wired-shell"]')!
+      const cluster = container.querySelector<HTMLElement>('[data-window-controls]')
+
+      expect(shell).not.toBeNull()
+      expect(cluster).not.toBeNull()
+      expect(shell.compareDocumentPosition(cluster!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(cluster!.parentElement!.lastElementChild).toBe(cluster)
+      expect(cluster!.className).toContain('[-webkit-app-region:no-drag]')
+    } finally {
+      window.hermesDesktop = prior
+    }
   })
 })

@@ -12,8 +12,8 @@ def resume_pending_candidates(runner: Any, platform: Optional[Platform] = None) 
     relay = runner._primary_adapters().get(Platform.RELAY) if platform == Platform.RELAY else None
     fronts = getattr(relay, "fronts_platform", None)
     try:
+        runner.session_store._ensure_loaded()
         with runner.session_store._lock:
-            runner.session_store._ensure_loaded_locked()
             candidates = [
                 entry for entry in runner.session_store._entries.values()
                 if entry.resume_pending

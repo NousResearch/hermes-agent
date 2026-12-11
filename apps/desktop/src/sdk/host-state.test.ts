@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
 import { $gatewayState } from '@/store/session'
 import { $sessionStates, dropSessionState, publishSessionState } from '@/store/session-states'
+
+import { clearProfileBackend, profileBackendFeatures, setProfileBackend } from './profile-backend'
 
 import { host } from './index'
 
@@ -122,6 +125,24 @@ describe('host.state.focusedSessionProfile', () => {
     return { host, profile, session, states }
   }
 
+  it('names the agent a pinned draft sends to while the socket is still on the previous agent', async () => {
+    const { host, profile, session } = await setup()
+
+    // newSessionInProfile / a profile-rail pick: `pinNewChatProfile` clears the draft route and keeps
+    // the destination in the pin until the socket swap lands (or for good, when it fails).
+    session.setConnection({ mode: 'local' } as never)
+    profile.$activeGatewayProfile.set('default')
+    session.$selectedStoredSessionId.set(null)
+    profile.pinNewChatProfile('work')
+
+    expect(host.state.profile.get()).toBe('work')
+    expect(host.state.gatewayProfile.get()).toBe('default')
+
+    profile.$newChatProfile.set(null)
+    expect(host.state.profile.get()).toBe('default')
+    session.setConnection(null)
+  })
+
   it('is a readonly atom that falls back to the gateway profile with no focused session', async () => {
     const { host, profile } = await setup()
 
@@ -145,6 +166,36 @@ describe('host.state.focusedSessionProfile', () => {
     session.$selectedStoredSessionId.set('unknown-id')
     expect(host.state.focusedSessionProfile.get()).toBe('default')
 
+    session.$sessions.set([])
+    session.$selectedStoredSessionId.set(null)
+  })
+
+  it('names the agent the plugin is used for in profile, following the focused chat live', async () => {
+    const { host, profile, session } = await setup()
+
+    // One multiplexed backend: the socket stays on default while another agent's chat is on screen.
+    profile.$activeGatewayProfile.set('default')
+    session.$sessions.set([
+      { connection_id: 'local', id: 'work-1', profile: 'work' } as never,
+      { connection_id: 'local', id: 'home-1', profile: 'default' } as never
+    ])
+    const seen: string[] = []
+    const stop = host.state.profile.subscribe(value => seen.push(value))
+
+    session.$selectedStoredSessionId.set('work-1')
+    expect(host.state.profile.get()).toBe('work')
+    expect(host.state.gatewayProfile.get()).toBe('default')
+
+    session.$selectedStoredSessionId.set('home-1')
+    expect(host.state.profile.get()).toBe('default')
+
+    // A chat focused before its owner hint lands follows the hint once it does.
+    session.$selectedStoredSessionId.set('opened-from-card')
+    session.setSessionOwnerHint('opened-from-card', { connectionId: 'local', mode: 'local', profile: 'work' })
+    expect(host.state.profile.get()).toBe('work')
+    expect(seen.at(-1)).toBe('work')
+
+    stop()
     session.$sessions.set([])
     session.$selectedStoredSessionId.set(null)
   })
@@ -248,5 +299,13 @@ describe('host.state busy vs gateway', () => {
     dropSessionState('runtime-a')
     expect(host.state.busyBySession.get()['runtime-a']).toBeUndefined()
     expect(host.state.gateway.get()).toBe('open')
+  })
+})
+
+describe('host profile-backend entries', () => {
+  it('carries both calls and the record of what this build supports', () => {
+    expect(host.setProfileBackend).toBe(setProfileBackend)
+    expect(host.clearProfileBackend).toBe(clearProfileBackend)
+    expect(host.profileBackendFeatures).toBe(profileBackendFeatures)
   })
 })

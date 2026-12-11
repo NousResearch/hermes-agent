@@ -475,3 +475,48 @@ def test_stale_enablement_cannot_replace_a_newer_selection(client, tmp_path, mon
     with pytest.raises(AdmissionRefused, match="changed"):
         pc._set_plugin_enabled("second", enable=True)
     assert fast_safe_load(config.read_bytes())["plugins"]["enabled"] == ["first"]
+
+
+@pytest.mark.usefixtures("client")
+def test_enablement_waits_out_another_process_installer_pass(tmp_path, monkeypatch):
+    """Another process's unattended installer pass (the default-plugins child a fresh home starts) commits
+    an enable while it holds the installer lock: a user's enable waits that pass out before reading, so it
+    lands on that selection instead of being refused as stale."""
+    from hermes_cli import plugins_cmd as pc
+    from hermes_constants import get_hermes_home
+    from pm.environments import dependency_home_root
+    from utils import fast_safe_load
+    _current_environment(tmp_path, monkeypatch, [])
+    config = tmp_path / "home/config.yaml"
+    config.write_text("plugins: {enabled: [], disabled: []}\n")
+    go = tmp_path / "installer-go"
+    checkout = Path(__file__).resolve().parents[2]
+    installer = subprocess.Popen([sys.executable, "-I", "-B", "-c", (
+        f"import sys, time; from pathlib import Path; sys.path.insert(0, {str(checkout)!r})\n"
+        "from hermes_cli.default_plugins import installer_lock\n"
+        "from pm.environments import dependency_home_root\n"
+        "with installer_lock(30):\n"
+        "    print(dependency_home_root(), flush=True)\n"
+        "    deadline = time.monotonic() + 2\n"
+        f"    while not Path({str(go)!r}).exists() and time.monotonic() < deadline:\n"
+        "        time.sleep(0.02)\n"
+        f"    Path({str(config)!r}).write_text('plugins: {{enabled: [first], disabled: []}}\\n')\n"
+    )], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        env={**os.environ, "HERMES_HOME": str(get_hermes_home())})
+    try:
+        assert installer.stdout.readline().strip() == str(dependency_home_root()), installer.stderr.read()
+        from pm import plugins_state
+
+        read = plugins_state.read_home_selection
+        def read_while_the_installer_runs(home):
+            selection = read(home)
+            go.touch()  # the installer commits now: after this read, unless the read waited for it
+            installer.wait(30)
+            return selection
+        monkeypatch.setattr(plugins_state, "read_home_selection", read_while_the_installer_runs)
+        assert pc._set_plugin_enabled("second", enable=True) is True
+        assert sorted(fast_safe_load(config.read_bytes())["plugins"]["enabled"]) == ["first", "second"]
+    finally:
+        if installer.poll() is None:
+            installer.kill()
+        installer.communicate(timeout=10)

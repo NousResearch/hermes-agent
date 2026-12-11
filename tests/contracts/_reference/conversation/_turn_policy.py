@@ -59,6 +59,11 @@ def split_user_originated_turn(message: Mapping[str, Any]) -> tuple[Optional[dic
     return handoff, live
 
 
+def sidecar_steer_text(message: Mapping[str, Any]) -> Optional[str]:
+    """The words of a steer row whose content holds the turn's prompt, from its sidecar (``turns.sidecar_steer_text``)."""
+    return turns.sidecar_steer_text(message)
+
+
 def user_originated_turn_view(message: Mapping[str, Any]) -> Optional[dict[str, Any]]:
     result: Optional[dict[str, Any]] = turns.user_originated_turn_view(message)
     return result
@@ -152,6 +157,8 @@ def _canonical_replayed_user(message: Mapping[str, Any]) -> tuple[Any, bool]:
     """Canonical live content and whether the user row is a composite carrier (``SessionMessagesMixin._canonical_replayed_user_content``)."""
     if message.get("role") != "user":
         return None, False
+    if (steer := sidecar_steer_text(message)) is not None:
+        return steer, False
     handoff, live = split_user_originated_turn(message)
     composite = handoff is not None and live is not None
     return (live.get("content") if composite and live is not None else message.get("content")), composite

@@ -23,7 +23,7 @@ def _http_error(status, retry_after=None):
 
 
 @pytest.mark.parametrize("error,retried", [
-    *[pytest.param(_http_error(code), True, id=f"http-{code}") for code in (408, 429, 500, 502, 503, 504)],
+    *[pytest.param(_http_error(code), True, id=f"http-{code}") for code in (408, 429, 500, 502, 503, 504, 618)],
     *[pytest.param(_http_error(code), False, id=f"http-{code}") for code in (400, 401, 403, 404, 410, 501, 505)],
     pytest.param(urllib.error.URLError(TimeoutError("timeout")), True, id="connect-timeout"),
     pytest.param(TimeoutError("timeout"), True, id="read-timeout"),

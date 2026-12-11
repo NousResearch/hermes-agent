@@ -111,9 +111,11 @@ class Pruner:
 
     def drop_one_round(self, cap_bytes: int) -> bool:
         """Over the cap on the take path: drop the oldest snapshot of every project once and
-        defer the gc. One round per checkpoint converges over turns; the full loop measured
-        against an unchanging pack once flattened every project to a single snapshot."""
-        if cap_bytes <= 0 or self.dir_size(self.store) <= cap_bytes:
+        defer the gc. A rewrite's objects stay on disk until that gc, so while one is pending
+        the size cannot have moved and another round is judged on a stale number: dropping
+        anyway flattened every project to one snapshot within a few takes (#138039). The
+        periodic prune reclaims first and then enforces the cap on the compacted store."""
+        if cap_bytes <= 0 or self.gc_pending() or self.dir_size(self.store) <= cap_bytes:
             return False
         changed = False
         for ref in self._git(["for-each-ref", "--format=%(refname)", self.refs_prefix]).splitlines():

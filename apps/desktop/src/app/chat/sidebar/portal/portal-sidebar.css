@@ -533,6 +533,36 @@ button.portal-section-title:hover {
   transform: rotate(90deg);
 }
 
+/* A caption inside an agent card names the two lists it splits (Projects over the folders, Chats
+   over the chats that no folder holds). It runs on the card's 16px chat inset rather than the
+   sidebar's 32px one, a caption step under the Agents caption, and carries a bare count: one brand
+   pill per agent would out-shout the chats it names. */
+.portal-section-header.portal-agent-subcaption {
+  padding-block: 0.375rem 0.0625rem;
+  padding-inline: var(--portal-sidebar-agent-pad-start) var(--portal-sidebar-chat-end);
+}
+
+.portal-agent-subcaption .portal-section-label {
+  color: var(--portal-sidebar-meta);
+  font-family: var(--portal-sidebar-meta-font);
+  font-size: var(--portal-sidebar-caption);
+  font-weight: var(--portal-weight-regular);
+  letter-spacing: var(--portal-tracking-caption);
+}
+
+.portal-agent-subcaption .portal-section-count {
+  margin-inline-start: 0;
+  padding: 0;
+  background: none;
+  color: var(--portal-sidebar-meta);
+}
+
+/* Chats that no folder holds come after the last folder, so their caption takes the section gap
+   over it; the folders' caption opens the card and needs only the row's own inset. */
+.portal-agent-chats-caption {
+  margin-block-start: var(--portal-sidebar-section-gap);
+}
+
 .portal-sidebar .portal-section-action {
   width: var(--portal-target-min);
   height: var(--portal-target-min);
@@ -2377,6 +2407,12 @@ button.portal-section-title:hover {
   text-align: start;
 }
 
+/* An open folder takes light/3 behind its own row, so the folder reads as the tab over the chats
+   hanging under it (the hover rule below wins while the pointer is on the row). */
+.portal-project-group[data-open='true'] > .portal-project-item > .portal-project-row {
+  background: var(--portal-sidebar-project-open-fill);
+}
+
 .portal-project-item:is(:hover, [data-state='open'], :has([data-state='open'])) > .portal-project-row,
 .portal-project-row:focus-visible {
   background: var(--portal-sidebar-hover);
@@ -2387,9 +2423,21 @@ button.portal-section-title:hover {
   outline-offset: var(--portal-focus-ring-inset);
 }
 
+.portal-project-tile {
+  display: inline-flex;
+  width: var(--portal-sidebar-project-tile);
+  height: var(--portal-sidebar-project-tile);
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--portal-sidebar-project-tile-radius);
+  background: color-mix(in srgb, var(--portal-project-tint, var(--ui-text-secondary)) 14%, transparent);
+  color: var(--portal-sidebar-project-icon-ink);
+}
+
 .portal-project-icon {
   flex-shrink: 0;
-  color: var(--portal-text-secondary);
+  color: inherit;
 }
 
 .portal-project-name {
@@ -2486,13 +2534,23 @@ button.portal-section-title:hover {
 }
 
 .portal-project-chats {
-  padding-inline-start: 0.75rem;
+  position: relative;
+  padding-inline-start: var(--portal-sidebar-project-indent);
 }
 
-@media (max-width: 639.98px) {
-  .portal-project-chats {
-    padding-inline-start: var(--portal-space-tight);
-  }
+/* A folder's chats hang inside it: one 1px, 20% neutral guide under the tile's centre, fading at
+   both ends, so a folder's contents read as nested without an elbow or a second row shape. It
+   paints over the rows' own hover fills, which reach that same edge. */
+.portal-project-group[data-open='true'] > .portal-project-chats::before {
+  content: '';
+  position: absolute;
+  z-index: 1;
+  inset-block: calc(var(--portal-sidebar-chat-fill-gap) / 2);
+  inset-inline-start: var(--portal-sidebar-project-guide-offset);
+  width: 1px;
+  background: var(--portal-sidebar-project-guide);
+  mask-image: linear-gradient(to bottom, transparent, black 0.5rem, black calc(100% - 0.5rem), transparent);
+  pointer-events: none;
 }
 
 .portal-project-empty-new {

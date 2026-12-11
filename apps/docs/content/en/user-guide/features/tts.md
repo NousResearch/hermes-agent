@@ -58,7 +58,8 @@ tts:
     model_id: "eleven_multilingual_v2"
   openai:
     model: "gpt-4o-mini-tts"
-    voice: "alloy"              # alloy, echo, fable, onyx, nova, shimmer
+    voice: "marin"              # gpt-4o-mini-tts: marin, cedar, alloy, ash, ballad, coral, echo, fable, nova, onyx, sage, shimmer, verse (tts-1 has no marin/cedar)
+    instructions: "Speak warmly and conversationally, at a natural, relaxed pace."  # Delivery direction for gpt-*-tts models only; "" sends nothing
     base_url: "https://api.openai.com/v1"  # Override for OpenAI-compatible TTS endpoints
     pcm_sample_rate: 24000      # Streaming PCM rate expected from the endpoint (auto-overridden by X-Audio-Sample-Rate)
     speed: 1.0                  # 0.25 - 4.0

@@ -10,6 +10,7 @@ import sys
 
 import pytest
 import hermes_yaml as yaml
+from hermes_cli.config_defaults import DEFAULT_CONFIG
 
 
 @pytest.fixture()
@@ -139,11 +140,12 @@ def test_edge_tts_relays_openai_goes_direct(voice_home, monkeypatch):
     assert tts["api_key"] == "sk_direct789"
     assert tts["voice"] == "nova"
     assert tts["model"]
-    # Unset tts.openai extras stay off the wire; set ones ride the direct config verbatim.
-    assert tts["extra_body"] == {}
+    # The stock delivery direction rides the direct config like the relay request; unset extras
+    # stay off the wire, set ones ride verbatim, and "" turns the direction off.
+    assert tts["extra_body"] == {"instructions": DEFAULT_CONFIG["tts"]["openai"]["instructions"]}
 
     voice_home({"tts": {"provider": "openai",
-                        "openai": {"voice": "nova", "consent_attestation": "I own this voice"}}})
+                        "openai": {"voice": "nova", "consent_attestation": "I own this voice", "instructions": ""}}})
     assert _resolve()["tts"]["extra_body"] == {"consent_attestation": "I own this voice"}
 
 

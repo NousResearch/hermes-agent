@@ -38,7 +38,7 @@ from speech.voice.live_policy import LIVE_PERSONA, MissingLiveCredential, voice_
 logger = logging.getLogger(__name__)
 
 DEFAULT_LIVE_MODEL = "gpt-live-1"
-DEFAULT_LIVE_VOICE = "marin"
+DEFAULT_LIVE_VOICE = "cedar"
 DEFAULT_LIVE_BASE_URL = "https://api.openai.com/v1"
 # Voices the vendor lists for gpt-live-1 (live-conversations guide) plus the realtime defaults it
 # accepts; free text stays allowed for custom voices.

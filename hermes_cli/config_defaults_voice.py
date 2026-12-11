@@ -17,21 +17,21 @@ VOICE_DEFAULTS = {
     "greeting": True,
     "gpt_live": {
         "model": "gpt-live-1",
-        "voice": "marin",  # marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
+        "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
     },
     "grok_live": {
         "model": "grok-voice-latest",
-        "voice": "eve",  # eve | ara | rex | sal | leo
+        "voice": "ara",  # ara | eve | rex | sal | leo
         # Extra sentences appended to the Grok Voice persona (tone, pacing, language).
         "instructions": "",
         # optional "api_key" overrides XAI_API_KEY / the xAI OAuth login for this mode only
     },
     "gemini_live": {
         "model": "gemini-3.8-live",
-        "voice": "Laomedeia",  # Laomedeia | Puck | Kore | Charon | Fenrir | Aoede | Zephyr | ...
+        "voice": "Kore",  # Kore | Laomedeia | Puck | Charon | Fenrir | Aoede | Zephyr | ...
         # Extra sentences appended to the Gemini Live voice persona (tone, pacing, language).
         "instructions": "",
         # Let Gemini ground answers with its own Google Search instead of asking Hermes.

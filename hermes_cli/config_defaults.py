@@ -1079,8 +1079,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "openai": {
             "model": "gpt-4o-mini-tts",
             # gpt-4o-mini-tts voices: alloy, ash, ballad, cedar, coral, echo, fable, marin, nova,
-            # onyx, sage, shimmer, verse
-            "voice": "alloy",
+            # onyx, sage, shimmer, verse (tts-1 has no marin/cedar: pick alloy etc. with it)
+            "voice": "marin",
+            # How gpt-4o-mini-tts-family models speak (tone, pace); not sent to tts-1 or to models of
+            # other names on a compatible base_url. "" sends nothing.
+            "instructions": "Speak warmly and conversationally, at a natural, relaxed pace.",
             # Forwarded verbatim in the request body for OpenAI-compatible servers whose cloned
             # voices demand it (400 consent_required otherwise); "" sends nothing.
             "consent_attestation": "",

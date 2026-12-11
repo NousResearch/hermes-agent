@@ -198,9 +198,11 @@ def _resolve_tts_client_config() -> dict[str, Any]:
             speed = float(oai.get("speed", speed_default))
         except (TypeError, ValueError):
             speed = 1.0
+        instructions = tts_tool_openai.openai_tts_instructions(oai, model)
         return _direct(TTS_WIRE_OPENAI, "openai", base_url, api_key, model,
                        voice=oai.get("voice") or tts_tool_openai.DEFAULT_OPENAI_VOICE, speed=speed,
-                       extra_body=tts_tool_openai._openai_extra_body(oai),
+                       extra_body={**tts_tool_openai._openai_extra_body(oai),
+                                   **({"instructions": instructions} if instructions else {})},
                        min_len=min_len)
     if provider == "elevenlabs":
         api_key = tts._resolve_provider_key("ELEVENLABS_API_KEY", "elevenlabs")

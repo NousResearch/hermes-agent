@@ -34,7 +34,7 @@ from speech.voice.live_policy import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_GROK_LIVE_MODEL = "grok-voice-latest"
-DEFAULT_GROK_LIVE_VOICE = "eve"
+DEFAULT_GROK_LIVE_VOICE = "ara"
 GROK_LIVE_VOICES = ("eve", "ara", "rex", "sal", "leo")
 INPUT_SAMPLE_RATE = 16_000
 OUTPUT_SAMPLE_RATE = 24_000

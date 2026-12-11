@@ -301,10 +301,14 @@ class OpenAIStreamer(StreamingTTSProvider):
         client = OpenAI(
             api_key=(self.section.get("api_key") or resolve_openai_audio_api_key()),
             base_url=(self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None))
-        from speech.synthesis.openai_compatible import _openai_extra_body
-        extra = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
+        from speech.synthesis.openai_compatible import (
+            DEFAULT_OPENAI_MODEL, DEFAULT_OPENAI_VOICE, _openai_extra_body, openai_tts_instructions)
+        model = self.section.get("model", DEFAULT_OPENAI_MODEL)
+        extra: dict = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
+        if instructions := openai_tts_instructions(self.section, model):
+            extra["instructions"] = instructions
         with client.audio.speech.with_streaming_response.create(
-            model=self.section.get("model", "gpt-4o-mini-tts"), voice=self.section.get("voice", "alloy"),
+            model=model, voice=self.section.get("voice", DEFAULT_OPENAI_VOICE),
             input=text, response_format="pcm", **extra,
         ) as response:
             # Runs on the first next(), before any audio is yielded, so consumers reading

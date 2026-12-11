@@ -269,15 +269,15 @@ voice:
   voice_chat_mode: auto         # auto (new installs) | chained | gpt-live | grok-live | gemini-live
   greeting: true                # the voice says "Hey, what can I do?" when a call connects
   gpt_live:
-    voice: marin                # marin, cedar, quartz, ripple, vesper, willow, stone, gleam, meridian, …
+    voice: cedar                # cedar, marin, quartz, ripple, vesper, willow, stone, gleam, meridian, …
     instructions: ""            # optional extra persona sentences (tone, pace, language)
   grok_live:
     model: grok-voice-latest
-    voice: eve                  # eve, ara, rex, sal, leo
+    voice: ara                  # ara, eve, rex, sal, leo
     instructions: ""
   gemini_live:
     model: gemini-3.8-live      # any bidiGenerateContent model your key lists
-    voice: Laomedeia
+    voice: Kore                 # Kore, Laomedeia, Puck, Charon, Aoede, …
     instructions: ""
     google_search: false        # let Gemini ground answers itself instead of asking Hermes
     turn_detection: balanced    # patient | balanced | snappy
@@ -586,7 +586,8 @@ tts:
     model_id: "eleven_multilingual_v2"   # or eleven_v3, eleven_flash_v2_5, ... (Desktop Settings → Voice accepts any model id)
   openai:
     model: "gpt-4o-mini-tts"
-    voice: "alloy"                 # alloy, echo, fable, onyx, nova, shimmer
+    voice: "marin"                 # marin, cedar, alloy, echo, fable, onyx, nova, shimmer, … (tts-1: no marin/cedar)
+    instructions: "Speak warmly and conversationally, at a natural, relaxed pace."  # gpt-*-tts models only
     base_url: "https://api.openai.com/v1"  # optional: override for self-hosted or OpenAI-compatible endpoints
     # The `text_to_speech` tool accepts an optional per-call `instructions`
     # argument (tone, emotion, pacing, accent, whispering) that is forwarded

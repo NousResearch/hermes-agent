@@ -38,7 +38,7 @@ logger = logging.getLogger(__name__)
 
 GEMINI_LIVE_MODE = "gemini-live"
 DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.8-live"
-DEFAULT_GEMINI_LIVE_VOICE = "Laomedeia"
+DEFAULT_GEMINI_LIVE_VOICE = "Kore"
 
 # Prebuilt Live voices (Gemini speech config). Free text stays allowed for newly released voices.
 GEMINI_LIVE_VOICES = (

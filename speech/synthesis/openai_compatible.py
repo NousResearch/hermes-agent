@@ -9,6 +9,7 @@ through :func:`_origin` at call time.
 from __future__ import annotations
 
 import logging
+import re
 import uuid
 from typing import Any, Dict, Optional
 from urllib.parse import urljoin
@@ -26,7 +27,7 @@ DEFAULT_OPENAI_MODEL = "gpt-4o-mini-tts"
 # Speech models the managed Nous audio gateway serves (it bills a model only when NAS has a priced
 # rule for it, so anything else fails closed). Others are coerced to DEFAULT_OPENAI_MODEL.
 MANAGED_OPENAI_TTS_MODELS = frozenset({"gpt-4o-mini-tts", "tts-1", "tts-1-hd"})
-DEFAULT_OPENAI_VOICE = "alloy"
+DEFAULT_OPENAI_VOICE = "marin"
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
 # DeepInfra base URL is resolved via hermes_cli.models.deepinfra_base_url (shared).
 DEFAULT_DEEPINFRA_TTS_VOICE = "default"
@@ -92,6 +93,17 @@ def _openai_extra_body(oai_config: dict[str, Any]) -> dict[str, Any]:
     return extra_body
 
 
+# The model family that reads ``instructions`` (tone, pace). tts-1 does not, and a compatible server
+# with its own model names may reject an unknown field, so the configured default stays off there.
+_INSTRUCTED_TTS_MODEL = re.compile(r"^gpt-.*tts", re.IGNORECASE)
+
+
+def openai_tts_instructions(oai_config: dict[str, Any], model: str) -> str:
+    """``tts.openai.instructions`` when ``model`` reads it, else ``""``."""
+    text = str(oai_config.get("instructions") or "").strip()
+    return text if text and _INSTRUCTED_TTS_MODEL.match(str(model or "")) else ""
+
+
 def _is_response_format_rejection(exc: Exception) -> bool:
     """True when a speech.create() error is a backend rejecting response_format.
 
@@ -154,6 +166,8 @@ def _generate_openai_tts(
     fallback_base: Optional[str] = None
     is_managed = False
     explicit_base_url = base_url is not None
+    # tts.openai.instructions belongs to tts.openai's own model, not to a caller-chosen one (DeepInfra).
+    configured_model = model is None
     if api_key is None:
         api_key, fallback_base, is_managed = _resolve_openai_audio_client_config()
     oai_config = _section(tts_config, "openai")
@@ -182,6 +196,7 @@ def _generate_openai_tts(
         "extra_headers": {"x-idempotency-key": str(uuid.uuid4())}}
     if speed != 1.0:
         create_kwargs["speed"] = max(0.25, min(4.0, speed))
+    instructions = instructions or (openai_tts_instructions(oai_config, model) if configured_model else "")
     if instructions:
         create_kwargs["instructions"] = instructions
     if extra_body := _openai_extra_body(oai_config):

@@ -158,6 +158,25 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     assert "stay silent until the result" not in sent
 
 
+@pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore")])
+def test_stock_config_dials_each_engine_with_its_default_voice(keys, vendor, monkeypatch, engine, voice):
+    from hermes_cli.config_defaults_voice import VOICE_DEFAULTS
+
+    keys.available = {engine}
+    _use_config(monkeypatch, {**VOICE_DEFAULTS, "voice_chat_mode": engine})
+
+    result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    body = vendor[engine]
+    sent = {
+        "gpt-live": lambda: body["session"]["audio"]["output"]["voice"],
+        "grok-live": lambda: result["session_update"]["session"]["voice"],
+        "gemini-live": lambda: body["bidiGenerateContentSetup"]["generationConfig"]["speechConfig"]
+        ["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"],
+    }[engine]()
+    assert sent == voice
+
+
 @pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
 def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine):
     """``voice.instructions`` is the user's words for every voice conversation, so each live engine's

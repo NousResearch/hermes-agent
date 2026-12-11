@@ -1392,7 +1392,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         from contextlib import ExitStack
         from gateway.session_policy import (bind_turn_workspace, policy_for_source, policy_scope,
                                             recover_workspace, refused_turn_result)
-        from gateway.session_api_turn import api_policy_scope
+        from gateway.session_api_turn import api_policy_scope, seed_api_turn_cwd
         from gateway.session_authorities import active_authority
         from persistence.core.errors import AuthorityRefusal
         policy = policy_for_source(self._runner, self._ctx.source)
@@ -1415,6 +1415,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 bind_turn_workspace(policy, self._ctx.session_id)
                 from gateway.session_terminal_cwd import persist_turn_cwd, restore_turn_cwd
                 cwd_owner = restore_turn_cwd(self._runner, self._ctx.session_key, policy)
+                seed_api_turn_cwd(self._ctx.session_key)
                 try:
                     result = self._run_sync_scoped()
                 finally:

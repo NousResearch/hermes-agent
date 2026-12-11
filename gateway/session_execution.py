@@ -18,7 +18,7 @@ from agent.replay_cleanup import strip_stale_dangerous_confirmations
 from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
-from gateway.session_api_turn import api_runtime_locked
+from gateway.session_api_turn import api_runtime_locked, api_session_cwd
 from gateway.turn_context import TurnContext
 from gateway.user_device_bridge import turn_device
 from hermes_cli.config import cfg_get
@@ -193,6 +193,8 @@ class GatewaySessionAgentMixin:
             # A local session's frozen budget (`--run-budget` / its profile's agent.run_budget_seconds);
             # None leaves the agent reading the owner's config, as before.
             run_budget_seconds=policy.run_budget_seconds if policy else None,
+            # An API session's working directory anchors its subdirectory hints (None: terminal.cwd).
+            cwd=api_session_cwd() or None,
         )
         if policy is not None and policy.credential_ref is not None:
             from gateway.session_policy import launch_key
@@ -213,6 +215,9 @@ class GatewaySessionAgentMixin:
         cache_keys = runner._extract_cache_busting_config(ctx.user_config)
         if device:
             cache_keys = {**cache_keys, "user_device.fingerprint": device_fingerprint(device)}
+        if cwd := api_session_cwd():
+            # A cwd moved by PATCH /api/sessions rebuilds the agent: its prompt and hints resolve from it.
+            cache_keys = {**cache_keys, "api_session.cwd": cwd}
         sig = runner._agent_config_signature(
             turn_route["model"], turn_route["runtime"], ctx.enabled_toolsets, combined_ephemeral,
             cache_keys=cache_keys,

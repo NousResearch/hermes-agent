@@ -1,5 +1,6 @@
 """Terminal ACP responses describe the exact admission, not the session's latest turn."""
 import asyncio
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -71,3 +72,16 @@ async def test_failed_admission_raises_without_poisoning_the_next_success():
     assert response.stop_reason == 'end_turn'
     assert agent._conn.session_update.await_args.kwargs['update'].content.text == (
         'Operation interrupted: quoted model text')
+
+
+@pytest.mark.asyncio
+async def test_failed_turn_error_names_the_turns_failure():
+    """A failed turn's ACP error carries its ``error_surface`` beside ``details``: an editor can tell
+    what failed without parsing the reply text."""
+    agent = agent_with_admission()
+    surface = {'layer': 'auth', 'code': 'auth', 'retryable': False}
+    await agent._project({'session_id': 's', 'type': 'message.complete', 'admission_id': 'current', 'payload': {
+        'outcome': 'failed', 'text': 'The key was rejected.', 'error_surface': surface}})
+    with pytest.raises(GatewayClientError) as raised:
+        await agent.prompt([TextContentBlock(type='text', text='hello')], 's')
+    assert json.loads(str(raised.value)) == {'details': 'admitted_turn_failed', 'error_surface': surface}

@@ -907,7 +907,10 @@ class TestDebugShareEndpoint:
                             lambda c, expiry_days=1: self.pastes.append(c) or "https://paste.rs/x")
         monkeypatch.setattr(dbg, "_schedule_auto_delete", lambda *a, **k: None)
         monkeypatch.setattr(dbg, "_best_effort_sweep_expired_pastes", lambda: None)
-        monkeypatch.setattr("hermes_cli.dump.run_dump", lambda a: None)
+        from hermes_cli import dump
+
+        self.real_run_dump = dump.run_dump
+        monkeypatch.setattr(dump, "run_dump", lambda a: None)
         self.nous = []
 
         def fake_share(data):
@@ -971,6 +974,24 @@ class TestDebugShareEndpoint:
         assert r.status_code == 200, r.text
         agent_log = self._envelope()["files"]["agent.log"]
         assert "agent line work" in agent_log and "agent line default" not in agent_log
+
+    def test_scoped_profile_dump_reports_its_own_keys(self, monkeypatch):
+        """The dump inside the bundle reads the shared profile's secrets, not the launch process
+        env: default exports only OPENAI, work holds only ANTHROPIC in its .env."""
+        import re
+
+        monkeypatch.setattr("hermes_cli.dump.run_dump", self.real_run_dump)
+        monkeypatch.setenv("OPENAI_API_KEY", "sk-launch-default-0123456789")
+        monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+        work = self.root / "profiles" / "work"
+        work.mkdir(parents=True, exist_ok=True)
+        (work / "config.yaml").write_text("{}\n")
+        (work / ".env").write_text("ANTHROPIC_API_KEY=sk-ant-work-0123456789\n")
+        r = self.client.post("/api/ops/debug-share?profile=work", json={"nous_consent": True})
+        assert r.status_code == 200, r.text
+        report = self._envelope()["files"]["report"]
+        assert re.search(r"^\s+anthropic\s+set\b", report, re.MULTILINE), report
+        assert re.search(r"^\s+openai\s+not set\b", report, re.MULTILINE), report
 
     def test_upload_failure_returns_502(self, monkeypatch):
         def down(_data):

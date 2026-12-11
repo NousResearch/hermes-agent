@@ -73,11 +73,26 @@ def process_units(runner, now: float) -> list[dict]:
     return units
 
 
+# A notice its session has refused this many times in a row is backing off, not about to deliver.
+_NOTICE_REFUSALS_HOLDING_RESTART = 3
+
+
+def _notice_holds_restart(evt: dict) -> bool:
+    """A queued delegation notice holds the restart only while it can still deliver soon. Not counted:
+    one with no transport here (``_no_transport``) and one its session keeps refusing
+    (``_watch_retry_step``, set by ``_back_off_refused_completions``). Either would hold the restart
+    for as long as the refusal lasts (a non-permanent refusal never spends a delivery attempt, so
+    that can be days), and the durable ledger row, still pending, replays it after the restart."""
+    if evt.get("_no_transport"):
+        return False
+    return int(evt.get("_watch_retry_step") or 0) < _NOTICE_REFUSALS_HOLDING_RESTART
+
+
 def queued_notice_units(runner) -> list[dict]:
     """Completion notices queued for delivery, or dequeued by the watcher and not yet admitted
-    (``_async_notices_in_delivery``): their turn has not started, but it will. One the watcher found
-    no transport for here (``_no_transport``: a disabled or unavailable platform) is not counted: it
-    would hold the restart forever, and its ledger row replays it after the restart."""
+    (``_async_notices_in_delivery``): their turn has not started, but it will. One that cannot
+    deliver soon is not counted (``_notice_holds_restart``): it would hold the restart forever,
+    and its ledger row replays it after the restart."""
     from terminal_backends.process_registry import process_registry
     queue = process_registry.completion_queue
     with queue.mutex:
@@ -91,7 +106,7 @@ def queued_notice_units(runner) -> list[dict]:
             # Only delegation completions: process completion events are re-queued by the shared
             # watcher until their own per-process watcher (counted above) consumes them.
             for evt in events if isinstance(evt, dict) and evt.get("type") == "async_delegation"
-            and not evt.get("_no_transport")]
+            and _notice_holds_restart(evt)]
 
 
 def background_units(runner) -> list[dict]:

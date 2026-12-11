@@ -669,10 +669,13 @@ export async function fetchRegistrySessionRows(
 
       const session = row as Record<string, unknown>
 
-      if (profileLabel !== null) {
-        session.profile = profileLabel
-      } else if (typeof session.profile !== 'string' || !session.profile) {
-        session.profile = 'default'
+      // The backend's own `profile` stamp is authoritative (#64999): a shared
+      // multi-profile backend reached under several profile labels must not
+      // have its rows relabelled with the requested scope, or one profile's
+      // sessions paint under every agent. Only backfill rows an older backend
+      // returned unowned.
+      if (typeof session.profile !== 'string' || !session.profile.trim()) {
+        session.profile = profileLabel || 'default'
       }
 
       session.is_default_profile = false
@@ -683,12 +686,17 @@ export async function fetchRegistrySessionRows(
     answered?.add(connectionId)
   }
 
-  // Each backend's own list, labelled with the profile it runs as.
+  // Each backend's own list, labelled with the profile it runs as. The read
+  // names that profile on the wire (#64999): pooled descriptors can share one
+  // multi-profile backend (a single SSH tunnel), and an unscoped /api/sessions
+  // opens its launch profile's state.db for every label — duplicating one
+  // profile's sessions under every agent. A dedicated single-profile backend
+  // opens the same state.db either way.
   const readEachBackend = (source: RegistrySessionSource) =>
     Promise.all(
       source.backends.map(async ({ descriptor, profileLabel }) => {
         const params = new URLSearchParams(searchParams)
-        params.delete('profile')
+        params.set('profile', profileLabel || 'default')
         const read = await fetchSessionRowsInPages('/api/sessions', params, path => getJson(descriptor, path))
 
         if (read) {

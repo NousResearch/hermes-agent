@@ -6,7 +6,8 @@ needs the coordinator's approval; migrations must not work around it.
 ## 1. Purpose and rules
 
 `hermes-upgrade` upgrades the data of a Hermes installation (config, env, auth, every store) from
-any release in 0.22.0 .. 1.0.1 to any later release up to 1.0.2.
+any supported release to any later one in the release chain (section 2), which starts at 0.22.0 and
+ends at 1.0.2.
 
 1. **Independent.** Nothing under `upgrade-tool/` imports from the surrounding repository. Allowed
    imports: the standard library, dependencies declared in `upgrade-tool/pyproject.toml`, and
@@ -18,13 +19,15 @@ any release in 0.22.0 .. 1.0.1 to any later release up to 1.0.2.
    Every copied unit carries a comment:
    `# Copied from hermes-agent <tag> <path>:<first>-<last>; changes: <what was cut or rewritten>`.
 4. **Data only.** No services, launchers, virtualenvs, network, model calls or plugin code.
-5. **One migration per consecutive release pair**, 17 in total, each one atomic. A migration that
-   changes nothing still exists.
+5. **One migration per consecutive pair of the release chain**, 17 in total, each one atomic. A
+   migration that changes nothing still exists. The chain is ordered by data version, not by
+   version number (section 2).
 6. **A migration reproduces the real target release.** Migration N → N+1 leaves the installation
    in the *settled state* of N+1: what is on disk after real Hermes N+1 has finished its update tail
    on an N installation and every surface (gateway, cron ticker, CLI/TUI session, dashboard backend)
-   has run until no background migration or backfill has work left. This holds for every pair,
-   including 0.22.1 → 0.22.2, where the code went backwards: no data is downgraded.
+   has run until no background migration or backfill has work left. This holds for every pair of
+   the chain, including 0.22.2 → 0.22.1, an update nobody performed in that direction: the
+   migration is what the 0.22.1 code does with a 0.22.2 installation.
 7. **Platforms:** Linux, macOS, Windows, Termux (Android). See section 9.
 
 ## 2. Terms
@@ -34,8 +37,12 @@ any release in 0.22.0 .. 1.0.1 to any later release up to 1.0.2.
 - **Home**: the root home or a profile home. Home ids: `root`, `profile:<name>`.
 - **Path**: a `(home id, POSIX relative path)` pair. Steps never build absolute paths themselves.
 - **Store**: one SQLite database file, addressed by its main file's path.
-- **Release chain**: 0.22.0, 0.22.1, 0.22.2, 0.22.3, 0.22.4, 0.22.5, 0.22.6, 0.22.7, 0.23.0, 0.23.1,
-  0.23.2, 0.23.3, 0.23.4, 0.23.5, 0.23.6, 1.0.0, 1.0.1, 1.0.2.
+- **Release chain**: 0.22.0, 0.22.2, 0.22.1, 0.22.3, 0.22.4, 0.22.5, 0.22.6, 0.22.7, 0.23.0, 0.23.1,
+  0.23.2, 0.23.3, 0.23.4, 0.23.5, 0.23.6, 1.0.0, 1.0.1, 1.0.2. The order is **data order**:
+  0.22.1 was cut from main, then 0.22.2 from the older release branch (0.22.0 plus hotfixes), so
+  0.22.2's data format precedes 0.22.1's and the chain runs 0.22.0 → 0.22.2 → 0.22.1 → 0.22.3.
+  "Earlier", "later", "next" and "up to" always refer to this order. `hermes_upgrade.RELEASES` is
+  its single source and is never sorted.
 
 ## 3. Layout and ownership
 
@@ -51,7 +58,7 @@ upgrade-tool/
     lib/         # generic helpers: yamlio, sqlitex, jsonio, envfile, fsx
     migrations/
       __init__.py                         # the ordered table of 17 migrations
-      m_0_22_0__0_22_1/ ... m_1_0_1__1_0_2/
+      m_0_22_0__0_22_2/  m_0_22_2__0_22_1/  m_0_22_1__0_22_3/ ... m_1_0_1__1_0_2/
   tests/
     engine/  lib/  migrations/<pair>/  chain/  fixtures/
   tools/                                  # dev-only scripts (golden-home builder)
@@ -187,7 +194,7 @@ class Step:
 @dataclass(frozen=True, slots=True)
 class Migration:
     source: str                              # "0.22.0"
-    target: str                              # "0.22.1"
+    target: str                              # "0.22.2", the next release in the chain
     steps: tuple[Step, ...]                  # () for a NOP
     markers: tuple[Marker, ...] = ()         # evidence that data was written by target or later
 ```
@@ -272,7 +279,7 @@ hermes-upgrade finalize [--home PATH]
 Progress goes through one `Reporter` interface with three renderers (TTY, plain lines, JSON lines):
 
 ```
-[migration 3/17] 0.22.2 → 0.22.3  (2 done, 14 left after this one)
+[migration 3/17] 0.22.1 → 0.22.3  (2 done, 14 left after this one)
   [step 2/5] state.db schema 31 → 32 (profile: work)  63%
   committing 4 paths
 [migration 3/17] done

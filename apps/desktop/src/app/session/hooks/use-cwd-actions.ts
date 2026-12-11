@@ -3,6 +3,7 @@ import { type MutableRefObject, useCallback } from 'react'
 import { translateNow, useI18n } from '@/i18n'
 import { noteDraftTabFolder } from '@/store/fresh-draft-cwd'
 import { notify, notifyError } from '@/store/notifications'
+import { openPortalProjectsForMovedFolder } from '@/store/portal-projects'
 import {
   $currentCwd,
   $newChatWorkspaceTargetGeneration,
@@ -78,6 +79,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         // gateway must let it beat a named profile's configured terminal.cwd.
         setCurrentCwdExplicit(true)
         const workspaceGeneration = setNewChatWorkspaceTarget(trimmed)
+        openPortalProjectsForMovedFolder(trimmed)
 
         try {
           const info = await requestGateway<{ branch?: string; cwd?: string }>('config.get', {
@@ -94,6 +96,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           if (info.cwd) {
             setCurrentCwd(info.cwd)
             setNewChatWorkspaceTarget(info.cwd)
+            openPortalProjectsForMovedFolder(info.cwd)
           }
 
           setCurrentBranch(info.branch || '')
@@ -120,6 +123,7 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
         }
 
         noteDraftTabFolder(sessionId, nextCwd)
+        openPortalProjectsForMovedFolder(nextCwd)
         onSessionRuntimeInfo?.(sessionId, { branch: info.branch || '', cwd: nextCwd })
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err)

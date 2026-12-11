@@ -72,7 +72,6 @@ import { formatCollapsedRollupSpoken, PortalCollapsedRollup } from './portal-col
 import { useCollapsedLiveSummary } from './portal-live-mark'
 import { buildProjectWorktreeTags, type PortalWorktreeTags } from './portal-project-worktree-tags'
 import { usePortalProjectsCopy } from './portal-projects-copy'
-import { type OpenChatPlacement, useOpenProjectOnFolderMove } from './use-open-project-on-folder-move'
 
 /** Custom MIME type keeps project reorders from claiming agent, machine, or session drags. */
 const PROJECT_DRAG_TYPE = 'application/x-hermes-portal-project'
@@ -770,8 +769,6 @@ export interface PortalAgentProjectsProps {
   projectHydrated?: ReadonlyMap<string, boolean>
   projectLoading?: ReadonlyMap<string, boolean>
   projectLoadingMore?: ReadonlyMap<string, boolean>
-  /** The chat on screen when it belongs to this agent, and where its row is filed. */
-  openChat?: null | OpenChatPlacement
   sessionsByProject: ReadonlyMap<string, SessionInfo[]>
   searching: boolean
   renderChats: (sessions: SessionInfo[], worktreeTags?: PortalWorktreeTags) => ReactNode
@@ -784,7 +781,6 @@ export function PortalAgentProjects({
   gatewayOpen,
   onLoadOlderProject,
   onNewSessionSplit,
-  openChat = null,
   owner,
   projectCounts,
   projectFailed,
@@ -798,7 +794,6 @@ export function PortalAgentProjects({
   sessionsByProject
 }: PortalAgentProjectsProps) {
   const expanded = useStore($portalProjectExpanded)
-  useOpenProjectOnFolderMove(openChat)
   const projectOrder = useStore($portalProjectOrderByAgent)
   const allProjects = useStore($portalAgentProjects)
   const backendSupport = useStore($portalProjectBackendSupport)

@@ -1843,6 +1843,22 @@ export function setPortalProjectExpanded(projectId: string, open: boolean): void
   $portalProjectExpanded.set({ ...$portalProjectExpanded.get(), [projectId]: open })
 }
 
+/** The user just moved the chat on screen into `cwd`: open the project that folder files it
+ *  under, as a move through the project menu does. A collapsed project renders none of its
+ *  chats, so the moved chat would otherwise have no row. Only this action opens it: a folder
+ *  restored at boot is no move, so a project the user collapsed stays collapsed. Every
+ *  agent's match opens: the expand state is keyed by project id alone, and the moved chat's
+ *  row sits in one of them. */
+export function openPortalProjectsForMovedFolder(cwd: string): void {
+  for (const entry of Object.values($portalAgentProjects.get())) {
+    const projectId = matchActiveFolderPortalProject(activePortalProjects(entry.projects), [cwd])
+
+    if (projectId && !$portalProjectExpanded.get()[projectId]) {
+      setPortalProjectExpanded(projectId, true)
+    }
+  }
+}
+
 /** Move one owner's `portalProjectCacheKey` entries to `toKey`, or drop them with no `toKey`. */
 function rekeyProjectCache<T>(store: WritableAtom<Record<string, T>>, fromKey: string, toKey?: string): void {
   const fromPrefix = `${fromKey}::`

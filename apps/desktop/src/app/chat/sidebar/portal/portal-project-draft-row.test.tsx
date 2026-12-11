@@ -1,8 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, cleanup, render } from '@testing-library/react'
+import { act, cleanup, render, waitFor } from '@testing-library/react'
+import { useEffect } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { useCwdActions } from '@/app/session/hooks/use-cwd-actions'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
@@ -22,6 +24,7 @@ import {
   $freshDraftReady,
   $selectedStoredSessionId,
   $sessions,
+  setCurrentCwd,
   setNewChatWorkspaceTarget,
   setUnlistedSessionOwnerRows
 } from '@/store/session'
@@ -74,6 +77,29 @@ function mount() {
   )
 }
 
+/** The real folder actions every UI path (status-bar chip, composer, Change workspace) calls. */
+async function mountCwdActions(activeRuntimeId: null | string) {
+  const requestGateway = vi.fn(
+    async (_method: string, params?: Record<string, unknown>) => ({ cwd: params?.cwd }) as never
+  )
+  let actions: null | ReturnType<typeof useCwdActions> = null
+
+  function Harness() {
+    const value = useCwdActions({ activeSessionIdRef: { current: activeRuntimeId }, requestGateway })
+
+    useEffect(() => {
+      actions = value
+    }, [value])
+
+    return null
+  }
+
+  render(<Harness />)
+  await waitFor(() => expect(actions).not.toBeNull())
+
+  return actions!
+}
+
 const draftRows = (root: HTMLElement) => [...root.querySelectorAll('.portal-session-row[data-provisional="true"]')]
 
 const projectOf = (row: Element) =>
@@ -101,6 +127,7 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
     cleanup()
     $freshDraftReady.set(false)
     setNewChatWorkspaceTarget(undefined)
+    setCurrentCwd('')
     setUnlistedSessionOwnerRows([])
     $sessionTiles.set([])
     $layoutTree.set(null)
@@ -129,17 +156,18 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
     expect(projectOf(draftRows(view.container)[0]!)).toBeNull()
   })
 
-  it('opens a collapsed project when the open draft is moved into its folder, and stays shut once the user closes it', () => {
+  it('opens a collapsed project when the user moves the open draft into its folder, and stays shut once they close it', async () => {
     setPortalProjectExpanded('p_atlas', false)
     setNewChatWorkspaceTarget(null)
 
     const view = mount()
+    const cwd = await mountCwdActions(null)
 
     expect(projectOf(draftRows(view.container)[0]!)).toBeNull()
 
-    // The status-bar folder chip on a sessionless draft (changeSessionCwd's no-session branch).
-    act(() => {
-      setNewChatWorkspaceTarget('/work/atlas')
+    // The status-bar folder chip on the sessionless main draft.
+    await act(async () => {
+      await cwd.changeSessionCwd('/work/atlas')
     })
 
     expect(draftRows(view.container)).toHaveLength(1)
@@ -153,7 +181,7 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
     expect(draftRows(view.container)).toHaveLength(0)
   })
 
-  it('opens a collapsed project when the focused draft tab is moved into its folder', () => {
+  it('opens a collapsed project when the user moves the focused draft tab into its folder', async () => {
     setPortalProjectExpanded('p_atlas', false)
     $freshDraftReady.set(false)
     setUnlistedSessionOwnerRows([makeSessionInfo({ cwd: '/srv/launch', id: 'tab-1', profile: 'default' })])
@@ -163,16 +191,30 @@ describe('an unsent project draft in the Portal sidebar (HADESK-705)', () => {
     noteActiveTreeGroup('main')
 
     const view = mount()
+    const cwd = await mountCwdActions(null)
 
     expect(draftRows(view.container)).toHaveLength(1)
     expect(projectOf(draftRows(view.container)[0]!)).toBeNull()
 
-    // An accepted session.cwd.set on the tab (changeSessionCwd's session branch).
-    act(() => {
-      noteDraftTabFolder('rt-tab-1', '/work/atlas')
+    await act(async () => {
+      await cwd.changeSessionCwd('/work/atlas', 'rt-tab-1')
     })
 
     expect(draftRows(view.container)).toHaveLength(1)
     expect(projectOf(draftRows(view.container)[0]!)).toContain('Atlas')
+  })
+
+  it('leaves a collapsed project collapsed when boot restores the draft into its folder', () => {
+    setPortalProjectExpanded('p_atlas', false)
+
+    const view = mount()
+
+    // A reload: the draft first renders in Home, then the persisted workspace arrives.
+    act(() => {
+      setCurrentCwd('/work/atlas')
+    })
+
+    expect($portalProjectExpanded.get().p_atlas).toBe(false)
+    expect(draftRows(view.container)).toHaveLength(0)
   })
 })

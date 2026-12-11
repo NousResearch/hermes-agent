@@ -65,16 +65,3 @@ export function bucketAgentSessions<Row extends SessionInfo>(
 
   return buckets
 }
-
-/** The project a bucketed row was filed into, or null when it is listed under the agent. */
-export function bucketedProjectOf<Row>(buckets: AgentSessionBuckets<Row>, row: Row): null | string {
-  for (const bucket of [buckets.draftsByProject, buckets.loadedByProject]) {
-    for (const [projectId, rows] of bucket) {
-      if (rows.includes(row)) {
-        return projectId
-      }
-    }
-  }
-
-  return null
-}

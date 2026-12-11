@@ -837,6 +837,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     return `gemini_del_${this.delegationCounter}`
   }
 
+  // Hand-off receipts are SILENT: the model already said its short acknowledgement, and the
+  // default WHEN_IDLE scheduling makes it take an extra turn on the receipt itself, which it fills
+  // with a spoken "<no speech>" token or an invented answer before Hermes' result arrives.
   private handleToolCalls(calls: GeminiFunctionCall[]): void {
     for (const call of calls) {
       const callId = call.id ?? this.nextDelegationId()
@@ -853,7 +856,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         this.activeDelegationId = callId
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'working' } }]
+            functionResponses: [{ id: callId, name: call.name, response: { status: 'working', scheduling: 'SILENT' } }]
           }
         })
         this.handlers.onDelegation(callId, this.contextWindow(), {
@@ -873,7 +876,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         const delegationId = this.activeDelegationId ?? callId
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'steered' } }]
+            functionResponses: [{ id: callId, name: call.name, response: { status: 'steered', scheduling: 'SILENT' } }]
           }
         })
         this.handlers.onDelegation(delegationId, this.contextWindow(), {
@@ -888,7 +891,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
         this.activeDelegationId = null
         this.send({
           toolResponse: {
-            functionResponses: [{ id: callId, name: call.name, response: { status: 'cancelled' } }]
+            functionResponses: [{ id: callId, name: call.name, response: { status: 'cancelled', scheduling: 'SILENT' } }]
           }
         })
         this.handlers.onDelegation(delegationId, this.contextWindow(), { action: 'cancel' })
@@ -1188,14 +1191,10 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // ── Public VoiceLiveTransport commands ──────────────────────────────────────────────────────
 
-  /** Quiet progress update for Gemini ("Hermes is running the tests…"). */
-  think(_delegationId: null | string, content: string): void {
-    const text = content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
-
-    if (text) {
-      this.queueNotice(`[Hermes status] ${text}`)
-    }
-  }
+  /** Progress updates are not sent to Gemini: every realtimeInput text starts a model turn, and
+   *  with "stay silent while Hermes works" it fills that turn with a spoken "<no speech>" token or
+   *  "I'm still looking that up". Only results and system instructions reach the model. */
+  think(_delegationId: null | string, _content: string): void {}
 
   /** A result Gemini should paraphrase aloud once there is a quiet moment. */
   speak(_delegationId: null | string, content: string): void {

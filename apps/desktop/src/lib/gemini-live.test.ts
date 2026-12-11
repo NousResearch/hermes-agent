@@ -235,7 +235,7 @@ describe('GeminiLiveSession', () => {
     )
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working' } }]
+        functionResponses: [{ id: 'call-1', name: 'ask_hermes', response: { status: 'working', scheduling: 'SILENT' } }]
       }
     })
 
@@ -251,7 +251,7 @@ describe('GeminiLiveSession', () => {
     })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered' } }]
+        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered', scheduling: 'SILENT' } }]
       }
     })
 
@@ -265,14 +265,14 @@ describe('GeminiLiveSession', () => {
     expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), { action: 'cancel' })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled' } }]
+        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled', scheduling: 'SILENT' } }]
       }
     })
 
     session.close()
   })
 
-  it('queues speak/think updates during an active turn and flushes after turnComplete', async () => {
+  it('queues results during an active turn, flushes after turnComplete, and never sends progress', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()
 
@@ -294,7 +294,8 @@ describe('GeminiLiveSession', () => {
     const afterComplete = ws.parsedSent().filter(frame => 'realtimeInput' in frame)
     expect(afterComplete).toHaveLength(1)
     const text = (afterComplete[0].realtimeInput as { text: string }).text
-    expect(text).toContain('Running tests')
+    // A progress line would start its own spoken turn ("<no speech>", "still looking").
+    expect(text).not.toContain('Running tests')
     expect(text).toContain('All 12 tests passed.')
 
     session.close()

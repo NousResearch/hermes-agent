@@ -58,7 +58,7 @@ def _dashboard_author(request: Request, client_author: Optional[str] = None) -> 
 
     A verified login wins over any client-supplied name: the dashboard auth
     middleware puts the provider-verified ``Session`` on ``request.state.session``
-    for every authenticated request, and its display name / email / user id come
+    for every authenticated request, and its display name / user id come
     from the identity provider, not from the browser — so a shared self-hosted
     dashboard can attribute comments, uploads and new tasks to whoever actually
     signed in, and a client cannot spoof another user by sending a different
@@ -71,8 +71,10 @@ def _dashboard_author(request: Request, client_author: Optional[str] = None) -> 
     """
     session = getattr(request.state, "session", None)
     if session is not None and getattr(session, "provider", "") not in _NON_PERSON_LOGIN_PROVIDERS:
-        for attr in ("display_name", "email", "user_id"):
-            value = str(getattr(session, attr, "") or "").strip()
+        # Comments are worker task context sent to model providers: never an email address.
+        # Self-hosted OIDC falls back to the email for display_name, so strip any to its local part.
+        for attr in ("display_name", "user_id"):
+            value = str(getattr(session, attr, "") or "").strip().partition("@")[0].strip()
             if value:
                 return value
     return (client_author or "").strip() or _host_user() or "dashboard"

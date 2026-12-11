@@ -5,7 +5,10 @@ Re-exported by ``agent.redact``; moved out of it unchanged.
 
 from __future__ import annotations
 
+import functools
+import re
 import threading
+from collections.abc import Sequence
 
 # ---------------------------------------------------------------------------
 # Vault-value redaction registry (profile-scoped, bounded)
@@ -18,6 +21,12 @@ import threading
 # output with profile A's passwords (which would also confirm to B that the bytes exist), and
 # bounded per profile: a fill-heavy session evicts its oldest entries rather than growing forever.
 _VAULT_REDACTION_MAX_PER_PROFILE = 64
+# Values below these lengths (one-time codes, CVCs, select labels/values, short PINs) mask only as
+# standalone tokens, never inside a longer word, number or URL: a 3-digit value would otherwise
+# corrupt every permalink and order number that contains it. Digits-only values stop being "short"
+# at the shortest PAN, which is distinctive enough to mask anywhere.
+_SHORT_VALUE_MAX = 8
+_SHORT_DIGITS_MAX = 13
 REDACTED_VAULT_VALUE = "«redacted-vault-secret»"
 _VAULT_REDACTION_VALUES: dict = {}  # profile home → ordered {value: None}
 _VAULT_REDACTION_LOCK = threading.Lock()
@@ -62,11 +71,42 @@ def vault_values(scope: str) -> tuple[str, ...]:
         return tuple(sorted(bucket, key=len, reverse=True)) if bucket else ()
 
 
+def is_short_value(value: str) -> bool:
+    if value.isascii() and value.isdigit():
+        return len(value) < _SHORT_DIGITS_MAX
+    return len(value) < _SHORT_VALUE_MAX
+
+
+@functools.lru_cache(maxsize=32)
+def _short_values_pattern(values: tuple[str, ...]) -> re.Pattern[str]:
+    """One pass over *values* (longest first), each matched only as a standalone token: an
+    alphanumeric neighbour on a side where the value itself is alphanumeric means it is part of a
+    longer word or number and is left alone. The mask is its own alternative so the pass never
+    rewrites its placeholder."""
+    alternatives = []
+    for value in values:
+        head = r"(?<![^\W_])" if value[0].isalnum() else ""
+        tail = r"(?![^\W_])" if value[-1].isalnum() else ""
+        alternatives.append(f"{head}{re.escape(value)}{tail}")
+    return re.compile("|".join([re.escape(REDACTED_VAULT_VALUE), *alternatives]))
+
+
+def mask_short_values(text: str, values: Sequence[str]) -> str:
+    """Mask each of *values* (longest first, all short) in *text* as a standalone token only."""
+    return _short_values_pattern(tuple(values)).sub(REDACTED_VAULT_VALUE, text) if values else text
+
+
 def redact_registered_vault_values(text: str) -> str:
-    """Exact-substring scrub of every vault secret value registered for the current profile."""
+    """Scrub every vault secret value registered for the current profile.
+
+    Long values (passwords, API tokens, PANs) are replaced wherever they occur; short ones only
+    as standalone tokens."""
     if not _VAULT_REDACTION_VALUES or not isinstance(text, str) or not text:
         return text
+    short = []
     for value in vault_values(vault_scope()):
-        if value in text:
+        if is_short_value(value):
+            short.append(value)
+        elif value in text:
             text = text.replace(value, REDACTED_VAULT_VALUE)
-    return text
+    return mask_short_values(text, short)

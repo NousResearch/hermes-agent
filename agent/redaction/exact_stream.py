@@ -61,10 +61,13 @@ def _pairs(vault: Sequence[str], sources: Sequence[str]) -> list[tuple[str, str]
 
 
 def _mask(text: str, pairs: list[tuple[str, str]]) -> str:
+    short: list[str] = []  # short vault values mask as standalone tokens, like the egress scrub
     for value, placeholder in pairs:
-        if value in text:
+        if placeholder == _vault.REDACTED_VAULT_VALUE and _vault.is_short_value(value):
+            short.append(value)
+        elif value in text:
             text = text.replace(value, placeholder)
-    return text
+    return _vault.mask_short_values(text, short) if short else text
 
 
 def _scrub(text: str, vault_home: str, home: str) -> str:

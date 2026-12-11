@@ -158,7 +158,8 @@ def _(rid, params: dict) -> dict:
     from bots.desktop import runtime as _bd_runtime
     try:
         # The bridge dials either the host RFB socket or the sandbox relay; neither exists before start.
-        if _bd_runtime.rfb_socket_path() is None and not _bd_runtime.sandbox_screen_running():
+        # A plugin screen provider may serve the stream itself, so ask runtime, not the host layout.
+        if not _bd_runtime.screen_available():
             return _err(rid, _DISPLAY_ERR, "this profile's Bot Desktop is not running; call display.start first")
         viewer_id = _mint_viewer_id(str(params.get("viewer_id") or "").strip())
         extra = {"hermes_home": str(get_hermes_home()), "viewer_id": viewer_id}

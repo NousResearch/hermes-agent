@@ -6,10 +6,8 @@ hook joins every worker even after ``shutdown(wait=False)`` — one wedged worke
 exit forever. This variant spawns daemon workers and skips that registration.
 Use it for best-effort/interruptible work that must never hold the process open;
 NOT for work that must complete before exit (durable writes belong on foreground
-threads with explicit bounded joins). One lease-backed exception: the async-delegation
-ledger (``gateway/run_notifications_ledger.py``) writes from this pool because a claim it
-never finishes expires with its lease; shutdown waits for its ops with a bounded quiesce
-and leaves ``state.db`` open while one still runs.
+threads with explicit bounded joins). A caller that does write durably from this pool
+counts its own ops, and shutdown waits on that count, bounded, before closing the store.
 """
 
 from __future__ import annotations

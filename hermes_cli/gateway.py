@@ -3543,8 +3543,9 @@ def systemd_stop(system: bool = False):
 def systemd_restart(system: bool = False):
     system = _systemd_scope_preamble("restart", system, preflight_user=True)
     gateway_service_owner.refuse_foreign_systemd_unit("restart", system)
+    caller_home = os.environ.get("HERMES_HOME")
     refresh_systemd_unit_if_needed(system=system)  # judges the rewrite against the caller's home, as start does
-    if os.environ.get("HERMES_HOME") != _hermes_home_from_systemd_unit_file(system=True):  # refused before adopting:
+    if system and os.environ.get("HERMES_HOME") == caller_home:  # refresh returned before adopting the unit's home:
         _sync_hermes_home_from_systemd_unit(system=system)  # the PID/drain reads below must be the unit's, as stop's
     pid = gateway_service_writes.running_gateway_pid() or _systemd_main_pid(system=system)
     if pid is not None and probe_gateway_loop_liveness(pid) == GATEWAY_LOOP_WEDGED:

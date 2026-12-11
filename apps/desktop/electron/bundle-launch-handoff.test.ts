@@ -228,6 +228,20 @@ describe('filterMacBundlePidsFromPsComm', () => {
 
     expect(filterMacBundlePidsFromPsComm(psOutput, '/Applications/Hermes Agent.app', 404)).toEqual([101, 102])
   })
+
+  it('ignores detached runtimes executing from the bundle payload, such as the gateway Python', () => {
+    const psOutput = [
+      '  101 /Applications/Hermes Agent.app/Contents/MacOS/Hermes Agent',
+      '  102 /Applications/Hermes Agent.app/Contents/Frameworks/Hermes Agent Helper (Renderer).app/Contents/MacOS/Hermes Agent Helper (Renderer)',
+      '  103 /Applications/Hermes Agent.app/Contents/Frameworks/Electron Framework.framework/Versions/A/Helpers/chrome_crashpad_handler',
+      ' 1357 /Applications/Hermes Agent.app/Contents/Resources/agent-payload/tools/python-3.14.9+20261021-darwin-arm64/bin/python3',
+      ' 1358 /Applications/Hermes Agent.app/Contents/Resources/agent-payload/tools/uv-0.13.5-darwin-arm64/uv',
+      ' 7125 /Volumes/Hermes Agent Installer/Hermes Agent.app/Contents/MacOS/Hermes Agent',
+      ' 7200 /Applications/Hermes Agent.app.old/Contents/MacOS/Hermes Agent'
+    ].join('\n')
+
+    expect(filterMacBundlePidsFromPsComm(psOutput, '/Applications/Hermes Agent.app', 7125)).toEqual([101, 102, 103])
+  })
 })
 
 describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {

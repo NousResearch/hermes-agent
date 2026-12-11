@@ -133,14 +133,18 @@ export async function runBundledSourceMigrationCli(
 
 /**
  * Parse `/bin/ps -axo pid=,comm=` output (executable path only — never command-line arguments)
- * and return PIDs whose executable lives inside `destinationBundlePath/Contents/`.
+ * and return PIDs of the Desktop app itself at `destinationBundlePath`: its main executable under
+ * `Contents/MacOS/` and its Electron helpers under `Contents/Frameworks/`. Detached runtimes started
+ * from the bundled payload under `Contents/Resources/` (the background gateway's Python) are not the
+ * app: they outlive its GUI by design and are never asked to quit or signaled here.
  */
 export function filterMacBundlePidsFromPsComm(
   psOutput: string,
   destinationBundlePath: string,
   selfPid: number = process.pid
 ): number[] {
-  const bundleContentsPrefix = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents', '')
+  const bundleContents = path.posix.join(path.posix.resolve(destinationBundlePath), 'Contents')
+  const appPrefixes = ['MacOS', 'Frameworks'].map(dir => path.posix.join(bundleContents, dir, ''))
   const pids: number[] = []
 
   for (const line of psOutput.split('\n')) {
@@ -153,7 +157,7 @@ export function filterMacBundlePidsFromPsComm(
     const pid = Number(match[1])
     const comm = (match[2] ?? '').trim()
 
-    if (pid !== selfPid && comm.startsWith(bundleContentsPrefix)) {
+    if (pid !== selfPid && appPrefixes.some(prefix => comm.startsWith(prefix))) {
       pids.push(pid)
     }
   }

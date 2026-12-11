@@ -1674,7 +1674,6 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 done, _ = await asyncio.wait({sweep}, timeout=_ledger.WATCHER_WAIT_S)
                 if not done:
                     logger.debug("Orphaned async completion sweep still running; continuing queue drain")
-            interval_left = interval
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
@@ -1696,11 +1695,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # (#160366) holds only its own batch: later ticks keep draining pattern notices, and
                 # completions that arrive meanwhile wait on the queue for the next batch.
                 delivery = getattr(self, "_async_delivery_task", None)
-                waited_from = time.monotonic()
                 if delivery is not None and not delivery.done():
                     for evt in async_events:
                         _pr.completion_queue.put(evt)
-                    _ledger.release_held(async_events)
+                    release(async_events)
                     # Give the batch still in delivery up to WATCHER_WAIT_S of this tick.
                     await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
                 elif async_events:
@@ -1709,9 +1707,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     # gateway awake until the result is delivered.
                     self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
-                # The wait counts toward the tick, so a batch in delivery does not stretch it.
-                interval_left = max(0.0, interval - (time.monotonic() - waited_from))
-            await asyncio.sleep(interval_left)
+            await asyncio.sleep(interval)
         # A stop lets the batch already in delivery finish, for up to 5 s.
         delivery = getattr(self, "_async_delivery_task", None)
         if delivery is not None and not delivery.done():
@@ -1719,9 +1715,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
 
     @staticmethod
     def _delegation_ledger_ops_live(budget: float) -> int:
-        """Delegation-ledger ops (claims, settles, late defers, the orphan sweep) still on their own
-        daemon pool after waiting up to ``min(budget, 1 s)``. They write through the profile's shared
-        store writer, so shutdown keeps state.db open while one runs (#101093)."""
+        """Delegation-ledger ops (claims, settles, late defers, the orphan sweep) still running after up to
+        ``min(budget, 1 s)``; they write through the shared store writer, so shutdown keeps state.db open (#101093)."""
         return _ledger.quiesce(min(budget, 1.0))
 
     @staticmethod

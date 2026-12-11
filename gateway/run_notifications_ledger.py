@@ -196,37 +196,17 @@ async def run_orphan_sweep(runner, monotonic: Callable[[], float]) -> None:
         runner._orphan_sweep_finished_at = monotonic()  # Leave time to drain before the next sweep.
 
 
-def take_held(completion_queue) -> list[dict]:
-    """Empty ``completion_queue``, marking every final-result copy held as it leaves the queue's mutex
-    (see ``agent.subagents.background.mark_copy_held``); pair with :func:`release_held`."""
-    from agent.subagents.background import completion_copy_id, mark_copy_held
-    with completion_queue.mutex:
-        events = list(completion_queue.queue)
-        completion_queue.queue.clear()
-        if events:
-            completion_queue.not_full.notify_all()
-        for evt in events:
-            mark_copy_held(completion_copy_id(evt))
-    return events
-
-
-def release_held(events: Iterable[dict]) -> None:
-    """End the holds :func:`take_held` took, once each event is back on the queue or delivered."""
-    from agent.subagents.background import completion_copy_id, unmark_copy_held
-    for evt in events:
-        unmark_copy_held(completion_copy_id(evt))
-
-
 def start_async_delivery(runner, async_events: list[dict], _pr, monotonic: Callable[[], float]) -> asyncio.Task:
-    """Deliver a drained, held batch on a new task; the holds end when the task does."""
+    """Deliver a batch drained with ``awaiting.take_ready`` on a new task; its holds end when the task does."""
     # Publish before yielding: a ready restart poll must see this batch even before its task starts.
     runner._async_notices_in_delivery = async_events
     batch = list(async_events)
     task = asyncio.create_task(deliver_async_events(runner, async_events, _pr, monotonic))
 
     def finished(_task: asyncio.Task) -> None:  # also runs for a batch cancelled before entry
+        from agent.completion_notices.awaiting import release
         async_events.clear()
-        release_held(batch)
+        release(batch)
     task.add_done_callback(finished)
     return task
 

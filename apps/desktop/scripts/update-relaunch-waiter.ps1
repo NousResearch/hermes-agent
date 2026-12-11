@@ -83,7 +83,8 @@ function Register-StagedPackage([string]$FullName) {
 }
 
 # The gateways this attempt's app paused, by pid. Only a record the quitting app wrote for this
-# waiter counts: one left by an earlier attempt names gateways nobody asked to drain.
+# waiter counts: one left by an earlier attempt names gateways nobody asked to drain. Only this
+# waiter's own record is consumed; any other is left for the attempt it belongs to.
 function Read-PausedGateways {
   if (-not $GatewayPauseRecord -or -not (Test-Path -LiteralPath $GatewayPauseRecord)) { return @() }
   try {
@@ -92,14 +93,27 @@ function Read-PausedGateways {
   } catch {
     Write-WaiterLog ('could not read the gateway pause record: ' + ($_ | Out-String).Trim())
     return @()
-  } finally {
-    Remove-Item -LiteralPath $GatewayPauseRecord -Force -ErrorAction SilentlyContinue
   }
   if ([int]$record.owner_pid -ne $ProcessId -or $written -lt $script:StartedUtc.AddSeconds(-2)) {
     Write-WaiterLog "ignoring a gateway pause record from another attempt (owner=$($record.owner_pid))"
     return @()
   }
+  Remove-Item -LiteralPath $GatewayPauseRecord -Force -ErrorAction SilentlyContinue
   return @($record.gateways | Where-Object { $_.paused } | ForEach-Object { [int]$_.pid })
+}
+
+# Stop a process captured in an earlier snapshot only while its PID still names that process. The
+# open handle Get-Process returns keeps the PID from being reused between the birth check and the stop.
+function Stop-CapturedProcess($Captured, [string]$Why) {
+  $live = Get-Process -Id $Captured.ProcessId -ErrorAction SilentlyContinue
+  $born = $null
+  if ($live) { try { $born = $live.StartTime } catch { $born = $null } }
+  if ($null -eq $born -or [math]::Abs(($born - $Captured.CreationDate).TotalMilliseconds) -gt 16) {
+    if ($live) { Write-WaiterLog "not stopping pid=$($Captured.ProcessId): it is no longer the $($Captured.Name) captured before ($Why)" }
+    return
+  }
+  Write-WaiterLog "stopping pid=$($Captured.ProcessId) $($Captured.Name): $Why ($($Captured.ExecutablePath))"
+  Stop-Process -InputObject $live -Force -ErrorAction SilentlyContinue
 }
 
 # Windows replaces a package only once nothing runs from it: registering the new version fails with
@@ -149,8 +163,7 @@ function Wait-PackageRelease([string]$InstallLocation, [int[]]$Paused) {
   }
   foreach ($process in $doomed.Values) {
     $why = if ($Paused -contains [int]$process.ProcessId) { 'the paused gateway did not exit within its drain window' } else { 'it still runs from the package being replaced' }
-    Write-WaiterLog "stopping pid=$($process.ProcessId) $($process.Name): $why ($($process.ExecutablePath))"
-    Stop-Process -Id $process.ProcessId -Force -ErrorAction SilentlyContinue
+    Stop-CapturedProcess $process $why
   }
 }
 

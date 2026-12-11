@@ -23,9 +23,13 @@ export function relaunchWaiterScript(resourcesPath: string): string {
 
 export const RELAUNCH_WAITER_READY_FILENAME = 'ready.txt'
 
-/** Shared by the app (via hermes_cli.windows_package_update_gateways) and the waiter it starts. */
-export function packageGatewayPauseRecord(): string {
-  return path.join(os.tmpdir(), 'hermes-package-update-gateways.json')
+/**
+ * Shared by the app (via hermes_cli.windows_package_update_gateways) and the waiter it starts, named
+ * by the quitting app's pid so two installs updating at once never share one. Not the waiter's stage
+ * dir: cancelling the waiter deletes that before a failed update's restore reads the record.
+ */
+export function packageGatewayPauseRecord(ownerPid: number): string {
+  return path.join(os.tmpdir(), `hermes-package-update-gateways-${ownerPid}.json`)
 }
 export const DEFAULT_RELAUNCH_WAITER_TIMEOUT_SECONDS = 900
 export const DEFAULT_RELAUNCH_WAITER_HANDSHAKE_MS = 10_000
@@ -396,7 +400,7 @@ export function startUpdateRelaunchWaiter(
       timeoutSeconds,
       stagedPackageFullName: extra?.stagedPackageFullName,
       fallbackInstallerFile: extra?.fallbackInstallerFile,
-      gatewayPauseRecord: packageGatewayPauseRecord()
+      gatewayPauseRecord: packageGatewayPauseRecord(process.pid)
     },
     { log }
   )

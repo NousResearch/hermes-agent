@@ -442,10 +442,10 @@ class CLIStreamMixin:
         from cli import _RST, _STREAM_PAD, _cprint
         _tc = getattr(self, "_stream_text_ansi", "")
         rows = [printed_line]
-        # display.answer_wrap: "word" breaks prose onto word boundaries itself instead of letting
-        # the terminal cut at the last cell. Code fences, indented code and table rows are left
-        # whole, and a resize no longer re-flows these rows.
-        if getattr(self, "_answer_wrap_word", False) and getattr(self, "_modern_layout", False):
+        # display.answer_wrap: "word" (default) breaks prose onto word boundaries itself instead of
+        # letting the terminal cut at the last cell, in both layouts. Code fences, indented code
+        # and table rows are left whole, and a resize no longer re-flows these rows.
+        if getattr(self, "_answer_wrap_word", False):
             from cli import _terminal_width_for_streaming
             from hermes_cli.cli_modern_layout import wrap_stream_row
             rows, self._wrap_in_fence = wrap_stream_row(
@@ -535,9 +535,9 @@ class CLIStreamMixin:
                 line = _strip_markdown_syntax(line)
             self._emit_stream_line(line, source_row=source)
 
-        # Partial lines are emitted ONLY at real newlines: with display.answer_wrap at its default
-        # ("terminal") the terminal soft-wraps and highlight-copy yields the original text; "word"
-        # wraps completed rows here instead (see _emit_stream_line). For TTFT perception, mirror
+        # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
+        # (display.answer_wrap: word, see _emit_stream_line) or, with "terminal", left for the
+        # terminal to soft-wrap. For TTFT perception, mirror
         # the tail of a long unfinished paragraph into the status-bar spinner.
         if (
             self._stream_buf

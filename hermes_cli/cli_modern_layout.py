@@ -39,13 +39,14 @@ def busy_input_mode_from_config(display: dict) -> str:
 
 
 def answer_wrap_from_config(display: dict) -> bool:
-    """``display.answer_wrap: word`` word-wraps prose rows to the terminal width; ``terminal`` (the
-    default) prints each row whole and lets the terminal soft-wrap it.
+    """``display.answer_wrap: word`` (the default) word-wraps prose rows to the terminal width;
+    ``terminal`` prints each row whole and lets the terminal soft-wrap it.
 
     A terminal wraps at the last cell, so it breaks mid-word; wrapping here puts the break on a
-    space instead. The cost is what the default avoids: an inserted break is a real newline, so
-    text copied out of the scrollback comes back hard-wrapped rather than as the original line."""
-    return str((display or {}).get("answer_wrap", "terminal") or "terminal").strip().lower() == "word"
+    space instead. The cost: an inserted break is a real newline, so prose copied out of the
+    scrollback comes back hard-wrapped (code, tables and URLs are never wrapped).
+    ``terminal`` trades the mid-word breaks back for whole-line copy."""
+    return str((display or {}).get("answer_wrap", "word") or "word").strip().lower() != "terminal"
 
 
 # Markdown that must never be re-broken: a fence line, an indented code line, a table row.

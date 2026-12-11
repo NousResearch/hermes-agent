@@ -447,3 +447,32 @@ def test_streamed_table_keeps_a_link_in_a_cell(monkeypatch):
     # Padding still measured on visible text: the linked row is as wide as the header.
     widths = {len(re.sub(r"\x1b]8;;.*?(?:\x07|\x1b\\)", "", line)) for line in emitted}
     assert len(widths) == 1, emitted
+
+
+def test_wrapped_non_streamed_answer_keeps_links_stripped():
+    """``answer_wrap: word`` + ``final_response_markdown: strip`` for a whole answer.
+
+    That path builds its rows with ``wrap_answer_rows(strip=True)`` and prints them as raw text;
+    it used to strip through the plain markdown stripper, which deleted the link target and left
+    a dead label, while the streamed path kept the link. The wrapped path must produce OSC 8 pairs.
+    """
+    from hermes_cli.cli_modern_layout import wrap_answer_rows
+
+    target = "https://en.wikipedia.org/wiki/Foo_(bar)"
+    rows = wrap_answer_rows(f"see [docs]({target}) for detail", 40, strip=True)
+    joined = "\n".join(rows)
+
+    assert f"\x1b]8;;{target}\x1b\\" in joined
+    assert "](" not in joined, joined          # markdown syntax still stripped
+    assert "docs" in joined                  # the label stays as visible text
+
+
+def test_wrapped_non_streamed_answer_still_wraps_plain_prose():
+    """Control: keeping links must not turn word-wrapping off for text without links."""
+    from hermes_cli.cli_modern_layout import wrap_answer_rows
+
+    prose = " ".join(["word"] * 24)
+    rows = wrap_answer_rows(prose, 40, strip=True)
+
+    assert len(rows) > 1, rows
+    assert all(len(row) <= 40 for row in rows), rows

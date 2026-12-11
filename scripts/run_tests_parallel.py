@@ -618,16 +618,18 @@ def _run_one_file(
     orphan onto PID 1. This outer timeout exists only to
     bound a pathologically slow or hung file as a whole.
     """
+    attempt_junits: list[str] = []
     first_junit: list[str] | None = [] if junit_collector is not None else None
     file, rc, output, summary, subproc_wall = _run_one_file_once(
         file, pytest_args, repo_root, file_timeout, junit_out=first_junit,
     )
+    if first_junit:
+        attempt_junits.append(first_junit[-1])
     attempt = 0
     # A worker killed by signal (OOM, SIGKILL) or the file timeout is a runaway, not a flake:
     # relaunching it doubles the damage while the first tree is still being reaped.
     if rc < 0 or rc == 124:
         retries = 0
-    last_junit = first_junit[-1] if first_junit else ""
     healed_on_retry = False
     while rc != 0 and attempt < retries:
         attempt += 1
@@ -638,7 +640,7 @@ def _run_one_file(
         )
         subproc_wall += subproc_wall2
         if retry_junit:
-            last_junit = retry_junit[-1]
+            attempt_junits.append(retry_junit[-1])
         if rc == 0:
             healed_on_retry = True
             output = (
@@ -649,12 +651,14 @@ def _run_one_file(
             )
             with _flaky_lock:
                 _FLAKY_RESULTS.append((file, output))
-    if junit_collector is not None:
+    if junit_collector is not None and attempt_junits:
         rel_file = _format_file(file, repo_root).replace("\\", "/")
-        if healed_on_retry and first_junit:
-            junit_collector.add_retry_healed(first_junit[0], last_junit, default_file=rel_file)
-        elif last_junit:
-            junit_collector.add_xml(last_junit, default_file=rel_file)
+        if healed_on_retry and len(attempt_junits) >= 2:
+            junit_collector.add_retry_healed(
+                attempt_junits[:-1], attempt_junits[-1], default_file=rel_file,
+            )
+        elif attempt_junits[-1]:
+            junit_collector.add_xml(attempt_junits[-1], default_file=rel_file)
     return file, rc, output, summary, subproc_wall
 
 

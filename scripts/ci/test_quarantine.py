@@ -522,12 +522,54 @@ def _cmd_playwright_args(args: argparse.Namespace) -> int:
     return 0
 
 
+def _norm_rel_path(value: str) -> str:
+    return value.strip().replace("\\", "/").removeprefix("./")
+
+
+def filter_entries(
+    entries: Sequence[QuarantineEntry],
+    *,
+    prefixes: Sequence[str] = (),
+    exclude_prefixes: Sequence[str] = (),
+    files: Iterable[str] | None = None,
+) -> list[QuarantineEntry]:
+    """Filter quarantine entries by file-path prefixes, exclusions, or an explicit file list."""
+    norm_prefixes = tuple(_norm_rel_path(p) for p in prefixes if _norm_rel_path(p))
+    norm_excludes = tuple(_norm_rel_path(p) for p in exclude_prefixes if _norm_rel_path(p))
+    allowed_files = (
+        {_norm_rel_path(f) for f in files if _norm_rel_path(f)} if files is not None else None
+    )
+
+    result: list[QuarantineEntry] = []
+    for entry in entries:
+        path = _norm_rel_path(entry.file_path)
+        if norm_prefixes and not any(path.startswith(p) for p in norm_prefixes):
+            continue
+        if norm_excludes and any(path.startswith(p) for p in norm_excludes):
+            continue
+        if allowed_files is not None and path not in allowed_files:
+            continue
+        result.append(entry)
+    return result
+
+
 def _cmd_has_entries(args: argparse.Namespace) -> int:
     repo_root = _resolve_repo_root(args.root)
     manifest = _resolve_manifest(args.manifest, repo_root)
     entries = load_entries(manifest, suite=args.suite, repo_root=repo_root, strict=True)
-    print("true" if entries else "false")
-    return 0 if entries else 1
+    allowed_files: list[str] | None = None
+    if args.files_from is not None:
+        if not args.files_from.is_file():
+            raise ValueError(f"--files-from file not found: {args.files_from}")
+        allowed_files = args.files_from.read_text(encoding="utf-8-sig").splitlines()
+    matched = filter_entries(
+        entries,
+        prefixes=args.prefix,
+        exclude_prefixes=args.exclude_prefix,
+        files=allowed_files,
+    )
+    print("true" if matched else "false")
+    return 0 if matched else 1
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -546,6 +588,24 @@ def main(argv: list[str] | None = None) -> int:
 
     has_p = sub.add_parser("has-entries", help="Print true/false and exit 0 iff suite has quarantined entries.")
     has_p.add_argument("--suite", default=None, choices=sorted(SUPPORTED_SUITES))
+    has_p.add_argument(
+        "--prefix",
+        action="append",
+        default=[],
+        help="Only match entries whose test file starts with this repo-relative prefix (repeatable).",
+    )
+    has_p.add_argument(
+        "--exclude-prefix",
+        action="append",
+        default=[],
+        help="Exclude entries whose test file starts with this repo-relative prefix (repeatable).",
+    )
+    has_p.add_argument(
+        "--files-from",
+        type=Path,
+        default=None,
+        help="Only match entries whose test file appears in this newline-delimited file list.",
+    )
 
     args = parser.parse_args(argv)
     dispatch = {

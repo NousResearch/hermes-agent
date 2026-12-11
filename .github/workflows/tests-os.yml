@@ -329,11 +329,64 @@ jobs:
           # Per row: see the matrix comments.
           HERMES_TEST_WORKERS: ${{ matrix.workers }}
           HERMES_TEST_QUARANTINE_MODE: exclude
+          HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-os-${{ matrix.marker }}-${{ runner.arch }}.xml
           # Belt-and-suspenders with tests/conftest.py's env blanking: no
           # test may reach a real provider API.
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
+
+      - name: Run quarantined ${{ matrix.marker }} tests (non-blocking)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -uo pipefail
+          if ! python scripts/ci/test_quarantine.py has-entries --suite python >/dev/null; then
+            echo "No quarantined python tests; skipping ${{ matrix.marker }} quarantine pass."
+            exit 0
+          fi
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+          if [ ! -s "$LIST" ]; then
+            SKIP_ARGS=()
+            if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+              SKIP_ARGS+=(--skip-integration-modules)
+            fi
+            python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
+              "${{ matrix.marker }}" > "$LIST"
+          fi
+          if ! python scripts/ci/test_quarantine.py has-entries --suite python --files-from "$LIST" >/dev/null; then
+            echo "No quarantined ${{ matrix.marker }} tests; skipping quarantine pass."
+            exit 0
+          fi
+          EXTRA_ARGS=()
+          if [ "${{ inputs.desktop_updater }}" != "true" ]; then
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" --quarantine-mode only --file-retries 0 \
+            --junit-xml "$RUNNER_TEMP/pytest-junit-os-${{ matrix.marker }}-${{ runner.arch }}-quarantine.xml" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          HERMES_TEST_WORKERS: ${{ matrix.workers }}
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Upload ${{ matrix.marker }} flake telemetry JUnit reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-report-python-os-${{ matrix.marker }}-${{ runner.arch }}-${{ inputs.commit || github.sha }}
+          path: ${{ runner.temp }}/pytest-junit-os-${{ matrix.marker }}-${{ runner.arch }}*.xml
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
 
       - name: Save per-file duration cache (main only)
         # As in tests.yml: the runner writes only green first-attempt durations, and a
@@ -432,9 +485,62 @@ jobs:
         env:
           HERMES_TEST_WORKERS: '16'
           HERMES_TEST_QUARANTINE_MODE: exclude
+          HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-os-windows-${{ runner.arch }}.xml
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
+
+      - name: Run quarantined windows tests (non-blocking)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          set -uo pipefail
+          if ! python scripts/ci/test_quarantine.py has-entries --suite python >/dev/null; then
+            echo "No quarantined python tests; skipping windows arm64 quarantine pass."
+            exit 0
+          fi
+          LIST="${RUNNER_TEMP:-.}/selected-tests.txt"
+          if [ ! -s "$LIST" ]; then
+            SKIP_ARGS=()
+            if grep -q -e '--skip-integration-modules' scripts/ci/list_os_marked_tests.py; then
+              SKIP_ARGS+=(--skip-integration-modules)
+            fi
+            python scripts/ci/list_os_marked_tests.py ${SKIP_ARGS[@]+"${SKIP_ARGS[@]}"} \
+              windows > "$LIST"
+          fi
+          if ! python scripts/ci/test_quarantine.py has-entries --suite python --files-from "$LIST" >/dev/null; then
+            echo "No quarantined windows arm64 tests; skipping quarantine pass."
+            exit 0
+          fi
+          EXTRA_ARGS=()
+          if [ "${{ inputs.desktop_updater }}" != "true" ]; then
+            EXTRA_ARGS+=(--ignore-glob='*test_desktop_update_windows_*.py')
+          fi
+          SEPARATOR="$(python -c 'import os, sys; sys.stdout.write(os.pathsep)')"
+          FILES="$(tr -d '\r' < "$LIST" | paste -sd "$SEPARATOR" -)"
+          scripts/run_tests.sh --files "$FILES" --quarantine-mode only --file-retries 0 \
+            --junit-xml "$RUNNER_TEMP/pytest-junit-os-windows-${{ runner.arch }}-quarantine.xml" -- \
+            ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"} \
+            -m "platforms and not integration" \
+            -v --tb=short
+        env:
+          HERMES_TEST_WORKERS: '16'
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Upload windows arm64 flake telemetry JUnit reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-report-python-os-windows-${{ runner.arch }}-${{ inputs.commit || github.sha }}
+          path: ${{ runner.temp }}/pytest-junit-os-windows-${{ runner.arch }}*.xml
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
 
       - name: Save per-file duration cache (main only)
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('test_durations.json') != ''
@@ -503,6 +609,29 @@ jobs:
           HERMES_TEST_FILE_TIMEOUT: '900'
           HERMES_TEST_FILE_RETRIES: '0'
           HERMES_TEST_QUARANTINE_MODE: exclude
+          HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-e2e-windows.xml
+          OPENROUTER_API_KEY: ''
+          OPENAI_API_KEY: ''
+          NOUS_API_KEY: ''
+
+      - name: Run quarantined Windows E2E tests (non-blocking)
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          if ! python scripts/ci/test_quarantine.py has-entries --suite python --prefix tests/e2e/core/windows/ >/dev/null; then
+            echo "No quarantined Windows E2E tests; skipping quarantine pass."
+            exit 0
+          fi
+          scripts/run_tests.sh --quarantine-mode only --file-retries 0 \
+            --junit-xml "$RUNNER_TEMP/pytest-junit-e2e-windows-quarantine.xml" \
+            tests/e2e/core/windows/ -- \
+            -m "platforms and integration" -v --tb=short -rA
+        env:
+          HERMES_E2E_STRICT_ACCEPTANCE: ${{ inputs.strict_acceptance }}
+          HERMES_TEST_WORKERS: '6'
+          HERMES_TEST_FILE_TIMEOUT: '900'
           OPENROUTER_API_KEY: ''
           OPENAI_API_KEY: ''
           NOUS_API_KEY: ''
@@ -526,6 +655,18 @@ jobs:
             "::error::leftover pid=$($p.ProcessId) ppid=$($p.ParentProcessId): $($p.CommandLine)"
           }
           exit 1
+
+      - name: Upload Windows E2E flake telemetry JUnit reports
+        if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: flake-report-python-e2e-windows-${{ inputs.commit || github.sha }}
+          path: ${{ runner.temp }}/pytest-junit-e2e-windows*.xml
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: ignore
+
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

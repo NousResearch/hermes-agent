@@ -64,4 +64,4 @@ jobs:
           if [ "$DRY_RUN" = "true" ]; then
             args+=(--dry-run)
           fi
-          python3 scripts/ci/flake_watchdog.py "${args[@]}"
+          python3 -m scripts.ci.flake_watchdog "${args[@]}"

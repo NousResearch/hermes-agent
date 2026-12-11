@@ -342,21 +342,26 @@ rather than waiving whole shards:
   quarantined `desktop-core-e2e` tests from the blocking shards via
   `--grep-invert` (`scripts/ci/test_quarantine.py`) and runs them in a
   `continue-on-error` observation pass on shard 1 so sibling tests stay
-  blocking. `tests.yml` (and `tests-os.yml`) deselect quarantined `python`
-  tests from blocking runs via `HERMES_TEST_QUARANTINE_MODE=exclude` and run
-  them non-blocking via `--quarantine-mode only` when entries exist (zero
-  overhead when the manifest is empty).
+  blocking. `tests.yml` (unit slices, Linux `e2e`, and `e2e-upgrade`) and
+  `tests-os.yml` (`os-tests`, `os-tests-win-arm64`, `e2e-windows`) deselect
+  quarantined `python` tests from blocking runs via
+  `HERMES_TEST_QUARANTINE_MODE=exclude`, run matching quarantined tests in a
+  same-host `continue-on-error` pass via `--quarantine-mode only` (zero
+  overhead when no matching entries exist), and upload `flake-report-python-*`
+  JUnit XML telemetry artifacts.
 - **Schema & SLA guard:** `repo-guards.yml` runs
   `scripts/ci/check_quarantine_manifest.py` on every PR/push/release to enforce
   the schema, confirm every referenced test file exists, and fail expired
   entries past `expires_at`. Validate locally with `just check-quarantine`.
 - **Flake telemetry watchdog:** `flake-watchdog.yml` runs daily at 08:15 UTC
-  (and on manual dispatch, `dry_run=true` by default) to aggregate
-  `flake-report-*` Playwright JSON and pytest JUnit XML artifacts across recent
-  `main`, canary, and release runs (`scripts/ci/flake_watchdog.py`), flag newly
-  flaky tests (> 2% flake rate), expired SLAs, and healthy quarantined tests
-  ready to unquarantine, and maintain a single rolling `[flake-watchdog]`
-  GitHub issue.
+  (and on manual dispatch, `dry_run=true` by default) via
+  `python3 -m scripts.ci.flake_watchdog` (`scripts/ci/flake_watchdog/`) to
+  aggregate paginated `flake-report-*` Playwright JSON and pytest JUnit XML
+  artifacts across recent `main`, canary, and release runs, flag newly flaky
+  tests (> 2% flake rate), expired SLAs, and healthy quarantined tests ready to
+  unquarantine, and maintain a single bot-owned rolling `[flake-watchdog]`
+  GitHub issue (verified by author and hidden body marker; auto-close is paused
+  when report collection yields no usable data or fails).
 
 ---
 

@@ -8,7 +8,7 @@ import re
 import shutil
 import subprocess
 import sys
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import pytest
@@ -23,6 +23,8 @@ REPO = Path(__file__).resolve().parents[2]
 CHECK_SCRIPT = REPO / "scripts" / "ci" / "check_quarantine_manifest.py"
 CLI_SCRIPT = REPO / "scripts" / "ci" / "test_quarantine.py"
 E2E_WORKFLOW = REPO / ".github" / "workflows" / "e2e-desktop-core.yml"
+TESTS_WORKFLOW = REPO / ".github" / "workflows" / "tests.yml"
+TESTS_OS_WORKFLOW = REPO / ".github" / "workflows" / "tests-os.yml"
 REPO_GUARDS_WORKFLOW = REPO / ".github" / "workflows" / "repo-guards.yml"
 WATCHDOG_WORKFLOW = REPO / ".github" / "workflows" / "flake-watchdog.yml"
 
@@ -51,11 +53,23 @@ def _seed_test_files(root: Path) -> None:
 # ── Committed manifest & schema validation ──────────────────────────────────
 
 
-def test_committed_quarantine_manifest_is_valid_and_starts_empty():
+def test_committed_quarantine_manifest_is_valid():
     manifest = REPO / tq.DEFAULT_MANIFEST
-    report = tq.validate_manifest(manifest, repo_root=REPO, today=date(2026, 12, 10))
-    assert report.ok(fail_on_expired=True), tq.format_validation_errors(report, today=date(2026, 12, 10))
+    today = datetime.now(UTC).date()
+    report = tq.validate_manifest(manifest, repo_root=REPO, today=today)
+    assert report.ok(fail_on_expired=True), tq.format_validation_errors(report, today=today)
+
+
+def test_empty_manifest_validates_cleanly_with_no_filters(tmp_path):
+    manifest = tmp_path / "quarantined_tests.json"
+    manifest.write_text(json.dumps({"schema": 1, "entries": []}), encoding="utf-8")
+    report = tq.validate_manifest(manifest, repo_root=tmp_path, today=date(2026, 12, 10))
+    assert report.ok(fail_on_expired=True)
     assert report.entries == ()
+    assert tq.playwright_blocking_args(report.entries) == []
+    assert tq.playwright_quarantine_args(report.entries) == []
+    kept, active_ids, dropped = tq.select_python_files([], tmp_path, report.entries, "only")
+    assert (kept, active_ids, dropped) == ([], [], 0)
 
 
 @pytest.mark.parametrize(
@@ -471,6 +485,89 @@ def test_python_runner_records_flaky_retry_in_junit_xml(tmp_path):
     assert "transient attempt-1 failure" in (flaky_el.attrib.get("message", "") + (flaky_el.text or ""))
 
 
+def test_runner_accumulates_intermediate_retry_failures_across_multiple_attempts(tmp_path):
+    root = _build_mini_runner_repo(tmp_path)
+    state_file = tmp_path / "attempt.txt"
+    (root / "tests/test_multi_retry.py").write_text(
+        "from pathlib import Path\n"
+        f"STATE = Path({str(state_file)!r})\n"
+        "def _attempt() -> int:\n"
+        "    if not STATE.exists():\n"
+        "        STATE.write_text('1', encoding='utf-8')\n"
+        "        return 1\n"
+        "    return int(STATE.read_text(encoding='utf-8'))\n"
+        "def test_fails_attempt_one():\n"
+        "    n = _attempt()\n"
+        "    if n == 1:\n"
+        "        STATE.write_text('2', encoding='utf-8')\n"
+        "        raise AssertionError('attempt-1 flake in test_first')\n"
+        "def test_fails_attempt_two():\n"
+        "    n = _attempt()\n"
+        "    if n == 2:\n"
+        "        STATE.write_text('3', encoding='utf-8')\n"
+        "        raise AssertionError('attempt-2 flake in test_second')\n",
+        encoding="utf-8",
+    )
+    junit_out = tmp_path / "multi-retry.xml"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_TEST_")}
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    proc = subprocess.run(
+        [
+            sys.executable, str(root / "scripts/run_tests_parallel.py"),
+            "-j", "1", "--no-pooled", "--file-retries", "2",
+            "--junit-xml", str(junit_out), "tests/test_multi_retry.py",
+        ],
+        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    xml_root = SafeET.fromstring(junit_out.read_text(encoding="utf-8"))
+    tc1 = xml_root.find(".//testcase[@name='test_fails_attempt_one']")
+    tc2 = xml_root.find(".//testcase[@name='test_fails_attempt_two']")
+    assert tc1 is not None and tc2 is not None
+    assert tc1.find("failure") is None and tc2.find("failure") is None
+    f1 = tc1.find("flakyFailure")
+    f2 = tc2.find("flakyFailure")
+    assert f1 is not None and "attempt-1 flake" in (f1.attrib.get("message", "") + (f1.text or ""))
+    assert f2 is not None and "attempt-2 flake" in (f2.attrib.get("message", "") + (f2.text or ""))
+
+
+def test_has_entries_prefix_exclude_and_files_from_filters(tmp_path):
+    (tmp_path / "tests/e2e/core/upgrade").mkdir(parents=True)
+    (tmp_path / "tests/e2e/core/windows").mkdir(parents=True)
+    (tmp_path / "tests/unit").mkdir(parents=True)
+    (tmp_path / "tests/e2e/core/upgrade/test_up.py").write_text("", encoding="utf-8")
+    (tmp_path / "tests/e2e/core/windows/test_win.py").write_text("", encoding="utf-8")
+    (tmp_path / "tests/unit/test_u.py").write_text("", encoding="utf-8")
+
+    manifest = tmp_path / "quarantined_tests.json"
+    manifest.write_text(
+        json.dumps(
+            {
+                "schema": 1,
+                "entries": [
+                    _valid_entry(test_id="tests/e2e/core/upgrade/test_up.py::test_a"),
+                    _valid_entry(test_id="tests/e2e/core/windows/test_win.py::test_b"),
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    win_list = tmp_path / "selected.txt"
+    win_list.write_bytes(b"tests\\e2e\\core\\windows\\test_win.py\r\n")
+    unit_list = tmp_path / "unit.txt"
+    unit_list.write_text("tests/unit/test_u.py\n", encoding="utf-8")
+
+    def _run_has(*extra: str) -> int:
+        return tq.main(["--root", str(tmp_path), "--manifest", str(manifest), "has-entries", "--suite", "python", *extra])
+
+    assert _run_has("--prefix", "tests/e2e/core/windows/") == 0
+    assert _run_has("--prefix", "tests/unit/") == 1
+    assert _run_has("--exclude-prefix", "tests/e2e/") == 1
+    assert _run_has("--prefix", "tests/e2e/", "--exclude-prefix", "tests/e2e/core/upgrade/") == 0
+    assert _run_has("--files-from", str(win_list)) == 0
+    assert _run_has("--files-from", str(unit_list)) == 1
+
+
 # ── Workflow wiring contracts ───────────────────────────────────────────────
 
 
@@ -594,3 +691,44 @@ def test_repo_guards_and_watchdog_workflows_are_wired():
         "actions": "read",
         "issues": "write",
     }
+    wd_step = watchdog["jobs"]["watchdog"]["steps"][-1]
+    assert "python3 -m scripts.ci.flake_watchdog" in str(wd_step.get("run", ""))
+
+
+def test_os_and_upgrade_workflows_wire_quarantine_observation_and_junit():
+    tests_doc = YAML(typ="safe").load(TESTS_WORKFLOW.read_text(encoding="utf-8"))
+    tests_os_doc = YAML(typ="safe").load(TESTS_OS_WORKFLOW.read_text(encoding="utf-8"))
+
+    checked_jobs = [
+        ("tests.yml:e2e-upgrade", tests_doc["jobs"]["e2e-upgrade"]),
+        ("tests-os.yml:os-tests", tests_os_doc["jobs"]["os-tests"]),
+        ("tests-os.yml:os-tests-win-arm64", tests_os_doc["jobs"]["os-tests-win-arm64"]),
+        ("tests-os.yml:e2e-windows", tests_os_doc["jobs"]["e2e-windows"]),
+    ]
+    for label, job in checked_jobs:
+        steps = job["steps"]
+        assert steps[-1].get("uses") == "./.github/actions/check-clean-worktree", label
+
+        blocking = [
+            s for s in steps if (s.get("env") or {}).get("HERMES_TEST_QUARANTINE_MODE") == "exclude"
+        ]
+        assert len(blocking) == 1, f"{label}: expected 1 blocking exclude step"
+        assert "HERMES_TEST_JUNIT_XML" in (blocking[0].get("env") or {}), label
+
+        quarantine = [
+            s for s in steps if "--quarantine-mode only" in str(s.get("run", ""))
+        ]
+        assert len(quarantine) == 1, f"{label}: expected 1 non-blocking quarantine pass"
+        assert quarantine[0].get("continue-on-error") is True, label
+        assert "!cancelled()" in str(quarantine[0].get("if", "")), label
+
+        uploads = [
+            s
+            for s in steps
+            if str(s.get("uses", "")).startswith("actions/upload-artifact@")
+            and str((s.get("with") or {}).get("name", "")).startswith("flake-report-python-")
+        ]
+        assert len(uploads) == 1, f"{label}: expected 1 flake-report-python upload step"
+        assert uploads[0].get("if") == "always()", label
+        assert uploads[0].get("continue-on-error") is True, label
+        assert "${{ inputs.commit || github.sha }}" in str(uploads[0]["with"]["name"]), label

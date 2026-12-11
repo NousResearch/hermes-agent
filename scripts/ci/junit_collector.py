@@ -11,6 +11,7 @@ from __future__ import annotations
 import copy
 import threading
 import xml.etree.ElementTree as ET
+from collections.abc import Sequence
 from pathlib import Path
 
 _FORBIDDEN_XML_TOKENS = ("<!DOCTYPE", "<!ENTITY")
@@ -26,6 +27,15 @@ def _failed_message(elem: ET.Element) -> tuple[str, str] | None:
         if child is not None:
             return child.attrib.get("message", "failed on attempt 1"), (child.text or "")
     return None
+
+
+def _attempt_failures(elem: ET.Element, attempt_idx: int) -> list[tuple[str, str]]:
+    found: list[tuple[str, str]] = []
+    for tag in ("failure", "error", "flakyFailure", "flakyError"):
+        for child in elem.findall(tag):
+            msg = child.attrib.get("message") or f"failed on attempt {attempt_idx}"
+            found.append((msg, child.text or ""))
+    return found
 
 
 def _case_matches_file(elem: ET.Element, rel_path: str) -> bool:
@@ -82,26 +92,38 @@ def parse_junit_cases(xml_text: str, *, default_file: str = "") -> list[ET.Eleme
 
 
 def annotate_retry_flakes(
-    attempt1_xml: str,
+    prior_attempts_xml: str | Sequence[str],
     retry_xml: str,
     *,
     default_file: str = "",
 ) -> list[ET.Element]:
-    """Merge a failed first attempt with a passing retry, attaching ``<flakyFailure>``."""
-    first_cases = parse_junit_cases(attempt1_xml, default_file=default_file)
-    failed_by_key: dict[tuple[str, str], tuple[str, str]] = {}
-    for elem in first_cases:
-        info = _failed_message(elem)
-        if info is not None:
-            failed_by_key[_case_key(elem)] = info
+    """Merge all failed prior attempts with a passing retry, attaching ``<flakyFailure>``."""
+    prior_list = (
+        [prior_attempts_xml] if isinstance(prior_attempts_xml, str) else list(prior_attempts_xml)
+    )
+    failed_by_key: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for attempt_idx, attempt_xml in enumerate(prior_list, start=1):
+        for elem in parse_junit_cases(attempt_xml, default_file=default_file):
+            entries = _attempt_failures(elem, attempt_idx)
+            if entries:
+                failed_by_key.setdefault(_case_key(elem), []).extend(entries)
 
     retry_cases = parse_junit_cases(retry_xml, default_file=default_file)
     for elem in retry_cases:
-        info = failed_by_key.get(_case_key(elem))
-        if info is not None and _failed_message(elem) is None:
-            flaky = ET.SubElement(elem, "flakyFailure", {"message": info[0]})
-            if info[1]:
-                flaky.text = info[1]
+        entries = failed_by_key.get(_case_key(elem))
+        if not entries or _failed_message(elem) is not None:
+            continue
+        existing = {
+            (child.attrib.get("message", ""), child.text or "")
+            for child in elem.findall("flakyFailure")
+        }
+        for message, detail in entries:
+            if (message, detail) in existing:
+                continue
+            existing.add((message, detail))
+            flaky = ET.SubElement(elem, "flakyFailure", {"message": message})
+            if detail:
+                flaky.text = detail
     return retry_cases
 
 
@@ -130,9 +152,13 @@ class JUnitCollector:
             self._cases.extend(cases)
 
     def add_retry_healed(
-        self, attempt1_xml: str, retry_xml: str, *, default_file: str = ""
+        self,
+        prior_attempts_xml: str | Sequence[str],
+        retry_xml: str,
+        *,
+        default_file: str = "",
     ) -> None:
-        cases = annotate_retry_flakes(attempt1_xml, retry_xml, default_file=default_file)
+        cases = annotate_retry_flakes(prior_attempts_xml, retry_xml, default_file=default_file)
         if not cases:
             return
         with self._lock:

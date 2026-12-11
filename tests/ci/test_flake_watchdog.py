@@ -1,4 +1,4 @@
-"""Behavior-contract tests for scripts/ci/flake_watchdog.py."""
+"""Behavior-contract tests for scripts/ci/flake_watchdog/."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import json
 import os
 import subprocess
 import sys
+import urllib.parse
 import zipfile
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -17,7 +18,6 @@ from scripts.ci import flake_watchdog as fw
 from scripts.ci.test_quarantine import QuarantineEntry
 
 REPO = Path(__file__).resolve().parents[2]
-SCRIPT = REPO / "scripts" / "ci" / "flake_watchdog.py"
 
 
 def _pw_report(tests: list[tuple[str, str | None, str, str]]) -> dict:
@@ -338,7 +338,7 @@ def test_collect_github_observations_filters_runs_and_extracts_artifact_zips():
         assert token == "tok"
         return {"https://api.github.com/dl/pw": pw_zip, "https://api.github.com/dl/py": py_zip}[url]
 
-    obs = fw.collect_github_observations(
+    result = fw.collect_github_observations(
         repo="o/r",
         token="tok",
         workflows=("ci.yaml",),
@@ -348,20 +348,227 @@ def test_collect_github_observations_filters_runs_and_extracts_artifact_zips():
         api_get=fake_api_get,
         download_zip=fake_download,
     )
-    assert [(o.suite, o.test_id, o.outcome, o.run_id) for o in obs] == [
+    assert result.complete is True
+    assert result.failures == 0
+    assert result.reports_parsed == 2
+    assert [(o.suite, o.test_id, o.outcome, o.run_id) for o in result.observations] == [
         ("desktop-core-e2e", "apps/desktop/e2e/core/boot-lifecycle.spec.ts::boots", "flaky", "1001"),
         ("python", "tests/ci/test_demo.py::test_ok", "passed", "1001"),
     ]
     assert "/repos/o/r/actions/runs/1002/artifacts" not in api_calls
 
 
+def test_collect_github_observations_paginates_runs_and_artifacts_with_api_filters():
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    run_queries: list[dict] = []
+    art_queries: list[dict] = []
+
+    pw_zip = _zip_files({"s1.json": json.dumps(_pw_report([("boot-lifecycle.spec.ts", None, "boots", "expected")]))})
+    py_zip = _zip_files(
+        {
+            "junit.xml": (
+                '<testsuites><testsuite tests="1">'
+                '<testcase classname="tests.ci.test_demo" name="test_page2"/>'
+                "</testsuite></testsuites>"
+            )
+        }
+    )
+
+    def fake_api_get(path: str, token: str, params=None):
+        assert token == "tok"
+        params = dict(params or {})
+        if path.endswith("/runs"):
+            run_queries.append(params)
+            if params["page"] == 1:
+                # Page 1 filled with PR runs (head_branch == main from forks) — must keep paging.
+                return {
+                    "total_count": 4,
+                    "workflow_runs": [
+                        {
+                            "id": 2001,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "event": "pull_request",
+                            "head_branch": "main",
+                            "head_sha": "pr1",
+                            "created_at": "2026-12-09T12:00:00Z",
+                        },
+                        {
+                            "id": 2002,
+                            "status": "completed",
+                            "conclusion": "failure",
+                            "event": "pull_request",
+                            "head_branch": "main",
+                            "head_sha": "pr2",
+                            "created_at": "2026-12-09T11:00:00Z",
+                        },
+                    ],
+                }
+            if params["page"] == 2:
+                return {
+                    "total_count": 4,
+                    "workflow_runs": [
+                        {
+                            "id": 2003,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "event": "push",
+                            "head_branch": "main",
+                            "head_sha": "sha-2003",
+                            "created_at": "2026-12-09T10:00:00Z",
+                        },
+                        {
+                            "id": 2004,
+                            "status": "completed",
+                            "conclusion": "success",
+                            "event": "push",
+                            "head_branch": "main",
+                            "head_sha": "sha-old",
+                            "created_at": "2026-11-01T10:00:00Z",
+                        },
+                    ],
+                }
+            raise AssertionError("should stop at cutoff without requesting page 3")
+        if path == "/repos/o/r/actions/runs/2003/artifacts":
+            art_queries.append(params)
+            if params["page"] == 1:
+                return {
+                    "total_count": 3,
+                    "artifacts": [
+                        {"name": "unrelated-1", "expired": False, "archive_download_url": "https://api.github.com/dl/u1"},
+                        {
+                            "name": "flake-report-desktop-core-e2e-sha-2003",
+                            "expired": False,
+                            "archive_download_url": "https://api.github.com/dl/pw",
+                        },
+                    ],
+                }
+            if params["page"] == 2:
+                return {
+                    "total_count": 3,
+                    "artifacts": [
+                        {
+                            "name": "flake-report-python-sha-2003",
+                            "expired": False,
+                            "archive_download_url": "https://api.github.com/dl/py",
+                        }
+                    ],
+                }
+        raise AssertionError(f"unexpected api call: {path} {params}")
+
+    def fake_download(url: str, token: str) -> bytes:
+        return {"https://api.github.com/dl/pw": pw_zip, "https://api.github.com/dl/py": py_zip}[url]
+
+    result = fw.collect_github_observations(
+        repo="o/r",
+        token="tok",
+        workflows=("ci.yaml",),
+        branch="main",
+        days=14,
+        max_runs_per_workflow=5,
+        per_page=2,
+        now=now,
+        api_get=fake_api_get,
+        download_zip=fake_download,
+    )
+    assert [q["page"] for q in run_queries] == [1, 2]
+    assert all(q["branch"] == "main" and q["status"] == "completed" and q["created"].startswith(">=") for q in run_queries)
+    assert [q["page"] for q in art_queries] == [1, 2]
+    assert [(o.suite, o.test_id, o.run_id) for o in result.observations] == [
+        ("desktop-core-e2e", "apps/desktop/e2e/core/boot-lifecycle.spec.ts::boots", "2003"),
+        ("python", "tests/ci/test_demo.py::test_page2", "2003"),
+    ]
+
+
+def test_collect_github_observations_download_failure_prevents_auto_close():
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+
+    def fake_api_get(path: str, token: str, params=None):
+        if path.endswith("/runs"):
+            return {
+                "workflow_runs": [
+                    {
+                        "id": 3001,
+                        "status": "completed",
+                        "conclusion": "success",
+                        "event": "push",
+                        "head_branch": "main",
+                        "head_sha": "sha-3001",
+                        "created_at": "2026-12-09T10:00:00Z",
+                    }
+                ]
+            }
+        return {
+            "artifacts": [
+                {
+                    "name": "flake-report-python-sha-3001",
+                    "expired": False,
+                    "archive_download_url": "https://api.github.com/dl/broken",
+                }
+            ]
+        }
+
+    def failing_download(url: str, token: str) -> bytes:
+        raise RuntimeError("503 transient outage")
+
+    res = fw.collect_github_observations(
+        repo="o/r",
+        token="tok",
+        workflows=("ci.yaml",),
+        now=now,
+        api_get=fake_api_get,
+        download_zip=failing_download,
+    )
+    assert res.failures == 1
+    assert res.complete is False
+    report = fw.aggregate_observations(
+        res.observations,
+        quarantined_entries=[],
+        today=date(2026, 12, 10),
+        collection_complete=res.complete,
+        collection_failures=res.failures,
+    )
+    assert report.can_close_existing is False
+    assert fw.plan_issue_action([_bot_issue(42)], report) == ("noop", 42)
+    assert "auto-close paused" in fw.render_markdown(report)
+
+
 # ── Single rolling GitHub issue lifecycle ───────────────────────────────────
 
 
-def _empty_report(*, needs_attention: bool) -> fw.FlakeReport:
+def _bot_issue(
+    number: int,
+    *,
+    title: str = fw.ISSUE_TITLE,
+    body: str = f"{fw.ISSUE_MARKER}\nreport",
+    login: str = "github-actions[bot]",
+    created_at: str = "2026-12-08T00:00:00Z",
+    extra: dict | None = None,
+) -> dict:
+    doc = {
+        "number": number,
+        "title": title,
+        "body": body,
+        "user": {"login": login},
+        "created_at": created_at,
+    }
+    if extra:
+        doc.update(extra)
+    return doc
+
+
+def _sample_report(
+    *,
+    needs_attention: bool,
+    runs_analyzed: int = 10,
+    observations_count: int = 10,
+    collection_complete: bool = True,
+    collection_failures: int = 0,
+    expired: tuple = (),
+) -> fw.FlakeReport:
     flaky = (
         (fw.TestFlakeStats("python", "tests/a/test_x.py::test_f", 10, 9, 1, 0, 1, 0.1, False, False),)
-        if needs_attention
+        if needs_attention and not expired
         else ()
     )
     return fw.FlakeReport(
@@ -369,14 +576,110 @@ def _empty_report(*, needs_attention: bool) -> fw.FlakeReport:
         as_of=date(2026, 12, 10),
         threshold=0.02,
         min_runs=5,
-        runs_analyzed=10,
-        observations_count=10,
+        runs_analyzed=runs_analyzed,
+        observations_count=observations_count,
         newly_flaky=flaky,
         persistent_failures=(),
-        expired_quarantines=(),
+        expired_quarantines=expired,
         healthy_quarantines=(),
-        active_quarantines=(),
+        active_quarantines=expired,
+        collection_complete=collection_complete,
+        collection_failures=collection_failures,
     )
+
+
+def test_find_rolling_issue_requires_bot_author_and_marker():
+    spoofed_title_and_marker = _bot_issue(
+        999,
+        login="external-attacker",
+        created_at="2026-12-10T08:00:00Z",
+    )
+    bot_without_marker = _bot_issue(
+        888,
+        body="unrelated bot issue without hidden marker",
+        created_at="2026-12-10T07:00:00Z",
+    )
+    bot_pr = _bot_issue(
+        777,
+        created_at="2026-12-10T06:00:00Z",
+        extra={"pull_request": {}},
+    )
+    genuine = _bot_issue(42, created_at="2026-12-01T00:00:00Z")
+
+    assert fw.find_rolling_issue([spoofed_title_and_marker, bot_without_marker, bot_pr]) is None
+    assert fw.find_rolling_issue([spoofed_title_and_marker, bot_without_marker, bot_pr, genuine]) == 42
+
+    # Rendered Markdown always embeds the hidden marker on line 1 (survives body truncation).
+    md = fw.render_markdown(_sample_report(needs_attention=True))
+    assert md.splitlines()[0] == fw.ISSUE_MARKER
+
+
+def test_missing_or_failed_reports_never_close_existing_rolling_issue():
+    existing = [_bot_issue(42)]
+
+    # Zero collected observations -> leave existing issue open (noop, not close).
+    empty_report = _sample_report(
+        needs_attention=False, runs_analyzed=0, observations_count=0, collection_complete=False
+    )
+    assert empty_report.can_close_existing is False
+    assert fw.plan_issue_action(existing, empty_report) == ("noop", 42)
+
+    # Partial download failures even with some observations -> never auto-close.
+    partial_failure = _sample_report(
+        needs_attention=False,
+        runs_analyzed=5,
+        observations_count=20,
+        collection_complete=False,
+        collection_failures=1,
+    )
+    assert partial_failure.can_close_existing is False
+    assert fw.plan_issue_action(existing, partial_failure) == ("noop", 42)
+
+    # Expired quarantines still trigger update even when zero run reports were collected.
+    expired_entry = _q_entry(
+        "python",
+        "tests/a/test_x.py::test_f",
+        quarantined_at=date(2026, 11, 20),
+        expires_at=date(2026, 12, 4),
+    )
+    expired_only = _sample_report(
+        needs_attention=True,
+        runs_analyzed=0,
+        observations_count=0,
+        collection_complete=False,
+        expired=((expired_entry, None),),
+    )
+    assert fw.plan_issue_action(existing, expired_only) == ("update", 42)
+
+
+def test_sync_rolling_issue_paginates_bot_issues_to_find_older_report():
+    requested_pages: list[int] = []
+    writes: list[tuple[tuple[str, ...], dict | None]] = []
+
+    def fake_gh(*args: str, body=None):
+        if len(args) == 1 and "issues?" in args[0]:
+            parsed = urllib.parse.parse_qs(urllib.parse.urlsplit(args[0]).query)
+            assert parsed["creator"] == ["github-actions[bot]"]
+            page = int(parsed["page"][0])
+            requested_pages.append(page)
+            if page == 1:
+                return [
+                    _bot_issue(101, title="[other-bot] alert 1", body="other"),
+                    _bot_issue(102, title="[other-bot] alert 2", body="other"),
+                ]
+            if page == 2:
+                return [_bot_issue(42, created_at="2026-11-01T00:00:00Z")]
+            return []
+        writes.append((args, body))
+        return {"number": 42}
+
+    noisy = _sample_report(needs_attention=True)
+    action, num = fw.sync_rolling_issue(
+        repo="o/r", report=noisy, body=f"{fw.ISSUE_MARKER}\nupdated", gh_api=fake_gh, per_page=2
+    )
+    assert requested_pages == [1, 2]
+    assert (action, num) == ("update", 42)
+    assert writes == [(("repos/o/r/issues/42", "-X", "PATCH"), {"title": fw.ISSUE_TITLE, "body": f"{fw.ISSUE_MARKER}\nupdated"})]
 
 
 def test_sync_rolling_issue_creates_updates_closes_and_respects_dry_run():
@@ -385,44 +688,52 @@ def test_sync_rolling_issue_creates_updates_closes_and_respects_dry_run():
     def make_gh(existing: list[dict]):
         def _gh(*args: str, body=None):
             calls.append((args, body))
-            if len(args) == 1 and "issues?state=open" in args[0]:
+            if len(args) == 1 and "issues?" in args[0]:
                 return existing
             return {"number": 77}
         return _gh
 
-    noisy = _empty_report(needs_attention=True)
-    clean = _empty_report(needs_attention=False)
+    noisy = _sample_report(needs_attention=True)
+    clean = _sample_report(needs_attention=False)
+    empty = _sample_report(needs_attention=False, runs_analyzed=0, observations_count=0, collection_complete=False)
 
-    # 1. No open issue (ignores PRs and mid-title mentions) + needs attention -> creates one.
+    # 1. No owned open issue (ignores spoofed non-bot issues, PRs, and missing-marker issues) -> creates one.
     unrelated = [
-        {"number": 5, "title": "Re: [flake-watchdog] discussion", "created_at": "2026-12-09T00:00:00Z"},
-        {"number": 6, "title": fw.ISSUE_TITLE, "pull_request": {}, "created_at": "2026-12-09T00:00:00Z"},
+        _bot_issue(5, title="Re: [flake-watchdog] discussion"),
+        _bot_issue(6, extra={"pull_request": {}}),
+        _bot_issue(7, login="random-user"),
     ]
     action, num = fw.sync_rolling_issue(repo="o/r", report=noisy, body="body", gh_api=make_gh(unrelated))
     assert (action, num) == ("create", 77)
     assert calls[-1][0] == ("repos/o/r/issues", "-X", "POST")
 
-    # 2. Existing open issue + needs attention -> updates body in-place via PATCH.
+    # 2. Existing bot-owned open issue + needs attention -> updates body in-place via PATCH.
     calls.clear()
-    existing = [{"number": 42, "title": fw.ISSUE_TITLE, "created_at": "2026-12-08T00:00:00Z"}]
+    existing = [_bot_issue(42)]
     action, num = fw.sync_rolling_issue(repo="o/r", report=noisy, body="updated", gh_api=make_gh(existing))
     assert (action, num) == ("update", 42)
     assert calls[-1][0] == ("repos/o/r/issues/42", "-X", "PATCH")
     assert calls[-1][1] == {"title": fw.ISSUE_TITLE, "body": "updated"}
 
-    # 3. Existing open issue + all clear -> closes issue via PATCH.
+    # 3. Existing open issue + clean usable telemetry -> closes issue via PATCH.
     calls.clear()
     action, num = fw.sync_rolling_issue(repo="o/r", report=clean, body="all clear", gh_api=make_gh(existing))
     assert (action, num) == ("close", 42)
     assert calls[-1][1] == {"title": fw.ISSUE_TITLE, "body": "all clear", "state": "closed"}
 
-    # 4. No open issue + all clear -> noop (only 1 GET call, 0 writes).
+    # 4. Existing open issue + missing telemetry -> noop (0 writes; leaves issue open).
+    calls.clear()
+    action, num = fw.sync_rolling_issue(repo="o/r", report=empty, body="no data", gh_api=make_gh(existing))
+    assert (action, num) == ("noop", 42)
+    assert len(calls) == 1
+
+    # 5. No open issue + all clear -> noop (only 1 GET call, 0 writes).
     calls.clear()
     action, num = fw.sync_rolling_issue(repo="o/r", report=clean, body="all clear", gh_api=make_gh([]))
     assert (action, num) == ("noop", None)
     assert len(calls) == 1
 
-    # 5. Dry-run never writes.
+    # 6. Dry-run never writes.
     calls.clear()
     action, num = fw.sync_rolling_issue(repo="o/r", report=noisy, body="body", dry_run=True, gh_api=make_gh(existing))
     assert (action, num) == ("update", 42)
@@ -467,7 +778,7 @@ def test_cli_dry_run_aggregates_local_reports_and_keeps_token_out_of_argv(tmp_pa
     }
     proc = subprocess.run(
         [
-            sys.executable, str(SCRIPT),
+            sys.executable, "-m", "scripts.ci.flake_watchdog",
             "--root", str(tmp_path),
             "--manifest", str(manifest),
             "--reports-dir", str(reports),
@@ -478,6 +789,7 @@ def test_cli_dry_run_aggregates_local_reports_and_keeps_token_out_of_argv(tmp_pa
             "--update-issue",
             "--dry-run",
         ],
+        cwd=REPO,
         env=env,
         capture_output=True,
         text=True,

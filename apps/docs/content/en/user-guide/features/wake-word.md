@@ -253,8 +253,14 @@ word was only ever turned on with another agent on screen; set
 `wake_word.enabled: false` in the default agent's own config to stop
 "hey hermes" reaching it from other agents' listeners. The
 phrases route the same whichever agent is on screen when the listener
-arms, and they match regardless of case or extra spaces ("Hey  Hermes" is
-"hey hermes"). Say an agent's phrase
+arms, and they match regardless of case, spacing or compatibility forms
+("Hey  Hermes" and fullwidth "Ｈey Hermes" are "hey hermes"). Each agent's
+phrase and on/off setting are read from its loaded config, so `${VAR}`
+values (from that agent's `.env`) and managed settings apply. If two
+agents claim the same phrase, the other agents come first in profile order,
+then the default agent, then the listener's own agent. A phrase the keyword
+model cannot spell (for example one with accented letters or non-Latin
+script) is skipped, and the gateway log names the phrase and agent. Say an agent's phrase
 and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 

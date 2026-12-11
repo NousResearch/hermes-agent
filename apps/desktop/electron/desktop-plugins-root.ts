@@ -382,13 +382,14 @@ async function keepCurrentCopy(
   target: string,
   existing: DesktopHalfMarker,
   marker: DesktopHalfMarker,
-  skip: ReadonlySet<string>
+  skip: ReadonlySet<string>,
+  plain: boolean
 ): Promise<boolean> {
   if (
     existing.source !== marker.source ||
     Boolean(existing.linked) !== Boolean(marker.linked) ||
     existing.version !== marker.version ||
-    !(await copyHolds(marker.source, target, skip))
+    !(await copyHolds(marker.source, target, skip, plain))
   ) {
     return false
   }
@@ -475,7 +476,7 @@ export async function materializeDesktopHalf(
       }
     }
 
-    if (existing && !targetIsLink && (await keepCurrentCopy(target, existing, marker, skip))) {
+    if (existing && !targetIsLink && (await keepCurrentCopy(target, existing, marker, skip, !linked || rootLayout))) {
       return null
     }
   }

@@ -21,6 +21,7 @@ from hermes_cli.desktop_plugin_halves import (
     materialize_desktop_half,
     mtime_ms,
     reconcile_desktop_halves,
+    reconcile_desktop_halves_report,
 )
 
 
@@ -197,3 +198,19 @@ def test_a_same_size_rewrite_that_keeps_its_mtime_is_installed_whatever_the_mark
 
     assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
     assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "export default 'CCCC'"
+
+
+@pytest.mark.platforms("posix")
+def test_an_installed_half_whose_source_and_copy_hold_the_same_dangling_link_is_refused_every_pass(tmp_path):
+    """An installed half is held to the plain-tree rule, so a link in it never makes the copy current: the
+    refusal is reported on every pass and the old copy stays."""
+    root, app_root = tmp_path / "hermes", tmp_path / "hermes" / "desktop-plugins"
+    entry = _package(root / "plugins" / "media")
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    (entry.parent / "lnk").symlink_to("missing.js")
+    (app_root / "media" / "lnk").symlink_to("missing.js")
+
+    for _ in range(2):
+        report = reconcile_desktop_halves_report(root, app_root)
+        assert [refused["name"] for refused in report["refused"]] == ["media"]
+    assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == "v1"

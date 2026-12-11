@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.config import GatewayConfig
+from gateway.run_runtime_listener import exit_on_invalid_api_port
 
 
 def _start_deferred_state_db_integrity_check(evidence: dict) -> None:
@@ -435,6 +436,11 @@ async def _start_gateway_start_control_socket(runner):
                 result = {"pending": True, "served_profiles": runner.served_profile_names()}
             return {"multiplex": bool(getattr(runner.config, "multiplex_profiles", False)), **result}
 
+        from hermes_cli.pool_claim import is_pool_unclaimed
+        pool_verbs = {}
+        if is_pool_unclaimed():  # a warm-pool slot only: what its claim route asks of this gateway
+            from gateway.pool_claim import apply_claim_verb
+            pool_verbs["apply-claim"] = apply_claim_verb(runner, _main_loop)
         _control_server = GatewayControlServer(
             verb_handlers={"pause-for-update": _pause_for_update_handler,
                            "cancel-update-pause": _cancel_update_pause_handler,
@@ -459,7 +465,7 @@ async def _start_gateway_start_control_socket(runner):
                            # scheduled jobs never depend on the API server channel.
                            FIRE_VERB: cron_fire_verb(runner, _main_loop),
                            # Its Run now, while serve relays its chats here (dashboard.sessions: gateway).
-                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop)})
+                           RUN_NOW_VERB: cron_run_now_verb(runner, _main_loop), **pool_verbs})
         _control_server.ticket_store = runner.session_ticket_store
         # The public client lookup answers from the same descriptor ``identify`` does.
         from gateway.control_resolve import resolve_profile_handler
@@ -489,6 +495,9 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     # The event loop is passed so cron delivery can use live adapters (E2EE support).
     from cron.scheduler_provider import disarm_external_schedules, effective_cron_scheduler, resolve_cron_scheduler
     cron_stop = threading.Event()
+    # An unclaimed warm-pool slot's ticker has its own stop: the claim swaps the scheduler under housekeeping.
+    from hermes_cli.pool_claim import is_pool_unclaimed
+    runner._cron_ticker_stop = ticker_stop = threading.Event() if is_pool_unclaimed() else cron_stop
     # ONE gateway process per host multiplexes every profile, so its cron ticker owns EVERY
     # profile's store — `gateway.multiplex_profiles` gates adapters, not cron. Gating the tick set
     # on that flag left every non-launch profile's jobs in a store no ticker visited: they
@@ -507,7 +516,8 @@ def _start_gateway_start_cron_and_housekeeping(runner):
     # Sessions only: manual Run now (``cron-run-now``) admits through the provider above; nothing ticks,
     # catches up misfires or respawns a ticker in a gateway the dashboard started for its sessions.
     cron_thread = None if runner_sessions_only(runner) else _start_cron_ticker(
-        runner, cron_provider, cron_stop, cron_profile_homes)
+        runner, cron_provider, ticker_stop, cron_profile_homes)
+    runner._cron_thread = cron_thread
     if cron_thread is not None and cron_provider is not configured:
         logger.warning("cron.provider '%s' does not support multiplex_profiles; using built-in ticker",
                        configured.name)
@@ -595,8 +605,9 @@ async def _start_gateway_shutdown_tail(
     # message was silently dropped (#58818). Awaiting keeps the loop alive so the in-flight delivery
     # finishes before we tear down.
     cron_stop.set()
-    _stop_cron_provider(cron_provider)
-    if not await _await_thread_exit(cron_thread, timeout=_CRON_SHUTDOWN_DRAIN_TIMEOUT):
+    getattr(runner, "_cron_ticker_stop", cron_stop).set()  # off the runner: a warm-pool claim swaps all three live
+    _stop_cron_provider(getattr(runner, "_cron_provider", cron_provider))
+    if not await _await_thread_exit(getattr(runner, "_cron_thread", cron_thread), timeout=_CRON_SHUTDOWN_DRAIN_TIMEOUT):
         logger.warning("Cron ticker did not exit within %.0fs of shutdown — an in-flight "
                        "delivery may have been dropped.", _CRON_SHUTDOWN_DRAIN_TIMEOUT)
     await _await_thread_exit(housekeeping_thread, timeout=_HOUSEKEEPING_SHUTDOWN_DRAIN_TIMEOUT)
@@ -961,6 +972,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     # Config verdicts come before the duplicate-instance guard: `--replace` must not stop a healthy
     # gateway for a launch that cannot start.
     resolved_config = config if config is not None else load_gateway_config_for_runner()
+    exit_on_invalid_api_port()
     # The first turn's prompt needs the host toolchain probe (five subprocess calls); start it now
     # so it runs beside the boot imports instead of serially inside the pre-READY warm-up.
     _start_gateway_early_environment_probe()

@@ -295,7 +295,7 @@ _UNKNOWN_TICKET_PARAMS = "PermissionError: invalid bootstrap parameters"
 
 
 def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, subject=None,
-                    refuse_restart_wait=False) -> str:
+                    refuse_restart_wait=False, via=None) -> str:
     from hermes_cli.gateway_runtime import control_home_for
     from hermes_cli.gateway_runtime_discovery import _identify_response
     # A served secondary's ticket is minted by the multiplexer's socket, bound to the secondary.
@@ -303,16 +303,18 @@ def _session_ticket(home: Path, endpoint, *, purpose="interactive", scope=None, 
     # ``subject`` names the principal a same-user caller acts for (the standalone dashboard's
     # authenticated user) instead of the socket UID; the owner's peer gate stays the boundary.
     # ``restart_wait``: the owner refuses the socket at admission if a restart wait has opened by then.
+    # ``via``: how the caller came by this dial (the dashboard relaying a signed-in client's chat).
+    newer = {**({"restart_wait": "refuse"} if refuse_restart_wait else {}), **({"via": via} if via else {})}
     params = {"profile_id": endpoint.profile_id, "instance_id": endpoint.instance_id, "purpose": purpose,
-              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}),
-              **({"restart_wait": "refuse"} if refuse_restart_wait else {})}
+              **({"scope": scope} if scope else {}), **({"subject": subject} if subject else {}), **newer}
     request = json.dumps({"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n"
     answer = private_control_query(home, request)
-    refused = json.loads(answer.split(b"\n", 1)[0]) if refuse_restart_wait else None
+    refused = json.loads(answer.split(b"\n", 1)[0]) if newer else None
     if isinstance(refused, dict) and refused.get("error") == _UNKNOWN_TICKET_PARAMS:
         # An owner older than this client (the code on disk was updated under it) cannot hold the
         # policy; refusing it outright would strand the caller until it restarts. The pre-dial check stands.
-        del params["restart_wait"]
+        for name in newer:
+            del params[name]
         answer = private_control_query(home, json.dumps(
             {"protocol": 1, "id": 1, "verb": "session-ticket", "params": params}).encode() + b"\n")
     grant = _identify_response(answer)

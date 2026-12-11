@@ -213,8 +213,9 @@ export const esRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Canal de actualizaciones de la máquina',
         heldBody: (v: string) =>
-          `Esta versión es más reciente que la versión estable ${v}, y tus chats ya usan un entorno de ejecución de Hermes que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión estable más reciente.`
+          `Esta versión es más reciente que la versión ${v}, y tus chats ya usan un entorno de ejecución de Hermes que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión más reciente.`
       }
     },
     connections: {

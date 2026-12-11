@@ -2,8 +2,7 @@
 import asyncio
 from contextlib import closing
 from http.server import ThreadingHTTPServer
-import hashlib
-import hmac
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
 import json
 from pathlib import Path
 import socket
@@ -102,8 +101,7 @@ def test_direct_hook_and_existing_coalescer_real_native_receipts(tmp_path, monke
             assert 'result' in renamed, renamed
             async def post(route, key, text):
                 body = json.dumps({'text': text, 'group': 'same'}).encode()
-                headers = {'X-GitHub-Delivery': key, 'X-Hub-Signature-256':
-                    'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+                headers = standard_webhook_headers('owned-secret', key, body)
                 async with client.post(f'http://127.0.0.1:{port}/webhooks/{route}', data=body, headers=headers) as response:
                     return response.status, await response.json()
             evidence = []
@@ -184,8 +182,7 @@ def test_direct_hook_and_existing_coalescer_real_native_receipts(tmp_path, monke
                 for route, text, receipt in [('direct', 'DIRECT_ACTUAL_TEMPLATE', evidence[0]),
                                              ('hook', 'HOOK_INPUT', evidence[1])]:
                     body = json.dumps({'text': text, 'group': 'same'}).encode()
-                    headers = {'X-GitHub-Delivery': route + '-request', 'X-Hub-Signature-256':
-                        'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+                    headers = standard_webhook_headers('owned-secret', route + '-request', body)
                     async with client.post(f'http://127.0.0.1:{port}/webhooks/{route}', data=body, headers=headers) as response:
                         assert response.status == 202
                         value = await response.json()

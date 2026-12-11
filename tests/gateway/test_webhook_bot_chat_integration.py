@@ -2,8 +2,7 @@
 import asyncio
 from contextlib import closing
 from http.server import ThreadingHTTPServer
-import hashlib
-import hmac
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
 import json
 from pathlib import Path
 import socket
@@ -93,7 +92,7 @@ def test_authenticated_webhook_receipt_through_real_owner(tmp_path, monkeypatch,
             args = Namespace(name='fixture', prompt='{text}', events='', description='', skills='',
                              deliver='bot-chat', deliver_chat_id='', secret='owned-secret',
                              route_profile='secondary', script='', cron_job='', deliver_only=False,
-                             mirror_to_session=False, signature='github')
+                             mirror_to_session=False, signature='generic')
             assert _cmd_subscribe(args) != 1
             assert (launch / 'webhook_subscriptions.json').exists()
             assert not (home / 'webhook_subscriptions.json').exists()
@@ -141,10 +140,11 @@ def test_authenticated_webhook_receipt_through_real_owner(tmp_path, monkeypatch,
 
             async def post(event, text, signature=True):
                 body = json.dumps({'text': text}).encode()
-                headers = {'X-GitHub-Delivery': event, 'X-GitHub-Event': 'push'}
-                if signature is not None:
-                    headers['X-Hub-Signature-256'] = ('sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()
-                                                       if signature else 'sha256=bad')
+                headers = {'X-GitHub-Event': 'push'}
+                if signature is True:
+                    headers.update(standard_webhook_headers('owned-secret', event, body))
+                elif signature is False:
+                    headers.update(standard_webhook_headers('wrong-secret', event, body))
                 async with client.post(url, data=body, headers=headers) as response:
                     return response.status, await response.text()
 

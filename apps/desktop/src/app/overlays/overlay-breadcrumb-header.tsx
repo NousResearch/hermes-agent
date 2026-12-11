@@ -83,7 +83,13 @@ export function OverlayBreadcrumbHeader({
     // carve the band out.
     <div className={cn('mb-3 flex shrink-0 items-start justify-between gap-3 [-webkit-app-region:no-drag]', PAGE_INSET_X)}>
       <nav aria-label={group.label} className="flex min-w-0 items-center gap-1.5 text-xs text-(--ui-text-tertiary)">
-        <span className="shrink-0">{rootLabel}</span>
+        {onRootClick ? (
+          <Button onClick={onRootClick} size="inline" variant="text">
+            {rootLabel}
+          </Button>
+        ) : (
+          <span className="shrink-0">{rootLabel}</span>
+        )}
         <ChevronRight aria-hidden className="size-3 shrink-0" />
         {child ? (
           <>

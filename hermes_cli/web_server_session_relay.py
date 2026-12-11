@@ -17,11 +17,12 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import os
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 _log = logging.getLogger("hermes_cli.web_server")
 
@@ -38,8 +39,9 @@ _CLOSE_GRACE_S = 0.2
 _MAX_EARLY_FRAMES = 64
 
 
-def sessions_mode() -> str:
-    """``gateway`` or ``legacy`` from ``dashboard.sessions``. Absent or null is ``gateway``, except on an
+def sessions_mode(load: Callable[[], dict[str, Any]] | None = None) -> str:
+    """``gateway`` or ``legacy`` from ``dashboard.sessions`` of this home's config (or of the config *load*
+    returns, for a caller that asks about another home or may only read). Absent or null is ``gateway``, except on an
     agent Hermes Cloud runs (``hosting.hosted_by_nous_cloud``), whose Portal talks to this process: there the
     default stays ``legacy`` and only an explicit ``gateway`` relays. An explicit
     false/off/no/0 is ``legacy``, as is any other value (with a warning) and a config read that raises. A
@@ -47,7 +49,7 @@ def sessions_mode() -> str:
     from hermes_cli.config import load_config
     from hermes_cli.config_backend import ConfigBackendUnavailable
     try:
-        section = load_config().get("dashboard")
+        section = (load or load_config)().get("dashboard")
     except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- an unreadable config must never stop the backend's startup
         _log.warning("dashboard.sessions unreadable; using legacy", exc_info=True)
         return LEGACY
@@ -126,6 +128,21 @@ def ticket_subject(identity: dict | None) -> str | None:
     return None if subject == host_owner_subject() else subject
 
 
+#: Set around the one dial ``relay`` makes for a client signed in to this dashboard: the ticket minted
+#: inside it tells the gateway so (``gateway.runtime_bootstrap.DASHBOARD_LOGIN``). The keeper's dial
+#: and every other caller of ``dial_gateway`` mint a plain ticket.
+_LOGIN_DIAL: contextvars.ContextVar[bool] = contextvars.ContextVar("session_relay_login_dial", default=False)
+
+
+def signed_in(identity: dict | None) -> bool:
+    """Whether the dashboard admitted this socket on a sign-in (a Web app tab, the mobile app, a remote
+    Desktop): not a native grant (provider ``local``: a terminal client or the local Desktop, which
+    says so itself), not the server's own embedded TUI child, and not a socket with no verified identity."""
+    from hermes_cli.dashboard_auth.ws_tickets import INTERNAL_PROVIDER
+    return bool(identity and identity.get("user_id")
+                and identity.get("provider") not in {None, "", "local", INTERNAL_PROVIDER})
+
+
 def _reason_text(text: str) -> str:
     """Bound a close reason to <=120 UTF-8 bytes (RFC 6455 caps it at 123), dropping a split character."""
     return text.encode("utf-8")[:120].decode("utf-8", "ignore")
@@ -151,9 +168,9 @@ async def _settle_dial(task: asyncio.Task) -> None:
 async def _dial_with_client_watch(
     ws: Any, home: Path, subject: str | None
 ) -> tuple[Any, list[dict], asyncio.Task | None] | None:
-    """Race ``dial_gateway`` against ``ws.receive()`` so a client disconnect cancels the dial
-    promptly while buffering up to ``_MAX_EARLY_FRAMES`` early client frames in arrival order."""
-    dial = asyncio.create_task(dial_gateway(home, subject))
+    """Race the client's bounded dial (``_client_dial``) against ``ws.receive()`` so a client disconnect
+    cancels the dial promptly while buffering up to ``_MAX_EARLY_FRAMES`` early client frames in arrival order."""
+    dial = asyncio.create_task(_client_dial(home, subject))
     reader: asyncio.Task | None = asyncio.create_task(ws.receive())
     early: list[dict] = []
     try:
@@ -212,6 +229,23 @@ def attach_only_reason(home: Path | None = None) -> str | None:
 
 #: The whole wait for one socket's gateway: ensuring or discovering it and a restart under the client.
 _SETTLE_S = 60.0
+#: A client's own dial (``relay``) answers within this, ensure or discovery, ticket and connect together:
+#: Desktop and the shared client give up 15 s after dialing when no ``gateway.ready`` came, so a later
+#: 4513 would never be read and the client would show a bare readiness timeout instead of the reason.
+#: The keeper and direct callers of ``_resolve_gateway`` keep ``_SETTLE_S``.
+_CLIENT_DIAL_S = 10.0
+#: How long past that deadline a client dial is still waited for (its own steps end by it) before it
+#: is cut off: a blocking ensure or ticket query cannot be interrupted, only abandoned.
+_CLIENT_DIAL_GRACE_S = 1.0
+#: The monotonic deadline of the client dial running in this context; None for the keeper.
+_DIAL_DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("session_relay_dial_deadline",
+                                                                             default=None)
+
+
+def _dial_left(cap: float) -> float:
+    """``cap``, cut to the time left before this context's client dial deadline (none for the keeper)."""
+    deadline = _DIAL_DEADLINE.get()
+    return cap if deadline is None else max(min(cap, deadline - time.monotonic()), 0.0)
 
 
 def _resolve_gateway(home: Path, settle_s: float | None = None, *, start: bool = True):
@@ -255,17 +289,19 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
     the gateway's ``/api/ws``."""
     from websockets.asyncio.client import connect
 
+    from gateway.runtime_bootstrap import DASHBOARD_LOGIN
     from hermes_cli.gateway_client import GATEWAY_WS_PROTOCOL, _session_ticket, gateway_ws_target
     from hermes_cli.gateway_runtime import attachable, gateway_profile_home
     from hermes_cli.web_server_boundary import _DESKTOP_ATTACHMENT_WS_MAX_BYTES
 
-    found = await asyncio.to_thread(_resolve_gateway, home, start=start)
+    found = await asyncio.to_thread(_resolve_gateway, home, _dial_left(_SETTLE_S), start=start)
     if not attachable(found):
         raise GatewayUnavailable(f"gateway_{found.state}:{found.reason_code or 'not_ready'}", found.detail,
                                  local=_local_owner(found))
     try:
         ticket = await asyncio.to_thread(_session_ticket, gateway_profile_home(home), found.endpoint,
-                                         scope="host", subject=subject)
+                                         scope="host", subject=subject,
+                                         **({"via": DASHBOARD_LOGIN} if _LOGIN_DIAL.get() else {}))
     except (OSError, ValueError) as exc:  # DiscoveryError/GatewayClientError are ValueErrors
         raise GatewayUnavailable("ticket_unavailable", type(exc).__name__) from exc
     url, protocols = gateway_ws_target(found.endpoint, ticket)
@@ -275,7 +311,7 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
         # No keepalive ping on this loopback hop (#164247): the gateway answers pings on its agent
         # event loop, which a long tool call can hold past one 20 s cycle, and a single missed pong
         # would drop a healthy relayed socket. A dead local gateway still ends TCP with FIN/RST.
-        gateway = await connect(url, subprotocols=protocols, open_timeout=10, proxy=None,
+        gateway = await connect(url, subprotocols=protocols, open_timeout=max(_dial_left(10.0), 0.5), proxy=None,
                                 max_size=_DESKTOP_ATTACHMENT_WS_MAX_BYTES,
                                 ping_interval=None, ping_timeout=None)
     except (OSError, TimeoutError, ValueError) as exc:  # InvalidHandshake is neither: caught below
@@ -287,6 +323,26 @@ async def dial_gateway(home: Path, subject: str | None, *, start: bool = True):
         raise GatewayUnavailable("protocol_mismatch")
     gateway.hermes_api_origin = found.endpoint.api_origin  # a display ticket it mints is dialed here
     return gateway
+
+
+async def _client_dial(home: Path, subject: str | None):
+    """``dial_gateway`` for a client's own socket, answered inside ``_CLIENT_DIAL_S``: each step gets
+    the time left, and a dial still running past the grace is cut off as ``dial_timeout`` (closing any
+    gateway socket it opened in the race), so the client reads a 4513 before its readiness wait ends."""
+    token = _DIAL_DEADLINE.set(time.monotonic() + _CLIENT_DIAL_S)
+    try:
+        dial = asyncio.create_task(dial_gateway(home, subject))  # the task copies the deadline
+    finally:
+        _DIAL_DEADLINE.reset(token)
+    try:
+        done, _ = await asyncio.wait({dial}, timeout=_CLIENT_DIAL_S + _CLIENT_DIAL_GRACE_S)
+    except BaseException:
+        await asyncio.shield(_settle_dial(dial))
+        raise
+    if not done:
+        await _settle_dial(dial)
+        raise GatewayUnavailable("dial_timeout", f"no gateway answer within {_CLIENT_DIAL_S:g} s")
+    return dial.result()
 
 
 # --- Old request shapes. The in-process dispatcher accepted these; the gateway refuses them with
@@ -507,7 +563,12 @@ class SessionRelay:
         try:
             if home is None:
                 raise home_error or GatewayUnavailable("profile_unknown")
-            dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
+            # The dial runs as a task, which copies this context when it is created.
+            login = _LOGIN_DIAL.set(signed_in(identity))
+            try:
+                dialed = await _dial_with_client_watch(ws, home, ticket_subject(identity))
+            finally:
+                _LOGIN_DIAL.reset(login)
         except GatewayUnavailable as exc:
             if is_launch:
                 self._note(exc.reason, exc.detail)

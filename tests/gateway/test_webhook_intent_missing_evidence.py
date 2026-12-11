@@ -25,8 +25,9 @@ async def test_bounded_pass_rotates_past_offline_origin(monkeypatch):
     from gateway.webhooks import reconcile as webhook_reconcile
     from gateway.platforms.webhook_ingress import recover_bot_chat_finals
     import bots.live_delivery as bot_live_delivery
+    from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
     async with settled_before_finalizer(deliver='bot-chat') as (client, body, headers, _, authority, first):
-        headers = {**headers, 'X-GitHub-Delivery': 'second-offline'}
+        headers = standard_webhook_headers('owned-secret', 'second-offline', body)
         response = await client.post('/webhooks/fixture', data=body, headers=headers)
         assert response.status == 202
         second = raw_holder(authority.persistence)._read_one('SELECT * FROM session_admissions WHERE request_id=?', ('second-offline',))

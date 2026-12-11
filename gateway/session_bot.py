@@ -233,6 +233,18 @@ def displaceable_bot_chat(authority, row, subject=None):
     return None if _kept_local_history(store.sessions.store_owner(), tip, owner_rule(), subject) else row['id']
 
 
+def unadoptable_bot_chat(authority, actor, title):
+    """The id of a canonical Bot Chat no open can adopt (``displaceable_bot_chat``) when *actor* is the host
+    owner (native Desktop, or a Webapp login), else None. The owner's Bot Chat lookup reads it as absent and
+    its titled create moves it aside, as a delivery does, so a fail-closed client is not stuck on
+    ``not_found`` until a delivery comes (#147377). Any other principal's lookup still refuses."""
+    if (title != 'Bot Chat' or 'session:create' not in actor.capabilities
+            or actor.subject != owner_rule().host_subject):
+        return None
+    row = authority_persistence(authority).sessions.get_by_title(title)
+    return None if row is None else displaceable_bot_chat(authority, row, actor.subject)
+
+
 def _row_fields(row):
     """The ``sessions`` row fields the Bot Chat checks read, as a mapping (a row mapping passes through)."""
     from gateway.session_local_migration import legacy_row

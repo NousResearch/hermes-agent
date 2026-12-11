@@ -23,8 +23,9 @@ def read_origin(authority, key):
     return dict(row.value) if row else None
 
 
-def origin_event(adapter, route_config, route_name, profile, payload, delivery_id):
+def origin_event(adapter, route_config, route_name, profile, payload, delivery_id, *, pre_upgrade_id=None):
     from gateway.platforms.event import MessageEvent, MessageType
+    from gateway.platforms.webhook import _WebhookDeliveryIdentity
     source = adapter._admission_source(route_name, profile, delivery_id)
     now = time.time()
     adapter._delivery_info[source.chat_id] = dict(deliver=route_config.get('deliver', 'log'), profile=profile,
@@ -34,8 +35,11 @@ def origin_event(adapter, route_config, route_name, profile, payload, delivery_i
     adapter._delivery_info_order.append((now, source.chat_id))
     adapter._prune_delivery_info(now)
     event = MessageEvent(text='', message_type=MessageType.TEXT, source=source, raw_message=payload,
-        message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC))
+        message_id=delivery_id, timestamp=datetime.fromtimestamp(0, UTC), allow_gateway_control=False)
     event.set_webhook_delivery_platforms(route_config.get('deliver', 'log'))
+    if pre_upgrade_id:
+        event._webhook_pre_upgrade_key = (
+            _WebhookDeliveryIdentity.from_parts(profile, route_name, pre_upgrade_id).session_chat_id, pre_upgrade_id)
     return event
 
 
@@ -189,8 +193,10 @@ async def _prepare_once(authority, adapter, event, config, event_type, fingerpri
             _check_origin(value, native, fingerprint)
             return await tracked_write(authority, partial(_reconcile_origin, authority, adapter, key))
         # A pre-upgrade real admission must still dedupe before any side effects.
-        from gateway.platforms.webhook_ingress import _webhook_retry, _committed
+        from gateway.platforms.webhook_ingress import _committed, _pre_upgrade_retry, _webhook_retry
         prior = await _webhook_retry(authority, event, payload, _committed(authority, principal, event.message_id))
+        if prior is None:
+            prior = _pre_upgrade_retry(authority, event, payload, principal)
         if prior is not None:
             return dict(state='linked_native_admission', origin_id=key, origin_kind='linked_native_admission',
                         delivery_id=key, source_admission_id=prior.admission_id)
@@ -214,7 +220,7 @@ async def _hook_or_admit(authority, adapter, event, prompt, transformed, payload
     event.text, event.raw_message = prompt, transformed
     event.source._webhook_target_pin = value['target_pin']
     hooks = [name for name in ('pre_gateway_dispatch', POST_ADMISSION_HOOK) if has_hook(name)]
-    receipt = await _admit_once(authority, event, True, hooks, False, (payload, []))
+    receipt = await _admit_once(authority, event, True, hooks, False, (payload, [], principal))
     if receipt is None:
         return await tracked_write(authority, partial(_finish, authority, value, 'hook_reply',
             getattr(event, '_consumer_reply', None)))
@@ -243,7 +249,10 @@ async def _rendered_once(authority, adapter, event, prompt, config):
         if value:
             _check_origin(value, native, fingerprint)
             return await tracked_write(authority, partial(_reconcile_origin, authority, adapter, key))
+        from gateway.platforms.webhook_ingress import _pre_upgrade_retry
         prior = await _webhook_retry(authority, event, payload, _committed(authority, principal, event.message_id))
+        if prior is None:
+            prior = _pre_upgrade_retry(authority, event, payload, principal)
         if prior is not None:
             return None
         pin_webhook_target(authority.runner, event, payload)
@@ -252,21 +261,23 @@ async def _rendered_once(authority, adapter, event, prompt, config):
         return await tracked_write(authority, partial(_reconcile_origin, authority, adapter, key))
 
 
-async def admit_rendered_origin(adapter, config, route_name, profile, payload, prompt, delivery_id):
+async def admit_rendered_origin(adapter, config, route_name, profile, payload, prompt, delivery_id, *,
+                                pre_upgrade_id=None):
     """The existing in-memory coalescer hands off here; no second buffering mechanism."""
     from gateway.platforms.webhook_ingress import producer_scope
     from gateway.session_runtime_workers import track_mutation
-    event = origin_event(adapter, config, route_name, profile, payload, delivery_id)
+    event = origin_event(adapter, config, route_name, profile, payload, delivery_id, pre_upgrade_id=pre_upgrade_id)
     async with producer_scope(adapter, event) as authority:
         await asyncio.shield(track_mutation(authority, _rendered_once(authority, adapter, event, prompt, config)))
     return 'accepted'
 
 
-async def handle_origin(adapter, config, route_name, profile, payload, event_type, delivery_id, raw_body):
+async def handle_origin(adapter, config, route_name, profile, payload, event_type, delivery_id, raw_body, *,
+                        pre_upgrade_id=None):
     from aiohttp import web
     from gateway.platforms.webhook_ingress import producer_scope
     from gateway.session_runtime_workers import track_mutation
-    event = origin_event(adapter, config, route_name, profile, payload, delivery_id)
+    event = origin_event(adapter, config, route_name, profile, payload, delivery_id, pre_upgrade_id=pre_upgrade_id)
     try:
         async with producer_scope(adapter, event) as authority:
             # Shield the WHOLE preparation: cancellation must not release its lock while a script

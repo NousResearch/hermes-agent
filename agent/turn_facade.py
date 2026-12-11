@@ -12,6 +12,7 @@ from contextvars import ContextVar
 from typing import Any, Dict, Generator, Iterator, List, Optional
 
 from agent.lazy_forward import forward as _forward
+from terminal_backends.terminal_scope import bind_terminal_task
 
 # Same logger name as the origin module so log records / caplog filters are unchanged.
 logger = logging.getLogger("run_agent")
@@ -170,7 +171,8 @@ class TurnFacadeMixin:
             # masks any inherited fork context, while a fork worker already owns its binding.
             with (bind_detached_fork_origin(getattr(self, "_turn_origin", None) or ""),
                   bind_subagent_parent(self), scoped_runtime_main({}), track_in_interrupt_scope(self),
-                  bind_session_data_use(data_use_requirement(conversation_history))):
+                  bind_session_data_use(data_use_requirement(conversation_history)),
+                  bind_terminal_task(effective_task_id)):
                 try:
                     if lease is not None:
                         lease.start()

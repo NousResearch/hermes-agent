@@ -4,8 +4,7 @@ Only the model is a loopback wire fixture; two owned real native gateways, actua
 signed HTTP, distinct stores, housekeeping, admission and settled native receipt.
 """
 import asyncio
-import hashlib
-import hmac
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
 from http.server import ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -79,10 +78,9 @@ def _exercise_active_reconciliation(tmp_path, monkeypatch, record_property, orig
 
     async def send():
         body = json.dumps({'text': 'HOOK_INPUT' if origin == 'hook' else 'SOURCE_PRIVATE_PROMPT'}).encode()
-        signature = 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()
         async with aiohttp.ClientSession() as client:
             async with client.post(f'http://127.0.0.1:{port}/webhooks/fixture', data=body,
-                headers={'X-GitHub-Delivery': 'offline-final', 'X-Hub-Signature-256': signature}) as response:
+                headers=standard_webhook_headers('owned-secret', 'offline-final', body)) as response:
                 assert response.status == 202, await response.text()
                 accepted = await response.json()
         if origin == 'agent':
@@ -117,10 +115,9 @@ def _exercise_active_reconciliation(tmp_path, monkeypatch, record_property, orig
 
     async def replay_settled(source):
         body = json.dumps({'text': 'HOOK_INPUT' if origin == 'hook' else 'SOURCE_PRIVATE_PROMPT'}).encode()
-        signature = 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()
         async with aiohttp.ClientSession() as client:
             async with client.post(f'http://127.0.0.1:{port}/webhooks/fixture', data=body,
-                headers={'X-GitHub-Delivery': 'offline-final', 'X-Hub-Signature-256': signature}) as response:
+                headers=standard_webhook_headers('owned-secret', 'offline-final', body)) as response:
                 assert response.status == 202, await response.text()
                 replay = await response.json()
         assert replay['status'] == 'settled'

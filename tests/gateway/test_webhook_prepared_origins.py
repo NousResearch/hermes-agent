@@ -6,8 +6,6 @@ No fabricated agent results or recipient receipts are used by these tests.
 from tests.fixtures.storage_holder import raw_holder
 import asyncio
 from contextlib import asynccontextmanager
-import hashlib
-import hmac
 import json
 
 import pytest
@@ -16,7 +14,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.config import PlatformConfig
 from gateway.platforms.webhook import WebhookAdapter
-from tests.gateway.fixtures.webhook_route_authority import mount_authority
+from tests.gateway.fixtures.webhook_route_authority import mount_authority, standard_webhook_headers
 
 
 @asynccontextmanager
@@ -32,8 +30,7 @@ async def ingress(*, direct=True):
 
 async def post(client, text='actual template', key='same-provider-request', event_type='push'):
     body = json.dumps({'text': text}).encode()
-    headers = {'X-GitHub-Delivery': key, 'X-GitHub-Event': event_type, 'X-Hub-Signature-256':
-        'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+    headers = {**standard_webhook_headers('owned-secret', key, body), 'X-GitHub-Event': event_type}
     response = await client.post('/webhooks/fixture', data=body, headers=headers)
     return response.status, await response.json()
 

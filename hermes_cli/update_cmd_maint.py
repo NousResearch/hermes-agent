@@ -989,9 +989,49 @@ def _run_pre_update_backup(args) -> Optional[str]:
     return snapshot_id
 
 
+_BYTECODE_COMPILE_SKIP_DIRS = frozenset({"tests", "evals", "venv", "node_modules"})
+
+
+def _compile_checkout_bytecode(root: Path) -> bool:
+    """Precompile runtime Python modules in *root* with the active interpreter.
+
+    ``_clear_bytecode_cache`` wipes ``__pycache__`` after a source swap, and
+    ``update_completion.py`` runs with an ephemeral ``-X pycache_prefix`` that
+    is deleted on exit. Compiling here warms source-adjacent ``__pycache__``
+    for the selected runtime ABI before gateways and CLI children start.
+    Skipped on Windows (matching ``pm.environment._should_compile_bytecode``)
+    to avoid Defender AV overhead/locks on bulk ``.pyc`` writes. Best-effort.
+    """
+    if sys.platform == "win32":
+        return False
+    try:
+        targets = [
+            str(entry)
+            for entry in sorted(root.iterdir())
+            if not entry.name.startswith(".") and not entry.is_symlink() and (
+                (entry.is_file() and entry.suffix == ".py")
+                or (entry.is_dir() and entry.name not in _BYTECODE_COMPILE_SKIP_DIRS
+                    and (entry / "__init__.py").is_file())
+            )
+        ]
+        if not targets:
+            return False
+        result = subprocess.run(
+            [sys.executable, "-I", "-m", "compileall", "-f", "-qq", "-j", "0", *targets],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return result.returncode == 0
+
+
 def _sweep_bytecode_after_update(branch: str) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
-    bytecode), re-stamp the fingerprint, refresh the bootstrap cache scripts.
+    bytecode), re-stamp the fingerprint, precompile checkout bytecode, refresh bootstrap scripts.
 
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
@@ -1009,6 +1049,8 @@ def _sweep_bytecode_after_update(branch: str) -> None:
         if pruned := _prune_dropped_directories(root, recorded):
             print(f"  ✓ Removed {pruned} director{'y' if pruned == 1 else 'ies'} the new version no longer has")
         _m()._record_bytecode_fingerprint()
+        if _compile_checkout_bytecode(root):
+            print("  ✓ Precompiled checkout bytecode")
     except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
         record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
     try:

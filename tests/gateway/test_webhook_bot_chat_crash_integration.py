@@ -1,7 +1,6 @@
 """Crash after the real webhook source commit, then recover its real Bot Chat handoff."""
 import asyncio
-import hashlib
-import hmac
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
 import json
 from http.server import ThreadingHTTPServer
 from pathlib import Path
@@ -59,9 +58,9 @@ def test_committed_source_handoff_recovers_after_owned_daemon_crash(tmp_path, mo
                 expected_revision=created['result']['revision'], operation='rename', payload={'title': 'Bot Chat'})
             assert 'result' in renamed, renamed
             body = json.dumps({'text': 'SOURCE_PRIVATE_PROMPT'}).encode()
-            signature = 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()
+            headers = {**standard_webhook_headers('owned-secret', 'crash-event', body), 'X-GitHub-Event': 'push'}
             async with client.post(f'http://127.0.0.1:{port}/webhooks/fixture', data=body,
-                headers={'X-GitHub-Delivery': 'crash-event', 'X-GitHub-Event': 'push', 'X-Hub-Signature-256': signature}) as response:
+                headers=headers) as response:
                 assert response.status == 202
             await async_wait_until(marker.exists, timeout=40, what='pre-handoff barrier')
             source = next(r for r in rows(home) if r['request_id'] == 'crash-event')

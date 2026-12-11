@@ -6,8 +6,7 @@ receipts are produced by the actual gateway. No ledger or receipt is seeded.
 import asyncio
 from contextlib import closing, contextmanager
 from http.server import ThreadingHTTPServer
-import hashlib
-import hmac
+from tests.gateway.fixtures.webhook_route_authority import standard_webhook_headers
 import json
 from pathlib import Path
 import socket
@@ -134,8 +133,7 @@ def runtime(tmp_path, monkeypatch, routes, *, raw=False):
 
 async def post(port, route, identity, text):
     body = json.dumps({'text': text}).encode()
-    headers = {'X-GitHub-Delivery': identity, 'X-Hub-Signature-256':
-        'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest()}
+    headers = standard_webhook_headers('owned-secret', identity, body)
     async with aiohttp.ClientSession() as client:
         async with client.post(f'http://127.0.0.1:{port}/webhooks/{route}', data=body, headers=headers) as response:
             return response.status, await response.json()

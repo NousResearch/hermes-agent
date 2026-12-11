@@ -31,8 +31,10 @@ from agent.skill_utils import (
     is_excluded_skill_path,
     is_skill_description_truncated_for_prompt,
     iter_skill_index_files,
+    normalize_skill_lookup_name,
     parse_frontmatter as _parse_frontmatter,
     SKILL_PROMPT_DESC_LIMIT)
+from tools import skill_usage
 from tools.skill_manager_guards import (
     _background_review_delete_guard, _background_review_preflight, _background_review_read_before_write_guard,
     _containing_skills_root, _curator_consolidation_delete_guard, _is_path_redirect, _pinned_guard,
@@ -43,6 +45,7 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
 from tools.skill_linter import introduced_state_rules
+from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
@@ -667,6 +670,22 @@ def _patch_skill(name: str, old_string: str, new_string: str, file_path: str | N
     return result
 
 
+def _approved_archive_cron_guard(name: str, skill_dir: Path) -> Optional[dict[str, Any]]:
+    try:
+        # health: allow PLC0415 -- cron is consulted only when replaying a curator archive
+        from cron.jobs import referenced_skill_names
+
+        referenced = referenced_skill_names(strict=True)
+        aliases = {name, skill_dir.name, normalize_skill_lookup_name(str(skill_dir))}
+    except Exception:
+        logger.debug("Could not verify scheduled skill references before curator archive approval", exc_info=True)
+        return _err(f"Cannot archive '{name}': scheduled skill references could not be verified.")
+    if aliases & referenced:
+        return _err(f"Cannot archive '{name}': a cron job still references this skill. "
+                    "Update the job to use the umbrella skill before approving.")
+    return None
+
+
 def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, Any]:
     """Delete a skill. ``absorbed_into``: None = undeclared (legacy, accepted); "" = explicit prune;
     "<skill>" = absorbed into that umbrella, which must exist (so the model can't claim one)."""
@@ -679,9 +698,12 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
     if absorbed_target:
         if absorbed_target == name:
             return _err(f"absorbed_into='{absorbed_target}' cannot equal the skill being deleted.")
-        if not _find_skill(absorbed_target):
+        umbrella = _find_skill(absorbed_target)
+        if umbrella is None:
             return _err(f"absorbed_into='{absorbed_target}' does not exist. "
                         f"Create or patch the umbrella skill first, then retry the delete.")
+        if umbrella["path"].resolve() == skill_dir.resolve():
+            return _err(f"absorbed_into='{absorbed_target}' resolves to the same skill as '{name}'.")
     skills_root = _containing_skills_root(skill_dir)
     if unsafe := _validate_delete_target(skill_dir):  # defense-in-depth before rmtree
         return _err(unsafe)
@@ -690,8 +712,12 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
     absorbed_note = f" Content absorbed into '{absorbed_target}'." if absorbed_target else ""
     if _is_background_review():
         try:
-            from tools.skill_usage import archive_skill
-            ok, archive_msg = archive_skill(name)
+            source = skill_usage._find_skill_dir(name)
+            if source is None or source.resolve() != skill_dir.resolve():
+                return _err(f"Cannot archive '{name}': the selected skill and archive source do not match.")
+            if _replaying_background_write.get() and (guard := _approved_archive_cron_guard(name, skill_dir)):
+                return guard
+            ok, archive_msg = skill_usage.archive_skill(name)
         except Exception as e:
             return _err(f"failed to archive '{name}': {e}")
         if not ok:
@@ -794,6 +820,8 @@ def _apply_skill_write_gate(action, name, **payload_kwargs):
                    **{k: v for k, v in payload_kwargs.items() if v is not None}}
         gist_kw = {k: payload_kwargs.get(k) or ""
                    for k in ("content", "file_path", "old_string", "new_string")}
+        if action == "delete" and wa.current_origin() == BACKGROUND_REVIEW:
+            return payload, f"archive skill '{name}' into '{payload_kwargs.get('absorbed_into')}'"
         return payload, wa.skill_gist(action, name, **gist_kw)
     return _run_write_gate(_staging)
 
@@ -811,13 +839,13 @@ def _skill_manage_from(payload: dict[str, Any], **extra) -> str:
 
 
 def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> str:
-    """Replay a staged skill write, bypassing the gate (the /skills approve handler). A write the
-    background-review fork staged keeps its mandatory scan; only the scan, not the fork's other
-    guards, follows it, since the approving user has not skill_view'd the target."""
-    from tools.skill_provenance import BACKGROUND_REVIEW
+    """Apply an operator-approved edit or replay a curator retirement as a recoverable archive."""
+    background = origin == BACKGROUND_REVIEW
+    archive = background and payload.get("action") == "delete" and payload.get("operations") is None
     token = _skill_gate_bypass.set(True)
     approval_token = _approved_skill_write.set(True)
-    bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
+    bg_token = _replaying_background_write.set(background)
+    origin_token = set_current_write_origin(BACKGROUND_REVIEW) if archive else None
     try:
         if RECEIPT_KEY in payload:
             from agent.curator_revision import apply_approved_revision  # health: allow PLC0415 -- only curator receipts load the curator workflow, which uses this manager to commit
@@ -825,6 +853,8 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
             return apply_approved_revision(payload)
         return _skill_manage_from(payload)
     finally:
+        if origin_token is not None:
+            reset_current_write_origin(origin_token)
         _replaying_background_write.reset(bg_token)
         _approved_skill_write.reset(approval_token)
         _skill_gate_bypass.reset(token)
@@ -900,6 +930,8 @@ def skill_manage(
             operations, default_name=name or None, task_id=task_id, session_id=session_id)
     if (preflight := _background_review_preflight(action, name)) is not None:
         return json.dumps(preflight, ensure_ascii=False)
+    if action == "delete" and (refusal := _curator_consolidation_delete_guard(name, absorbed_into)):
+        return json.dumps(refusal, ensure_ascii=False)
     # Approval gate: skills are too large to review inline, so they always stage regardless
     # of origin; bypassed when replaying an approved staged write.
     args = dict(content=content, category=category, file_path=file_path, file_content=file_content,

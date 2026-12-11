@@ -286,6 +286,9 @@ the skill that governs the task whoever wrote it. Every such write is recorded
 in the skill ledger. It may archive (delete) only curator-managed skills, never
 pinned ones. To review those writes before they land, turn on
 `skills.write_approval` (see [Gating agent skill writes](./skills.md#gating-agent-skill-writes-skillswrite_approval)).
+A curator consolidation approved later still archives its source. Approval rechecks the
+skill's ownership and umbrella target. A pending archive stays pending while a cron job
+references the source, since the scheduled consolidation's cron rewrite runs separately.
 A bundled or hub-installed skill the review has edited counts as locally
 modified, so `hermes update` / `hermes skills update` stop overwriting it.
 

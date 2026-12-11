@@ -323,6 +323,9 @@ def skill_pending_diff(
         return _batch_pending_diff(payload)
     if action == "create":
         return payload.get("content") or ""
+    if action == "delete" and record.get("origin") == "background_review":
+        target = payload.get("absorbed_into")
+        return f"archive skill '{name}' into '{target}' (recoverable)" if target else f"archive skill '{name}' (recoverable)"
     if action not in {"edit", "patch", "write_file"}:
         return {"remove_file": f"remove file: {payload.get('file_path')} from skill '{name}'",
                 "delete": f"delete skill '{name}'"}.get(action, f"({action} on '{name}')")

@@ -3385,13 +3385,13 @@ def _canonical_skill_ref(raw: Any) -> str:
     return value.strip().lstrip("/")
 
 
-def referenced_skill_names() -> set[str]:
-    """Skill names referenced by ANY cron job, deliberately including paused/disabled ones (resuming
-    must still find them); the curator protects these from inactivity archival. Canonicalized as the
-    scheduler does, so absolute paths are protected too. A corrupt store yields an empty set."""
+def referenced_skill_names(*, strict: bool = False) -> set[str]:
+    """Canonical skill names from all jobs, including paused ones. Strict reads propagate errors."""
     try:
         jobs = load_jobs()
     except Exception:
+        if strict:
+            raise
         logger.debug("referenced_skill_names: failed to load cron jobs", exc_info=True)
         return set()
     return {

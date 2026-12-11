@@ -8,7 +8,7 @@ import threading
 from contextlib import contextmanager
 from contextvars import copy_context
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
@@ -1486,6 +1486,81 @@ def _background_origin():
         yield
     finally:
         reset_current_write_origin(token)
+
+
+@pytest.mark.parametrize("changed", ["none", "ownership", "alias", "cron", "unreadable-cron", "legacy-prune"])
+def test_background_archive_approval_preserves_archive_and_rechecks_guards(tmp_path, monkeypatch, changed):
+    from approval import write_approval
+    from cron import jobs
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools import skill_usage
+    from tools.skill_provenance import BACKGROUND_REVIEW, is_background_review
+
+    home = tmp_path / ".hermes"
+    skills = home / "skills"
+    skills.mkdir(parents=True)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    source, umbrella = "specialized-reporting", "reporting"
+    content = _skill_content(source)
+    live = skills / source / "SKILL.md"
+    archived = skills / ".archive" / source / "SKILL.md"
+    with _skill_dir(skills):
+        _create_curator_skill(source, content)
+        _create_curator_skill(umbrella, _skill_content(umbrella))
+        if changed == "legacy-prune":
+            record = write_approval.stage_write(
+                write_approval.SKILLS, {"action": "delete", "name": source},
+                summary="delete skill", origin=BACKGROUND_REVIEW,
+            )
+            pending_id = record["id"]
+        else:
+            with _background_origin(), patch("approval.write_approval.write_approval_enabled", return_value=True):
+                staged = json.loads(skill_manage("delete", source, absorbed_into=umbrella))
+                assert staged["staged"], staged
+                pending_id = staged["pending_id"]
+        assert live.read_text(encoding="utf-8") == content
+        preview = handle_pending_subcommand("skills", ["diff", pending_id])
+
+        expected_content = content
+        if changed == "alias":
+            live.parent.rename(skills / "previous-folder")
+            expected_content = _skill_content("unrelated-skill")
+            _create_curator_skill("unrelated-skill", expected_content)
+            (skills / "unrelated-skill").rename(live.parent)
+        mutations = {
+            "ownership": lambda: skill_usage.record_created(source, agent_created=False),
+            "cron": lambda: jobs.create_job(
+                "Run the reporting workflow.", "every 1h", paused=True, skills=[str(live.parent)]),
+            "unreadable-cron": lambda: monkeypatch.setattr(
+                jobs, "load_jobs", Mock(side_effect=RuntimeError("cron database unavailable"))),
+        }
+        if mutate := mutations.get(changed):
+            mutate()
+        result = handle_pending_subcommand("skills", ["approve", pending_id])
+        assert not is_background_review()
+
+    if changed == "none":
+        assert "Approved 1 skills write(s)" in result
+        assert not live.exists()
+        assert archived.read_text(encoding="utf-8") == content
+        assert skill_usage.get_record(source)["state"] == skill_usage.STATE_ARCHIVED
+        assert "archive skill 'specialized-reporting' into 'reporting' (recoverable)" in preview
+        assert write_approval.get_pending(write_approval.SKILLS, pending_id) is None
+    else:
+        expected = {
+            "ownership": "not curator-managed",
+            "alias": "selected skill and archive source do not match",
+            "cron": "a cron job still references",
+            "unreadable-cron": "scheduled skill references could not be verified",
+            "legacy-prune": "absorbed_into=<umbrella>",
+        }
+        assert "Approved 0 skills write(s)" in result
+        assert expected[changed] in result
+        assert live.read_text(encoding="utf-8") == expected_content
+        if changed == "alias":
+            assert (skills / "previous-folder" / "SKILL.md").read_text(encoding="utf-8") == content
+        assert not archived.exists()
+        assert write_approval.get_pending(write_approval.SKILLS, pending_id) is not None
 
 
 class TestLockedGuard:

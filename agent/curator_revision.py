@@ -14,10 +14,11 @@ from typing import Callable, Iterable
 
 from agent.curator_evaluation import Case, GateResult, evaluate_revision, json_object as _object, parse_cases
 from agent.curator_evidence import Source, check_evidence
+from agent.curator_receipt import Receipt, read_receipt, revision_directory as _root
 from agent.curator_rules import BODY_FILE, MAX_RULES, RuleBook, index_rules, package_hash, parse_dispositions, revise_rules
 from agent.redact import redact_derived_text
 from agent.skill_utils import get_disabled_skill_names, parse_frontmatter
-from approval.write_approval import SKILLS, write_approval_enabled
+from approval import write_approval as approval
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 from tools import skill_usage
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS, lint_content
@@ -73,10 +74,6 @@ class Candidate:
     body: str
     patches: int
     observations: tuple[Observation, ...]
-
-
-def _root() -> Path:
-    return get_hermes_home() / ".curator_revisions"
 
 
 def _hash(text: str) -> str:
@@ -171,10 +168,6 @@ def _eligible(row: dict, excluded: set[str]) -> bool:
 
 def select_candidate(rows: Iterable[dict], *, periodic: bool = False, seed: bool = False) -> Candidate | None:
     """Pick one local skill, bounding model work to one rewrite per curator run."""
-    # Approval replay does not carry the inspected base revision. A full rewrite
-    # staged through that path could replace changes made after the review.
-    if write_approval_enabled(SKILLS):
-        return None
     pending = _inbox()
     excluded = set(get_disabled_skill_names()) | set(skill_usage.locked_skill_names(strict=True))
     periodic_candidate = None
@@ -218,9 +211,12 @@ def select_candidate(rows: Iterable[dict], *, periodic: bool = False, seed: bool
 
 @dataclass(frozen=True)
 class ReviewInputs:
+    content: str
     references: dict[str, str]
+    documents: dict[str, str]
     cases_path: Path
     cases_text: str
+    cases_digest: str | None
     fingerprint: str
 
 
@@ -238,17 +234,31 @@ class ReviewOutcome:
     status: str
     content: str
     used: frozenset[str] = frozenset()
+    review_fingerprint: str | None = None
 
 
 def _sidecar(kind: str, name: str) -> Path:
     return _root() / kind / f"{_hash(name)}.json"
 
 
-def _references(skill: Path) -> dict[str, str] | None:
+def _text_snapshot(path: Path, limit: int) -> tuple[str, str]:
+    """Read normalized model text and fingerprint the exact bytes it came from."""
+    with path.open("rb") as file:
+        data = file.read(limit * 4 + 5)
+    if len(data) > limit * 4 + 4:
+        raise ValueError("curator input exceeds byte limit")
+    text = data.decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
+    if len(text) > limit:
+        raise ValueError("curator input exceeds text limit")
+    return text, hashlib.sha256(data).hexdigest()
+
+
+def _references(skill: Path) -> tuple[dict[str, str], dict[str, str]] | None:
     root = skill.parent / "references"
     if root.is_symlink() or (root.exists() and not root.is_dir()):
         return None
     references = {}
+    digests = {}
     remaining = _MAX_SKILL_CHARS
     directories = [root] if root.exists() else []
     count = 0
@@ -263,31 +273,50 @@ def _references(skill: Path) -> dict[str, str] | None:
                     continue
                 if not path.is_file():
                     return None
-                with path.open(encoding="utf-8-sig") as file:
-                    text = file.read(remaining + 1)
+                label = path.relative_to(skill.parent).as_posix()
+                text, digests[label] = _text_snapshot(path, remaining)
                 remaining -= len(text)
-                if remaining < 0:
-                    return None
-                references[path.relative_to(skill.parent).as_posix()] = text
-    except (OSError, UnicodeError):
+                references[label] = text
+    except (OSError, ValueError):
         return None
-    return references
+    return references, digests
 
 
 def _review_inputs(skill: Path, name: str) -> ReviewInputs | None:
-    references = _references(skill)
-    if references is None:
+    reference_snapshot = _references(skill)
+    if reference_snapshot is None:
         return None
+    references, ref_digests = reference_snapshot
     authored = skill.parent / "evals.json"
     if authored.is_symlink():
         return None
     cases_path = authored if authored.exists() else _sidecar("evaluations", name)
     if cases_path.is_symlink():
         return None
-    cases_text = _read(cases_path, 24_000)
-    if cases_path.exists() and not cases_text:
+    try:
+        content, body_digest = _text_snapshot(skill, _MAX_SKILL_CHARS)
+        cases_text, cases_digest = _text_snapshot(cases_path, 24_000) if cases_path.exists() else ("", None)
+    except (OSError, ValueError):
         return None
-    return ReviewInputs(references, cases_path, cases_text, package_hash(cases_text, references))
+    if cases_digest is not None and not cases_text:
+        return None
+    return ReviewInputs(
+        content, references, {BODY_FILE: body_digest, **ref_digests}, cases_path, cases_text, cases_digest,
+        package_hash(f"{cases_path.name}:{cases_digest}", {BODY_FILE: body_digest, **ref_digests}),
+    )
+
+
+def _read_rule_index(name: str) -> tuple[dict, str | None]:
+    path = _sidecar("rules", name)
+    if path.is_symlink():
+        raise ValueError("invalid curator rule index path")
+    if not path.exists():
+        return {}, None
+    text, digest = _text_snapshot(path, 1_600_000)
+    state = _object(text, 1_600_000)
+    if not state:
+        raise ValueError("invalid curator rule index")
+    return state, digest
 
 
 def _revision_prompt(candidate: Candidate, inputs: ReviewInputs, book: RuleBook) -> str:
@@ -334,6 +363,8 @@ def _validate_revision(payload: dict, candidate: Candidate, inputs: ReviewInputs
         return None
     if sum(map(len, (inputs.references | refs).values())) > _MAX_SKILL_CHARS:
         return None
+    body = body.replace("\r\n", "\n").replace("\r", "\n")
+    refs = {path: text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n") for path, text in refs.items()}
     try:
         body.encode("utf-8")
         for text in refs.values():
@@ -363,8 +394,8 @@ def _freeze_suite(candidate: Candidate, inputs: ReviewInputs, cases: tuple[Case,
     mkdir_under_hermes_home(inputs.cases_path.parent)
     with _skill_mutation_lock(candidate.name):
         latest = _review_inputs(candidate.path, candidate.name)
-        if (latest is None or latest.references != inputs.references or latest.cases_path != inputs.cases_path
-                or _read(candidate.path, _MAX_SKILL_CHARS) != candidate.content):
+        if (latest is None or latest.documents != inputs.documents
+                or latest.cases_path != inputs.cases_path):
             return False
         if inputs.cases_path.exists():
             return _load_suite(latest) == cases
@@ -391,70 +422,198 @@ def _check_draft(candidate: Candidate, inputs: ReviewInputs, draft: Draft, revie
     return gate
 
 
-def _write_revision(
-    candidate: Candidate, inputs: ReviewInputs, book: RuleBook, draft: Draft, cases: tuple[Case, ...],
-) -> str:
+def _eligible_revision_path(name: str) -> Path | None:
+    from tools.skill_manager_tool import _find_skill
+
+    path = _local_skill(name)
+    if path is None or not skill_usage.is_curator_managed(name) or name in get_disabled_skill_names():
+        return None
+    if not path.resolve().is_relative_to(get_hermes_home().resolve()):
+        return None
+    current = _find_skill(name)
+    if (not current or current["path"].resolve() != path.parent.resolve()
+            or skill_usage.get_record(name).get("pinned") or skill_usage.is_locked(name)):
+        return None
+    return path
+
+
+def _binding(path: Path, inputs: ReviewInputs, rule_digest: str | None) -> dict:
+    home = get_hermes_home().resolve()
+    return {
+        "skill": path.resolve().relative_to(home).as_posix(),
+        "documents": inputs.documents,
+        "suite": inputs.cases_path.resolve().relative_to(home).as_posix(),
+        "suite_digest": inputs.cases_digest,
+        "rule_index": rule_digest,
+    }
+
+
+def _update_receipt(receipt: Receipt, status: str) -> None:
+    atomic_json_write(receipt.path, {**receipt.record, "status": status}, mode=0o600, fsync_dir=True)
+
+
+def _finish_receipt(receipt: Receipt) -> None:
+    record = receipt.record
+    name = record["skill"]
+    _update_receipt(receipt, "applied")
+    atomic_json_write(_sidecar("rules", name), {"previous": record["rule_snapshot"]["pending"]}, mode=0o600)
+    _sidecar("questions", name).unlink(missing_ok=True)
+
+
+def _commit_receipt(receipt: Receipt, path: Path) -> dict:
+    """Apply the prepared batch with the name and target locks already held."""
     from tools.skill_manager_guards import _reset_background_review_read_marks, mark_background_review_skill_read
-    from tools.skill_manager_tool import _find_skill, _skill_mutation_lock, skill_manage
+    from tools.skill_manager_tool import _skill_gate_bypass, skill_manage
     from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
 
+    record = receipt.record
+    _update_receipt(receipt, "applying")
+    atomic_json_write(_sidecar("rules", record["skill"]), record["rule_snapshot"], mode=0o600, fsync_dir=True)
+    token = set_current_write_origin(BACKGROUND_REVIEW)
+    # The caller has either evaluated the gate against this receipt or is replaying explicit approval.
+    bypass = _skill_gate_bypass.set(True)
+    try:
+        _reset_background_review_read_marks()
+        mark_background_review_skill_read(path)
+        result = json.loads(skill_manage("batch", "", operations=receipt.operations()))
+    finally:
+        _skill_gate_bypass.reset(bypass)
+        reset_current_write_origin(token)
+    if result.get("success"):
+        _finish_receipt(receipt)
+    else:
+        _update_receipt(receipt, "blocked")
+    return result
+
+
+def _write_revision(
+    candidate: Candidate, inputs: ReviewInputs, book: RuleBook, draft: Draft,
+    cases: tuple[Case, ...], rule_digest: str | None, used: frozenset[str],
+) -> ReviewOutcome:
+    from tools.skill_manager_tool import _skill_mutation_lock
+    from tools.skill_provenance import BACKGROUND_REVIEW
+
     with _skill_mutation_lock(candidate.name):
-        current = _find_skill(candidate.name)
-        if (not current or current["path"].resolve() != candidate.path.parent.resolve()
-                or _local_skill(candidate.name) != candidate.path
-                or _read(candidate.path, _MAX_SKILL_CHARS) != candidate.content
-                or skill_usage.get_record(candidate.name).get("pinned")
-                or not skill_usage.is_curator_managed(candidate.name)
-                or candidate.name in get_disabled_skill_names()):
-            return "skill changed while the revision was being reviewed"
-        if write_approval_enabled(SKILLS):
-            return "skill write approval enabled"
+        if _eligible_revision_path(candidate.name) != candidate.path:
+            return ReviewOutcome("skill changed while the revision was being reviewed", candidate.content)
         latest = _review_inputs(candidate.path, candidate.name)
-        if latest is None or latest.references != inputs.references or latest.cases_path != inputs.cases_path:
-            return "reference or evaluation inputs changed while the revision was being reviewed"
-        if _load_suite(latest) != cases:
-            return "regression suite changed while the revision was being reviewed"
-        refs, content = draft.references, draft.content
-        if any((candidate.path.parent / path).exists() or (candidate.path.parent / path).is_symlink() for path in refs):
-            return "a proposed reference already exists"
-        journal = _root() / "history"
-        record_path = journal / f"{uuid.uuid4().hex}.json"
-        record = {
+        if latest is None or latest.documents != inputs.documents or latest.cases_path != inputs.cases_path:
+            return ReviewOutcome("skill or reference inputs changed while the revision was being reviewed", candidate.content)
+        if (_load_suite(latest) != cases
+                or (inputs.cases_digest is not None and latest.cases_digest != inputs.cases_digest)):
+            return ReviewOutcome("regression suite changed while the revision was being reviewed", candidate.content)
+        if _read_rule_index(candidate.name)[1] != rule_digest:
+            return ReviewOutcome("rule index changed while the revision was being reviewed", candidate.content)
+        decision = approval.evaluate_gate(approval.SKILLS)
+        if not (decision.allow or decision.stage):
+            return ReviewOutcome("skill write blocked by approval policy", candidate.content)
+        receipt = Receipt(_root() / "history" / f"{uuid.uuid4().hex}.json", {
             "skill": candidate.name, "date": datetime.now(UTC).isoformat(), "status": "proposed",
-            "before": candidate.content, "after": content, "after_sha256": _hash(content),
-            "observations": [asdict(o) for o in candidate.observations], "dispositions": draft.dispositions,
-            "rule_evidence": draft.attributions,
-            "references": refs,
-            "regression_cases": [asdict(case) for case in cases],
-        }
-        pending = {
-            "previous": book.metadata(package_hash(candidate.content, inputs.references)),
-            "pending": draft.rules.metadata(package_hash(content, inputs.references | refs)),
-        }
-        atomic_json_write(record_path, record, mode=0o600, fsync_dir=True)
-        atomic_json_write(_sidecar("rules", candidate.name), pending, mode=0o600, fsync_dir=True)
-        token = set_current_write_origin(BACKGROUND_REVIEW)
-        try:
-            _reset_background_review_read_marks()
-            mark_background_review_skill_read(candidate.path)
-            operations = [dict(action="write_file", name=candidate.name, file_path=path, file_content=text)
-                          for path, text in refs.items()]
-            operations.append(dict(action="patch", name=candidate.name, content=content))
-            result = json.loads(skill_manage("batch", "", operations=operations))
-        finally:
-            reset_current_write_origin(token)
-        status = "staged" if result.get("staged") else ("applied" if result.get("success") else "blocked")
-        atomic_json_write(record_path, {**record, "status": status}, mode=0o600)
-        if status == "applied":
-            atomic_json_write(_sidecar("rules", candidate.name), {"previous": pending["pending"]}, mode=0o600)
-            _sidecar("questions", candidate.name).unlink(missing_ok=True)
-        return status
+            "before": candidate.content, "after": draft.content, "after_sha256": _hash(draft.content),
+            "base": _binding(candidate.path, latest, rule_digest),
+            "observations": [asdict(o) for o in candidate.observations], "used_observations": sorted(used),
+            "dispositions": draft.dispositions, "rule_evidence": draft.attributions,
+            "references": draft.references, "regression_cases": [asdict(case) for case in cases],
+            "rule_snapshot": {
+                "previous": book.metadata(package_hash(candidate.content, inputs.references)),
+                "pending": draft.rules.metadata(package_hash(draft.content, inputs.references | draft.references)),
+            },
+        })
+        if decision.stage:
+            _update_receipt(receipt, "staged")
+            pending = approval.stage_write(
+                approval.SKILLS, receipt.payload(), summary=f"Curator rewrite of '{candidate.name}'",
+                origin=BACKGROUND_REVIEW,
+            )
+            if approval.get_pending(approval.SKILLS, pending["id"]) is None:
+                _update_receipt(receipt, "blocked")
+                return ReviewOutcome("could not stage curator revision", candidate.content)
+            return ReviewOutcome(f"staged for approval ({pending['id']})", candidate.content,
+                                 review_fingerprint=latest.fingerprint)
+        if _commit_receipt(receipt, candidate.path).get("success"):
+            return ReviewOutcome("applied", draft.content, used)
+        return ReviewOutcome("blocked", candidate.content)
+
+
+def _approved_base_matches(receipt: Receipt, path: Path, inputs: ReviewInputs) -> bool:
+    record = receipt.record
+    state, digest = _read_rule_index(record["skill"])
+    base = record["base"]
+    if record["status"] in {"applying", "blocked"} and state == record["rule_snapshot"]:
+        # A previous attempt wrote the recovery index. It is safe to retry only
+        # while every document and the evaluation suite still match the frozen base.
+        digest = base["rule_index"]
+    return _binding(path, inputs, digest) == base
+
+
+def _recover_applied(receipt: Receipt, path: Path, inputs: ReviewInputs) -> bool:
+    """Recognize a batch that completed before its receipt could be finalized."""
+    record = receipt.record
+    if record["status"] != "applying" or inputs.content != record["after"]:
+        return False
+    state, digest = _read_rule_index(record["skill"])
+    if state != record["rule_snapshot"]:
+        return False
+    expected = record["base"]
+    current = _binding(path, inputs, digest)
+    for key in ("skill", "suite", "suite_digest"):
+        if current[key] != expected[key]:
+            return False
+    original_refs = {name: value for name, value in expected["documents"].items() if name != BODY_FILE}
+    return (set(inputs.references) == (set(original_refs) | set(record["references"]))
+            and all(inputs.documents[name] == value for name, value in original_refs.items())
+            and all(inputs.references[name] == text.replace("\r\n", "\n").replace("\r", "\n")
+                    for name, text in record["references"].items()))
+
+
+def apply_approved_revision(payload: dict) -> str:
+    """Replay a curator receipt through the ordinary skill manager and user approval scope."""
+    from tools.skill_manager_tool import _approved_skill_write, _skill_mutation_lock
+
+    if not _approved_skill_write.get():
+        return json.dumps({"success": False, "error": "Curator revision requires explicit user approval."})
+    receipt = read_receipt(payload)
+    name = receipt.record.get("skill") if receipt is not None else None
+    if not isinstance(name, str) or not _NAME.fullmatch(name):
+        return json.dumps({"success": False, "error": "Curator revision receipt is missing or changed."})
+    with _skill_mutation_lock(name):
+        receipt = read_receipt(payload)
+        if receipt is None:
+            return json.dumps({"success": False, "error": "Curator revision receipt is missing or changed."})
+        if receipt.record["status"] == "applied":
+            return json.dumps({"success": True, "message": "Curator revision was already applied."})
+        path = _eligible_revision_path(name)
+        inputs = _review_inputs(path, name) if path is not None else None
+        if path is None or inputs is None:
+            return _stale_receipt()
+        if _recover_applied(receipt, path, inputs):
+            _finish_receipt(receipt)
+        elif _approved_base_matches(receipt, path, inputs):
+            result = _commit_receipt(receipt, path)
+            if not result.get("success"):
+                return json.dumps(result)
+        else:
+            return _stale_receipt()
+        record = receipt.record
+        observations = tuple(Observation(**row) for row in record["observations"])
+        _record_review_outcome(
+            name, path, observations, ReviewOutcome("applied", record["after"], frozenset(record["used_observations"])),
+            int(skill_usage.get_record(name).get("patch_count") or 0), inputs,
+        )
+        return json.dumps({"success": True, "message": f"Curator revision applied to '{name}'."})
+
+
+def _stale_receipt() -> str:
+    return json.dumps({
+        "success": False,
+        "error": "The curator's reviewed revision has changed. Reject this pending write and run the curator again.",
+    })
 
 
 def _review_proposal(candidate: Candidate, inputs: ReviewInputs, review: Callable[[str], dict]) -> ReviewOutcome:
-    state_path = _sidecar("rules", candidate.name)
-    state = _object(_read(state_path, 1_600_000), 1_600_000)
-    if state_path.exists() and not state:
+    try:
+        state, rule_digest = _read_rule_index(candidate.name)
+    except (OSError, ValueError):
         return ReviewOutcome("rule index could not be read", candidate.content)
     book = index_rules(candidate.body, inputs.references, state, package_hash(candidate.content, inputs.references))
     if len(book.rules) > MAX_RULES:
@@ -479,42 +638,46 @@ def _review_proposal(candidate: Candidate, inputs: ReviewInputs, review: Callabl
     gate = _check_draft(candidate, inputs, draft, review)
     if gate.status != "clear":
         return ReviewOutcome(gate.status, candidate.content)
-    status = _write_revision(candidate, inputs, book, draft, gate.cases)
-    if status == "applied":
-        return ReviewOutcome(status, draft.content, evidence.used)
-    return ReviewOutcome(status, candidate.content)
+    return _write_revision(candidate, inputs, book, draft, gate.cases, rule_digest, evidence.used)
+
+
+def _record_review_outcome(
+    name: str, path: Path, observed: tuple[Observation, ...], outcome: ReviewOutcome,
+    patch_count: int, inputs: ReviewInputs,
+) -> None:
+    # This runs while holding the skill lock. It must not overwrite a newer
+    # checkpoint if an approval landed while the staging worker was finishing.
+    if outcome.content != _read(path, _MAX_SKILL_CHARS):
+        return
+    with skill_usage.skill_file_lock(mkdir_under_hermes_home(_root()) / "inbox.lock"):
+        if outcome.used:
+            _save_inbox([o for o in _inbox() if o.source().id not in outcome.used])
+        remaining = tuple(o for o in observed if o.source().id not in outcome.used)
+        _, body = parse_frontmatter(outcome.content)
+        latest = _review_inputs(path, name) if outcome.status in {"applied", "no change"} else inputs
+        atomic_json_write(_checkpoint(name), {
+            "body_chars": len(body), "patches": patch_count, "input": _input_key(outcome.content, remaining),
+            "review_inputs": outcome.review_fingerprint or (latest.fingerprint if latest is not None else ""),
+        }, mode=0o600)
 
 
 def review_candidate(candidate: Candidate, review: Callable[[str], dict]) -> str:
     """Review one candidate, retaining observations on refusals or failed requests."""
-    inputs = _review_inputs(candidate.path, candidate.name)
-    if inputs is None:
-        return f"{candidate.name}: references or regression suite could not be read"
-    outcome = _review_proposal(candidate, inputs, review)
-    status, current = outcome.status, outcome.content
+    from tools.skill_manager_tool import _skill_mutation_lock
 
-    if status == "no change" and _read(candidate.path, _MAX_SKILL_CHARS) != candidate.content:
-        status = "skill changed while the revision was being reviewed"
-    if status in {"model unavailable", "skill write approval enabled"}:
-        return f"{candidate.name}: {status}"
-    done = status in {"applied", "no change"}
-    with skill_usage.skill_file_lock(mkdir_under_hermes_home(_root()) / "inbox.lock"):
-        observations = _inbox()
-        if outcome.used:
-            observations = [o for o in observations if o.source().id not in outcome.used]
-            _save_inbox(observations)
-        # Bind to the reviewed snapshot only. Observations captured while the model was
-        # running are eligible for the next pass.
-        remaining = tuple(o for o in candidate.observations if o.source().id not in outcome.used)
-        _, body = parse_frontmatter(current)
+    inputs = _review_inputs(candidate.path, candidate.name)
+    if inputs is None or inputs.content != candidate.content:
+        return f"{candidate.name}: skill or evaluation inputs could not be read"
+    outcome = _review_proposal(candidate, inputs, review)
+    if outcome.status == "model unavailable":
+        return f"{candidate.name}: {outcome.status}"
+    with _skill_mutation_lock(candidate.name):
+        if outcome.status == "no change" and _read(candidate.path, _MAX_SKILL_CHARS) != outcome.content:
+            return f"{candidate.name}: skill changed while the revision was being reviewed"
         patch_count = (int(skill_usage.get_record(candidate.name).get("patch_count") or 0)
-                       if status == "applied" else candidate.patches)
-        latest = _review_inputs(candidate.path, candidate.name) if done else inputs
-        atomic_json_write(_checkpoint(candidate.name), {
-            "body_chars": len(body), "patches": patch_count, "input": _input_key(current, remaining),
-            "review_inputs": latest.fingerprint if latest is not None else "",
-        }, mode=0o600)
-    return f"{candidate.name}: {status}"
+                       if outcome.status == "applied" else candidate.patches)
+        _record_review_outcome(candidate.name, candidate.path, candidate.observations, outcome, patch_count, inputs)
+    return f"{candidate.name}: {outcome.status}"
 
 
 def prune_revision_history() -> None:

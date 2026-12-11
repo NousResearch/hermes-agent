@@ -26,6 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
+from agent.curator_receipt import RECEIPT_KEY, pending_diff
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write
 
@@ -314,6 +315,8 @@ def skill_pending_diff(
     disk is read only for files no earlier op touched. A staged batch renders each op's diff
     under its gist header (single-op path below is unchanged)."""
     payload = record.get("payload", {})
+    if RECEIPT_KEY in payload:
+        return pending_diff(payload)
     action = payload.get("action", "")
     name = payload.get("name", "")
     if action == "batch":

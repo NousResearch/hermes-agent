@@ -24,6 +24,7 @@ import hermes_yaml as yaml
 from utils import atomic_write_text, is_truthy_value
 from hermes_constants import get_default_hermes_root
 from hermes_cli.config import cfg_get
+from agent.curator_receipt import RECEIPT_KEY
 from agent.skill_utils import (
     extract_skill_description,
     get_skill_desc_limit,
@@ -803,6 +804,10 @@ def apply_skill_pending(payload: dict[str, Any], origin: str = "foreground") -> 
     approval_token = _approved_skill_write.set(True)
     bg_token = _replaying_background_write.set(origin == BACKGROUND_REVIEW)
     try:
+        if RECEIPT_KEY in payload:
+            from agent.curator_revision import apply_approved_revision  # health: allow PLC0415 -- only curator receipts load the curator workflow, which uses this manager to commit
+
+            return apply_approved_revision(payload)
         return _skill_manage_from(payload)
     finally:
         _replaying_background_write.reset(bg_token)

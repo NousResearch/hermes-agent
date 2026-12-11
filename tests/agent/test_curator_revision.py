@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from agent import curator
 from agent.curator_revision import record_observation
 from agent.curator_rules import index_rules, package_hash, parse_dispositions, revise_rules
@@ -217,3 +219,113 @@ def test_curator_preserves_provisional_evidence_and_protects_user_rules(tmp_path
     assert skill.read_text(encoding="utf-8") == accepted
     assert "user-stated rule requires explicit revision" in curator.load_state()["last_run_summary"]
     assert checks == ["evidence", "evidence"]
+
+
+@pytest.mark.parametrize("changed", [None, "body", "reference", "suite", "rule-index", "receipt", "interrupted"])
+def test_curator_approval_replays_only_the_frozen_revision(tmp_path, monkeypatch, changed):
+    from approval import write_approval as approval
+    from hermes_cli.write_approval_commands import handle_pending_subcommand
+    from tools.skill_manager_tool import apply_skill_pending
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(curator, "_load_config", dict)
+    monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: subsystem == approval.SKILLS)
+    skill_dir = tmp_path / "skills" / "reporting"
+    reference = skill_dir / _REFERENCE
+    reference.parent.mkdir(parents=True)
+    reference.write_text("Retain a copy of report inputs.", encoding="utf-8")
+    original = _PREFIX + "\n\n".join((_TRIGGER, _OLD_RULE, _STATE)) + "\n"
+    skill = skill_dir / "SKILL.md"
+    skill.write_text(original, encoding="utf-8")
+    suite = skill_dir / "evals.json"
+    suite.write_text(json.dumps({"cases": _CASES}), encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+
+    moved = "references/reporting.md"
+    revised = _TRIGGER + f"\n\nSee {moved} for the drafting procedure."
+
+    def model(prompt, *, read_only):
+        assert read_only
+        instruction, raw = prompt.split("\n\n", 1)
+        data = json.loads(raw)
+        if instruction.startswith("Validate evidence"):
+            return _reply({"rules": [
+                {"id": key, "prior_rules": ["R2"], "observations": []} for key in data["proposed_rules"]
+            ]})
+        if instruction.startswith("Check the proposed skill"):
+            return _reply({"checked_files": list(data["proposed"]), "conflicts": []})
+        if instruction.startswith("Run simulated skill regression"):
+            return _reply({"answers": {"local": True, "near-miss": False, "counts": "A"}})
+        return _reply({
+            "body": revised, "references": {moved: _OLD_RULE},
+            "dispositions": [
+                {"id": "R1", "action": "kept", "target": 1, "reason": "Preserve scope."},
+                {"id": "R2", "action": "moved", "target": moved, "reason": "Keep the procedure in its reference."},
+                {"id": "R3", "action": "retired", "target": None, "reason": "Remove session history."},
+            ],
+        })
+
+    monkeypatch.setattr(curator, "_run_llm_review", model)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    (pending,) = approval.list_pending(approval.SKILLS)
+    pending_id = pending["id"]
+    payload = pending["payload"]
+    preview = handle_pending_subcommand("skills", ["diff", pending_id])
+    assert preview is not None and f"-{_STATE}" in preview and f"+++ b/{moved}" in preview
+    assert skill.read_text(encoding="utf-8") == original
+    assert not (skill_dir / moved).exists()
+    root = tmp_path / ".curator_revisions"
+    receipt_path = root / "history" / f"{payload['curator_receipt']['id']}.json"
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["status"] == "staged"
+    assert not (root / "rules").exists()
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert len(approval.list_pending(approval.SKILLS)) == 1
+
+    committed = _PREFIX + revised + "\n"
+    if changed == "body":
+        skill.write_bytes(b"\xef\xbb\xbf" + skill.read_bytes())
+    if changed == "reference":
+        reference.write_text(reference.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    if changed == "suite":
+        suite.write_text(suite.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    if changed in {"rule-index", "interrupted"}:
+        import hashlib
+
+        path = root / "rules" / f"{hashlib.sha256(b'reporting').hexdigest()}.json"
+        path.parent.mkdir()
+        path.write_text(json.dumps(receipt["rule_snapshot"]), encoding="utf-8")
+    if changed == "receipt":
+        receipt_path.write_text(json.dumps({**receipt, "before": "Altered receipt."}), encoding="utf-8")
+        assert "receipt is missing or changed" in handle_pending_subcommand("skills", ["diff", pending_id])
+    else:
+        assert handle_pending_subcommand("skills", ["diff", pending_id]) == preview
+    if changed == "interrupted":
+        # Simulate a crash after committing the batch and before finalizing its receipt.
+        receipt_path.write_text(json.dumps({**receipt, "status": "applying"}), encoding="utf-8")
+        skill.write_text(committed, encoding="utf-8")
+        (skill_dir / moved).write_text(_OLD_RULE, encoding="utf-8")
+
+    before_approval = skill.read_bytes()
+    result = handle_pending_subcommand("skills", ["approve", pending_id])
+    if changed in {None, "interrupted"}:
+        assert result is not None and "Approved 1 skills write(s)" in result
+        assert skill.read_text(encoding="utf-8") == committed
+        assert (skill_dir / moved).read_text(encoding="utf-8") == _OLD_RULE
+        assert json.loads(receipt_path.read_text(encoding="utf-8"))["status"] == "applied"
+        assert not approval.list_pending(approval.SKILLS)
+        patches = skill_usage.get_record("reporting")["patch_count"]
+        if changed == "interrupted":
+            assert patches == 0
+        replay = json.loads(apply_skill_pending(payload, origin=pending["origin"]))
+        assert replay["success"] and skill_usage.get_record("reporting")["patch_count"] == patches
+    else:
+        assert result is not None and "Approved 0 skills write(s)" in result
+        error = "receipt is missing or changed" if changed == "receipt" else "reviewed revision has changed"
+        assert error in result
+        assert skill.read_bytes() == before_approval
+        assert not (skill_dir / moved).exists()
+        assert approval.get_pending(approval.SKILLS, pending_id) is not None
+        if changed == "body":
+            curator.run_curator_review(synchronous=True, consolidate=False)
+            assert len(approval.list_pending(approval.SKILLS)) == 2

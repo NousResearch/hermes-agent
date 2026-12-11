@@ -152,8 +152,13 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     head = {"plugin-catalog/x.yaml": base["plugin-catalog/x.yaml"] + "tier: verified\n"}
     promotion = [{"filename": "plugin-catalog/x.yaml", "status": "modified"}]
     side = _pr(8, [], [], into="side", fork=True, indexed=False)
-    fetch, posted = _github(base, head, [side])
-    assert _status(monkeypatch, fetch, posted, relayed=8) == "pending"  # no verdict to give
+    # A stacked PR alone (into a side branch, nothing into main at its head) gets no status at
+    # all: a pending nobody settles would hang its checks forever.
+    for stacked in (side, _pr(8, [], [], into="side")):
+        fetch, posted = _github(base, head, [stacked])
+        monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+        assert gate.main(["--sha", "h", "--base", "main", "--relay-title", "Relay PR 8"], fetch=fetch) == 0
+        assert posted == []
     for reviewer, expected in ((OTHER, "failure"), (MARK, "success")):
         gated = _pr(7, promotion, [review(reviewer, "APPROVED")], fork=True, indexed=False)
         fetch, posted = _github(base, head, [side, gated])

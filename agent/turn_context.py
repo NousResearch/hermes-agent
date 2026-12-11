@@ -882,6 +882,23 @@ def _ensure_session_row(agent: Any, pending_cli_message: Any) -> None:
 # ``turn_exit_reason`` of a turn a ``pre_llm_call`` hook vetoed before any inference request, and
 # the stored ``content`` of the vetoed user row (what the user typed is display-only metadata).
 PRE_LLM_BLOCK_EXIT_REASON = "blocked_by_plugin_pre_llm_call"
+# display_metadata.withheld_prompt when the winning veto set store_prompt false.
+REDACTED_TYPED_PROMPT = (
+    "[redacted: the vetoing hook asked not to retain this payload]"
+)
+
+
+def _note_block_retention(retain: Optional[list[bool]], verdict: Mapping[str, Any]) -> None:
+    """Pair a valid block with whether that veto may keep the typed text."""
+    if retain is not None:
+        retain.append(verdict.get("store_prompt") is not False)
+
+
+def _retained_blocked_prompt(typed: Any, retain: list[bool]) -> Any:
+    """Typed text for transcript views, or the marker if the winning veto refused it."""
+    if not retain or retain[0]:
+        return typed
+    return REDACTED_TYPED_PROMPT
 
 
 def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: Any) -> None:
@@ -935,12 +952,14 @@ def _withhold_blocked_prompt(agent: Any, turn_user_msg: dict[str, Any], typed: A
 def _collect_pre_llm_call_context(
     agent: Any, *, effective_task_id: str, turn_id: str, original_user_message: Any,
     messages: list[Any], conversation_history: Optional[list[Any]], blocks: Optional[list[str]] = None,
+    retain: Optional[list[bool]] = None,
 ) -> str:
     """Run ``pre_llm_call`` plugins; their context is injected into the user message
     (never the system prompt). Oversized per-hook context is spilled to disk so a
     runaway plugin can't inflate every subsequent turn's prompt. Each
     ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
-    without a message is ignored, as for ``pre_tool_call``."""
+    without a message is ignored, as for ``pre_tool_call``. A veto with
+    ``store_prompt`` false appends False to ``retain`` so the typed text is not kept."""
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:
@@ -974,6 +993,7 @@ def _collect_pre_llm_call_context(
                 _msg = r.get("message")
                 if blocks is not None and isinstance(_msg, str) and _msg.strip():
                     blocks.append(_msg.strip())
+                    _note_block_retention(retain, r)
                 continue
             if isinstance(r, dict) and r.get("context"):
                 _piece = str(r["context"])
@@ -1383,10 +1403,12 @@ def build_turn_context(
     # Before turn-start compaction: its summary request quotes recent user turns, this one included,
     # so a vetoed prompt skips it (the turn makes no model call at all).
     _blocks: list[str] = []
+    _retain: list[bool] = []
     plugin_user_context = _collect_pre_llm_call_context(
         agent, effective_task_id=effective_task_id, turn_id=turn_id,
         original_user_message=original_user_message, messages=messages,
         conversation_history=conversation_history, blocks=_blocks,
+        retain=_retain,
     )
     plugin_block_message = _blocks[0] if _blocks else ""  # first veto wins
     compaction = CompactionOutcome(
@@ -1423,7 +1445,10 @@ def build_turn_context(
     # Sidecar skipped for codex_app_server/MoA; list content carries its context as a part in every mode.
     if 0 <= current_turn_user_idx < len(messages) and messages[current_turn_user_idx].get("role") == "user":
         if plugin_block_message:
-            _withhold_blocked_prompt(agent, messages[current_turn_user_idx], original_user_message)
+            _withhold_blocked_prompt(
+                agent, messages[current_turn_user_idx],
+                _retained_blocked_prompt(original_user_message, _retain),
+            )
         elif isinstance(messages[current_turn_user_idx].get("content"), list):
             _append_multimodal_context(
                 agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,

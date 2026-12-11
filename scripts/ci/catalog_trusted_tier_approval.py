@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import http.client
 import json
 import os
 import re
@@ -58,13 +59,24 @@ def github_fetch(token: str) -> Fetch:
             f"https://api.github.com{path}", method=method,
             data=None if body is None else json.dumps(body).encode(),
             headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-        try:
-            with urllib.request.urlopen(request, timeout=30) as response:
-                return response.status, json.load(response)
-        except urllib.error.HTTPError as exc:
-            if exc.code == 404:
-                return 404, None
-            raise
+        # Reposting this exact commit/status/context has the same verdict; do not rerun
+        # the policy evaluation or retry permission errors and missing objects.
+        attempt = 0
+        while True:
+            try:
+                with urllib.request.urlopen(request, timeout=30) as response:
+                    return response.status, json.load(response)
+            except urllib.error.HTTPError as exc:
+                if exc.code == 404:
+                    return 404, None
+                if exc.code not in (502, 503, 504) or attempt == 2:
+                    raise
+                exc.close()
+            except http.client.RemoteDisconnected:
+                if attempt == 2:
+                    raise
+            time.sleep(2**attempt)
+            attempt += 1
     return fetch
 
 

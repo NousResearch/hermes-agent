@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import http.client
+import io
 import sys
+import urllib.error
 import urllib.parse
+from email.message import Message
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -210,3 +215,29 @@ def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(chan
     reviewed = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p",
                 "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "r"}]}
     assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated
+
+
+@pytest.mark.parametrize("method,error", [
+    ("GET", http.client.RemoteDisconnected("Remote end closed connection without response")),
+    ("POST", urllib.error.HTTPError("url", 502, "Bad Gateway", Message(), None)),
+    ("GET", urllib.error.HTTPError("url", 503, "Service Unavailable", Message(), None)),
+])
+def test_verdict_replays_only_the_failed_request(monkeypatch, method, error):
+    class Response(io.BytesIO):
+        status = 201 if method == "POST" else 200
+
+    response = Response(b'{}')
+    opened = Mock(side_effect=[error, response])
+    monkeypatch.setattr(gate.urllib.request, "urlopen", opened)
+    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    assert gate.github_fetch("test")(method, "/repos/o/r/statuses/sha", {}) == (response.status, {})
+    assert opened.call_count == 2
+    assert opened.call_args_list[0] == opened.call_args_list[1]
+
+
+def test_verdict_does_not_retry_a_permissions_error(monkeypatch):
+    opened = Mock(side_effect=urllib.error.HTTPError("url", 403, "Forbidden", Message(), None))
+    monkeypatch.setattr(gate.urllib.request, "urlopen", opened)
+    with pytest.raises(urllib.error.HTTPError, match="403"):
+        gate.github_fetch("test")("GET", "/repos/o/r", None)
+    opened.assert_called_once()

@@ -2,13 +2,11 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import math
 from copy import deepcopy
 from typing import Any
 
-MOA_MARKER_PREFIX = "__HERMES_MOA_TURN_V1__"
 DEFAULT_MOA_PRESET_NAME = "default"
 
 DEFAULT_MOA_REFERENCE_MODELS: list[dict[str, str]] = [
@@ -360,18 +358,6 @@ def exact_moa_preset_name(config: Any, text: str) -> str | None:
         return None
     preset = normalize_moa_config(config)["presets"].get(wanted)
     return None if preset is None or not preset.get("enabled", True) else wanted
-
-
-def decode_moa_turn(message: Any) -> tuple[str, dict[str, Any] | None]:
-    """Decode a hidden /moa one-shot marker."""
-    if not isinstance(message, str) or not message.startswith(MOA_MARKER_PREFIX):
-        return message, None
-    encoded = message[len(MOA_MARKER_PREFIX):].strip()
-    try:
-        payload = json.loads(base64.urlsafe_b64decode(encoded.encode("ascii")).decode("utf-8"))
-    except Exception:
-        return message, None
-    return str(payload.get("prompt") or ""), _normalize_preset(payload.get("config") or {})
 
 
 def moa_usage() -> str:

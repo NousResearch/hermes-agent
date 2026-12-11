@@ -4426,17 +4426,19 @@ export interface ReloadEnvParams {
 export interface ReloadEnvResult {
   updated: number
 }
-/** Without ``confirm`` the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``); ``always`` persists the opt-out; ``rev`` is the config revision the caller wants loaded (coalescing). */
+/** Without consent the handler may answer ``confirm_required`` (per ``approvals.mcp_reload_confirm``). Consent is ``confirm``, ``always`` (also persists the opt-out) or ``answer``, the word a user typed after ``/reload mcp`` (``now``, ``always``, ...), which the gateway parses (``approval.slash_confirm``) so no client keeps its own word list. ``rev`` is the config revision the caller wants loaded (coalescing). */
 export interface ReloadMcpParams {
   session_id?: string | null
   confirm?: boolean
   always?: boolean
+  answer?: string | null
   rev?: string | null
 }
-/** ``session``: what the calling local session's MCP servers did (a new policy generation, nothing to change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs. */
+/** ``session``: what the calling local session's MCP servers did (a new policy generation, nothing to change, or deferred while a turn runs or waits); ``unavailable``: configured servers that did not connect beside what did apply; ``session_servers``: the MCP servers that session's committed policy runs; ``opted_out``: an ``always`` consent persisted ``approvals.mcp_reload_confirm: false``. */
 export interface ReloadMcpResult {
   status: ReloadMcpStatus
   message?: string | null
+  opted_out?: boolean | null
   loaded_rev?: string | null
   coalesced?: boolean | null
   turn_isolation?: boolean | null

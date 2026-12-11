@@ -297,16 +297,6 @@ def _(rid, params: dict, session) -> dict:
     return _ok(rid, registry.kill_process(proc_id))
 
 
-def _mcp_reload_confirm_required() -> bool:
-    """``approvals.mcp_reload_confirm`` from disk config; True (safe) on any failure."""
-    try:
-        cfg = _tools_mod("hermes_cli.config").load_config()
-        approvals = cfg.get("approvals") if isinstance(cfg, dict) else None
-        return bool(approvals.get("mcp_reload_confirm", True)) if isinstance(approvals, dict) else True
-    except Exception:
-        return True
-
-
 def _refresh_live_sessions(home=None, *, preserve_prefix: bool = False,
                            plugin_note: tuple[str, str] | None = None) -> None:
     """Rebuild live sessions' cached tool snapshots from the registry and push session.info (agents
@@ -358,15 +348,11 @@ def _(rid, params: dict) -> dict:
     else:
         from tui_gateway.ws_legacy_fallback import connection_profile_home
         target_home = connection_profile_home() or None
-    if not bool(params.get("confirm", False)):
-        with _session_profile_runtime_scope({"profile_home": target_home}):
-            confirm_required = _mcp_reload_confirm_required()
-        if confirm_required:
-            message = (
-                "⚠️  /reload mcp invalidates the prompt cache (next message re-sends full input tokens). "
-                "Reply `/reload mcp now` to proceed, or `/reload mcp always` to proceed and "
-                "silence this prompt permanently.")
-            return _ok(rid, {"status": "confirm_required", "message": message})
+    consent = _tools_mod("approval.slash_confirm")
+    with _session_profile_runtime_scope({"profile_home": target_home}):
+        refusal = consent.mcp_reload_refusal(params)
+    if refusal is not None:
+        return _ok(rid, refusal)
     if session and _session_uses_compute_host(session):
         try:
             ack = _get_compute_host_supervisor().reload_mcp(
@@ -379,8 +365,9 @@ def _(rid, params: dict) -> dict:
                 detail = ack.get("message") or ack.get("error") or ack_resp.get("error") or "unknown error"
                 return _err(rid, 5019, f"compute-host reload_mcp failed: {detail}")  # ty: ignore[unresolved-reference]  # rebound from server.py
         with _session_profile_runtime_scope({"profile_home": target_home}):  # ty: ignore[unresolved-reference]  # rebound from server.py
-            _persist_mcp_reload_always(params)  # ty: ignore[unresolved-reference]  # rebound from server.py
-        return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack})
+            opted_out = consent.mcp_reload_opt_out(params)
+        return _ok(rid, {"status": "reloaded", "turn_isolation": True, "host_ack": ack,
+                         **({"opted_out": True} if opted_out else {})})
     _mcp_agent, _mcp_lifecycle, _mcp_discovery = (
         _tools_mod("agent.tool_snapshot"), _tools_mod("tools.mcp.runtime"), _tools_mod("tools.mcp.manager"))
     from hermes_constants import hermes_home_key

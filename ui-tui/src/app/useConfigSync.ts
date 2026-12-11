@@ -1,5 +1,6 @@
 import type { MouseTrackingMode } from '@hermes/ink'
-import type { ConfigFullResponse, ConfigMtimeResponse, ReloadMcpResponse } from '@hermes/shared/gateway-types'
+import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
+import type { ConfigFullResponse, ConfigMtimeResponse } from '@hermes/shared/gateway-types'
 import { useEffect, useRef } from 'react'
 
 import { resolveDetailsMode, resolveSections } from '../domain/details.js'
@@ -203,7 +204,7 @@ export const syncMcpReload = async (
   state.inFlight = true
 
   try {
-    const r = await quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', {
+    const r = await quietRpc<ReloadMcpResult>(gw, 'reload.mcp', {
       confirm: true,
       rev: nextMcpRev,
       session_id: sid
@@ -483,7 +484,7 @@ export function useConfigSync({
         // Older gateways don't send mcp_rev — fall back to
         // reload-on-any-change there (no ack tracking possible).
         if (!nextMcpRev) {
-          quietRpc<ReloadMcpResponse>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
+          quietRpc<ReloadMcpResult>(gw, 'reload.mcp', { session_id: sid, confirm: true }).then(
             r => r && turnController.pushActivity(t('status.mcpReloaded'))
           )
         }

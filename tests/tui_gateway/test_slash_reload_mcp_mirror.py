@@ -63,10 +63,18 @@ def _slash(sid, command):
     return server._methods["slash.exec"]("rid", {"session_id": sid, "command": command})
 
 
-@pytest.mark.parametrize("command", ["/reload mcp now", "/reload mcp"])
-def test_reload_mcp_reconciles_the_gateway_servers_before_refreshing_the_live_agent(
-        monkeypatch, reload_env, command):
-    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: False)
+def _confirm_gate(on: bool) -> None:
+    """``approvals.mcp_reload_confirm`` in the test's isolated profile config, read the way the gateway reads it."""
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        f"approvals:\n  mcp_reload_confirm: {'true' if on else 'false'}\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize(("command", "gate"), [
+    ("/reload mcp now", True), ("/reload mcp YES", True), ("/reload mcp approve", True), ("/reload mcp", False)])
+def test_reload_mcp_reconciles_the_gateway_servers_before_refreshing_the_live_agent(reload_env, command, gate):
+    _confirm_gate(gate)
 
     response = _slash(reload_env.sid, command)
 
@@ -76,10 +84,11 @@ def test_reload_mcp_reconciles_the_gateway_servers_before_refreshing_the_live_ag
     assert reload_env.worker.commands == []
 
 
-def test_reload_mcp_without_consent_reloads_nothing(monkeypatch, reload_env):
-    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: True)
+@pytest.mark.parametrize("command", ["/reload mcp", "/reload mcp cancel", "/reload mcp later"])
+def test_reload_mcp_without_consent_reloads_nothing(reload_env, command):
+    _confirm_gate(True)
 
-    response = _slash(reload_env.sid, "/reload mcp")
+    response = _slash(reload_env.sid, command)
 
     assert "/reload mcp now" in response["result"]["output"]
     assert reload_env.events == []
@@ -90,8 +99,10 @@ def test_reload_mcp_without_consent_reloads_nothing(monkeypatch, reload_env):
 def test_reload_mcp_always_persists_the_opt_out(monkeypatch, reload_env):
     import cli
 
+    from agent.i18n import t
+
     saved = []
-    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: True)
+    _confirm_gate(True)
     monkeypatch.setattr(cli, "save_config_value", lambda key, value: saved.append((key, value)) or True)
 
     response = _slash(reload_env.sid, "/reload mcp always")
@@ -99,6 +110,20 @@ def test_reload_mcp_always_persists_the_opt_out(monkeypatch, reload_env):
     assert "error" not in response, response
     assert saved == [("approvals.mcp_reload_confirm", False)]
     assert reload_env.agent.tools == ["new_server__search", "old_server__ping"]
+    assert t("gateway.reload_mcp.always_followup") in response["result"]["output"]
+
+
+def test_reload_mcp_always_whose_opt_out_did_not_land_does_not_claim_it(monkeypatch, reload_env):
+    import cli
+    from agent.i18n import t
+
+    _confirm_gate(True)
+    monkeypatch.setattr(cli, "save_config_value", lambda key, value: False)
+
+    response = _slash(reload_env.sid, "/reload mcp always")
+
+    assert reload_env.agent.tools == ["new_server__search", "old_server__ping"]
+    assert t("gateway.reload_mcp.always_followup") not in response["result"]["output"]
 
 
 @pytest.mark.parametrize("command", ["/reload", "/reload env"])
@@ -122,7 +147,7 @@ def test_compute_host_reload_mcp_uses_unique_request_ids_and_persists_always(mon
 
     monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_k: True)
     monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: _Supervisor())
-    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: True)
+    _confirm_gate(True)
     monkeypatch.setattr(cli, "save_config_value", lambda key, value: saved.append((key, value)) or True)
 
     r1 = _slash(reload_env.sid, "/reload mcp now")
@@ -146,7 +171,7 @@ def test_compute_host_reload_mcp_error_ack_does_not_persist_always(monkeypatch, 
 
     monkeypatch.setattr(server, "_session_uses_compute_host", lambda *_a, **_k: True)
     monkeypatch.setattr(server, "_get_compute_host_supervisor", lambda: _FailingSupervisor())
-    monkeypatch.setattr(server, "_mcp_reload_confirm_required", lambda: True)
+    _confirm_gate(True)
     monkeypatch.setattr(cli, "save_config_value", lambda key, value: saved.append((key, value)) or True)
 
     response = _slash(reload_env.sid, "/reload mcp always")

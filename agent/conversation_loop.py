@@ -1427,21 +1427,6 @@ def _notify_context_engine_turn_complete(
         )
 
 
-def _decode_inline_moa_turn(user_message, persist_user_message):
-    """Decode a MoA preset encoded into ``user_message``; returns ``(user_message,
-    moa_config, persist_user_message)``, unchanged with ``moa_config=None`` otherwise."""
-    try:
-        from hermes_cli.moa_config import decode_moa_turn
-        _decoded_message, _decoded_moa_config = decode_moa_turn(user_message)
-        if _decoded_moa_config is not None:
-            if persist_user_message is None:
-                persist_user_message = _decoded_message
-            return _decoded_message, _decoded_moa_config, persist_user_message
-    except Exception:
-        pass
-    return user_message, None, persist_user_message
-
-
 def _preflight_timeout_result(agent, exc, conversation_history) -> dict[str, Any]:
     """Typed recovery result when turn-start preflight compression timed out (#98424): no
     provider call was sent, and surfaces would otherwise hide the actionable guidance."""
@@ -1474,7 +1459,6 @@ class _LoopState:
     # Fixed for the turn.
     user_message: Any
     system_message: Any
-    moa_config: Any
     original_user_message: Any
     conversation_history: Any
     effective_task_id: Any
@@ -1666,7 +1650,6 @@ def _run_conversation_turn(
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
     turn_author: Optional[dict[str, Any]] = None,
-    moa_config: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
 ) -> dict[str, Any]:
@@ -1680,11 +1663,6 @@ def _run_conversation_turn(
     ``persist_user_display_*``:
     display-only event rendering; the model still receives the message unchanged.
     ``prelude``: scripted tool calls played before the first model call (``agent/turn_scripted_prelude.py``)."""
-    if moa_config is None:
-        user_message, moa_config, persist_user_message = _decode_inline_moa_turn(
-            user_message, persist_user_message
-        )
-
     # The gateway caches agents across turns; compression state is per-turn, or a stale
     # in-place boundary would make a later uncompressed result look compacted.
     agent._last_compaction_in_place = agent._last_compression_attempt_recorded = False
@@ -1720,9 +1698,6 @@ def _run_conversation_turn(
             set_session_context=set_session_context,
             set_current_write_origin=set_current_write_origin,
             ra=_ra,
-            # MoA turns append per-call aggregated context to the API copy of the
-            # user message, so no byte-stable api_content sidecar can be stamped.
-            moa_active=bool(moa_config),
             title_user_message=title_user_message,
         )
     except PreflightCompressionTimedOut as _preflight_timeout_exc:
@@ -1748,7 +1723,7 @@ def _run_conversation_turn(
     agent._last_turn_usage = None
 
     s = _LoopState(
-        system_message=system_message, moa_config=moa_config,
+        system_message=system_message,
         max_compression_attempts=getattr(agent, "max_compression_attempts", 3),
         **{f.name: getattr(_ctx, f.name.lstrip("_")) for f in fields(_LoopState) if f.name in _CTX_FIELDS},
     )
@@ -1826,7 +1801,6 @@ def run_conversation(
     persist_user_display_kind: Optional[str] = None,
     persist_user_display_metadata: Optional[dict[str, Any]] = None,
     persist_user_platform_id: Optional[str] = None,
-    moa_config: Optional[dict[str, Any]] = None,
     turn_author: Optional[dict[str, Any]] = None,
     title_user_message: Optional[str] = None,
     prelude: Optional[Prelude] = None,
@@ -1865,7 +1839,6 @@ def run_conversation(
                 persist_user_display_kind=persist_user_display_kind,
                 persist_user_display_metadata=persist_user_display_metadata,
                 persist_user_platform_id=persist_user_platform_id,
-                moa_config=moa_config,
                 turn_author=turn_author,
                 title_user_message=title_user_message,
                 prelude=prelude,

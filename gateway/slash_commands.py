@@ -1272,12 +1272,11 @@ class GatewaySlashCommandsMixin(
         """Handle /reload mcp — reconnect MCP servers and rebuild the cached agent. Reloading
         invalidates the provider prompt cache (tool schemas live in the system prompt), so it routes
         through slash-confirm; "Always Approve" persists ``approvals.mcp_reload_confirm: false``."""
+        from approval.slash_confirm import MCP_RELOAD_GATE, gate_on, persist_opt_out
         session_key = self._session_key_for_source(event.source)
         # Read the gate fresh from disk so a prior "always" click takes effect on the next
         # invocation without restarting the gateway.
-        user_config = self._read_user_config()
-        approvals = user_config.get("approvals") if isinstance(user_config, dict) else None
-        if isinstance(approvals, dict) and not approvals.get("mcp_reload_confirm", True):
+        if not gate_on(self._read_user_config(), MCP_RELOAD_GATE):
             return await self._execute_mcp_reload(event)
         # Route through slash-confirm. The primitive sends the prompt and stores the resume handler;
         # the button/text response triggers ``_resolve_slash_confirm`` which invokes the handler
@@ -1285,14 +1284,8 @@ class GatewaySlashCommandsMixin(
         async def _on_confirm(choice: str) -> Optional[str]:
             if choice == "cancel":
                 return t("gateway.reload_mcp.cancelled")
-            if choice == "always":
-                # Persist the opt-out and run the reload.
-                try:
-                    from cli import save_config_value
-                    save_config_value("approvals.mcp_reload_confirm", False)
-                    logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
-                except Exception as exc:
-                    logger.warning("Failed to persist mcp_reload_confirm=false: %s", exc)
+            if choice == "always" and persist_opt_out(MCP_RELOAD_GATE):
+                logger.info("User opted out of /reload mcp confirmation (session=%s)", session_key)
             # once / always → run the reload
             result = await self._execute_mcp_reload(event)
             if choice == "always":

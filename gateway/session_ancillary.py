@@ -351,12 +351,14 @@ async def reload_mcp(connection, ref, params):
     connect is named: a refusal when nothing took effect (no server registered or removed, no session
     generation), else ``unavailable`` beside the success. A call naming ``rev``, the revision the session
     already holds, is that same nothing-left-to-load, answered as success with ``loaded_rev``."""
-    if set(params) - {'session_id', 'confirm', 'rev', 'profile'}:
+    if set(params) - {'session_id', 'confirm', 'always', 'answer', 'rev', 'profile'}:
         raise AuthorityRefusal('invalid_params')
     if 'session:control' not in connection.actor.capabilities:
         raise AuthorityRefusal('permission_denied')
-    if params.get('confirm') is not True:
-        return {'status': 'confirm_required', 'message': 'Reloading MCP refreshes every chat of this profile.'}
+    from approval.slash_confirm import mcp_reload_opt_out, mcp_reload_refusal
+    home = Path(connection.authority.profile_id)
+    if (refusal := await asyncio.to_thread(_in_profile_scope, home, mcp_reload_refusal, params)) is not None:
+        return refusal
     from tools.mcp.auth import suppress_interactive_oauth
     from tools.mcp import manager as discovery
 
@@ -395,8 +397,9 @@ async def reload_mcp(connection, ref, params):
     unavailable = f'; did not connect: {", ".join(failed)}' if failed else ''
     selected = {'session_servers': await asyncio.to_thread(_session_servers, connection.authority, ref.session_id,
                                                            ready)} if session else {}
+    opted_out = await asyncio.to_thread(_in_profile_scope, home, mcp_reload_opt_out, params)
     return {'status': 'reloaded', 'message': f'MCP servers reconciled ({changed}){note}{unavailable}',
-            **({'loaded_rev': held_rev} if held_rev else {}),
+            **({'opted_out': True} if opted_out else {}), **({'loaded_rev': held_rev} if held_rev else {}),
             **({'session': session} if session else {}), **({'unavailable': failed} if failed else {}), **selected}
 
 
@@ -411,15 +414,20 @@ async def _held_mcp_rev(connection, ref):
         return ''
     from gateway.session_policy import policy_for_source
     policy = policy_for_source(connection.authority.runner, live.source)
-    return await asyncio.to_thread(_mcp_revision_in_scope, Path(connection.authority.profile_id), policy)
+    return await asyncio.to_thread(_in_profile_scope, Path(connection.authority.profile_id), _mcp_revision, policy)
 
 
-def _mcp_revision_in_scope(home, policy):
-    from gateway.run import _profile_runtime_scope
+def _mcp_revision(policy):
     from gateway.session_config import mcp_revision
     from hermes_cli.config import load_config
+    return mcp_revision(policy, load_config())
+
+
+def _in_profile_scope(home, fn, *args):
+    """``fn(*args)`` inside *home*'s profile runtime scope (config, secrets, terminal policy) on a worker thread."""
+    from gateway.run import _profile_runtime_scope
     with _profile_runtime_scope(home):
-        return mcp_revision(policy, load_config())
+        return fn(*args)
 
 
 def _session_servers(authority, sid, ready):
@@ -550,18 +558,10 @@ def control_snapshot(authority, ref):
             'updated_at': _snapshot_updated_at(*states)}
 
 
-_MAX_ANCESTOR_HOPS = 8
-
-
-def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route):
+def _has_fallback_evicted_ancestor(agent, target_sids, expected_db, route, registry):
     if not target_sids:
         return False
-    current = agent
-    for _ in range(_MAX_ANCESTOR_HOPS):
-        ref = getattr(current, '_delegate_parent_ref', None) if current is not None else None
-        current = ref() if callable(ref) else None
-        if current is None:
-            return False
+    for current in registry.ancestors(agent):
         marker = getattr(current, '_evicted_on_fallback', False)
         if not (marker is True or (isinstance(marker, str) and bool(marker))):
             continue
@@ -592,7 +592,7 @@ def subagent_records(parent, session_id=None, *, session_db=None, route=None, in
         records = list(registry._active_subagents.values())
         owned = {id(record): record for record in records
                  if (parent is not None and registry._is_descendant_of(record.get('agent'), parent))
-                 or _has_fallback_evicted_ancestor(record.get('agent'), target_sids, expected_db, effective_route)
+                 or _has_fallback_evicted_ancestor(record.get('agent'), target_sids, expected_db, effective_route, registry)
                  or _owned_by_lineage(record, target_sids, expected_db)}
         return [dict(record) for record in records
                 if id(record) in owned or _below_owned(record, owned.values(), expected_db, registry)]

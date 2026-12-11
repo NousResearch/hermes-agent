@@ -4,7 +4,6 @@ import type {
   DelegationPauseResponse,
   ProcessStopResponse,
   ReloadEnvResponse,
-  ReloadMcpResponse,
   RollbackDiffResponse,
   RollbackListResponse,
   RollbackRestoreResponse,
@@ -13,6 +12,7 @@ import type {
   SpawnTreeLoadResponse,
   ToolsConfigureResponse
 } from '@hermes/shared/gateway-types'
+import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 
 import { t } from '../../../i18n/runtime.js'
 import { appendTranscriptMessage } from '../../../lib/messages.js'
@@ -69,48 +69,15 @@ interface SkillsReloadResponse {
   output?: string
 }
 
-/** `/reload mcp [now|always]` (formerly `/reload-mcp`). */
+/** `/reload mcp [now|always]` (formerly `/reload-mcp`). The gateway parses the typed answer (`answer`)
+ *  and owns the consent gate, so this client keeps no word list of its own. */
 function reloadMcp(arg: string, ctx: SlashRunCtx): void {
-  const a = (arg || '').trim().toLowerCase()
-
-  // The shared owner serves a session-scoped reload.mcp: it reconciles only this profile's
-  // servers and moves this session to a new policy generation when idle (session_ancillary.py).
-  // It has no persistent opt-out (`always`), so `always` confirms this once like `now`.
-  if (ctx.gateway.gw?.isCanonical) {
-    const confirm = ['always', 'approve', 'now', 'once', 'yes'].includes(a)
-
-    return void ctx.gateway
-      .rpc<ReloadMcpResponse>('reload.mcp', { session_id: ctx.sid, ...(confirm ? { confirm: true } : {}) })
-      .then(
-        ctx.guarded<ReloadMcpResponse>(r =>
-          ctx.transcript.sys(
-            r.message ||
-              (r.status === 'confirm_required'
-                ? t('slashCmd.ops.reloadMcp.confirmRequired')
-                : t('slashCmd.ops.reloadMcp.reloaded'))
-          )
-        )
-      )
-      .catch(ctx.guardedErr)
-  }
-
-  // Parse arg: `now` / `always` skip the confirmation gate.
-  // `always` additionally persists approvals.mcp_reload_confirm=false.
-  const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
-    session_id: ctx.sid
-  }
-
-  if (a === 'now' || a === 'approve' || a === 'once' || a === 'yes') {
-    params.confirm = true
-  } else if (a === 'always') {
-    params.confirm = true
-    params.always = true
-  }
+  const answer = (arg || '').trim()
 
   ctx.gateway
-    .rpc<ReloadMcpResponse>('reload.mcp', params)
+    .rpc<ReloadMcpResult>('reload.mcp', { session_id: ctx.sid, ...(answer ? { answer } : {}) })
     .then(
-      ctx.guarded<ReloadMcpResponse>(r => {
+      ctx.guarded<ReloadMcpResult>(r => {
         if (r.status === 'confirm_required') {
           ctx.transcript.sys(r.message || t('slashCmd.ops.reloadMcp.confirmRequired'))
 
@@ -119,7 +86,7 @@ function reloadMcp(arg: string, ctx: SlashRunCtx): void {
 
         if (r.status === 'reloaded') {
           ctx.transcript.sys(
-            params.always ? t('slashCmd.ops.reloadMcp.reloadedAlways') : t('slashCmd.ops.reloadMcp.reloaded')
+            r.opted_out ? t('slashCmd.ops.reloadMcp.reloadedAlways') : r.message || t('slashCmd.ops.reloadMcp.reloaded')
           )
 
           return

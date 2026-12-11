@@ -22,7 +22,7 @@ function harness(rewindRefusal?: Error) {
       'config.get:voice': () => ({ value: voiceMode }),
       'process.stop': () => ({ killed: 0 }),
       'reload.mcp': () =>
-        params.confirm
+        params.answer
           ? { message: 'MCP servers reconciled (no server changes)', status: 'reloaded' }
           : { message: 'Reloading MCP refreshes every chat of this profile.', status: 'confirm_required' },
       'slash.exec:voice': () => {
@@ -327,11 +327,11 @@ it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload
 
   // dokterdok N2: a sessionless process.stop was the owner-wide kill_all.
   expect(request).toHaveBeenCalledWith('process.stop', { session_id: 'owner' })
-  // The owner's reload reconciles only this profile's servers; `always` has no owner-side
-  // opt-out (the owner always asks), so it confirms once like `now`.
+  // The owner parses the typed answer (and owns the opt-out); the client forwards it verbatim.
   expect(request).toHaveBeenCalledWith('reload.mcp', { session_id: 'owner' })
-  expect(request.mock.calls.filter(([m, p]) => m === 'reload.mcp' && p.confirm === true)).toHaveLength(2)
-  expect(request.mock.calls.every(([m, p]) => m !== 'reload.mcp' || !('always' in p))).toBe(true)
+  expect(request).toHaveBeenCalledWith('reload.mcp', { answer: 'now', session_id: 'owner' })
+  expect(request).toHaveBeenCalledWith('reload.mcp', { answer: 'always', session_id: 'owner' })
+  expect(request.mock.calls.every(([m, p]) => m !== 'reload.mcp' || !('confirm' in p || 'always' in p))).toBe(true)
 
   const notices = sys.mock.calls.map(([text]) => String(text))
 

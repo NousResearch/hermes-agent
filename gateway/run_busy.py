@@ -654,7 +654,7 @@ class GatewayBusySessionMixin:
             try:
                 accepted += bool(steer(text))
             except Exception as exc:
-                logger.warning("Steer into subagent %r failed: %s", getattr(child, "_delegation_id", child), exc)
+                logger.warning("Steer into subagent %r failed: %s", getattr(child, "_subagent_id", child), exc)
         return accepted
 
     def _steer_running_agent(self, running_agent: Any, text: str) -> bool:
@@ -1850,13 +1850,12 @@ class GatewayBusySessionMixin:
         ``approvals.destructive_slash_confirm`` is off; otherwise via ``_request_slash_confirm``:
         ``once`` runs it, ``always`` persists the opt-out then runs it, ``cancel`` skips it.
         """
-        confirm_required = True
+        from approval.slash_confirm import gate_on
         try:
-            approvals = self._read_user_config().get("approvals")
-            if isinstance(approvals, dict):
-                confirm_required = bool(approvals.get("destructive_slash_confirm", True))
+            confirm_required = gate_on(self._read_user_config(), "destructive_slash_confirm")
         except Exception:
-            pass
+            logger.warning("Could not read approvals.destructive_slash_confirm; asking first", exc_info=True)
+            confirm_required = True
         if not confirm_required:
             return await execute()
 
@@ -1886,22 +1885,10 @@ class GatewayBusySessionMixin:
         """Confirm-callback body: ``cancel`` → message; ``always`` persists the opt-out, then runs."""
         if choice == "cancel":
             return t("gateway.confirm.cancelled", command=command)
-        persisted = False
-        if choice == "always":
-            try:
-                from cli import save_config_value
-                # save_config_value swallows its own errors and reports the outcome in the return
-                # value, so the try block alone says nothing about whether the write landed.
-                persisted = bool(save_config_value("approvals.destructive_slash_confirm", False))
-                if persisted:
-                    logger.info("User opted out of destructive slash confirm (session=%s)", session_key)
-                else:
-                    logger.warning(
-                        "Could not persist destructive_slash_confirm=false "
-                        "(session=%s); config.yaml is not writable", session_key,
-                    )
-            except Exception as exc:
-                logger.warning("Failed to persist destructive_slash_confirm=false: %s", exc)
+        from approval.slash_confirm import persist_opt_out
+        persisted = choice == "always" and persist_opt_out("destructive_slash_confirm")
+        if persisted:
+            logger.info("User opted out of destructive slash confirm (session=%s)", session_key)
         result = await execute()
         # Only plain-string results get the note: it would mangle an EphemeralReply.
         if choice == "always" and isinstance(result, str):

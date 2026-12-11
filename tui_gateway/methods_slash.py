@@ -350,20 +350,15 @@ def _format_live_model_output(session: dict) -> str:
     return f"Current model: {model}" + (f" ({provider})" if provider else "")
 
 
-_RELOAD_MCP_CONFIRM_WORDS = frozenset({"now", "approve", "once", "yes"})
-
-
 def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str | None:
-    """``/reload mcp [now|always]`` runs the gateway's own ``reload.mcp`` (consent gate, reconcile its MCP
-    servers with config, refresh every live session's tools); other ``/reload`` forms stay with the slash
-    worker, whose MCP reload reached only the worker's own connections, never the live agent."""
-    words = arg.lower().split()
-    if words[:1] != ["mcp"]:
+    """``/reload mcp [now|always]`` runs the gateway's own ``reload.mcp`` with the typed answer (consent gate,
+    reconcile its MCP servers with config, refresh every live session's tools); other ``/reload`` forms stay
+    with the slash worker, whose MCP reload reached only the worker's own connections, never the live agent."""
+    words = arg.split()
+    if [w.lower() for w in words[:1]] != ["mcp"]:
         return None
-    word = words[1] if len(words) > 1 else ""
-    always = word == "always"
-    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", {  # ty: ignore[unresolved-reference]  # rebound from server.py
-        "session_id": sid, "confirm": always or word in _RELOAD_MCP_CONFIRM_WORDS, "always": always})
+    params = {"session_id": sid, **({"answer": words[1]} if len(words) > 1 else {})}
+    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
     from agent.i18n import t
     if error := response.get("error"):
         return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
@@ -371,7 +366,7 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
     if result.get("status") == "confirm_required":
         return str(result.get("message") or "")
     lines = [t("gateway.reload_mcp.header").strip()]
-    return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if always else lines)
+    return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
 
 
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:

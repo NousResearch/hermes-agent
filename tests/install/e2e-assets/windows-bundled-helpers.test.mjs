@@ -17,7 +17,7 @@ import path from 'node:path'
 import { createHash } from 'node:crypto'
 
 import { OUT_OF_STORE_PUBLISHER } from '../../../scripts/msix-shared.mjs'
-import { byteRange, fetchTextWithRetries, validatePinnedManifest } from './windows-bundled-helpers.mjs'
+import { awaitCheckRun, byteRange, fetchTextWithRetries, requireInstalledOld, validateBaselineRow, validatePinnedManifest } from './windows-bundled-helpers.mjs'
 
 test('native acceptance descriptor CLI uses explicit publisher and a stable subscription across upgrades', () => {
   const feed = fs.mkdtempSync(path.join(os.tmpdir(), 'wbh-descriptor-'))
@@ -146,4 +146,69 @@ test('the leg pins the manifest, then fetches only the slot it asks for, SHA-che
     server.closeAllConnections(); server.close()
     fs.rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('an early-started leg admits only the published OLD row it installs, and only a manifest upgrading from it', () => {
+  const manifest = transition()
+  const row = { ...manifest.old, platform: 'windows', arch: 'arm64' }
+  const ok = { arch: 'arm64', expectedPublisher: 'CN=Fixture' }
+  assert.equal(validateBaselineRow(JSON.stringify(row), ok).version, '1.2.0.0')
+  assert.throws(() => validateBaselineRow(JSON.stringify(row), { ...ok, arch: 'x64' }), /architecture/)
+  assert.throws(() => validateBaselineRow(JSON.stringify(row), { ...ok, expectedPublisher: 'CN=Other' }), /OUT_OF_STORE_PUBLISHER/)
+  assert.throws(() => validateBaselineRow(JSON.stringify({ ...row, artifact: { ...row.artifact, sha256: 'x' } }), ok), /SHA-256/)
+  manifest.old = row
+  // Key order is not identity: the planner and the transition serialize the same row.
+  const reordered = Object.fromEntries(Object.entries(row).reverse())
+  assert.equal(requireInstalledOld(manifest, reordered), manifest)
+  assert.throws(() => requireInstalledOld(manifest, { ...row, artifact: { ...row.artifact, sha256: 'c'.repeat(64) } }), /differs/)
+})
+
+test('the NEW wait follows this run\'s latest planner attempt, survives API blips and fails fast on a red planner', async () => {
+  const mine = id => `https://github.com/o/r/actions/runs/7/job/${id}`
+  const replies = [
+    () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNRESET' } }) },
+    () => new Response('{}', { status: 502 }),
+    () => Response.json({ check_runs: [] }),
+    () => Response.json({ check_runs: [{ id: 1, status: 'completed', conclusion: 'failure', details_url: mine(1) },
+      { id: 2, status: 'in_progress', conclusion: null, details_url: mine(2) },
+      { id: 9, status: 'completed', conclusion: 'success', details_url: 'https://github.com/o/r/actions/runs/8/job/9' }] }),
+    () => Response.json({ check_runs: [{ id: 1, status: 'completed', conclusion: 'failure', details_url: mine(1) },
+      { id: 2, status: 'completed', conclusion: 'success', details_url: mine(2) }] }),
+  ]
+  const seen = []
+  const fetchImpl = async (url, init) => { seen.push([url, init.headers.Authorization]); return replies[seen.length - 1]() }
+  const base = { name: 'Pin (win32)', repo: 'o/r', sha: 'a'.repeat(40), runId: '7', token: 't', sleep: async () => {},
+    deadline: Date.now() + 3_600_000 }
+  assert.equal((await awaitCheckRun({ ...base, fetchImpl })).id, 2)
+  assert.equal(seen.length, 5)
+  assert.match(seen[0][0], /\/commits\/a{40}\/check-runs\?check_name=Pin%20\(win32\)&filter=all/)
+  assert.equal(seen[0][1], 'Bearer t')
+  const red = async () => Response.json({ check_runs: [{ id: 3, status: 'completed', conclusion: 'skipped', details_url: mine(3) }] })
+  await assert.rejects(awaitCheckRun({ ...base, fetchImpl: red }), /concluded skipped/)
+})
+
+test('the NEW wait lasts while the planner is queued or running, up to the leg\'s deadline, and then names itself', async () => {
+  const mine = id => `https://github.com/o/r/actions/runs/7/job/${id}`
+  const base = { name: 'Pin (win32)', repo: 'o/r', sha: 'a'.repeat(40), runId: '7', token: 't' }
+  // Not started for 80 minutes (the builds before it still run), then running, then green:
+  // no fixed budget gives up while the deadline (the job clock) still allows it.
+  let clock = 0
+  const states = t => t < 80 * 60_000 ? [] : t < 100 * 60_000
+    ? [{ id: 2, status: 'in_progress', details_url: mine(2) }]
+    : [{ id: 2, status: 'completed', conclusion: 'success', details_url: mine(2) }]
+  const timed = { ...base, now: () => clock, sleep: async ms => { clock += ms },
+    fetchImpl: async () => Response.json({ check_runs: states(clock) }) }
+  assert.equal((await awaitCheckRun({ ...timed, deadline: 110 * 60_000 })).id, 2)
+  assert.ok(clock >= 100 * 60_000)
+  // The deadline passes while the planner still runs: a distinct, annotated not-ready error.
+  clock = 0
+  const logged = []
+  const log = console.log
+  console.log = line => logged.push(line)
+  try {
+    await assert.rejects(awaitCheckRun({ ...timed, deadline: 90 * 60_000 }),
+      error => error.notReady && /still in_progress at this leg's deadline/.test(error.message))
+  } finally { console.log = log }
+  assert.ok(logged.some(line => line.startsWith('::error title=NEW packages not ready::')))
+  await assert.rejects(awaitCheckRun({ ...timed }), /needs a deadline/)
 })

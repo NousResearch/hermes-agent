@@ -108,8 +108,10 @@ JOB_LANES: dict[str, frozenset[str]] = {name: frozenset(needs) for name, needs i
     "publish-commit": ("bundles",),
     "transitions-darwin-arm64": ("macos-arm64", "upgrade"),
     "transitions-win32": ("windows", "upgrade"),
+    "windows-baseline": ("windows", "upgrade"),
     "macos-packaged-arm64": ("macos-arm64", "upgrade"),
     "windows-packaged": ("windows", "upgrade"),
+    "windows-packaged-wait": ("windows", "upgrade"),
 }.items()}
 
 # Diagnostic builds run in parallel on canaries (and when opted into) without entering

@@ -580,6 +580,8 @@ def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
     interpreter = "bash" if path.suffix.lower() in {".sh", ".bash"} else "python3"
     session_id = None
     def cleanup_message(reason: str) -> str:
+        if not isinstance(session_id, str) or not session_id:
+            return f"{reason}; cleanup unconfirmed (no process session)."
         try:
             cleanup = process_registry.kill_process(session_id, source="cron " + reason)
             status = cleanup.get("status", "unknown")
@@ -607,8 +609,8 @@ def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
         result = json.loads(terminal_tool(command=command, background=True,
                                           workdir=workdir or str(path.parent)))
         session_id = result.get("session_id")
-        if not session_id:
-            return False, "Backend did not return a process session."
+        if not isinstance(session_id, str) or not session_id:
+            return False, "Backend did not return a process session; cleanup unconfirmed."
         deadline = time.monotonic() + _get_script_timeout()
         while True:
             if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline:

@@ -354,6 +354,17 @@ async def _cached_session_inventory(authority, policy, agent, cwd, *, max_age_s:
     return copy.deepcopy(await asyncio.shield(task)), False
 
 
+def _pinned_tools(authority, ref) -> list:
+    """The tool definitions pinned on the session's current segment, or ``[]`` when it has no pin."""
+    from agent.tool_snapshot import pinned_tool_defs
+    from gateway.session_authorities import owner_scope
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_tui_reads import _context_id
+    with owner_scope(authority):
+        row = authority_persistence(authority).sessions.get(_context_id(authority, ref))
+        return pinned_tool_defs(row.tool_pin) if row is not None and row.tool_pin else []
+
+
 async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume: bool = False):
     """``local_session_info`` plus main's inventory, every read off the owner loop. The inventory is
     cached and single-flight (:func:`_cached_session_inventory`); a cache hit still overlays fresh
@@ -387,6 +398,11 @@ async def snapshot_info(authority, ref, *, live_reconnect: bool = False, resume:
                                                               serve_stale=resume)
     if from_cache:
         inventory.update(await asyncio.to_thread(volatile_inventory, cwd))
+    if agent is None and not inventory.get('tools'):
+        # No resident agent and no local launch policy (an API-server or messaging session between turns):
+        # the tools its pin says the next turn sends, not none.
+        if pinned := await asyncio.to_thread(_pinned_tools, authority, ref):
+            inventory = {**inventory, 'tools': _grouped(pinned)}
     if info.get('tool_count') is None:
         # A lazy session: the tools its first turn loads (the banner's own count).
         info['tool_count'] = sum(len(names) for names in (inventory.get('tools') or {}).values())

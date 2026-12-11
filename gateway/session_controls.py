@@ -748,6 +748,11 @@ class AuthorityConnection:
                 'scope': 'live'}
 
     async def _resume_local_info(self, ref, live, opening, *, live_reconnect: bool):
+        from gateway.session_local_inventory import snapshot_info
+        if live.source is not None and live.source.platform == Platform.API_SERVER:
+            # No frozen local policy to refresh or open, but a viewer still draws its banner from this
+            # inventory: without it a session an API client created reads "0 tools · 0 skills".
+            return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
         if live.source is None or live.source.platform != Platform.LOCAL:
             return {'desktop_protocol': CANONICAL_GATEWAY_PROTOCOL}
         from gateway.session_policy import policy_for_source, refresh_profile_hooks
@@ -756,7 +761,6 @@ class AuthorityConnection:
             await asyncio.to_thread(refresh_profile_hooks, policy)
         if opening is not None:
             opening.fire(policy, live.route)
-        from gateway.session_local_inventory import snapshot_info
         return await snapshot_info(self.authority, ref, live_reconnect=live_reconnect, resume=True)
 
     async def resume(self, ref, params):

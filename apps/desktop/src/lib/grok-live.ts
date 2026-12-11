@@ -55,8 +55,8 @@ const MIC_FRAME_SAMPLES = 1_600
 const PENDING_FRAME_LIMIT = 50
 const CONNECT_TIMEOUT_MS = 15_000
 const WS_OPEN = 1
-/** Spoken instantly when the model hands off without saying anything first. */
-const HANDOFF_ACK = 'On it.'
+/** A tool-call response whose transcript has fewer words than this did not acknowledge the hand-off. */
+const SPOKEN_ACK_MIN_WORDS = 2
 
 type ToolAction = NonNullable<VoiceLiveDelegationOptions['action']>
 
@@ -109,7 +109,11 @@ export class GrokLiveSession implements VoiceLiveTransport {
   private playContext: null | AudioContext = null
   private playHead = 0
   private readonly playing = new Set<AudioBufferSourceNode>()
-  private responseHadAudio = false
+  /** Assistant transcript of the response in progress (did the model speak before handing off?). */
+  private responseTranscript = ''
+  private responseActive = false
+  /** Sent once the response in progress is done: xAI refuses a second response while one runs. */
+  private readonly afterResponse: Array<() => void> = []
   sessionId: null | string = null
   activeDelegationId: null | string = null
 
@@ -227,13 +231,15 @@ export class GrokLiveSession implements VoiceLiveTransport {
     error: event => this.handlers.onError(errorText(event), false),
     'input_audio_buffer.speech_started': () => this.flushPlayback(),
     'response.audio.delta': event => this.onAudio(event),
-    'response.audio_transcript.delta': event => this.pushTranscript('assistant', event.delta),
+    'response.audio_transcript.delta': event => this.onAssistantTranscript(event.delta),
     'response.created': () => {
-      this.responseHadAudio = false
+      this.responseActive = true
+      this.responseTranscript = ''
     },
+    'response.done': () => this.onResponseDone(),
     'response.function_call_arguments.done': event => this.onToolCall(event),
     'response.output_audio.delta': event => this.onAudio(event),
-    'response.output_audio_transcript.delta': event => this.pushTranscript('assistant', event.delta),
+    'response.output_audio_transcript.delta': event => this.onAssistantTranscript(event.delta),
     'session.updated': () => this.onConfigured()
   }
 
@@ -293,6 +299,33 @@ export class GrokLiveSession implements VoiceLiveTransport {
     this.handlers.onTranscript?.(fragment)
   }
 
+  private onAssistantTranscript(delta: unknown): void {
+    if (typeof delta === 'string') {
+      this.responseTranscript += delta
+    }
+
+    this.pushTranscript('assistant', delta)
+  }
+
+  private onResponseDone(): void {
+    this.responseActive = false
+
+    for (const next of this.afterResponse.splice(0)) {
+      next()
+    }
+  }
+
+  /** Ask the model for a turn now, or once the response in progress is done. */
+  private requestResponse(): void {
+    const create = () => this.send({ type: 'response.create' })
+
+    if (this.responseActive) {
+      this.afterResponse.splice(0, this.afterResponse.length, create)
+    } else {
+      create()
+    }
+  }
+
   private onToolCall(event: GrokServerEvent): void {
     const tool = TOOL_ACTIONS[String(event.name ?? '')]
     const callId = String(event.call_id ?? '')
@@ -315,18 +348,16 @@ export class GrokLiveSession implements VoiceLiveTransport {
 
     if (tool.action === 'ask') {
       this.activeDelegationId = callId
+    } else if (tool.action === 'cancel') {
+      this.activeDelegationId = null
+    }
 
-      // The model handed off without a word: acknowledge instantly, no model turn.
-      if (!this.responseHadAudio) {
-        this.speakVerbatim(HANDOFF_ACK)
-      }
-    } else {
-      // A steer or a cancel gets a short spoken confirmation from the model itself.
-      if (tool.action === 'cancel') {
-        this.activeDelegationId = null
-      }
+    // The model often calls the tool without a word: give it a turn to restate the task
+    // ("I'll grab the top three from Hacker News."). A steer or a cancel always gets one, to confirm.
+    const spoke = this.responseTranscript.split(/\s+/).filter(Boolean).length >= SPOKEN_ACK_MIN_WORDS
 
-      this.send({ type: 'response.create' })
+    if (tool.action !== 'ask' || !spoke) {
+      this.requestResponse()
     }
 
     this.handlers.onDelegation(delegationId, this.contextWindow(), {
@@ -429,7 +460,6 @@ export class GrokLiveSession implements VoiceLiveTransport {
       return
     }
 
-    this.responseHadAudio = true
     this.playContext ??= new AudioContext({ sampleRate: OUTPUT_SAMPLE_RATE })
     const context = this.playContext
     const bytes = bytesFromBase64(b64)
@@ -510,7 +540,7 @@ export class GrokLiveSession implements VoiceLiveTransport {
 
     if (text) {
       this.systemNote(`[System] ${text}`)
-      this.send({ type: 'response.create' })
+      this.requestResponse()
     }
   }
 

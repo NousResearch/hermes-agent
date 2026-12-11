@@ -136,6 +136,29 @@ def test_every_engine_sends_the_shared_delegation_policy(keys, vendor, monkeypat
 
 
 @pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monkeypatch, engine):
+    """Grok Bot / ChatGPT voice parity: a hand-off is acknowledged by restating the task, the voice
+    keeps answering side questions and status asks (from Hermes' progress notes, never invented),
+    and steer/cancel are confirmed out loud. A "stay silent until the result" rule must not ship."""
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+
+    result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    body = vendor[engine]
+    sent = {
+        "gpt-live": lambda: body["session"]["instructions"],
+        "grok-live": lambda: result["session_update"]["session"]["instructions"],
+        "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+    }[engine]().lower()
+    assert "restates it" in sent and "never go silent" in sent
+    assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
+    assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
+    assert "updated, rome instead of paris" in sent and "cancelled." in sent
+    assert "stay silent until the result" not in sent
+
+
+@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
 def test_voice_instructions_reach_every_engine(keys, vendor, monkeypatch, engine):
     """``voice.instructions`` is the user's words for every voice conversation, so each live engine's
     persona carries them, ahead of that engine's own ``instructions``."""

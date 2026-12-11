@@ -156,11 +156,46 @@ describe('GrokLiveSession', () => {
       item: { call_id: 'call_1', output: JSON.stringify({ status: 'working' }), type: 'function_call_output' },
       type: 'conversation.item.create'
     })
-    // The model handed off without a word: an instant acknowledgement, no model turn.
-    expect(forced(socket)).toEqual(['On it.'])
-
     session.speak('call_1', 'You have two meetings tomorrow.')
-    expect(forced(socket)).toEqual(['On it.', 'You have two meetings tomorrow.'])
+    expect(forced(socket)).toEqual(['You have two meetings tomorrow.'])
+    session.close()
+  })
+
+  it('a silent hand-off gets a model turn to restate the task once the tool-call response is done', async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+    socket.receive({ type: 'response.created' })
+    socket.receive({
+      arguments: '{"request":"top three Hacker News stories"}',
+      call_id: 'call_1',
+      name: 'ask_hermes',
+      type: 'response.function_call_arguments.done'
+    })
+
+    // A second response while one is still running is refused by xAI: wait for response.done.
+    expect(creates()).toBe(0)
+    socket.receive({ type: 'response.done' })
+    expect(creates()).toBe(1)
+    // No canned line: the model says its own restating acknowledgement.
+    expect(forced(socket)).toEqual([])
+    session.close()
+  })
+
+  it('a hand-off the model already acknowledged out loud asks for no extra turn', async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    socket.receive({ type: 'response.created' })
+    socket.receive({ delta: "I'll grab the top three from Hacker News.", type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      arguments: '{"request":"top three Hacker News stories"}',
+      call_id: 'call_1',
+      name: 'ask_hermes',
+      type: 'response.function_call_arguments.done'
+    })
+    socket.receive({ type: 'response.done' })
+
+    expect(socket.sent.filter(event => event.type === 'response.create')).toHaveLength(0)
     session.close()
   })
 

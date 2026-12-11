@@ -159,14 +159,25 @@ def test_release_reuses_whole_ci_and_docker_before_publication():
         assert name not in jobs
     assert set(jobs["candidate-manifest"]["needs"]) == \
         {"admit", *candidate_calls, *smoke_calls}
-    for receipt, call, packaged, matrix in (
-            ("transitions-darwin-arm64", "candidates-darwin-arm64", "macos-packaged-arm64", "macos"),
-            ("transitions-win32", "candidates-win32-bundle", "windows-packaged", "windows")):
+    for receipt, call, packaged, matrix, planner in (
+            ("transitions-darwin-arm64", "candidates-darwin-arm64", "macos-packaged-arm64", "macos",
+             "transitions-darwin-arm64"),
+            # The Windows legs start from the published OLD at admit time (windows-baseline) and
+            # wait for transitions-win32's check run themselves before they read NEW.
+            ("transitions-win32", "candidates-win32-bundle", "windows-packaged", "windows", "windows-baseline")):
         assert jobs[receipt]["needs"] == ["admit", call]
         # The packaged leg names the claim commit, so it reads admit directly.
-        assert jobs[packaged]["needs"] == ["admit", receipt]
+        assert jobs[packaged]["needs"] == ["admit", planner]
         assert jobs[packaged]["strategy"]["matrix"] == \
-            "${{ fromJSON(needs." + receipt + ".outputs." + matrix + ") }}"
+            "${{ fromJSON(needs." + planner + ".outputs." + matrix + ") }}"
+    assert direct_needs(jobs, "windows-baseline") == ["admit"]
+    # The planner the Windows arm runs on, and the job that blocks a leg whose wait for NEW ran
+    # out, are both acceptance gates (stable.PACKAGED_BY excuses them when there is no OLD).
+    gated = next(step["run"] for step in jobs["acceptance"]["steps"] if "stable gate" in step.get("run", ""))
+    for name in ("windows-baseline", "windows-packaged-wait"):
+        assert name in jobs["acceptance"]["needs"] and f" {name}" in gated
+    assert jobs["windows-packaged-wait"]["needs"] == ["admit", "windows-baseline", "windows-packaged"]
+    assert jobs["windows-packaged"]["with"]["await-check"] == jobs["transitions-win32"]["name"]
     # B5: publish-docker starts when the docker tests pass; it does not wait
     # for the acceptance join. Neither does publish-bundles: it waits for the built, signed,
     # staged and smoked candidate, so the run turns publishable while the test callers run.
@@ -273,8 +284,8 @@ def test_a_canary_runs_every_stable_job_with_every_lane_and_differs_only_in_publ
     canary = lane_set.jobs_to_run(lane_set.CANARY, "canary")
     assert set(canary) <= set(jobs)
     upgrade = {job for job, needs in lane_set.JOB_LANES.items() if "upgrade" in needs}
-    assert upgrade == {"transitions-darwin-arm64", "transitions-win32",
-                       "macos-packaged-arm64", "windows-packaged"}
+    assert upgrade == {"transitions-darwin-arm64", "transitions-win32", "windows-baseline",
+                       "macos-packaged-arm64", "windows-packaged", "windows-packaged-wait"}
     termux_jobs = {"candidates-termux", "termux-checks"}
     stable_all = lane_set.jobs_to_run(lane_set.NAMES, "stable")
     policy_diff = {job for job, policies in lane_set.POLICY_JOBS.items()
@@ -861,7 +872,9 @@ def test_only_test_jobs_that_nothing_but_the_gates_consumes_are_waivable():
         assert jobs[job_id].get("name", job_id) == shown.name, job_id
         assert lane_set.JOB_LANES[job_id] & lane_set._TEST_LANES, job_id
         dependents = {name for name in jobs if job_id in direct_needs(jobs, name)}
-        assert dependents <= gates | {"track-canary-red"}, (job_id, dependents - gates)
+        # windows-packaged-wait only reads the legs' annotations, and runs always(): it turns a leg
+        # whose wait for NEW ran out into a blocking red, never consumes what a leg produced.
+        assert dependents <= gates | {"track-canary-red", "windows-packaged-wait"}, (job_id, dependents - gates)
 
 
 

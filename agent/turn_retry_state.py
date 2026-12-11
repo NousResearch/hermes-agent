@@ -62,6 +62,7 @@ class TurnRetryState:
     # The rung's retry went out at a level the route's 400 listed; and the drop after that was refused too.
     reasoning_clamp_visit: int | None = None
     reasoning_clamp_drop_visit: int | None = None
+    too_many_images_retry_attempted: bool = False
     oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False
 

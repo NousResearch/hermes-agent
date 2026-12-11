@@ -243,6 +243,28 @@ def _strip_request_images_and_retry(agent: Any, api_messages: Any) -> bool:
     return False
 
 
+def _recover_image_payload_rejection(
+    agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, api_messages: Any
+) -> bool:
+    """Corrupt-image and image-COUNT rejections: strip from the per-call copy only (history keeps
+    the images), retry. Corrupt bytes lose every image; a count ceiling is learned per route and only
+    the oldest images go, on this attempt and on every later request (``agent.image_count_limit``)."""
+    if classified.reason == FailoverReason.image_corrupt:
+        if _strip_request_images_and_retry(agent, api_messages):
+            return True
+        logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
+    elif classified.reason == FailoverReason.too_many_images and not _retry.too_many_images_retry_attempted:
+        _retry.too_many_images_retry_attempted = True
+        from agent.image_count_limit import learn_image_count_limit
+
+        removed, limit = learn_image_count_limit(agent, api_error, api_messages)
+        if removed:
+            _vlines(agent, f"📐 Provider accepts at most {limit} images per request — omitted {removed} older image(s) and retrying...")
+            return True
+        logger.info("too-many-images recovery: nothing older to retire; surfacing original error.")
+    return False
+
+
 def recover_before_classification(
     agent: Any, api_error: Exception, *, messages: list[dict[str, Any]], api_messages: Any,
     api_kwargs: Any, active_system_prompt: Any,
@@ -782,11 +804,8 @@ def recover_after_classification(
     if classified.reason == FailoverReason.reasoning_mandatory and _recover_reasoning_rejection(agent, api_error, _retry):
         return True, recovered_with_pool
 
-    # Provider rejected the image bytes: strip image parts from the per-call copy only (history keeps them).
-    if classified.reason == FailoverReason.image_corrupt:
-        if _strip_request_images_and_retry(agent, api_messages):
-            return True, recovered_with_pool
-        logger.info("image-corrupt recovery: no image parts found to strip; surfacing original error.")
+    if _recover_image_payload_rejection(agent, api_error, classified, _retry, api_messages):
+        return True, recovered_with_pool
 
     # Anthropic OAuth subscription rejected the 1M-context beta: disable it for this
     # session, rebuild the client, retry once. Reactive so capable subscriptions keep 1M.

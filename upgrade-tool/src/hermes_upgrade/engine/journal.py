@@ -53,6 +53,8 @@ class Journal:
         r = dict(seq=seq, ts=datetime.now(UTC).isoformat(), txn=txn, type=kind, data=data)
         r['crc'] = zlib.crc32(canonical(r))
         with self.path.open('a+b') as f:
+            if not self.records and os.name != 'nt':
+                os.fchmod(f.fileno(), 0o600)
             f.truncate(self.end)
             line = canonical(r) + b'\n'
             f.write(line)

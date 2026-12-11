@@ -9,9 +9,9 @@ from uuid import uuid4
 from hermes_upgrade.engine.api import Owed, UpgradeError
 from hermes_upgrade.engine.home import Installation
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.engine.staging import Image, Operation, destination, origin
-from hermes_upgrade.engine.txn import cleanup_stage, complete, matches, present, stamp
-from hermes_upgrade.lib.fsx import fsync_dir, private_directory, remove_tree, replace
+from hermes_upgrade.engine.staging import Image, ModeChange, Operation, destination, origin
+from hermes_upgrade.engine.txn import check_mode, cleanup_stage, complete, matches, present, stamp
+from hermes_upgrade.lib.fsx import chmod_durable, fsync_dir, private_directory, remove_tree, replace
 
 type Outcome = Literal['rolled-back', 'completed']
 
@@ -54,10 +54,15 @@ class History:
                     self.begin[t] = d
                     self.pending = t
                 case 'COMMIT_INTENT':
-                    self.intents[t] = d['operations']
+                    self.intents[t] = list(d['operations'])
                     self.owed[t] = tuple(Owed(**o) for o in d['owed']) if 'owed' in d else None
                 case 'OP_DONE':
                     self.done.setdefault(t, set()).add(d['index'])
+                    if 'ino' in d:
+                        op = self.intents[t][d['index']].copy()
+                        if 'change' in op:
+                            op['change'] = dict(op['change'], dev=d['dev'], ino=d['ino'])
+                            self.intents[t][d['index']] = op
                 case 'TXN_COMMITTED':
                     self.active.append(t)
                     self.pending = None
@@ -84,6 +89,22 @@ class History:
         return [op for t in self.active for op in self.intents[t]]
 
 
+def mode_targets(ops: Sequence[Operation]) -> dict[Path, ModeChange]:
+    """Only surviving chmod identities guard rollback; renames carry them along."""
+    targets: dict[Path, ModeChange] = {}
+    for op in ops:
+        p = Path(op['path'])
+        if op['kind'] == 'MOVE':
+            dst = destination(op)
+            targets = {dst / q.relative_to(p) if q.is_relative_to(p) else q: v
+                       for q, v in targets.items()}
+        elif op['kind'] in ('DELETE', 'REPLACE'):
+            targets = {q: v for q, v in targets.items() if not q.is_relative_to(p)}
+        if 'change' in op:
+            targets[p] = op['change']
+    return targets
+
+
 def maintain(installation: Installation, journal: Journal) -> None:
     """Replay post-commit housekeeping: retain only first pre-images, then discard disposable stages."""
     h = History(journal)
@@ -107,13 +128,23 @@ def maintain(installation: Installation, journal: Journal) -> None:
 def inverse(op: Operation) -> None:
     """Idempotently undo an applied or half-applied operation; consume retained pre-images last."""
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
-    private_directory(backup.parent, create=False)
-    private_directory(stage.parent)
     kind = op['kind']
     targets = [path, destination(op)] if kind == 'MOVE' else [path]
     for target in targets:
         if target.parent.resolve() != target.parent:
             raise ChangedPathError(f'restore refused through redirected parent: {target.parent}')
+    if kind == 'CHMOD':
+        # A pruned replacement can leave no intermediate inode to chmod. The older
+        # REPLACE/MOVE will restore the retained original, with its own permissions.
+        if 'change' not in op:
+            raise UpgradeError(f'missing chmod metadata: {path}')
+        if present(path):
+            if path.is_symlink() or not (path.is_file() or path.is_dir()):
+                raise ChangedPathError(f'unsafe chmod target: {path}')
+            chmod_durable(path, op['change']['before'])
+        return
+    private_directory(backup.parent, create=False)
+    private_directory(stage.parent)
     if kind == 'MOVE':
         dst = destination(op)
         if present(backup) and present(dst) and not present(path) and stamp(dst) == stamp(backup):
@@ -211,6 +242,9 @@ def rollback_locked(journal: Journal, force: bool) -> None:
     if not h.active:
         return
     if not force:
+        for path, change in mode_targets(h.baseline_ops()).items():
+            if not check_mode(path, change):
+                raise ChangedPathError(f'path changed since upgrade: {path}')
         for p, expected in h.written.items():
             if not matches(Path(p), expected):
                 raise ChangedPathError(f'path changed since upgrade: {p}')

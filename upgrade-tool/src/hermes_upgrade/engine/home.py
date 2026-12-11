@@ -185,17 +185,33 @@ class View:
             st = None
         if st is None or q is None:
             if self.overlay and self.overlay.is_dir(logical):
-                return EntryInfo('dir', None, None, None, None, None, None, None, None, None, None, None)
+                mode = self.overlay.mode(logical, 0o700) if os.name != 'nt' else None
+                return EntryInfo('dir', mode, None, None, None, None, None, None, None, None, None, None)
             return None
         m = st.st_mode
         kind = ('dir' if stat.S_ISDIR(m) else 'file' if stat.S_ISREG(m) else
                 'symlink' if stat.S_ISLNK(m) else 'other')
         unix = os.name != 'nt'
-        return EntryInfo(kind, stat.S_IMODE(m) if unix else None, st.st_uid if unix else None,
+        mode = self.overlay.mode(logical, stat.S_IMODE(m)) if self.overlay else stat.S_IMODE(m)
+        return EntryInfo(kind, mode if unix else None, st.st_uid if unix else None,
                          st.st_gid if unix else None, st.st_dev, st.st_ino or None, st.st_nlink or None,
                          st.st_size, st.st_mtime_ns, st.st_ctime_ns if unix else None,
                          os.readlink(q) if kind == 'symlink' else None,  # noqa: PTH115 -- literal link text
                          st.st_uid == os.geteuid() if unix else None)
+
+    def chmod(self, rel: str, mode: int) -> None:
+        if self.readonly or self.overlay is None:
+            raise ReadOnlyViewError(self.id)
+        target = self._resolve(rel)
+        if target == target.parent:
+            raise ValueError('cannot chmod filesystem root')
+        entry = self.info(rel)
+        if entry is None:
+            raise FileNotFoundError(rel)
+        if entry.kind not in ('dir', 'file'):
+            raise ValueError(f'not a file or directory: {rel}')
+        if os.name != 'nt':
+            self.overlay.chmod(target, self.home, stat.S_IMODE(mode), entry)
 
     def mkdir(self, rel: str, *, mode: int = 0o700, exist_ok: bool = False) -> None:
         overlay, target = self._write(rel, leaf=False)

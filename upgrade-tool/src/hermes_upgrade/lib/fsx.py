@@ -8,6 +8,25 @@ import sys
 from pathlib import Path
 
 
+def chmod_durable(path: Path, mode: int) -> None:
+    """Keep the descriptor open across a change that may revoke our own read access."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except PermissionError:
+        # An owner may change permissions even when unable to open the entry.
+        path.chmod(mode, follow_symlinks=False)
+        if not os.access(path, os.R_OK):
+            fsync_dir(path.parent)
+            return
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        if stat.S_IMODE(os.fstat(fd).st_mode) != mode:
+            os.fchmod(fd, mode)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def fsync_file(path: Path) -> None:
     """Flush data; Windows cannot flush read-only handles or open a read-only file for write."""
     try:
@@ -30,12 +49,30 @@ def fsync_dir(path: Path) -> None:
             os.close(fd)
 
 
+def create_private_file(path: Path) -> None:
+    """Set exact owner permissions even under a umask masking owner bits."""
+    path.touch(mode=0o600, exist_ok=False)
+    if os.name != 'nt':
+        path.chmod(0o600)
+
+
+def _mkdir_private(path: Path) -> None:
+    try:
+        path.mkdir(mode=0o700)
+    except FileExistsError:
+        if not path.is_dir():
+            raise
+    else:
+        if os.name != 'nt':
+            path.chmod(0o700)
+        fsync_dir(path.parent)
+
+
 def mkdir(path: Path) -> None:
     """Durably create each missing ancestor, private to the current user."""
     if not path.is_dir():
         mkdir(path.parent)
-        path.mkdir(mode=0o700, exist_ok=True)
-        fsync_dir(path.parent)
+        _mkdir_private(path)
 
 
 def private_directory(path: Path, *, create: bool = True) -> None:
@@ -50,8 +87,7 @@ def private_directory(path: Path, *, create: bool = True) -> None:
         except FileNotFoundError:
             if not create:
                 return
-            part.mkdir(mode=0o700, exist_ok=True)
-            fsync_dir(part.parent)
+            _mkdir_private(part)
             st = part.lstat()
         if not stat.S_ISDIR(st.st_mode) or (os.name != 'nt' and (
             st.st_uid != os.geteuid() or st.st_mode & 0o077

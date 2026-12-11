@@ -12,7 +12,7 @@ from hermes_upgrade.engine.journal import InstallationJournal, Journal
 from hermes_upgrade.engine.lock import installation_lock
 from hermes_upgrade.engine.recovery import History, maintain, recover_locked, rollback_locked
 from hermes_upgrade.engine.txn import execute
-from hermes_upgrade.lib.fsx import fsync_file, replace
+from hermes_upgrade.lib.fsx import create_private_file, fsync_file, replace
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,6 +59,8 @@ def _summary(journal: Journal) -> None:
     p = work / 'state.json'
     if not p.exists() or p.read_bytes() != payload.encode():
         tmp = work / 'state.new'
+        tmp.unlink(missing_ok=True)
+        create_private_file(tmp)
         tmp.write_bytes(payload.encode())
         fsync_file(tmp)
         replace(tmp, p)

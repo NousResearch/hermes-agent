@@ -177,6 +177,12 @@ def bundle(c):
     c.home.writable(".env").chmod(0o600)
     c.home.mkdir("implicit/empty", mode=0o750)
     c.home.copy_text("src", "implicit/empty/bad.json", encoding="utf-8-sig", newline="\n")
+    db = c.home.store("cron/executions.db")
+    assert db.execute("pragma journal_mode=wal").fetchone() == ("wal",)
+    db.executescript("pragma user_version=9; create table executions(id integer primary key);")
+    c.home.chmod("cron/executions.db", 0o640)
+    c.home.chmod("src", 0o600)
+    c.home.chmod("", 0o750)
     c.owe("row", "first add 7")
 
 
@@ -184,6 +190,9 @@ def seed(root):
     (root / ".env").write_bytes(b"sensitive-data")
     (root / ".env").chmod(0o644)
     (root / "src").write_bytes(b"bad\r\n")
+    if os.name != "nt":
+        root.chmod(0o700)
+        (root / "src").chmod(0o644)
 
 
 def invoke_crash(root, command, cut, when):
@@ -195,7 +204,7 @@ def invoke_crash(root, command, cut, when):
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 @pytest.mark.parametrize("undo", [False, True])
-@pytest.mark.parametrize("cut", range(4))
+@pytest.mark.parametrize("cut", range(7))  # five renames and two metadata operations
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_rename_boundaries(tmp_path, undo, cut, when):
     seed(tmp_path)
@@ -209,14 +218,38 @@ def test_rename_boundaries(tmp_path, undo, cut, when):
         assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
         assert (tmp_path / "implicit/empty").stat().st_mode & 0o777 == 0o750
         assert (tmp_path / "implicit/empty/bad.json").read_bytes() == b"bad\n"
+        assert tmp_path.stat().st_mode & 0o777 == 0o750
+        assert (tmp_path / "src").stat().st_mode & 0o777 == 0o600
+        store = tmp_path / "cron/executions.db"
+        assert list(store.parent.iterdir()) == [store]
+        assert store.stat().st_mode & 0o777 == 0o640
+        assert store.read_bytes()[18:20] == b"\x02\x02"  # WAL read and write versions
+        with closing(sqlite3.connect(store.as_uri() + "?immutable=1", uri=True)) as db:
+            assert db.execute("pragma user_version").fetchone() == (9,)
+            assert db.execute("select id from executions").fetchall() == []
         assert result.owed == (Owed("0.22.0__0.22.2", "root", "row", "first add 7"),)
         assert reporter.events[-1][1][-1] == result.owed
         rollback(installation, reporter=Reporter())
     else:
         assert result.owed == ()
     assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o644
-    assert not (tmp_path / "implicit").exists()
+    assert not (tmp_path / "implicit").exists() and not (tmp_path / "cron").exists()
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "src").stat().st_mode & 0o777 == 0o644
     assert b"sensitive-data" not in (tmp_path / ".upgrade/journal.jsonl").read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("when", ["before", "after"])
+@pytest.mark.parametrize("cut", [5, 6])
+def test_abandon_chmod(tmp_path, when, cut):
+    seed(tmp_path)
+    invoke_crash(tmp_path, "commit", cut, when)
+    recover(discover(tmp_path), rollback=True, reporter=Reporter())
+    assert tmp_path.stat().st_mode & 0o777 == 0o700
+    assert (tmp_path / "src").stat().st_mode & 0o777 == 0o644
+    assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o644
+    assert not (tmp_path / "implicit").exists() and not (tmp_path / "cron").exists()
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
@@ -397,12 +430,16 @@ if __name__ == "__main__":
         global calls
         if calls == int(cut) and when == "before":
             os._exit(70)
-        rename(a, b)
+        if isinstance(b, int):
+            fsx.chmod_durable(a, b)
+        else:
+            rename(a, b)
         if calls == int(cut) and when == "after":
             os._exit(70)
         calls += 1
 
     module.replace = interrupt
+    module.chmod_durable = interrupt
     if command == "commit":
         apply_to(Path(root), bundle)
     else:

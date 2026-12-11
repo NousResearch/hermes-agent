@@ -8,12 +8,18 @@ from contextlib import closing
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
-from hermes_upgrade.engine.api import UpgradeError, VerificationError
+from hermes_upgrade.engine.api import EntryInfo, UpgradeError, VerificationError
 from hermes_upgrade.engine.home import SIDECARS, Home, Installation
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.lib.fsx import copy_file, existing_parent, private_directory, same_filesystem
+from hermes_upgrade.lib.fsx import (
+    copy_file,
+    create_private_file,
+    existing_parent,
+    private_directory,
+    same_filesystem,
+)
 
-type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE']
+type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE', 'CHMOD']
 
 
 class Image(TypedDict):
@@ -21,6 +27,14 @@ class Image(TypedDict):
     sha256: str
     kind: NotRequired[str]
     mode: NotRequired[int]
+
+
+class ModeChange(TypedDict):
+    before: int
+    after: int
+    dev: int | None
+    ino: int | None
+    directory: bool
 
 
 class Operation(TypedDict):
@@ -41,6 +55,7 @@ class Operation(TypedDict):
     keep_move: NotRequired[bool]
     pruned: NotRequired[bool]
     force: NotRequired[bool]
+    change: NotRequired[ModeChange]
 
 
 def destination(op: Operation) -> Path:
@@ -53,6 +68,8 @@ def destination(op: Operation) -> Path:
 def origin(p: Path, ops: Sequence[Operation]) -> Path | None:
     """Trace moves back to a baseline identity; None means the pre-image is already covered."""
     for op in reversed(ops):
+        if op['kind'] == 'CHMOD':  # Metadata alone cannot supply a content pre-image.
+            continue
         a = Path(op['path'])
         if op['kind'] == 'MOVE' and p.is_relative_to(b := destination(op)):
             if op.get('keep_move'):
@@ -75,6 +92,8 @@ class Overlay:
         self.journal = journal
         self.txn = txn
         self.ops: list[Operation] = []
+        self.modes: dict[Path, tuple[Home, ModeChange]] = {}
+        self.chmod_stages: set[Path] = set()
         # Physical pre-images, including files reached through an earlier overlay MOVE.
         self.stages: dict[Path, Path | None] = {}
         self.directories: set[Path] = set()
@@ -83,6 +102,33 @@ class Overlay:
         self.replacements: dict[Path, Path] = {}
         self.stores: set[Path] = set()
         self.connections: dict[Path, sqlite3.Connection] = {}
+
+    def mode(self, p: Path, default: int) -> int:
+        return self.modes[p][1]['after'] if p in self.modes else default
+
+    def chmod(self, p: Path, home: Home, mode: int, entry: EntryInfo) -> None:
+        physical = self.lookup(p)
+        if physical in self.stages:
+            assert physical is not None
+            physical.chmod(mode)
+            self.chmod_stages.add(physical)
+            return
+        assert entry.mode is not None
+        if p not in self.modes:
+            self.modes[p] = home, ModeChange(before=entry.mode, after=mode, dev=entry.dev,
+                                             ino=entry.ino, directory=entry.kind == 'dir')
+        change = self.modes[p][1]
+        change['after'] = mode
+        if change['before'] == mode:
+            del self.modes[p]
+
+    def seal_modes(self) -> None:
+        # Structural edits have settled. Tighten parents last; undo opens them first.
+        for p in sorted(self.modes, key=lambda p: len(p.parts), reverse=True):
+            home, change = self.modes[p]
+            op = self._op('CHMOD', p, home)
+            op['change'] = change
+            self.ops.append(op)
 
     def lookup(self, p: Path) -> Path | None:
         """Translate a virtual entry through pending renames, writes and tombstones."""
@@ -144,7 +190,8 @@ class Overlay:
         """Allocate unique replay slots on the same filesystem as the real directory entry."""
         base = self.work / f'txn-{self.txn}'
         device_path = p.parent if p.is_symlink() else p
-        if not p.is_relative_to(self.work.parent) or not same_filesystem(self.work, device_path):
+        if kind != 'CHMOD' and (not p.is_relative_to(self.work.parent)
+                                or not same_filesystem(self.work, device_path)):
             if not same_filesystem(device_path, p.parent):
                 raise UpgradeError(f'cannot rename a mount point: {p}')
             base = existing_parent(p.parent) / f'.hermes-upgrade-{self.txn}'
@@ -195,6 +242,9 @@ class Overlay:
                 raise IsADirectoryError(p)
             copy_file(q, s)
             self.replacements[q] = s
+            if p in self.modes:
+                s.chmod(self.modes.pop(p)[1]['after'])
+                self.chmod_stages.add(s)
         elif directory_mode is not None:
             s.mkdir(mode=directory_mode)
             if os.name != 'nt':
@@ -203,7 +253,7 @@ class Overlay:
             copy_file(copy_from, s)
             self.verbatim.add(s)
         else:
-            s.touch(mode=0o600)
+            create_private_file(s)
         self.ops.append(op)
         self.stages[s] = q if exists else None
         return s
@@ -215,7 +265,9 @@ class Overlay:
             raise IsADirectoryError(src)
         if source is None or not source.is_file():
             raise FileNotFoundError(src)
-        self.stage(dst, home, create=True, copy_from=source)
+        stage = self.stage(dst, home, create=True, copy_from=source)
+        if src in self.modes:
+            stage.chmod(self.modes[src][1]['after'])
 
     def copy_text(self, src: Path, dst: Path, home: Home, encoding: str, newline: str) -> None:
         source = self.lookup(src)
@@ -245,6 +297,7 @@ class Overlay:
         if not self._exists(p):
             raise FileNotFoundError(p)
         self.ops.append(self._op('DELETE', p, home))
+        self.modes = {q: v for q, v in self.modes.items() if not q.is_relative_to(p)}
 
     def move(self, a: Path, b: Path, home: Home) -> None:
         """Schedule an atomic entry rename without following a leaf link."""
@@ -255,6 +308,8 @@ class Overlay:
         if b.is_relative_to(a) or not same_filesystem(a.parent, b.parent):
             raise UpgradeError(f'invalid MOVE: {a} -> {b}')
         self.ops.append(self._op('MOVE', a, home, b))
+        self.modes = {b / q.relative_to(a) if q.is_relative_to(a) else q: v
+                      for q, v in self.modes.items()}
 
     def store(self, p: Path, home: Home) -> sqlite3.Connection:
         """Let SQLite recover all sidecars on a private copy; tombstone original sidecars together."""

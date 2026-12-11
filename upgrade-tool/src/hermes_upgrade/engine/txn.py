@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Callable, Collection, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass
@@ -27,10 +28,11 @@ from hermes_upgrade.engine.api import (
 )
 from hermes_upgrade.engine.home import Installation, View, reader
 from hermes_upgrade.engine.journal import Journal, canonical
-from hermes_upgrade.engine.staging import Image, Operation, Overlay, destination, origin
+from hermes_upgrade.engine.staging import Image, ModeChange, Operation, Overlay, destination, origin
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib import yamlio
 from hermes_upgrade.lib.fsx import (
+    chmod_durable,
     copy_file,
     copy_tree,
     fsync_dir,
@@ -97,10 +99,31 @@ def save_move(path: Path, backup: Path) -> None:
     replace(tmp, backup)
 
 
+def check_mode(path: Path, change: ModeChange, *, pending: bool = False) -> bool:
+    """Check only the inode we touched, never hash a directory containing the live journal."""
+    try:
+        st = path.lstat()
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    mode = stat.S_IMODE(st.st_mode)
+    expected_kind = stat.S_ISDIR if change['directory'] else stat.S_ISREG
+    return (expected_kind(st.st_mode)
+            and (change['ino'] is None or (st.st_dev, st.st_ino) == (change['dev'], change['ino']))
+            and (mode == change['after'] or (pending and mode == change['before'])))
+
+
 def forward(op: Operation, index: int, *, replay: bool = True) -> None:
     """Idempotently complete a commit rename, including a REPLACE interrupted after its backup."""
     kind = op['kind']
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
+    if kind == 'CHMOD':
+        if 'change' not in op:
+            raise UpgradeError(f'missing chmod metadata: {path}')
+        if path.parent.resolve() != path.parent or not check_mode(path, op['change'], pending=True):
+            raise UpgradeError(f'changed chmod target: {path}')
+        chmod_durable(path, op['change']['after'])
+        crash_op(index)
+        return
     private_directory(stage.parent, create=False)
     private_directory(backup.parent, create=kind != 'CREATE')
     if kind in ('CREATE', 'REPLACE'):
@@ -152,7 +175,12 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
                 images[path] = op['image']
         if i not in done:
             forward(op, i, replay=replay)
-            journal.append(txn, 'OP_DONE', {'index': i})
+            done_data = {'index': i}
+            if 'change' in op and op['change']['ino'] is None:
+                # An implicit parent first acquires its identity during commit.
+                st = path.lstat()
+                done_data.update(dev=st.st_dev, ino=st.st_ino)
+            journal.append(txn, 'OP_DONE', done_data)
     known: dict[Path, Image] = {}
     for path, image in images.items():
         if image.get('kind') == 'dir':
@@ -166,9 +194,16 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
                 raise UpgradeError(f'installed commit image changed: {path}')
             if os.name == 'nt' or 'mode' in image:
                 known[path] = image
-    paths = {op['path'] for op in ops} | {op['dst'] for op in ops if 'dst' in op}
+    paths = {op['path'] for op in ops if op['kind'] != 'CHMOD'}
+    paths.update(op['dst'] for op in ops if 'dst' in op)
+    for op in ops:
+        if op['kind'] == 'CHMOD' and ('change' not in op or not check_mode(Path(op['path']), op['change'])):
+            raise UpgradeError(f'installed mode changed: {op["path"]}')
     paths.update(p for op in ops for p in op['parents'])
     changed = tuple(Path(q) for q in paths)
+    # Refresh content stamps for previously written entries and their ancestors only.
+    paths.update(p for p in watched if any(op['kind'] == 'CHMOD' and Path(op['path']).is_relative_to(p)
+                                          for op in ops))
     paths.update(p for p in watched if any(q.is_relative_to(p) or Path(p).is_relative_to(q) for q in changed))
     journal.append(txn, 'TXN_COMMITTED', {'written': {p: stamp(Path(p), known) for p in sorted(paths)}})
 
@@ -304,6 +339,13 @@ def verify(overlay: Overlay) -> None:
                 if image is None:
                     raise VerificationError(f'missing stage: {op["rel"]}')
                 op['image'] = image
+                stage = Path(op['stage'])
+                if stage in overlay.chmod_stages:
+                    st = stage.stat()
+                    mode = stat.S_IMODE(st.st_mode)
+                    # No inverse chmod: the rename itself restores the original inode.
+                    op['change'] = ModeChange(before=mode, after=mode, dev=st.st_dev,
+                                              ino=st.st_ino, directory=stage in overlay.directories)
     except UpgradeError:
         raise
     except Exception as exc:
@@ -409,6 +451,7 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
             view.close()
         overlay.close(checkpoint=True)
         verify(overlay)
+        overlay.seal_modes()
         bases = {overlay.work, *(Path(op['base']) for op in (*watched.baseline_ops(), *overlay.ops))}
         for op in overlay.ops:
             if op['kind'] in ('DELETE', 'MOVE') and any(b.is_relative_to(op['path']) for b in bases):

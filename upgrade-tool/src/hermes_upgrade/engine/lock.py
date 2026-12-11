@@ -25,6 +25,8 @@ def installation_lock(root: Path, *, create: bool = True) -> Iterator[None]:
         yield
         return
     with p.open('a+b' if create else 'rb') as f:
+        if create and os.name != 'nt':
+            os.fchmod(f.fileno(), 0o600)
         try:
             if os.name == 'nt':
                 import msvcrt

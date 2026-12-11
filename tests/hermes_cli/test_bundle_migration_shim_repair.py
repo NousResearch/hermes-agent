@@ -107,6 +107,116 @@ def test_dangling_posix_source_link_is_removed_but_healthy_one_kept(env):
     assert not (local_bin / "hermes").is_symlink() and (local_bin / "hermes-acp").is_symlink()
 
 
+def _link(local_bin: Path, name: str, target: Path) -> Path:
+    local_bin.mkdir(parents=True, exist_ok=True)
+    os.symlink(target, local_bin / name)
+    return local_bin / name
+
+
+def _inspect_linux(tmp_path: Path, home: Path, monkeypatch):
+    import hermes_cli.bundle_migration.inspect as inspect_mod
+    import hermes_cli.bundle_migration.launchers as launchers_mod
+    from hermes_cli.bundle_migration.inspect import inspect_source_install
+
+    original = launchers_mod._candidate_shim_paths
+    monkeypatch.setattr(
+        inspect_mod, "_candidate_shim_paths", lambda h, p: [c for c in original(h, p) if str(c).startswith(str(tmp_path))]
+    )
+    bundle = tmp_path / "Applications" / "Hermes Agent.app" / "Contents" / "Resources" / "agent-payload" / "hermes-agent"
+    bundle = bundle if bundle.is_dir() else _fake_bundle_root(tmp_path)
+    return inspect_source_install(home, running_bundle_root=bundle, platform="linux").to_dict()
+
+
+@pytest.mark.parametrize("case", ["active_unrelated_root_missing_venv", "missing_unrelated_root", "retained_checkout"])
+def test_unmanaged_or_retained_targets_are_never_repaired(case, env, monkeypatch):
+    tmp_path, fake_home, home = env
+    if case == "active_unrelated_root_missing_venv":
+        root = tmp_path / "project"
+        (root / "src").mkdir(parents=True)  # the project is real and in use; only its venv launcher is gone
+    elif case == "missing_unrelated_root":
+        root = tmp_path / "gone-project"
+    else:
+        root = home / "hermes-agent"
+        root.mkdir()  # the managed checkout was kept, so its launcher is not ours to remove
+    shim = _link(fake_home / ".local" / "bin", "hermes", root / "venv" / "bin" / "hermes")
+
+    report = _inspect_linux(tmp_path, home, monkeypatch)
+    assert str(shim) in report["dangling_shims"] and report["repairable_shims"] == []
+    result = _repair(home, "linux")
+    assert result.ok is True and result.status == "nothing_to_migrate"
+    assert shim.is_symlink() and os.readlink(shim) == str(root / "venv" / "bin" / "hermes")
+
+
+def test_managed_missing_target_is_reported_repairable_and_removed(env, monkeypatch):
+    tmp_path, fake_home, home = env
+    shim = _link(fake_home / ".local" / "bin", "hermes", home / "hermes-agent" / "venv" / "bin" / "hermes")
+    report = _inspect_linux(tmp_path, home, monkeypatch)
+    assert report["repairable_shims"] == [str(shim)] and str(shim) in report["dangling_shims"]
+    result = _repair(home, "linux")
+    assert result.ok is True and result.removed_shims == (str(shim),) and not shim.is_symlink()
+    assert _inspect_linux(tmp_path, home, monkeypatch)["repairable_shims"] == []
+
+
+def test_ownership_requires_own_user_folder(env, tmp_path):
+    from hermes_cli.bundle_migration.launchers import is_repairable_managed_shim
+
+    _, fake_home, home = env
+    target = home / "hermes-agent" / "venv" / "bin" / "hermes"
+    system_like = _link(tmp_path / "usr-local-bin", "hermes", target)
+    assert is_repairable_managed_shim(system_like, home, "linux") is False
+    # ~/.local/bin that resolves into another home is not this user's folder.
+    other_bin = tmp_path / "otherhome" / ".local" / "bin"
+    _link(other_bin, "hermes", target)
+    (fake_home / ".local").mkdir()
+    os.symlink(other_bin, fake_home / ".local" / "bin")
+    assert is_repairable_managed_shim(fake_home / ".local" / "bin" / "hermes", home, "linux") is False
+    assert _repair(home, "linux").status == "nothing_to_migrate"
+    assert (other_bin / "hermes").is_symlink()
+
+
+def test_unlink_revalidates_ownership(env):
+    from hermes_cli.bundle_migration.shim_repair import _unlink_stale_shim
+
+    _, fake_home, home = env
+    shim = _link(fake_home / ".local" / "bin", "hermes", home / "hermes-agent" / "venv" / "bin" / "hermes")
+    (home / "hermes-agent").mkdir()  # the checkout came back after the scan
+    assert _unlink_stale_shim(shim, "linux", home) is None
+    assert shim.is_symlink()
+
+
+def test_unavailable_secondary_cli_does_not_block_main_cli(env):
+    _, fake_home, home = env
+    local_bin = fake_home / ".local" / "bin"
+    venv_bin = home / "hermes-agent" / "venv" / "bin"
+    main = _link(local_bin, "hermes", venv_bin / "hermes")
+    acp = _link(local_bin, "hermes-acp", venv_bin / "hermes-acp")
+
+    result = _repair(home, "linux", lambda _p, s: "no acp launcher" if s.name == "hermes-acp" else None)
+    assert result.ok is False and result.status == "failed"
+    assert result.removed_shims == (str(main),) and not main.is_symlink() and acp.is_symlink()
+    assert str(acp) in (result.error or "") and "no acp launcher" in (result.error or "")
+
+
+def test_renamed_exe_never_overwrites_an_earlier_backup(env, monkeypatch):
+    import hermes_cli.bundle_migration.shim_repair as repair_mod
+
+    _, _, home = env
+    exe = home / "bin" / "hermes.exe"
+    exe.parent.mkdir()
+    exe.write_bytes(b"stale")
+    earlier = exe.with_name(f"hermes.exe.migrated.{os.getpid()}")
+    earlier.write_bytes(b"earlier")
+    monkeypatch.setattr(repair_mod, "is_repairable_managed_shim", lambda s, _h, _p: s == exe and s.exists())
+    real_unlink = Path.unlink
+    monkeypatch.setattr(
+        Path, "unlink", lambda path, *a, **kw: (_ for _ in ()).throw(PermissionError("in use")) if path == exe else real_unlink(path, *a, **kw)
+    )
+    result = _repair(home, "win32")
+    assert result.ok is True and not exe.exists()
+    assert earlier.read_bytes() == b"earlier"
+    assert exe.with_name(f"hermes.exe.migrated.{os.getpid()}.1").read_bytes() == b"stale"
+
+
 def test_unproven_bundled_cli_fails_closed_and_keeps_launcher(env):
     _, _, home = env
     shim = _win_cmd(home, "hermes.cmd", home / "hermes-agent")

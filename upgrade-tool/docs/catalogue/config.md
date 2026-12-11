@@ -14,6 +14,8 @@
 
 Provenance shorthand in this file: `C=hermes_cli/config.py`, `M=hermes_cli/config_migrations.py`, `B=hermes_cli/config_backups.py`, `V=hermes_cli/config_version_stamp.py`, `U=hermes_cli/update_cmd_config.py`, `Z=v1.0.2`. A release in a citation expands to its exact `git_tag` in `upgrade-tool/src/hermes_upgrade/__init__.py:8–40`. Contrary to a common description, **the floor tag already has a separate `config_migrations.py`**; `config.py` owns its caller and final stamp. All scopes below are each-home unless noted.
 
+`gateway.json`: immutable legacy gateway fallback consulted on specific reads; see gateway §1, not a second YAML migration (`v2026.8.3:gateway/config.py:1256–1270`; `v1.0.2:gateway/config_loader.py:729`).
+
 ## 2. Floor
 
 `v2026.8.3:hermes_cli/config_defaults.py:3125`: stamp **33**. Inspect the raw YAML, not `load_config()` (which supplies the target defaults). An explicit integer stamp below 33 is below tool floor; Hermes's own floor is **12**, not 33. Absent file is current/current to the version reader. Empty file / null document / existing mapping with no stamp may be a fresh or hand-authored floor-compatible installation: **not** affirmative evidence of pre-floor data. Explicit malformed/bool/null is different from no key: coercion rejects bool, otherwise `max(int(value),0)` with TypeError/ValueError → 0. Reject/report ambiguous explicit bad input rather than asserting it proves a historical release. Malformed YAML can return current/current on tolerant status, never use that as a release marker. `v2026.8.3:C:1780–1843; M:43–54,647–685`. No lower-bound test from names, timestamps or bytes of backups, dotenv, SOUL, or existence of a profile; 0.20.0 can leave them unsettled. Both floor specs: `0.20.0__0.20.1.files.md:L153–159`, `0.20.0__0.20.1.stores.md:L174–182`.
@@ -59,6 +61,10 @@ Evidence: for each of the 33 tags in data order, `git grep -nE '^ +"_config_vers
 |1.0.1|1.0.2|`stamp_new_config` also used by PM plugin publication, onboarding, left-core first creation. Pin notices scoped to target home, or queued until exclusive creation succeeded. Existing files are not newly created just because unstamped. `v1.0.1:V:86–129`; `Z:pm/client.py:343–373; hermes_cli/onboarding_run.py:83–121; hermes_cli/left_core_migration/migrate.py:268`.|
 
 Fixture: no config, home `.env` contains only `AGENT_BROWSER_HEADED=1` → stamp latest and `browser: {headed: true}`; no moves → no config; ordinary first-stamping save may still record `_left_core_used`. `needed` on existing file is conditional on a real save furnishing its first stamp, never every load. Order before missing-file current shortcut and before ordinary first write. Compare #52 for unresolved inputs. Absorbs `0.22.5__0.22.6.files.md:L38–49`, `0.23.5__0.23.6.files.md:L57`, `1.0.0__1.0.1.files.md:L42`.
+
+Use the tagged `record_core_use` on the same candidate, before stamp. No second save or installation; first stamp is not evidence for the 55 rows.
+
+- Sources and absorbed entries: `v0.22.6:hermes_cli/left_core_migration.py:792–856`; `0.22.5__0.22.6.files.md:L26`; `v0.23.6:hermes_cli/config_migrations.py:816–829,1044–1060`; `hermes_cli/left_core_migration/{homes.py:48–136,platform_use.py:44–79,152–182}`; `1.0.0__1.0.1.files.md:L35`; `hermes_cli/left_core_migration/migrate.py:127–143`; `0.23.5__0.23.6.files.md:L32`.
 
 ### config-backups-relocate
 
@@ -157,6 +163,14 @@ Before 0.20.0–1.0.2 (`git tag --contains 6e369a37622`, including `v2026.7.7`);
 
 0.20.5–1.0.2. In list `plugins.enabled`, remove **every** exact string `nemo_relay` or `observability/nemo_relay`; retain order, duplicates of other values, disabled list; no replacement plugin. Unstamped eligible. `v2026.8.19:M:818–846`; `Z:hermes_cli/relay_plugin_cutover.py:10–33`; `0.20.4__0.20.5.md:L31`.
 
+|First|Last|Behaviour and source|
+|---|---|---|
+|0.20.5|1.0.2|Remove both exact aliases from enabled list only. `v2026.8.19:hermes_cli/config_migrations.py:818–846`.|
+
+- Fixture `[null,nemo_relay,x,x,observability/nemo_relay]` → `[null,x,x]`; stamped 38+ → unchanged.
+
+- Final writer: `v1.0.1:hermes_cli/config_migrations.py:560`.
+
 ### config-rung-39
 
 0.20.6–1.0.2. In each mapping `platform_toolsets`, `known_builtin_toolsets`, each list value `[x,bfl,bfl]` → `[x]`; exact case-sensitive `bfl`, not aliases or scalar strings. Empty result is a list subject to common writer. Unstamped eligible. `v2026.8.27:M:830–863`; `0.20.5__0.20.6.files.md:L32`.
@@ -168,6 +182,18 @@ Before 0.20.0–1.0.2 (`git tag --contains 6e369a37622`, including `v2026.7.7`);
 ### config-rung-41
 
 0.21.1–1.0.2. One eligible starting config triggers default + named roster, even if a sibling's own stamp is current. For each regular readable SOUL with literal `## Messaging other agents`, replace regex `\n*## Messaging other agents[ \t]*\n.*?(?=\n## |\Z)` (DOTALL) with newline, `.strip()+'\n'`; skips missing/OSError. E.g. `A\n\n## Messaging other agents\nold\n### sub\nx\n## Keep\ny\n` → `A\n\n## Keep\ny\n`. Not an unconditional global SOUL cleanup. At 0.21.1–0.21.3 the roster is root plus **all directories** directly under profiles, sorted; 0.21.4 narrows to non-`default` legal IDs satisfying `named_profile_is_live` (`v2026.9.21:tools/bot_mode_probe.py:72ff`). Original UTF-8 read; 0.21.6 UTF-8-sig read, UTF-8 output on rewrite; 1.0.1 effect deferred and profile layout root resolution includes resolved aliases. `v2026.9.7:M:521–542; tools/bot_mode_probe.py:21–30,71ff`; `v0.21.6:M:537–558`; `Z:M:607–634; bots/roster_probe.py:23–35,66–68,88ff`. Not eligible for unstamped since 0.21.5. Absorbs `0.21.0__0.21.1.files.md:L39`, `1.0.0__1.0.1.files.md:L35`.
+
+|First|Last|Behaviour and source|
+|---|---|---|
+|0.21.1|0.21.3|Root and direct profile directories; remove matching heading through next level-two heading or EOF. `v2026.9.7:hermes_cli/config_migrations.py:521–542`.|
+|0.21.4|0.21.4|Only live valid roster entries. `v2026.9.21:tools/bot_mode_probe.py:72–94`.|
+|0.21.5|0.21.5|Not on unstamped pass. `v2026.9.24:hermes_cli/config_migrations.py:759–793`.|
+|0.21.6|1.0.0|BOM-aware read, plain UTF-8 write on change. `v0.21.6:hermes_cli/config_migrations.py:537–558`.|
+|1.0.1|1.0.2|Local-files guard; effect after successful rung, before single YAML commit. `v1.0.1:hermes_cli/config_migrations.py:607–634`; `v1.0.1:hermes_cli/config.py:1220–1226`.|
+
+Completion is transformed content; an unterminated heading at EOF can survive the regex.
+
+- Sources and absorbed entries: `v2026.9.7:tools/bot_mode_probe.py:20–27,57–75`; `v0.21.6:hermes_cli/config_migrations.py:537–553`; `git grep -n '_clean_legacy_souls\|_migrate_to_41' v1.0.1`; `v1.0.2:hermes_cli/config_migrations.py:607–635`; `0.21.0__0.21.1.files.md:L37`; `0.21.3__0.21.4.files.md:L43`; `0.21.5__0.21.6.files.md:L68`.
 
 ### config-rung-42
 
@@ -188,6 +214,8 @@ Before 0.20.0–1.0.2 (`git tag --contains 6e369a37622`, including `v2026.7.7`);
 ### config-rung-46
 
 0.21.5–1.0.2. In `mcp_servers` dict select dict entries with present `disabled`, where target bool parser with default false returns true. Delete only that member and force `enabled:false`, even over `true`; inert `disabled:false/null/'unknown'` retained. 0.21.5 uses bool/int nonzero and trimmed case-insensitive strings `true,1,yes,on`; 0.23.2 also accepts nonzero floats. 0.22.1 begins independent scheduling inside the pass; 1.0.1 probes at entry on equality including siblings. Fixture current 57 with `{disabled:' YES ',enabled:true}` → `{enabled:false}` at 1.0.1 without stamp change. Not the suspicious-command validator. `v2026.9.24:M:608–631`; `v0.22.1:M:874–898`; `v0.23.2:M:651–674`; `Z:tools/mcp/models.py:230–242; M:1116–1129`. Absorbs `0.21.4__0.21.5.md:L114`, `0.22.2__0.22.1.files.md:L33`, `1.0.0__1.0.1.files.md:L30,36`.
+
+- Absorbs: `0.21.4__0.21.5.md:L26`.
 
 ### config-rung-47
 
@@ -217,6 +245,10 @@ Before 0.20.0–1.0.2 (`git tag --contains 6e369a37622`, including `v2026.7.7`);
 2. In order move `AGENT_BROWSER_{EXECUTABLE_PATH,PROFILE,ARGS,HEADED,ENGINE}` into `browser.{executable_path,user_data_dir,chromium_args,headed,engine}` respectively. Read scoped dotenv layers, then only launch home's process fallback; trim. Existing wins except empty/null/[]; `engine:auto` defers; `headed` already decided only for nonnull trimmed true/1/yes. Skip PM store executable. Profile relative to expanded home/cwd → original absolute resolved directory plus notice. Args split comma/newline, strip and omit empties. Headed only `1,true,yes,on` → true; engine only `auto,chrome,lightpanda`, lowercase. No `.env` deletion. E.g. `AGENT_BROWSER_ARGS=a, b` → `[a,b]`; explicit nonempty args win.
 3. Record proven pre-split Camofox use in sorted `_left_core_used` before stamp (not a plugin install). On the pre-step raw home, nonempty `browser.cdp_url`/`BROWSER_CDP_URL` or truthy `browser.use_gateway` veto; otherwise a stored `browser.cloud_provider` decides (trimmed lowercase `camofox` only); absent selection requires effective nonempty `CAMOFOX_URL`. Mere `browser.camofox` block is not evidence. `v0.22.6:hermes_cli/left_core_migration.py:219–238`; `Z:hermes_cli/left_core_migration/feature_use.py:99–122`. Set `browser` when changed. For launch-only fallback, relative cwd, unresolvable PM root or managed secrets use `owe`, never the upgrader's environment. Relative-path first-stamp notice destination changed 1.0.1. `Z:hermes_cli/left_core_migration/rows.py:198; hermes_cli/left_core_migration/migrate.py:127–143`.
 
+Use the tagged `record_core_use` on the same candidate, before stamp. No second save or installation; first stamp is not evidence for the 55 rows.
+
+- Sources and absorbed entries: `v0.22.6:hermes_cli/left_core_migration.py:792–856`; `0.22.5__0.22.6.files.md:L26`; `v0.23.6:hermes_cli/config_migrations.py:816–829,1044–1060`; `hermes_cli/left_core_migration/{homes.py:48–136,platform_use.py:44–79,152–182}`; `1.0.0__1.0.1.files.md:L35`; `0.23.5__0.23.6.files.md:L32`.
+
 ### config-rung-53
 
 0.23.1–1.0.2. `agent.clarify_timeout == 3600` → 90; `'3600'` or unstamped user pin stays. `v0.23.1:M:876–881`; `0.23.0__0.23.1.files.md:L32`.
@@ -225,9 +257,15 @@ Before 0.20.0–1.0.2 (`git tag --contains 6e369a37622`, including `v2026.7.7`);
 
 0.23.3–1.0.2. Require `prompt_caching.cache_ttl == '5m'` AND local original bytes prove exact template child line under first column-zero top-level `prompt_caching:` mapping. Skip blank/comment lines, stop on next column-zero line, use indent of first real child; match `_TEMPLATE_CACHE_TTL_LINE.fullmatch` on direct children only (optional matching quote around `5m`, spaces/tabs, exact trailing comment `use "1h" for long sessions with pauses between turns`). Delete only `cache_ttl`; bare `5m`, nested lookalike or another section's comment remains user's pin. Stamped-only. Read actual bytes before any 1.0.1 working-copy transformation, not a newly dumped document; older per-rung writes may already have altered comment bytes. `v0.23.3:M:754–813`; `0.23.2__0.23.3.files.md:L116`.
 
+- Absorbs: `0.23.2__0.23.3.files.md:L21`.
+
 ### config-rung-55
 
 0.23.6–1.0.2. For **stamped** eligible home, visit target's three `left_at=55` rows: DingTalk, WeCom bot, WeCom callback. Use target's home-local effective platform mapping/legacy gateway.json and dotenv; disabled core plugin aliases veto. Evaluate the exact platform use predicates, not mere presence of credentials. New qualifying plugin → `_left_core_used=sorted(set(map(str,existing_list)) | {plugin})`; nonlist treated empty on marking, no reset when no match. Both WeCom rows mark `wecom` only once. No installation or network; an undetermined secret or managed overlay is owed, not affirmative use. Fixture disabled platform with stale credentials → no mark absent other qualifying evidence; two qualifying WeCom rows → `['wecom']`. `v0.23.6:M:816–829; hermes_cli/left_core_migration/rows.py:237–267; hermes_cli/left_core_migration/platform_use.py:44–79,152–182`; `0.23.5__0.23.6.files.md:L32–38`.
+
+Use the tagged `record_core_use` on the same candidate, before stamp. No second save or installation; first stamp is not evidence for the 55 rows.
+
+- Sources and absorbed entries: `v0.22.6:hermes_cli/left_core_migration.py:792–856`; `0.22.5__0.22.6.files.md:L26`; `v0.23.6:hermes_cli/config_migrations.py:816–829,1044–1060`; `hermes_cli/left_core_migration/{homes.py:48–136,platform_use.py:44–79,152–182}`; `1.0.0__1.0.1.files.md:L35`; `hermes_cli/left_core_migration/migrate.py:127–143`.
 
 ### config-rung-56
 
@@ -257,9 +295,13 @@ Before 0.20.0–1.0.2. Existing admissible raw document, current below latest or
 
 Fixture transition stamp 44 with failing #45 at 0.21.4 → final 45 plus warning if final save succeeds. At 0.23.2, start 44 and fail #46 → keep #45 and stamp 45, no later effects. Current 57 with clean #46/50 does not cause a write solely for equality. Absorbs `0.20.0__0.20.1.files.md:L50`, `0.21.0__0.21.1.files.md:L52`, `0.21.3__0.21.4.files.md:L38`, `0.21.4__0.21.5.md:L72,80`, `1.0.0__1.0.1.files.md:L30–38`, `1.0.1__1.0.2.md:L71,77,97`.
 
+- Absorbs: `0.21.4__0.21.5.md:L26`; `0.23.2__0.23.3.files.md:L21`.
+
 ### config-turns-canonicalize
 
 Before 0.20.0–1.0.2. Effective load normalizes in memory; actual raw save persists. Copy agent mapping; root `max_turns` moves to `agent.max_turns` **only if nested key absent**, then pop root even if nested null. Do not coerce duration, expand references or inject schema default for missing key. Through 0.21.4 normalizer always assigned agent, so empty section can appear; from 0.21.5 sparse case no new `agent:{}`. Through 1.0.0 uses `dict(agent or {})` (can fail for malformed values); 1.0.1 section_mapping treats non-dict as `{}` and explicit-path protection no longer pins malformed scalar at mapping-valued default. Fixture root 20, nested 8 → no root and nested 8. `v2026.8.3:C:2830–2858`; `v2026.9.24:C:1828–1838`; `Z:C:1487–1501,1538–1555`; `1.0.0__1.0.1.files.md:L40`.
+
+- Absorbs: `0.23.2__0.23.3.files.md:L21`.
 
 ### config-model-canonicalize
 
@@ -272,6 +314,8 @@ Before 0.20.0–1.0.2, load then actual save, after turns canonicalization. Need
 |0.21.4|1.0.2|Nonnull non-string outer provider independently triggers; after root folding coerce nonnull provider to stripped string. No empty key inserted when absent/null. Warn about unsupported nested extras in later tags without changing result. `v2026.9.21:C:1766–1848`; `Z:hermes_cli/config_model_section.py:12–103`.|
 
 Fixture `{model:{provider:auto,name:{provider:p,model:' M '}}}` → `{model:{provider:p,default:M}}` since 0.20.2; `{model:{provider:2}}` → provider `'2'` since 0.21.4. Unknown plugin/provider aliases stay unknown, never resolve online. Absorbs `0.20.1__0.20.2.files.md:L48–50`, `0.21.3__0.21.4.files.md:L40`, `1.0.0__1.0.1.files.md:L40`.
+
+- Absorbs: `0.23.2__0.23.3.files.md:L21`.
 
 ### config-model-snapshot-restore
 
@@ -308,6 +352,16 @@ Fixture `{model:{provider:auto,name:{provider:p,model:' M '}}}` → `{model:{pro
 |`0.22.5__0.22.6.files.md:L38–55`; `0.22.6__0.22.7.md:L5,L11`; `0.22.7__0.23.0.md:L19`; `0.23.0__0.23.1.files.md:L32–34`|#52, missing/first stamp, roster/boot/backup and #53.|
 |`0.23.1__0.23.2.files.md:L38–42`; `0.23.2__0.23.3.files.md:L23–29,L41`; `0.23.3__0.23.4.md:L37`; `0.23.4__0.23.5.md:L61–96`|#44/#48 grouping, float #46, failure prefix, secure backups, #54; 0.23.4 marked `runs-elsewhere` home skips boot dispatch before lock; **not** a new YAML rung.|
 |`0.23.5__0.23.6.files.md:L32–46,L57,L78–110,L141`; `0.23.6__1.0.0.files.md:L29–46,L62–102`; `1.0.0__1.0.1.files.md:L30–42,L66–105`; `1.0.1__1.0.2.md:L112–155,L176–180`|#55–57, first-stamp exclusion, protected MoA reversal, single-write/conditional equal-stamp replay, no 1.0.2 bump.|
+
+Cross-area prerequisites (base = target state declarations before their deferred indexes; a dependency never authorizes creating an unused store):
+
+|Consumer|Input|Phase / condition|
+|---|---|---|
+|config-first-stamp, config-rung-52, config-rung-55|credentials dotenv, gateway platform config; split-use registry|After appropriate dotenv preparation; read original config/eligibility **before** publishing a stamp, not result of left-core installation. `v0.22.6:hermes_cli/config_migrations_browser.py:12–201`; `v1.0.2:hermes_cli/left_core_migration/migrate.py:130–143`.|
+|config-rung-13, config-rung-49, config-stamp-advance|credentials dotenv|After dotenv-normalize-lines at the tagged migration-entry position. #13 empties, #49 deletes; #49 effects precede final commit from 1.0.1. `v2026.8.3:hermes_cli/config_migrations.py:146–163`; `v1.0.2` same `:731–752`; `v1.0.1:hermes_cli/config.py:1218–1226`.|
+|config-rung-21, config-rung-45|home-layout discovered plugin trees/toolsets|Use known original installed metadata; never run third-party code or seed plugins. `v2026.8.3:hermes_cli/config_migrations.py:311–380`; `v1.0.1:hermes_cli/config_migrations.py:637ff`.|
+|config-rung-41|home-layout profile identity and SOUL|After qualifying original config rung gate, before stamp, no ordering with sibling's own stamp. `v1.0.1:hermes_cli/config_migrations.py:607–634`.|
+|config-model-snapshot-restore|home-layout update snapshot|After config pass; must be this update's preimage, not newest arbitrary snapshot. `v1.0.2:hermes_cli/backup.py:1647–1678,1706–1786`.|
 
 ## 5. Membership table
 

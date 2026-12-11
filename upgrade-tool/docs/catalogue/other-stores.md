@@ -101,6 +101,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 1. Create `run_idempotency` (exact DDL there; scope/idempotency_key composite PK; fingerprint, run_id, status_json, created_at, updated_at required). Inspect table_info. In order add `owner_pid INTEGER NOT NULL DEFAULT 0`, `owner_started INTEGER NOT NULL DEFAULT 0`, `retention_until REAL NOT NULL DEFAULT 0`, `acknowledged_at REAL`.
 2. Create unique `run_idempotency_run_id` on `(run_id)`, commit. Duplicate run IDs are an error, **not** permission to choose a winner. No migration from R, status refresh, TTL change or process probe. Durable permissions best-effort 0600. Completion/marker: schema exists (0.21.0+). Fixture: row predating four additions → `(0,0,0.0,NULL)` with unchanged JSON, timestamps; another run with canonical schema is a no-op. Independent of R. Absorbs `0.20.6__0.21.0.stores.md:L85–91`, `0.21.2__0.21.3.md:L65`.
 
+- Absorbs: `0.22.1__0.22.3.stores.md:L118`; `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
+
 ### verification-schema
 - Datum / trigger: V / ledger open. Introduced before 0.20.0; last carried 1.0.2. Needed: reached V missing a declared object or missing stamp in recognizable V. Completion: all four objects + text `'1'`. No version ladder, no data rewrite. Never reset an unknown future value because target blindly uses REPLACE.
 
@@ -113,6 +115,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 1. Apply `meta`, `verification_events`, `verification_state`, `idx_verification_events_session_root ON verification_events(session_id,root,id DESC)` in order. `INSERT OR REPLACE INTO meta(key,value) VALUES ('schema_version','1')`. Do not invent evidence or modify `changed_paths_json`.
 2. Test each gate: reached partial ledger with an event, no index/missing stamp → exactly restored index and `'1'`, event unchanged. Disabled/hosted restricted operation does not initialize an unused file. Unknown live host permission: no invented host events. Stamp proves shape only. Absorbs `0.20.0__0.20.1.stores.md:L105,L186` and V concordance.
 
+- Absorbs: `0.22.1__0.22.3.stores.md:L118`; `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
+
 ### discord-recovery-schema
 - Datum / trigger: D / recovery store open. Introduced before 0.20.0; last carried 1.0.2. Needed: existing/reached D missing one of its three tables. Completion: all three, no stamp. Independent of V and M.
 
@@ -122,6 +126,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 
 1. Create `discord_messages`, `discord_recovery_scans`, `discord_recovery_cursors` with exact DDL at floor pointer. No ALTERs, explicit secondary indexes, enforced scan-result transition or cursor reset. Do not copy adjacent cutoff DELETEs.
 2. Fixture: floor D with a historic message, absent cursors → empty cursor table, message unchanged; existing 3 tables with zero rows → no work. Marker is shape only. Absorbs `0.20.0__0.20.1.stores.md:L189` and D concordance.
+
+- Absorbs: `0.22.1__0.22.3.stores.md:L118`; `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
 
 ### holographic-schema
 - Datum / trigger: Y / first provider-store open. Introduced before 0.20.0; last carried **0.21.6**. Next release removes bundled reader/DDL, leaves file alone; a catalog install is separate. Needed: present recognized store at a determined home-relative path missing any declared object or `facts.hrr_vector`; respect below-floor gate in §2. Completion: all objects and BLOB column, regardless of vector values.
@@ -152,6 +158,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 1. In one transaction ensure/read state table; if stamp `1` rename `counter_aggregates` to `counter_aggregates_v1`, create v2 (exact `Z:M:58–74`). Copy one-for-one `period_start,metric_name,hermes_version,'unknown','unknown','unknown',dimensions_json,value,packaged_value` to fields of same names with `os_family,architecture,install_method` inserted **before dimensions_json**. PK first seven; don't reserialize dimensions, consult local machine or group rows.
 2. Drop v1 table. Then perform target declarative ensure below; upsert text stamp `2` after successful DDL (no intermediate committed v2 on failed copy). Unknown non-NULL stamp: target raises; don't try to heal. No new install_id, package or consent. Fixture: row `(day,m,v,'{}',9,4)` has same counters/JSON and exactly three `'unknown'`; empty v1 becomes empty v2; v2 with real resource unchanged; conflict or inconsistent input cannot commit the rename alone. Absorbs `0.20.0__0.20.1.stores.md:L46–54`, `0.22.0__0.22.2.md:L134`, `0.22.1__0.22.3.stores.md:L143`.
 
+- Absorbs: `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
+
 ### metrics-schema
 - Datum / trigger: M / constructor after v1 rung when applicable. Introduced before 0.20.0; last carried 1.0.2. Needed: reached recognized M missing object, ADD column or current stamp; skip objects superseded by later PK. No backfill based on actual sending history. Completion: target DDL and valid stamp.
 
@@ -164,6 +172,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 1. Ensure `telemetry_state(key TEXT PRIMARY KEY,value TEXT NOT NULL)`; validate stamp before creating anything else. After rung, ensure `counter_aggregates`, `package_outbox` (fields §2); compare table_info and add `sent_at TEXT,send_state TEXT,send_attempts INTEGER NOT NULL DEFAULT 0,next_attempt_at TEXT,last_error TEXT,sent_install_id TEXT,claim_token TEXT` in order.
 2. Create `send_consent_windows(opened_at TEXT NOT NULL,last_confirmed_at TEXT NOT NULL,closed_at TEXT)` and `consent_marks(name TEXT PRIMARY KEY CHECK(name IN ('obs','data')),stamp TEXT NOT NULL)`, then upsert `'schema_version'`. Do not populate intervals/marks, infer consent, rewrite packages or force WAL. Stamp absent with existing v1 PK is ambiguous: don't falsely stamp 2.
 3. Fixtures: empty recognized M → target schema; v2 package with body and existing install_id → attempts=0, six new NULLs, both consent tables empty, other values identical; preserve already claimed token on partial upgrade. Markers: v2 PK at 0.20.1+, send columns/consent tables at 0.21.1+. Absorbs `0.21.0__0.21.1.otherstores.md:L74`, `0.21.2__0.21.3.md:L65` plus M concordance.
+
+- Absorbs: `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
 
 ### metrics-exported-body-compaction
 - Datum / trigger: M / progressive export-and-prune pass, **not** schema open. Introduced 0.21.6; last carried 1.0.2. Needed: `SELECT 1 FROM package_outbox WHERE exported_at IS NOT NULL AND send_state IN ('sent','rejected') AND payload_json != '' LIMIT 1`. Completion: zero qualifying rows.
@@ -195,6 +205,13 @@ Independent surfaces have no shared startup clock. One valid linear extension: *
 - `0.20.6__0.21.0.stores.md:L157–158,L162–166`; `0.21.0__0.21.1.otherstores.md:L111–113,L127–128,L132–134`; `0.21.1__0.21.2.md:L168–170,L175–179`; `0.21.2__0.21.3.md:L149–151,L156–160`; `0.21.3__0.21.4.stores.md:L145–152`; `0.21.4__0.21.5.md:L81,L152–154,L159–163`; `0.21.5__0.21.6.files.md:L78`; `0.21.5__0.21.6.stores.md:L134–136,L143–147`; `0.21.6__0.21.7.md:L113–115,L120–122`; `0.21.7__0.22.0.md:L130–132,L137–139`.
 - `0.22.0__0.22.2.md:L128,L132,L134,L138`; `0.22.2__0.22.1.stores.md:L114–116,L118–124,L146`; `0.22.1__0.22.3.stores.md:L122–123,L127,L143`; `0.22.3__0.22.4.md:L173,L175–176,L178,L182–183`; `0.22.4__0.22.5.md:L144–147,L158`; `0.22.5__0.22.6.stores.md:L116,L120–121,L129–131,L151`.
 - `0.23.0__0.23.1.stores.md:L129`; `0.23.4__0.23.5.md:L140–143,L148`; `0.23.5__0.23.6.stores.md:L74,L146–149,L155–156`; `0.23.6__1.0.0.stores.md:L159–163,L169–171,L187`; `1.0.0__1.0.1.stores.md:L122–126,L131–133`; `1.0.1__1.0.2.md:L232–240`. Membership follows **target code** even when a short spec omits a carried step.
+
+Cross-area prerequisites (base = target state declarations before their deferred indexes; a dependency never authorizes creating an unused store):
+
+|Consumer|Input|Phase / condition|
+|---|---|---|
+|verification-schema|config: `agent.verify_on_stop` and env override|After effective home config/env are determined where the gate applies; an absent store does not prove enabled. `v2026.9.11:agent/verification_evidence.py:110–129`; `v2026.9.11:agent/verification_stop.py:50–70`.|
+|response-admission-settlement|same-home S authority: session_admissions and state_meta tombstones|base, then response-schema and response-replay-settlement; no traversal to root shared-state.db. No terminal proof → leave unsettled. `v1.0.2:gateway/platforms/api_server_response_store.py:157–199`; `v1.0.2:persistence/sqlite/authority/_admission_owner.py:341–354`.|
 
 ## 5. Membership table
 

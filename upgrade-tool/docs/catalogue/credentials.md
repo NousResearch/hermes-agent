@@ -14,6 +14,18 @@ Paths are relative to the owning home. Enumerate live homes, not exported profil
 |`mcp-tokens/<safe>.client-binding.json`, `.client-binding.lock`|Each-home, 1.0.1–1.0.2: old sign-in evidence or a settled client/issuer binding. Not metadata and not deleted on an ordinary login wipe (`v1.0.1:S:276–296,472–542`).|
 |`pairing/*.json`, `platforms/pairing/*.json`|Each-home, floor–1.0.2. Direct regular JSON files including `<platform>-approved.json`, `<platform>-pending.json`, `_rate_limits.json`; not recursive and **not restricted to those basenames** (`F:gateway/pairing.py:340–376,410–447`, `Z:gateway/pairing.py:293–313,336–355`).|
 
+|Datum (H = each-home; R = root)|First release (F = 0.20.0)|Owner / evidence|
+|---|---|---|
+|H google_token.json, google_client_secret.json, google_oauth_pending.json; slack_tokens.json|0.20.0|`v1.0.2:skills/productivity/google-workspace/scripts/google_api.py:43`; `v1.0.2:plugins/platforms/slack/adapter.py:6646–6651` `v2026.8.3:skills/productivity/google-workspace/scripts/{google_api.py:42–43,setup.py:44–45}`; `v2026.8.3:plugins/platforms/slack/adapter.py:1819`.|
+|H google_chat_user_token.json, google_chat_user_tokens/, google_chat_user_client_secret.json, google_chat_user_oauth_pending{,.json}|F (legacy and per-user helpers already present)|`v2026.8.3:plugins/platforms/google_chat/oauth.py:122–138`; `v1.0.2:plugins/platforms/google_chat/oauth.py:66–86`|
+|H vault/ including vault.key, vault.json.enc, vault.keyref|0.21.2; keyref 0.22.6|`v2026.9.11:agent/vault_store.py:187–210,240–259`; `v0.22.6:agent/vault_store.py:274–287`|
+|R gateway-connection-tokens.json|0.23.1|`v1.0.2:hermes_cli/gateway_connections.py:354–393,408–432`|
+|H webhook_subscriptions.json, teams_pipeline_store.json, feishu_comment_pairing.json, workspace/meetings/{auth,nodes,node_token}.json, weixin/accounts/|0.20.0: webhook, Teams, Feishu, Meet node token; other first writers UNKNOWN|`v1.0.2:hermes_cli/profiles.py:177–185`; `v1.0.2:hermes_cli/left_core_migration/rows.py:176`; `v1.0.2:gateway/platforms/webhook.py:66` `v2026.8.3:gateway/platforms/webhook.py:132`; `v2026.8.3:plugins/teams_pipeline/store.py:18`; `v2026.8.3:plugins/platforms/feishu/feishu_comment_rules.py:33`; `v2026.8.3:plugins/google_meet/node/server.py:38`.|
+|H whatsapp/session/ and platforms/whatsapp/session/, provider auth/, webapp/{native-sign-in-tokens,sign-in-registration}.json; browser-profiles/, browser_profiles/, browser_auth/|0.20.0: WhatsApp legacy and browser_auth; 0.22.6: both webapp files; other introductions UNKNOWN|`v2026.8.3:hermes_cli/gateway.py:5468`; `v1.0.2:hermes_cli/home_data_layout.py:32–55`; `v1.0.2:hermes_cli/webapp_sign_in.py:193–217` `v2026.8.3:tools/browser_camofox_state.py:18`; `v0.22.6:hermes_cli/{webapp_sign_in.py:49,webapp_access.py:32}`.|
+|H proxy/ including mappings.json; distinct proxy_token caller credential|F for proxy/, UNKNOWN for caller token|`v2026.8.3:agent/proxy_sources/iron_proxy.py:1389–1441`; `v1.0.2:hermes_cli/home_data_layout.py:42–44` Caller token declared by `v1.0.1:hermes_cli/home_data_layout.py:44`; first writer UNKNOWN.|
+|Each-home Matrix store and `browser-profile/`|0.20.0; browser snapshots 0.20.6|Sensitive directories: see other-stores §6 for SDK/Chromium data; no bulk move. `v2026.8.3:hermes_constants.py:247–282`; `v1.0.2:plugins/platforms/matrix/adapter.py:831–894`.|
+|Each-home `honcho.json`, `hindsight/config.json`, `mem0.json`|0.20.0|Provider-specific settings; other-stores §6 for Honcho/Hindsight, home-layout §6 for Mem0. `v1.0.2:hermes_cli/memory_provider_migration.py:46–53`.|
+
 ## 2. Floor
 
 There is **no positive pre-floor discriminator** for these unversioned/independently updated representations. Use installation evidence, not “missing key/file ⇒ old release.” `0.20.0__0.20.1.files.md:L153–162,L167,L183`; `0.20.0__0.20.1.stores.md:L189–193` concerns SDK-owned databases, not an auth database.
@@ -89,6 +101,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 3. Fixture `{systems:{nous_portal:null,other:1}}` → `{version:1,providers:{nous:null},active_provider:'nous'}` plus writer time; `{credential_pool:{},systems:{}}` → original plus `providers:{}` and writer fields. BOM variant only from 0.20.1.
 - Absorbs: `0.20.0__0.20.1.files.md:L140,L160`, `0.21.3__0.21.4.files.md:L95`, `1.0.1__1.0.2.md:L265`.
 
+- Absorbs: `0.22.1__0.22.3.files.md:L85`; `0.22.2__0.22.1.files.md:L65`; `0.22.5__0.22.6.files.md:L61`.
+
 ### auth-normalize-nous-url
 
 - Datum `auth.json`; open of modern envelope, durable on save, after envelope conversion (old `systems` branch itself does not call it). Introduced before 0.20.0; last carried 1.0.2.
@@ -101,6 +115,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 2. Replace **entire** value with `https://portal.nousresearch.com`; preserve other provider fields. Completion: no stale URL; no version evidence. Same auth writer/time/lock. Fixture `https://API.nousresearch.com/old` → constant; `https://localhost/old` unchanged.
 - Absorbs: `0.20.0__0.20.1.files.md:L140`, `1.0.1__1.0.2.md:L265`.
 
+- Absorbs: `0.22.1__0.22.3.files.md:L85`; `0.22.2__0.22.1.files.md:L65`; `0.22.5__0.22.6.files.md:L61`.
+
 ### auth-normalize-suppression
 
 - Datum `auth.json`; open during suppression edit, before pool seeding. Introduced 0.20.1; last carried 1.0.2.
@@ -112,6 +128,11 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 1. Needed iff recognized local `suppressed_sources` dict has a provider with dict value. For each project `[str(k) for k in mapping]` in JSON insertion order. Do not append/remove a source, simulate suppress/unsuppress, sort, or prune empty mappings as if user just unsuppressed one.
 2. Marker: array not dict; auth writer/time/lock. Fixture `{p:{b:false,a:null},q:{},r:['x']}` → `{p:['b','a'],q:[],r:['x']}`. Scalars/lists untouched, even if malformed.
 - Absorbs: `0.20.0__0.20.1.files.md:L37,L140`, `1.0.1__1.0.2.md:L269`.
+
+### nous-grandfather-welcome-guest
+
+- H owning `auth.json` plus R `shared/nous_auth.json`, Desktop **local backend** startup. 0.22.0–0.22.4 including branch order 0.22.2 then 0.22.1; dropped at 0.22.5. Coordinate with credentials, one write sequence only. (1) Require known local Desktop launch; resolve effective Nous state and actual source (launch first, root fallback; not a shared-only grant). `auth_method=='anonymous'`, `welcome_claim` key absent, including false/null **not eligible**. (2) Search launch then root DB, de-duplicated: `SELECT 1 FROM sessions s WHERE s.model=? AND EXISTS(SELECT 1 FROM messages m WHERE m.session_id=s.id) LIMIT 1`, binding `nous/welcome`; missing or unreadable DB → no. (3) Recheck identity with shared store; different guest/account wins, no write. (4) Set `welcome_claim:true` at source; publish only permitted schema-1 projection with real timestamp, not a clone of auth. Never mint a grant, fabricate history or mark machine-used outside home. Treat auth/shared locks as stopped, preserve transaction order. Unknown launch/override → owe without stamping every profile. Fixture guest plus positive conversation plus same shared identity → true at source and qualifying mirror; shared mismatch or no messages → unchanged. Neither `true` nor `false` alone proves grandfathering (new guests also carry the key).
+- Single variant: `v0.22.0:hermes_cli/welcome_trial.py:132–168`, `hermes_cli/anon_auth.py:995–1023`, `hermes_cli/auth_nous.py:435–498`; removal `git diff v0.22.4 v0.22.5 -- hermes_cli/{welcome_trial,free_tier_bootstrap}.py`. Absorbs `0.21.7__0.22.0.md:L28`, `0.22.2__0.22.1.files.md:L80`.
 
 ### pool-merge-custom-key
 
@@ -146,6 +167,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 6. Fixtures: same ID, root older, profile newer → preserve root ID, newest pair, null statuses, remove profile provider slice. Different IDs, unrelated tokens, no identity → merged at 0.21.1, distinct thereafter. Old/fresh signature same size+mtime, replaced inode → 2-field versus 4-field cache behavior. Agent-key-only Nous vs identical refresh-bearing row at 0.21.6 → former retained, latter consolidated. Compare earlier `iat` and longer expiry against later `iat` and shorter expiry → latter wins from 0.22.6. Plugin-only provider positive declaration at 0.23.6 → same matching as built-ins; unknown declaration → untouched/owed. Alias both auth files → no strip. Multiple equally fresh profiles without ordering evidence: never invent last rotation.
 - Absorbs: `0.21.0__0.21.1.files.md:L43,L160`, `0.21.1__0.21.2.md:L92,L98`, `0.21.3__0.21.4.files.md:L44,L150`, `0.21.7__0.22.0.md:L163`, `0.22.1__0.22.3.files.md:L90`, `0.23.5__0.23.6.files.md:L59`, `1.0.1__1.0.2.md:L266`.
 
+- Absorbs: `0.22.1__0.22.3.files.md:L85`; `0.22.2__0.22.1.files.md:L72`; `0.22.5__0.22.6.files.md:L61`.
+
 ### pool-normalize-auth-type
 
 - Datum `auth.json`; open pool, after grant heal and before discarding secret-bearing input. Introduced before 0.20.0; last carried 1.0.2.
@@ -156,6 +179,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 1. For locally owned dict row, effective raw type = value with default `api_key` for absence. Project `oauth` if provider `anthropic` and string access token begins `sk-ant-oat`; otherwise `str(auth_type or 'api_key')`. Needed iff projected type differs from effective raw type. No action to materialize absent default alone. Compare before borrowed scrub, never look at a redacted token to guess type.
 2. Marker: no mismatches. Example manual Anthropic `sk-ant-oat-PLACEHOLDER`, `api_key` → `oauth`; other provider stays `api_key`; explicit null on ordinary row → `api_key`. Auth writer/lock; no new id for a valid row. Absorbs: `0.20.0__0.20.1.files.md:L53,L141`, `1.0.1__1.0.2.md:L268`.
+
+- Absorbs: `0.22.1__0.22.3.files.md:L85`.
 
 ### pool-strip-borrowed-secrets
 
@@ -168,6 +193,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 1. Normalize source/provider by strip+lower. Empty, `manual`, `manual:*`, or `(anthropic,hermes_pkce),(minimax-oauth,oauth),(nous,device_code),(openai-codex,device_code),(xai-oauth,device_code)` → unchanged. Else needed iff sanitizer(raw,provider) differs. **Not recursive**: classify top-level keys, normalize camelCase, hyphens and dots, lower; preserve allowlisted metadata; remove secret exact names/suffixes (copy exact tables from pointer).
 2. Fingerprint first nonempty from `agent_key,access_token,refresh_token,api_key,token,secret`, then first classified secret value in insertion order, else keep prior string starting `sha256:`. Use str, UTF-8 `surrogatepass`, SHA-256 first 16 hex with prefix `sha256:`. Leave refs, status and counters. No external secret required. Auth lock/time; marker: sanitized equality, not existence of hash for every row.
 3. Fixture `source:env:TEST,access_token:PLACEHOLDER,client_id:x` → same source/client_id, no access_token, `secret_fingerprint:sha256:83acce8cff053ecb` (`printf %s PLACEHOLDER | sha256sum`); exact same payload with `source:manual` keeps token. Absorbs: `0.20.0__0.20.1.files.md:L141`, `1.0.1__1.0.2.md:L267`.
+
+- Absorbs: `0.22.1__0.22.3.files.md:L85`.
 
 ### pool-reconcile-seeds
 
@@ -192,6 +219,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 4. Marker: all determinate active sources represented once, with matching disk-safe material. Fixtures: duplicated `device_code` → first id retained; new singleton → one row not a second singleton; changed token + exhausted row → status unaffected at floor, null from 0.20.1; same borrowed fingerprint → not cleared from 0.21.0. External opt-out → drop only adopted Claude row. `_2` and `_4` with missing `_3` → seed `_2`, not `_4` unless persisted `env:` reference. Nous guest/non-free with valid token → remove device-code sources from 0.22.0; leave singleton and unrelated manual row. Model-benched rotated row at 1.0.0 → benches cleared. Unresolved live inputs → leave affected rows/owe.
 - Absorbs: `0.20.0__0.20.1.files.md:L53,L141`, `0.20.6__0.21.0.files.md:L46,L54`, `0.21.3__0.21.4.files.md:L45`, `0.21.7__0.22.0.md:L53,L165`, `0.22.2__0.22.1.files.md:L129`, `1.0.1__1.0.2.md:L268`.
 
+- Absorbs: `0.22.1__0.22.3.files.md:L85`.
+
 ### pool-seed-custom
 
 - Datum `auth.json`; open `custom:` pool, alternative to noncustom seed; introduced before 0.20.0; last carried 1.0.2. Shares source upsert/status rules of preceding routine at same target (not a second upsert implementation).
@@ -210,6 +239,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 2. Marker: equal projected config sources. Fixture matching configured alpha and custom model, both nonblank literal dummy values → one `config:alpha` and one `model_config`, normalized URL, labels and fingerprints; existing manual row unchanged. Candidate alias only accepted from 0.21.1; conflicting frozen views owe. Placeholder plus `key_env` after 0.23.6 → no config seed, old stale reference can be pruned; no unconditional deletion of unrelated source.
 - Absorbs: `0.23.5__0.23.6.files.md:L60,L119`, `0.22.2__0.22.1.files.md:L129`.
 
+- Absorbs: `0.22.1__0.22.3.files.md:L85`.
+
 ### pool-prune-borrowed-grants
 
 - Datum `auth.json`; pool open, after applicable seed(s). Introduced before 0.20.0; last carried 1.0.2. This removes obsolete *source representations*, not expired tokens.
@@ -225,6 +256,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 2. Fixtures: obsolete custom `config:x` removed, manual peer stays. Ordinary `env:X` lacking value stays. Missing local PKCE backing in borrowing profile: pre-0.21.1 pruning could lose inherited row; from 0.21.1 do not delete root's live row. Unknown external backing → owe. No unique release marker.
 - Absorbs: `0.21.0__0.21.1.files.md:L55,L62`, `0.21.1__0.21.2.md:L203`, `0.21.3__0.21.4.files.md:L97`.
 
+- Absorbs: `0.22.1__0.22.3.files.md:L85`.
+
 ### pool-normalize-priorities
 
 - Datum `auth.json`; end of pool open, after both seed/prune branches. Introduced before 0.20.0; last carried 1.0.2.
@@ -236,6 +269,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 1. Only provider `anthropic`. Manual/manual:* (strip lowercase predicate) stable sort by old priority; seed sort by `(source rank,priority,label)` in order `env:ANTHROPIC_TOKEN,env:CLAUDE_CODE_OAUTH_TOKEN,hermes_pkce,claude_code,env:ANTHROPIC_API_KEY`, unknown last. Enumerate manuals then seeds zero-based, replace priority in row's slot via ID index. Needed iff priority differs; nonunique/missing IDs require target `from_dict` semantics, never reorder by lexical credential ID. No new gaps. Preserve other providers, ownership and concurrent-save guards (preflight removes concurrency); auth lock/time.
 2. Marker canonical priorities, not necessarily raw array sort. Fixture `hermes_pkce(4),manual:a(8),env:ANTHROPIC_TOKEN(2)` → ranks `2,0,1` by identity. Already canonical after seed-only addition: preserve saved order at 1.0.1. Absorbs: `0.20.0__0.20.1.files.md:L53`, `1.0.0__1.0.1.files.md:L46`, `1.0.1__1.0.2.md:L268`.
+
+- Absorbs: `0.22.1__0.22.3.files.md:L85`.
 
 ### pool-bind-custom-address
 
@@ -257,7 +292,7 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 |---|---|---|
 |0.20.0|0.20.5|Implicit `PAIRING_DIR` captured at import, explicit profile selects home (`F:gateway/pairing.py:59,340–376,431–447`).|
 |0.20.6|0.21.2|Implicit selection at construction/call, explicit override retained (`v2026.8.27:gateway/pairing.py:59–89,396–406,454–477`).|
-|0.21.3|0.21.5|Use shared private JSON writer on actual change rather than private `json.dumps` wrapper (`v2026.9.14:gateway/pairing.py:280–305`).|
+|0.21.3|0.21.5|Private writer escapes otherwise unencodable surrogate strings on change (`v2026.9.14:utils.py:299–313`) (`v2026.9.14:gateway/pairing.py:280–305`).|
 |0.21.6|0.23.6|Accept UTF-8 BOM on both sides (`v0.21.6:gateway/pairing.py:259–265,292–312`).|
 |1.0.0|1.0.2|Explicit name now validated via `get_profile_dir`: invalid path-like name rejected before I/O, default canonicalized; valid existing reserved names still recognized. `v1.0.0:gateway/pairing.py:345–355`; `v1.0.0:hermes_cli/profiles.py:443–455`.|
 
@@ -265,6 +300,10 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 2. For direct regular `*.json` of alternate: load dict or `{}`, skip empty. Active basename map (missing/nonmapping/bad parse read by Hermes as `{}`); `merged=dict(alt);merged.update(active)`. Needed if merged differs. Private write only then; never remove source or deep-merge values. Do not treat denied read as safe overwrite. Directory-lock or pending code age is not a merge prerequisite. Marker: alternate contributes no absent key; no random salt/code generation or clock for this operation.
 3. Fixtures: alt `{a:1,x:{left:1}}`, active `{x:{right:2}}` → `{a:1,x:{right:2}}`; source unchanged. BOM alternate accepted from 0.21.6. Aliased dirs → no-op; explicit `../x` refused at 1.0.0. An override or import-time scope changing active side affects which conflicting value survives.
 - Absorbs: `0.20.0__0.20.1.files.md:L167`, `0.20.5__0.20.6.files.md:L54`, `0.21.2__0.21.3.md:L73`, `0.21.5__0.21.6.files.md:L70`, `0.22.0__0.22.2.md:L148`, `0.22.2__0.22.1.files.md:L58`, `0.22.1__0.22.3.files.md:L47`, `0.22.3__0.22.4.md:L201`, `0.22.4__0.22.5.md:L112`, `0.22.5__0.22.6.files.md:L57`, `0.23.6__1.0.0.files.md:L41,L49`, `1.0.1__1.0.2.md:L253`.
+
+- Fixture: alternate `{a:1,b:2}` plus active `{b:3}` → `{a:1,b:3}`; changed active file private (0600), alternate untouched.
+
+- Sources and absorbed entries: `v2026.8.3:gateway/pairing.py:340-376`; `v2026.8.27:gateway/pairing.py:80-86,451-477`; `v0.21.6:gateway/pairing.py:252-275`; `v2026.8.3:gateway/pairing.py:340-396`; `v2026.8.27:gateway/pairing.py:80-86,396-407,451-477`; `v0.21.6:gateway/pairing.py:252-275,292-312`.
 
 ### mcp-capture-client-evidence
 
@@ -308,14 +347,55 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 2. Missing: re-read raw object, bail for truthy old stamp even if slash-only; otherwise add only `hermes_issuer` as normalized current string. Different: re-read, remove `refresh_token` **and** `hermes_issuer`; preserve access/expiry/unknown keys. Never refresh to check. Completion matching issuer or missing refresh after conflict; authentic stamped token suggests ≥0.21.3. No timestamp or expiry rewrite; private write, skip refresh fence (no POST).
 3. Fixtures: `{access_token:PLACEHOLDER,refresh_token:PLACEHOLDER}` + verified issuer `https://a.invalid/s/` → add `hermes_issuer:https://a.invalid/s`. Verified different issuer → remove only both keys above; path/case differences count, a trailing slash alone doesn't. Unverified conflict under new evidence rule → owe. Absorbs: `0.21.2__0.21.3.md:L52–59`, `1.0.1__1.0.2.md:L289,L320`.
 
+### vault-file-key-mode
+- datum / scope: `vault/vault.key` / each-home; POSIX permission bits of the existing key only.
+- trigger: use of existing encrypted vault that reaches the file-key reader; not mere existence of the home. Introduced: 0.21.2. Last carried: 1.0.2.
+- needed: known eligible file-key access, existing readable regular key and effective mode differs from 0600; never create a vault just to exercise the reader. A broken link/unreadable file or unknown target mode is not authorization to create a key. On a non-POSIX installation whose effective mode semantics are not established report, do not project Linux bits.
+- completion marker: same key bytes and effective 0600 where supported; not a release marker.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.21.2|0.22.5|Read existing key bytes then best-effort chmod; pre-read failure cannot authorize chmod.|`v2026.9.11:agent/vault_store.py:240–259`|
+|0.22.6|1.0.2|Existing file key takes precedence over keyref; best-effort chmod **before** reading; does not need keychain access.|`v0.22.6:agent/vault_store.py:273–287`; `v1.0.2:agent/vault_store.py:313–327`|
+
+1. Resolve the real existing file using the home overlay and original link identity. Preserve ciphertext and reference; never open/decrypt data or stage keys in logs. Before 0.22.6 establish readability as the real reader would before changing mode.
+2. Change only permission metadata in the transaction; on target-equivalent OSError leave unresolved and report. This does **not** reenact initial Fernet key generation. For the newer variant inability to read *after* a permitted mode repair is not evidence that the file should be replaced. `v1.0.2:agent/vault_store.py:319–328`.
+- order: after target vault directory policy if provable, before a genuine vault read; independent of OAuth/pairing. Stopped-means-stale: none; never obtain live vault lock. Never-guess: Windows/foreign ownership or unresolved path → owe; no use of host keychain. Non-determinism: none. Markers: mode only, no positive era marker.
+- absorbs: `0.21.1__0.21.2.md:L219`, `0.22.5__0.22.6.files.md:L113` (qualifies their unchanged-key conclusion: **bytes** stay unchanged).
+- verified: `git log --diff-filter=A v1.0.2 -- agent/vault_store.py`; `git diff v0.22.5 v0.22.6 -- agent/vault_store.py`; `git grep -n 'chmod(self._key_path' TAG -- agent/vault_store.py`.
+- fixtures: existing 0644 readable key → same bytes, 0600; already 0600 unchanged; absent file plus keyref → no file created. Old unreadable file: don't apply a later reader's chmod ordering. New readable file plus keyref: unchanged keyref. Membership follows the two spans above. Engine gap: need overlay stat/chmod that preserves file/link identity and journals metadata (DESIGN §5 HomeView has no chmod).
+
+### proxy-directory-mode
+- datum / scope: `proxy/` directory metadata / each-home; trigger: existing Iron Proxy data opened via the state-directory helper (including reading existing mappings); not a status-only probe. Introduced: before 0.20.0. Last carried: 1.0.2.
+- needed: extant eligible proxy directory on a target with POSIX mode semantics and actual mode other than 0700. Completion marker: directory mode 0700; neither its existence nor the mode dates the installation.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.20.0|1.0.2|Best-effort chmod 0700 on the actual directory; the read-only path resolver does not tighten. No recursive chmod.|`v2026.8.3:agent/proxy_sources/iron_proxy.py:365–395,1423–1426`; `v1.0.2` same `:149–160,526–528`|
+
+1. Enumerate existing H `proxy/` without reading secret values. Where used and target policy/physical target are established, compare original directory mode. Preserve every child and the directory identity; do not generate CA, create a missing directory, edit the mapping or start the proxy.
+2. Apply only the directory-mode effect through transaction metadata support. Unsupported or unauthorized chmod is tolerated by the real helper; report unresolved protection without marking it complete.
+- order: before proxy mapping access; independent of .env normalization. Stopped-means-stale: none. Never-guess: if mode/link/OS semantics cannot be represented, leave/report. Non-determinism: none. Markers: no release marker. Absorbs: no directly named spec entry found. Verified: `git grep -nF 'd.chmod(0o700)' TAG -- agent/proxy_sources/iron_proxy.py` across the chain; pre-floor `v2026.7.30:agent/proxy_sources/iron_proxy.py:377–389`. Fixtures: existing 0755 proxy directory containing untouched mapping → 0700, identical content; 0700 → no-op; absent → do not create. Membership: 0.20.0 in all 32 target cells. Same engine metadata gap as the vault entry.
+
 ## 4. Order within the area
 
 A total order for independent trigger groups, not a claim that the gateway must start after the CLI. Within a multi-row pool keep raw-row type evidence before borrowed-secret projection; aggregate steps into one owner save where possible (`Z:P:2778–2854`).
 
 1. Update tail / config: `dotenv-seed-profile` → `dotenv-normalize-lines`; run numbered config rungs in config catalogue. A process that loads dotenv before the update can run `dotenv-repair-encoding` earlier; never retroactively sanitize bytes before an old-version backfill copies them.
-2. Startup file load: `dotenv-repair-encoding`. Auth read/mutation: `auth-normalize-envelope` → `auth-normalize-nous-url` → `auth-normalize-suppression` → `pool-merge-custom-key` for bound inputs. Auth store saves are conditional; never synthesize an interactive add.
+2. Startup file load: `dotenv-repair-encoding`. Auth read/mutation: `auth-normalize-envelope` → `auth-normalize-nous-url` → `auth-normalize-suppression` → `nous-grandfather-welcome-guest` on eligible local Desktop start (0.22.0–0.22.4) → `pool-merge-custom-key` for bound inputs. Auth store saves are conditional; never synthesize an interactive add.
 3. Pool open: `oauth-consolidate-forks` → `pool-normalize-auth-type` → `pool-strip-borrowed-secrets` → `pool-reconcile-seeds` or `pool-seed-custom` → `pool-prune-borrowed-grants` → `pool-normalize-priorities` → `pool-bind-custom-address` on endpoint access. Root material adopted during a profile heal must be observed by later units; re-evaluate owner seeding to fixed point rather than snapshot root once.
 4. Gateway: `pairing-merge-directories`. MCP: `mcp-capture-client-evidence` before preregistration may replace client data, then `mcp-normalize-client-method` on actual cached client and `mcp-bind-refresh-issuer` before refresh (`Z:tools/mcp/auth/flows.py:880–906`, `Z:tools/mcp/auth/coordinator.py:389–428`). Before introductions omit absent units; 0.21.1 moves strict config parse ahead of config-pass sanitizer; 1.0.1 adds pre-seed priority probe, not a second rank step.
+
+5. Independent feature opens: `vault-file-key-mode` before an eligible file-key read; `proxy-directory-mode` before proxy mapping access. Neither opens an unused store.
+
+Cross-area prerequisites (base = target state declarations before their deferred indexes; a dependency never authorizes creating an unused store):
+
+|Consumer|Input|Phase / condition|
+|---|---|---|
+|pool-reconcile-seeds|config: provider preference/eligibility; credential and environment evidence|After dotenv preparation and known effective provider config for the original session. Never substitute launch preferences for a session snapshot. `git show cb54b6bcd6b -- agent/credential_pool.py`; `v1.0.2:agent/credential_pool.py:2351–2405,2547–2575,2662–2703`.|
+|nous-grandfather-welcome-guest|sessions/messages H and R; auth authority|After base/auth-normalize-envelope, preserving true source and shared identity; no generic session backfill needed merely to find a prior message. `v0.22.0:hermes_cli/welcome_trial.py:132–168`.|
+|pool-merge-custom-key, pool-seed-custom, pool-bind-custom-address|config provider identity/URL|After eligible config-rung-12 and config-model-canonicalize; address binding after ordinary pool reconciliation; no implicit operator auth-add. `v1.0.2:agent/credential_pool.py:2730–2810`; `git grep -nE 'def (_migrate_legacy_custom_pool_key\|entry_scoped_pool)' v1.0.2 -- '*.py'`.|
+|mcp-capture-client-evidence, mcp-normalize-client-method, mcp-bind-refresh-issuer|config OAuth server selection or client settings|After config-rung-46 / config-mcp-disable-suspicious for configured enabled servers; capture original client evidence before any registration/wipe of that file. No network. `v1.0.1:tools/mcp/auth/storage.py:276–296,472–542`; `v1.0.2:tools/mcp/auth/storage.py:272–332`.|
 
 ## 5. Membership table
 
@@ -340,6 +420,9 @@ A total order for independent trigger groups, not a claim that the gateway must 
 |mcp-capture-client-evidence|||||||||||||||||||||||||||||||1.0.1|1.0.1|
 |mcp-normalize-client-method||0.20.2|0.20.2|0.20.2|0.20.2|0.20.2|0.20.2|0.21.1|0.21.1|0.21.3|0.21.3|0.21.3|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|1.0.1|1.0.1|
 |mcp-bind-refresh-issuer||||||||||0.21.3|0.21.3|0.21.3|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|1.0.1|1.0.1|
+|nous-grandfather-welcome-guest|||||||||||||||0.22.0|0.22.0|0.22.0|0.22.0|0.22.0||||||||||||||
+|vault-file-key-mode|||||||||0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.21.2|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|proxy-directory-mode|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
 
 ## 6. Left to Hermes
 
@@ -347,15 +430,15 @@ A total order for independent trigger groups, not a claim that the gateway must 
 |---|---|
 |pull in|Format cleanup formerly described as pruning: `pool-prune-borrowed-grants`. From 0.21.1 fallback rows no longer subject to destructive old pruning; deletion at wrong owner can revoke access. `Z:P:2818–2835`.|
 |leave|MCP relative expiry: **read-time** RAM rebasing via `int(max(mtime+int(expires_in)-now,0))`, or stored absolute expiry; `expires_at=now+int(expires_in)` only on genuine token generation/save. Startup alone never persists rebased model. `F:M:456–512`; `Z:S:330–359`. Oldest relative-only file still accepted; no section 3 step needs a refresh. Don't give a grant a fresh full TTL.|
-|leave|Auth parse corruption recovery, `auth.json.corrupt` preservation; read errors propagate, not new empty credentials. Oldest unparseable input cannot be converted; no overwrite. `Z:A:720–751`.|
+|leave|Auth parse corruption recovery, `auth.json.corrupt` preservation; read errors propagate, not new empty credentials. Oldest unparseable input cannot be converted; no overwrite. `Z:A:720–751`. Spec: `0.22.1__0.22.3.files.md:L78`, `0.22.2__0.22.1.files.md:L65`, `0.22.5__0.22.6.files.md:L61`.|
 |leave|Clone/restore grant hygiene is an explicit new clone/restore operation, not a signed-in profile heal. Original singleton/flat pool/blocks still accepted; no dependence on performing clone. `Z:G:79–221,266–345`.|
-|leave|Refresh fences, spent generations, status/cooldown and shared Nous mirror reconciliation are runtime authority, not a second store upgrade. Old files/no sidecar accepted; no refresh or cache invalidation required to compare a fork. `Z:agent/anthropic_credentials.py:165ff`, `Z:hermes_cli/auth_nous.py:558ff`, `Z:S:67–135,532–542`.|
+|leave|Refresh fences, spent generations, status/cooldown and shared Nous mirror reconciliation are runtime authority, not a second store upgrade. Old files/no sidecar accepted; no refresh or cache invalidation required to compare a fork. `Z:agent/anthropic_credentials.py:165ff`, `Z:hermes_cli/auth_nous.py:558ff`, `Z:S:67–135,532–542`. On demand adopt eligible shared identity or publish a shareable identity into an empty mirror; never broadcast a guest or copy renewal across accounts (`v2026.9.11:hermes_cli/anon_auth.py:250–255,290–359`; `v1.0.2:hermes_cli/anon_auth.py:632–700`). Spec: `0.21.1__0.21.2.md:L76`.|
 |leave|Derived OAuth clean marks: missing/corrupt/wrong arity causes fresh authoritative scan at 1.0.2. Never claim upgraded data on the strength of the cache, never put staged inode/path in it. `Z:G:382–440,821–859`.|
 |leave|Pending pairing expiry, lock, attempt limits, approval/revocation are runtime; hashed pending entries and split approved maps still read. Do not reissue codes or turn legacy plaintext into approved users. No merge depends on active code. `Z:gateway/pairing.py:278–291,326–343`; `git grep -nE 'def (approve|revoke|generate_code)' v1.0.2 -- gateway/pairing.py`.|
 |leave|Opt-in legacy `.env` key cleanup: `doctor --fix` removes a conflicting `HERMES_MAX_ITERATIONS` when YAML `agent.max_turns` or legacy root value exists; absent/equal values ignored. Old ghost still recognized, may shadow config if boot bridge fails. Password changes/logouts/config unset remove explicit shadowing assignments on user request, not routine blanket deletes (`Z:hermes_cli/doctor_config.py:625–649`; `Z:hermes_cli/dashboard_password.py:282–313`; `Z:hermes_cli/credential_lifecycle.py:208–213`). `LLM_MODEL,OPENAI_MODEL` and Vercel runtime removals are numbered config work, **not here** (`Z:hermes_cli/config_migrations.py:253–263,935,1052`).|
 |leave|Dashboard endpoint edit: old plaintext `api_key` still read; only on actual applicable save without a new key does editor lift it into an owned `.env` variable and set `key_env`. Raw `${...}` refs are not plaintext; 0.23.2 avoids clobbering cross-endpoint secrets. No startup or auth-store conversion requires inventing an edit. `0.23.1__0.23.2.files.md:L43`; `Z:hermes_cli/web_routers/config_env.py:749–755`.|
-|notice|`external-desktop-secrets`: “Open Desktop with its original OS user/keychain to finish connection token/header, profile override, registry and native-token storage migration.” Outside home. Old encrypted blobs have policy-dependent handling; without keychain cannot guarantee every old secret decrypts, affected Desktop connections may need sign-in; no headless step depends on it. `Z:apps/desktop/electron/main.ts:7649ff,8014ff,17030ff`; `Z:apps/desktop/electron/secret-storage-policy.ts:82ff`; `Z:apps/desktop/electron/gateway-connections-store.ts:804–825`.|
-|notice|`external-credential-source`: “Resolve this provider's external or plugin-backed credential in its owning profile.” CLI/keychain/1Password, OAuth refresh, plugin exchange, suppression opt-in, frozen/running secret scope or authority of a request cannot be simulated. Old refs accepted on real use; unresolved rows can remain unusable/offline. `Z:P:2351–2404,2441–2490,2547–2587,2662–2702`.|
+|notice|`external-desktop-secrets`: “Open Desktop with its original OS user/keychain to finish connection token/header, profile override, registry and native-token storage migration.” Outside home. Old encrypted blobs have policy-dependent handling; without keychain cannot guarantee every old secret decrypts, affected Desktop connections may need sign-in; no headless step depends on it. `Z:apps/desktop/electron/main.ts:7649ff,8014ff,17030ff`; `Z:apps/desktop/electron/secret-storage-policy.ts:82ff`; `Z:apps/desktop/electron/gateway-connections-store.ts:804–825`. Spec: `0.20.1__0.20.2.files.md:L42`.|
+|notice|`external-credential-source`: “Resolve this provider's external or plugin-backed credential in its owning profile.” CLI/keychain/1Password, OAuth refresh, plugin exchange, suppression opt-in, frozen/running secret scope or authority of a request cannot be simulated. Old refs accepted on real use; unresolved rows can remain unusable/offline. `Z:P:2351–2404,2441–2490,2547–2587,2662–2702`. Spec: `0.21.1__0.21.2.md:L76`.|
 |notice|`mcp-discovery`: “Reconnect the configured MCP server to verify its authorization server and finish registration/binding.” Real SDK discovery, registration, secret transport, binding settlement and CIMD refusal happen on use; legacy unstamped token/client still accepted subject to issuer checks, refusal can require login. Never post the secret or fill an issuer from a URL guess. In-memory transport fixup is deliberately not another file step: project SDK client info, coerce before authorization-code exchange or refresh request construction, then revalidate in memory (`v2026.8.16:M:1072ff`; `Z:tools/mcp/auth/coordinator.py:885–899,918`). If current/cached metadata would send a configured secret elsewhere, 1.0.1 discards that metadata from context and re-discovers before refusal (`v1.0.1:tools/mcp/auth/coordinator.py:524–561`). `Z:tools/mcp/auth/coordinator.py:290–414`; `Z:S:435–491`; `Z:tools/mcp/auth/flows.py:880–906`.|
 |notice|`relay-validation`: “Run the release's Relay validator before retiring legacy exporter assignments.” Not a generic credential scrub; only comment old ATIF/ATOF env and add selector after validated TOML. Old input remains retryable; exporter behavior may remain legacy until then. `Z:hermes_cli/update_cmd_maint.py:1196`; `1.0.1__1.0.2.md:L156`.|
 
@@ -390,13 +473,25 @@ The following execution-order entries are also absorbed by the routine(s) for th
 |`1.0.0__1.0.1.files.md`|L62,L65,L109|L111–114|L21,L48,L116,L119|
 |`1.0.1__1.0.2.md`|L111,L114|L265–270|L253,L289|
 
+|Class|Final reader, oldest shape and dependencies|Verdict|
+|---|---|---|
+|service tokens|Slack reads its original token list and combines it with configured tokens; Google Workspace scripts use the home token. Do not simulate auth, refresh outstanding requests or copy into `auth.json`. No §3 step requires network refresh. `v1.0.2:plugins/platforms/slack/adapter.py:6646–6651`; `v1.0.2:skills/productivity/google-workspace/scripts/{google_api.py:42–43,gws_bridge.py:23–42}`.|leave|
+|Google Chat identity|With no email still selects legacy path; identified users use their own token/pending records. Discovery intentionally excludes the legacy file when its owner is unknown. A single legacy token is **not** evidence for a particular email. Enrollment remains explicit; no §3 prerequisite. `v1.0.2:plugins/platforms/google_chat/oauth.py:66–86,111–118,165,348`.|leave|
+|keychain adoption and key relocation|Old file key wins. On reading a moved keychain-backed vault Hermes may create a new owned keychain entry and atomically repoint the ref; a failed write preserves the old entry, and the original entry may still serve another copy. Never emulate this with only local bytes. Explicit `vault key migrate` is separate. Ciphertext can remain inaccessible without original key. `v1.0.2:agent/vault_store.py:313–332,409–434,463–475`. File mode work below is not key migration.|notice `vault-keychain`: “Open this vault with its original OS keychain to adopt or recover the key reference. The encrypted data and existing reference were preserved.”|
+|connection token cache|Python reads bound sets by id, falls back to unbound URL and checks normalized address; lookup does **not** persist that projection. Real issuance or re-point edits use the token writer. Electron import can require external userData and decrypt capability; reuse the existing external-desktop-secrets notice rather than announce two owed jobs. `v1.0.2:hermes_cli/gateway_connections.py:377–393,408–432`; `v1.0.2:apps/desktop/electron/gateway-connections-store.ts:790–808`.|leave local lookup; notice external import|
+|adapter grants / extracted plugins|Keep opaque subscription and account files, do not move/merge approvals or mint new secrets. Core reads dynamic webhook subscriptions; Teams plugin explicitly retains original store. Reader compatibility for extracted Feishu, meetings and Weixin providers UNKNOWN. No general pool conversion consumes those payloads; feature-use checks may inspect them read-only. `v1.0.2:gateway/platforms/webhook.py:66,448`; `v1.0.2:hermes_cli/left_core_migration/rows.py:176`; `v1.0.2:hermes_cli/left_core_migration/platform_use.py:105`; `v1.0.2:hermes_cli/profiles.py:177–185`.|notice `platform-credentials`: “Use the owning platform integration to verify preserved account and subscription files; no grants were merged or replayed.”|
+|login and client profile data|Keep every original path; distinguish a path selected in place from a directory move. Native web sign-ins are digest/expiry records accessed by the webapp; don't renew them offline. WhatsApp credentials require the owning client. Browser profile snapshots may contain cookies; do not remove or amalgamate them. Format compatibility of arbitrary external clients UNKNOWN. `v1.0.2:hermes_cli/webapp_sign_in.py:170–217`; `v1.0.2:hermes_cli/home_data_layout.py:32–55`; `v1.0.2:hermes_cli/browser_connect.py:460–535`.|leave; notice `external-credential-source` on an actual unresolved client|
+|proxy state|Read older mappings through the proxy parser, not as provider pool grants. Never regenerate CA, mappings or service tokens from secret names. Mapping changes require actual sandbox configuration; check directory tightening separately (below). `v2026.8.3:agent/proxy_sources/iron_proxy.py:1389–1445`; `v1.0.2` same `:151–158,521–528`; `v1.0.2:hermes_cli/home_data_layout.py:42–44`.|leave operational mapping/issuance|
+
 ## 7. Capabilities and engine gaps
 
-No SQLite extension, FTS, JSON SQL or writable schema needed. `engine/api.py:28–112,169–197` supplies bytes, glob, staged file/dir writes and cross-home views, **not** read-only stat/mtime/inode/ctime, samefile/resolve/lstat, dangling-link recognition, secure permission/parent creation policy or verbatim cross-home `copy2` metadata. These affect profile roster/seed, pairing alias/active selection, auth/singleton identity and OAuth clean marks. A content hash cannot replace samefile. Need final absolute paths/signatures for a portable clean-mark strategy; legitimate rename changes ctime/inode. Never mark staged files clean. `HomeView.write_text` retains BOM; use explicit byte output for rewrites which deliberately remove it. Historic logical newlines use the source writer's OS. Private file mode applies to stage/backup as well as result. Family-specific datum levels cannot be encoded by a single static `Step.datum` for all MCP names/pairing files; root+profile grant operation cannot be skipped based on only one home. Need family enumeration, per-target evidence and transactional dependent writes. `Evidence.level(home,datum)` is per concrete datum, not a registry of future provider identities. SDK-equivalent local validation/model projection must be version-pinned; no Hermes imports allowed.
+The historical welcome-guest check reads existing session/message rows with ordinary SQLite; no SQLite extension, FTS, JSON SQL or writable schema needed. Existing vault-key and proxy-directory mode repairs need journalled metadata-only chmod on the resolved object, not file replacement or recursive chmod. `engine/api.py:28–112,169–197` supplies bytes, glob, staged file/dir writes and cross-home views, **not** read-only stat/mtime/inode/ctime, samefile/resolve/lstat, dangling-link recognition, secure permission/parent creation policy or verbatim cross-home `copy2` metadata. These affect profile roster/seed, pairing alias/active selection, auth/singleton identity and OAuth clean marks. A content hash cannot replace samefile. Need final absolute paths/signatures for a portable clean-mark strategy; legitimate rename changes ctime/inode. Never mark staged files clean. `HomeView.write_text` retains BOM; use explicit byte output for rewrites which deliberately remove it. Historic logical newlines use the source writer's OS. Private file mode applies to stage/backup as well as result. Family-specific datum levels cannot be encoded by a single static `Step.datum` for all MCP names/pairing files; root+profile grant operation cannot be skipped based on only one home. Need family enumeration, per-target evidence and transactional dependent writes. `Evidence.level(home,datum)` is per concrete datum, not a registry of future provider identities. SDK-equivalent local validation/model projection must be version-pinned; no Hermes imports allowed.
 
 **Two inputs cannot be dated by any credential predicate.** (1) A missing eligible named `.env` beside a populated root is byte-identical whether an old copy is overdue or a newer release owes only a placeholder. (2) Two same-provider independent grants with different IDs/tokens but no distinguishing identity are accepted as distinct from 0.21.2 onward, yet are collapsed by 0.21.1. On these inputs there is no `needed` that both reproduces the older release and is false for every later shape. Do not copy root secrets or discard a grant merely because the engine picked the earliest possible source. Scope a trusted `--from`/explicit decision to the unresolved case, or report it owed; a cache fingerprint on another datum is not proof of the writing release. See `v0.22.5:hermes_cli/profiles.py` versus `v0.22.6:hermes_cli/profiles.py:1481–1500`, `v2026.9.7:G:186–221` versus `v2026.9.11:G:270–295`, DESIGN §§5–6.
 
 ## 8. Unknowns
+
+First writers not established for all extracted provider files or the proxy caller token. Compatibility of external clients and vault-directory/proxy-audit-file permission policy is UNKNOWN; the two mode routines do not extend to descendants.
 
 - UNKNOWN: historic effective environment, secret manager/plugin answers, launch-home/import-time pairing override, first claimant among ambiguous endpoint mappings, external login ownership, backend permissions and original platform in a relocated installation. Owe affected rows; absence of external material is not a removal signal.
 - UNKNOWN: final inode/path/ctime after engine rename and reliable cross-home link identity under the current API. Leave cache stale/missing rather than asserting a valid clean fingerprint; stop a destructive fork operation without identity evidence.

@@ -350,7 +350,8 @@ async def _create_bot_chat(authority, actor, *, displace=None):
     principal (owner recovery) still gets ``not_found``."""
     if 'session:create' not in actor.capabilities:
         raise AuthorityRefusal('not_found')
-    from gateway.session_local import commit_local_session, stage_local_session, staged_creation_follows
+    from gateway.session_local import (
+        commit_local_session, stage_local_session, staged_creation_follows, staged_creation_source)
     from gateway.session_local_recovery import restore_local_session
     from gateway.session_local_title import title_new_session
     from gateway.session_runtime_workers import tracked_write
@@ -373,9 +374,12 @@ async def _create_bot_chat(authority, actor, *, displace=None):
                 return None
         # The Bot Chat follows its profile whoever mints it (a Bot or cron delivery, a peer DM),
         # the same contract Desktop's create asks for. A later profile change reaches it.
+        # It is the chat the Desktop shows, so it is minted on the Desktop's surface: a terminal
+        # label froze the terminal's formatting guidance and display settings into it. A creation
+        # an older build staged resumes on the label it was staged with; its first open moves it.
         request_id = _bot_chat_creation_id(authority, actor)
-        params = {'request_id': request_id, 'source': 'cli', 'cwd': str(Path.home()),
-                  'follow_profile_config': True}
+        params = {'request_id': request_id, 'source': staged_creation_source(authority, actor, request_id, 'gui'),
+                  'cwd': str(Path.home()), 'follow_profile_config': True}
         # A creation staged by an older build, before this flag, resumes as it was staged.
         if not staged_creation_follows(authority, actor, request_id):
             params.pop('follow_profile_config')

@@ -292,6 +292,12 @@ export function useVoiceLiveConversation({
         }
 
         sessionRef.current = null
+
+        if (utteranceTimerRef.current) {
+          window.clearTimeout(utteranceTimerRef.current)
+          utteranceTimerRef.current = null
+        }
+
         setDelegation(null)
         setStatus('idle')
 

@@ -36,6 +36,20 @@ class _FakeHTTPResponse:
         return False
 
 
+class _FakeRawResponse:
+    def __init__(self, raw: bytes):
+        self._raw = raw
+
+    def read(self) -> bytes:
+        return self._raw
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 def _http_error(code: int, body: dict | str) -> urllib.error.HTTPError:
     raw = json.dumps(body).encode("utf-8") if isinstance(body, dict) else body.encode("utf-8")
     return urllib.error.HTTPError(
@@ -165,6 +179,16 @@ class TestKeyResolutionAndScrubbing:
         assert _FAKE_GOOGLE_KEY not in str(exc_info2.value)
         assert "[redacted]" in str(exc_info2.value)
 
+    def test_google_request_unreadable_success_body_raises_runtime_error(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.urllib_security.open_credentialed_url",
+            lambda req, timeout=0: _FakeRawResponse(b"not json"),
+        )
+        with pytest.raises(RuntimeError) as exc_info:
+            gemini_live._google_request(gemini_live.TOKEN_URL, _FAKE_GOOGLE_KEY, {"uses": 1})
+        assert str(exc_info.value) == "Gemini API returned an unreadable response."
+        assert _FAKE_GOOGLE_KEY not in str(exc_info.value)
+
 
 class TestSetupLockingAndSessionMint:
     def test_build_gemini_setup_locks_tools_transcription_compression_vad_and_history(self):
@@ -290,6 +314,21 @@ class TestSetupLockingAndSessionMint:
         with pytest.raises(ValueError):
             gemini_live.create_gemini_session(model="../../bad model!")
 
+    def test_create_gemini_session_non_dict_token_payload_refuses(self, monkeypatch):
+        monkeypatch.setattr(
+            "hermes_cli.urllib_security.open_credentialed_url",
+            lambda req, timeout=0: _FakeHTTPResponse([1, 2]),
+        )
+        monkeypatch.setattr(gemini_live, "_gemini_section", lambda voice=None: {})
+        monkeypatch.setattr(
+            gemini_live,
+            "resolve_gemini_live_api_key",
+            lambda section=None: (_FAKE_GOOGLE_KEY, "GEMINI_API_KEY"),
+        )
+
+        with pytest.raises(RuntimeError, match="Gemini did not return an ephemeral session token"):
+            gemini_live.create_gemini_session()
+
 
 class TestModelListingAndCache:
     def test_filters_conversational_bidi_models_and_caches_by_key_fingerprint(self, monkeypatch):
@@ -347,6 +386,15 @@ class TestModelListingAndCache:
         # Different key fingerprint triggers a fresh fetch.
         gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY_2)
         assert len(calls) == 4
+
+    def test_list_models_non_dict_payload_returns_empty(self, monkeypatch):
+        gemini_live._MODELS_CACHE.clear()
+        monkeypatch.setattr(
+            "hermes_cli.urllib_security.open_credentialed_url",
+            lambda req, timeout=0: _FakeHTTPResponse([1, 2]),
+        )
+
+        assert gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY) == []
 
 
 class TestVoiceLiveStatus:

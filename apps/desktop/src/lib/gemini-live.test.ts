@@ -264,6 +264,42 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  it('keeps queued notices when the socket send fails and retries the flush', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+
+    ws.receive({
+      serverContent: { modelTurn: { parts: [] } }
+    })
+    session.speak('call-1', 'Hermes reply ready.')
+
+    // First flush attempt after the turn ends hits a closing socket.
+    const realSend = ws.send.bind(ws)
+    let failNextSend = true
+    ws.send = (data: string) => {
+      if (failNextSend) {
+        failNextSend = false
+        throw new Error('socket closed mid-send')
+      }
+
+      realSend(data)
+    }
+
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.advanceTimersByTimeAsync(400)
+
+    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame)).toHaveLength(0)
+
+    // The retry flushes the retained notices once the socket accepts sends again.
+    await vi.advanceTimersByTimeAsync(600)
+
+    const sent = ws.parsedSent().filter(frame => 'realtimeInput' in frame)
+    expect(sent).toHaveLength(1)
+    expect((sent[0].realtimeInput as { text: string }).text).toContain('Hermes reply ready.')
+
+    session.close()
+  })
+
   it('auto-clears userSpeaking after 2.5s idle so queued notices are not stranded', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()

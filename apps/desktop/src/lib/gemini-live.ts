@@ -1261,12 +1261,24 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
-    const text = this.pendingNotices
-      .splice(0, this.pendingNotices.length)
-      .map(entry => entry.text)
-      .join('\n\n')
+    const queued = this.pendingNotices.slice()
+    const text = queued.map(entry => entry.text).join('\n\n')
 
-    this.send({ realtimeInput: { text } })
+    let sent = false
+
+    try {
+      sent = this.send({ realtimeInput: { text } })
+    } catch {
+      sent = false
+    }
+
+    if (!sent) {
+      this.scheduleNotices(500)
+
+      return
+    }
+
+    this.pendingNotices.splice(0, queued.length)
   }
 
   // ── Public VoiceLiveTransport commands ──────────────────────────────────────────────────────

@@ -261,6 +261,9 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         scrubbed = _scrub(exc)
         logger.warning("Gemini Live API I/O error: %s", scrubbed)
         raise RuntimeError(f"Gemini Live API request failed: {scrubbed}") from None
+    except (json.JSONDecodeError, UnicodeDecodeError) as exc:
+        logger.warning("Gemini Live API returned an unreadable response (%s)", type(exc).__name__)
+        raise RuntimeError("Gemini API returned an unreadable response.") from None
 
 
 def list_gemini_live_models(api_key: str, include_all: bool = False) -> list[dict[str, Any]]:
@@ -285,7 +288,8 @@ def list_gemini_live_models(api_key: str, include_all: bool = False) -> list[dic
             if page:
                 url += f"&pageToken={urllib.parse.quote(page, safe='')}"
             payload = _google_request(url, key)
-            for item in payload.get("models") or []:
+            items = payload.get("models") if isinstance(payload, dict) else None
+            for item in items or []:
                 if not isinstance(item, dict):
                     continue
                 if "bidiGenerateContent" not in (item.get("supportedGenerationMethods") or []):
@@ -299,7 +303,7 @@ def list_gemini_live_models(api_key: str, include_all: bool = False) -> list[dic
                     "description": str(item.get("description") or "")[:200],
                     "conversational": not bool(_NON_CONVERSATIONAL.search(mid)),
                 })
-            page = str(payload.get("nextPageToken") or "")
+            page = str(payload.get("nextPageToken") or "") if isinstance(payload, dict) else ""
             if not page:
                 break
         with _MODELS_LOCK:
@@ -485,7 +489,7 @@ def create_gemini_session(
             "bidiGenerateContentSetup": setup,
         },
     )
-    token_name = str(token_payload.get("name") or "").strip()
+    token_name = str(token_payload.get("name") or "").strip() if isinstance(token_payload, dict) else ""
     if not token_name:
         raise RuntimeError("Gemini did not return an ephemeral session token.")
 

@@ -218,8 +218,8 @@ async def create_gemini_live_session(
     except MissingGeminiApiKeyError as exc:
         raise HTTPException(status_code=503, detail=client_error(exc))
     except ValueError as exc:
-        status = 503 if "api key" in str(exc).lower() else 400
-        raise HTTPException(status_code=status, detail=client_error(exc))
+        # MissingGeminiApiKeyError (the 503 case) is handled above; any other ValueError is a bad request.
+        raise HTTPException(status_code=400, detail=client_error(exc))
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}

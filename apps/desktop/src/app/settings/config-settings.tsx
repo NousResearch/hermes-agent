@@ -892,16 +892,16 @@ function ConfigSettingsInner({
     }
 
     const pick = { path: key.split('.'), value }
-    const burst = (pending.pickBursts[key] ??= { confirmed: getNested(pending.baseline, key), chosen: [] })
+    const burst = (pending.pickBursts[key] ??= { confirmed: getNested(pending.baseline, key), latest: value })
 
-    burst.chosen.push(value)
+    burst.latest = value
     pending.backendPicks.push(pick)
     pending.baseline = setNested(pending.baseline, key, value)
     pending.config = setNested(pending.config, key, value)
     setConfig(pending.config)
 
     // The last pick of a burst to resolve leaves the key on what actually landed: the latest
-    // confirmed pick, else the value from before the burst. A page edit made meanwhile stays.
+    // confirmed pick, else the value from before the burst. A page edit or import made meanwhile stays.
     const settle = () => {
       pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
 
@@ -912,7 +912,8 @@ function ConfigSettingsInner({
       delete pending.pickBursts[key]
       pending.baseline = setNested(pending.baseline, key, burst.confirmed)
 
-      if (burst.chosen.some(chosen => sameConfigValue(chosen, getNested(pending.config, key)))) {
+      // The draft still shows the latest pick: nothing else (page edit, import) has set the key since.
+      if (sameConfigValue(getNested(pending.config, key), burst.latest)) {
         pending.config = setNested(pending.config, key, burst.confirmed)
       }
     }

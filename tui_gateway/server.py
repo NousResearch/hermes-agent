@@ -1905,9 +1905,17 @@ def _compute_mcp_rev() -> str:
 
 
 def _finish_reload(rid, params: dict, *, coalesced: bool) -> dict:
-    """Shared tail for both reload paths: honor ``always`` (persist the confirm opt-out) and return the ok payload."""
+    """Shared tail for both reload paths (inside the caller's profile scope): honor ``always`` (persist the
+    confirm opt-out) and return the ok payload with what did not connect. Discovery logs a failed connect
+    instead of raising, so the summary is the only place a reload that reached no server says so."""
+    from agent.i18n import t  # health: allow PLC0415 -- i18n catalogs load on first use
+    from tools.mcp.manager import mcp_servers_not_connected, mcp_servers_ready  # health: allow PLC0415 -- keep mcp lazy on startup
+    failed = mcp_servers_not_connected()
+    notes = [] if mcp_servers_ready() else [t("gateway.reload_mcp.none_connected")]
+    notes += [t("gateway.reload_mcp.failed", error=f"did not connect: {', '.join(failed)}")] if failed else []
     opted_out = mcp_reload_opt_out(params)
     return _ok(rid, {"status": "reloaded", "loaded_rev": _mcp_reload_loaded_rev, **({"coalesced": True} if coalesced else {}),
+                     **({"message": "\n".join(notes)} if notes else {}), **({"unavailable": failed} if failed else {}),
                      **({"opted_out": True} if opted_out else {})})
 
 

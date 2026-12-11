@@ -28,6 +28,7 @@ def reload_env(monkeypatch):
     from tools.mcp import manager, runtime
 
     events, registry = [], {"old_server__ping"}
+    servers = {"ready": ["new_server", "old_server"], "failed": []}
     agent = SimpleNamespace(tools=sorted(registry), platform="cli", enabled_toolsets=None)
     worker = _Worker()
     sid = "sid-reload"
@@ -47,6 +48,8 @@ def reload_env(monkeypatch):
 
     monkeypatch.setattr(manager, "retry_mcp_connections_now", lambda: events.append("retry"))
     monkeypatch.setattr(manager, "reconcile_mcp_servers_with_config", reconcile)
+    monkeypatch.setattr(manager, "mcp_servers_ready", lambda: list(servers["ready"]))
+    monkeypatch.setattr(manager, "mcp_servers_not_connected", lambda: list(servers["failed"]))
     monkeypatch.setattr(runtime, "wake_disconnected_mcp_servers", lambda **_: events.append("wake") or [])
     monkeypatch.setattr(runtime, "refresh_live_mcp_server_tools", lambda: events.append("refresh_registry"))
     monkeypatch.setattr(tool_snapshot, "reprobe_tool_availability", lambda: None)
@@ -56,7 +59,7 @@ def reload_env(monkeypatch):
     monkeypatch.setattr(server, "_load_disabled_toolsets", lambda *_a, **_k: None)
     monkeypatch.setattr(server, "_session_info", lambda *_a, **_k: {})
     monkeypatch.setattr(server, "_emit", lambda *_a, **_k: None)
-    return SimpleNamespace(sid=sid, agent=agent, worker=worker, events=events)
+    return SimpleNamespace(sid=sid, agent=agent, worker=worker, events=events, servers=servers)
 
 
 def _slash(sid, command):
@@ -177,3 +180,17 @@ def test_compute_host_reload_mcp_error_ack_does_not_persist_always(monkeypatch, 
     response = _slash(reload_env.sid, "/reload mcp always")
     assert "host disconnected" in response["result"]["output"]
     assert saved == []
+
+
+def test_reload_mcp_that_reached_no_server_says_so(reload_env):
+    """Discovery logs a failed connect instead of raising, so the reload's own reply is where a user learns
+    that nothing connected and which configured servers did not."""
+    from agent.i18n import t
+
+    _confirm_gate(False)
+    reload_env.servers.update(ready=[], failed=["broken"])
+
+    output = _slash(reload_env.sid, "/reload mcp")["result"]["output"]
+
+    assert t("gateway.reload_mcp.none_connected") in output
+    assert "did not connect: broken" in output

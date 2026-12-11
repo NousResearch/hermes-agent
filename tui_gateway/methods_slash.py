@@ -365,7 +365,7 @@ def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str 
     result = response.get("result") or {}
     if result.get("status") == "confirm_required":
         return str(result.get("message") or "")
-    lines = [t("gateway.reload_mcp.header").strip()]
+    lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
     return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
 
 

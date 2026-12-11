@@ -396,18 +396,20 @@ describe('agent Overview · actions that need setup', () => {
 })
 
 describe('agent Overview · Actions count', () => {
-  // The row opens the Actions page, which lists one switch per toolset ("Search 4 actions"), so the row
-  // counts those same switches, not the individual tools inside them.
+  // The row opens the Actions page, which lists one row per toolset ("Search 5 actions"), so the row
+  // counts that page's On rows, not the individual tools inside them.
   it('counts the actions the Actions page lists, not the tools inside them', () => {
     state.tools = query<ToolsetInfo[]>([
       { ...toolset('web', true, true), tools: ['web_search', 'web_extract'] },
       { ...toolset('file', true, true), tools: ['read_file', 'write_file', 'patch', 'search_files'] },
       toolset('tts', false, true),
-      toolset('discord', false, true)
+      toolset('discord', false, true),
+      // Enabled but missing its key: the page lists it under Off with Set up.
+      toolset('google-workspace', true, false)
     ])
     mount()
 
-    expect(rowOf('Actions').querySelector('.agent-overview-row-value')?.textContent).toBe('2 of 4 on')
+    expect(rowOf('Actions').querySelector('.agent-overview-row-value')?.textContent).toBe('2 of 5 on')
   })
 })
 

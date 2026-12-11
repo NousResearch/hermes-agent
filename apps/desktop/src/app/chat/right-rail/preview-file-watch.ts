@@ -289,10 +289,15 @@ export function usePreviewReloads(
         return
       }
 
-      if (webviewRef.current?.reloadIgnoringCache) {
-        webviewRef.current.reloadIgnoringCache()
-      } else {
-        navigationRef.current?.reload?.()
+      try {
+        if (webviewRef.current?.reloadIgnoringCache) {
+          webviewRef.current.reloadIgnoringCache()
+        } else {
+          navigationRef.current?.reload?.()
+        }
+      } catch {
+        // Electron throws until the guest attaches. Its first load is still
+        // ahead, so there is nothing stale to reload.
       }
     },
     [isRemoteHtml, isRemoteHtmlTarget, isWebPreview, navigationRef, reloadRemoteHtml, setLoadError, targetUrl, webviewRef]

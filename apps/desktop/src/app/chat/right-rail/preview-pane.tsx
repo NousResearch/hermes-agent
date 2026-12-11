@@ -127,6 +127,26 @@ function guestPage(webview: PreviewWebview | null | undefined, fallbackUrl = '')
   }
 }
 
+/** Steer the live surface to `url`. A `<webview>` refuses until its guest
+ *  attaches (same rule as above) and drops a `src` write made in that window,
+ *  so a steer that lands early waits for `dom-ready`. Returns the cancel for a
+ *  steer that is superseded first. */
+function steerPreview(surface: PreviewNavigationSurface, url: string, onError: (error: unknown) => void): () => void {
+  const guest = surface as Partial<PreviewWebview>
+
+  const load = () => {
+    try {
+      void surface.loadURL?.(url)?.catch(onError)
+    } catch {
+      guest.addEventListener?.('dom-ready', load, { once: true })
+    }
+  }
+
+  load()
+
+  return () => guest.removeEventListener?.('dom-ready', load)
+}
+
 /** The live surface a web preview mounts: Electron's `<webview>`, or a plain
  *  iframe when Desktop is served to a browser, which has no webview tag.
  *  Remote HTML renders from its data URL instead, so it gets neither. */
@@ -1049,6 +1069,7 @@ export function PreviewPane({
     host.replaceChildren()
     navigationRef.current = null
     webviewRef.current = null
+    liveUrlRef.current = initialUrl
     setCurrentUrl(initialUrl)
     setDevtoolsOpen(false)
     setHistory({ back: false, forward: false })
@@ -1383,7 +1404,7 @@ export function PreviewPane({
     setHistory({ back: false, forward: false })
     setLoading(true)
     setCurrentUrl(nextUrl)
-    void navigation.loadURL?.(nextUrl)?.catch((error: unknown) => {
+    return steerPreview(navigation, nextUrl, (error: unknown) => {
       setLoadError({
         description: error instanceof Error ? error.message : copy.unreachableDescription,
         url: nextUrl

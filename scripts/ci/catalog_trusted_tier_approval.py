@@ -272,12 +272,16 @@ def _relayed_into_another_branch(fetch: Fetch, repo: str, sha: str, base: str, n
     """Whether the relayed PR is open at ``sha`` into a branch other than ``base`` (a stacked PR).
 
     Its run can only judge a PR into ``base`` that happens to share the head, and that PR's own
-    runs post for it. Anything unread (no number, a 404, another head) answers False, so the run
-    posts pending first as before.
+    runs post for it. Anything unread (no number, a 404, another head, a failed request) answers
+    False, so the run posts pending first as before: skipping it on an error would keep an older
+    green after a maintainer withdrew the approval.
     """
     if number is None:
         return False
-    status, pr = fetch("GET", f"/repos/{repo}/pulls/{number}", None)
+    try:
+        status, pr = fetch("GET", f"/repos/{repo}/pulls/{number}", None)
+    except (OSError, http.client.HTTPException):
+        return False
     return (status == 200 and pr["state"] == "open" and pr["head"]["sha"] == sha
             and (pr["base"].get("repo") or {}).get("full_name") == repo and pr["base"]["ref"] != base)
 

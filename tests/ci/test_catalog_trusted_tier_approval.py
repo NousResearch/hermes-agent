@@ -246,3 +246,19 @@ def test_verdict_does_not_retry_a_permissions_error(monkeypatch):
     with pytest.raises(urllib.error.HTTPError, match="403"):
         gate.github_fetch("test")("GET", "/repos/o/r", None)
     opened.assert_called_once()
+
+
+def test_a_failed_first_lookup_still_blocks_the_head_before_dying(monkeypatch):
+    # A withdrawn approval relays a run; if its first read fails, the older green must not stand.
+    posted: list[dict] = []
+
+    def fetch(method, path, body):
+        if method == "POST":
+            posted.append(body)
+            return 201, {}
+        raise urllib.error.HTTPError("url", 403, "Forbidden", Message(), None)
+
+    monkeypatch.setenv("GITHUB_REPOSITORY", "o/r")
+    with pytest.raises(urllib.error.HTTPError):
+        gate.main(["--sha", "h", "--base", "main", "--relay-title", "Relay PR 7"], fetch=fetch)
+    assert [p["state"] for p in posted] == ["pending"]

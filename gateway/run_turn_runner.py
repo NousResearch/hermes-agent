@@ -299,6 +299,8 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
     def __init__(self, runner: GatewayRunner, ctx: TurnContext) -> None:
         self._runner = runner
         self._ctx = ctx
+        from gateway.run_turn_progress_lifecycle import LifecycleProgress
+        self.lifecycle = LifecycleProgress(self)
         from gateway.session_authorities import active_authority
         authority = active_authority(runner)
         if authority is not None:

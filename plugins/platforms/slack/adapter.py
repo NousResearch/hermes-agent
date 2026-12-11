@@ -12,6 +12,8 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from plugins.platforms.slack.adapter_literal_delivery import edit_literal, post_chunks, send_literal
+
 from typing import Awaitable, Callable, ClassVar, Collection, Dict, Optional, Any, Tuple, List
 
 aiohttp: Any = None
@@ -2206,6 +2208,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         if blocked:
             return blocked
         chat_id = await self._dm_target(chat_id, metadata)
+        if metadata and metadata.get("_literal_text"):
+            return await send_literal(self, chat_id, content, reply_to, metadata)
         thread_ts = None
         try:
             team_id = self._metadata_team_id(metadata)
@@ -2254,31 +2258,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 success=False, error=str(e), retryable=_retryable,
                 retry_after=self._retry_after_from_exc(e) if _retryable else None)
 
-    async def _post_chunks(
-        self, chat_id: str, team_id: str, content: str, formatted: str, thread_ts: Optional[str]
-    ) -> Any:
-        """``chat.postMessage`` each ``MAX_MESSAGE_LENGTH`` chunk; returns the last response.
-        Block Kit only for single-chunk messages (a >39k response is pathological for the 50-block /
-        3000-char limits); ``text`` stays the notification/accessibility fallback. With
-        ``reply_broadcast`` only the first chunk is also posted to the main channel."""
-        chunks = self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH)
-        broadcast = self.config.extra.get("reply_broadcast", False)
-        blocks = self._maybe_blocks(content) if len(chunks) == 1 else None
-        last_result = None
-        for i, chunk in enumerate(chunks):
-            kwargs = {
-                "channel": chat_id, "text": chunk,
-                "mrkdwn": True, **_slack_unfurl_kwargs(self.config.extra)}
-            if blocks and i == 0:
-                kwargs["blocks"] = blocks
-            if thread_ts:
-                kwargs["thread_ts"] = thread_ts
-                if broadcast and i == 0:
-                    kwargs["reply_broadcast"] = True
-            client_fn = lambda: self._get_client(chat_id, team_id=team_id)
-            last_result = await self._call_with_block_fallback(
-                client_fn, "chat_postMessage", kwargs, "send")
-        return last_result
+    async def _post_chunks(self, chat_id, team_id, content, formatted, thread_ts):
+        return await post_chunks(self, chat_id, team_id, content, formatted, thread_ts, _slack_unfurl_kwargs(self.config.extra))
 
     @staticmethod
     def _retry_after_from_exc(e: BaseException) -> Optional[float]:
@@ -2372,6 +2353,8 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         blocked = self._outbound_blocked(chat_id, "message edit in")
         if blocked:
             return blocked
+        if metadata and metadata.get("_literal_text"):
+            return await edit_literal(self, chat_id, message_id, content, metadata)
         try:
             formatted = self.format_message(content)
             # chat.update has postMessage's ~40k limit but cannot split, so truncate to fit
@@ -3099,6 +3082,10 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         """Keep compact tool arguments out of mrkdwn emphasis conversion."""
         # Substitute embedded delimiters in the display text only.
         return f"`{preview.text.replace('`', 'ˋ')}`"
+
+    @staticmethod
+    def format_literal_message(content: str) -> str:
+        return content
 
     def format_message(self, content: str) -> str:
         """Convert standard markdown to Slack mrkdwn.

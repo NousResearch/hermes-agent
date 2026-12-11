@@ -104,6 +104,7 @@ def validate_mattermost_config(config: PlatformConfig) -> bool:
 class MattermostAdapter(BasePlatformAdapter):
     """Gateway adapter for Mattermost (self-hosted or cloud)."""
 
+    MAX_MESSAGE_LENGTH = MAX_POST_LENGTH
     splits_long_messages = True  # send() chunks via truncate_message(MAX_POST_LENGTH)
     serial_receive_loop = True  # the WebSocket loop awaits each event before reading the next
 
@@ -285,6 +286,8 @@ class MattermostAdapter(BasePlatformAdapter):
         """Send a message (or multiple chunks) to a channel; reply_to / metadata["thread_id"] is the root post."""
         if not content:
             return SendResult(success=True)
+        if metadata and metadata.get("_literal_text"):
+            return await self._send_literal(chat_id, content, reply_to, metadata)
         result = SendResult(success=True)
         for chunk in self.truncate_message(self.format_message(content), MAX_POST_LENGTH):
             result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
@@ -304,8 +307,12 @@ class MattermostAdapter(BasePlatformAdapter):
     async def send_typing(self, chat_id: str, metadata: _Metadata = None) -> None:
         await self._api_post(f"users/{self._bot_user_id}/typing", {"channel_id": chat_id})
 
-    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        payload = _with_mentions_disabled({"message": self.format_message(content)})
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False, metadata: _Metadata = None) -> SendResult:
+        literal = bool(metadata and metadata.get("_literal_text"))
+        formatted = self.format_literal_message(content) if literal else self.format_message(content)
+        if literal and len(formatted) > self.MAX_MESSAGE_LENGTH:
+            return SendResult(success=False, error="literal edit exceeds Mattermost limit")
+        payload = _with_mentions_disabled({"message": formatted})
         return _post_result(await self._api("PUT", f"posts/{message_id}/patch", payload), "Failed to edit post")
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
@@ -328,6 +335,37 @@ class MattermostAdapter(BasePlatformAdapter):
     async def send_video(self, chat_id: str, video_path: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: _Metadata = None) -> SendResult:
         return await self._send_local_file(chat_id, video_path, caption, reply_to, metadata=metadata)
+
+    @staticmethod
+    def format_literal_message(content: str) -> str:
+        fence = "`" * max(3, max((len(run) + 1 for run in re.findall(r"`+", content)), default=0))
+        return f"{fence}\n{content}\n{fence}"
+
+    def _literal_chunks(self, content: str):
+        while content:
+            lo, hi, best = 1, len(content), 0
+            while lo <= hi:
+                mid = (lo + hi) // 2
+                if len(self.format_literal_message(content[:mid])) <= self.MAX_MESSAGE_LENGTH:
+                    best, lo = mid, mid + 1
+                else:
+                    hi = mid - 1
+            if not best:
+                raise ValueError("Mattermost literal chunk cannot fit")
+            yield self.format_literal_message(content[:best])
+            content = content[best:]
+
+    async def _send_literal(self, chat_id, content, reply_to, metadata):
+        ids = []
+        result = SendResult(success=True)
+        for chunk in self._literal_chunks(content):
+            result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
+            if result.message_id:
+                ids.append(result.message_id)
+            if not result.success:
+                break
+        result.raw_response = {"message_ids": ids, "partial_delivery": bool(ids) and not result.success}
+        return result
 
     def format_message(self, content: str) -> str:
         """Mattermost renders standard Markdown; reduce ![alt](url) to the bare URL (inline preview)."""

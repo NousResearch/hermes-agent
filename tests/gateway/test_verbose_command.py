@@ -99,7 +99,7 @@ class TestVerboseCommand:
             "tool_progress"] == "new"
 
         result = await runner._handle_verbose_command(_make_event("/verbose sideways"))
-        assert "off|new|all|verbose|log" in result
+        assert "off|new|all|verbose|full|log" in result
         assert yaml.safe_load(config_path.read_text(encoding="utf-8-sig"))["display"]["platforms"]["telegram"][
             "tool_progress"] == "new"
 

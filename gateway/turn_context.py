@@ -43,6 +43,8 @@ class TurnContext:
     _cleanup_progress: bool = False
     _cleanup_adapter: Any = None
     _cleanup_msg_ids: list[str] = field(default_factory=list)
+    _terminal_progress_msg_ids: set[str] = field(default_factory=set)
+    _progress_decline_result: Any = None
     _progress_metadata: Optional[dict] = None
     _progress_reply_to: Optional[Any] = None
     message: Optional[str] = None  # the only rebindable field
@@ -77,6 +79,12 @@ class TurnContext:
     # finite viewer) apply in TurnRunner; a fresh agent's delegation.gateway_mode reads this session-shaped value.
     interim_assistant_messages_enabled: bool = False
     needs_progress_queue: bool = False
+    defer_terminal_lifecycle_progress: bool = False
+    _defer_progress_completion: bool = False
+    _close_progress_ingress: Optional[Callable] = None
+    _complete_lifecycle_progress: Optional[Callable] = None
+    _descendant_progress_completion: Optional[Callable] = None
+    _enqueue_lifecycle_progress: Optional[Callable] = None
     AIAgent: Any = None
     resolve_display_setting: Any = None
     result_holder: list = field(default_factory=lambda: [None])

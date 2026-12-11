@@ -1,16 +1,16 @@
 name: redline
 repo: https://github.com/silentpr0/hermes-redline
-sha: ba52c4e5174710a90ef37fcb1263f9b0798727a7
+sha: 46a9d89dc0720909de64bbf329b02b0a29a29d74
 subdir: ""
-description: "Guided Markdown and source-code review in Hermes Desktop — annotate passages or line-numbered code in a docked pane and send comment/question/change-request batches back to the opening chat session; cards are offered automatically for qualifying delivered Markdown or source files. Disclosure — reads any user-selected local .md/.markdown or source-code path (.py .sh .js .ts .tsx .c .h .cpp .go .rs .rb .yaml .yml .json .toml .sql, so config files such as config.yaml or auth.json are shown if you open them) up to 1 MB (symlink-resolved), writes only a <file><ext>.redline.json sidecar beside it, and reviewed paths and sidecars are on the gateway host; in Hermes Desktop chats the transform_llm_output hook appends a ::redline directive line to qualifying final agent responses; source selections carry L<n> anchors, annotations re-anchor by saved offsets or quote with a margin fallback, and code highlighting uses Pygments in the local gateway host with plain-text fallback; no network beyond the local gateway, no credentials, no telemetry, no subprocesses; the pane polls the local backend every 3 s while open."
+description: "Guided Markdown and source-code review in Hermes Desktop — annotate passages or line-numbered code in a docked pane and send comment/question/change-request batches back to the opening chat session. The transform_llm_output hook appends a ::redline directive to qualifying final responses. Disclosure — reads supported files up to 1 MB on the gateway host only under allowed workspace roots or through temporary exact-file grants from successful agent writes and supported patches. Grants and their sidecar access are shared across active sessions on the same gateway in in-process mode; each grant ends with its originating session. Hermes home and sensitive filenames are blocked by default. Saves write only the adjacent <file><ext>.redline.json sidecar and are denied if required descriptor-relative or no-follow filesystem operations are unavailable. Functionally verified on Linux Desktop; Windows and macOS have not been validated. The pane polls the local gateway every 3 s while open; no external network calls, telemetry or subprocesses."
 maintainer: silentpr0
 tier: community
 category: desktop
 requires_hermes: ">=0.22.6"
-version: "0.3.0"
-image: "https://raw.githubusercontent.com/silentpr0/hermes-redline/ba52c4e5174710a90ef37fcb1263f9b0798727a7/docs/banner.png"
+version: "0.3.1"
+image: "https://raw.githubusercontent.com/silentpr0/hermes-redline/46a9d89dc0720909de64bbf329b02b0a29a29d74/docs/banner.png"
 screenshots:
-  - "https://raw.githubusercontent.com/silentpr0/hermes-redline/ba52c4e5174710a90ef37fcb1263f9b0798727a7/docs/screenshot.png"
+  - "https://raw.githubusercontent.com/silentpr0/hermes-redline/46a9d89dc0720909de64bbf329b02b0a29a29d74/docs/screenshot.png"
 readme: true
 capabilities:
   provides_tools: []

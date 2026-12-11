@@ -8,6 +8,8 @@ import * as path from 'node:path'
 
 import { wrapHandoffForDetachedConsole } from '../updater-process'
 
+import { copyScriptBytes } from './script-copy'
+
 export const RELAUNCH_WAITER_SCRIPT = 'update-relaunch-waiter.ps1'
 
 /**
@@ -166,7 +168,7 @@ async function stageRelaunchWaiter(
   const readyFile = path.join(stageDir, RELAUNCH_WAITER_READY_FILENAME)
 
   try {
-    await fs.promises.copyFile(options.scriptPath, scriptPath)
+    await copyScriptBytes(options.scriptPath, scriptPath)
   } catch (error) {
     log(`[updates] relaunch waiter: cannot copy ${options.scriptPath} to ${scriptPath}: ${errorText(error)}`)
 

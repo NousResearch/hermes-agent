@@ -23,6 +23,8 @@ export interface PortalComposerCopy {
   voiceSettings: string
   wakeWordLabel: string
   wakeWordHint: (phrase: string) => string
+  /** The ear listens but cannot hear these agents' phrases, e.g. "'Hey José' (Hermes)". */
+  wakeWordUnspellable: (phrases: string) => string
   addFilesOrLinks: string
   filesAndPhotos: string
   link: string

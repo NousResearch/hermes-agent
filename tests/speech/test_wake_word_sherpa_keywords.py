@@ -47,3 +47,4 @@ def test_a_phrase_the_model_cannot_spell_is_dropped_not_shifted_onto_the_next(mo
 
     assert written["keywords"] == ["▁HE Y ▁HER ME S @HEY_HERMES", "▁HE Y ▁WORK ER @HEY_WORKER"]
     assert engine._display_to_profile == {"HEY_HERMES": "default", "HEY_WORKER": "work"}
+    assert engine.unspellable == (("${wp}", "work"),)

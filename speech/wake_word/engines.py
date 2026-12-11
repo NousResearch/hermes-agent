@@ -48,6 +48,9 @@ class _Engine:
     #: (matched phrase, profile name) of the most recent fire. Multi-phrase engines
     #: (sherpa) set this for profile routing; single-phrase engines leave it None.
     last_match: Optional[tuple[str, str]] = None
+    #: ``(phrase, profile)`` pairs this engine was asked to spot but cannot (sherpa: the keyword
+    #: model has no pieces for them), so they are never heard; wake.status/start report them.
+    unspellable: tuple[tuple[str, str], ...] = ()
 
     def __init__(self, cfg: dict[str, Any]):
         _ensure_dep(self.feature, cfg)
@@ -196,6 +199,7 @@ class _SherpaKwsEngine(_Engine):
         # paired by position handed every later phrase the next one's tokens (the wrong agent).
         from speech.wake_word.phrases import wake_display_key, wake_phrase_routes
         self._display_to_profile: dict[str, str] = {}
+        unspellable: list[tuple[str, str]] = []
         kw = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", prefix="hermes-kws-", delete=False,
                                          encoding="utf-8")
         spelled: set[str] = set()
@@ -203,6 +207,8 @@ class _SherpaKwsEngine(_Engine):
             toks = text2token([phrase.upper()], tokens=str(d / "tokens.txt"), tokens_type="bpe",
                               bpe_model=str(d / "bpe.model"))
             seq = " ".join(toks[0]) if toks and toks[0] else ""
+            if not seq:
+                unspellable.append((phrase, profile))
             if not seq or seq in spelled:
                 logger.warning("wake word: dropping phrase %r for agent %r: %s", phrase, profile,
                                "another phrase already spells the same keyword" if seq
@@ -215,6 +221,7 @@ class _SherpaKwsEngine(_Engine):
             kw.write(f"{seq} @{display}\n")
         kw.close()
         self._keywords_file = kw.name
+        self.unspellable = tuple(unspellable)
         if not spelled:
             os.unlink(kw.name)
             raise RuntimeError("sherpa KWS: no wake phrase the keyword model can spell")

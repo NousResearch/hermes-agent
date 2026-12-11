@@ -260,7 +260,9 @@ values (from that agent's `.env`) and managed settings apply. If two
 agents claim the same phrase, the other agents come first in profile order,
 then the default agent, then the listener's own agent. A phrase the keyword
 model cannot spell (for example one with accented letters or non-Latin
-script) is skipped, and the gateway log names the phrase and agent. Say an agent's phrase
+script) is skipped. The gateway log names the phrase and agent, and so does
+the desktop app's wake word switch while it listens (`wake.status` and
+`wake.start` list them under `unspellable`). Say an agent's phrase
 and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 

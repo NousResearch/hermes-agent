@@ -28,6 +28,7 @@ import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
 import type { ChatBarState } from '../types'
+import { useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
 
@@ -56,7 +57,8 @@ export function PortalMoreMenu({
   const wake = useStore($wakeWord)
   // On only while the ear listens; a wake word that could not arm reads off and says why.
   const wakeOn = wake.listening
-  const wakeProblem = wakeWordProblem(wake)
+  const unheard = useWakeUnheardNotice()
+  const wakeProblem = wakeWordProblem(wake) || unheard
   const phrase = wake.phrase || 'hey hermes'
 
   return (

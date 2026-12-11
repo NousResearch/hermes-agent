@@ -27,6 +27,13 @@ export interface WakeWordState {
   pending: boolean
   /** Human-facing wake phrase, e.g. "hey hermes". */
   phrase: string
+  /** Agents' phrases the armed keyword model cannot spell: never heard, so the switch says so. */
+  unspellable: WakeUnspellablePhrase[]
+}
+
+export interface WakeUnspellablePhrase {
+  phrase: string
+  profile: string
 }
 
 const INITIAL_WAKE_WORD_STATE: WakeWordState = {
@@ -35,7 +42,8 @@ const INITIAL_WAKE_WORD_STATE: WakeWordState = {
   listening: false,
   notice: '',
   pending: false,
-  phrase: ''
+  phrase: '',
+  unspellable: []
 }
 
 export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
@@ -137,6 +145,7 @@ export interface WakeStatusResponse {
   phrase?: string
   provider?: string
   sample_rate?: number
+  unspellable?: WakeUnspellablePhrase[] | null
 }
 
 export interface WakeStartResponse {
@@ -150,6 +159,7 @@ export interface WakeStartResponse {
   reason?: string
   sample_rate?: number
   started?: boolean
+  unspellable?: WakeUnspellablePhrase[] | null
 }
 
 export interface WakeStopResponse {
@@ -350,6 +360,11 @@ export function wakeWordProblem(state: WakeWordState): string {
   return state.listening || state.pending || state.notice === REASON_TEXT.disabled ? '' : state.notice
 }
 
+/** Agents whose phrase the listening ear cannot hear (the keyword model cannot spell it). */
+export function wakeWordUnheard(state: WakeWordState): WakeUnspellablePhrase[] {
+  return state.listening ? state.unspellable : []
+}
+
 /** Sync the atom from a `wake.status` payload (mount / gateway-ready). */
 export function applyWakeStatus(status: WakeStatusResponse | null | undefined): void {
   const current = $wakeWord.get()
@@ -364,7 +379,8 @@ export function applyWakeStatus(status: WakeStatusResponse | null | undefined): 
     enabled: Boolean(status?.enabled),
     listening,
     notice: listening && !silent ? '' : noticeFrom(status),
-    phrase: status?.phrase?.trim() || current.phrase
+    phrase: status?.phrase?.trim() || current.phrase,
+    unspellable: listening ? (status?.unspellable ?? []) : []
   })
 }
 
@@ -381,7 +397,8 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
       listening: true,
       notice: '',
       pending: false,
-      phrase: result.phrase?.trim() || current.phrase
+      phrase: result.phrase?.trim() || current.phrase,
+      unspellable: result.unspellable ?? []
     })
     void maybeStartClientCapture(result)
 
@@ -400,7 +417,8 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
     available: result?.reason === 'unavailable' ? false : current.available,
     listening: false,
     notice: noticeFrom(result),
-    pending: false
+    pending: false,
+    unspellable: []
   })
 }
 
@@ -416,7 +434,8 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
     enabled: result?.disabled_persisted ? false : current.enabled,
     listening: false,
     notice: result?.stopped ? '' : noticeFrom(result),
-    pending: false
+    pending: false,
+    unspellable: []
   })
 }
 

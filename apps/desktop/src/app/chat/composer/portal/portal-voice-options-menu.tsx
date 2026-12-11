@@ -21,13 +21,9 @@ import { $activeGatewayProfile } from '@/store/profile'
 import { $wakeWord, toggleWakeWord, wakeWordProblem } from '@/store/wake-word'
 
 import { GHOST_ICON_BTN } from '../control-classes'
+import { titleCasePhrase, useWakeUnheardNotice } from '../wake-unheard'
 
 import { PORTAL_TIP_DELAY } from './tip'
-
-/** The hint copy echoes the configured phrase: "hey hermes" reads as "Hey Hermes". */
-function titleCasePhrase(phrase: string) {
-  return phrase.replace(/\b\p{L}/gu, letter => letter.toUpperCase())
-}
 
 interface PortalVoiceOptionsMenuProps {
   autoSpeak: boolean
@@ -52,7 +48,8 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   // On means the ear really listens. A wake word config has on but that could not arm (mic
   // refused, engine unavailable) reads off and says why, as the classic ear does.
   const wakeOn = wake.listening
-  const wakeProblem = wakeWordProblem(wake)
+  const unheard = useWakeUnheardNotice()
+  const wakeProblem = wakeWordProblem(wake) || unheard
 
   return (
     <DropdownMenu

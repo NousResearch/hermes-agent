@@ -426,7 +426,7 @@ def _(rid, params: dict) -> dict:
     try:
         from speech.wake_word.listener import (
             WakeWordInUse, detector_frame_info, load_wake_word_config, owns_listener,
-            start_listening, wake_phrase, wake_surface_enabled)
+            start_listening, unspellable_phrases, wake_phrase, wake_surface_enabled)
     except Exception as e:
         return _err(rid, 5026, f"wake module unavailable: {e}")
     cfg = load_wake_word_config()
@@ -470,7 +470,7 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {
         "started": True, "phrase": reqs["phrase"], "provider": reqs["provider"],
         "owner_surface": surface, "enabled_persisted": enabled_persisted, "capture": capture_mode,
-        **_frame_fields(frame)})
+        "unspellable": unspellable_phrases(), **_frame_fields(frame)})
 
 
 @method("wake.stop")
@@ -514,7 +514,7 @@ def _(rid, params: dict) -> dict:
     try:
         from speech.wake_word.listener import (
             audio_is_silent, detector_frame_info, get_input_device_status, is_listening,
-            load_wake_word_config, owns_listener, silent_audio_hint)
+            load_wake_word_config, owns_listener, silent_audio_hint, unspellable_phrases)
         cfg = load_wake_word_config()
         probe_capture, reqs = _wake_probe(cfg, params, str(params.get("surface") or "").strip().lower())
         owner, owner_surface = _wake_owner_snapshot()
@@ -543,7 +543,8 @@ def _(rid, params: dict) -> dict:
             "configured_surface": str(cfg.get("surface") or "auto"),
             "input_device": input_device, "available": reqs["available"], "hint": hint,
             "enabled": bool(cfg.get("enabled")), "audio_silent": silent, "capture": capture,
-            "local_input_available": bool(reqs.get("local_input_available")), **_frame_fields(frame)})
+            "local_input_available": bool(reqs.get("local_input_available")),
+            "unspellable": unspellable_phrases() if owned_by_caller else [], **_frame_fields(frame)})
     except Exception as e:
         return _err(rid, 5026, str(e))
 

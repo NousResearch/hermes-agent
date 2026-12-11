@@ -2,7 +2,6 @@
 """Slack platform adapter: slack-bolt Socket Mode (messages, slash commands, threads)."""
 
 import asyncio
-import contextvars
 import functools
 import inspect
 import json
@@ -12,7 +11,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, ClassVar, Dict, Optional, Any, Tuple, List
+from typing import Awaitable, Callable, ClassVar, Collection, Dict, Optional, Any, Tuple, List
 
 aiohttp: Any = None
 try:
@@ -25,9 +24,9 @@ try:
     SLACK_AVAILABLE = True
 except ImportError:
     SLACK_AVAILABLE = False
-    AsyncApp = Any
-    AsyncSocketModeHandler = Any
-    AsyncWebClient = Any
+    AsyncApp: Any = None
+    AsyncSocketModeHandler: Any = None
+    AsyncWebClient: Any = None
 
 import sys
 from pathlib import Path as _Path
@@ -46,10 +45,11 @@ from gateway.approval_actor import approval_refusal, clarify_refusal, refusal_te
 from gateway.platforms._shared import (
     apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
-    platform_gate_env as _scoped_gate_env, send_error
+    platform_gate_env as _scoped_gate_env, request_never_left, send_error
 )
 from gateway.platforms.base_log_safety import safe_url_for_log
-from gateway.platforms.helpers import MessageDeduplicator, clarify_text_with_choices
+from gateway.platforms.helpers import (
+    MessageDeduplicator, clarify_text_with_choices, inline_document_text, skipped_attachment_notice)
 from plugins.platforms.slack.adapter_config_readers import (
     _extra_or_env_channel_set_getter, _extra_or_env_flag_getter)
 from gateway.platforms.base import (
@@ -63,13 +63,37 @@ from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
 try:  # sibling modules; support both package and flat plugin-dir import
     from .block_kit import render_blocks, sanitize_blocks
     from .adapter_slash_lane import SlashHandoffLanes
+    from .adapter_slash_reply import (
+        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
+        reply_owner_bound, slash_reply_owner)
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
+    from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
+    from .adapter_vault_code import SlackVaultCodeMixin
+    from .adapter_image_batch import collect_image_uploads
+    from .file_urls import is_slack_file_url, is_slack_signin_redirect
+    from .adapter_authorship import (
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
+    from .adapter_forwarded import (
+        append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
+        slack_file_marker as _slack_file_marker)
 except ImportError:  # pragma: no cover - plugin loaded outside package context
+    from adapter_authorship import (  # type: ignore
+        USER_MENTION_RE, attachment_label, inert_special_labels, not_senders_file, splice_mentions, unfurl_part)
+    from adapter_forwarded import (  # type: ignore
+        append_forwards, files_with_forwarded, is_forward, own_bot_ids, shared_message_sections,
+        slack_file_marker as _slack_file_marker)
     from block_kit import render_blocks, sanitize_blocks  # type: ignore
     from adapter_slash_lane import SlashHandoffLanes  # type: ignore
+    from adapter_slash_reply import (  # type: ignore
+        attach_reply_owner, bind_reply_owner, follow_up_owner_bound, raw_owner_bound, reply_is_private,
+        reply_owner_bound, slash_reply_owner)
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
+    from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
+    from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
+    from adapter_image_batch import collect_image_uploads  # type: ignore
+    from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
 
 logger = logging.getLogger(__name__)
@@ -159,18 +183,6 @@ _SLACK_SPECIAL_MENTION_RE = re.compile(r"<!(?:everyone|channel|here)(?:\|[^>\n]*
 _THREAD_ROOT_IMAGE_MAX = 4
 
 
-def _slack_file_marker(file_obj: dict[str, Any]) -> str:
-    """Render a compact text marker for a Slack file so text-only context shows attachments. Name is
-    sanitized (newlines/brackets stripped) so a hostile filename can't fake context structure."""
-    name = str(file_obj.get("name") or file_obj.get("title") or file_obj.get("id") or "file")
-    name = re.sub(r"[\r\n\[\]]+", " ", name).strip() or "file"
-    mimetype = str(file_obj.get("mimetype") or "")
-    for kind in ("image", "video", "audio"):
-        if mimetype.startswith(kind + "/"):
-            return f"[{kind}: {name}]"
-    return f"[file: {name} ({mimetype})]" if mimetype else f"[file: {name}]"
-
-
 # GFM tables: Slack mrkdwn shows pipe tables as literal pipes, so they are wrapped in ```
 # fences (monospace) and cells padded to per-column display width (CJK-wide aware).
 
@@ -246,12 +258,6 @@ def _wrap_markdown_tables(text: str) -> str:
         out.append(line)
         i += 1
     return "\n".join(out)
-
-
-# Slash invoker's user_id: set in _handle_slash_command, read in send() to pick the right stashed
-# response_url under concurrent slashes (ContextVars propagate to the background task).
-_slash_user_id: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
-    "_slash_user_id", default=None)
 
 
 @dataclass
@@ -412,10 +418,10 @@ def _rewrite_known_bang_command(text: str) -> str:
     if not text.startswith("!"):
         return text
     try:
-        from hermes_cli.commands import is_gateway_known_command
+        from hermes_cli.commands import is_command_on_input
         first_token = text[1:].split(maxsplit=1)[0]
         cmd_name = first_token.split("@", 1)[0].lower()
-        if cmd_name and "/" not in cmd_name and is_gateway_known_command(cmd_name):
+        if cmd_name and "/" not in cmd_name and is_command_on_input(cmd_name):
             return "/" + text[1:]
     except Exception:  # pragma: no cover - defensive
         pass
@@ -624,22 +630,22 @@ def _render_slack_table_block(
     return text
 
 
-def _extract_text_from_slack_attachments(attachments: list) -> str:
+def _extract_text_from_slack_attachments(attachments: list, own_ids: Collection[str] = (),
+                                         seen_text: str = "") -> str:
     """Extract readable text from legacy ``attachments`` (alert/CI bots post empty ``text``).
-    Prefers structured fields; uses ``fallback`` only when nothing else exists."""
+    Prefers structured fields; uses ``fallback`` only when nothing else exists. Forwards and
+    linked messages render first, under the same budget and dedupe as the live inbound path."""
     if not attachments:
         return ""
-    lines: list[str] = []
+    lines = shared_message_sections(attachments, _extract_text_from_slack_blocks, own_ids, seen_text)
     for att in attachments:
-        if not isinstance(att, dict):
-            continue
-        # Permalink unfurls repeat a message the agent already reads (inbound path skips them too).
-        if att.get("is_msg_unfurl"):
+        # Other permalink unfurls echo our own message (inbound path skips them too).
+        if not isinstance(att, dict) or att.get("is_msg_unfurl") or is_forward(att):
             continue
         got: list[str] = [str(att[key]) for key in ("pretext", "title", "text") if att.get(key)]
-        for field in att.get("fields", []) or []:
-            if isinstance(field, dict):
-                got += [str(field[k]) for k in ("title", "value") if field.get(k)]
+        for entry in att.get("fields", []) or []:
+            if isinstance(entry, dict):
+                got += [str(entry[k]) for k in ("title", "value") if entry.get(k)]
         block_text = _extract_text_from_slack_blocks(att.get("blocks")) if att.get("blocks") else ""
         if block_text:
             got.append(block_text)
@@ -856,7 +862,7 @@ async def _cancel_socket_tasks(tasks: Any) -> None:
         if task.cancelled():
             continue
         if task.exception() is not None:  # pragma: no cover - defensive logging
-            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=True)
+            logger.debug("[Slack] Socket Mode task failed while stopping", exc_info=task.exception())
     if still_running:  # pragma: no cover - defensive logging
         logger.warning(
             "[Slack] %d Socket Mode task(s) did not stop within %.1fs", len(still_running),
@@ -909,7 +915,7 @@ _SLACK_AUDIO_MIME_TO_EXT = {
     "audio/x-m4a": ".m4a", "audio/m4a": ".m4a", "audio/aac": ".m4a", "audio/flac": ".flac",
     "audio/x-flac": ".flac"}
 
-# Extensions Whisper-family STT accepts (in sync with tools/transcription_tools.SUPPORTED_FORMATS).
+# Extensions Whisper-family STT accepts (in sync with speech/transcription/transcriber.SUPPORTED_FORMATS).
 _SLACK_STT_SUPPORTED_EXTS = frozenset(
     {".mp3", ".mp4", ".mpeg", ".mpga", ".m4a", ".wav", ".webm", ".ogg", ".aac", ".flac"})
 
@@ -919,6 +925,9 @@ _SLACK_EXT_TO_AUDIO_MIME = {
     ".mp4": "audio/mp4", ".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".mpeg": "audio/mpeg",
     ".mpga": "audio/mpeg", ".wav": "audio/wav", ".webm": "audio/webm", ".ogg": "audio/ogg",
     ".aac": "audio/aac", ".flac": "audio/flac"}
+
+
+_SLACK_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
 
 def _resolve_slack_audio_ext(file_obj: dict[str, Any], mimetype: str) -> str:
@@ -940,9 +949,6 @@ def _is_slack_voice_clip(file_obj: dict[str, Any]) -> bool:
     return (file_obj.get("subtype") or "").strip().lower() == "slack_audio" or (
         file_obj.get("name") or "").strip().lower().startswith("audio_message")
 
-
-# content-type substring → upload filename extension (first match wins; default png).
-_IMAGE_CT_EXTS = (("jpeg", "jpg"), ("jpg", "jpg"), ("gif", "gif"), ("webp", "webp"))
 
 _TRANSIENT_UPLOAD_MARKERS = (
     "rate_limited", "ratelimited", "429", "connection reset", "service unavailable",
@@ -970,11 +976,6 @@ _SLACK_API_ERROR_TEMPLATES = (
      "({error}). Check workspace permissions/scopes and reinstall if needed."))
 
 
-def _attachment_label(file_obj: Optional[dict[str, Any]]) -> str:
-    """Human label for a Slack file object in user-facing diagnostics."""
-    return str((file_obj or {}).get("name") or (file_obj or {}).get("id") or "this attachment")
-
-
 def _is_transient_transport_error(e: BaseException) -> bool:
     """Timeout or aiohttp connection error that is NOT a permanent TLS failure.
     ``aiohttp`` is looked up via ``globals()`` so tests can stub/remove it."""
@@ -994,7 +995,7 @@ def _is_transient_transport_error(e: BaseException) -> bool:
         and not is_permanent_tls_error)
 
 
-class SlackAdapter(BasePlatformAdapter):
+class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformAdapter):
     """Slack bot adapter (Socket Mode).
     Needs SLACK_BOT_TOKEN (xoxb-, API calls) and SLACK_APP_TOKEN (xapp-, Socket Mode). DMs +
     mention-gated channels, threads, attachments, slash commands, status text."""
@@ -1065,7 +1066,7 @@ class SlackAdapter(BasePlatformAdapter):
         # approval / clarify message_ts (or (team_id, ts)) → resolved; blocks double-clicks.
         # Bounded: never-clicked prompts would otherwise leak forever.
         self._approval_resolved: dict[Any, bool] = {}
-        self._approval_request_ids: dict[Any, str] = {}  # same key → tools.approval request id
+        self._approval_request_ids: dict[Any, str] = {}  # same key → approval.gate request id
         self._clarify_resolved: dict[Any, bool] = {}
         # clarify_id → (channel_id, message_ts, rendered_question) so the gateway can retire a
         # card whose clarify ended without a click (timeout, reset, superseding prose).
@@ -1108,9 +1109,6 @@ class SlackAdapter(BasePlatformAdapter):
         self._native_task_card_streams: dict[tuple[str, str, str], _NativeTaskCardStream] = {}
         # Guard: set the Slack AI thread title once per DM thread, not per reply.
         self._titled_assistant_threads: set = set()
-        # Slash-command contexts so send() can route the first reply ephemerally. Keyed
-        # (team_id, channel_id, user_id), two-part when no team id → {"response_url", "ts"}.
-        self._slash_command_contexts: dict[tuple[str, ...], dict[str, Any]] = {}
         self._slash_lanes = SlashHandoffLanes()  # arrival order of one session's slashes
         # Native streaming state per _stream_key: {"ts", "draft_id", "sent", "started", "base"}.
         # ``sent`` is the raw pre-mrkdwn text of the whole segment; the API is append-only so
@@ -1353,26 +1351,12 @@ class SlackAdapter(BasePlatformAdapter):
             exc = None
         if exc is not None:
             logger.warning(
-                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=True
+                "[Slack] Socket Mode watchdog exited with error; restarting: %s", exc, exc_info=exc
             )
         else:
             logger.warning("[Slack] Socket Mode watchdog exited; restarting")
         self._socket_watchdog_task = None
         self._ensure_socket_watchdog()
-
-    async def _cancel_socket_watchdog(self, failure_msg: str) -> None:
-        """Cancel and await the watchdog task (if any); exceptions are debug-logged."""
-        watchdog_task = self._socket_watchdog_task
-        self._socket_watchdog_task = None
-        if watchdog_task is None or watchdog_task.done():
-            return
-        watchdog_task.cancel()
-        try:
-            await watchdog_task
-        except asyncio.CancelledError:
-            pass
-        except Exception:  # pragma: no cover - defensive logging
-            logger.debug(failure_msg, exc_info=True)
 
     def _ensure_socket_watchdog(self) -> None:
         if self._socket_watchdog_task is None or self._socket_watchdog_task.done():
@@ -1392,7 +1376,7 @@ class SlackAdapter(BasePlatformAdapter):
         except Exception:  # pragma: no cover - defensive logging
             logger.debug("[Slack] Could not inspect Socket Mode task exception", exc_info=True)
         if exc is not None:
-            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=True)
+            logger.warning("[Slack] Socket Mode task exited with error: %s", exc, exc_info=exc)
         else:
             logger.warning("[Slack] Socket Mode task exited unexpectedly")
         try:
@@ -1409,7 +1393,7 @@ class SlackAdapter(BasePlatformAdapter):
         error = str(response.get("error", "") or "").strip()
         if not error:
             return None
-        file_label = _attachment_label(file_obj)
+        file_label = attachment_label(file_obj)
         if error == "missing_scope":
             needed = str(response.get("needed", "") or "").strip()
             provided = str(response.get("provided", "") or "").strip()
@@ -1426,7 +1410,7 @@ class SlackAdapter(BasePlatformAdapter):
     def _describe_slack_download_failure(
         self, exc: Exception, *, file_obj: Optional[dict[str, Any]] = None) -> Optional[str]:
         """Translate Slack download exceptions into user-facing attachment diagnostics."""
-        file_label = _attachment_label(file_obj)
+        file_label = attachment_label(file_obj)
         response = getattr(exc, "response", None)
         api_detail = self._describe_slack_api_error(response, file_obj=file_obj)
         if api_detail:
@@ -1446,100 +1430,69 @@ class SlackAdapter(BasePlatformAdapter):
                 "This usually means a scope, auth, or file-permission problem.")
         return None
 
-    # Slash-command ephemeral helpers. response_url is valid 30 min; the much shorter TTL avoids
-    # routing unrelated messages as ephemeral after a slow/dropped handler. Hard cap because TTL
-    # cleanup only runs on lookup, so never-replied contexts would accumulate.
-    _SLASH_CTX_TTL = 120.0
-    _SLASH_CTX_MAX = 1000
-
-    def _pop_slash_context(self, chat_id: str, team_id: str = "") -> Optional[dict[str, Any]]:
-        """Pop the fresh slash context for *chat_id*, matched on the exact ``(team_id, channel_id,
-        user_id)`` key via the ``_slash_user_id`` ContextVar so a concurrent slash from another
-        user/workspace can't steal it. ContextVar unset (non-slash send) matches nothing, else
-        normal sends would steal a pending slash reply."""
-        self._purge_stale_slash_contexts()  # dict is small; purge on every lookup
-        team_id = str(team_id or "")
-        uid = _slash_user_id.get()
-        if uid:
-            key = (team_id, chat_id, uid) if team_id else (chat_id, uid)
-            return self._slash_command_contexts.pop(key, None)
-        return None
-
-    def _purge_stale_slash_contexts(self) -> None:
-        now = time.monotonic()
-        for k in [
-            k for k, v in self._slash_command_contexts.items()
-            if now - v["ts"] > self._SLASH_CTX_TTL]:
-            self._slash_command_contexts.pop(k, None)
-
     def _format_chunks(self, content: str) -> list[str]:
         """mrkdwn-format ``content`` and split to ``MAX_MESSAGE_LENGTH`` (never empty)."""
         formatted = self.format_message(content)
         return self.truncate_message(formatted, self.MAX_MESSAGE_LENGTH) or [formatted]
 
-    async def _send_slash_ephemeral(self, ctx: dict[str, Any], content: str) -> SendResult:
-        """Replace the ephemeral ack via ``response_url`` (``replace_original`` valid 30 min). First
-        chunk replaces the ack, the rest post as new ephemerals; Slack caps a response_url at 5
-        POSTs so overflow gets a truncation notice. ``success=False`` lets ``send()`` fall back.
+    # Slack accepts at most 5 POSTs to one response_url, over the whole invocation.
+    _SLASH_URL_POSTS = 5
 
-        Long replies are chunked: the first chunk replaces the ack, the rest are posted as additional
-        ephemeral messages. Slack allows at most 5 POSTs to a response_url, so anything beyond that is
-        closed with an explicit truncation notice instead of being silently dropped (#19688).
-        Returns ``success=False`` on delivery failure so the caller (``send()``) can fall back to normal
-        channel delivery — the reply must never be silently dropped just because the ephemeral swap failed
-        (#19688).
-        """
-        # Slack's response_url has the same ~40k char limit as chat_postMessage.
-        chunks = self._format_chunks(content)
-        # 5-POST cap per response_url: 1 replace + 4 follow-ups; announce the rest.
-        if len(chunks) > 5:
-            dropped = len(chunks) - 5
-            chunks = chunks[:5]
-            chunks[-1] = (
-                chunks[-1].rstrip() + t("platform.slack.slash.reply_truncated", count=str(dropped)))
+    async def _send_slash_ephemeral(self, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
+        """POST ``chunks`` to the invocation's ``response_url`` (valid 30 min); the invocation's
+        first POST replaces the "Running /cmd…" ack. Stops at the first failure and returns
+        ``(chunks delivered, error)`` so the fallback sends only what the user has not seen."""
+        delivered = 0
         try:
             async with aiohttp.ClientSession(trust_env=gateway_trust_env()) as session:
-                for idx, chunk in enumerate(chunks):
-                    # Only the first chunk replaces the ack.
-                    payload = {"response_type": "ephemeral", "replace_original": idx == 0, "text": chunk}
+                for chunk in chunks:
+                    if ctx["posts"] >= self._SLASH_URL_POSTS:
+                        break  # an overlapping send spent the rest: chat.postEphemeral takes the remainder
+                    # Reserved before the await: an overlapping send of this invocation must not
+                    # also replace the ack, nor spend the same POST.
+                    replace, ctx["posts"] = not ctx["posts"], ctx["posts"] + 1
+                    payload = {"response_type": "ephemeral", "replace_original": replace, "text": chunk}
                     async with session.post(
                         ctx["response_url"], json=payload, timeout=aiohttp.ClientTimeout(total=10)
                     ) as resp:
                         if resp.status != 200:
                             body = await _read_error_text_limited(resp)
-                            logger.warning(
+                            logger.warning(  # health: allow HX017 -- Slack's error body, not a message
                                 "[Slack] response_url POST returned %s: %s", resp.status, body[:200]
                             )
-                            return SendResult(
-                                success=False, error=f"response_url POST returned {resp.status}")
-            return SendResult(success=True, message_id=None)
+                            return delivered, f"response_url POST returned {resp.status}"
+                    delivered += 1
+            return delivered, ""
         except Exception as e:
             logger.warning("[Slack] response_url POST failed: %s", e)
-            return SendResult(success=False, error=str(e))
+            return delivered, str(e)
 
     async def _post_ephemeral_fallback(
-        self, chat_id: str, ctx: dict[str, Any], content: str) -> SendResult:
-        """Deliver a slash reply via ``chat.postEphemeral`` when ``response_url`` fails.
-        Keeps the reply private (a public channel post must never happen for an ephemeral reply).
-        Cannot ``replace_original``, so the ack stays; no 5-POST cap applies here.
-
-        See #19688.
-        """
+        self, chat_id: str, ctx: dict[str, Any], chunks: list[str]) -> tuple[int, str]:
+        """Deliver slash-reply ``chunks`` via ``chat.postEphemeral`` (the private lane once the
+        response_url fails or is used up; no 5-POST cap, but it cannot replace the ack). Returns
+        ``(chunks delivered, error)``. See #19688."""
         user_id = ctx.get("user_id", "")
         if not user_id:
-            return SendResult(success=False, error="no user_id in slash context for postEphemeral")
-        chunks = self._format_chunks(content)
+            return 0, "no user_id in slash context for postEphemeral"
+        delivered = 0
         try:
-            client = self._get_client(chat_id)
+            # The invoker's workspace only: another workspace's bot cannot reach this user.
+            team = ctx.get("team_id", "")
+            if team and team not in self._team_clients:
+                logger.warning("[Slack] no client for workspace %s; slash reply not sent", team)
+                return 0, f"no Slack client for workspace {team}"
+            client = self._get_client(chat_id, team_id=team or None)
             for chunk in chunks:
                 result = await client.chat_postEphemeral(channel=chat_id, user=user_id, text=chunk)
                 payload = _slack_response_payload(result)
                 if not payload.get("ok"):
                     err = payload.get("error", "unknown_error") if payload else "unexpected_response"
-                    return SendResult(success=False, error=f"chat.postEphemeral failed: {err}")
-            return SendResult(success=True, message_id=None)
+                    return delivered, f"chat.postEphemeral failed: {err}"
+                delivered += 1
+            return delivered, ""
         except Exception as e:
-            return SendResult(success=False, error=str(e))
+            return delivered, str(e)
 
     def _warn_if_missing_group_dm_scopes(self, auth_response, team_name: str) -> None:
         """Nudge a reinstall when group-DM scopes are absent: a missing ``message.mpim`` event
@@ -1668,13 +1621,13 @@ class SlackAdapter(BasePlatformAdapter):
 
         self._app.command(_slash_pattern)(self._handle_hermes_command)
 
-        # Approval buttons, slash-confirm buttons (tools/slash_confirm.py), feedback.
+        # Approval buttons, slash-confirm buttons (approval/slash_confirm.py), feedback.
         for _action_id in self._APPROVAL_CHOICES:
             self._app.action(_action_id)(self._handle_approval_action)
         for _action_id in self._CONFIRM_CHOICES:
             self._app.action(_action_id)(self._handle_slash_confirm_action)
         self._app.action("hermes_feedback")(self._handle_feedback_action)
-        # Clarify buttons (tools/clarify_gateway.py); indexed action IDs because
+        # Clarify buttons (approval/clarify_gateway.py); indexed action IDs because
         # Block Kit requires unique IDs within an actions block.
         self._app.action(re.compile(r"^hermes_clarify_choice_\d+$"))(self._handle_clarify_action)
         self._app.action("hermes_clarify_other")(self._handle_clarify_action)
@@ -1682,6 +1635,7 @@ class SlackAdapter(BasePlatformAdapter):
         # (provider/model static_select + Back/Cancel buttons).
         for _action_id in _MODEL_PICKER_ACTION_IDS:
             self._app.action(_action_id)(self._handle_model_picker_action)
+        self._register_vault_code_handlers(self._app)
         self._register_plugin_action_handlers()
         # ctx.register_platform_handler("slack", ...) factories get the full
         # AsyncApp surface (event/action/command), wired before Socket Mode starts.
@@ -1698,7 +1652,7 @@ class SlackAdapter(BasePlatformAdapter):
         except Exception as e:  # pragma: no cover - defensive
             logger.warning("[Slack] Could not load plugin action handlers: %s", e)
             _plugin_handlers = []
-        if self._plugin_actions_app is not self._app:
+        if self._plugin_actions_app is not self._app or self._plugin_actions_wired is None:
             self._plugin_actions_app, self._plugin_actions_wired = self._app, set()
         _plugin_handlers = [(a, cb, n) for a, cb, n in _plugin_handlers
                             if (repr(a), n) not in self._plugin_actions_wired]
@@ -1730,7 +1684,7 @@ class SlackAdapter(BasePlatformAdapter):
 
     # ``(repr(action_id), plugin)`` pairs registered on ``_plugin_actions_app``; reset per AsyncApp.
     _plugin_actions_app: Any = None
-    _plugin_actions_wired: set = frozenset()
+    _plugin_actions_wired: Optional[set[Any]] = None
 
     def rewire_plugin_handlers(self) -> None:
         """Late plugin loads carry both registries: action handlers and ``register_platform_handler``
@@ -1805,7 +1759,7 @@ class SlackAdapter(BasePlatformAdapter):
             # Reset so a reconnect with dropped/rotated tokens carries no stale identities.
             self._bot_user_id = self._bot_display_name = None
             self._team_clients, self._team_bot_user_ids, self._team_bot_names = {}, {}, {}
-            self._app = AsyncApp(
+            self._app = AsyncApp(name="hermes-slack",
                 token=bot_tokens[0], client=self._new_web_client(bot_tokens[0], proxy_url),
                 before_authorize=_slack_per_request_proxy_middleware(proxy_url))
             _apply_slack_proxy(self._app.client, proxy_url)
@@ -2221,7 +2175,7 @@ class SlackAdapter(BasePlatformAdapter):
         thread_ts = None
         try:
             team_id = self._metadata_team_id(metadata)
-            slash_ctx = self._pop_slash_context(chat_id, team_id)
+            slash_ctx = slash_reply_owner(chat_id, team_id)
             if slash_ctx:
                 return await self._send_slash_reply(chat_id, slash_ctx, content, metadata)
             # An active native stream that this content finalizes IS the final
@@ -2300,25 +2254,43 @@ class SlackAdapter(BasePlatformAdapter):
     async def _send_slash_reply(
         self, chat_id: str, slash_ctx: dict[str, Any], content: str,
         metadata: Optional[dict[str, Any]]) -> SendResult:
-        """Ephemeral slash reply replacing the "Running /cmd…" ack: response_url, then
-        chat.postEphemeral, NEVER a public post (a private reply must not leak because a path
-        failed). Ephemerals don't auto-clear the Assistant status, so clear it here."""
-        ephemeral_result = await self._send_slash_ephemeral(slash_ctx, content)
-        if ephemeral_result.success:
+        """Ephemeral slash reply: response_url while its POSTs last, then chat.postEphemeral,
+        NEVER a public post (a private reply must not leak because a path failed). A failure after
+        part of the reply landed in a channel is ``partial_overflow``, so the retry wrapper never
+        re-sends what the user already sees there. Ephemerals don't auto-clear the Assistant
+        status, so clear it here."""
+        # Slack's response_url has the same ~40k char limit as chat_postMessage.
+        chunks = self._format_chunks(content)
+        budget = max(self._SLASH_URL_POSTS - slash_ctx["posts"], 0)
+        url_chunks = chunks[:budget]
+        if url_chunks and budget < len(chunks):
+            # The response_url has room for part of it: close that part with a notice instead of
+            # silently dropping the tail (#19688).
+            url_chunks[-1] = url_chunks[-1].rstrip() + t(
+                "platform.slack.slash.reply_truncated", count=str(len(chunks) - budget))
+        delivered, error = (
+            await self._send_slash_ephemeral(slash_ctx, url_chunks) if url_chunks else (0, ""))
+        done = bool(url_chunks) and delivered == len(url_chunks)
+        if not done:
+            if error:
+                logger.warning(
+                    "[Slack] response_url slash reply failed (%s); retrying via chat.postEphemeral",
+                    error)
+            # Everything the user has not seen, uncut: this lane has no post budget.
+            landed, error = await self._post_ephemeral_fallback(
+                chat_id, slash_ctx, chunks[delivered:])
+            delivered += landed
+            done = delivered == len(chunks)
+        if done:
             await self._clear_thread_status_quietly(chat_id, metadata)
-            return ephemeral_result
-        logger.warning(
-            "[Slack] response_url slash reply failed (%s); retrying via chat.postEphemeral",
-            ephemeral_result.error)
-        fallback_result = await self._post_ephemeral_fallback(chat_id, slash_ctx, content)
-        if fallback_result.success:
-            await self._clear_thread_status_quietly(chat_id, metadata)
-            return fallback_result
+            return SendResult(success=True, message_id=None)
         # The user still has the ack; the error is returned so the gateway can react.
         logger.error(
             "[Slack] Ephemeral slash reply failed on both response_url and chat.postEphemeral "
-            "(%s); dropping rather than posting publicly", fallback_result.error)
-        return fallback_result
+            "(%s); dropping rather than posting publicly", error)
+        # A DM is private anyway: its retry re-sends the whole reply into the DM history.
+        return SendResult(success=False, error=error, raw_response=(
+            {"partial_overflow": True} if delivered and not chat_id.startswith("D") else None))
 
     async def send_private_notice(
         self, chat_id: str, user_id: str, content: str, reply_to: Optional[str] = None,
@@ -2973,7 +2945,7 @@ class SlackAdapter(BasePlatformAdapter):
         chat_id = await self._dm_target(chat_id, metadata)
         try:
             from urllib.parse import unquote as _unquote
-            from tools.url_safety import create_ssrf_safe_async_client, is_safe_url as _is_safe_url
+            from utils.url_safety import create_ssrf_safe_async_client, is_safe_url as _is_safe_url
         except Exception:
             return await super().send_multiple_images(chat_id, images, metadata, human_delay)
         thread_ts = self._resolve_thread_ts(None, metadata)
@@ -2983,9 +2955,14 @@ class SlackAdapter(BasePlatformAdapter):
         for chunk_idx, chunk in enumerate(chunks):
             if human_delay > 0 and chunk_idx > 0:
                 await asyncio.sleep(human_delay)
+            retry = list(chunk)  # what the per-image fallback still owes (refused links already went out)
             try:
-                file_uploads, initial_comment_parts = await self._collect_image_uploads(
-                    chunk, _unquote, _is_safe_url, create_ssrf_safe_async_client)
+                file_uploads, initial_comment_parts, refused = await collect_image_uploads(
+                    chunk, _unquote, _is_safe_url, create_ssrf_safe_async_client, safe_url_for_log)
+                for image_url, alt_text in refused:  # already left the reply text: keep the link
+                    await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
+                                    metadata=metadata)
+                    retry.remove((image_url, alt_text))
                 if not file_uploads:
                     continue
                 initial_comment = "\n".join(initial_comment_parts) if initial_comment_parts else ""
@@ -3001,48 +2978,9 @@ class SlackAdapter(BasePlatformAdapter):
                 logger.warning(
                     "[Slack] Multi-image files_upload_v2 failed (chunk %d/%d), falling back to per-image: %s",
                     chunk_idx + 1, len(chunks), e, exc_info=True)
-                fallback = await super().send_multiple_images(
-                    chat_id, chunk, metadata, human_delay=human_delay)
+                fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
                 delivered = delivered or fallback.success
         return SendResult(success=delivered, error=None if delivered else "all images failed to send")
-
-    @staticmethod
-    async def _collect_image_uploads(
-        chunk: list[tuple[str, str]], unquote_fn, is_safe_url_fn, client_factory
-    ) -> tuple[list[dict[str, Any]], list[str]]:
-        """``files_upload_v2`` entries for one batch: ``file://`` by path, remote via the SSRF-safe
-        client (unsafe/failed skipped). Returns ``(file_uploads, alt_texts)``."""
-        file_uploads: list[dict[str, Any]] = []
-        initial_comment_parts: list[str] = []
-        async with client_factory(
-            timeout=30.0, follow_redirects=True, event_hooks={"response": [ssrf_redirect_guard]}
-        ) as http_client:
-            for image_url, alt_text in chunk:
-                if alt_text:
-                    initial_comment_parts.append(alt_text)
-                if image_url.startswith("file://"):
-                    local_path = unquote_fn(image_url[7:])
-                    if not os.path.exists(local_path):
-                        logger.warning("[Slack] Skipping missing image: %s", local_path)
-                        continue
-                    file_uploads.append(
-                        {"file": local_path, "filename": os.path.basename(local_path)})
-                    continue
-                if not is_safe_url_fn(image_url):
-                    logger.warning("[Slack] Blocked unsafe image URL in batch")
-                    continue
-                try:
-                    response = await http_client.get(image_url)
-                    response.raise_for_status()
-                    ct = response.headers.get("content-type", "")
-                    ext = next((e for k, e in _IMAGE_CT_EXTS if k in ct), "png")
-                    file_uploads.append({
-                        "content": response.content, "filename": f"image_{len(file_uploads)}.{ext}"
-                    })
-                except Exception as dl_err:
-                    logger.warning(
-                        "[Slack] Download failed for %s: %s", safe_url_for_log(image_url), dl_err)
-        return file_uploads, initial_comment_parts
 
     def _record_uploaded_file_thread(
         self, chat_id: str, thread_ts: Optional[str], metadata: Optional[dict[str, Any]] = None
@@ -3259,7 +3197,11 @@ class SlackAdapter(BasePlatformAdapter):
         return (ts, team_id, marker) if ts and marker in self._reacting_message_ids else None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
-        """Add an in-progress reaction when message processing begins."""
+        """Add an in-progress reaction when message processing begins, and route the replies of
+        the turn starting here to its own owner: a drain task or an in-band follow-up the runner
+        drains otherwise keeps the previous turn's owner. Skipped only for a sender the runner
+        will not admit, which a channel never answers."""
+        bind_reply_owner(event)
         target = self._reacting_target(event)
         if target is None:
             return
@@ -3345,18 +3287,16 @@ class SlackAdapter(BasePlatformAdapter):
         return name
 
     async def _humanize_user_mentions(self, text: str, chat_id: str = "", team_id: str = "") -> str:
-        """``<@UID>`` → ``@DisplayName`` (opaque IDs make the agent confuse a human's mention with
-        its own). The bot's own mention is stripped before this runs."""
-        if not text or "<@" not in text:
+        """``<@UID>`` → ``@DisplayName`` (opaque IDs make the agent confuse a human's mention with its
+        own), with ``@`` references inert (``splice_mentions``). The bot's own mention is stripped before this runs."""
+        if not text or ("<@" not in text and "<!" not in text):
             return text
-        # Keep only the ID; tokens may carry a label like <@U123|alice>.
-        for uid in set(re.findall(r"<@([A-Z0-9]+)(?:\|[^>]*)?>", text)):
+        matches = list(USER_MENTION_RE.finditer(text))
+        names: dict[str, str] = {}
+        for uid in {match.group(1) for match in matches}:
             name = await self._resolve_user_name(uid, chat_id=chat_id, team_id=team_id)
-            display = (name or uid).strip() or uid
-            # Function replacement inserts the user-set name verbatim; as a template ``re`` would
-            # parse backslashes/group refs (``dev\ops`` raises; ``\g<0>`` re-injects the mention).
-            text = re.sub(rf"<@{uid}(?:\|[^>]*)?>", lambda _m, _name=f"@{display}": _name, text)
-        return text
+            names[uid] = (name or uid).strip() or uid
+        return splice_mentions(text, matches, names)
 
     def _build_identity_prompt(self, team_id: str = "") -> str:
         """Ephemeral system-prompt line naming the bot's handle, injected via the per-turn
@@ -3459,7 +3399,7 @@ class SlackAdapter(BasePlatformAdapter):
         """Send an image to Slack by uploading the URL as a file."""
         if not self._app:
             return SendResult(success=False, error="Not connected")
-        from tools.url_safety import create_ssrf_safe_async_client, is_safe_url
+        from utils.url_safety import create_ssrf_safe_async_client, is_safe_url
         if not is_safe_url(image_url):
             logger.warning("[Slack] Blocked unsafe image URL (SSRF protection)")
             return await super().send_image(
@@ -3468,30 +3408,29 @@ class SlackAdapter(BasePlatformAdapter):
 
             async def _ssrf_redirect_guard(response):
                 """Re-check redirect targets so public URLs cannot bounce into private IPs."""
-                from tools.url_safety import redirect_target_from_response
+                from utils.url_safety import redirect_target_from_response
                 redirect_url = redirect_target_from_response(response)
                 if redirect_url and not is_safe_url(redirect_url):
                     raise ValueError("Blocked redirect to private/internal address")
 
+            from gateway.platforms.base import read_httpx_body_with_limit
             # Download the image first
             async with create_ssrf_safe_async_client(
                 timeout=30.0, follow_redirects=True,
                 event_hooks={"response": [_ssrf_redirect_guard]}) as client:
-                response = await client.get(image_url)
-                response.raise_for_status()
+                async with client.stream("GET", image_url) as response:
+                    response.raise_for_status()
+                    content = await read_httpx_body_with_limit(response, media_type="image")
             thread_ts = self._resolve_thread_ts(reply_to, metadata)
             chat_id = await self._dm_target(chat_id, metadata)
             return await self._upload_with_retry(
-                chat_id, None, "image.png", caption, thread_ts, metadata, content=response.content,
+                chat_id, None, "image.png", caption, thread_ts, metadata, content=content,
                 attempts=1)
         except Exception as e:  # pragma: no cover - defensive logging
             logger.warning(
                 "[Slack] Failed to upload image from URL %s, falling back to text: %s",
                 safe_url_for_log(image_url), e, exc_info=True)
-            # Fall back to sending the URL as text
-            text = f"{caption}\n{image_url}" if caption else image_url
-            return await self.send(
-                chat_id=chat_id, content=text, reply_to=reply_to, metadata=metadata)
+            return await super().send_image(chat_id, image_url, caption, reply_to, metadata=metadata)
 
     async def send_voice(
         self, chat_id: str, audio_path: str, caption: Optional[str] = None,
@@ -3592,22 +3531,78 @@ class SlackAdapter(BasePlatformAdapter):
             self._processed_message_ts = dict(newest[-self._PROCESSED_MESSAGE_TS_MAX :])
 
     @staticmethod
-    def _event_team_id(event: dict, body: Optional[dict] = None) -> str:
-        """Resolve a workspace ID from the event plus Bolt's outer payload.
-        Bolt passes only the inner ``event``; Slack puts ``team_id`` on the outer payload."""
+    def _event_team_id(event: dict, body: Optional[dict] = None,
+                       install_set: Optional[Any] = None) -> str:
+        """Resolve the workspace this process is authenticated in for an event.
+
+        None of Slack's team fields is guaranteed to name an installing workspace: in a
+        Slack Connect channel the inner ``event.team`` can be the *sender's* org, and the
+        envelope ``team_id`` is documented to vary (Events API / Enterprise Grid: the Grid
+        example carries an envelope workspace that differs from ``authorizations[0].team_id``).
+        Trusting any single field first keyed the dedup id and the session scope to a team
+        the app has no installation in, letting the message+mention pair through as two
+        turns (#143792).
+
+        Candidate order follows Bolt's shared-channel rule — ``authorizations[0].team_id``,
+        then the envelope ``team_id``, then the inner ``event.team``. When ``install_set``
+        (the authenticated ``_team_clients`` ids) is supplied, only a candidate inside it
+        may win; when none matches and exactly one workspace is authenticated, that
+        workspace wins — both halves of a Connect pair then collapse onto it even if every
+        Slack field names the partner org. Otherwise empty: a foreign team must never
+        scope a session or a dedupe id.
+        """
+        candidates: list[str] = []
+        if isinstance(body, dict):
+            for authorization in body.get("authorizations") or []:
+                if isinstance(authorization, dict) and authorization.get("team_id"):
+                    candidates.append(str(authorization["team_id"]))
+                    break  # authorizations carries at most one entry on the wire
+            envelope_team = body.get("team_id")
+            if isinstance(envelope_team, str) and envelope_team:
+                candidates.append(envelope_team)
+            elif isinstance(envelope_team, dict) and envelope_team.get("id"):
+                candidates.append(str(envelope_team["id"]))
         for payload in (event, body or {}):
             if not isinstance(payload, dict):
                 continue
             team = payload.get("team_id") or payload.get("team")
             if isinstance(team, str) and team:
-                return team
-            if isinstance(team, dict) and team.get("id"):
-                return str(team["id"])
-        authorizations = (body or {}).get("authorizations") if isinstance(body, dict) else None
-        for authorization in authorizations or []:
-            if isinstance(authorization, dict) and authorization.get("team_id"):
-                return str(authorization["team_id"])
-        return ""
+                candidates.append(team)
+            elif isinstance(team, dict) and team.get("id"):
+                candidates.append(str(team["id"]))
+        if install_set is not None:
+            installs = {str(t) for t in install_set}
+            if installs:
+                for candidate in candidates:
+                    if candidate in installs:
+                        return candidate
+                if len(installs) == 1:
+                    # No Slack field names an authenticated workspace, but exactly one
+                    # is authenticated (single-install deployments): that install wins —
+                    # a Connect pair still collapses even when every field names the
+                    # partner org. A foreign team must never scope a session (#143792).
+                    return next(iter(installs))
+                return ""
+            # No workspace authenticated yet (pre-auth events, test fixtures): the
+            # install set is no local truth at all — keep the field order.
+        return candidates[0] if candidates else ""
+
+    def _team_in_install_set(self, team_id: str) -> str:
+        """Pass a team id through only when it names an authenticated workspace.
+
+        The event resolver deliberately returns ``""`` instead of adopting a foreign
+        team (#143792); callers that fall back to cached ids must not undo that.
+        """
+        if not team_id:
+            return ""
+        installs = getattr(self, "_team_clients", None) or {}
+        return team_id if str(team_id) in installs else ""
+
+    def _is_foreign_author(self, author_team: str, resolved_team: str) -> bool:
+        """A ``T…`` author outside every authenticated workspace. A member of a sibling install
+        is not foreign: ``authorizations[0]`` may name another install of the same Grid org."""
+        return bool(author_team and resolved_team and author_team != resolved_team
+                    and not self._team_in_install_set(author_team))
 
     @staticmethod
     def _context_channel_id(context: Any) -> str:
@@ -3638,7 +3633,9 @@ class SlackAdapter(BasePlatformAdapter):
         thread_ts = (
             assistant_thread.get("thread_ts") or _first_truthy(event, ("thread_ts", "message_ts")))
         user_id = assistant_thread.get("user_id") or event.get("user") or context.get("user_id")
-        team_id = self._event_team_id(event, body) or str(assistant_thread.get("team_id") or "")
+        team_id = (
+            self._event_team_id(event, body, install_set=getattr(self, "_team_clients", None))
+            or self._team_in_install_set(str(assistant_thread.get("team_id") or "")))
         return {
             "channel_id": _str_or_empty(channel_id), "thread_ts": _str_or_empty(thread_ts),
             "user_id": _str_or_empty(user_id), "team_id": _str_or_empty(team_id),
@@ -3745,10 +3742,11 @@ class SlackAdapter(BasePlatformAdapter):
         self._evict_oldest_by_ts(
             self._titled_assistant_threads, self._TITLED_ASSISTANT_THREADS_MAX, lambda e: e[2])
 
-    def _seed_dm_session(
+    async def _seed_dm_session(
         self, metadata: dict[str, str], *, thread_ts: Optional[str], fail_log: tuple[Any, ...]
     ) -> None:
-        """Prime the session store for a DM (optionally thread-scoped); lifecycle only, no agent loop."""
+        """Prime the session store for a DM (optionally thread-scoped); lifecycle only, no agent loop.
+        A new route writes the routing index (state.db + sessions.json): in a worker, off the loop."""
         session_store = getattr(self, "_session_store", None)
         channel_id, user_id = metadata.get("channel_id", ""), metadata.get("user_id", "")
         if not session_store or not channel_id or not user_id:
@@ -3763,7 +3761,7 @@ class SlackAdapter(BasePlatformAdapter):
             chat_topic=metadata.get("context_channel_id") or None,
             scope_id=metadata.get("team_id") or None)
         try:
-            session_store.get_or_create_session(source)
+            await asyncio.to_thread(session_store.get_or_create_session, source)
         except Exception:
             logger.debug(*fail_log, exc_info=True)
 
@@ -3774,7 +3772,7 @@ class SlackAdapter(BasePlatformAdapter):
         self._cache_assistant_thread_metadata(metadata)
         thread_ts = metadata.get("thread_ts", "")
         if thread_ts:  # seed so assistant threads get stable user scoping
-            self._seed_dm_session(
+            await self._seed_dm_session(
                 metadata,
                 thread_ts=thread_ts,
                 fail_log=(
@@ -3795,7 +3793,7 @@ class SlackAdapter(BasePlatformAdapter):
         lifecycle event."""
         context = event.get("context") or event.get("app_context") or {}
         user_id = event.get("user") or event.get("user_id") or ""
-        team_id = self._event_team_id(event, body)
+        team_id = self._event_team_id(event, body, install_set=getattr(self, "_team_clients", None))
         return {
             "context_channel_id": self._context_channel_id(context),
             "user_id": _str_or_empty(user_id), "team_id": _str_or_empty(team_id)}
@@ -3814,7 +3812,7 @@ class SlackAdapter(BasePlatformAdapter):
         self._cache_agent_view_context(metadata)
         # ``app_home_opened`` (tab == "messages") replaces ``assistant_thread_started`` in
         # Slack's Agent experience; lifecycle only (no welcome message, no agent loop).
-        self._seed_dm_session(
+        await self._seed_dm_session(
             metadata,
             thread_ts=None,
             fail_log=(
@@ -3875,8 +3873,43 @@ class SlackAdapter(BasePlatformAdapter):
             client, channel_id, msg_ts, event, team_id, explicit_allowlist)
         if thread_ts is None:
             return
-        await self._handle_slack_message(
-            self._synthetic_reaction_event(event, action, thread_ts, team_id))
+        synthetic = self._synthetic_reaction_event(event, action, thread_ts, team_id)
+        # The synthetic event stamps the install team, so without the reactor's own
+        # workspace an external-org user reacting in a DM — or handed off into a DM
+        # target — would pass the prefilter's external-DM gate (#143792).
+        if str(channel_id).startswith("D") or str(synthetic["channel"]).startswith("D"):
+            reactor_team = await self._resolve_author_team(user_id, channel_id, team_id)
+            if reactor_team:
+                synthetic["user_team"] = reactor_team
+        await self._handle_slack_message(synthetic)
+
+    async def _resolve_author_team(self, user_id: str, channel_id: str, team_id: str) -> str:
+        """``T…`` home workspace of ``user_id`` via cached ``users.info``, or "" when unknown.
+        Used to stamp synthetic DM events so the _prefilter_inbound external-DM gate can judge
+        them. Lookup failure returns "" — the gate's documented empty-author fail-open."""
+        if not user_id:
+            return ""
+        # Lazily created: tests build adapters via object.__new__.
+        cache = getattr(self, "_user_team_cache", None)
+        if cache is None:
+            cache = self._user_team_cache = {}
+        key = (str(team_id), str(user_id))
+        if key in cache:
+            return cache[key]
+        try:
+            client = self._team_clients.get(team_id) if team_id else None
+            payload = _slack_response_payload(
+                await (client or self._get_client(channel_id)).users_info(user=user_id))
+        except Exception as exc:
+            logger.debug("[Slack] users.info team lookup for %s failed: %s", user_id, exc,
+                         exc_info=exc)
+            return ""
+        user_team = (payload.get("user") or {}).get("team_id")
+        if not (isinstance(user_team, str) and user_team.startswith("T")):
+            return ""
+        cache[key] = user_team
+        self._trim_oldest_dict_entries(cache, self._USER_NAME_CACHE_MAX)
+        return user_team
 
     def _synthetic_reaction_event(
         self, event: dict, action: str, thread_ts: str, team_id: str) -> dict:
@@ -4001,7 +4034,7 @@ class SlackAdapter(BasePlatformAdapter):
         file_id = event.get("file_id") or (event.get("file") or {}).get("id") or ""
         if not channel_id or not file_id:
             return
-        team_id = self._event_team_id(event, body)
+        team_id = self._event_team_id(event, body, install_set=getattr(self, "_team_clients", None))
         try:
             client = self._team_clients.get(team_id) if team_id else None
             info_resp = await (client or self._get_client(channel_id)).files_info(file=file_id)
@@ -4019,6 +4052,30 @@ class SlackAdapter(BasePlatformAdapter):
         file_obj = info_resp.get("file") or {}
         if not str(file_obj.get("mimetype", "")).startswith("video/"):
             return
+        # An external-org file share must not re-enter as a synthetic host-team DM: the
+        # fallback event below stamps the install team, which would slip past the
+        # _prefilter_inbound external-DM gate (#143792). The documented file_shared
+        # payload carries no sender team, so resolve the sharer from the event fields,
+        # the file object, or users.info — before the stamp.
+        if str(channel_id).startswith("D") or event.get("channel_type") == "im":
+            sharer_id = event.get("user_id") or file_obj.get("user", "")
+            # `event.team` may name the receiving workspace rather than the actor.
+            # Check the sharer's actual workspace before using that routing hint.
+            sender_team = event.get("user_team", "")
+            if not (isinstance(sender_team, str) and sender_team.startswith("T")):
+                sender_team = await self._resolve_author_team(
+                    sharer_id, channel_id, team_id)
+            if not sender_team:
+                sender_team = next((
+                    v for v in (event.get("team"), file_obj.get("user_team"))
+                    if isinstance(v, str) and v.startswith("T")), "")
+            if self._is_foreign_author(sender_team, team_id):
+                logger.info(
+                    "[Slack] Ignoring file share DM from external-org user %s (team %s) in %s",
+                    sharer_id, sender_team, channel_id)
+                return
+            # Sharer team unresolved (API-less or omitted fields): the prefilter's
+            # documented empty-author fail-open applies here too (#143792 follow-ups).
         share = self._first_file_share(file_obj, channel_id)
         ts = share.get("ts") or event.get("event_ts") or ""
         thread_ts = share.get("thread_ts") or ""
@@ -4148,20 +4205,21 @@ class SlackAdapter(BasePlatformAdapter):
         return getattr(runner, "_is_user_authorized", None)
 
     def _early_reject_unauthorized(
-            self, user_id: str, channel_id: str, is_dm: bool, *, thread_id: Optional[str] = None) -> bool:
+            self, user_id: str, channel_id: str, is_dm: bool, *,
+            thread_id: Optional[str] = None, is_bot: bool = False) -> bool:
         """True (logged) when the sender is definitively unauthorized. Injected profile-bound check
         first (works under multiplex, where the handler has no ``__self__``), then runner
         introspection. Unknown (None) is NOT a rejection. ``thread_id``: thread-scoped profile_routes."""
         chat_type = "dm" if is_dm else "group"
         decision = (
-            self._is_sender_authorized(user_id, chat_type, channel_id, thread_id=thread_id)
+            self._is_sender_authorized(user_id, chat_type, channel_id, is_bot=is_bot, thread_id=thread_id)
             if user_id and getattr(self, "_authorization_check", None) is not None
             else None)
         auth_fn = self._runner_auth_fn()
         if decision is None and user_id and callable(auth_fn):
             source = self.build_source(
                 chat_id=channel_id, chat_name="", chat_type=chat_type, user_id=user_id, user_name="",
-                thread_id=thread_id)
+                thread_id=thread_id, is_bot=is_bot)
             decision = bool(auth_fn(source))
         if decision is False:
             logger.warning(
@@ -4247,7 +4305,7 @@ class SlackAdapter(BasePlatformAdapter):
             att_text = att.get("text", "")
             att_footer = att.get("footer", "")
             att_fallback = att.get("fallback", "")
-            if att.get("is_msg_unfurl"):
+            if att.get("is_msg_unfurl") or is_forward(att):  # forwards: append_forwards
                 continue
             if att_title and att_url:
                 header = f"📎 [{att_title}]({att_url})"
@@ -4279,7 +4337,7 @@ class SlackAdapter(BasePlatformAdapter):
                 continue
             if att_footer:
                 section = f"{section}\n   _{att_footer}_"
-            att_parts.append(section)
+            att_parts.append(unfurl_part(att, section, header, att_text, att_fallback, att_footer))
         if att_parts:
             text = (text.strip() + "\n\n" + "\n\n".join(att_parts)).strip()
             logger.debug("Slack: appended %d link unfurl(s) to message text", len(att_parts))
@@ -4362,7 +4420,7 @@ class SlackAdapter(BasePlatformAdapter):
             ) = await self._collect_thread_root_images(
                 channel_id=channel_id, thread_ts=event_thread_ts, team_id=team_id)
         elif is_mentioned:
-            await _fetch(after_ts=self._get_thread_watermark(**watermark_args), force_refresh=True)
+            await _fetch(after_ts=await self._get_thread_watermark(**watermark_args), force_refresh=True)
         else:
             # Restart rehydration (#63530 restart gap / #33215): persistent sessions survive gateway
             # restarts, but thread replies posted while the gateway was down never reached the session. On
@@ -4373,12 +4431,12 @@ class SlackAdapter(BasePlatformAdapter):
             rehydration_key = self._thread_rehydration_key(
                 channel_id, event_thread_ts, user_id, team_id)
             if rehydration_key in self._thread_rehydration_checked:
-                self._set_thread_watermark(watermark_ts=ts, **watermark_args)
+                await self._set_thread_watermark(watermark_ts=ts, **watermark_args)
                 return channel_context, thread_root_media_urls, thread_root_media_types
-            watermark_ts = self._get_thread_watermark(**watermark_args)
+            watermark_ts = await self._get_thread_watermark(**watermark_args)
             if watermark_ts:
                 await _fetch(after_ts=watermark_ts, force_refresh=True)
-        self._set_thread_watermark(watermark_ts=ts, **watermark_args)
+        await self._set_thread_watermark(watermark_ts=ts, **watermark_args)
         self._mark_thread_rehydration_checked(channel_id, event_thread_ts, user_id, team_id)
         return channel_context, thread_root_media_urls, thread_root_media_types
 
@@ -4476,20 +4534,46 @@ class SlackAdapter(BasePlatformAdapter):
                 (_bot_profile.get("name") if isinstance(_bot_profile, dict) else "") or "",
                 event.get("channel", ""), event.get("ts", ""), event.get("thread_ts", ""))
         if event.get("subtype") == "message_changed":
-            event = self._normalize_changed_message(event)
-            if event is None:
+            normalized = self._normalize_changed_message(event)
+            if normalized is None:
                 return None
+            event = normalized
         # Socket Mode redelivers after reconnects. Scope by workspace: ts is only unique per team.
         # Dedup: Slack Socket Mode can redeliver events after reconnects (#4777) Scope the dedup id by
         # workspace: Slack event ts values are only unique within one workspace, so two teams' events with
         # the same ts must not suppress each other.
         event_ts = event.get("_slack_changed_event_ts") or event.get("ts", "")
-        dedup_team_id = self._event_team_id(event, payload)
+        dedup_team_id = self._event_team_id(event, payload, install_set=getattr(self, "_team_clients", None))
+        if getattr(self, "_team_clients", None) and not dedup_team_id:
+            logger.info("[Slack] Ignoring event with no authenticated workspace: type=%s channel=%s",
+                        event.get("type"), event.get("channel", ""))
+            return None
         if event_ts and self._dedup.is_duplicate(self._workspace_event_id(dedup_team_id, event_ts)):
             return None
         channel_id = event.get("channel", "")
         if self._is_ignored_channel(channel_id):
             logger.info("[Slack] Ignoring message in configured ignored channel %s", channel_id)
+            return None
+        # A Slack Connect external-org user can DM the bot even though their home workspace
+        # never installed it. Their DM event carries the sender's org as the inner ``team``,
+        # while the envelope resolves to our install, so mismatch means foreign-org sender
+        # and the DM must be refused regardless of allowlists (#143792).
+        # Author workspace: only a ``T…`` workspace id may be compared — ``user_team`` can
+        # be an enterprise ``E…`` id (Bolt) and neither field is guaranteed present. With
+        # no ``T…`` author id the gate does not fire (documented gap, #143792 follow-ups).
+        author_team = ""
+        for key in ("user_team", "team"):
+            value = event.get(key)
+            if isinstance(value, str) and value.startswith("T"):
+                author_team = value
+                break
+        is_dm_event = (
+            event.get("channel_type") == "im" or str(channel_id).startswith("D")
+            or str(event.get("_hermes_reaction_source_channel", "")).startswith("D"))
+        if is_dm_event and self._is_foreign_author(author_team, dedup_team_id):
+            logger.info(
+                "[Slack] Ignoring DM from external-org user %s (team %s) in %s",
+                event.get("user"), author_team, channel_id)
             return None
         if await self._drop_bot_sender(event):
             return None
@@ -4580,6 +4664,9 @@ class SlackAdapter(BasePlatformAdapter):
         if blocks and not is_command_text:
             text = self._append_block_text(
                 text, blocks, self._team_bot_user_ids.get(dedup_team_id, self._bot_user_id) or "")
+        # Forwards (``is_share``) carry the content the user is pointing at; unfurls are previews.
+        text = append_forwards(text, event.get("attachments"), _extract_text_from_slack_blocks,
+                               own_bot_ids(self._bot_user_id, self._team_bot_user_ids))
         text = self._append_link_unfurls(text, event.get("attachments") or [])
         ts = event.get("ts", "")
         outer_team_id = dedup_team_id
@@ -4589,10 +4676,12 @@ class SlackAdapter(BasePlatformAdapter):
         user_id = event.get("user") or assistant_meta.get("user_id", "")
         if not channel_id:
             channel_id = assistant_meta.get("channel_id", "")
-        # File-upload events may omit team_id; recover it for multi-workspace token lookup.
+        # File-upload events may omit team_id; recover it for multi-workspace token lookup —
+        # but only from ids this adapter is actually installed in (#143792).
         team_id = (
-            outer_team_id or assistant_meta.get("team_id", "") or self._channel_team.get(channel_id, "")
-        )
+            outer_team_id
+            or self._team_in_install_set(assistant_meta.get("team_id", ""))
+            or self._team_in_install_set(self._channel_team.get(channel_id, "")))
         agent_context = self._agent_view_context_for_event(
             event, str(team_id or ""), str(user_id or ""))
         if team_id and channel_id:
@@ -4610,7 +4699,17 @@ class SlackAdapter(BasePlatformAdapter):
         # Reject unauthorized users before the expensive lookups/downloads;
         # the runner's own auth check only runs after MessageEvent is built.
         thread_ts = self._session_thread_ts(event, ts, is_dm, assistant_meta)
-        if self._early_reject_unauthorized(user_id, channel_id, is_dm, thread_id=thread_ts):
+        # _drop_bot_sender already resolved bot-user posts without payload bot markers.
+        # Preserve that verdict at the early authorization seam: otherwise an allowed
+        # peer bot is checked as a human before MessageEvent.source.is_bot is set.
+        # Same probe condition as _drop_bot_sender, so normally a cache hit. The team key can
+        # differ when only the outer payload carries it; this then makes _peer_bot_drop's
+        # users.info lookup earlier instead of adding one.
+        sender_is_bot = self._event_declares_bot_sender(event) or bool(
+            user_id and not event.get("client_msg_id") and await self._resolve_user_is_bot(
+                user_id, chat_id=channel_id, team_id=team_id))
+        if self._early_reject_unauthorized(
+                user_id, channel_id, is_dm, thread_id=thread_ts, is_bot=sender_is_bot):
             return
         bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
         # Mentions may live only in Block Kit blocks.
@@ -4704,15 +4803,18 @@ class SlackAdapter(BasePlatformAdapter):
             scope_id=str(team_id) if team_id else None,
             message_id=ts,
             # Workflow/app posts have user=None; flag them so the SLACK_ALLOW_BOTS bypass can
-            # authorize them. Same predicate as the drop gate (api_human_users stay human).
-            is_bot=self._event_declares_bot_sender(event))
+            # authorize them. Same predicates as the drop gates (api_human_users stay human): a peer
+            # bot known only via users.info (no bot_id/subtype) is a bot here too, or it would reach
+            # the gateway as a person and escape the bot loop guard. Cached by _peer_bot_drop.
+            is_bot=self._event_declares_bot_sender(event) or await self._resolve_user_is_bot(
+                user_id, chat_id=channel_id, team_id=team_id))
         source.shared_session = event.get("channel_type") == "mpim"  # a group DM keys "dm" but is shared
         from gateway.platforms.base import resolve_channel_skills
         # Remaining ``<@UID>`` are OTHER participants (own mention stripped
         # above); render as ``@DisplayName`` so the agent knows who is addressed.
         text = await self._humanize_user_mentions(text, chat_id=channel_id, team_id=team_id)
         return MessageEvent(
-            text=(command_probe_text if is_command_text else text),
+            text=(inert_special_labels(command_probe_text) if is_command_text else text),
             message_type=msg_type,
             source=source,
             raw_message=event,
@@ -4816,7 +4918,7 @@ class SlackAdapter(BasePlatformAdapter):
             ext = mime_to_ext.get(mimetype, "")
         # Any extension accepted (authorization is the gate); Slack bot upload cap is 20 MB.
         file_size = f.get("size", 0)
-        if not file_size or file_size > 20 * 1024 * 1024:
+        if not file_size or file_size > _SLACK_MAX_DOCUMENT_BYTES:
             logger.warning("[Slack] Document too large or unknown size: %s", file_size)
             return None
         raw_bytes = await self._download_slack_file_bytes(url, team_id=team_id)
@@ -4848,7 +4950,8 @@ class SlackAdapter(BasePlatformAdapter):
         media_types = list(thread_root_media_types)
         media_text_inlined: list[bool] = [False] * len(media_urls)
         notices: list[str] = []
-        for f in event.get("files", []):
+        not_senders = not_senders_file(event)
+        for i, f in enumerate(files_with_forwarded(event.get("files"), event.get("attachments"))):
             if f.get("file_access") == "check_file_info":
                 f = await self._resolve_file_stub(f, channel_id, team_id, notices)
                 if f is None:
@@ -4860,14 +4963,17 @@ class SlackAdapter(BasePlatformAdapter):
             kind = self._slack_file_kind(f, mimetype)
             try:
                 cached = await self._cache_slack_file(kind, f, url, mimetype, team_id)
-                if cached is None:
+                if cached is None:  # skipped by the document size gate
+                    notices.append(skipped_attachment_notice(
+                        "Slack", attachment_label(f), f.get("size"), _SLACK_MAX_DOCUMENT_BYTES, mimetype))
                     continue
                 cached_path, media_type, injection = cached
+                if not_senders(i, f):  # forwarded, or shared from another member: path note only
+                    injection = ""
                 media_urls.append(cached_path)
                 media_types.append(media_type)
-                media_text_inlined.append(bool(injection))
-                if injection:
-                    text = f"{injection}\n\n{text}" if text else injection
+                text, (inlined,) = inline_document_text(text, injection, [bool(injection)])
+                media_text_inlined.append(inlined)
             except Exception as e:  # pragma: no cover - defensive logging
                 self._note_attachment_failure(
                     notices, self._describe_slack_download_failure(e, file_obj=f),
@@ -5068,7 +5174,7 @@ class SlackAdapter(BasePlatformAdapter):
         options = []
         for idx, model_id in enumerate(models):
             short = model_id.split("/")[-1] if "/" in model_id else model_id
-            # Window plans: "Large" / "Free" rides on the option; others unchanged.
+            # Window plans: "3×" / "Free" rides on the option; others unchanged.
             suffix = picker_row_suffix(provider, model_id)
             text = f"{short[:75 - len(suffix) - 3]} · {suffix}" if suffix else short[:75]
             options.append({
@@ -5216,7 +5322,7 @@ class SlackAdapter(BasePlatformAdapter):
         """
         await ack()
 
-        team_id = self._event_team_id({}, body)
+        team_id = self._event_team_id({}, body, install_set=getattr(self, "_team_clients", None))
         action_id = action.get("action_id", "")
         message = body.get("message", {})
         msg_ts = message.get("ts", "")
@@ -5224,25 +5330,15 @@ class SlackAdapter(BasePlatformAdapter):
         user_name = body.get("user", {}).get("name", "unknown")
         user_id = body.get("user", {}).get("id", "")
 
-        if not self._is_interactive_user_authorized(
-            user_id,
-            channel_id=channel_id,
-            user_name=user_name,
-            team_id=team_id,
-        ):
-            logger.warning(
-                "[Slack] Unauthorized model picker click by %s (%s) - ignoring",
-                user_name, user_id,
-            )
+        if not self._is_interactive_user_authorized(user_id, channel_id=channel_id, user_name=user_name, team_id=team_id):
+            logger.warning("[Slack] Unauthorized model picker click by %s - ignoring", user_id)
             return
 
         # Look up the picker state. The send path may have stored it under a
         # bare ts (metadata-poor send, no team id) while this click event
         # carries a team id — that mismatch must not swallow a legitimate
         # interaction (mirrors _handle_approval_action's dual-key lookup).
-        marker = self._workspace_message_marker(team_id, msg_ts)
-        if msg_ts in self._model_picker_state:
-            marker = msg_ts
+        marker = msg_ts if msg_ts in self._model_picker_state else self._workspace_message_marker(team_id, msg_ts)
         state = self._model_picker_state.get(marker)
         if not state:
             logger.debug("[Slack] Model picker state not found for marker=%s", marker)
@@ -5258,6 +5354,10 @@ class SlackAdapter(BasePlatformAdapter):
 
         providers = state.get("providers", [])
         on_model_selected = state.get("on_model_selected")
+        from gateway.approval_actor import picker_refusal, refusal_text
+        if requester := picker_refusal(on_model_selected, user_id, extra=self.config.extra):  # someone else's card
+            return await self._get_client(channel_id, team_id=team_id or None).chat_postEphemeral(
+                channel=channel_id, user=user_id, text=refusal_text(requester), thread_ts=message.get("thread_ts"))
 
         # Cancel → dismiss.
         if action_id == _MODEL_PICKER_CANCEL_ACTION:
@@ -5515,7 +5615,7 @@ class SlackAdapter(BasePlatformAdapter):
         Returns ``(team_id, action_id, value, message, msg_ts, channel_id, user_name, user_id)`` or
         None (logged) when the user is not authorized."""
         await ack()
-        team_id = self._event_team_id({}, body)
+        team_id = self._event_team_id({}, body, install_set=getattr(self, "_team_clients", None))
         action_id, value, message, msg_ts, channel_id, user_name, user_id = (
             self._interaction_fields(body, action))
         auth_kwargs: dict[str, Any] = {"channel_id": channel_id, "user_name": user_name}
@@ -5523,7 +5623,7 @@ class SlackAdapter(BasePlatformAdapter):
             auth_kwargs["team_id"] = team_id
         if not self._is_interactive_user_authorized(user_id, **auth_kwargs):
             logger.warning(
-                "[Slack] Unauthorized %s click by %s (%s) - ignoring", kind, user_name, user_id)
+                "[Slack] Unauthorized %s click by %s - ignoring", kind, user_id)
             return None
         return team_id, action_id, value, message, msg_ts, channel_id, user_name, user_id
 
@@ -5585,8 +5685,8 @@ class SlackAdapter(BasePlatformAdapter):
             channel_id, msg_ts, self._section_text(message), decision_text,
             "Confirmation prompt", "slash-confirm", team_id or None)
         try:
-            from tools import slash_confirm as _slash_confirm_mod
-            result_text = await _slash_confirm_mod.resolve(session_key, confirm_id, choice)
+            from approval.slash_confirm import resolve as resolve_slash_confirm
+            result_text = await resolve_slash_confirm(session_key, confirm_id, choice)
             if result_text:
                 post_kwargs: dict[str, Any] = {"channel": channel_id, "text": result_text}
                 thread_ts = message.get("thread_ts") or msg_ts  # stay in the same thread
@@ -5596,7 +5696,7 @@ class SlackAdapter(BasePlatformAdapter):
                     **post_kwargs)
             logger.info(
                 "Slack button resolved slash-confirm for session %s (choice=%s, user=%s)",
-                session_key, choice, user_name)
+                session_key, choice, user_id)
         except Exception as exc:
             logger.error(
                 "Failed to resolve slash-confirm from Slack button: %s", exc, exc_info=True)
@@ -5629,7 +5729,8 @@ class SlackAdapter(BasePlatformAdapter):
         # The bare ts too: stored without a team id, clicked with one.
         approval_key = msg_ts if msg_ts in self._approval_resolved else self._workspace_message_marker(team_id, msg_ts)
         if await self._refuse_other_requester(approval_refusal(
-                session_key, user_id, extra=self.config.extra, request_id=self._approval_request_ids.get(approval_key)), body):
+                session_key, user_id, extra=self.config.extra, request_id=self._approval_request_ids.get(approval_key),
+                choice=choice), body):
             return
         if self._approval_resolved.pop(approval_key, True):  # double-click guard (atomic pop)
             return
@@ -5637,12 +5738,12 @@ class SlackAdapter(BasePlatformAdapter):
         # Resolve FIRST (unblocks the agent); render after so a click past the
         # timeout (count == 0) shows "expired", not "approved".
         try:
-            from tools.approval import resolve_gateway_approval_card
+            from approval.gate import resolve_gateway_approval_card
             count = resolve_gateway_approval_card(session_key, choice, request_id, actor_id=user_id,
                                                   extra=self.config.extra)
             logger.info(
                 "Slack button resolved %d approval(s) for session %s (choice=%s, user=%s)", count,
-                session_key, choice, user_name)
+                session_key, choice, user_id)
         except Exception as exc:
             logger.error("Failed to resolve gateway approval from Slack button: %s", exc)
             count = 0
@@ -5692,7 +5793,7 @@ class SlackAdapter(BasePlatformAdapter):
         if self._clarify_resolved.pop(msg_ts, True):
             return
         original_text = self._section_text(message, limit=None)
-        from tools import clarify_gateway as _clarify_mod
+        from approval import clarify_gateway as _clarify_mod
         # "Other" → text-capture mode: mark_awaiting_text flips the entry and the
         # gateway's text-intercept resolves it from the user's next message.
         expired_text = t("platform.slack.clarify.expired", user=user_name)
@@ -5733,7 +5834,7 @@ class SlackAdapter(BasePlatformAdapter):
             # Privacy: choice text may carry user context — INFO gets metadata only.
             logger.info(
                 "Slack button resolved clarify (id=%s, choice_index=%d, user=%s)", clarify_id, idx,
-                user_name)
+                user_id)
             logger.debug("Slack clarify choice text (id=%s): %.100r", clarify_id, resolved_text)
         else:
             # Entry evicted/gateway restarted — show expiry, not a misleading ✓.
@@ -5744,7 +5845,7 @@ class SlackAdapter(BasePlatformAdapter):
     # ----- Thread context fetching -----
 
     @staticmethod
-    def _render_message_text(msg: dict, bot_uid: str = "") -> str:
+    def _render_message_text(msg: dict, bot_uid: str = "", own_ids: Collection[str] = ()) -> str:
         """Display text for a message: ``text`` minus bot mentions plus readable block/attachment
         text, URLs and file markers (no JSON dump, unlike ``_serialize_slack_blocks_for_agent``)."""
         msg_text = (msg.get("text") or "").strip()
@@ -5773,7 +5874,8 @@ class SlackAdapter(BasePlatformAdapter):
         # Legacy ``attachments``: alerting/CI bots often post empty ``text`` with
         # the real content in attachment fields or nested blocks.
         attachments = msg.get("attachments") or []
-        attachments_text = _extract_text_from_slack_attachments(attachments).strip()
+        attachments_text = _extract_text_from_slack_attachments(
+            attachments, own_ids or ({bot_uid} - {""}), msg_text).strip()
         if attachments_text and _unseen(attachments_text, msg_text):
             extras.append(attachments_text)
         if blocks:
@@ -5907,7 +6009,8 @@ class SlackAdapter(BasePlatformAdapter):
             skip_for_delta = bool(after_ts and msg_ts and msg_ts <= after_ts)
             if skip_for_delta and not is_parent:
                 continue
-            msg_text = self._render_message_text(msg, bot_uid=bot_uid)
+            msg_text = self._render_message_text(
+                msg, bot_uid=bot_uid, own_ids=own_bot_ids(self._bot_user_id, self._team_bot_user_ids))
             if not msg_text:
                 continue
             if bot_uid:
@@ -6007,7 +6110,8 @@ class SlackAdapter(BasePlatformAdapter):
             if parent.get("ts", "") != thread_ts:
                 return ""
             bot_uid = self._team_bot_user_ids.get(team_id, self._bot_user_id)
-            text = self._render_message_text(parent, bot_uid=bot_uid or "")
+            text = self._render_message_text(
+                parent, bot_uid=bot_uid or "", own_ids=own_bot_ids(self._bot_user_id, self._team_bot_user_ids))
             if strip_bot_mention and bot_uid:
                 text = text.replace(f"<@{bot_uid}>", "").strip()
             return text
@@ -6026,8 +6130,8 @@ class SlackAdapter(BasePlatformAdapter):
             cached = self._thread_context_cache.get(
                 self._thread_cache_key(channel_id, thread_ts, team_id))
             root = self._thread_root_message(cached.messages, thread_ts) if cached else None
-            files = root.get("files") if root else None
-            if not isinstance(files, list):
+            files = files_with_forwarded(root.get("files"), root.get("attachments")) if root else []
+            if not files:
                 return media_urls, media_types
             for f in files:
                 if len(media_urls) >= _THREAD_ROOT_IMAGE_MAX:
@@ -6123,45 +6227,37 @@ class SlackAdapter(BasePlatformAdapter):
         if not rejected and not controls_running_turn:
             lane = self._event_session_key(event)  # slot taken before any lookup is awaited
             ahead, handed_off = self._slash_lanes.reserve(lane)
-        # ContextVar lets send() match the right response_url under concurrent slashes.
-        slash_user_token = _slash_user_id.set(user_id or None)
+        # This invocation's replies go ephemeral. COMMAND events only: free-form
+        # "/hermes <question>" replies must stay public.
+        if command.get("response_url") and user_id and channel_id and text.startswith("/"):
+            attach_reply_owner(command, user_id, channel_id, team_id)
         try:
             if lane is not None:
                 source.chat_name = await self._resolve_channel_name(channel_id, team_id=team_id)
                 source.user_name = await self._resolve_user_name(user_id, chat_id=channel_id, team_id=team_id)
                 if ahead is not None:
                     await asyncio.wait((ahead,))
-            # Stash response_url so the first reply for this channel+user goes ephemeral. COMMAND
-            # events only: free-form "/hermes <question>" replies must stay public.
-            response_url = command.get("response_url", "")
-            if response_url and user_id and channel_id and text.startswith("/"):
-                self._stash_slash_context(team_id, channel_id, user_id, response_url)
             # The slot opens once handle_message returns: the gateway may suspend before queueing.
             await self.handle_message(event)
         finally:
-            _slash_user_id.reset(slash_user_token)
             self._slash_lanes.release(lane, ahead, handed_off)
 
-    def _stash_slash_context(
-        self, team_id: str, channel_id: str, user_id: str, response_url: str) -> None:
-        """Remember a slash ``response_url`` (+ user for the postEphemeral fallback),
-        bounded: TTL-purge then oldest-first eviction, since contexts whose reply
-        never happens are otherwise never looked up."""
-        context_key = (
-            (str(team_id), str(channel_id), str(user_id))
-            if team_id
-            else (str(channel_id), str(user_id)))
-        self._slash_command_contexts[context_key] = {
-            "response_url": response_url, "user_id": user_id, "ts": time.monotonic()}
-        if len(self._slash_command_contexts) <= self._SLASH_CTX_MAX:
-            return
-        self._purge_stale_slash_contexts()
-        if len(self._slash_command_contexts) > self._SLASH_CTX_MAX:
-            excess = len(self._slash_command_contexts) - self._SLASH_CTX_MAX // 2
-            for old_key in sorted(
-                self._slash_command_contexts, key=lambda k: self._slash_command_contexts[k]["ts"]
-            )[:excess]:
-                del self._slash_command_contexts[old_key]
+    async def handle_message(self, event: MessageEvent) -> None:
+        # Covers live ingress, the runner's startup replay and inline (busy-bypass) dispatch.
+        with reply_owner_bound(event):
+            await super().handle_message(event)
+
+    def claim_follow_up_event(self, event: MessageEvent):
+        # A follow-up with no event of its own, or one taken from the queue overflow: never the opener's lane.
+        return follow_up_owner_bound(event)
+
+    def claim_admission_turn(self, event: MessageEvent, raw_message: Any):
+        # A row the session drain runs: its own invocation's lane, never the one that started the drain.
+        return raw_owner_bound(raw_message)
+
+    def reply_is_private(self, event: MessageEvent) -> bool:
+        # Duck-typed gateway hook: the delivery ledger and restart resume skip a private-reply turn.
+        return reply_is_private(event)
 
     def _build_thread_session_key(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "", *,
@@ -6219,23 +6315,28 @@ class SlackAdapter(BasePlatformAdapter):
         meta_key = f"slack_thread_watermark:{channel_id}:{thread_ts}"
         return getattr(session_store, method)(session_key, meta_key, *args)
 
-    def _get_thread_watermark(
+    async def _get_thread_watermark(
         self, channel_id: str, thread_ts: str, user_id: str, team_id: str = "") -> str:
-        """Return the last Slack thread ts this session consumed (persisted)."""
+        """Return the last Slack thread ts this session consumed (persisted). Read in a worker: the
+        store's lock can be held across a structural state.db save, which must not stall the loop."""
         try:
-            return str(self._thread_watermark_io(
-                "get_session_metadata", channel_id, thread_ts, user_id, team_id, "") or "")
+            return str(await asyncio.to_thread(
+                self._thread_watermark_io, "get_session_metadata", channel_id, thread_ts, user_id,
+                team_id, "") or "")
         except Exception:
             return ""
 
-    def _set_thread_watermark(
+    async def _set_thread_watermark(
         self, channel_id: str, thread_ts: str, user_id: str, watermark_ts: str, team_id: str = ""
     ) -> None:
-        """Persist the latest thread ts seen (session metadata, survives restarts)."""
+        """Persist the latest thread ts seen (session metadata, survives restarts). A state.db row
+        write (a full rewrite only as fallback) that can wait on a busy database writer: in a
+        worker, never on the event loop."""
         if not watermark_ts:
             return
         try:
-            self._thread_watermark_io(
+            await asyncio.to_thread(
+                self._thread_watermark_io,
                 "set_session_metadata", channel_id, thread_ts, user_id, team_id, watermark_ts)
         except Exception:
             logger.debug("[Slack] Failed to persist thread watermark", exc_info=True)
@@ -6264,24 +6365,6 @@ class SlackAdapter(BasePlatformAdapter):
         except Exception:
             return False
 
-    # Slack CDN hosts (``files.slack.com``, Enterprise Grid ``*.slack.com``, legacy
-    # ``*.slack-files.com``). Downloads send the bot token as a Bearer header, so a forged URL
-    # could exfiltrate it to ANY host; the private-IP SSRF check cannot close that hole.
-    _SLACK_CDN_HOST_SUFFIXES = (".slack.com", ".slack-files.com")
-    _SLACK_CDN_EXACT_HOSTS = frozenset({"slack.com", "slack-files.com"})
-
-    @classmethod
-    def _is_slack_cdn_url(cls, url: str) -> bool:
-        """Return True when *url* is an https URL on a Slack CDN host."""
-        from urllib.parse import urlparse
-        try:
-            parsed = urlparse(url)
-        except ValueError:
-            return False
-        host = (parsed.hostname or "").lower().rstrip(".")
-        return bool(host) and parsed.scheme == "https" and (
-            host in cls._SLACK_CDN_EXACT_HOSTS or host.endswith(cls._SLACK_CDN_HOST_SUFFIXES))
-
     def _resolve_download_token(self, url: str, team_id: str = "") -> str:
         """Download token: explicit team_id, else the team parsed from ``files-pri/<TEAM>-<FILE>/``
         (events may lack team info; the wrong token yields an HTML login page), else primary."""
@@ -6301,13 +6384,13 @@ class SlackAdapter(BasePlatformAdapter):
         ``is_safe_url`` AND the Slack-CDN allowlist (token exfiltration); redirects are
         re-validated; an HTML body (sign-in page) is rejected so bogus bytes are never cached."""
         import httpx
-        from tools.url_safety import (
+        from utils.url_safety import (
             create_ssrf_safe_async_client, is_safe_url, redirect_target_from_response,
         )
         if not is_safe_url(url):
             raise ValueError(
                 f"Blocked unsafe Slack file URL (SSRF protection): {safe_url_for_log(url)}")
-        if not self._is_slack_cdn_url(url):
+        if not is_slack_file_url(url):
             raise ValueError(
                 "Blocked non-Slack-CDN file URL (token-exfiltration protection): "
                 f"{safe_url_for_log(url)}")
@@ -6333,7 +6416,11 @@ class SlackAdapter(BasePlatformAdapter):
                             raise ValueError(
                                 "Blocked unsafe Slack file redirect (SSRF protection): "
                                 f"{safe_url_for_log(target)}")
-                        if not self._is_slack_cdn_url(target):
+                        if not is_slack_file_url(target):
+                            if is_slack_signin_redirect(target):
+                                raise ValueError(
+                                    f"Slack returned HTML instead of {html_label} (sign-in redirect); "
+                                    "check bot token scopes and file permissions")
                             raise ValueError(
                                 "Blocked non-Slack-CDN file redirect (token-exfiltration protection): "
                                 f"{safe_url_for_log(target)}")
@@ -6515,7 +6602,7 @@ class SlackAdapter(BasePlatformAdapter):
 # ``interactive_setup``, ``_apply_yaml_config``, ``_is_connected``) that replace the
 # per-platform core touchpoints (the ``Platform.SLACK`` elif in ``gateway/run.py``, the ``slack_cfg``
 # YAML→env block in ``gateway/config.py``, the ``_setup_slack`` wizard + ``_PLATFORMS["slack"]`` static dict
-# in ``hermes_cli/{setup,gateway}.py``, and the ``_send_slack`` dispatch in ``tools/send_message_tool.py``).
+# in ``hermes_cli/{setup,gateway}.py``, and the ``_send_slack`` dispatch in ``gateway/outbound/send.py``).
 # ──────────────────────────────────────────────────────────────────────────
 _slack_dm_cache: dict[str, str] = {}
 _SLACK_DM_CACHE_MAX = 5000
@@ -6756,7 +6843,7 @@ async def _standalone_send(
     # Comma-separated multi-workspace list plus slack_tokens.json; no team map, so try each.
     tokens = _load_slack_bot_tokens(str(raw_token or ""), quiet=True)
     if not tokens:
-        return send_error("Slack send failed: SLACK_BOT_TOKEN not configured")
+        return send_error("Slack send failed: SLACK_BOT_TOKEN not configured", nothing_sent=True)
     token = tokens[0]
     # Slack rejects bare user IDs (U.../W...) with channel_not_found; open the DM first.
     # User-targeted delivery: chat.postMessage / files_upload_v2 reject bare user IDs (U.../W...) — resolve
@@ -6807,7 +6894,7 @@ async def _standalone_send(
                     break
         return send_error(f"Slack API error: {last_error}")
     except Exception as e:  # the text may echo the proxy URL: it reaches the model
-        return send_error(f"Slack send failed: {describe_proxy_error(e, resolve_proxy_url()) or e}")
+        return send_error(f"Slack send failed: {describe_proxy_error(e, resolve_proxy_url()) or e}", nothing_sent=request_never_left(e))
 
 
 _SETUP_STEPS = (
@@ -6823,7 +6910,7 @@ _SETUP_HOME_CHANNEL_HELP = (
     "   cross-platform messages, and notifications.",
     "   To get a channel ID: open the channel in Slack, then right-click",
     "   the channel name → Copy link — the ID starts with C (e.g. C01ABC2DE3F).",
-    "   You can also set this later by typing /set-home in a Slack channel.",)
+    "   You can also set this later by typing /sethome in a Slack channel.",)
 
 
 def _write_slack_manifest_and_instruct() -> None:
@@ -6900,7 +6987,7 @@ def interactive_setup() -> None:
     print()
     for line in _SETUP_HOME_CHANNEL_HELP:
         print_info(line)
-    home_channel = prompt("Home channel ID (leave empty to set later with /set-home)").strip()
+    home_channel = prompt("Home channel ID (leave empty to set later with /sethome)").strip()
     if home_channel:
         save_env_value("SLACK_HOME_CHANNEL", home_channel)
     elif remove_env_value("SLACK_HOME_CHANNEL"):

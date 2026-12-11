@@ -97,7 +97,7 @@ def _fake_remote_backend(monkeypatch, remote_root: Path) -> list:
 
     def fake_terminal_tool(command, **kwargs):
         calls.append((command, kwargs.get("task_id")))
-        proc = subprocess.run(
+        proc = subprocess.run(  # noqa: S602 -- stands in for the terminal tool, which runs commands through a shell
             command, shell=True, cwd=remote_root, capture_output=True, text=True,
             env={"PATH": os.environ.get("PATH", ""), "HOME": str(remote_root)}, check=False)
         return json.dumps({"output": proc.stdout, "exit_code": proc.returncode})

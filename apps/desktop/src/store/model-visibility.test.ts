@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import type { ModelOptionProvider } from '@hermes/shared'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -482,5 +483,16 @@ describe('resetModelVisibility', () => {
 
     expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-6-mini'))).toBe(true)
     expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-5.5'))).toBe(false)
+  })
+})
+
+describe('a -900k row kept visible before it folded into its base', () => {
+  it('counts as the base row, so the picker and Edit Models share one editable choice', () => {
+    const codex = provider('openai-codex', ['gpt-6-sol', 'gpt-6-sol-900k', 'gpt-6-luna'])
+    const stored = new Set([modelVisibilityKey('openai-codex', 'gpt-6-sol-900k')])
+    const visible = effectiveVisibleKeys(stored, [codex], new Set(stored))
+
+    expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-6-sol'))).toBe(true)
+    expect(visible.has(modelVisibilityKey('openai-codex', 'gpt-6-sol-900k'))).toBe(false)
   })
 })

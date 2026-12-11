@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { resolveShowEarlierAction, shouldAutoShowEarlier, TOP_EDGE_PX } from './transcript-window'
+import {
+  BOTTOM_EDGE_PX,
+  resolveShowEarlierAction,
+  shouldAutoShowEarlier,
+  shouldAutoShowNewer,
+  TOP_EDGE_PX
+} from './transcript-window'
 
 const settledTop = {
   action: 'dom' as const,
@@ -27,5 +33,27 @@ describe('shouldAutoShowEarlier', () => {
     expect(shouldAutoShowEarlier({ ...settledTop, scrollTop: TOP_EDGE_PX + 1 })).toBe(false)
     expect(shouldAutoShowEarlier({ ...settledTop, wheelDeltaY: 40 })).toBe(false)
     expect(shouldAutoShowEarlier({ ...settledTop, wheelDeltaY: 0 })).toBe(false)
+  })
+})
+
+describe('shouldAutoShowNewer', () => {
+  const settledBottom = {
+    newerAvailable: true,
+    loadSettled: true,
+    restorePending: false,
+    remaining: 0
+  }
+
+  it('pages newer historical content only for a settled reader at the bottom edge moving down', () => {
+    expect(shouldAutoShowNewer(settledBottom)).toBe(true)
+    expect(shouldAutoShowNewer({ ...settledBottom, remaining: BOTTOM_EDGE_PX })).toBe(true)
+    expect(shouldAutoShowNewer({ ...settledBottom, wheelDeltaY: 40 })).toBe(true)
+
+    expect(shouldAutoShowNewer({ ...settledBottom, newerAvailable: false })).toBe(false)
+    expect(shouldAutoShowNewer({ ...settledBottom, loadSettled: false })).toBe(false)
+    expect(shouldAutoShowNewer({ ...settledBottom, restorePending: true })).toBe(false)
+    expect(shouldAutoShowNewer({ ...settledBottom, remaining: BOTTOM_EDGE_PX + 1 })).toBe(false)
+    expect(shouldAutoShowNewer({ ...settledBottom, wheelDeltaY: -40 })).toBe(false)
+    expect(shouldAutoShowNewer({ ...settledBottom, wheelDeltaY: 0 })).toBe(false)
   })
 })

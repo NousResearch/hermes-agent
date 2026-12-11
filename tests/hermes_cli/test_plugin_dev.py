@@ -58,6 +58,71 @@ def test_doctor_accepts_manifest_defaults_from_runtime_parser(tmp_path: Path) ->
     assert report.manifest.kind == "standalone"
 
 
+def test_doctor_checks_lazy_plugin_requirements_from_pyproject(tmp_path: Path) -> None:
+    import json
+
+    from hermes_cli.plugin_dev import doctor_plugin
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    (tmp_path / "plugin.yaml").write_text(
+        "name: lazy-provider\nprovides_hooks: [pre_tool_call]\n", encoding="utf-8",
+    )
+    (tmp_path / "__init__.py").write_text(
+        "def on_call(**kwargs):\n    import hermes_doctor_absent_fixture\n"
+        "def register(ctx):\n    ctx.register_hook('pre_tool_call', on_call)\n", encoding="utf-8",
+    )
+    requirements = [
+        "hermes-doctor-absent-fixture>=1",
+        "packaging<1",
+        "hermes-doctor-other-platform; python_version < '2'",
+    ]
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "lazy-provider"\nversion = "1.0"\n'
+        + f"dependencies = {json.dumps(requirements)}\n", encoding="utf-8",
+    )
+
+    report = doctor_plugin(tmp_path)
+
+    assert not report.ok, report.format_text()
+    assert report.registered_hooks == ("pre_tool_call",)
+    errors = "\n".join(f.message for f in report.findings if f.level == "error")
+    assert requirements[0] in errors
+    assert requirements[1] in errors
+    assert "hermes-doctor-other-platform" not in errors
+    assert "hermes pm repair" in errors
+    with pytest.raises(SystemExit) as failure:
+        cmd_plugin_doctor(str(tmp_path), ci=True)
+    assert failure.value.code == 1
+
+
+def test_doctor_ci_reports_malformed_pyproject(tmp_path: Path, capsys) -> None:
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    (tmp_path / "plugin.yaml").write_text("name: invalid-project\n", encoding="utf-8")
+    (tmp_path / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+    (tmp_path / "pyproject.toml").write_text("[project\n", encoding="utf-8")
+
+    with pytest.raises(SystemExit) as failure:
+        cmd_plugin_doctor(str(tmp_path), ci=True)
+    assert failure.value.code == 1
+    assert "pyproject.toml" in capsys.readouterr().out
+
+
+def test_doctor_leaves_external_python_requirements_to_the_sidecar(tmp_path: Path) -> None:
+    from hermes_cli.plugin_dev import doctor_plugin
+
+    (tmp_path / "plugin.yaml").write_text(
+        "name: sidecar\npython_runtime: external\n"
+        "python_dependencies: ['hermes-doctor-sidecar-fixture<2']\n", encoding="utf-8",
+    )
+    (tmp_path / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+
+    report = doctor_plugin(tmp_path)
+
+    assert report.ok, report.format_text()
+    assert "hermes-doctor-sidecar-fixture" not in report.format_text()
+
+
 def test_doctor_restores_global_tool_policy_and_module_state(tmp_path: Path) -> None:
     import sys
 
@@ -434,3 +499,60 @@ def test_doctor_loads_a_model_provider_plugin_from_its_category(tmp_path: Path) 
     assert report.ok, report.format_text()
     assert report.registered_providers == ("acme-category-probe",)
     assert providers._REGISTRY == registry_before
+
+
+def test_doctor_ci_reports_a_declared_extra_whose_dependency_is_missing(tmp_path: Path, monkeypatch, capsys) -> None:
+    """``core[http2]`` with ``core`` installed but the extra's ``h2`` absent fails the plugin's
+    imports just the same: doctor must not pass it."""
+    from hermes_cli.plugins_cmd import cmd_plugin_doctor
+
+    site = tmp_path / "site"
+    info = site / "hermes_doctor_core-1.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text(
+        "Metadata-Version: 2.1\nName: hermes-doctor-core\nVersion: 1.0\nProvides-Extra: http2\n"
+        "Provides-Extra: all\nRequires-Dist: hermes-doctor-core[http2]; extra == 'all'\n"
+        "Requires-Dist: hermes-doctor-h2<5,>=3; extra == 'http2'\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site))
+    plugin = tmp_path / "plugin"
+    plugin.mkdir()
+    (plugin / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+
+    def exit_code(declared: str) -> int:
+        (plugin / "plugin.yaml").write_text(
+            f"name: extras\npython_dependencies: ['{declared}']\n", encoding="utf-8")
+        try:
+            cmd_plugin_doctor(str(plugin), ci=True)
+        except SystemExit as failure:
+            return int(failure.code or 0)
+        return 0
+
+    assert exit_code("hermes-doctor-core<2") == 0
+    capsys.readouterr()
+    assert exit_code("hermes-doctor-core[http2]<2") == 1
+    assert "hermes-doctor-core[http2]<2" in capsys.readouterr().out  # named with its extra
+    assert exit_code("hermes-doctor-core[all]<2") == 1  # an extra that pulls in another of its extras
+
+
+def test_doctor_ends_a_cycle_between_two_distributions_extras(tmp_path: Path, monkeypatch) -> None:
+    """``alpha[x]`` needs ``beta[y]``, which needs ``alpha[x]`` back: the check ends the cycle and
+    still finds the one requirement neither has installed."""
+    from hermes_cli.plugin_dev import doctor_plugin
+
+    site = tmp_path / "site"
+    for name, requires in (("hermes-cycle-alpha", "hermes-cycle-beta[y]; extra == 'x'"),
+                           ("hermes-cycle-beta", "hermes-cycle-alpha[x]; extra == 'y'\n"
+                                                 "Requires-Dist: hermes-cycle-absent; extra == 'y'")):
+        info = site / f"{name.replace('-', '_')}-1.0.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(
+            f"Metadata-Version: 2.1\nName: {name}\nVersion: 1.0\nRequires-Dist: {requires}\n", encoding="utf-8")
+    monkeypatch.syspath_prepend(str(site))
+    (tmp_path / "plugin.yaml").write_text(
+        "name: cycle\npython_dependencies: ['hermes-cycle-alpha[x]<2']\n", encoding="utf-8")
+    (tmp_path / "__init__.py").write_text("def register(ctx): pass\n", encoding="utf-8")
+
+    report = doctor_plugin(tmp_path)
+
+    assert not report.ok, report.format_text()
+    assert "hermes-cycle-alpha[x]<2" in report.format_text()

@@ -23,16 +23,20 @@ class RouteEntryClient(NamedTuple):
     model: str
     api_mode_explicit: bool
     api_mode: str
+    pool_choice: Any = None  # hermes_cli.runtime_provider.PoolChoice: the pool entry whose key the client carries
 
 
 def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str, *,
                                raw_codex: bool = True) -> RouteEntryClient:
     """The client :func:`bind_route_entry` binds for ``entry``, shared with ``hermes fallback check
     --live`` so a readiness probe talks to exactly what the swap would. ``raw_codex=False`` returns
-    the chat-completions adapter for Codex/Responses providers."""
+    the chat-completions adapter for Codex/Responses providers. A registry API-key provider's key
+    comes from its credential pool the way a direct pick takes it; the pool is not touched until the
+    caller commits ``pool_choice``."""
     from agent.auxiliary_client import resolve_provider_client
     from agent.chat_completion_helpers import _fallback_api_mode_hint
     from hermes_cli.fallback_config import resolve_entry_api_key
+    from hermes_cli.runtime_provider import PoolChoice
     # Pass the entry's base_url/api_key so custom endpoints (Ollama Cloud) resolve instead
     # of falling through to OpenRouter defaults.
     base_url_hint = (entry.get("base_url") or "").strip() or None
@@ -43,28 +47,33 @@ def resolve_route_entry_client(entry: dict[str, Any], provider: str, model: str,
     if base_url_hint and base_url_host_matches(base_url_hint, "ollama.com") and not api_key_hint:
         from agent.secret_scope import get_secret
         api_key_hint = get_secret("OLLAMA_API_KEY") or None
+    choice = PoolChoice(model) if provider != "moa" else None  # MoA keys stay with the preset's own resolution
     client, _resolved_model = resolve_provider_client(
         provider, model=model, raw_codex=raw_codex, explicit_base_url=base_url_hint, explicit_api_key=api_key_hint,
-        api_mode=api_mode)
+        api_mode=api_mode, pool_choice=choice)
     if client is not None and provider != "moa":
         try:
             from hermes_cli.model_normalize import normalize_model_for_provider
             model = normalize_model_for_provider(model, provider)
         except Exception as norm_err:  # health: allow BLE001 -- a bad catalog entry keeps the raw id
             logger.warning("Could not normalize fallback model %r for provider %r: %s", model, provider, norm_err)
-    return RouteEntryClient(client, model, api_mode_explicit, api_mode)
+    return RouteEntryClient(client, model, api_mode_explicit, api_mode, choice if client is not None else None)
 
 
-def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: str) -> Optional[tuple[str, str]]:
+def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: str, *,
+                     commit_pool_choice: bool = True) -> Optional[tuple[str, str]]:
     """Swap ``agent`` onto ``entry`` (a fallback-chain-shaped dict). Returns ``(old_model,
     old_provider)``, or None when the provider has no usable client. Sets ``_fallback_activated``
-    so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap."""
+    so the next turn's ``restore_primary_runtime`` reverts it; raises on a failed swap.
+    ``commit_pool_choice=False`` leaves the pool's pick uncounted in ``agent._route_pool_choice``
+    for a caller that may still refuse the route (it calls ``.commit()`` once it keeps it)."""
     from agent.chat_completion_helpers import (
         _fallback_api_mode_resolved, _rebind_fallback_credential_pool,
         _reresolve_fallback_reasoning_config, _rescope_fallback_extra_body, _update_fallback_context_compressor,
     )
     # raw_codex=True: the main agent needs direct responses.stream() access for Codex providers.
-    client, model, api_mode_explicit, api_mode = resolve_route_entry_client(entry, provider, model)
+    route = resolve_route_entry_client(entry, provider, model)
+    client, model, api_mode_explicit, api_mode = route.client, route.model, route.api_mode_explicit, route.api_mode
     if client is None:
         return None
     if provider == "moa":
@@ -83,6 +92,11 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     from agent.route_verdicts import reset_route_verdicts, save_primary_route_verdicts
     save_primary_route_verdicts(agent)  # before the swap: stamped with the endpoint that earned them
     old_model, old_provider, old_base_url = agent.model, agent.provider, agent.base_url
+    pre_swap = None if getattr(agent, "_fallback_activated", False) else _capture_pre_swap_route(agent)
+    # Remember an explicitly configured key so the pre-request Anthropic refresh does not replace it.
+    from hermes_cli.fallback_config import resolve_entry_api_key
+    agent._explicit_route_api_key = resolve_entry_api_key(entry) or None
+    agent._explicit_route_entry = entry  # its key_env is re-read on refresh, so a rotated key follows
     # Clear the per-config context_length override so the new model's own context window is
     # resolved instead of the previous model's stale value (#22387).
     agent._config_context_length = None
@@ -93,15 +107,23 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     if hasattr(agent, "_transport_cache"):
         agent._transport_cache.clear()
     reset_route_verdicts(agent)
-    agent._fallback_activated = True
 
-    _rebind_fallback_credential_pool(agent, provider, model)
-    if provider == "moa":
-        from agent.moa_loop import bind_moa_runtime
-        bind_moa_runtime(agent, model)
-    else:
-        from agent.client_lifecycle import _swap_fallback_clients
-        _swap_fallback_clients(agent, client, provider, model, base_url, api_mode)
+    choice = agent._route_pool_choice = route.pool_choice
+    try:
+        _rebind_fallback_credential_pool(agent, provider, model, choice.pool if choice is not None else None)
+        if provider == "moa":
+            from agent.moa_loop import bind_moa_runtime
+            bind_moa_runtime(agent, model)
+        else:
+            from agent.client_lifecycle import _swap_fallback_clients
+            _swap_fallback_clients(agent, client, provider, model, base_url, api_mode)
+    except Exception:
+        if pre_swap is not None:
+            _undo_failed_install(agent, pre_swap)
+        raise
+    # Only once the fallback client is installed: ``try_recover_primary_transport`` skips an
+    # "active" fallback, so a failed install must leave the primary's deferred rebuild owed.
+    agent._fallback_activated = True
 
     from agent.agent_runtime_helpers import sync_credential_pool_entry_id
     sync_credential_pool_entry_id(agent)
@@ -112,7 +134,45 @@ def bind_route_entry(agent: Any, entry: dict[str, Any], provider: str, model: st
     _update_fallback_context_compressor(agent)
     _reresolve_fallback_reasoning_config(agent)
     _rescope_fallback_extra_body(agent, old_model, old_provider, old_base_url)
+    if commit_pool_choice and choice is not None:
+        choice.commit()
     return old_model, old_provider
+
+
+# Set by ``bind_route_entry`` before the client install and not covered by the route snapshot.
+_INSTALL_ROLLBACK_FIELDS = (
+    "_explicit_route_api_key", "_explicit_route_entry", "_config_context_length", "_reasoning_echo_flag",
+    "_route_pool_choice", "_credential_pool", "_credential_pool_entry_id",
+)
+
+
+def _capture_pre_swap_route(agent: Any) -> Optional[dict[str, Any]]:
+    """The live route a fallback install leaves (not the startup ``_primary_runtime``: a pool
+    rotation since then moved the key), or None when it cannot be recorded."""
+    from agent.primary_runtime_snapshot import _build_primary_runtime_snapshot
+    from agent.route_verdicts import ROUTE_VERDICT_FIELDS
+    try:
+        snapshot = _build_primary_runtime_snapshot(agent, agent.api_mode)
+    except Exception:  # health: allow BLE001 -- no record only loses the rollback, never the bind
+        logger.debug("Could not record the pre-swap route", exc_info=True)
+        return None
+    fields = (*_INSTALL_ROLLBACK_FIELDS, *ROUTE_VERDICT_FIELDS)
+    return {"snapshot": snapshot, "fields": {name: getattr(agent, name, None) for name in fields}}
+
+
+def _undo_failed_install(agent: Any, pre_swap: dict[str, Any]) -> None:
+    """Put an agent whose fallback install failed back on the route it left, unmarked, so the
+    turn's deferred primary rebuild still runs on one consistent route. If that route cannot be
+    reinstalled either, mark the fallback active: the next turn's ``restore_primary_runtime``
+    then reverts the half-swapped route, as it did before."""
+    try:
+        reinstall_runtime_snapshot(agent, pre_swap["snapshot"])
+    except Exception:  # health: allow BLE001 -- any reinstall failure keeps the next-turn restore
+        logger.warning("Could not reinstall the route a failed fallback install left", exc_info=True)
+        agent._fallback_activated = True
+        return
+    for name, value in pre_swap["fields"].items():
+        setattr(agent, name, value)
 
 
 def reinstall_runtime_snapshot(agent: Any, rt: dict[str, Any]) -> None:
@@ -170,6 +230,7 @@ def reinstall_primary_runtime(
     )
     from agent.route_verdicts import restore_primary_route_verdicts
     restore_primary_route_verdicts(agent, rt)
+    agent._explicit_route_api_key = agent._explicit_route_entry = None
     agent._fallback_activated = False
     agent._fallback_index = 0
     agent._rate_limit_backoff_count = 0

@@ -130,7 +130,7 @@ function Toolbar({
   // on a tree that is gone.
   // The write below is a timer handle, and not a mirror of a reactive value.
   // It happens on unmount only, and it clears the handle this component owns.
-  // eslint-disable-next-line no-restricted-syntax
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref
   useEffect(() => {
     return () => {
       if (resetRef.current !== null) {

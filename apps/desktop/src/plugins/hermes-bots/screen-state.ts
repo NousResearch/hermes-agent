@@ -47,6 +47,10 @@ export function beginScreenStatusRequest(bot: RosterRow): number {
   return next
 }
 
+export function isCurrentScreenStatusRequest(bot: RosterRow, request: number): boolean {
+  return statusGeneration.get(botSelectionKey(bot)) === request
+}
+
 /** Apply a status snapshot. Without `request` the write is authoritative (an event or a fresh
  *  mutation result) and invalidates every status request still in flight. */
 export function setScreenStatus(bot: RosterRow, status: DisplayStatus, request?: number): void {
@@ -65,8 +69,15 @@ export function setScreenStatus(bot: RosterRow, status: DisplayStatus, request?:
 }
 
 /** `display.status` answered method-not-found: remember it so no surface keeps "checking". */
-export function setScreenUnavailable(bot: RosterRow): void {
+export function setScreenUnavailable(bot: RosterRow, request?: number): void {
   const key = botSelectionKey(bot)
+
+  if (request === undefined) {
+    statusGeneration.set(key, (statusGeneration.get(key) ?? 0) + 1)
+  } else if (request !== statusGeneration.get(key)) {
+    return
+  }
+
   const current = $screenState.get()
   const prev = current[key]
 

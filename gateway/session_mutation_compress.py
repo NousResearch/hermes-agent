@@ -51,7 +51,9 @@ async def prepare_compress(authority, live, payload, prepared):
     rollover = payload.get('rollover') is True
     snapshot = prepared['snapshot']
     policy = restore_policy(snapshot['receipt']['policy'])
-    if rollover and policy.source != 'desktop':
+    # A Desktop receipt stores source ``gui`` (or ``local`` after a peer refresh) and platform
+    # ``desktop``. Comparing source to ``desktop`` would refuse every real Desktop chat.
+    if rollover and policy.platform != 'desktop':
         raise AuthorityRefusal('invalid_params', detail='Chat rollover requires a Desktop session')
     config = policy.config(authority)
     options = config.get('compression') or {}

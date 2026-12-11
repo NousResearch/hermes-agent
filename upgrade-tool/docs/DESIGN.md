@@ -86,9 +86,21 @@ txn-<id>/stage/<home id>/<relpath>
 txn-<id>/backup/<home id>/<relpath>
 ```
 
-When a path's real location (after resolving symlinks) is on another filesystem than `<root>`,
-its stage and backup live in `.hermes-upgrade-<id>/` next to the real file, so every rename stays
-on one filesystem. The journal records the real locations.
+**Symlinks.** Hermes itself writes through a symlink and keeps the link (`utils/files.py`
+`atomic_replace`), so the engine does the same. A read follows symlinks wherever they lead. A write
+to a path that is, or passes through, a symlink changes the real file and leaves the link alone,
+also when the real file is outside the home (a profile's `.env` linked to the root's, a
+`config.yaml` linked into a dotfiles checkout). `remove` and `move` act on the link itself. Two
+paths that resolve to the same real file share one staged copy and one commit operation.
+
+When a real location is on another filesystem than `<root>`, or outside the installation, its stage
+and backup live in `.hermes-upgrade-<id>/` next to the real file, so every rename stays on one
+filesystem.
+
+**Paths in the journal** are portable: a path inside the installation is recorded as home id plus
+POSIX relative path (stage and backup relative to `.upgrade/`), and resolved against the current
+root at recovery, so an installation that was moved or is mounted elsewhere still recovers. Only a
+real location outside the installation is recorded as an absolute path.
 
 ### 4.2 Overlay
 
@@ -101,14 +113,19 @@ installation through an overlay:
 - Creating, deleting and moving are recorded in the overlay and happen at commit.
 
 Originals are never opened for writing. A store is staged by copying its main file and its
-`-wal` / `-shm` sidecars byte for byte (everything is stopped, so the copy is consistent); SQLite
-then opens the staged copy. Before verification a staged store is checkpointed
+`-wal`, `-shm` and `-journal` sidecars byte for byte (everything is stopped, so the copy is
+consistent); SQLite then opens the staged copy and performs any pending WAL or hot-journal recovery
+there. Committing a store removes all of the original's sidecars together with replacing its main
+file: a hot rollback journal left beside a replaced main file would be played back into the new
+database and corrupt it. Before verification a staged store is checkpointed
 (`wal_checkpoint(TRUNCATE)`) and closed, so it is a single file in the journal mode the target
 release leaves it in.
 
 Read-only access to an original store (`store_reader`, used by detection, `needed` and markers) must
-not write to the store or its sidecars either: when no non-empty `-wal` exists the engine opens the
-main file with `immutable=1`; otherwise it reads from a byte-for-byte probe copy under `.upgrade/`.
+not write to the store or its sidecars either: when neither a non-empty `-wal` nor a non-empty
+`-journal` exists the engine opens the main file with `immutable=1`; otherwise it reads from a
+byte-for-byte probe copy under `.upgrade/probe/`. Leftover probe copies are deleted whenever the
+lock is taken.
 
 ### 4.3 Journal
 

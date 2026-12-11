@@ -4,10 +4,11 @@ import { applyAccountConnectionUpdate } from '@/app/capabilities/connectors/data
 import { abortPreviewTyping } from '@/app/chat/right-rail/preview-typing-abort'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { connectionRequestToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-connection'
+import type { ClientSessionState } from '@/app/types'
 import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
-import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
+import { $clarifyRequests, type ClarifyRequest, clearClarifyRequest } from '@/store/clarify'
 import {
   type ConnectionRequest,
   normalizeConnectionRequest,
@@ -124,6 +125,37 @@ function approvalTimeoutNotice(approval: ApprovalRequest) {
   }
 }
 
+/** A withdrawn clarify. Another viewer's answer (`resolved`) reaches the open
+ * card through the tool's own completion, so only the prompt comes down (as
+ * with `clarify.settled`). Any other cancel may be the only word the clarify
+ * gets (plugin timeout, stopped turn): settle the card now, provisionally, so
+ * a following `tool.complete` still owns the row and replaces this result. */
+function settleCancelledClarify(
+  state: ClientSessionState,
+  request: ClarifyRequest,
+  reason: unknown,
+  occurredAt: number
+): ClientSessionState {
+  if (reason === 'resolved') {
+    return { ...state, needsInput: false }
+  }
+
+  const projection = settlePendingClarifyToolCall(
+    state.messages,
+    pendingClarifyToolPayload(request),
+    state.busy,
+    occurredAt,
+    { outcome: reason === 'timeout' ? 'timed_out' : 'cancelled', provisional: true }
+  )
+
+  return {
+    ...state,
+    messages: projection.messages,
+    needsInput: false,
+    streamId: state.busy ? (projection.streamId ?? state.streamId) : null
+  }
+}
+
 /** The blocking-input family arrives as server→client REQUESTS (see
  *  `server-requests.ts`); the one EVENT in the family is `request.cancel`, the
  *  backend withdrawing an open request (timeout / interrupt / session close):
@@ -213,21 +245,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
     clearClarifyRequest(id, sessionId)
 
     if (sessionId && request) {
-      deps.updateSessionState(sessionId, state => {
-        const projection = settlePendingClarifyToolCall(
-          state.messages,
-          pendingClarifyToolPayload(request),
-          state.busy,
-          occurredAt
-        )
-
-        return {
-          ...state,
-          messages: projection.messages,
-          needsInput: false,
-          streamId: state.busy ? (projection.streamId ?? state.streamId) : null
-        }
-      })
+      deps.updateSessionState(sessionId, state => settleCancelledClarify(state, request, payload?.reason, occurredAt))
     }
 
     return true

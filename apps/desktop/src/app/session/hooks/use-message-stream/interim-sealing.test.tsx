@@ -353,6 +353,56 @@ describe('useMessageStream interim text sealing', () => {
     expect(texts).toHaveLength(2)
   })
 
+  // A receipt alone is not a rewrite: without response_previewed/transformed
+  // the sealed pre-tool interim is its own stored row and keeps its text.
+  it('keeps a sealed interim when a plain final with a receipt follows', async () => {
+    mountStream()
+    await start()
+    await delta('let me check the files')
+    await interim('let me check the files')
+    await start()
+    await act(() =>
+      stream.handleEvent({
+        payload: { persisted_turn: receipt(8), text: 'the answer is 42' },
+        session_id: SID,
+        type: 'message.complete'
+      })
+    )
+
+    expect(assistantMessages()).toEqual(['let me check the files', 'the answer is 42'])
+  })
+
+  // A failed post-tool round strips only its own text, never the prose the
+  // bubble showed (and stored) before the tool call.
+  it('keeps pre-tool text when a later round fails without partial output', async () => {
+    mountStream()
+    await start()
+    await delta('| a | b |')
+    await act(() =>
+      stream.handleEvent({ payload: { name: 'terminal', tool_id: 't1' }, session_id: SID, type: 'tool.start' })
+    )
+    await act(() =>
+      stream.handleEvent({
+        payload: { name: 'terminal', result: 'ok', tool_id: 't1' },
+        session_id: SID,
+        type: 'tool.complete'
+      })
+    )
+    await delta('half a sentence')
+    await act(() =>
+      stream.handleEvent({
+        payload: { error: 'provider failed', partial: false, status: 'error', text: '' },
+        session_id: SID,
+        type: 'message.complete'
+      })
+    )
+
+    const last = getState().messages.at(-1)!
+    expect(last.error).toBeTruthy()
+    expect(chatMessageText(last)).toContain('| a | b |')
+    expect(chatMessageText(last)).not.toContain('half a sentence')
+  })
+
   it('settles a prefix-matched final onto the interim when response_previewed', async () => {
     mountStream()
     await start()

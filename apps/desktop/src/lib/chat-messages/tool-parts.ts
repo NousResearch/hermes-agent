@@ -166,6 +166,19 @@ function hasToolMatchOverlap(left: string[], right: string[]): boolean {
   return left.some(value => rightSet.has(value))
 }
 
+// A provisional (cancel-projected) result still waits on the tool's completion.
+const awaitsResult = (part: ChatMessagePart, phase: 'running' | 'complete') =>
+  !Object.hasOwn(part, 'result') || (phase === 'complete' && part.provisionalResult === true)
+
+const settledClarifyMatch =
+  (payload: GatewayEventPayload | undefined, matchValues: string[], provisionalOnly = false) =>
+  (part: ChatMessagePart) =>
+    part.type === 'tool-call' &&
+    QUESTION_CARD_TOOLS.has(part.toolName) &&
+    part.toolName === payload?.name &&
+    (part.provisionalResult === true || (!provisionalOnly && sameJson(payload?.result, part.result))) &&
+    hasToolMatchOverlap(matchValues, toolPartMatchValues(part))
+
 function findToolPartIndex(
   parts: ChatMessagePart[],
   name: string,
@@ -178,7 +191,7 @@ function findToolPartIndex(
 
   if (stableId) {
     const stableIndex = parts.findIndex(
-      part => part.type === 'tool-call' && part.toolCallId === stableId && !Object.hasOwn(part, 'result')
+      part => part.type === 'tool-call' && part.toolCallId === stableId && awaitsResult(part, phase)
     )
 
     if (stableIndex >= 0) {
@@ -343,6 +356,23 @@ function completeOpenStreamParts(parts: ChatMessagePart[], completedAt: number):
   return next
 }
 
+// A clarify mounted from its request (missed `tool.start`) and settled by a
+// cancel carries the request id; its completion (or a copy of it) correlates
+// by question instead.
+function toolEventPartIndex(
+  parts: ChatMessagePart[],
+  name: string,
+  stableId: string,
+  payload: GatewayEventPayload | undefined,
+  phase: 'running' | 'complete'
+): number {
+  const found = findToolPartIndex(parts, name, stableId, payload, phase)
+
+  return found >= 0 || phase === 'running'
+    ? found
+    : parts.findLastIndex(settledClarifyMatch(payload, toolPayloadMatchValues(payload)))
+}
+
 export function upsertToolPart(
   parts: ChatMessagePart[],
   payload: GatewayEventPayload | undefined,
@@ -355,7 +385,7 @@ export function upsertToolPart(
   // also constitutes a text/reasoning -> tool boundary when no start arrived.
   const next = completeOpenStreamParts(parts, occurredAt)
 
-  const index = findToolPartIndex(next, name, stableId, payload, phase)
+  const index = toolEventPartIndex(next, name, stableId, payload, phase)
 
   const prev = index >= 0 ? next[index] : null
   const prevArgs = prev && 'args' in prev ? prev.args : undefined
@@ -376,6 +406,7 @@ export function upsertToolPart(
     timestamp: prev?.timestamp ?? occurredAt,
     ...(phase === 'complete' && {
       completedAt: occurredAt,
+      provisionalResult: undefined,
       result: payload?.result !== undefined ? payload.result : prevResult,
       toolResultMetadata: toolResultMetadata(payload, prev?.toolResultMetadata, prevResult, prevArgs),
       isError:
@@ -476,7 +507,7 @@ export function toolCallOwnerMessageId(
     const message = messages[messageIndex]
 
     for (const part of message.parts) {
-      if (part.type !== 'tool-call' || part.toolCallId !== stableId || Object.hasOwn(part, 'result')) {
+      if (part.type !== 'tool-call' || part.toolCallId !== stableId || !awaitsResult(part, phase)) {
         continue
       }
 
@@ -500,7 +531,9 @@ export function toolCallOwnerMessageId(
     }
   }
 
-  return null
+  const provisional = settledClarifyMatch(payload, toolPayloadMatchValues(payload), true)
+
+  return (phase === 'complete' && messages.findLast(message => message.parts.some(provisional))?.id) || null
 }
 
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
@@ -719,7 +752,8 @@ export function settlePendingClarifyToolCall(
   messages: ChatMessage[],
   payload: GatewayEventPayload,
   keepMessageRunning: boolean,
-  occurredAt = Date.now() / 1000
+  occurredAt = Date.now() / 1000,
+  { outcome = 'cancelled', provisional = false }: { outcome?: string; provisional?: boolean } = {}
 ): SettledClarifyProjection {
   const location = findPendingClarifyLocation(
     messages,
@@ -742,7 +776,8 @@ export function settlePendingClarifyToolCall(
   parts[location.partIndex] = {
     ...part,
     completedAt: occurredAt,
-    result: skippedClarifyResult(part)
+    result: { ...skippedClarifyResult(part), outcome },
+    ...(provisional && { provisionalResult: true })
   }
 
   const next = [...messages]

@@ -314,6 +314,58 @@ describe('clarify request stream hydration', () => {
     expect(stream.state().needsInput).toBe(false)
   })
 
+  it.each(['timeout', 'resolved'] as const)('keeps one clarify card when tool.complete follows a %s cancel', reason => {
+    mountStream()
+
+    const questions = [{ choices: ['a'], question: 'Pick' }]
+    toolStart({ args: { questions }, name: 'clarify', tool_id: 'call-provider' })
+    clarifyRequest({ questions: [{ ...questions[0], qid: 'q0' }], request_id: 'req-1' })
+    act(() =>
+      stream.handleEvent({
+        payload: { id: 'req-1', method: 'clarify', reason },
+        session_id: SID,
+        type: 'request.cancel'
+      })
+    )
+
+    expect($clarifyRequests.get()[SID]).toBeUndefined()
+    expect(stream.state().needsInput).toBe(false)
+    // A timeout reads "No answer" right away; another viewer's answer waits for its result.
+    expect(clarifyParts()[0]).toEqual(
+      reason === 'timeout'
+        ? expect.objectContaining({ result: expect.objectContaining({ outcome: 'timed_out' }) })
+        : expect.not.objectContaining({ result: expect.anything() })
+    )
+
+    const outcome = reason === 'timeout' ? 'timed_out' : 'submitted'
+    toolComplete({ args: { questions }, name: 'clarify', result: { outcome, responses: [] }, tool_id: 'call-provider' })
+
+    expect(clarifyParts()).toHaveLength(1)
+    expect(clarifyParts()[0]).toMatchObject({ result: { outcome, responses: [] } })
+    expect(clarifyParts()[0]).not.toMatchObject({ provisionalResult: true })
+  })
+
+  it.each([
+    ['timeout', 'timed_out'],
+    ['interrupted', 'cancelled']
+  ] as const)('settles a missed-start clarify in place after a %s cancel', (reason, outcome) => {
+    mountStream()
+
+    const questions = [{ choices: ['a'], question: 'Pick' }]
+    clarifyRequest({ questions: [{ ...questions[0], qid: 'q0' }], request_id: 'req-1' })
+    act(() =>
+      stream.handleEvent({ payload: { id: 'req-1', method: 'clarify', reason }, session_id: SID, type: 'request.cancel' })
+    )
+
+    const result = { outcome, responses: [] }
+    toolComplete({ args: { questions }, name: 'clarify', result, tool_id: 'call-provider' })
+    toolComplete({ args: { questions }, name: 'clarify', result, tool_id: 'call-provider' })
+
+    expect(clarifyParts()).toHaveLength(1)
+    expect(clarifyParts()[0]).toMatchObject({ result, toolCallId: 'call-provider' })
+    expect(clarifyParts()[0]).not.toMatchObject({ provisionalResult: true })
+  })
+
   it.each(['message.complete', 'error'] as const)('keeps a live clarify card through a spurious %s', type => {
     mountStream()
     clarifyRequest({ questions: [{ choices: ['a', 'b'], qid: 'q0', question: 'Pick' }], request_id: 'req-live' })

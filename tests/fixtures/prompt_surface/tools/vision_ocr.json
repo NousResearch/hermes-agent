@@ -1,0 +1,29 @@
+{
+  "description": "Extract text from an image VERBATIM using the dedicated local OCR model (fast, exact, includes layout bounding boxes). PREFER this over vision_analyze whenever the image is primarily text: screenshots, documents, receipts, invoices, error dialogs, chat captures, signs, tables, forms. Use vision_analyze only for scenes, objects, people, or when you need interpretation rather than the exact text. Accepts a URL, local file path, or data URL.",
+  "name": "vision_ocr",
+  "parameters": {
+    "properties": {
+      "image_url": {
+        "description": "Image URL (http/https), local file path, or data: URL to OCR.",
+        "type": "string"
+      },
+      "question": {
+        "description": "Optional focus, e.g. 'only the table' or 'the total amount'. Leave empty for a full verbatim transcription.",
+        "type": "string"
+      },
+      "region": {
+        "description": "Optional [x1, y1, x2, y2] crop region in pixel coordinates of the ORIGINAL image, applied before any downscaling.",
+        "items": {
+          "type": "integer"
+        },
+        "maxItems": 4,
+        "minItems": 4,
+        "type": "array"
+      }
+    },
+    "required": [
+      "image_url"
+    ],
+    "type": "object"
+  }
+}

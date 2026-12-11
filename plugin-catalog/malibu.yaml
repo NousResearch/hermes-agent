@@ -1,7 +1,7 @@
 name: malibu
 title: Malibu
 repo: https://github.com/malibu-integrations/hermes-malibu
-sha: 378c55d2ca089bf2f3049a695d78c18415831b4a
+sha: 13a4dbadbd302b6e394f78e5ba62b9ebc14819f4
 version: "1.0.0"
 description: >-
   Malibu model provider (`--provider malibu` or Malibu in `hermes model`):

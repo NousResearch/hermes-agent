@@ -452,7 +452,7 @@ def failure_state(version: str, *, repository: str, inspect, repo: Path, remote:
     if listed["status"] != "completed":
         if jobs.get(waiver.PUBLISHABLE) != "success":
             return empty
-        auto, pending = waiver.failed_tests(jobs), waiver.pending_tests(jobs)
+        auto, pending = waiver.failed_tests(jobs), waiver.pending_in_run(jobs)
         failures = failure_report.collect(rows, failure_report.pending_verdicts(jobs), read_log=read_log)
         report = failure_report.markdown(failures, title=title, auto=auto, pending=pending,
                                          publish_hint="Publishing ships before they finish.")
@@ -482,6 +482,21 @@ def _refuse_unaccepted(version: str, found: dict, *, accept_waived: bool, accept
             f"(the release notes end with one line per waived test).")
 
 
+_UNFINISHED_RUN = frozenset({"queued", "in_progress", "waiting", "pending", "requested"})
+
+
+def _refuse_running_publication(inspect, repository: str) -> None:
+    """An --accept-pending pass while another publication pass is queued or running would
+    stack a second pass behind it; refuse until that one finished."""
+    listed = json.loads(inspect([
+        "gh", "run", "list", "--repo", repository, "--workflow", "stable-release-publication.yml",
+        "--json", "databaseId,url,status", "--limit", "20"]) or "[]")
+    busy = [row for row in listed if row.get("status") in _UNFINISHED_RUN]
+    if busy:
+        raise ReleaseRefused(f"a Stable Release Publication pass is {busy[0]['status']} ({busy[0].get('url', '')}); "
+                             "wait for it to finish, then publish again")
+
+
 def publish(version: str, *, repository: str, dispatch, inspect=None, head_version=None,
             repo: Path | None = None, remote: str | None = None, accept_waived: bool = False,
             accept_pending: bool = False, state=None) -> dict:
@@ -501,6 +516,8 @@ def publish(version: str, *, repository: str, dispatch, inspect=None, head_versi
         _preflight_publish(version, repository, inspect, head_version, repo, remote)
     found = {"auto": [], "pending": [], "report": "", **(state() if state is not None else {})}
     _refuse_unaccepted(version, found, accept_waived=accept_waived, accept_pending=accept_pending)
+    if found["pending"] and inspect is not None:
+        _refuse_running_publication(inspect, repository)
     dispatch([
         "gh", "workflow", "run", "stable-release-publication.yml",
         "--repo", repository, "--raw-field", f"version={version}",

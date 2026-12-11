@@ -235,6 +235,23 @@ def pending_tests(jobs: dict[str, str | None]) -> list[str]:
                   if result is None and name not in GATES and caller_of(name) is not None)
 
 
+# The pending entry of a run that is not completed but lists no unfinished job yet.
+RUN_FINISHING = "(the run itself has not concluded)"
+
+
+def pending_in_run(jobs: dict[str, str | None]) -> list[str]:
+    """What still runs in a listing of a run that has not completed: never empty.
+
+    The unfinished test jobs; once none is left, the unfinished gates (acceptance, the final
+    gate), which have not yet decided whether a red test job is a waivable leg or blocks; and
+    ``RUN_FINISHING`` while GitHub has not concluded the run. So such a run only ships with
+    ``--accept-pending``: ``--accept-waived`` needs a run whose gates concluded.
+    """
+    return (pending_tests(jobs)
+            or sorted(name for name, result in jobs.items() if result is None)
+            or [RUN_FINISHING])
+
+
 
 def plan(jobs: list[dict], names: list[str]) -> dict[str, list[str]]:
     """``{gate job: [waived job names]}`` for ``names``, checked against the latest attempt's jobs."""

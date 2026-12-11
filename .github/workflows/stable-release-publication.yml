@@ -33,11 +33,13 @@ on:
 # workflow_run — gets a group of its own so it cannot displace a pending stable
 # run or queued rerun in the shared stable-release group.
 # An --accept-pending pass runs WHILE that version's Stable Release run still tests, so it
-# cannot wait for the run's group: it takes a group of its own, and its reconcile job
-# serializes with the run's complete job (and every other pass) on `stable-heads`.
+# cannot wait for the run's group. Every such pass shares `stable-release-accept-pending`, so
+# at most one of them reaches its reconcile job, which serializes with the run's complete job
+# on `stable-heads`: that job group then holds at most one running and one pending job, and
+# a pending `complete` is never displaced (a newer pending job cancels an older one).
 concurrency:
   group: >-
-    ${{ inputs.accept-pending && github.run_id || ((github.event_name != 'workflow_run' ||
+    ${{ inputs.accept-pending && 'stable-release-accept-pending' || ((github.event_name != 'workflow_run' ||
     (github.event.workflow_run.conclusion != 'success' &&
      github.event.workflow_run.event == 'workflow_dispatch' &&
      github.event.workflow_run.head_repository.full_name == github.repository &&

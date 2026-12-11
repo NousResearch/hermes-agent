@@ -70,6 +70,42 @@ def test_migrate_config_noop_when_current(monkeypatch):
     assert result == {"ok": True, "skipped": "up-to-date"}
 
 
+def test_migrate_config_retries_on_unreadable_config_without_restoring_backup(tmp_path, monkeypatch):
+    """A transient FailedConfigRead leaves the file untouched and reports failed_step so boot retries."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    config_path = tmp_path / "config.yaml"
+    original = "_config_version: 40\ncustom_setting: preserved\n"
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    outcome = step_migrate_config()
+    assert outcome["ok"] is False
+    assert outcome["failed_step"] > 40
+    assert "could not be read" in outcome["failed_warning"]
+    assert config_path.read_text(encoding="utf-8") == original
+
+
+def test_migrate_config_restores_env_and_raises_when_commit_write_fails(tmp_path, monkeypatch):
+    """If the single commit write raises (e.g. ENOSPC), boot restores .env (undoing v49) and re-raises."""
+    import hermes_cli.config as cfg
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("_config_version: 30\n", encoding="utf-8")
+    env_path = tmp_path / ".env"
+    env_path.write_text("TERMINAL_VERCEL_RUNTIME=node24\n", encoding="utf-8")
+
+    def disk_full(_config):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(cfg, "_persist_migration", disk_full)
+    with pytest.raises(OSError, match="No space left on device"):
+        step_migrate_config()
+    assert env_path.read_text(encoding="utf-8") == "TERMINAL_VERCEL_RUNTIME=node24\n"
+
+
 def test_migrate_config_restores_backup_when_version_does_not_advance(
     tmp_path, monkeypatch
 ):
@@ -99,6 +135,101 @@ def test_migrate_config_restores_backup_when_version_does_not_advance(
     assert config_path.read_text(encoding="utf-8") == "_config_version: 20\n"
     backups = list(tmp_path.glob("config.yaml.bak-*"))
     assert backups, "backup file must exist"
+
+
+def test_boot_keeps_the_steps_before_a_failing_one_and_retries_it_each_start(
+    tmp_path, monkeypatch, capsys
+):
+    """A step that raises is partial progress at boot, not a failure to undo: the steps before it
+    stay (no backup restore), the stamp stops at the last good one, the failing step is retried on
+    every start of the same revision, and ``hermes doctor`` says why the version is behind."""
+    import json
+
+    import hermes_yaml as yaml
+    from hermes_cli import boot_bootstrap
+    from hermes_cli.config import DEFAULT_CONFIG
+    from hermes_cli.doctor_config import _drift_config_version
+    from hermes_cli.doctor_report import Finding
+
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / "payload"
+    root.mkdir()
+    (root / "install-stamp.json").write_text(json.dumps({"commit": "abcdef012345", "payload": "full"}))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(root))
+    monkeypatch.setattr(post_update, "BOOT_HOME_STEPS", (("migrate_config", step_migrate_config),))
+    config_path = home / "config.yaml"
+    config_path.write_text(yaml.safe_dump({
+        "_config_version": 16, "compression": {"summary_model": "m"}, "plugins": {"disabled": [["x"]]},
+    }), encoding="utf-8")
+
+    def boot():
+        return boot_bootstrap.run_boot_bootstrap(root)["home"]
+
+    first = boot()["migrate_config"]
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    assert first["ok"] is False and first["failed_step"] == 21
+    assert raw["_config_version"] == 20
+    assert raw["auxiliary"]["compression"]["model"] == "m", "v17 must not be restored away"
+
+    assert boot()["migrate_config"]["failed_step"] == 21, "same revision: retried on the next start"
+    assert len(list(home.glob("config.yaml.bak-*"))) == 1, "a retry that changed nothing keeps no backup"
+    _drift_config_version(Finding(), False, config_path)
+    assert "unhashable type" in capsys.readouterr().out, "plain doctor says why the step failed"
+
+    raw["plugins"]["disabled"] = []
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert boot()["migrate_config"] == {"ok": True, "migrated": f"20->{DEFAULT_CONFIG['_config_version']}"}
+    assert yaml.safe_load(config_path.read_text(encoding="utf-8"))["_config_version"] == DEFAULT_CONFIG["_config_version"]
+    assert boot() == "skipped"
+
+
+def test_a_retry_that_raises_still_owes_the_step(tmp_path, monkeypatch):
+    """A retry can raise before the ladder runs (a full disk while taking the backup). That says
+    nothing about the failing step, so the next start must retry it again: only a retry that
+    succeeded clears it."""
+    import json
+
+    import hermes_yaml as yaml
+    from hermes_cli import boot_bootstrap
+    from hermes_cli.config import DEFAULT_CONFIG
+
+    home = tmp_path / "home"
+    home.mkdir()
+    root = tmp_path / "payload"
+    root.mkdir()
+    (root / "install-stamp.json").write_text(json.dumps({"commit": "abcdef012345", "payload": "full"}))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_INSTALL_ROOT", str(root))
+    monkeypatch.setattr(post_update, "BOOT_HOME_STEPS", (("migrate_config", step_migrate_config),))
+    config_path = home / "config.yaml"
+    config_path.write_text(yaml.safe_dump({"_config_version": 20, "plugins": {"disabled": [["x"]]}}),
+                           encoding="utf-8")
+
+    def boot():
+        return boot_bootstrap.run_boot_bootstrap(root)["home"]
+
+    assert boot()["migrate_config"]["failed_step"] == 21
+    real_backup = post_update._backup_existing
+
+    def full_disk(paths):
+        raise OSError("No space left on device")
+
+    monkeypatch.setattr(post_update, "_backup_existing", full_disk)
+    raised = boot()["migrate_config"]
+    assert raised["ok"] is False and raised["failed_step"] == 21
+    assert "No space left" in raised["failed_warning"], "doctor shows why THIS retry broke"
+    monkeypatch.setattr(post_update, "_backup_existing", real_backup)
+
+    raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+    raw["plugins"]["disabled"] = []
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    assert boot()["migrate_config"] == {"ok": True, "migrated": f"20->{DEFAULT_CONFIG['_config_version']}"}, \
+        "the step is still owed after a retry that raised"
+    assert boot() == "skipped"
 
 
 # ── step_state_db_guard ──────────────────────────────────────────────
@@ -271,3 +402,20 @@ def test_scope_cli_rejects_unrelated_flags_without_running_steps(monkeypatch):
             post_update.main(flags)
         assert exc.value.code == 2
         assert ran == []
+
+
+@pytest.mark.platforms("posix")
+def test_migration_backups_are_owner_only_even_from_a_world_readable_source(tmp_path, monkeypatch):
+    """copy2 keeps the source mode, and migration backups outlive a successful run (#148317)."""
+    monkeypatch.setattr("hermes_cli.config.is_managed", lambda: False)
+    monkeypatch.setattr("hermes_cli.config._container_or_chmod_skipped", lambda: False)
+    sources = []
+    for name in ("config.yaml", ".env"):
+        path = tmp_path / name
+        path.write_text("k: v\n")
+        path.chmod(0o644)
+        sources.append(path)
+    backups = post_update._backup_existing(sources)
+    assert len(backups) == 2
+    for dest in backups.values():
+        assert dest.stat().st_mode & 0o777 == 0o600, dest

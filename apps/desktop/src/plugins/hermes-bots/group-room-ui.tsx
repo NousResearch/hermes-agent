@@ -18,11 +18,11 @@ import {
   Tip,
   useI18n
 } from '@hermes/plugin-sdk'
-import type { ComponentProps, FormEvent, ReactNode } from 'react'
+import { type ComponentProps, type FormEvent, type ReactNode, useLayoutEffect, useReducer, useSyncExternalStore } from 'react'
 
 import type { GroupReasonMessages } from './group-reason-locales'
 import { groupReasonText } from './group-reason-text'
-import { formatElapsed, type MemberStatus, type RoomCycle } from './group-room-status'
+import { busyAt, type BusyMember, formatElapsed, isBusyStatus, type MemberStatus, type RoomCycle } from './group-room-status'
 
 /** The Chat Text Size scope the session transcript and composer get from `styles.css`, for the room's
  *  own transcript and input (they sit outside those slots): text scales, surrounding chrome does not. */
@@ -54,7 +54,63 @@ export interface RoomStatusLabels extends GroupReasonMessages {
   typingTool: string
 }
 
-const STATUS_TONE: Record<MemberStatus['kind'], string> = {
+/** A member's status as shown right now: a busy member resolved against the clock (working or stalled). */
+type ShownStatus = Exclude<MemberStatus, BusyMember> | ReturnType<typeof busyAt>
+type ShownKind = ShownStatus['kind']
+
+// Every view reads one published snapshot, including during unrelated renders between timer ticks.
+const clock = { now: Date.now() / 1000, listeners: new Set<() => void>(), timer: undefined as ReturnType<typeof setInterval> | undefined }
+const clockSeconds = () => clock.now
+
+const publishClock = () => {
+  const now = Date.now() / 1000
+
+  if (now === clock.now) {return}
+  clock.now = now
+  clock.listeners.forEach(notify => notify())
+}
+
+const subscribeClock = (listener: () => void) => {
+  clock.listeners.add(listener)
+  clock.timer ??= setInterval(publishClock, 1000)
+
+  return () => {
+    clock.listeners.delete(listener)
+
+    if (!clock.listeners.size) {clearInterval(clock.timer); clock.timer = undefined}
+  }
+}
+
+const noClock = () => () => undefined
+
+/** Fractional epoch seconds, published once per tick and refreshed before a newly busy view paints. */
+function useClockSeconds(live: boolean): number {
+  const now = useSyncExternalStore(live ? subscribeClock : noClock, clockSeconds)
+  const [, redraw] = useReducer((value: number) => value + 1, 0)
+
+  useLayoutEffect(() => {
+    if (!live) {return}
+    publishClock()
+    // useSyncExternalStore subscribes passively; the joining leaf must also reread before paint.
+    redraw()
+  }, [live])
+
+  return now
+}
+
+/** `status` on the shared clock. A newly busy leaf refreshes the snapshot before its first paint. */
+export function useShownStatus(status: MemberStatus): ShownStatus {
+  const busy = isBusyStatus(status)
+  const now = useClockSeconds(busy)
+
+  return busy ? busyAt(status, now) : status
+}
+
+const isShownBusy = (status: ShownStatus): status is ReturnType<typeof busyAt> => status.kind === 'working' || status.kind === 'stalled'
+
+export const shownDetail = (status: ShownStatus) => ('detail' in status && status.detail) || undefined
+
+const STATUS_TONE: Record<ShownKind, string> = {
   idle: 'text-(--ui-text-tertiary)',
   queued: 'text-(--ui-text-tertiary)',
   working: 'text-(--ui-accent)',
@@ -66,7 +122,7 @@ const STATUS_TONE: Record<MemberStatus['kind'], string> = {
   unavailable: 'text-destructive'
 }
 
-const STATUS_WORD: Record<MemberStatus['kind'], keyof RoomStatusLabels> = {
+const STATUS_WORD: Record<ShownKind, keyof RoomStatusLabels> = {
   idle: 'statusIdle',
   queued: 'memberQueued',
   working: 'statusWorking',
@@ -80,8 +136,9 @@ const STATUS_WORD: Record<MemberStatus['kind'], keyof RoomStatusLabels> = {
 
 /** One grammar for every member: a status word or the tool, then time.
  *  `terminal · 1m20s`, `working · 12s`, `no progress for 2m05s`, `failed · <reason>`, `idle`. */
-export function memberStatusText(status: MemberStatus, labels: RoomStatusLabels): string {
-  if (status.kind === 'working' || status.kind === 'stalled') {
+export function memberStatusText(status: ShownStatus, labels: RoomStatusLabels): string {
+  if (isShownBusy(status)) {
+    // A stalled member shows one timer: how long it has been quiet.
     const elapsed = status.kind === 'working' && status.elapsedS !== undefined ? formatElapsed(status.elapsedS) : undefined
     const lead = status.kind === 'stalled' ? fill(labels.statusStalled, { time: formatElapsed(status.quietS ?? 0) }) : ''
 
@@ -97,10 +154,10 @@ export function memberStatusText(status: MemberStatus, labels: RoomStatusLabels)
   return reason ? `${word} · ${reason}` : word
 }
 
-export function MemberStatusChip({ avatar, badge, labels, name, phase, status }: {
+export function MemberStatusChip({ avatar, badge, labels, name, phase, status: given }: {
   avatar: ReactNode; badge?: string; labels: RoomStatusLabels; name: string; phase?: string; status: MemberStatus
 }) {
-  const busy = status.kind === 'working' || status.kind === 'stalled'
+  const status = useShownStatus(given)
   const text = memberStatusText(status, labels)
   const detail = 'detail' in status ? groupReasonText(status.detail, labels) : ''
 
@@ -111,7 +168,7 @@ export function MemberStatusChip({ avatar, badge, labels, name, phase, status }:
       <span className="shrink-0 font-medium text-foreground">{name}</span>
       {badge && <span className="shrink-0 rounded-sm bg-(--ui-accent)/15 px-1 text-[0.625rem] font-medium text-(--ui-accent)" data-member-badge="">{badge}</span>}
       <span aria-hidden="true" className="text-(--ui-text-quaternary)">·</span>
-      {busy && <span aria-hidden="true" className={STATUS_TONE[status.kind]}><GlyphSpinner /></span>}
+      {isShownBusy(status) && <span aria-hidden="true" className={STATUS_TONE[status.kind]}><GlyphSpinner /></span>}
       <span className={cn('min-w-0 truncate tabular-nums', STATUS_TONE[status.kind])}>{text}</span>
     </li>
   </Tip>
@@ -121,26 +178,45 @@ export function MemberStatusChip({ avatar, badge, labels, name, phase, status }:
 export const ROOM_AVATAR_SIZE = 28
 const AVATAR_COLUMN = 'w-7 shrink-0'
 
-/** One transcript row: avatar, name and time over the body, like a chat thread. Members'
- *  bodies read like the main thread's assistant answer (bare markdown); the user's own body
- *  sits in the main thread's user bubble (`--dt-user-bubble` fill, transcript hairline). */
-export function RoomMessage({ actions, author, avatar, badge, children, isUser = false, timestampMs }: {
-  actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; isUser?: boolean; timestampMs?: number
+/** One transcript row matching regular chat: the human user's bubble sits right-aligned
+ *  (identical to regular chat's `.composer-human-message` with no left avatar gutter), while
+ *  bots sit left-aligned with their circular orb avatar, display name, `@handle`, and bare
+ *  markdown prose. */
+export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, timestampMs }: {
+  actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
 }) {
   const { locale } = useI18n()
+  const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
+    ? <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>
+    : null
 
-  return <div className="group/room-message flex items-start gap-3 py-2" data-room-message={isUser ? 'user' : 'member'}>
+  if (isUser) {
+    return <div className="group/room-message flex flex-col items-end py-2.5" data-room-message="user">
+      <div className="mb-1 flex max-w-[min(100%,max(23.75rem,60%))] items-center justify-end gap-1.5" data-room-message-meta="">
+        {actions && <div className="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
+        {author && <span className="truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))] font-medium text-(--ui-text-tertiary)">{author}</span>}
+        {badge}
+        {timeNode}
+      </div>
+      <div className={cn(ROOM_TEXT_SCALE, 'composer-human-message wrap-anywhere w-fit max-w-[min(100%,max(23.75rem,60%))] min-w-0 rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2 text-left text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
+        {children}
+      </div>
+    </div>
+  }
+
+  const showHandle = Boolean(handle && typeof author === 'string' && author.trim().toLowerCase() !== handle.trim().toLowerCase() && !author.includes(`@${handle}`))
+
+  return <div className="group/room-message flex items-start gap-3 py-2.5" data-room-message="member">
     <div className={cn(AVATAR_COLUMN, 'mt-0.5')}>{avatar}</div>
     <div className="min-w-0 flex-1">
-      <div className="flex min-h-5 items-center gap-2">
-        {author && <span className="truncate text-[0.8125rem] font-semibold text-foreground">{author}</span>}
+      <div className="flex min-h-5 items-center gap-2" data-room-message-meta="">
+        {author && <span className="truncate text-[0.8125rem] font-semibold text-foreground" data-room-speaker-name="">{author}</span>}
+        {showHandle && <span className="shrink-0 text-xs text-(--ui-text-tertiary)" data-room-speaker-handle="">@{handle}</span>}
         {badge}
-        {typeof timestampMs === 'number' && Number.isFinite(timestampMs) &&
-          <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>}
-        {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100">{actions}</div>}
+        {timeNode}
+        {actions && <div className="ml-auto flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover/room-message:opacity-100 focus-within:opacity-100" data-room-message-actions="">{actions}</div>}
       </div>
-      <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-0.5 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap',
-        isUser && 'w-fit max-w-full rounded-xl border border-(--ui-stroke-tertiary) bg-(--dt-user-bubble) px-3 py-2')} data-selectable-text="true" dir="auto">
+      <div className={cn(ROOM_TEXT_SCALE, 'wrap-anywhere mt-1 min-w-0 text-pretty text-[length:var(--conversation-text-font-size)] leading-(--dt-line-height) text-foreground [&_pre]:whitespace-pre-wrap')} data-selectable-text="true" dir="auto">
         {children}
       </div>
     </div>
@@ -151,7 +227,7 @@ export function RoomMessage({ actions, author, avatar, badge, children, isUser =
 export function RoomNoticeRow({ avatar, children, kind }: { avatar?: ReactNode; children: ReactNode; kind: string }) {
   return <div className="flex min-w-0 items-center gap-3 py-1" data-room-notice={kind}>
     <div className={cn(AVATAR_COLUMN, 'flex justify-end')}>{avatar}</div>
-    <div className="flex min-w-0 flex-1 items-center gap-2 text-xs">{children}</div>
+    <div className="flex min-w-0 flex-1 items-center gap-2 text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))]">{children}</div>
   </div>
 }
 
@@ -165,9 +241,10 @@ export function RoomActivityRow({ children, icon = 'arrow-small-right', tone }: 
 
 /** The in-progress message a working member gets at the end of the transcript: its avatar on
  *  the message rows' edge, then typing dots and the chip's own words (`scout · terminal · 7s`). */
-export function RoomTypingRow({ avatar, labels, name, status }: {
-  avatar: ReactNode; labels: RoomStatusLabels; name: string; status: Extract<MemberStatus, { kind: 'stalled' | 'working' }>
+export function RoomTypingRow({ avatar, labels, name, status: given }: {
+  avatar: ReactNode; labels: RoomStatusLabels; name: string; status: BusyMember
 }) {
+  const status = useShownStatus(given) as ReturnType<typeof busyAt>  // a busy member always resolves busy
   const line = status.tool ? fill(labels.typingTool, { name, tool: status.tool }) : fill(labels.typing, { name })
 
   return <div className="flex items-start gap-3 py-2" data-room-typing={status.kind}>
@@ -176,7 +253,7 @@ export function RoomTypingRow({ avatar, labels, name, status }: {
       <span aria-hidden="true" className="inline-flex shrink-0 gap-1">
         {[0, 160, 320].map(delay => <span className="size-1.5 animate-pulse rounded-full bg-(--ui-text-secondary)" key={delay} style={{ animationDelay: `${delay}ms` }} />)}
       </span>
-      <span className={cn('min-w-0 truncate text-xs tabular-nums', status.kind === 'stalled' ? STATUS_TONE.stalled : 'text-(--ui-text-secondary)')}>
+      <span className={cn('min-w-0 truncate text-[length:calc(0.75rem*var(--conversation-meta-scale,1))] leading-[calc(1rem*var(--conversation-meta-scale,1))] tabular-nums', status.kind === 'stalled' ? STATUS_TONE.stalled : 'text-(--ui-text-secondary)')}>
         {`${name} · ${memberStatusText(status, labels)}`}
       </span>
     </div></Tip>
@@ -214,9 +291,10 @@ export function RoomHeader({ backLabel, children, onBack, onStop, onTitle, stopD
   backLabel?: string; children?: ReactNode; onBack?: () => void; onStop?: () => void; onTitle?: () => void
   stopDisabled?: boolean; stopLabel: string; title: ReactNode; titleExpanded?: boolean; titleLabel?: string; trailing?: ReactNode; working: boolean
 }) {
-  // Inner column matches the transcript and composer (max-w-3xl) so every left edge lines up.
-  return <header className="shrink-0 border-b border-(--ui-stroke-secondary) px-4 pb-2.5 pt-2">
-    <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-2">
+  // Inner column matches the transcript and composer so every edge aligns with regular chat;
+  // right padding keeps room for Simple mode's floating top-right panel toggle.
+  return <header className="shrink-0 border-b border-(--ui-stroke-secondary) px-4 pb-2.5 pt-2 pr-12" data-room-header="">
+    <div className="mx-auto flex w-full max-w-[var(--portal-conversation-column,48rem)] min-w-0 flex-col gap-2" data-room-header-inner="">
     <div className="flex min-w-0 items-center gap-1">
       {onBack && <Tip label={backLabel}>
         <Button aria-label={backLabel} className="text-(--ui-text-tertiary)" onClick={onBack} size="icon-sm" variant="ghost"><Codicon name="arrow-left" /></Button>
@@ -228,7 +306,7 @@ export function RoomHeader({ backLabel, children, onBack, onStop, onTitle, stopD
           </Button>
         </Tip>
         : <h2 className="min-w-0 flex-1 truncate px-1 text-[0.9375rem] font-semibold text-foreground">{title}</h2>}
-      <div className="ml-auto flex shrink-0 items-center gap-0.5">
+      <div className="ml-auto flex shrink-0 items-center gap-0.5" data-room-header-actions="">
         {working && onStop && <Tip label={stopLabel}>
           <Button aria-label={stopLabel} className="text-(--ui-accent)" disabled={stopDisabled} onClick={onStop} size="icon-sm" variant="ghost"><Codicon name="debug-stop" /></Button>
         </Tip>}
@@ -245,7 +323,7 @@ export function AvatarStack({ avatars, max = 4 }: { avatars: { key: string; node
   const shown = avatars.slice(0, max)
 
   return <span className="inline-flex shrink-0 items-center -space-x-1.5" data-avatar-stack="">
-    {shown.map(({ key, node }) => <span className="rounded-full ring-2 ring-(--ui-bg-primary,var(--dt-background))" key={key}>{node}</span>)}
+    {shown.map(({ key, node }) => <span className="inline-flex shrink-0 overflow-hidden rounded-full ring-2 ring-(--ui-bg-primary,var(--dt-background))" key={key}>{node}</span>)}
     {avatars.length > max && <span className="pl-2.5 text-[0.625rem] text-(--ui-text-tertiary)">+{avatars.length - max}</span>}
   </span>
 }
@@ -259,17 +337,20 @@ export function RoomComposer({ above, attach, canSend, children, onSubmit, sendL
   /** The room's slim status strip (round, who works), docked on the surface's top edge. */
   status?: ReactNode
 } & Omit<ComponentProps<'form'>, 'onSubmit'>) {
-  return <form {...form} className={cn('pb-3 pt-1', form.className)} onSubmit={(event: FormEvent) => { event.preventDefault(); onSubmit() }}>
+  return <form {...form} className={cn('pb-3 pt-1', form.className)} data-room-composer="" onSubmit={(event: FormEvent) => { event.preventDefault(); onSubmit() }}>
     {status}
-    <div className={cn('relative isolate rounded-2xl', composerSurfaceRing)} data-slot="room-composer-surface">
+    <div className={cn('relative isolate rounded-2xl', composerSurfaceRing)} data-room-composer-surface="" data-slot="room-composer-surface">
+      <span aria-hidden className="portal-composer-edge hidden" data-room-composer-edge="" />
       <div aria-hidden className={composerInputBacking} />
-      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-(--composer-control-gap) gap-y-1 px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) [grid-template-areas:'reply_reply_reply''files_files_files''attach_input_send']">
-        {above && <div className="min-w-0 [grid-area:reply]">{above}</div>}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-x-(--composer-control-gap) gap-y-1 px-(--composer-surface-pad-x) py-(--composer-surface-pad-y) [grid-template-areas:'reply_reply_reply''files_files_files''attach_input_send']" data-room-composer-grid="">
+        {above && <div className="min-w-0 [grid-area:reply]" data-room-reply-slot="">{above}</div>}
         {attach}
         <div className="min-w-0 [grid-area:input]">{children}</div>
         <Tip label={sendLabel}>
-          <Button aria-label={sendLabel} className={cn(PRIMARY_ICON_BTN, 'mb-1 [grid-area:send]')} disabled={!canSend} type="submit">
-            <Codicon name="arrow-up" size="0.875rem" />
+          <Button aria-label={sendLabel} className={cn(PRIMARY_ICON_BTN, 'room-composer-send mb-1 [grid-area:send]')} disabled={!canSend} type="submit">
+            <span aria-hidden="true" className="room-composer-send-label hidden min-w-0 truncate">{sendLabel}</span>
+            <Codicon className="room-composer-send-icon-classic" name="arrow-up" size="0.875rem" />
+            <Codicon className="room-composer-send-icon-portal hidden" name="newline" size="1rem" />
           </Button>
         </Tip>
       </div>

@@ -370,10 +370,19 @@ class TestChatCompletionsBuildKwargs:
         }
 
     def test_gemini_ultra_thinking_raises_first_request_max_tokens(self, transport):
-        from agent.gemini_native_adapter import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
-        from providers import get_provider_profile
+        from agent.gemini_model_family import GEMINI_DEFAULT_MAX_OUTPUT_TOKENS
+        from agent.reasoning_effort import gemini_thinking_config
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        class _NativeGeminiProfile(ProviderProfile):
+            def build_extra_body(self, *, session_id=None, **context):
+                cfg = gemini_thinking_config(context.get("model"), context.get("reasoning_config"))
+                return {"thinking_config": cfg} if cfg else {}
+
+        profile = _NativeGeminiProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],
@@ -402,9 +411,12 @@ class TestChatCompletionsBuildKwargs:
         assert kw38["extra_body"]["thinking_config"]["thinkingLevel"] == "medium"
 
     def test_gemini_without_thinking_keeps_explicit_max_tokens(self, transport):
-        from providers import get_provider_profile
+        from providers.base import ProviderProfile
 
-        profile = get_provider_profile("gemini")
+        profile = ProviderProfile(
+            name="gemini",
+            base_url="https://generativelanguage.googleapis.com/v1beta",
+        )
         kw = transport.build_kwargs(
             model="gemini-3.7-flash",
             messages=[{"role": "user", "content": "Hi"}],

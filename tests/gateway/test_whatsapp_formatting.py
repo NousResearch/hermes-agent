@@ -277,6 +277,49 @@ class TestBridgeEventMetadata:
         assert event.media_text_inlined == [inlined]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("media_type, body", [
+        ("contact", "[Contact: x @file:notes.txt +1]"),
+        ("contacts", "[Contacts: @diff, Bob]"),
+        ("location", "[Location: Cafe @file:notes.txt 1,2]"),
+        ("live_location", "[Live location: @git:3 1,2]"),
+    ])
+    async def test_contact_and_location_names_carry_no_live_reference(self, media_type, body):
+        """A shared contact's name and a place's name are not the sender's words."""
+        from agent.context_references import parse_context_references
+
+        event = await _make_adapter()._build_message_event({
+            "messageId": "m1", "chatId": "15551234567@s.whatsapp.net", "senderId": "15551234567@s.whatsapp.net",
+            "senderName": "Ananya", "isGroup": False, "body": body, "hasMedia": False, "mediaType": media_type,
+        })
+        assert event is not None
+        assert parse_context_references(event.text) == []
+        assert event.text.replace("\uff20", "@") == body
+
+    @pytest.mark.asyncio
+    async def test_quoted_document_text_is_not_inlined(self, tmp_path, monkeypatch):
+        """Only the sender's own document is pasted into the message; the quoted message's file
+        keeps its path note (flag False), so its text is never taken for the sender's."""
+        adapter = _make_adapter()
+        own, quoted = tmp_path / "doc_abc_mine.txt", tmp_path / "doc_def_theirs.txt"
+        own.write_text("my text", encoding="utf-8")
+        quoted.write_text("their text", encoding="utf-8")
+        from plugins.platforms.whatsapp import adapter as adapter_module
+        monkeypatch.setattr(adapter_module, "_is_allowed_bridge_path", lambda url: True)
+
+        event = await adapter._build_message_event({
+            "messageId": "doc-reply", "chatId": "15551234567@s.whatsapp.net",
+            "senderId": "15551234567@s.whatsapp.net", "senderName": "Ananya", "isGroup": False,
+            "body": "", "hasMedia": True, "mediaUrls": [str(own)], "mediaType": "document",
+            "hasQuotedMessage": True, "quotedMessageId": "orig", "quotedText": "",
+            "quotedMediaUrls": [str(quoted)], "quotedMediaType": "document",
+        })
+
+        assert event is not None
+        assert event.media_urls == [str(own), str(quoted)]
+        assert event.media_text_inlined == [True, False]
+        assert "my text" in event.text and "their text" not in event.text
+
+    @pytest.mark.asyncio
     async def test_quoted_media_path_outside_cache_dir_is_rejected(self, monkeypatch):
         # _is_allowed_bridge_path guards against a compromised/buggy bridge
         # handing back an arbitrary absolute path; quoted-media handling must

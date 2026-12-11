@@ -44,6 +44,7 @@ export interface CanonicalRoom {
   disbanded_at?: number | null
   /** Seconds; the last change to the room (`groups.list` orders by it). */
   updated_at?: number
+  revision?: number
 }
 
 export interface CanonicalPendingAction {
@@ -74,12 +75,17 @@ export async function canonicalGroupRequest<T>(
   }
 
   // The descriptor overload never falls back to the foreground gateway.
-  return host.requestProfile<T>({
+  return host.requestProfile<T>(canonicalGroupProfileRoute(route), method, { ...params, profile: route.profile })
+}
+
+/** The SDK route a room's authority is reached on (its own profile, served by its connection). */
+export function canonicalGroupProfileRoute(route: CanonicalGroupRoute) {
+  return {
     connectionId: route.connectionId,
     profile: route.profile,
     targetProfile: route.profile,
-    mode: route.connectionId === 'local' ? 'local' : 'remote'
-  }, method, { ...params, profile: route.profile })
+    mode: route.connectionId === 'local' ? 'local' as const : 'remote' as const
+  }
 }
 
 /** A resolved RPC alone does not prove this room ended; only its matching tombstone does. */
@@ -229,6 +235,8 @@ function rosterEntry(member: GroupMember, members: GroupMember[], pin: Canonical
   return { member_id: handle, profile: pin.profile, handle, display_name: peerLabel(member), target: {
     kind: 'peer', peer_id: pin.installationId, installation_id: pin.installationId, profile: pin.profile, capability_digest: pin.catalogDigest } }
 }
+
+export const canonicalLocalGroupMember = (member: GroupMember) => rosterEntry(member, [member], null, false)
 
 /** The members `groups.create` would receive, or why these Bots cannot form a gateway group. A Bot on
  *  another connection is seated only when `peer` pins it to its own gateway (`rosterEntry`). Local

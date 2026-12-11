@@ -20,7 +20,6 @@ from agent.auxiliary_client import (
     _ClassifiedAttempt,
     _CodexCompletionsAdapter,
     _acreate_with_progress,
-    _acreate_with_stream,
     _aggregate_chat_stream,
     _aggregate_chat_stream_async,
     _anthropic_event_has_content,
@@ -826,7 +825,7 @@ class TestAsyncStreamAggregation:
         assert stream.closed is True
 
     @pytest.mark.asyncio
-    async def test_acreate_with_stream_passes_stream_kwargs(self):
+    async def test_async_force_stream_streams_without_a_hook(self):
         calls = []
 
         class _AsyncStream:
@@ -850,8 +849,8 @@ class TestAsyncStreamAggregation:
                 calls.append(kwargs)
                 return _AsyncStream([_chunk(content="ok", finish_reason="stop")])
 
-        result = await _acreate_with_stream(
-            _AsyncClient(), {"model": "m1", "messages": [], "timeout": 30},
+        result = await _acreate_with_progress(
+            _AsyncClient(), {"model": "m1", "messages": [], "timeout": 30}, force_stream=True,
         )
         assert calls[0]["stream"] is True
         assert result.choices[0].message.content == "ok"

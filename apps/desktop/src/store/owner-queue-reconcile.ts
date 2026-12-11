@@ -6,8 +6,8 @@ import { mapPool } from '@/lib/pool'
 import { stableArray } from '@/lib/stable-array'
 import type { SessionResumeResult } from '@/types/hermes'
 
-import { $queuedPromptsBySession, serverOwnsComposerQueue } from './composer-queue'
-import { journaledPendingSessions, pendingSnapshotFence, reconcilePendingSubmissions } from './pending-submissions'
+import { $queuedPromptsBySession, isLostQueueEntry, serverOwnsComposerQueue } from './composer-queue'
+import { journaledPendingSessions, reconcileRuntimeInfoPending } from './pending-submissions'
 import { $connection, $gatewayState, $selectedStoredSessionId, $sessions, resolveComposerSessionKey } from './session'
 import { knownOwnerForSession, ownerConnectionMode, requestForOwnedSession } from './session-states'
 
@@ -53,11 +53,7 @@ async function reconcileOne(request: GatewayRequest, key: string): Promise<void>
   const info = snapshot?.info
 
   if (info && Array.isArray(info.pending_submissions)) {
-    reconcilePendingSubmissions(
-      info.stored_session_id ?? key,
-      info.pending_submissions,
-      pendingSnapshotFence(info.replay_epoch, info.last_sequence)
-    )
+    reconcileRuntimeInfoPending(info.stored_session_id ?? key, info)
   }
 }
 
@@ -128,6 +124,6 @@ export const $pausedQueueSessionIds = computed(
   queues =>
     (pausedIds = stableArray(
       pausedIds,
-      Object.keys(queues).filter(key => queues[key]?.some(entry => entry.serverStatus === 'unknown'))
+      Object.keys(queues).filter(key => queues[key]?.some(isLostQueueEntry))
     ))
 )

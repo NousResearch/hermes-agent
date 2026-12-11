@@ -178,7 +178,7 @@ def test_keys_follow_every_python_module_desktop_preparation_imports(tmp_path):
     assert not stale, f"desktop cache key ignores imported modules: {stale}"
 
 
-@pytest.mark.parametrize("package", ["scripts/bundles", "scripts/build", "pm"])
+@pytest.mark.parametrize("package", ["scripts/bundles", "scripts/build", "pm", "apps/desktop/scripts"])
 def test_a_new_module_in_a_preparation_package_misses_the_input_cache(tmp_path, package):
     """A late import of a module added to a preparation package needs no key-list edit."""
     from scripts.ci.desktop_build_cache import describe_cache
@@ -224,12 +224,12 @@ def test_composite_transports_only_and_uses_the_restore_key_for_save(tmp_path):
     def run_description(phase, key):
         inputs.update(phase=phase, key=key)
         values = {f"${{{{ inputs.{name} }}}}": value for name, value in inputs.items()}
-        values["${{ github.action_path }}"] = str(action.parent)
         env = {name: values[value] for name, value in describe_step["env"].items()}
         output.unlink(missing_ok=True)
         result = subprocess.run(
             ["bash", "-e", "-c", describe_step["run"]], cwd=tmp_path,
-            env={**os.environ, **env, "GITHUB_OUTPUT": str(output), "RUNNER_OS": "Linux"},
+            env={**os.environ, **env, "GITHUB_OUTPUT": str(output), "RUNNER_OS": "Linux",
+                 "GITHUB_ACTION_PATH": str(action.parent)},
             capture_output=True, text=True, encoding="utf-8", timeout=30,
             check=False,
         )
@@ -245,6 +245,13 @@ def test_composite_transports_only_and_uses_the_restore_key_for_save(tmp_path):
     assert result.returncode == 0, result.stdout + result.stderr
     assert run_description("save", "").returncode != 0
     assert run_description("typo", "").returncode != 0
+    inputs.update(source="source", cache="cache", work="job")
+    result = run_description("restore", "")
+    assert result.returncode == 0, result.stdout + result.stderr
+    values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8-sig").splitlines())
+    assert values["cache-key"] == restored_key
+    assert all(Path(path).is_absolute() and Path(path).is_relative_to(cache.resolve())
+               for path in json.loads(values["cache-paths"]))
 
     restore = next(step for step in steps if step.get("id") == "restore")
     save = next(step for step in steps if step.get("id") == "save")
@@ -395,3 +402,45 @@ def test_restored_pnpm_store_installs_offline_and_excludes_job_secrets(tmp_path)
     warm = run(restored_source, restored_cache, "--source", str(restored_source), "--workspace", "editor", "--reuse", offline=True)
     assert warm.returncode == 0, warm.stdout + warm.stderr
     assert (restored_source / "node_modules/left-pad/package.json").is_file()
+
+
+def test_prepare_save_skips_unchanged_exact_hit_and_prunes_stale_runtime_partitions(tmp_path):
+    from scripts.ci.desktop_build_cache import prepare_save, record_restore, restore_state_path
+
+    cache = tmp_path / "cache"
+    work = tmp_path / "work"
+    runtime = cache / "python/runtime"
+    active = "a" * 32
+    stale = "b" * 32
+    (runtime / active).mkdir(parents=True)
+    (runtime / active / "wheel.whl").write_bytes(b"cached")
+    (runtime / "archive-v0").mkdir(parents=True)
+    (runtime / "archive-v0/bootstrap").write_bytes(b"keep")
+    paths = [cache / "tools", runtime]
+    prefix = "desktop-inputs-v1-prod-target-host-deadbeef-"
+
+    state = record_restore(work, paths, matched_key=f"{prefix}run1", input_prefix=prefix)
+    assert state["exact_input_hit"] is True
+    assert not work.exists()
+    assert restore_state_path(work).is_file()
+
+    unchanged = prepare_save(cache, work, paths, input_prefix=prefix)
+    assert unchanged["needs_save"] is False
+    assert unchanged["pruned"] == 0
+
+    (runtime / active / "new-wheel.whl").write_bytes(b"added")
+    updated = prepare_save(cache, work, paths, input_prefix=prefix)
+    assert updated["needs_save"] is True
+
+    (runtime / stale).mkdir(parents=True)
+    (runtime / stale / "dead.whl").write_bytes(b"old")
+    work.mkdir(parents=True)
+    (work / "prepared.json").write_text(json.dumps({"native_toolchain": active}), encoding="utf-8")
+    record_restore(work, paths, matched_key=f"{prefix}run1", input_prefix=prefix)
+    pruned = prepare_save(cache, work, paths, input_prefix=prefix)
+    assert pruned["pruned"] == 1
+    assert pruned["needs_save"] is True
+    assert not (runtime / stale).exists()
+    assert (runtime / active).is_dir()
+    assert (runtime / "archive-v0/bootstrap").is_file()
+

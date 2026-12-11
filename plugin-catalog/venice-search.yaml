@@ -1,0 +1,35 @@
+name: venice-search
+title: Venice AI Web Search & Scraping
+repo: https://github.com/veniceai/venice-hermes-plugin
+sha: 90b908f2ca179ab0a5cca1381e43081d299cc68e
+subdir: src/hermes_venice_search
+description: >-
+  Venice AI web search and Markdown page scraping backend for Hermes's web_search and
+  web_extract tools (web.backend: venice, or web.search_backend / web.extract_backend
+  independently), using POST /augment/search (Exa ZDR default, Brave ZDR, or anonymized
+  Google) and POST /augment/scrape. Disclosure — sends search queries, scrape target
+  URLs, and VENICE_API_KEY (read through Hermes's profile-aware credential helpers) to
+  api.venice.ai (or VENICE_BASE_URL); every search and scrape spends Venice credits with
+  no separate Hermes approval prompt. Exa and Brave use Zero Data Retention; Google
+  proxies anonymized queries through Venice. Routes HTTP through Hermes's credentialed
+  URL helper, registers one web provider, and has no new tools, hooks, background
+  processes, file writes, telemetry, self-updates, or extra Python dependencies.
+maintainer: veniceai
+tier: community
+category: web
+requires_hermes: ">=0.22.6"
+docs_url: https://github.com/veniceai/venice-hermes-plugin/tree/main/src/hermes_venice_search#readme
+version: "0.1.0"
+known_issues:
+  - >-
+    Set web.cache_enabled: false if you switch search_provider (exa / brave / google)
+    mid-session or run multiple profiles with different search_provider settings in the
+    same gateway process. Hermes's shared search cache omits plugin settings and profile
+    names, so repeated queries can reuse cached results from another provider within the
+    TTL.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - VENICE_API_KEY

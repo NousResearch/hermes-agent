@@ -16,7 +16,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     dictate: mocks.dictate,
-    voiceActivityState: { elapsedSeconds: 0, level: 0, status: 'idle' },
+    voiceActivityState: {
+      elapsedSeconds: 0,
+      levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+      status: 'idle'
+    },
     voiceStatus: 'idle'
   })
 }))
@@ -98,6 +102,7 @@ function Composer({ disabled, target }: { disabled: boolean; target: string }) {
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => 'spoken text'),
     sessionId: null,
+    sessionKey: null,
     target
   })
 

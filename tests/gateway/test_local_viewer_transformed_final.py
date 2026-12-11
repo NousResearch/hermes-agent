@@ -7,8 +7,6 @@ stayed on screen while the session stored (and replays) the rewrite.
 """
 from types import SimpleNamespace
 
-import pytest
-
 from gateway.config import Platform
 from gateway.run_turn_runner import TurnRunner
 from gateway.session import SessionSource
@@ -59,7 +57,11 @@ def test_a_streamed_local_turn_completes_with_the_transformed_final():
         {k: v for k, v in complete.items() if k not in ("content", "admission_id", "outcome")})
 
 
-@pytest.mark.parametrize("platform, transformed", [(Platform.LOCAL, False), (Platform.TELEGRAM, True)])
-def test_the_stream_stays_the_delivery_without_a_local_rewrite(platform, transformed):
-    # An unrewritten streamed reply is already on screen; a messaging turn's chat holds its own copy.
-    assert _settle(platform, transformed)["text"] is None
+def test_an_untransformed_streamed_local_turn_carries_the_final_without_rewrite_flag():
+    complete = _settle(Platform.LOCAL, transformed=False)
+    assert complete["text"] == RAW and "response_transformed" not in complete
+
+
+def test_a_messaging_streamed_turn_stays_suppressed_even_when_transformed():
+    # A messaging turn's chat holds its own copy; completion stays None.
+    assert _settle(Platform.TELEGRAM, transformed=True)["text"] is None

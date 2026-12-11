@@ -16,12 +16,11 @@ from typing import Any, Mapping, Optional
 
 from hermes_cli.relay_plugin_cutover import (
     LEGACY_RELAY_EXPORT_ENV_VARS, RELAY_PLUGINS_CONFIG_ENV, configured_legacy_relay_env_vars)
+from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
 
 RELAY_PLUGINS_TOML_NAME = "relay-plugins.toml"
-
-_TRUE = {"1", "true", "yes", "on"}
 
 
 @dataclass
@@ -38,10 +37,6 @@ class RelayMigrationResult:
         return self.toml_path is not None and self.skipped_reason is None
 
 
-def _truthy(value: Any) -> bool:
-    return str(value or "").strip().lower() in _TRUE
-
-
 def _s(env: Mapping[str, Any], name: str, default: str = "") -> str:
     return str(env.get(name) or "").strip() or default
 
@@ -54,7 +49,7 @@ def relay_plugin_payload_from_legacy_env(env: Mapping[str, Any]) -> dict[str, An
     from nemo_relay import observability as obs
 
     atif = atof = None
-    if _truthy(env.get("HERMES_NEMO_RELAY_ATIF_ENABLED")):
+    if is_truthy_value(env.get("HERMES_NEMO_RELAY_ATIF_ENABLED")):
         kwargs: dict[str, Any] = {
             "enabled": True,
             "agent_name": _s(env, "HERMES_NEMO_RELAY_ATIF_AGENT_NAME", "Hermes Agent"),
@@ -66,7 +61,7 @@ def relay_plugin_payload_from_legacy_env(env: Mapping[str, Any]) -> dict[str, An
         if _s(env, "HERMES_NEMO_RELAY_ATIF_AGENT_VERSION"):
             kwargs["agent_version"] = _s(env, "HERMES_NEMO_RELAY_ATIF_AGENT_VERSION")
         atif = obs.AtifConfig(**kwargs)
-    if _truthy(env.get("HERMES_NEMO_RELAY_ATOF_ENABLED")):
+    if is_truthy_value(env.get("HERMES_NEMO_RELAY_ATOF_ENABLED")):
         mode = _s(env, "HERMES_NEMO_RELAY_ATOF_MODE", "append").lower()
         sink = obs.AtofFileSinkConfig(
             output_directory=_s(env, "HERMES_NEMO_RELAY_ATOF_OUTPUT_DIRECTORY") or None,
@@ -173,7 +168,10 @@ def migrate_profile_relay_env(home: Path, *, validate: bool = True) -> RelayMigr
     if env.get(RELAY_PLUGINS_CONFIG_ENV, "").strip():
         result.skipped_reason = f"{RELAY_PLUGINS_CONFIG_ENV} already set"
         return result
-    if not (_truthy(env.get("HERMES_NEMO_RELAY_ATIF_ENABLED")) or _truthy(env.get("HERMES_NEMO_RELAY_ATOF_ENABLED"))):
+    if not (
+        is_truthy_value(env.get("HERMES_NEMO_RELAY_ATIF_ENABLED"))
+        or is_truthy_value(env.get("HERMES_NEMO_RELAY_ATOF_ENABLED"))
+    ):
         result.skipped_reason = "no exporter enabled by the legacy variables"
         return result
     try:

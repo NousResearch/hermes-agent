@@ -1,0 +1,34 @@
+name: tdmslens
+repo: https://github.com/rodricksz4h5/tdmslens
+sha: 68fbb029026555b8d5f34f3aff8c827f5559fcf4
+subdir: hermes
+version: "0.1.2"
+title: tdmslens
+description: >-
+  Inspect NI TDMS measurement files (LabVIEW, DAQmx, VeriStand, FlexLogger) on the local
+  disk. tdms_info lists groups, channels, units, sample rates and properties without reading
+  samples; tdms_stats gives exact statistics over every sample (min and max with where they
+  occur, mean, std, RMS, NaN counts, stuck-value runs, out-of-range samples and excursions,
+  gaps in timestamp channels); tdms_read returns a channel's samples reduced to a bounded
+  number of points so spikes stay visible; tdms_export writes channels to a new CSV file.
+  Disclosure: reads only the TDMS files you name (and their .tdms_index), each checked
+  against Hermes' read denylist; tdms_export writes only the .csv/.tsv file you name,
+  checked against Hermes' write denylist, never replaces a file unless asked and never the
+  TDMS file itself. On Windows, network (\\server) paths, and local links that lead to one,
+  are refused unless the server is listed in TDMSLENS_UNC_HOSTS. Results are size-capped.
+  Installs tdmslens and npTDMS (LGPL-3.0) with numpy from PyPI. No network, no
+  credentials, no background work, no self-update.
+maintainer: rodricksz4h5
+tier: community
+category: tools
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/rodricksz4h5/tdmslens/tree/68fbb029026555b8d5f34f3aff8c827f5559fcf4/hermes
+capabilities:
+  provides_tools:
+    - tdms_info
+    - tdms_stats
+    - tdms_read
+    - tdms_export
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

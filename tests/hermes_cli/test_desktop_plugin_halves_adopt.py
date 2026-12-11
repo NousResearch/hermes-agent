@@ -84,8 +84,9 @@ def test_a_refused_update_of_a_picked_copy_keeps_it_and_says_so(tmp_path):
     before = entry.stat().st_mtime_ns
     entry.write_text("v2.1", encoding="utf-8")
     # The copy is refreshed when plugin.js's mtime moves; a coarse filesystem clock (CI runners
-    # tick in ms or jiffies) can give the rewrite the adopted copy's own mtime.
-    os.utime(entry, ns=(before, before + 1_000_000_000))
+    # tick in ms or jiffies) can give the rewrite the adopted copy's own mtime. Step 2 s so
+    # FAT/exFAT's 2 s mtime granularity cannot round the step away.
+    os.utime(entry, ns=(before, before + 2_000_000_000))
     (work / "plugins" / "xpanel" / "desktop" / "escape").symlink_to(tmp_path)
 
     report = reconcile_desktop_halves_report(root, app_root)

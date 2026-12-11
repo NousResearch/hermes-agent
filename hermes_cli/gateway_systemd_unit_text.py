@@ -203,3 +203,19 @@ def installed_unit_account(unit_path: Path) -> str | None:
     process's (``gateway_service_owner._installed_unit_uid``)."""
     readable, user = unit_service_user(unit_path)
     return (user or "root") if readable else None
+
+
+def resolved_unit_account(unit_path: Path) -> tuple[str, int] | None:
+    """``(name, uid)`` of ``installed_unit_account`` on this host: a numeric ``User=`` (which systemd
+    accepts as a uid) by its passwd entry. None when the account is unknown or has no entry here (a
+    retired name, a bare uid): such a unit is compared and kept as installed, never regenerated."""
+    import pwd  # windows-footgun: ok — system units are Linux systemd only
+
+    from hermes_cli import gateway as gw
+    if (account := installed_unit_account(unit_path)) is None:
+        return None
+    try:
+        name = pwd.getpwuid(int(account)).pw_name if account.isdigit() else account
+        return name, gw._system_service_identity(name)[3]  # the lookup the generator makes
+    except (KeyError, ValueError):
+        return None

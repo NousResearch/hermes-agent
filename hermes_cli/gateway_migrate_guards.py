@@ -53,14 +53,9 @@ def pid_is_other_users(pid: int) -> bool:
 def _system_unit_uid(unit_path: Path) -> Optional[int]:
     """uid a system unit runs as (``installed_unit_account``: its ``User=``, root when absent); None
     when the name is unknown."""
-    import pwd
-
-    from hermes_cli.gateway_systemd_unit_text import installed_unit_account
-    if (account := installed_unit_account(unit_path)) is None:  # User= unreadable: unknown
-        return None
-    with contextlib.suppress(KeyError):
-        return pwd.getpwnam(account).pw_uid
-    return None
+    from hermes_cli.gateway_systemd_unit_text import resolved_unit_account
+    resolved = resolved_unit_account(unit_path)  # a numeric User= by its entry; unreadable or no entry: None
+    return None if resolved is None else resolved[1]
 
 
 def gateway_identity(home: Path, pid: Optional[int], services: list[tuple[str, bool]]) -> tuple[Optional[int], Path]:

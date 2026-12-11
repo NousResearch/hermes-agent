@@ -17,7 +17,8 @@ import stat
 import sys
 from pathlib import Path
 
-from hermes_cli.gateway_systemd_unit_text import repair_command_prefix, unit_service_user
+from hermes_cli.gateway_systemd_unit_text import (installed_unit_account, repair_command_prefix,
+                                                  resolved_unit_account, unit_service_user)
 
 UNKNOWN_ACCOUNT = "the unit's account"  # systemd gave no usable account: never a name to run as
 # What 0eede3c076's owner records for a unit naming no account; a process may still hold that module.
@@ -30,6 +31,50 @@ def write_account_here() -> str | None:
     from hermes_cli import gateway_service_owner as owner
     account = owner.foreign_service_home_account(os.environ.get("HERMES_HOME", ""))
     return UNKNOWN_ACCOUNT if account in _PREVIOUS_UNKNOWN else account
+
+
+def settings_read_only() -> bool:
+    """Whether reading settings in the process home must not write there (a parse-failure backup, a
+    backend client's lock): ``write_account_here`` names another or an unknown account, or the process
+    holds the previous release's ``gateway_service_owner`` and its operation adopted a unit's home. That
+    module judged the home by ``User=`` alone (a ``DynamicUser=`` unit read as the uid it names), so its
+    answer does not confirm the account."""
+    from hermes_cli import gateway_service_owner as owner
+    operation = owner._operation.get()
+    if operation is not None and not hasattr(operation, "unit_homes") and getattr(operation, "adopted", False):
+        return True
+    return write_account_here() is not None
+
+
+def timeout_config(read_raw_config) -> dict:
+    """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. Where
+    ``settings_read_only``, the file on disk, read directly:
+    not through the selected config backend (whose client could lock or refresh credentials there),
+    and ``{}`` on a parse error without the parse-failure report, which saves a copy of the broken file
+    into the home."""
+    if not settings_read_only():
+        return read_raw_config()
+    import hermes_yaml
+    from hermes_cli.config import get_config_path
+    from hermes_cli.config_backend import local_file_layer
+    backend, home = local_file_layer(get_config_path())
+    try:
+        data = backend.read_user_doc(home)
+    except (OSError, ValueError, hermes_yaml.YAMLError):  # absent, unreadable or unparseable: defaults apply
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def api_server_config(load_gateway_config):
+    """api_server's ``PlatformConfig`` (None when absent) for a restart's port wait, from
+    *load_gateway_config*. None where ``settings_read_only``:
+    that loader would discover its plugins, bridge its settings into this process's env and back up its
+    config, and its address may come from the service's own env, which this process does not read. The
+    restart skips the wait there; the new gateway's bind retry covers a listener still draining."""
+    from gateway.config import Platform
+    if settings_read_only():
+        return None
+    return load_gateway_config().platforms.get(Platform.API_SERVER)
 
 
 def skips_write(what: str, instead: str, command: tuple[str, ...] = ()) -> bool:
@@ -185,6 +230,19 @@ def refuse_unknown_unit_account(unit_path: Path) -> bool:
           f"unknown. Fix that line, or reinstall the unit for its account:\n  {prefix} hermes gateway install "
           f"--system --force --run-as-user {shlex.quote(named) if named else '<account>'}")
     return True
+
+
+def account_to_regenerate(unit_path: Path) -> str | None:
+    """The account name to regenerate the installed system unit for (``resolved_unit_account``), or None,
+    with a note, when it is left as installed: its account cannot be read (``refuse_unknown_unit_account``)
+    or has no passwd entry here. The command goes on with the unit as installed."""
+    if refuse_unknown_unit_account(unit_path):
+        return None
+    if (resolved := resolved_unit_account(unit_path)) is not None:
+        return resolved[0]
+    print(f"  ⚠ Not rewriting {unit_path}: its User= ({installed_unit_account(unit_path)}) has no account on "
+          "this host, so it is left as installed.")
+    return None
 
 
 def require_known_unit_account(unit_path: Path, system: bool) -> None:

@@ -9,6 +9,7 @@ while the command imports the new ``hermes_cli.gateway``. Each case binds an own
 from __future__ import annotations
 
 import argparse
+import os
 from contextvars import ContextVar
 from pathlib import Path
 import shutil
@@ -188,3 +189,63 @@ def test_the_planned_stop_note_for_an_unknown_account_names_no_command(service_a
     out = capsys.readouterr().out
     assert "Not writing the planned-stop marker" in out and "--run-as-user <account>" in out
     assert "manual equivalent; `" not in out and owner.UNKNOWN_ACCOUNT not in out.split("--run-as-user")[1]
+
+
+def _uid_without_account() -> int:
+    import pwd
+
+    uid = 4_000_000_000
+    while True:
+        try:
+            pwd.getpwuid(uid)
+        except KeyError:
+            return uid
+        uid -= 1
+
+
+@pytest.mark.parametrize("resolves", [True, False], ids=["uid-with-account", "uid-without-account"])
+def test_restart_of_a_unit_naming_a_numeric_uid_reaches_its_main_pid(service_account, monkeypatch, resolves):
+    """systemd accepts a uid as ``User=``. With the operator's home exported, restart adopts the unit's
+    home and compares the unit: a uid with a passwd entry regenerates for that account's name, one
+    without is left as installed. Either way restart goes on to the unit's MainPID."""
+    import pwd
+
+    home_tests._install(False)
+    uid = os.getuid() if resolves else _uid_without_account()
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))
+    before = unit.read_text()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))  # exported, not cleared by sudo
+    accounts, signalled = [], []
+    generate = gw.generate_systemd_unit
+    monkeypatch.setattr(gw, "generate_systemd_unit", lambda **k: accounts.append(k.get("run_as_user")) or generate(**k))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: 5151)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid: "alive")
+    monkeypatch.setattr(gw, "_systemd_graceful_restart_action", lambda system, pid: signalled.append(pid) and None)
+
+    home_tests._cli("restart", "--system", "--yes")
+
+    assert signalled == [5151]
+    if resolves:
+        assert set(accounts) == {pwd.getpwuid(uid).pw_name}
+    else:
+        assert accounts == [] and unit.read_text() == before
+
+
+def test_restart_settings_in_a_home_the_previous_owner_adopted_write_nothing(tmp_path, monkeypatch):
+    """The previous owner judges an adopted home by ``User=`` alone (a ``DynamicUser=`` unit read as the
+    uid it names, here this process's). Restart's drain-timeout read there must not save a copy of a
+    broken config.yaml into that home."""
+    home = (tmp_path / "svc-home").resolve()
+    home.mkdir()
+    (home / "config.yaml").write_text("gateway: [\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    operation: ContextVar[types.SimpleNamespace | None] = ContextVar("gateway_service_operation", default=None)
+    operation.set(types.SimpleNamespace(foreign_homes={}, adopted=True))  # adopted, judged this process's
+    _hold_previous_owner(monkeypatch, _operation=operation, foreign_service_home_account=lambda h: None)
+    before = sorted(p.relative_to(home) for p in home.rglob("*"))
+
+    gw._get_restart_drain_timeout()
+
+    assert sorted(p.relative_to(home) for p in home.rglob("*")) == before

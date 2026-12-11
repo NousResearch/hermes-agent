@@ -74,7 +74,7 @@ from hermes_cli.gateway_profile_lifecycle import owned_gateway_pid as _owned_gat
 # import would load the REPLACEMENT tree (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli.gateway_restart_env import restart_watcher_env, settle_host_respawn
 from hermes_cli.gateway_bundled_env import systemd_env_line as _systemd_env_line
-from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, installed_unit_account, render_systemd_unit, unit_service_user
+from hermes_cli.gateway_systemd_unit_text import SystemIdentity, UnitText, render_systemd_unit, resolved_unit_account, unit_service_user
 from hermes_cli.gateway_restart_watcher import watcher_source
 logger = logging.getLogger(__name__)
 
@@ -3125,12 +3125,11 @@ def systemd_unit_is_current(system: bool = False) -> bool:
     _sync_hermes_home_from_systemd_unit(system=system)
 
     unit_path = get_systemd_unit_path(system=system)
-    if not unit_path.exists() or (system and installed_unit_account(unit_path) is None):
-        return False  # an installed account it cannot read is not confirmed current
-
+    account = resolved_unit_account(unit_path) if system else None  # (name, uid); a numeric User= by its entry
+    if not unit_path.exists() or (system and account is None):
+        return False  # an installed account it cannot read or resolve here is not confirmed current
     installed = unit_path.read_text(encoding="utf-8-sig")
-    expected_user = installed_unit_account(unit_path) if system else None
-    expected = generate_systemd_unit(system=system, run_as_user=expected_user)
+    expected = generate_systemd_unit(system=system, run_as_user=account[0] if account else None)
     # Ignore directives older systemd drops (RestartMaxDelaySec, RestartSteps) to avoid a perpetual "outdated" flag.
     norm = lambda text: _normalize_service_definition(_strip_optional_systemd_directives(text))
     return norm(installed) == norm(expected)
@@ -3169,9 +3168,9 @@ def refresh_systemd_unit_if_needed(system: bool = False) -> bool:
     elif current:
         return False
 
-    if system and gateway_service_writes.refuse_unknown_unit_account(unit_path):  # whatever owner module is loaded
-        return False  # an unknown account is never regenerated as the installer's default (SUDO_USER)
-    expected_user = installed_unit_account(unit_path) if system else None
+    expected_user = gateway_service_writes.account_to_regenerate(unit_path) if system else None  # any owner
+    if system and expected_user is None:
+        return False  # an unknown or unresolvable account is never regenerated as another (SUDO_USER)
     new_unit = generate_systemd_unit(system=system, run_as_user=expected_user)
     # Test safety belt: the user unit path is under Path.home(), which conftest does NOT sandbox, and a
     # pytest-tmp HERMES_HOME baked into the developer's real unit breaks their gateway on next reboot.
@@ -3306,7 +3305,7 @@ def _get_restart_drain_timeout() -> float:
     """Return the configured gateway restart drain timeout in seconds."""
     raw = os.getenv("HERMES_RESTART_DRAIN_TIMEOUT", "").strip()
     if not raw:
-        cfg = gateway_service_owner.timeout_config(read_raw_config)
+        cfg = gateway_service_writes.timeout_config(read_raw_config)
         agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
         raw = str(agent_cfg.get("restart_drain_timeout", DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT))
     return parse_restart_drain_timeout(raw)
@@ -3317,7 +3316,7 @@ def _agent_timeout_setting(env_var: str, key: str, parse) -> float:
     env_raw = os.getenv(env_var)
     if env_raw is not None and str(env_raw).strip() != "":
         return parse(env_raw)
-    cfg = gateway_service_owner.timeout_config(read_raw_config)
+    cfg = gateway_service_writes.timeout_config(read_raw_config)
     agent_cfg = cfg.get("agent", {}) if isinstance(cfg, dict) else {}
     if isinstance(agent_cfg, dict) and key in agent_cfg:
         return parse(agent_cfg.get(key))
@@ -3845,7 +3844,7 @@ def _wait_for_api_server_port_free(*, timeout: float = 10.0) -> bool:
 
     Only when api_server is enabled: with the platform off, a foreign listener on the default
     port is nobody's race and must not delay the restart."""
-    pconfig = gateway_service_owner.api_server_config(load_gateway_config)
+    pconfig = gateway_service_writes.api_server_config(load_gateway_config)
     if pconfig is None or not pconfig.enabled:
         return True
     from gateway.platforms.api_server import listen_address

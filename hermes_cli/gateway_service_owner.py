@@ -25,7 +25,7 @@ from xml.parsers.expat import ExpatError
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
 from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
-from hermes_cli.gateway_systemd_unit_text import installed_unit_account
+from hermes_cli.gateway_systemd_unit_text import resolved_unit_account
 
 
 def pinned_home(definition_path: Path) -> str | None:
@@ -306,15 +306,11 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
 
 
 def _installed_unit_uid() -> int | None:
-    """The uid of the installed system unit's account (``installed_unit_account``); None when it names
-    no account that exists any more (a replacement for another account is then a new unit)."""
+    """The uid of the installed system unit's account (``resolved_unit_account``: a numeric ``User=`` by
+    its entry); None when it names no account that exists here (a replacement is then a new unit)."""
     from hermes_cli import gateway as gw
-    if (account := installed_unit_account(gw.get_systemd_unit_path(system=True))) is None:
-        return None
-    try:
-        return gw._system_service_identity(account)[3]
-    except ValueError:
-        return None
+    resolved = resolved_unit_account(gw.get_systemd_unit_path(system=True))
+    return None if resolved is None else resolved[1]
 
 
 def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
@@ -332,34 +328,15 @@ def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):
 
 
 def timeout_config(read_raw_config) -> dict:
-    """config.yaml for a gateway timeout lookup (read only, never mutated), from *read_raw_config*. In
-    another account's adopted home (``adopted_foreign_service_account``) the file on disk, read directly:
-    not through the selected config backend (whose client could lock or refresh credentials there),
-    and ``{}`` on a parse error without the parse-failure report, which saves a copy of the broken file
-    into the home."""
-    if not adopted_foreign_service_account():
-        return read_raw_config()
-    import hermes_yaml
-    from hermes_cli.config import get_config_path
-    from hermes_cli.config_backend import local_file_layer
-    backend, home = local_file_layer(get_config_path())
-    try:
-        data = backend.read_user_doc(home)
-    except (OSError, ValueError, hermes_yaml.YAMLError):  # absent, unreadable or unparseable: defaults apply
-        return {}
-    return data if isinstance(data, dict) else {}
+    """``gateway_service_writes.timeout_config`` (kept for callers of this release's predecessor)."""
+    from hermes_cli.gateway_service_writes import timeout_config as read
+    return read(read_raw_config)
 
 
 def api_server_config(load_gateway_config):
-    """api_server's ``PlatformConfig`` (None when absent) for a restart's port wait, from
-    *load_gateway_config*. None in another account's adopted home (``adopted_foreign_service_account``):
-    that loader would discover its plugins, bridge its settings into this process's env and back up its
-    config, and its address may come from the service's own env, which this process does not read. The
-    restart skips the wait there; the new gateway's bind retry covers a listener still draining."""
-    from gateway.config import Platform
-    if adopted_foreign_service_account():
-        return None
-    return load_gateway_config().platforms.get(Platform.API_SERVER)
+    """``gateway_service_writes.api_server_config`` (kept for callers of this release's predecessor)."""
+    from hermes_cli.gateway_service_writes import api_server_config as read
+    return read(load_gateway_config)
 
 
 def refuse_foreign_systemd_unit(action: str, system: bool) -> None:

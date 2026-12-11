@@ -49,6 +49,19 @@ def test_a_run_still_testing_is_publishable_once_its_publishable_gate_passed():
         classify_runs([RUN], has_draft=False, publishable=True)
 
 
+def test_a_run_still_finishing_after_its_tests_needs_accept_pending_not_accept_waived():
+    # Every test job concluded, one red (a planner: no waiver could excuse it), while
+    # acceptance and the final gate still run. Nothing has decided the red is waivable yet.
+    finishing = {BUILD: "success", FAILED_LEG: "failure", LEG: "success", waiver.PUBLISHABLE: "success",
+                 "All release acceptance checks pass": None, "Stable release is green": None}
+    record = _record(finishing)
+    assert record["state"] == "green" and record["auto_waived"] == [FAILED_LEG]
+    assert record["pending"], "an unfinished run must read as pending"
+    assert plan([record], head="0.22.0", requested_version="0.22.1", accept_waived=True) == []
+    assert plan([record], head="0.22.0", requested_version="0.22.1", accept_pending=True) == [
+        {"flip": "0.22.1"}, {"advance": "0.22.1"}]
+
+
 def _claim(version: str, *, pending=(), auto=(), autopublish=False) -> dict:
     return {"version": version, "state": "green", "autopublish": autopublish,
             "auto_waived": list(auto), "pending": list(pending)}
@@ -83,6 +96,24 @@ def test_publish_prints_pending_and_failed_tests_and_needs_accept_pending():
     assert dispatched == [["gh", "workflow", "run", "stable-release-publication.yml", "--repo", "example/hermes-agent",
                            "--raw-field", "version=0.22.1", "--raw-field", "accept-pending=true"]]
     assert "Accepted 1 still-running test job(s) and 1 failed" in publish_steps({**result, "run_url": ""})
+
+
+def test_accept_pending_refuses_while_another_publication_pass_is_unfinished():
+    # A second --accept-pending pass queued behind a running one must never displace the
+    # run's pending `complete` job in `stable-heads`.
+    from scripts.releases.entrypoint import ReleaseRefused, publish
+
+    state = {"auto": [], "pending": [LEG], "report": "r"}
+    dispatched = []
+    runs = [{"databaseId": 1, "status": "in_progress", "url": "https://example.test/runs/1"}]
+    with pytest.raises(ReleaseRefused, match="is in_progress"):
+        publish("0.22.1", repository="example/hermes-agent", dispatch=dispatched.append,
+                inspect=lambda argv: json.dumps(runs), state=lambda: state, accept_pending=True)
+    assert dispatched == []
+    runs[0]["status"] = "completed"
+    publish("0.22.1", repository="example/hermes-agent", dispatch=dispatched.append,
+            inspect=lambda argv: json.dumps(runs), state=lambda: state, accept_pending=True)
+    assert len(dispatched) == 1
 
 
 def test_the_pending_report_and_release_note_name_every_pending_and_failed_test():

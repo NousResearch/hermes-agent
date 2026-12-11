@@ -329,14 +329,24 @@ covers `--accept-waived`). The sequencer reads a run in progress whose
 publishable gate passed as green with pending tests and holds it for that
 request alone. The published notes end with `Published before N test jobs
 finished in the release run: ...` and any failed job's auto-waive line.
+A run that has not concluded is pending even after its last test job ends:
+until acceptance and the final gate decide whether a red test job is a
+waivable leg, the report lists them as still running and only `--accept-pending`
+ships it; `--accept-waived` alone needs a run that has finished.
 
 The `--accept-pending` pass cannot wait in the `stable-release` concurrency
-group, because the run it publishes still holds it. It takes a group of its own,
-and its reconcile job shares `stable-heads` with every other publication pass and
-with the run's `complete` job, so two passes never move heads at once. GitHub
-cancels an older pending job in a group when a newer one queues, so dispatching
-two `--accept-pending` passes while `complete` waits can cancel `complete`; the
-release is then already published, and only that run's verdict is lost.
+group, because the run it publishes still holds it. Every such pass shares
+`stable-release-accept-pending` instead, and its reconcile job shares
+`stable-heads` with every other publication pass and with the run's `complete`
+job, so two passes never move heads at once. GitHub cancels an older pending job
+in a group when a newer one queues; because only one `--accept-pending` pass at
+a time reaches `stable-heads`, a waiting `complete` is never the one cancelled.
+`release.py publish --accept-pending` also refuses while a publication pass is
+queued or running.
+
+The Store draft is uploaded before the tests finish, so `stable-store` keeps a
+pending draft another outstanding claim (not published, not abandoned) owns,
+and fails with the manual-upload notice instead of replacing it.
 
 ### Waive a flaky test by hand
 

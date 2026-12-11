@@ -1300,7 +1300,7 @@ def _configure_session_tools(rid, params: dict, sid: str, session) -> dict:
         return _err(rid, 4018, "names required")
     hc, tc, ts = _tools_mod("hermes_cli.config"), _tools_mod("hermes_cli.tools_config"), _tools_mod("tools.toolsets")
     cfg = hc.load_config()
-    valid_toolsets = {ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} | ts._get_plugin_toolset_keys()
+    valid_toolsets = ({ts_key for ts_key, _, _ in ts.CONFIGURABLE_TOOLSETS} - ts.UNLISTED_TOOLSETS) | ts._get_plugin_toolset_keys()
     mcp_targets = [name for name in targets if ":" in name]
     unknown = [name for name in targets if ":" not in name and name not in valid_toolsets]
     toolset_targets = [name for name in targets if ":" not in name and name in valid_toolsets]

@@ -34,8 +34,8 @@ from hermes_cli.tools_config_providers import (
 from hermes_cli.tools_config_mcp import (
     _configure_mcp_tools_interactive, _apply_toolset_change, _apply_mcp_change, tools_disable_enable_command)
 from tools.toolsets import (
-    CONFIGURABLE_TOOLSETS, PLATFORMS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value, _configurable_keys,
-    _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
+    CONFIGURABLE_TOOLSETS, PLATFORMS, UNLISTED_TOOLSETS, _DEFAULT_OFF_TOOLSETS, _coerce_platform_toolsets_value,
+    _configurable_keys, _get_platform_tools, _get_plugin_toolset_keys, _platform_default_keys, _projected_plugin_toolsets)
 # A pinned catalog plugin imports the first name from this file; processes that started on a release up to
 # v0.23.5 import the other two inside functions. Remove at v0.27.0.
 from tools.toolsets import _platform_default_toolset, _xai_credentials_present, enabled_mcp_server_names
@@ -89,9 +89,10 @@ def _toolset_configuration_platform(ts_key: str, default: str = "cli") -> str:
 
 
 def _get_effective_configurable_toolsets():
-    """CONFIGURABLE_TOOLSETS + plugin toolsets (appended after built-ins; a plugin key already built-in is skipped)."""
-    result = list(CONFIGURABLE_TOOLSETS)
-    seen = {ts_key for ts_key, _, _ in result}
+    """The toolsets users can switch: CONFIGURABLE_TOOLSETS minus ``UNLISTED_TOOLSETS``, then plugin toolsets
+    (appended after built-ins; a plugin key already built-in is skipped)."""
+    result = [row for row in CONFIGURABLE_TOOLSETS if row[0] not in UNLISTED_TOOLSETS]
+    seen = {ts_key for ts_key, _, _ in CONFIGURABLE_TOOLSETS}
     try:
         projected = _projected_plugin_toolsets()
         if projected is None:
@@ -130,7 +131,8 @@ def _is_configurable(ts_key: str) -> bool:
 
 def _toolset_label(ts_key: str) -> str:
     """Display label for a toolset key (built-in or plugin), falling back to the key itself."""
-    return next((l for k, l, _ in _get_effective_configurable_toolsets() if k == ts_key), ts_key)
+    rows = [*CONFIGURABLE_TOOLSETS, *_get_effective_configurable_toolsets()]
+    return next((l for k, l, _ in rows if k == ts_key), ts_key)
 
 
 # --- Tool Categories: toolset key -> provider options shown when newly enabled. Toolsets not in this map
@@ -531,7 +533,8 @@ def _prompt_toolset_checklist(platform_label: str, enabled: set[str], platform: 
     chosen = curses_checklist(
         f"Tools for {platform_label}", labels, pre_selected, cancel_returns=pre_selected, status_fn=status_fn,
     )
-    return {effective[i][0] for i in chosen}
+    # Unlisted toolsets get no row, so the save keeps whatever state they already had.
+    return {effective[i][0] for i in chosen} | (enabled & UNLISTED_TOOLSETS)
 
 
 # --- Provider-Aware Configuration ---

@@ -404,15 +404,24 @@ def test_a_claim_run_is_found_by_its_run_name_on_main_or_by_its_tag_branch():
     assert claim_run_title(tag) == "Stable release rc.1-v1.2.3"
 
     def match(**row):
-        return is_claim_run(**{"title": None, "head_branch": "main", "head_sha": "e" * 40, **row},
+        return is_claim_run(**{"title": None, "head_branch": "main", "head_sha": "e" * 40,
+                               "event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                               "created_at": "2026-12-01T00:00:00Z", **row},
                             claim_tag=tag, commit=commit)
 
-    assert match(title="Stable release rc.1-v1.2.3")
+    title = "Stable release rc.1-v1.2.3"
+    assert match(title=title)
     # Runs started before the controller moved sat on the tag at the claim commit.
-    assert match(head_branch=tag, head_sha=commit)
+    assert match(head_branch=tag, head_sha=commit, created_at="2026-10-01T00:00:00Z")
+    assert not match(head_branch=tag, head_sha=commit)
     assert not match(title="Stable release rc.2-v1.2.3")
-    assert not match(head_branch=tag, head_sha="e" * 40)
+    assert not match(head_branch=tag, head_sha="e" * 40, created_at="2026-10-01T00:00:00Z")
     assert not match()
+    # Only reviewed code decides a claim: a lookalike dispatched from any other branch, by any
+    # other event or from another workflow file, is never the claim's run.
+    assert not match(title=title, head_branch="feature")
+    assert not match(title=title, event="push")
+    assert not match(title=title, path=".github/workflows/other.yml")
 
 
 def test_claim_must_run_from_the_default_branch_controller():

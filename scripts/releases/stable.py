@@ -688,10 +688,34 @@ def claim_run_title(claim_tag: str) -> str:
     return f"{prefix} release {claim_tag}"
 
 
+CONTROLLER_PATH = f".github/workflows/{CONTROLLER_WORKFLOW}"
+# Stable Release moved to the default-branch controller on 2026-10-14 (667e6639af). Runs
+# created before then sat on the claim tag at the claim commit.
+CONTROLLER_MOVED = "2026-10-15T00:00:00Z"
+
+
+def is_controller_dispatch(*, event: str | None, path: str | None, head_branch: str | None) -> bool:
+    """A ``workflow_dispatch`` run of the controller workflow on the default branch: reviewed code."""
+    return event == "workflow_dispatch" and path == CONTROLLER_PATH and head_branch == CONTROLLER_BRANCH
+
+
 def is_claim_run(*, title: str | None, head_branch: str | None, head_sha: str | None,
+                 event: str | None, path: str | None, created_at: str | None,
                  claim_tag: str, commit: str) -> bool:
-    """A Stable Release run for this claim. Runs started before the controller moved sat on the tag."""
-    return title == claim_run_title(claim_tag) or (head_branch == claim_tag and head_sha == commit)
+    """A Stable Release run for this claim that only reviewed code can have produced.
+
+    Only a ``workflow_dispatch`` of the controller workflow counts, and only from the default
+    branch (by its run-name): a run dispatched from any other branch runs that branch's
+    workflow, which can claim the run-name and pass any job, so it never decides a claim or
+    feeds a retry. Runs created before the controller moved sat on the claim tag at the claim
+    commit. ``path`` is the run's workflow file, ``created_at`` its ISO-8601 UTC creation time.
+    """
+    if event != "workflow_dispatch" or path != CONTROLLER_PATH:
+        return False
+    if is_controller_dispatch(event=event, path=path, head_branch=head_branch):
+        return title == claim_run_title(claim_tag)
+    return (head_branch == claim_tag and head_sha == commit
+            and isinstance(created_at, str) and created_at < CONTROLLER_MOVED)
 
 
 def check_controller(env: dict) -> None:

@@ -36,15 +36,21 @@ export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
 
 /** Active client mic stream for remote wake (capture: client). */
 let clientCapture: ClientWakeCaptureHandle | null = null
+/** Bumped by every stop and start: a mic that opens after a newer stop/start is closed, not kept.
+ *  Two arms racing (a reconnect and a foreground re-open) each opened a stream, one handle
+ *  overwrote the other, and the orphan kept feeding past stop and voice. */
+let captureEpoch = 0
 
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
+  captureEpoch += 1
   clientCapture?.stop()
   clientCapture = null
 }
 
 async function maybeStartClientCapture(result: WakeStartResponse | null | undefined): Promise<void> {
   stopClientCapture()
+  const epoch = captureEpoch
 
   if (!result?.started) {
     return
@@ -57,7 +63,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
   }
 
   try {
-    clientCapture = await startClientWakeCapture({
+    const capture = await startClientWakeCapture({
       frameLength: result.frame_length,
       request: wakeRequester,
       // The continuous PCM chain can die after arming (dead track, stalled
@@ -80,6 +86,12 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
           .finally(leaveWakeHome)
       }
     })
+
+    if (epoch === captureEpoch) {
+      clientCapture = capture
+    } else {
+      capture.stop()
+    }
   } catch (error) {
     const current = $wakeWord.get()
     $wakeWord.set({
@@ -397,6 +409,11 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
     applyWakeStartResult(result)
   } catch {
     // Older backends / transient failures — keep whatever we last knew.
+  } finally {
+    // Nothing armed (no engine, refused, failed): keep no backend for a later start to land on.
+    if (!$wakeWord.get().listening) {
+      leaveWakeHome()
+    }
   }
 }
 

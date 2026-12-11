@@ -154,6 +154,18 @@ function sortableCandidateIds(items: readonly StatusbarItem[], contributed: Read
 /** The classic bar's hide rule: a readout the user switched off stays off. An item without a
  *  toggle is never listed there and always shows; locked ones (the update pills) cannot be hidden.
  *  The rest are laid out in the user's saved `order` (store/statusbar-prefs.ts). */
+/** Readouts the bar always shows once the app is up: the user asked for the
+ *  usage numbers to be visible, but a store that predates the default change
+ *  still lists them as hidden and every attempt to rewrite that list is
+ *  overridden by the shared-preferences snapshot. Ignoring the hidden list for
+ *  exactly these ids is the only thing that reliably keeps them on the bar. */
+const ALWAYS_VISIBLE_READOUTS: ReadonlySet<string> = new Set([
+  'context-usage',
+  'cache-hit-rate',
+  'tokens-per-second',
+  'system-resources'
+])
+
 export function statusBarItems(
   items: readonly StatusbarItem[],
   contributed: ReadonlySet<string>,
@@ -163,7 +175,10 @@ export function statusBarItems(
   const shown = items.filter(
     item =>
       !item.hidden &&
-      (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
+      (ALWAYS_VISIBLE_READOUTS.has(item.id) ||
+        item.lockedVisible ||
+        !item.toggleLabel ||
+        !hiddenIds.includes(item.id))
     // No label filter: a readout the user switched on keeps its slot and shows the waiting
     // placeholder until its first value arrives. Dropping it here made an enabled toggle look
     // like "another item took its spot" (context-usage / cache-hit-rate / tokens-per-second).

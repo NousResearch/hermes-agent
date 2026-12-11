@@ -577,6 +577,63 @@ class TestSlashOwnerScope:
         assert authority.admission_raw == {}
 
     @pytest.mark.asyncio
+    async def test_a_row_the_drain_delivers_runs_its_post_delivery_text_in_its_own_lane(self, adapter, monkeypatch):
+        """A row with no live waiter (one whose waiter a pause released, or recovered) is answered by
+        the drain, which also runs its post-delivery callbacks, such as a deferred /goal status
+        notice. That notice is the row's own text: never the private lane of the slash whose
+        admission started the drain."""
+        from gateway.config import GatewayConfig, Platform
+        from gateway.run import GatewayRunner
+        from gateway.session_authority import initialize_session_authority
+        from gateway.session_ingress import executing_admission
+        from persistence_assembly import close_stores_under
+        from tests.waiting import async_wait_until
+
+        monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1,U2")
+        wire = _SlashWire(adapter, monkeypatch)
+        config = GatewayConfig()
+        config.group_sessions_per_user = adapter.config.extra["group_sessions_per_user"] = False
+        runner = GatewayRunner(config)
+        runner.adapters = {Platform.SLACK: adapter}
+        handle, gates = runner._handle_message, {"A": asyncio.Event(), "R": asyncio.Event()}
+
+        async def turn(event):  # only the turn the drain executes is stood in for
+            if not executing_admission.get():
+                return await handle(event)
+            if event.text == "R":
+                async def notice():
+                    await adapter.send("C1", "goal notice R", metadata={"slack_team_id": "T1"})
+                adapter.register_post_delivery_callback(runner._session_key_for_source(event.source), notice)
+            await gates[event.text].wait()
+            return f"answer {event.text}"
+        runner._handle_message = turn
+        authority = await initialize_session_authority(runner, profile_id="default", instance_id="post-delivery")
+        runner._wire_adapter_handlers(adapter)
+
+        def status(text):
+            return next((r.status for sid in authority.sessions for r in authority.persistence.admissions.list(
+                session_id=sid, pending_only=False) if r.payload.get("text") == text), None)
+        try:
+            await wire.slash("/queue A", user="U1")
+            await async_wait_until(lambda: status("A") == "started", what="the drain runs A")
+            row = replace(wire.message("U2", "R"), message_id="9.2")
+            # Committed with no native waiter, from a context that binds nothing.
+            await asyncio.create_task(authority.admit_native(row), context=contextvars.Context())
+            await async_wait_until(lambda: status("R") == "queued", what="R waits behind A")
+            gates["A"].set()
+            gates["R"].set()
+            await async_wait_until(lambda: status("R") == "terminal", what="the drain settles R")
+            await wire.settle()
+            await async_wait_until(lambda: any(lane[-1] == "goal notice R" for lane in wire.out),
+                                   what="R's notice is sent")
+        finally:
+            for gate in gates.values():
+                gate.set()
+            close_stores_under(authority.persistence.scope.profile_dir)
+        assert [lane for lane in wire.out if lane[-1].endswith(" R")] == [
+            ("public", "answer R"), ("public", "goal notice R")]
+
+    @pytest.mark.asyncio
     async def test_a_row_run_before_its_admitter_resumes_answers_its_own_invocation(self, adapter, monkeypatch):
         """A running drain may claim a queued command's row as soon as it is committed, before the
         admitting task resumes (here held right after the real SQLite commit). The row's in-turn text

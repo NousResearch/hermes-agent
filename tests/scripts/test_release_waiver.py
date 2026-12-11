@@ -36,7 +36,9 @@ def _github(waivers: list[dict], *, commit: str = COMMIT, failed: tuple[str, ...
     def run(argv):
         assert argv[:2] == ["gh", "api"], argv
         if argv[2] == "--paginate" and f"/actions/runs/{RUN_ID}/jobs" in argv[3]:
-            return "".join(json.dumps({"name": name, "conclusion": "failure"}) + "\n" for name in failed)
+            # A leg per OS passed beside them: auto-waive never empties a platform's update coverage.
+            return "".join(json.dumps({"name": name, "conclusion": "failure" if name in failed else "success"}) + "\n"
+                           for name in dict.fromkeys((*failed, *_source_legs(""))))
         if "/git/matching-refs/tags/waived-rc.1-v0.22.1-" in argv[2]:
             return json.dumps([{"ref": f"refs/tags/waived-rc.1-v0.22.1-{n}",
                                 "object": {"type": "tag", "sha": f"{n}" * 40}} for n in range(1, len(waivers) + 1)])
@@ -255,11 +257,9 @@ def test_only_an_executed_leg_is_waivable_and_its_lanes_gate_is_excused_only_alo
     # The waived leg was the only Windows leg that ran: the gate's Windows coverage is gone.
     lone = {**ran, **{name: "skipped" for name in _source_legs("") if "/ windows:" in name}}
     excused, notes = waiver.apply(needs, [_waiver()], RUN_ID, lone)
-    # A manual waiver keeps the coverage rule; auto-waiving passes the red and names the loss,
-    # for the person who must accept it at publish.
+    # Neither a manual waiver nor auto-waiving passes a red that leaves Windows untested.
     assert "NOT waived, no windows source leg passed" in notes[0], notes
-    assert excused["install-e2e"]["result"] == "success" and "COVERAGE LOST: no windows leg passed" in notes[1]
-    assert waiver.auto_waive(lone)[0]["install-e2e"].lost == ("windows",)
+    assert excused["install-e2e"]["result"] == "failure" and "NOT auto-waived, every windows leg failed" in notes[1]
 
 
 def test_a_waived_red_caller_needs_a_listed_red_it_names(tmp_path):
@@ -344,3 +344,35 @@ def test_planners_are_refused_and_reusable_workflow_legs_are_waivable():
     bundle = f"{signed} / Windows packaged bundle (open-app-update)"
     assert waiver.plan([{"name": bundle, "conclusion": "failure"}],
                        [bundle]) == {"windows-packaged": [bundle]}
+
+
+def _windows_package(arch: str) -> str:
+    return (f"Windows signed-package acceptance ({arch}, windows-{arch}, v1.0.2, HermesBundled, {arch}, 395ef8d12c... "
+            "/ Windows packaged bundle (open-app-update)")
+
+
+def test_auto_waive_never_empties_a_platforms_update_coverage():
+    """Owner rule: a red leg is waivable only while another leg of its platform's update path passed."""
+    x64, arm64 = _windows_package("x64"), _windows_package("arm64")
+    needs = {"windows-packaged": {"result": "failure"}}
+    # Every Windows signed-package upgrade leg failed: nothing auto-waives it, and the gate stays red.
+    every = {x64: "failure", arm64: "failure"}
+    excused, blocking = waiver.auto_waive(every)
+    assert "windows-packaged" not in excused and "windows" in blocking["windows-packaged"]
+    assert {name: ruling.verdict for name, ruling in waiver.verdicts(every, [], RUN_ID).items()} == {
+        x64: waiver.Verdict.BLOCKING, arm64: waiver.Verdict.BLOCKING}
+    assert waiver.apply(needs, [], RUN_ID, every)[0]["windows-packaged"]["result"] == "failure"
+    # A person can still take that decision, by name, with a reason.
+    listing = [{"name": name, "conclusion": result} for name, result in every.items()]
+    named = waiver.plan(listing, [x64, arm64])
+    assert waiver.apply(needs, [_waiver(jobs=named)], RUN_ID, every)[0]["windows-packaged"]["result"] == "success"
+    # One leg passed: the platform is still covered, so the other auto-waives.
+    one = {x64: "failure", arm64: "success"}
+    assert waiver.verdicts(one, [], RUN_ID) == {x64: waiver.Ruling(waiver.Verdict.AUTO_LEG)}
+    # Install-e2e: every Windows leg red blocks however green the other OSes are; one green Windows leg frees them.
+    windows = {name: "failure" for name in _source_legs("") if "/ windows:" in name}
+    windows[LEG] = "failure"
+    green = {name: "success" for name in _source_legs("") if "/ windows:" not in name}
+    assert "install-e2e" in waiver.auto_waive({**green, **windows})[1]
+    assert waiver.auto_waive({**green, **windows, LEG: "success"})[0]["install-e2e"].legs == tuple(
+        name for name in windows if name != LEG)

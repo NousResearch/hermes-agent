@@ -263,6 +263,40 @@ describe('connection switch', () => {
     expect($wakeWord.get()).toMatchObject({ listening: false })
   })
 
+  it('a stale arm finishing late leaves the replacement arm its home', async () => {
+    const pendingStatus = (answers: Array<(status: unknown) => void>) => ({
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn((method: string) =>
+        method === 'wake.status'
+          ? new Promise(resolve => answers.push(resolve))
+          : Promise.resolve({ capture: 'local', phrase: 'hey hermes', started: true, stopped: true })
+      )
+    })
+    const oldAnswers: Array<(status: unknown) => void> = []
+    const newAnswers: Array<(status: unknown) => void> = []
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = pendingStatus(oldAnswers)
+    const oldArm = armWakeWord()
+    await flush()
+    releaseWakeForConnectionSwitch()
+
+    sockets.connectionId = 'conn-b'
+    sockets.onScreen = pendingStatus(newAnswers)
+    const newArm = armWakeWord()
+    await flush()
+    oldAnswers[0]?.({ available: true, enabled: true, listening: false })
+    await oldArm
+
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+
+    newAnswers[0]?.({ available: true, enabled: true, listening: false })
+    await newArm
+
+    expect($wakeWord.get()).toMatchObject({ listening: true })
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+  })
+
   it('drops an arm still dialing its route when the switch begins', async () => {
     // A late retain would restore the outgoing socket as home, and the next arm would reuse it.
     let finishDial: (release: () => void) => void = () => undefined

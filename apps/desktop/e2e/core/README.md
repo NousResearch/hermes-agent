@@ -96,9 +96,29 @@ Rules the suite keeps (why the old lane was disabled): no fixed sleeps as
 synchronisation (every wait is on a frame, pid, DOM state or persisted row
 with a deadline; the only timed waits are bounded observation windows for a
 symptom sampler), no shared mock state between scenarios (replies are keyed
-by the turn's own marker), no visual baselines, `retries: 0`, one worker,
+by the turn's own marker), no visual baselines, `forbidOnly: true`, one worker,
 sandboxed `HOME`/`HERMES_HOME`/user-data per test, all `HERMES_*` and
 credential env stripped from the spawned app.
+
+Retries and flake telemetry (`core-config.ts`, `flake-reporter.ts`):
+
+- **PR, manual non-release dispatch, and local runs stay strict (`retries: 0`)**
+  so flakes are exposed before merge and local repros never mask them.
+- **Release and `main`-push runs enable 1 in-job test-level retry**
+  (`HERMES_E2E_CORE_RETRIES=1`, set by `e2e-desktop-core.yml` when
+  `inputs.retry_flakes` is `true`, or on a `push` to `refs/heads/main`) so one
+  transient runner flake retries only that test instead of forcing a 15-minute
+  whole-shard rerun. That is the retry policy, not the schedule: `ci.yaml`
+  runs this lane only on release runs and manual dispatches, never on a push,
+  so in CI today the retry applies to release runs.
+- **Flakes are never hidden:** Playwright writes structured results to
+  `test-results/core/results.json` and retains attempt-1 traces/screenshots on
+  disk. The core-only `FlakeReporter` (`flake-reporter.ts`) inspects
+  `suite.allTests()` in `onEnd`, emits a `::warning::` annotation per flaky test
+  (spec file, line, title, and attempt-1 error), appends a `FLAKY` table to
+  `$GITHUB_STEP_SUMMARY`, and writes `flaky_count` / `has_flaky` to
+  `$GITHUB_OUTPUT` so the shard uploads its attempt-1 traces, screenshots,
+  `results.json`, and HTML report even when the retry makes the shard green.
 
 Run locally (Linux, after `pnpm run build` in `apps/desktop`):
 
@@ -108,4 +128,6 @@ xvfb-run -a pnpm exec playwright test -c e2e/core/playwright.config.ts
 ```
 
 `HERMES_E2E_CORE_ROOT` picks the sandbox parent dir (default: OS tmpdir);
-`HERMES_E2E_CORE_KEEP=1` keeps sandboxes for post-mortem.
+`HERMES_E2E_CORE_KEEP=1` keeps sandboxes for post-mortem;
+`HERMES_E2E_CORE_RETRIES=0|1` overrides the test-level retry count (default: `0`
+locally and on PRs / non-release dispatches).

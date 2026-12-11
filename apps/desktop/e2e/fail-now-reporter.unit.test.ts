@@ -6,7 +6,7 @@ import * as path from 'node:path'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
-import { formatFailure } from './fail-now-reporter'
+import { formatFailure, formatFlakyPass } from './fail-now-reporter'
 
 const DESKTOP = path.resolve(__dirname, '..')
 const dirs: string[] = []
@@ -57,6 +57,43 @@ describe('formatFailure', () => {
     expect(block.length).toBeLessThan(3_200)
     expect(block).toContain('timedOut after 180.0s')
     expect(block.endsWith('…')).toBe(true)
+  })
+
+  it('annotates retry attempts when retries are enabled and formats flaky passes loudly', () => {
+    const first = formatFailure({
+      title: 'probe',
+      file: 'e2e/core/probe.spec.ts',
+      line: 12,
+      status: 'failed',
+      durationMs: 4_500,
+      errors: [{ message: 'transient error' }],
+      attempt: 1,
+      maxAttempts: 2
+    })
+    const final = formatFailure({
+      title: 'probe',
+      file: 'e2e/core/probe.spec.ts',
+      line: 12,
+      status: 'failed',
+      durationMs: 5_000,
+      errors: [{ message: 'persistent error' }],
+      attempt: 2,
+      maxAttempts: 2
+    })
+    const flaky = formatFlakyPass({
+      title: 'probe',
+      file: 'e2e/core/probe.spec.ts',
+      line: 12,
+      durationMs: 3_200,
+      attempt: 2,
+      maxAttempts: 2
+    })
+
+    expect(first.split('\n')[0]).toBe(
+      '✘ failed now: probe (e2e/core/probe.spec.ts:12) failed after 4.5s [attempt 1/2, retrying]'
+    )
+    expect(final.split('\n')[0]).toBe('✘ failed now: probe (e2e/core/probe.spec.ts:12) failed after 5.0s [attempt 2/2]')
+    expect(flaky).toBe('⚠ FLAKY: probe (e2e/core/probe.spec.ts:12) passed on retry after 3.2s [attempt 2/2]')
   })
 })
 

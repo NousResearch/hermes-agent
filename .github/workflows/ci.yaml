@@ -255,11 +255,15 @@ jobs:
     name: Desktop core E2E
     needs: detect
     # The deterministic core suite (apps/desktop/e2e/core): transcript
-    # integrity, boot/respawn/orphans, clarify+approval. Required; retries 0.
+    # integrity, boot/respawn/orphans, clarify+approval. Required; strict
+    # (retries: 0) on PRs and non-release dispatches, 1 in-job test-level retry
+    # with loud FLAKY warnings and retained attempt-1 artifacts on release /
+    # main runs.
     if: needs.detect.outputs.e2e_desktop_core == 'true'
     uses: ./.github/workflows/e2e-desktop-core.yml
     with:
       commit: ${{ inputs.commit }}
+      retry_flakes: ${{ inputs.release == true || needs.detect.outputs.event_name == 'push' }}
 
   e2e-desktop-update:
     name: Desktop update E2E

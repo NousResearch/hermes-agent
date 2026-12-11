@@ -2453,8 +2453,8 @@ never auto-import Python. This is a security boundary, not an oversight
 
 A plugin TOOL sometimes needs its desktop half to act and report back (drive an
 embedded editor, read a pane the plugin draws). The Python half calls
-`ctx.request_client(session_id, name, payload, timeout=60)` (see
-[Build a Hermes Plugin](./plugins/index.md#asking-your-desktop-half)); every
+`ctx.request_client(session_id, name, payload, timeout=60)` (see "Asking your
+desktop half" in [Build a Hermes Plugin](./plugins/index.md)); every
 window viewing that chat receives a `plugin.request` for **your** plugin, and
 the window routes it to the handler you registered:
 

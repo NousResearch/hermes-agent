@@ -97,6 +97,12 @@ class ProjectDiscoveryEngine:
             return None
 
         # Check cache
+        # Monotonic for the cache window AND the stamp that feeds it: the
+        # difference below decides whether a CACHED profile is served or a full
+        # scan runs, so both operands must come from the same monotonic family.
+        # With `time.time()` an NTP step backwards made the difference negative,
+        # which served a STALE project profile as fresh — the scheduler then
+        # planned against metadata that had already left the cache window.
         cache_key = str(root_path)
         if (
             not force_refresh
@@ -104,17 +110,20 @@ class ProjectDiscoveryEngine:
             and cache_key in self._scan_cache
         ):
             cached_time, cached_project = self._scan_cache[cache_key]
-            if time.time() - cached_time < self.config.scan_interval_minutes * 60:
+            if time.monotonic() - cached_time < self.config.scan_interval_minutes * 60:
                 return cached_project
 
-        start_time = time.time()
+        # The scan duration is measured (logged), so monotonic too. The pair
+        # above and this one are the same method's clock family; mixing a wall
+        # start with a monotonic end is worse than either choice alone.
+        start_time = time.monotonic()
         project = self._scan_project(config)
-        duration = time.time() - start_time
+        duration = time.monotonic() - start_time
 
         if project:
             project.last_scan = datetime.now()
             if self.config.cache_scans:
-                self._scan_cache[cache_key] = (time.time(), project)
+                self._scan_cache[cache_key] = (time.monotonic(), project)
             logger.debug(f"Scanned project {project.name} in {duration:.2f}s")
 
         return project

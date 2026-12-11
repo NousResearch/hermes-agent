@@ -252,3 +252,17 @@ def test_supported_list_needs_the_json_key_and_whole_level_tokens():
     assert rejection_listed_efforts('{"error": {"supported": ["chat", "low-latency"]}}') == ()
     assert rejection_listed_efforts("supported levels: low-latency, high") == ("high",)
     assert rejection_listed_efforts('{"error": {"message": "x", "supported": ["LOW", "high"]}}') == ("low", "high")
+
+
+def test_refused_floor_retry_on_a_learned_route_is_not_dropped():
+    """Levels learned on an earlier turn do not make a floor-effort retry a clamp: once the disable's
+    floor step is refused too, the rung is spent as on main (no drop to the route default)."""
+    agent = _WireAgent({"enabled": True, "effort": "high"})
+    agent._reasoning_effort_levels = ("low", "high")
+    agent._ephemeral_reasoning_off = True
+    retry = TurnRetryState()
+    _wire_reasoning_config(agent)  # the disable that 400s
+    _recover(agent, "Reasoning is mandatory for this endpoint and cannot be disabled", retry)
+    agent._wire_reasoning_config = {"enabled": True, "effort": "low"}  # the floor retry, refused as well
+    _recover(agent, "Reasoning is mandatory for this endpoint and cannot be disabled", retry, expect_retry=False)
+    assert not vars(agent).get("_reasoning_effort_rejected")

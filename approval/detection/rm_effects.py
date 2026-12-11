@@ -112,6 +112,19 @@ def _unquoted_view(word: str) -> str:
                    if kind == "char" and quote is None)
 
 
+def _word_expands_to_many(word: str) -> bool:
+    """Whether this operand becomes an unknown NUMBER of names at run time.
+
+    An unquoted command substitution removes whatever the command prints (`rm $(ls)`), and `$@`/`$*`
+    split on the caller's arguments even when quoted (`rm "$@"`). One plain variable is one name
+    (`rm "$F"`, `rm $F`) and stays quiet, which is the direction #18083 asks for.
+    """
+    view = _unquoted_view(word)
+    if "$(" in view or "`" in view:
+        return True
+    return word.strip("\"'") in ("$@", "$*", "${@}", "${*}")
+
+
 def _word_expands_to_a_glob(word: str) -> bool:
     """True when the shell would expand this word as a glob.
 
@@ -185,6 +198,7 @@ def _rm_effect_and_end(command: str, pos: int) -> tuple[str | None, int]:
     operands: list[str] = []
     glob_seen = False
     brace_seen = False
+    many_seen = False
     end_of_options = False
     while pos < len(command):
         gap_end = _skip_shell_whitespace(command, pos)
@@ -223,12 +237,14 @@ def _rm_effect_and_end(command: str, pos: int) -> tuple[str | None, int]:
             glob_seen = True
         if _word_brace_expands(raw):
             brace_seen = True
+        if _word_expands_to_many(raw):
+            many_seen = True
     if glob_seen:
         return RM_GLOB_KEY, pos
     if any(_RM_DOTDOT_COMPONENT_RE.search(op) for op in operands):
         return RM_DOTDOT_KEY, pos
     # A brace range/list becomes several words before rm sees them.
-    if brace_seen or len(operands) > 1:
+    if brace_seen or many_seen or len(operands) > 1:
         return RM_MULTI_KEY, pos
     return None, pos
 
@@ -288,34 +304,56 @@ def _inside_a_quote(command: str, pos: int) -> bool:
                for _kind, start, end, quote in _scan_shell(command))
 
 
-def _rm_verb_match_belongs_to_the_single_invocation(command: str, pattern_key: str) -> bool:
-    """Whether *pattern_key*, an rm verb rule, describes the one `rm` invocation this command runs.
+def _reported_match_invocation_index(command: str, pattern_key: str) -> int | None:
+    """Index of the rm invocation the reported rule's FIRST match belongs to, or None.
 
-    True only when the command runs exactly one `rm`, that rule's FIRST match starts INSIDE that
-    invocation's own span (the command word through its last operand), and the match is on unquoted
-    text. A rule that matched anywhere else is describing something that is not this deletion:
-    `grep -r "rm -rf" docs; rm ../secret` reports `recursive delete` from the grep argument, and
-    `rm ../secret; echo rm -rf` reports it from echo's, while `rm a b "rm -rf"` reports it from a
-    quoted operand. In each case the real deletion's own key must survive.
+    "Belongs" means the match starts inside that invocation's span, is not on quoted text, and was
+    found in the same text the spans were measured on (a rule that only matches a normalized variant
+    cannot be placed on the line at all).
     """
-    text = _rm_scan_text(command)
-    invocations = _rm_invocations(command)
-    if len(invocations) != 1:
-        return False
     from approval.detection.patterns import DANGEROUS_PATTERNS_COMPILED
 
-    span_start, span_end, _effect = invocations[0]
+    text = _rm_scan_text(command)
+    invocations = _rm_invocations(command)
     for pattern_re, description in DANGEROUS_PATTERNS_COMPILED:
         if description != pattern_key:
             continue
-        # Same text the spans were measured on: _rm_scan_text collapses `$((...))` to one
-        # character, so a raw-text offset would be compared against a shifted span and a decoy
-        # mention could land inside it.
         match = pattern_re.search(text)
         if match is None:
-            return False
-        return span_start <= match.start() < span_end and not _inside_a_quote(text, match.start())
-    return False
+            return None
+        if _inside_a_quote(text, match.start()):
+            return None
+        for index, (start, end, _effect) in enumerate(invocations):
+            if start <= match.start() < end:
+                return index
+        return None
+    return None
+
+
+def _rm_effect_keys_for_other_invocations(command: str, pattern_key: str) -> list[str]:
+    """Effect keys from rm invocations OTHER than the one the reported rule matched.
+
+    One invocation's effect key describes the same act as its own verb rule, so adding it would make
+    an existing `recursive delete` grant renew for `rm -rf build dist`. A SECOND `rm` on the line is a
+    different deletion and keeps its key, and a second `rm` that deletes nothing must not re-ask for
+    the first one's key either.
+    """
+    owner = _reported_match_invocation_index(command, pattern_key)
+    return [
+        effect for index, (_start, _end, effect) in enumerate(_rm_invocations(command))
+        if effect is not None and index != owner
+    ]
+
+
+def _rm_verb_match_belongs_to_the_single_invocation(command: str, pattern_key: str) -> bool:
+    """Whether *pattern_key* describes the one `rm` invocation this command runs.
+
+    Kept for the callers that only need the yes/no form; the consent set uses the index directly.
+    """
+    return (
+        len(_rm_invocations(command)) == 1
+        and _reported_match_invocation_index(command, pattern_key) == 0
+    )
 
 
 def _scanned_patterns(only: frozenset[str] | None):

@@ -885,7 +885,7 @@ DANGEROUS_PATTERNS = [
 from approval.detection.rm_effects import (
     RM_DOTDOT_KEY, RM_GLOB_KEY, RM_MULTI_KEY, RM_PATTERN_ROWS,
     _RM_EFFECT_KEYS, _rm_effect_keys_for, _rm_invocation_count,
-    _rm_verb_match_belongs_to_the_single_invocation, _scanned_patterns,
+    _rm_effect_keys_for_other_invocations, _scanned_patterns,
 )
 
 # The effect-based rm rows are LAST: they must never be the reported key for a command that also
@@ -1918,3 +1918,49 @@ def detect_content_rule_keys(command: str) -> list[str]:
         # Safe only because the hardline scan walks every variant under an equal budget, so it ran
         # out too, and the gates then require a one-shot approval for the whole command (pinned).
         return []
+
+
+# Rules whose finding must be consented to INDEPENDENTLY of the first match: the content rules
+# above, plus the effect-based rm rules. Consent is stored per key, so without this a session grant
+# for a chained command's first rule waves its trailing delete through unasked.
+_INDEPENDENT_CONSENT_KEYS = _CONTENT_RULE_DESCRIPTIONS | frozenset(_RM_EFFECT_KEYS)
+
+# The table rows that ARE a deletion, derived from the table rather than listed again. A rule here
+# is exempt from the independent-consent set only when the command runs ONE `rm` and that rule's
+# match belongs to it (see _rm_verb_match_belongs_to_the_single_invocation): then the effect keys
+# describe the same act, and adding one would make an existing `recursive delete` grant renew for
+# `rm -rf build dist`. A second `rm` on the line, or a rule that matched quoted text, keeps every key.
+_RM_VERB_KEYS = frozenset(
+    description for pattern, description in DANGEROUS_PATTERNS if pattern.startswith(r"\brm")
+)
+
+
+def detect_independent_consent_keys(command: str, pattern_key: str | None = None) -> list[str]:
+    """Pattern keys of every rule in ``_INDEPENDENT_CONSENT_KEYS`` the command matches, wherever
+    they fall in detection order, EXCLUDING the key already reported. The approval gates require
+    consent for each on top of the first match, so a granted pipe-to-shell cannot wave through a
+    credential upload, and a granted `git reset --hard` cannot wave through the delete chained
+    after it.
+
+    The effect-based rm keys are dropped when the first match is an rm rule and the command runs a
+    single rm: that prompt is already about this deletion, and two keys for one act would force
+    existing `recursive delete` grants (cron deny mode included) to be renewed for `rm -rf a b`. A
+    SECOND rm on the line is a different deletion and keeps its own key.
+    """
+    if pattern_key is None:
+        is_dangerous, pattern_key, _ = detect_dangerous_command(command)
+        if not is_dangerous:
+            return []
+    try:
+        with _parser_budget.parser_budget(command):
+            keys = list(dict.fromkeys(_iter_dangerous_descriptions(command, only=_INDEPENDENT_CONSENT_KEYS)))
+    except (_parser_budget.ParserBudgetExceeded, RecursionError):
+        # Same reasoning as detect_content_rule_keys, and the same answer: no keys here. The gate is
+        # still closed for both ceilings that raise: a budget exhaustion either leaves the hardline scan
+        # incomplete (a scan-incomplete finding, human-only) or trips the scan-variant cap, whose
+        # "command parser limit exceeded" the gate hardline-refuses before any finding is consulted.
+        return []
+    if pattern_key in _RM_VERB_KEYS:
+        keys = [key for key in keys if key not in _RM_EFFECT_KEYS]
+        keys += _rm_effect_keys_for_other_invocations(command, pattern_key)
+    return [key for key in keys if key != pattern_key]

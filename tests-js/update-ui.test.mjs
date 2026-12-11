@@ -283,6 +283,11 @@ test('test-only source probe pins staged main without changing other Python invo
   expect(sourceBranchProbe.branchProbeArgs(cmd, root, '/real&git')).toBe(cmd)
 })
 
+// This test runs the real checker end to end: about 15 git processes plus two cold Python
+// interpreters importing hermes_cli (and compiling its bytecode on a fresh CI checkout). That
+// takes ~0.5 s warm and ~0.9 s cold on an idle box, but CI starts every tests-js file at once,
+// and that load pushed it past vitest's default 5 s. The budget below covers the spawns.
+
 test.skipIf(process.platform === 'win32')('probe Git reaches the staged main even with global Git config isolated', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-staged-git-'))
   const git = process.env.HERMES_E2E_REAL_GIT || process.env.PATH.split(path.delimiter)
@@ -330,7 +335,7 @@ test.skipIf(process.platform === 'win32')('probe Git reaches the staged main eve
   } finally {
     fs.rmSync(root, { recursive: true, force: true })
   }
-})
+}, 60_000)
 
 test.skipIf(process.platform === 'win32')('historical venv install without a PM launcher still checks staged Git main', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'desktop-legacy-branch-'))

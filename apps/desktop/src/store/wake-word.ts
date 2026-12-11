@@ -207,6 +207,9 @@ interface WakeHome {
 }
 
 let home: WakeHome | null = null
+/** Bumped when every pending arm must be dropped (a connection switch, a reset): an arm still
+ *  dialing its route then would restore the outgoing socket as home after the switch. */
+let homeEpoch = 0
 
 const wakeRequester: WakeRequester = (method, params) => (home?.request ?? gatewayRequester)(method, params)
 
@@ -225,6 +228,8 @@ export function wakeListenerConnectionId(): null | string {
  *  after the switch takes the new connection's agent as home. */
 export function releaseWakeForConnectionSwitch(): void {
   const request = home?.request
+
+  homeEpoch += 1
 
   stopClientCapture()
   leaveWakeHome()
@@ -250,6 +255,7 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   }
 
   // Boot reports the gateway open a beat before the route publishes its socket: wait for it.
+  const epoch = homeEpoch
   const route = activeGatewayRoute()
   const gateway = await ensureActiveGatewayOpen()
 
@@ -258,6 +264,12 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   }
 
   const release = await retainGatewayForAgent(route.connectionId, route.profile).catch(() => () => undefined)
+
+  if (epoch !== homeEpoch) {
+    release()
+
+    throw new Error('wake arm superseded by a connection switch')
+  }
 
   if (home) {
     // Another arm took a home while this one dialed.
@@ -573,6 +585,7 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
 /** Test-only reset. */
 export function resetWakeWordState(): void {
   stopClientCapture()
+  homeEpoch += 1
   leaveWakeHome()
   $wakeWord.set(INITIAL_WAKE_WORD_STATE)
 }

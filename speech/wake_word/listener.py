@@ -236,6 +236,16 @@ def enrolled_profile_phrases() -> dict[str, str]:
     return phrases
 
 
+def _own_wake_phrase(own: str, cfg: dict[str, Any]) -> str:
+    """The armed agent's phrase from its LOADED config (overlays and ``${VAR}`` resolved). The merged
+    default "hey hermes" counts as configured only when the agent's own file sets it; otherwise the
+    agent's default phrase ("hey <name>") applies."""
+    loaded = str(_get(cfg, "phrase") or "").strip()
+    if loaded and (loaded != _DEFAULTS["phrase"] or "phrase" in _raw_wake_config(own)):
+        return loaded
+    return _profile_wake_phrase(own, {})
+
+
 def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
     """``wake_phrase_key(phrase) -> profile``: what the listener spots (sherpa) and which agent each
     phrase wakes. The listener answers to its own agent's phrase. With profile routing on, every
@@ -244,7 +254,7 @@ def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
     to its phrase, even when only another agent ever turned the wake word on. Precedence on a clash:
     an enrolled agent, then Hermes, then the listener's own agent."""
     own = _active_profile_name()
-    own_phrase = _profile_wake_phrase(own, _raw_wake_config(own))
+    own_phrase = _own_wake_phrase(own, cfg)
     if not bool(cfg.get("profile_routing", True)):
         return {wake_phrase_key(own_phrase): own}
     routes: dict[str, str] = {}

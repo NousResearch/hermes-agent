@@ -30,6 +30,7 @@ vi.mock('@/store/gateway', () => ({
 }))
 
 import { startClientWakeCapture } from '@/lib/wake-client-capture'
+import { retainGatewayForAgent } from '@/store/gateway'
 
 import {
   $wakeWord,
@@ -198,6 +199,29 @@ describe('connection switch', () => {
 
     expect(ask(incoming).map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
     expect(wakeListenerConnectionId()).toBe('conn-b')
+  })
+
+  it('drops an arm still dialing its route when the switch begins', async () => {
+    // A late retain would restore the outgoing socket as home, and the next arm would reuse it.
+    let finishDial: (release: () => void) => void = () => undefined
+    vi.mocked(retainGatewayForAgent).mockImplementationOnce(
+      () => new Promise<() => void>(resolve => (finishDial = resolve))
+    )
+    const outgoing = { connectionState: 'open', onState: vi.fn(), request: vi.fn() }
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+    sockets.release.mockClear()
+
+    const arming = armWakeWord()
+    await flush()
+    releaseWakeForConnectionSwitch()
+    finishDial(sockets.release)
+    await arming
+
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    expect(outgoing.request).not.toHaveBeenCalled()
+    expect(outgoing.onState).not.toHaveBeenCalled()
+    expect(wakeListenerConnectionId()).toBeNull()
   })
 })
 

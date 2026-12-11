@@ -3,7 +3,7 @@ title: Phishnoo Sandbox voor Hermes Agent
 repo: https://github.com/PangPang83/phishnoo-skills
 sha: 9f47f0ac219bfa782d8f0e91197b4e1d8a1225e6
 subdir: hermes
-description: "Explore synthetic security awareness metrics and file example threat reports. Disclosure: tool requests and the operator-issued sandbox key go to the hosted Phishnoo MCP server. Hermes gates write-capable calls for approval."
+description: "Bekijk fictieve awarenesscijfers en voorbeeldmeldingen. De gehoste Phishnoo-MCP-server ontvangt verzoeken en de door Phishnoo uitgegeven Sandbox-sleutel. Voor schrijfacties vraagt Hermes goedkeuring."
 maintainer: PangPang83
 tier: community
 category: tools

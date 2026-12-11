@@ -19,6 +19,8 @@ import stat
 from pathlib import Path
 from typing import Any, Optional
 
+import psutil
+
 from approval.detection.shell_heredoc import strip_inert_heredoc_bodies
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -558,6 +560,23 @@ def _read_script_for_guard(env: Any, guard_cwd: str, script_path: str, max_bytes
     return None
 
 
+def _gateway_ancestor_pids(pid: int) -> tuple[int, ...]:
+    """Read the current OS ancestry without executing anything in the tool's shell.
+
+    psutil's parent() checks birth order to avoid following a recycled Windows PPID.
+    Keep the part of the chain already established if an ancestor exits or is inaccessible.
+    """
+    ancestors: dict[int, None] = {}
+    try:
+        process = psutil.Process(pid)
+        while (parent := process.parent()) is not None and parent.pid not in ancestors and parent.pid != pid:
+            ancestors[parent.pid] = None
+            process = parent
+    except (psutil.Error, OSError):
+        pass
+    return tuple(ancestors)
+
+
 def gateway_lifecycle_block(
     *,
     command: str,
@@ -617,12 +636,14 @@ def gateway_lifecycle_block(
         mounted_host=getattr(env, "host_cwd", None),
         env=env,
     )
+    # Local backend only: the command shares this process's PID namespace, and the probe above
+    # proved this process IS the supervised gateway (#149944).
+    gateway_pid = os.getpid() if env_type == "local" else None
     unsafe, refusal = scan_gateway_lifecycle(
         command,
         cwd=guard_cwd,
-        # Local backend only: the command shares this process's PID namespace, and the probe above
-        # proved this process IS the supervised gateway (#149944).
-        gateway_pid=os.getpid() if env_type == "local" else None,
+        gateway_pid=gateway_pid,
+        gateway_ancestor_pids=_gateway_ancestor_pids(gateway_pid) if gateway_pid is not None else (),
         read_remote_script=lambda p: _read_script_for_guard(env, guard_cwd, p, _MAX_REFERENCED_SCRIPT_BYTES),
     )
     if unsafe and refusal:
@@ -643,10 +664,11 @@ def gateway_lifecycle_block(
             return _blocked_json(HOST_INTERPRETER_KILL_REJECTION, "error")
         return _blocked_json(
             "Blocked: command or referenced script cannot restart, stop, or "
-            "uninstall the gateway from inside the gateway process. The gateway would "
-            "kill this command before it could complete (SIGTERM propagates "
-            "to child processes). Run `hermes gateway restart` from a "
-            "separate shell outside the running gateway.",
+            "uninstall the gateway, or terminate the gateway or one of its ancestor processes, "
+            "from inside the gateway. Stop only the process you own: use "
+            'process(action="kill", session_id="proc_…") for a tracked background job, or use '
+            "that job's own PID. Run `hermes gateway restart` from a separate shell outside "
+            "the running gateway.",
             "error",
         )
     return None

@@ -1,6 +1,8 @@
 """Literal-PID kills of the supervised gateway itself are refused before execution (#149944)."""
 
 import os
+import subprocess
+import sys
 
 import pytest
 
@@ -55,6 +57,50 @@ def test_literal_gateway_pid_kill_is_blocked(run, command):
     assert run(command.format(pid=PID, other=OTHER)) is not None
 
 
+@pytest.mark.parametrize("command", [
+    "kill {pid}", "kill -9 {pid}", "kill -TERM {pid}", "taskkill /PID {pid}",
+    "taskkill /F /T /PID {pid}", "taskkill /F /T -PID {pid}",
+    "Stop-Process -Id {pid}", "Stop-Process {pid}",
+])
+def test_kill_blocks_live_ancestor_but_not_owned_child(run, command):
+    with subprocess.Popen(
+        [sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE,
+    ) as child:
+        try:
+            for pid in (PID, os.getppid()):
+                blocked = run(command.format(pid=pid))
+                assert blocked is not None and "proc_" in blocked
+            assert run(command.format(pid=child.pid)) is None
+            assert run(command.format(pid=OTHER)) is None
+        finally:
+            child.stdin.close()
+
+
+@pytest.mark.parametrize(("command", "blocked"), [
+    ("pgrep -f 'hermes_cli.main gateway run' | xargs kill", True),
+    ("ps -eo pid,args | grep -F 'hermes_cli.main gateway run' | awk '{print $1}' | xargs kill", True),
+    ("Get-Process | Where-Object { $_.CommandLine -like '*hermes gateway run*' } | Stop-Process", True),
+    ("ps -eo pid,args | grep -F 'hermes_cli.main gateway run'", False),
+    ("ps -eo pid,args | grep -F 'hermes_cli.main gateway run' | xargs echo kill", False),
+    ("ps -eo pid,args | grep -v 'hermes_cli.main gateway run' | xargs kill", False),
+    ("ps -eo pid,args | grep -F 'hermes_cli.main gateway run'; echo ok | xargs kill", False),
+    ("ps -eo pid,args | grep -F '/scratch/my-owned-worker' | awk '{print $1}' | xargs kill", False),
+])
+def test_gateway_cmdline_pipeline_is_blocked_only_when_consumed_by_a_killer(run, command, blocked):
+    assert (run(command) is not None) is blocked
+
+
+@pytest.mark.platforms("posix")
+def test_sigusr2_is_safe_for_the_gateway_only(run):
+    assert run(f"kill -USR2 {PID}") is None
+    assert run(f"kill -USR2 {os.getppid()}") is not None
+
+
+def test_malformed_or_unresolved_pid_is_not_a_proven_target(run):
+    assert run("kill '" + "9" * 5000) is None
+    assert run("kill 999999999999") is None
+
+
 def test_referenced_script_killing_gateway_pid_is_blocked(run, tmp_path):
     script = tmp_path / "restart.sh"
     script.write_text(f"#!/bin/sh\nkill -9 {PID}\n")
@@ -69,7 +115,7 @@ def test_referenced_script_killing_gateway_pid_is_blocked(run, tmp_path):
     # A leading `-N` with no signal before it is a signal number, not a target.
     "kill -{pid} {other}", "kill +{other}", "kill -9 -{other}", "kill -- -{other}", "kill {other} -{other}",
     "kill 2>/dev/null -s 0 {pid}", "kill > /dev/null -0 {pid}", "kill <<<x -0 {pid}",
-    "Stop-Process {other} -Force", "Stop-Process -Id:{other}", "Stop-Process -Id 1, {other}",
+    "Stop-Process {other} -Force", "Stop-Process -Id:{other}", "Stop-Process -Id {other}, 999999999",
     "Stop-Process -Name {pid}", "Stop-Process -Name:{pid} -Force", "taskkill /PID:{other}",
     "eval echo {pid}", "echo `date` {pid}", "powershell -c 'Get-Process -Id {pid}'",
     "cmd /c echo {pid}", "sleep {pid}", ">kill {pid}", "grep -F '$(bash /dev/null)' notes.txt",

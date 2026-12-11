@@ -41,7 +41,8 @@ class _Fanout:
     def transports(self):
         return [object()]
 
-    def write(self, frame, **_kw):
+    def write(self, frame, *, on_recipients):
+        on_recipients(self.transports())
         self.requests.append(frame)
         if frame.get("method") in _ANSWERS and frame["method"] not in self.silent:
             session_server_requests.resolve({"id": frame["id"], "result": _ANSWERS[frame["method"]]})
@@ -130,7 +131,8 @@ class _Viewers:
     def transports(self):
         return list(self.viewers)
 
-    def write(self, frame, **_kw):
+    def write(self, frame, *, on_recipients):
+        on_recipients(list(self.viewers))  # the fanout's contract: recipients are recorded before any reply
         for who, answer in self.plan.pop(0):
             if who == "close":
                 self.viewers[1].closed = True
@@ -173,16 +175,20 @@ def test_not_shown_then_the_last_viewer_leaving_says_so(window, viewers):
     assert ask(events, "canon", "preview.read", {}, timeout=5, replay=False) == _NOT_SHOWN
 
 
+class _NotShowing:
+    """A Desktop window that does not show the chat: it declines every request with 4404."""
+    closed = False
+
+    def write(self, obj):
+        session_server_requests.resolve({"id": obj["id"], "error": {"code": 4404, "message": "no"}}, transport=self)
+        return True
+
+    def close(self):
+        pass
+
+
 def test_a_viewer_swapped_in_during_dispatch_is_counted_as_a_recipient(window):
-    class _Window:
-        closed = False
-
-        def write(self, frame):  # this window does not show the chat
-            session_server_requests.resolve({"id": frame["id"], "error": {"code": 4404, "message": "no"}},
-                                            transport=self)
-            return True
-
-    old, new = _Window(), _Window()
+    old, new = _NotShowing(), _NotShowing()
 
     class _Swapping(FanoutTransport):
         def write(self, obj, **kw):  # the window reloads after the ask saw it, before the frame goes out
@@ -196,6 +202,13 @@ def test_a_viewer_swapped_in_during_dispatch_is_counted_as_a_recipient(window):
     assert window.agent.drive_preview_callback({"action": "click"}) == _NOT_SHOWN
     assert time.monotonic() - started < 2
     assert local_desktop_ui._preview_bridge["canon"]["state"] == "answered"
+
+
+@pytest.mark.parametrize("method", ["sudo", "secret"])
+def test_a_credential_prompt_no_window_shows_reads_empty_not_the_window_refusal(window, method):
+    events = window.turn._approval_owner[0].sessions["canon"].event_stream
+    events.fanout = FanoutTransport(_NotShowing())
+    assert session_server_requests.ask_viewer(events, "canon", method, {}, timeout=5) == ""
 
 
 def test_background_process_output_follows_its_session_after_the_turn(window):

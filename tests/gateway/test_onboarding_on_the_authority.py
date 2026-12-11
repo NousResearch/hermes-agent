@@ -25,8 +25,8 @@ class _Transport:
     def __init__(self):
         self.frames = []
 
-    def write(self, frame):
-        self.frames.append(frame)
+    def write(self, obj):
+        self.frames.append(obj)
         return True
 
     def close(self):

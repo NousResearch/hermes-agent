@@ -108,3 +108,56 @@ def test_an_automatic_window_request_is_not_handed_to_a_reconnecting_viewer(card
         withdraw(events, "s1", card)
         for ask in asks:
             ask.join(5)
+
+
+def _pick_after_reload():
+    """Ask ``theme.pick`` while its only viewer reloads after the ask saw it, before the frame went
+    out (nobody is sent it). Returns the stream, the asking thread, its answer list and the card."""
+    import threading
+    from gateway.session_events import SessionEvents
+    from gateway.session_server_requests import ask_viewer_result, open_requests
+    from tui_gateway.transport import FanoutTransport
+    old, answer = _Transport(), []
+
+    class _Reloading(FanoutTransport):
+        def write(self, obj, **kw):
+            self.detach(old)
+            return super().write(obj, **kw)
+
+    events = SessionEvents()
+    events.fanout = _Reloading(old)
+    ask = threading.Thread(target=lambda: answer.append(ask_viewer_result(
+        events, "s1", "theme.pick", {"picker": "accent"}, timeout=10)))
+    ask.start()
+    wait_until(lambda: open_requests(events, "s1"), timeout=5)
+    return events, ask, answer, open_requests(events, "s1")[0]
+
+
+def test_a_card_whose_only_viewer_reloads_mid_dispatch_waits_for_the_new_one():
+    from gateway.session_server_requests import resolve
+    events, ask, answer, entry = _pick_after_reload()
+    new = _Transport()
+    events.fanout.attach(new)
+    assert resolve({"id": entry["id"], "result": {"picked": {"accent": "violet"}}}, transport=new)
+    ask.join(5)
+    assert answer == [{"picked": {"accent": "violet"}}]
+
+
+def test_viewers_handed_a_card_nobody_was_sent_decide_it_by_their_declines():
+    from gateway.session_server_requests import open_requests, resolve, waiting
+    decline = {"error": {"code": -32601, "message": "no theme.pick handler"}}
+    # A terminal and a window both reconnect: the terminal's decline waits for the window's answer.
+    events, ask, answer, entry = _pick_after_reload()
+    term, window = _Transport(), _Transport()
+    assert open_requests(events, "s1", transport=term) and open_requests(events, "s1", transport=window)
+    assert resolve({"id": entry["id"], **decline}, transport=term)
+    assert waiting(events, "s1", "theme.pick")
+    assert resolve({"id": entry["id"], "result": {"picked": {"accent": "violet"}}}, transport=window)
+    ask.join(5)
+    assert answer == [{"picked": {"accent": "violet"}}]
+    # Only a terminal comes back: its decline ends the card now, not at the deadline.
+    events, ask, answer, entry = _pick_after_reload()
+    assert open_requests(events, "s1", transport=term)
+    assert resolve({"id": entry["id"], **decline}, transport=term)
+    ask.join(5)
+    assert answer == [None]

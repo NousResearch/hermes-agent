@@ -19,7 +19,6 @@ import uuid
 
 from approval.clarify_batch import settle_batch
 from tui_gateway.server_requests import NOT_SHOWN_CODE, NOT_SHOWN_MESSAGE
-from tui_gateway.transport import FanoutTransport
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +28,9 @@ logger = logging.getLogger(__name__)
 _DECLINE_CODES = frozenset({NOT_SHOWN_CODE, -32601})
 # What a one-string request settles with once every recipient declined and a window said NOT_SHOWN.
 _NOT_SHOWN_VALUE = json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})
+# The requests a Desktop window owns, the only ones that refusal fits: a declined credential prompt
+# (``sudo``, ``secret``) must read "", never a message its caller would take as the user's input.
+_WINDOW_OWNED_METHODS = frozenset({"preview.act", "preview.read", "terminal.read", "theme.apply", "window.read", "tour"})
 
 REQUEST_TIMEOUT_S = 120  # main: ``_ask("sudo", ..., timeout=120)``
 _POLL_S = 0.25
@@ -60,8 +62,8 @@ class _Pending:
         self.error = None
         # The viewers the frame was written to, and those of them that declined (``_DECLINE_CODES``): it
         # settles unanswered once every recipient declined or disconnected. A viewer attaching later never
-        # received it, so it is no recipient.
-        self.recipients = frozenset()
+        # received it, so it is no recipient; one handed it again by ``open_requests`` is.
+        self.recipients = set()
         self.declined = set()
         self.not_shown = False  # a recipient declined with NOT_SHOWN_CODE
 
@@ -136,10 +138,13 @@ def resolve(frame, *, session_ok=lambda session_id, events: True, answered=None,
             return False
         declined_all = False
         if pending.target is None and _is_decline(frame):
-            if transport is None or transport not in pending.recipients:
+            # A card no viewer was sent (its window left mid-dispatch) counts the first entitled decline.
+            if transport is None or (transport not in pending.recipients
+                                     and (not pending.replay or pending.recipients)):
                 return True  # a decline no recipient can be counted for: the wait goes on
             pending.declined.add(transport)
-            pending.not_shown |= frame["error"].get("code") == NOT_SHOWN_CODE
+            pending.not_shown |= (frame["error"].get("code") == NOT_SHOWN_CODE
+                                  and pending.method in _WINDOW_OWNED_METHODS)
             if not _all_declined(pending):
                 return True
             declined_all = True
@@ -203,13 +208,17 @@ def waiting(events, session_id, method) -> bool:
         return any(p.session_id == session_id and p.events is events and p.method == method for p in _open.values())
 
 
-def open_requests(events, session_id) -> list[dict]:
+def open_requests(events, session_id, *, transport=None) -> list[dict]:
     """The requests still waiting on this live session's stream, oldest first, as their frames
     carried them (plus a batch's answers locked so far): what ``session.resume`` and
-    ``session.events.since`` hand a reconnecting viewer to re-render (``OpenRequestEntry``)."""
+    ``session.events.since`` hand a reconnecting viewer to re-render (``OpenRequestEntry``).
+    *transport*, the viewer handed them, becomes one of their recipients."""
     with _lock:
         waiting_now = [(rid, p) for rid, p in _open.items()
                        if p.session_id == session_id and p.events is events and p.replay]
+        if transport is not None:
+            for _rid, p in waiting_now:
+                p.recipients.add(transport)
         return [{"id": rid, "method": p.method,
                  "params": {**p.params, "answers": dict(p.locked)} if p.locked else dict(p.params)}
                 for rid, p in waiting_now]
@@ -265,19 +274,16 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
                 _open.pop(request_id, None)
             return None
     else:
-        def _record(peers):  # under the fanout lock when it is one: exactly who is sent the frame
+        def _record(peers):  # under the fanout lock: exactly who is sent the frame
             with _lock:
-                pending.recipients = frozenset(peers)
-        if isinstance(events.fanout, FanoutTransport):
-            events.fanout.write(frame, on_recipients=_record)
-        else:
-            _record(events.fanout.transports())
-            events.fanout.write(frame)
+                pending.recipients.update(peers)
+        events.fanout.write(frame, on_recipients=_record)
+        # Nobody was sent it: an automatic request ends now; a card waits for a reconnecting viewer.
         with _lock:
-            no_recipients = not pending.recipients
-            if no_recipients:
+            missed_dispatch = not replay and not pending.recipients
+            if missed_dispatch:
                 _open.pop(request_id, None)
-        if no_recipients:
+        if missed_dispatch:
             return None
     from gateway import session_prompt_hooks
     hooked = session_prompt_hooks.request_opened(events, session_id, request_id, method, pending.params, replay)
@@ -294,9 +300,9 @@ def _ask(events, session_id, method, params, *, cancelled, timeout, qids=None, r
         if target is not None and getattr(target, "closed", False):
             reason = "interrupted"  # its one answerer is gone: nothing can settle it now
             break
-        if target is None and pending.recipients:
+        if target is None:
             with _lock:
-                gone = _all_declined(pending)
+                gone = bool(pending.recipients) and _all_declined(pending)
             if gone:
                 reason = "interrupted"  # every recipient declined or disconnected: none is left to answer
                 all_declined = True

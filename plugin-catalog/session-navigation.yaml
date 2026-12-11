@@ -1,7 +1,7 @@
 name: session-navigation
 title: Session navigation
 repo: https://github.com/pureliture/session-navigation
-sha: a65ed595294d01e3b75c18e0e5ad969d2f59b5cd
+sha: 3355b1fa681b1229090a48b5a2721b5edf597ee3
 subdir: hermes-plugin
 description: >-
   Reversible request-side context management using deterministic Hide, session-model
@@ -16,7 +16,7 @@ tier: community
 category: memory
 requires_hermes: ">=0.20.1"
 version: "0.1.0"
-docs_url: https://github.com/pureliture/session-navigation/blob/a65ed595294d01e3b75c18e0e5ad969d2f59b5cd/docs/hermes-plugin.md
+docs_url: https://github.com/pureliture/session-navigation/blob/3355b1fa681b1229090a48b5a2721b5edf597ee3/docs/hermes-plugin.md
 readme: false
 platforms: []
 known_issues:

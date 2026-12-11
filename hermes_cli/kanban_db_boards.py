@@ -107,6 +107,18 @@ def write_board_metadata(
     return meta
 
 
+def retarget_project_owner(old: str, new: str) -> list[str]:
+    """Re-point every board whose project belongs to agent ``old`` at ``new`` (``hermes profile
+    rename`` moved that agent's ``projects.db`` with it). Only ``project_profile`` changes; returns
+    the slugs rewritten."""
+    changed = []
+    for meta in list_boards(include_archived=True):
+        if meta.get("project_profile") == old:
+            write_board_metadata(meta["slug"], project_profile=new)
+            changed.append(meta["slug"])
+    return changed
+
+
 def create_board(
     slug: str, *, name: Optional[str] = None, description: Optional[str] = None,
     icon: Optional[str] = None, color: Optional[str] = None, default_workdir: Optional[str] = None,

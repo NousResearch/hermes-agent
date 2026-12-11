@@ -85,11 +85,25 @@ def board_project_link(read_meta: Callable[[Optional[str]], dict], board: Option
     return None, None
 
 
+class MissingProjectOwner(ValueError):
+    """A board's recorded owner agent no longer holds its project (agent deleted, or the project
+    archived or removed there). Refusing beats a task silently filed without the project."""
+
+    def __init__(self, owner: str, project_id: str):
+        super().__init__(
+            f"this board's project {project_id!r} belongs to agent {owner!r}, which no longer has it; "
+            "re-point the board's project in its settings")
+
+
 def lookup_project(_pdb: Any, project_id: str, owner: Optional[str]) -> Any:
     """The Project for *project_id*: in the owning agent's store when the board recorded one (a
-    task added while any agent is active keeps the board's project), else the requesting agent's."""
+    task added while any agent is active keeps the board's project; :class:`MissingProjectOwner`
+    when that agent no longer has it), else the requesting agent's."""
     if owner:
-        return _pdb.get_profile_project(owner, project_id)
+        project = _pdb.get_profile_project(owner, project_id)
+        if project is None:
+            raise MissingProjectOwner(owner, project_id)
+        return project
     try:
         with _pdb.connect_closing() as conn:
             return _pdb.get_project(conn, project_id)

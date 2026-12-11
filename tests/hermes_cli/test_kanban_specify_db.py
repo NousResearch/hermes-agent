@@ -1,4 +1,4 @@
-"""Tests for kb.specify_triage_task — the DB-layer atomic promotion
+"""Tests for specify_triage_task — the DB-layer atomic promotion
 from the triage column to todo. LLM-free by design."""
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli import kanban_db_connect as kbc
+from hermes_cli.kanban_triage.promote import specify_triage_task
 
 
 @pytest.fixture
@@ -36,14 +37,14 @@ def test_specify_rejects_blank_title(kanban_home):
     with kbc.connect() as conn:
         tid = _create_triage(conn, title="rough")
     with kbc.connect() as conn, pytest.raises(ValueError):
-        kb.specify_triage_task(conn, tid, title="   ", body="ok")
+        specify_triage_task(conn, tid, title="   ", body="ok")
 
 
 def test_specify_records_audit_comment_only_when_author_given(kanban_home):
     # With author → comment added.
     with kbc.connect() as conn:
         tid1 = _create_triage(conn, title="a")
-        kb.specify_triage_task(
+        specify_triage_task(
             conn, tid1, title="A-spec", body="b", author="ace"
         )
         comments1 = kb.list_comments(conn, tid1)
@@ -54,6 +55,6 @@ def test_specify_records_audit_comment_only_when_author_given(kanban_home):
     # Without author → no comment (silent).
     with kbc.connect() as conn:
         tid2 = _create_triage(conn, title="b")
-        kb.specify_triage_task(conn, tid2, title="B-spec", body="b")
+        specify_triage_task(conn, tid2, title="B-spec", body="b")
         comments2 = kb.list_comments(conn, tid2)
     assert comments2 == []

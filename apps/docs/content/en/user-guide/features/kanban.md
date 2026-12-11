@@ -443,12 +443,21 @@ what put it there. A subsequent *re-block for the same reason* did: after a task
 is blocked → unblocked → re-blocked for the same cause `BLOCK_RECURRENCE_LIMIT`
 times (default `2`), the unblock-loop breaker stops sending it back to `blocked`
 — where a cron would just keep unblocking it — and routes it to `triage` for
-orchestration attention. This is a deterministic DB guard, not an LLM judgment call, and
+a person. This is a deterministic DB guard, not an LLM judgment call, and
 a task's body text cannot opt out of it: the recurrence counter deliberately
 survives each unblock (it resets only on a successful `complete`). To keep an
 unblocked task in the work pool, resolve *why it keeps re-blocking* (unfinished
 parent, missing input, unmet capability) before unblocking, or raise
 `BLOCK_RECURRENCE_LIMIT` if the loop is expected.
+
+A card parked this way is **held**: automatic decomposition, `specify --all`,
+`decompose --all`, scheduled jobs and the `kanban_unblock` tool leave it alone and
+make no model call for it. A person releases it by naming that one card:
+`hermes kanban unblock <id>` sends it back to work as it is, `specify <id>` or
+`decompose <id>` rewrites it first, and the board's **Specify**, **Decompose** and
+**→ ready** buttons do the same. Editing or commenting does not release it. After
+`unblock` or **→ ready**, the same block holds the card again at once; a rewrite
+gives it a fresh block count.
 :::
 
 ## Enabling tools for a chat agent [#enabling-tools-for-a-chat-profile]

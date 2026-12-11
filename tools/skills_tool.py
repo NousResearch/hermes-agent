@@ -934,18 +934,16 @@ def _skill_view_with_bump(args, **kw):
     same skill file in this session returns a short stub (cache cleared on context compression)."""
     name = args.get("name", "")
     task_id = kw.get("task_id")
-    if _inspection_only.get():
-        return skill_view(name, file_path=args.get("file_path"), task_id=task_id)
-    # The background-review fork shares the parent's task_id (prefix-cache parity). A stub there
-    # (a) skips the read-mark its read-before-write guard requires and (b) lets it patch from a
-    # possibly-pruned transcript copy (#95976). No dedup in the fork; None also keeps its views
-    # out of the parent's bucket.
-    dedup_task_id = None if is_background_review() else task_id
-    result = skill_view(name, file_path=args.get("file_path"), task_id=task_id)
+    file_path = args.get("file_path")
+    result = skill_view(name, file_path=file_path, task_id=task_id)
+    # Maintenance reads must not extend a skill's lifetime or use the foreground
+    # dedup cache. The full read above still records the fork's read-before-write mark.
+    if _inspection_only.get() or is_background_review():
+        return result
     with suppress(Exception):
         parsed = json.loads(result)
         if isinstance(parsed, dict) and parsed.get("success"):
-            if (stub := dedup_skill_view(dedup_task_id, name, args.get("file_path"), parsed, result)) is not None:
+            if (stub := dedup_skill_view(task_id, name, file_path, parsed, result)) is not None:
                 return stub
             if resolved := parsed.get("name") or name:  # qualified forms return the canonical name
                 from tools.skill_usage import bump_use, bump_view

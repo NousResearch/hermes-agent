@@ -135,6 +135,36 @@ class TestSkillViewDedup:
         assert repeat.get("content_returned") is False
 
 
+def test_review_reads_do_not_count_as_skill_usage(skills_home):
+    from model_tools import handle_function_call
+    from tools import skill_usage
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+
+    name = "demo-dedup-skill"
+    skill_usage.mark_agent_created(name)
+    before = skill_usage.get_record(name)
+    args = {"name": name}
+
+    token = set_current_write_origin(BACKGROUND_REVIEW)
+    try:
+        body = json.loads(handle_function_call("skill_view", args, task_id="review-test"))
+        reference = json.loads(handle_function_call(
+            "skill_view", {**args, "file_path": "references/guide.md"}, task_id="review-test"))
+    finally:
+        reset_current_write_origin(token)
+
+    assert "Step one" in body["content"]
+    assert "Detailed reference" in reference["content"]
+    assert skill_usage.get_record(name) == before
+
+    foreground = json.loads(handle_function_call("skill_view", args, task_id="review-test"))
+    assert "Step one" in foreground["content"]
+    after = skill_usage.get_record(name)
+    assert after["view_count"] == before["view_count"] + 1
+    assert after["use_count"] == before["use_count"] + 1
+    assert after["last_used_at"]
+
+
 class TestSkillViewDedupRaces:
     """A repeat view must never claim 'unchanged' for content the model was not served."""
 

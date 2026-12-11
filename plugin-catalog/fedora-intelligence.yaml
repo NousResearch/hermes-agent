@@ -3,18 +3,7 @@ title: Fedora Intelligence
 repo: https://github.com/x0mh0x/fedora-intelligence
 sha: 537d5eab50cc25ec89a37ca7c5a223dfa0aa867a
 subdir: hermes-plugin
-description: >-
-  Read-only Fedora Linux system intelligence and diagnostics across six domains
-  (hardware, power, storage, network, security, and system services) with seven
-  conversational tools and a native Hermes Desktop dashboard. Disclosure: reads
-  local system telemetry through a separate unprivileged fi-daemon systemd user
-  service over a local mode-0600 AF_UNIX socket (must be installed and started
-  separately); stores local observation history in the user data directory;
-  defaults to FI_JOURNAL_SCOPE=user_only with permission-limited visibility for
-  the system journal, SELinux AVC counts, Snapper snapshots, Btrfs chunk
-  allocation, and other-UID process attribution; makes no third-party network
-  calls, stores no credentials, and performs no automatic remediation or host
-  modification.
+description: "Read-only Fedora Linux system intelligence and diagnostics across six domains (hardware, power, storage, network, security, and system services) with seven conversational tools and a native Hermes Desktop dashboard. Disclosure — reads local system telemetry (hardware, power, storage, network, security, systemd services, permitted journal entries) from a separate unprivileged fi-daemon systemd user service over a local mode-0600 Unix socket; fi-daemon is installed and started by hand from the author's repository (git clone, pip install, a systemd user unit) outside this catalog pin; the telemetry its tools return enters the model context and so reaches your model provider; fi-daemon stores observation history in your user data directory; defaults to FI_JOURNAL_SCOPE=user_only, so the system journal, SELinux AVC counts, Snapper snapshots, Btrfs chunk allocation and other users' processes are permission-limited; makes no third-party network calls, stores no credentials and makes no changes to the host."
 maintainer: x0mh0x
 tier: community
 category: desktop

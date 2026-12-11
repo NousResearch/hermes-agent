@@ -586,6 +586,32 @@ def test_replay_python3_is_the_replay_interpreter_when_its_dir_has_only_python(t
     assert out["py3"] == replay_python
 
 
+@pytest.mark.platforms("posix")
+def test_replay_keeps_its_python_when_the_step_sets_its_own_path(tmp_path):
+    """A Mac has python3 but no python: the step's own PATH entries win, the replay's names come last."""
+    stub = tmp_path / "python3"
+    stub.write_text("#!/bin/sh\necho py3=the-steps-own\n", encoding="utf-8")
+    stub.chmod(0o755)
+    step = {"env": {"PATH": str(tmp_path)}, "run": r'''python -c 'import sys; print("py=" + sys.prefix)' >> "$GITHUB_OUTPUT"
+python3 -c 'import sys; print("py3=" + sys.prefix)' >> "$GITHUB_OUTPUT"
+'''}
+    assert workflow_steps.outputs(step, {}) == {"py": sys.prefix, "py3": "the-steps-own"}
+
+
+_MAPFILE_STEP = r'''mapfile -t files < <(printf 'one two\n$HOME "q" \\n\n\nlast')
+printf 'count=%s\nfirst=%s\nsecond=%s\nthird=[%s]\nlast=%s\n' \
+  "${#files[@]}" "${files[0]}" "${files[1]}" "${files[2]}" "${files[3]}" >> "$GITHUB_OUTPUT"
+'''
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("define", ["", workflow_steps._MAPFILE_SHIM], ids=["host", "shim"])
+def test_replay_fills_a_mapfile_array_with_or_without_the_builtin(define):
+    """macOS ships bash 3.2 (no mapfile). The shim, forced here over a newer bash's builtin, reads the same lines."""
+    out = workflow_steps.outputs({"run": define + _MAPFILE_STEP}, {})
+    assert out == {"count": "4", "first": "one two", "second": '$HOME "q" \\n', "third": "[]", "last": "last"}
+
+
 @pytest.mark.parametrize("missing", ["fixture", "consumer", "readers", "listed"])
 def test_shared_fixture_guard_rejects_phantom_graph(monkeypatch, tmp_path, missing):
     fixture = "tests/fixtures/owned_corpus.json"

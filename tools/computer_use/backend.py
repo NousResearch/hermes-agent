@@ -55,6 +55,11 @@ class CaptureResult:
     # ``max_elements`` the backend asked the driver's AX walk to stop at (0 = unbounded / not applicable);
     # ``len(elements) >= ax_max_elements > 0`` means the tree may be truncated.
     ax_max_elements: int = 0
+    # Native screen rect (x, y, w, h) of the captured window when the driver reports one (Windows/`get_window_state`
+    # carries `window_bounds`). The screenshot is a downscaled render of exactly this rect, so the driver's pixel
+    # mapping is `screen = origin + pixel * scale` with `scale = max(w/img_w, h/img_h)` — exact, no heuristics.
+    # None for lanes without window scope (full-screen composited grabs) or drivers that omit the field.
+    window_bounds: Optional[tuple[int, int, int, int]] = None
 
 
 @dataclass

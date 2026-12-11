@@ -223,6 +223,22 @@ def _is_placeholder_id(value: Any) -> bool:
     parsed = _int_or_none(value)
     return parsed is not None and parsed <= 0
 
+def _window_bounds_from_tool_result(out: dict[str, Any]) -> Optional[tuple[int, int, int, int]]:
+    """``structuredContent.window_bounds`` → ``(x, y, w, h)`` native screen pixels; None when absent/degenerate.
+
+    The driver reports the rect of the window it just captured, which is the exact frame the screenshot renders.
+    Exact-target captures (pid + window_id, no enumeration) carry no bounds otherwise, so this is the only source
+    that keeps the screenshot↔screen mapping mechanical there.
+    """
+    bounds = (out.get("structuredContent") or {}).get("window_bounds")
+    if not isinstance(bounds, dict):
+        return None
+    with contextlib.suppress(KeyError, TypeError, ValueError):
+        x, y, w, h = (int(bounds[k]) for k in ("x", "y", "width", "height"))
+        return (x, y, w, h) if w > 0 and h > 0 else None
+    return None
+
+
 def _ingest_windows(raw_windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Normalise cua-driver ``list_windows`` entries, dropping unusable ones. Every downstream call needs integer
     ``pid`` and ``window_id``; on X11 the PID comes from the optional ``_NET_WM_PID`` property, so root/panel/popup
@@ -236,6 +252,14 @@ def _ingest_windows(raw_windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if pid_int is None or window_id_int is None:
             continue
         z_raw, app_name, title = w.get("z_index"), w.get("app_name", ""), w.get("title", "")
+        # Native window rect: the one piece of geometry that makes the screenshot↔screen mapping exact. Dropping
+        # it forced a heuristic that read absolute coordinates as if the desktop origin were (0, 0).
+        rect = None
+        bounds = w.get("bounds")
+        if isinstance(bounds, dict):
+            with contextlib.suppress(KeyError, TypeError, ValueError):
+                bx, by, bw, bh = (int(bounds[k]) for k in ("x", "y", "width", "height"))
+                rect = (bx, by, bw, bh) if bw > 0 and bh > 0 else None
         windows.append({
             "app_name": app_name if isinstance(app_name, str) else "",
             "pid": pid_int,
@@ -244,6 +268,7 @@ def _ingest_windows(raw_windows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "off_screen": w.get("is_on_screen") is False,
             "title": title if isinstance(title, str) else "",
             "z_index": z_raw if isinstance(z_raw, (int, float)) and not isinstance(z_raw, bool) else 0,
+            "bounds": rect,
         })
     return windows
 

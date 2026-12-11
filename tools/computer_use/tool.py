@@ -587,26 +587,65 @@ def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str
            + (f" [{e.app}]" if e.app else "") for e in elements[:max_lines]]
     return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
 
-def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int) -> tuple[Optional[float], Optional[str]]:
-    """(scale, note) when element bounds live in a different coordinate space than the screenshot, else (None, None).
-    On HiDPI displays AX bounds are native while the screenshot is downscaled, so coordinate= clicks read off the
-    screenshot miss by the scale factor. 5% slack: window chrome can hang a few px past the captured frame without
-    implying a different space. Scale heuristic: larger axis ratio wins."""
-    if not elements or image_width <= 0 or image_height <= 0:
+def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int,
+                  window_bounds: Optional[tuple[int, int, int, int]] = None) -> tuple[Optional[float], Optional[str]]:
+    """(native_px_per_image_px, note) when element bounds live in a different space than the screenshot, else (None, None).
+
+    cua-driver's contract for ``coordinate=`` is pixels of THIS screenshot (top-left of the returned PNG) — it maps
+    ``screen = window_origin + pixel * scale`` itself. AX bounds are absolute screen pixels, so on a HiDPI display
+    (or a downscaled capture) aiming from the numbers above misses by that factor unless the caller converts.
+    The driver-reported window rect makes that mapping exact; without one the element bbox is a guess, because
+    absolute coordinates on a multi-monitor desktop can start at any origin (a negative one used to make the old
+    max-coordinate heuristic report a meaningless scale)."""
+    if image_width <= 0 or image_height <= 0:
         return None, None
-    max_x = max_y = 0
+    origin: Optional[tuple[int, int]] = None
+    scale: Optional[float] = None
+    if window_bounds:
+        try:
+            wx, wy, ww, wh = (int(v) for v in window_bounds)
+        except (TypeError, ValueError):
+            ww = wh = 0
+        if ww > 0 and wh > 0:
+            origin, scale = (wx, wy), max(ww / image_width, wh / image_height)
+    if origin is None or scale is None:
+        firsts: dict[str, list[int]] = {"left": [], "right": [], "top": []}
+        for e in elements:
+            with contextlib.suppress(TypeError, ValueError):
+                x, y, w, h = (int(v) for v in e.bounds)
+                if w > 0 and h > 0:
+                    firsts["left"].append(x)
+                    firsts["right"].append(x + w)
+                    firsts["top"].append(y)
+        if not firsts["left"]:
+            return None, None
+        min_left, max_right = min(firsts["left"]), max(firsts["right"])
+        # Same space only when the geometry can plausibly be image pixels: inside the frame and not left of it.
+        if max_right <= image_width * 1.05 and min_left >= -2:
+            return None, None
+        extent = max(max_right - min_left, 1)
+        # Prefer a bbox comparable to the image (full-window chrome); a single narrow element only proves that
+        # SOME of the desktop lies right of the frame, so fall back to its right edge for the ratio.
+        basis = extent if extent >= 0.5 * image_width else max_right
+        origin, scale = (min_left, min(firsts["top"])), max(basis / image_width, 1.05)
+    if abs(scale - 1.0) <= 0.02 and origin == (0, 0):
+        return None, None
+    example = ""
     for e in elements:
         try:
-            x, y, w, h = e.bounds
+            x, y, w, h = (int(v) for v in e.bounds)
         except (TypeError, ValueError):
             continue
-        max_x, max_y = max(max_x, int(x) + int(w)), max(max_y, int(y) + int(h))
-    if max_x <= image_width * 1.05 and max_y <= image_height * 1.05:
-        return None, None
-    note = (f"element bounds are in native desktop coordinates (extend to ~{max_x}x{max_y}), "
-            f"NOT screenshot pixels ({image_width}x{image_height}). coordinate= clicks expect the native "
-            "space — derive click points from element bounds, or scale screenshot positions up accordingly")
-    return round(max(max_x / image_width, max_y / image_height), 2), note
+        if w > 0 and h > 0:
+            ix, iy = round((x + w / 2 - origin[0]) / scale), round((y + h / 2 - origin[1]) / scale)
+            if 0 <= ix <= image_width and 0 <= iy <= image_height:
+                example = f" (e.g. #{e.index} → img ({ix},{iy}))"
+            break
+    note = (f"element bounds are absolute screen pixels; coordinate= is read in pixels of THIS screenshot "
+            f"({image_width}x{image_height}) and the driver maps screen = origin({origin[0]},{origin[1]}) + "
+            f"coord × {scale:.3f}. Convert with img = (native − origin) / {scale:.3f}{example}; "
+            "clicking by element=N skips the arithmetic.")
+    return round(scale, 3), note
 
 
 def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
@@ -616,7 +655,7 @@ def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:
     with contextlib.suppress(Exception):  # (width, height) of the inline PNG/JPEG screenshot, else the backend's
         dims = image_dimensions_from_bytes(base64.b64decode(cap.png_b64, validate=False)) if cap.png_b64 else None
     width, height = dims or (cap.width, cap.height)
-    scale, note = _bounds_hints(visible, width, height)
+    scale, note = _bounds_hints(visible, width, height, cap.window_bounds)
     # Capped labels / capped element array: spill the complete tree for on-demand reads.
     lost_detail = len(cap.elements) > len(visible) or any(len(e.label) > _MAX_ELEMENT_LABEL_CHARS for e in visible)
     too_small = bool(dims) and min(dims) < _MIN_PROVIDER_IMAGE_DIMENSION
@@ -635,8 +674,7 @@ def _capture_summary_lines(v: SimpleNamespace) -> list[str]:
     """Human-readable capture summary; line ORDER is contract. Lists only what `elements` surfaces, otherwise the
     summary names indices the model can't find."""
     notes = (
-        v.bounds_note and v.bounds_note + (f"; estimated scale ~{v.bounds_scale}x (screenshot position x "
-                                           f"{v.bounds_scale} ≈ native coordinate)" if v.bounds_scale else ""),
+        v.bounds_note,
         v.screenshot_path and f"shareable screenshot saved to {v.screenshot_path}",
         v.cap.note,
         v.elements_file and (f"{'' if v.ax_capped else 'full '}element tree with untruncated labels "

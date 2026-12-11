@@ -18,7 +18,8 @@ from tools.computer_use.cua_backend_input import _BTF_UNSUPPORTED_MSG
 from tools.computer_use.cua_backend_parse import (
     _apps_from_windows, _image_dimensions_from_bytes, _image_from_tool_result, _ingest_windows, _is_placeholder_id,
     _is_real_app_window, _parse_elements_from_structured, _parse_elements_from_tree, _parse_xprop_net_active_window,
-    _positive_int, _split_tree_text, _windows_from_tool_result, _z_index_uninformative,
+    _positive_int, _split_tree_text, _window_bounds_from_tool_result, _windows_from_tool_result,
+    _z_index_uninformative,
 )
 
 logger = logging.getLogger("tools.computer_use.cua_backend")
@@ -299,8 +300,9 @@ class _CaptureMixin:
                 png_b64, image_mime_type = cli_out["images"][0], "image/png"
         return png_b64, image_mime_type, [], window_title
 
-    def _capture_window_state(self) -> tuple[Optional[str], Optional[str], list[UIElement], str]:
-        """AX tree + screenshot. Returns ``(png_b64, mime, elements, window_title)``."""
+    def _capture_window_state(self) -> tuple[Optional[str], Optional[str], list[UIElement], str,
+                                              Optional[tuple[int, int, int, int]]]:
+        """AX tree + screenshot. Returns ``(png_b64, mime, elements, window_title, window_bounds)``."""
         # A flaky bridge can return a degenerate result (no screenshot AND no parseable tree) WITHOUT raising
         # — a silent 0x0 to the model. Distinct from the EAGAIN path handled in call_tool: here MCP "succeeded".
         gws_out = self._fetch_or_refetch(
@@ -321,7 +323,7 @@ class _CaptureMixin:
         window_title = window_title or next((e.label for e in elements if e.role == "AXWindow"), "")
         # Tokens are tied to this snapshot: overwrite the whole map (and clear it when the new capture carries none).
         self._snapshot_tokens = {e.index: e.element_token for e in elements if e.element_token}
-        return *_image_from_tool_result(gws_out), elements, window_title
+        return *_image_from_tool_result(gws_out), elements, window_title, _window_bounds_from_tool_result(gws_out)
 
     def capture(self, mode: str = "som", app: Optional[str] = None, pid: Optional[int] = None,
                 window_id: Optional[int] = None) -> CaptureResult:
@@ -344,12 +346,20 @@ class _CaptureMixin:
         # to the frontmost window.
         if app or not self._last_app:
             self._last_app = app_name or app or ""
-        png_b64, image_mime_type, elements, window_title = (
-            self._capture_vision() if mode == "vision" else self._capture_window_state())
+        if mode == "vision":
+            png_b64, image_mime_type, elements, window_title = self._capture_vision()
+            window_bounds = target.get("bounds")
+        else:
+            png_b64, image_mime_type, elements, window_title, window_bounds = self._capture_window_state()
+            window_bounds = window_bounds or target.get("bounds")
         png_bytes_len, width, height = _png_metrics(png_b64, 0, 0) if png_b64 else (0, 0, 0)
+        # The driver reports the window's native rect; keep it on the result (exact screenshot↔screen mapping for
+        # the capture header) and remember the space so pixel input can reject native-space coordinates.
+        self._record_capture_space(width, height, window_bounds)
         return CaptureResult(mode=mode, width=width, height=height, png_b64=png_b64, elements=elements, app=app_name,
                              window_title=window_title, png_bytes_len=png_bytes_len, image_mime_type=image_mime_type,
-                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0))
+                             ax_max_elements=0 if mode == "vision" else self._gws_args().get("max_elements", 0),
+                             window_bounds=window_bounds)
 
     def _capture_full_screen(self, mode: str) -> CaptureResult:
         """Composited PrtScn-style grab via `get_desktop_state` (the shell window would only show wallpaper + icons).

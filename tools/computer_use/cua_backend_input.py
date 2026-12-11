@@ -54,6 +54,31 @@ class _InputMixin:
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
 
+    def _image_space_refusal(self, action: str, x: Optional[int], y: Optional[int]) -> Optional[ActionResult]:
+        """Refuse a pixel coordinate that lies outside the last capture's image.
+
+        The classic coordinate bug is mixing spaces: cua-driver reads ``x, y`` as pixels of the PNG the capture
+        returned, while AX bounds and desktop metrics are native screen pixels (on a 150% display one capture pixel
+        is ~2.6 native ones). A native coordinate delivered as image pixels lands far off the window — often on a
+        different app — so catch it before delivery and spell out the conversion instead of clicking blind.
+        """
+        space = getattr(self, "_capture_space", None)
+        if not space or x is None or y is None:
+            return None
+        width, height = space["width"], space["height"]
+        if -2 <= x <= width + 2 and -2 <= y <= height + 2:
+            return None
+        (ox, oy), scale = space["origin"], space["scale"]
+        return _refuse(
+            action,
+            f"coordinate ({x},{y}) lies outside the last capture image ({width}x{height}); {action} was not sent. "
+            f"x/y are read in SCREENSHOT pixels (top-left of the capture), not native screen pixels: the driver maps "
+            f"screen = origin({ox},{oy}) + coord × {scale:.2f}. Convert native → image with "
+            f"img = ((native_x − {ox}) / {scale:.2f}, (native_y − {oy}) / {scale:.2f}); re-capture and retry, "
+            "or address the control with element=N.",
+            code="coordinate_outside_image",
+        )
+
     def _apply_delivery(self, action: str, args: dict[str, Any], delivery_mode: Optional[str]) -> Optional[ActionResult]:
         """Attach delivery_mode to an input-action args dict. Background is the default and needs no flag.
         Foreground is only sent when the live action schema accepts it; on an older driver we refuse with
@@ -118,6 +143,8 @@ class _InputMixin:
             ("element_index click", {"element_index": element} if element is not None else None),
             ("coordinate click", {"x": x, "y": y} if x is not None and y is not None else None),
         ), "click requires element= or x/y.")
+        if refusal is None:
+            refusal = self._image_space_refusal(tool, x, y)
         if modifiers:
             args["modifier"] = modifiers
         return refusal if refusal is not None else self._run_input_action(tool, args, delivery_mode, bring_to_front)
@@ -135,6 +162,11 @@ class _InputMixin:
                                      "to_x": int(to_xy[0]), "to_y": int(to_xy[1])}
                  if from_xy is not None and to_xy is not None else None),
             ), "drag requires from_element/to_element or from_coordinate/to_coordinate.")
+        for point in ((int(from_xy[0]), int(from_xy[1])), (int(to_xy[0]), int(to_xy[1]))) \
+                if refusal is None and from_xy is not None and to_xy is not None else ():
+            refusal = self._image_space_refusal("drag", *point)
+            if refusal is not None:
+                break
         return refusal if refusal is not None else self._run_input_action("drag", args, delivery_mode, bring_to_front)
 
     def scroll(self, *, direction: str, amount: int = 3, element: Optional[int] = None,
@@ -155,6 +187,8 @@ class _InputMixin:
              if element is not None and self._active_window_id is not None else None),
             ("coordinate scroll", xy if x is not None and y is not None else None),
         ), None)
+        if refusal is None and x is not None and y is not None:
+            refusal = self._image_space_refusal("scroll", x, y)
         return refusal if refusal is not None else self._run_input_action("scroll", args, delivery_mode, bring_to_front)
 
     def type_text(self, text: str, *, delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:

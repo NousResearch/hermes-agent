@@ -55,6 +55,8 @@ interface ColdStartRestoreContext {
   activeProfile: string
   /** True once the remembered chat's owner has had FOCUSED_OWNER_WAIT_MS to list its chats. */
   focusedOwnerWaitOver: boolean
+  /** Flips on the first key or pointer press once the shell is up: it ends every pending restore. */
+  userInput: UserInputLatch
   creatingSessionRef?: { readonly current: boolean }
   diskPluginsScanPending: boolean
   leftNewChatRef: { current: boolean }
@@ -164,7 +166,7 @@ function liveRoutePath(): string {
 }
 
 function restoreRememberedSession(
-  { activeProfile, creatingSessionRef, leftNewChatRef, navigate, sessions }: ColdStartRestoreContext,
+  { activeProfile, creatingSessionRef, leftNewChatRef, navigate, sessions, userInput }: ColdStartRestoreContext,
   last: string
 ): void {
   // Fast path: a listed, non-delegate row restores directly without a by-id fetch.
@@ -195,7 +197,12 @@ function restoreRememberedSession(
       // Do not hijack if the user started creating a session or navigated
       // away from `/` while the remembered-session lookup was in flight. The
       // live hash also catches a route change this hook has not rendered yet.
-      if (creatingSessionRef?.current || leftNewChatRef.current || liveRoutePath() !== NEW_CHAT_ROUTE) {
+      if (
+        userInput.acted ||
+        creatingSessionRef?.current ||
+        leftNewChatRef.current ||
+        liveRoutePath() !== NEW_CHAT_ROUTE
+      ) {
         return
       }
 
@@ -313,20 +320,32 @@ function focusedChatPending({ focusedOwnerWaitOver, sessions }: ColdStartRestore
 }
 
 /**
+ * Whether this window is past restoring. Any key or pointer press ends every pending
+ * restore, whatever it did: the user is already working in the window they were shown.
+ */
+function restoreDeclined({ creatingSessionRef, locationPathname, userInput }: ColdStartRestoreContext): boolean {
+  return (
+    userInput.acted ||
+    Boolean(creatingSessionRef?.current) ||
+    locationPathname !== NEW_CHAT_ROUTE ||
+    Boolean(browserDraftOwnerFromHash())
+  )
+}
+
+/**
  * Attempt the one-time cold-start navigation restore when landing on `/`.
  * Returns `true` when the restore latch should close (restored, skipped, or
  * declined), or `false` to keep waiting for async config / session / plugin data.
  */
 function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
-  const { activeProfile, creatingSessionRef, diskPluginsScanPending, locationPathname, resumeLastSession, sessions } =
-    ctx
+  const { activeProfile, diskPluginsScanPending, resumeLastSession, sessions } = ctx
 
   // Only cold-start navigation at the default route is replaceable; a deep
   // link, an in-flight session create from `/` (the user already submitted
   // before boot finished), or a hidden-then-shown window keeps its explicit
   // destination. Hijacking `/` mid-create aborts the submit and leaves the
   // restored session stranded while creatingSessionRef suppresses resume.
-  if (creatingSessionRef?.current || locationPathname !== NEW_CHAT_ROUTE || browserDraftOwnerFromHash()) {
+  if (restoreDeclined(ctx)) {
     return true
   }
 
@@ -366,6 +385,49 @@ function runColdStartRestore(ctx: ColdStartRestoreContext): boolean {
   return true
 }
 
+const MODIFIER_KEYS = new Set(['Alt', 'AltGraph', 'CapsLock', 'Control', 'Fn', 'Meta', 'Shift'])
+
+/** A latch the input listener flips once; read live by restores still in flight. */
+interface UserInputLatch {
+  acted: boolean
+}
+
+/**
+ * Whether the user has pressed a key or a pointer since the shell came up. One window-level
+ * listener instead of a flag per action: typing, picking an agent, starting a draft in
+ * another project or any future control all count, so no caller can forget to cancel a
+ * pending restore. A bare modifier press is not input.
+ */
+function useUserInputSinceReady(profileReady: boolean): { userActed: boolean; userInput: UserInputLatch } {
+  const [userInput] = useState<UserInputLatch>(() => ({ acted: false }))
+  const [userActed, setUserActed] = useState(false)
+
+  useEffect(() => {
+    if (!profileReady) {
+      return
+    }
+
+    const onInput = (event: Event) => {
+      if (userInput.acted || (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key))) {
+        return
+      }
+
+      userInput.acted = true
+      setUserActed(true)
+    }
+
+    window.addEventListener('keydown', onInput, true)
+    window.addEventListener('pointerdown', onInput, true)
+
+    return () => {
+      window.removeEventListener('keydown', onInput, true)
+      window.removeEventListener('pointerdown', onInput, true)
+    }
+  }, [profileReady, userInput])
+
+  return { userActed, userInput }
+}
+
 interface RememberedNavigationParams {
   activeProfile: string
   /** True while a new session is being created from `/` so cold-start restore must not hijack it. */
@@ -394,6 +456,7 @@ export function useRememberedNavigation({
   const restoredRef = useRef(false)
   const leftNewChatRef = useRef(false)
   const [focusedOwnerWaitOver, setFocusedOwnerWaitOver] = useState(false)
+  const { userActed, userInput } = useUserInputSinceReady(profileReady)
 
   useEffect(() => {
     if (!profileReady) {
@@ -435,7 +498,8 @@ export function useRememberedNavigation({
         locationPathname,
         navigate,
         resumeLastSession,
-        sessions
+        sessions,
+        userInput
       })
 
       if (!settled) {
@@ -461,7 +525,9 @@ export function useRememberedNavigation({
     resumeExhaustedSessionId,
     resumeLastSession,
     routedSessionId,
-    sessions
+    sessions,
+    userActed,
+    userInput
   ])
 
   useEffect(() => {

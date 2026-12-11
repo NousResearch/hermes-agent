@@ -184,6 +184,20 @@ describe('simplified composer (HADESK-378)', () => {
     expect(screen.queryByText(/GPT-Live/)).toBeNull()
   })
 
+  it('a wake word that could not arm reads off and says why', async () => {
+    // Config has it on, but the microphone refused: nothing listens, so the switch must not
+    // claim it does, and the reason replaces the "say the phrase" hint.
+    $wakeWord.set({ ...WAKE, enabled: true, listening: false, notice: 'Requested device not found' })
+    wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
+    const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
+
+    expect(wake.getAttribute('aria-checked')).toBe('false')
+    expect(wake.textContent).toContain('Requested device not found')
+    expect(wake.textContent).not.toContain('to start')
+  })
+
   it('mounts the voice glow outside the card during Talk and nothing below it', () => {
     const view = wrap(
       <div data-slot="composer-shell">

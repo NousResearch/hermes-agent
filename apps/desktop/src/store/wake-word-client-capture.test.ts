@@ -6,6 +6,7 @@ const capture = vi.hoisted(() => ({
   options: null as {
     frameLength?: number
     onError?: (error: Error) => void
+    request: (method: string, params?: Record<string, unknown>) => Promise<unknown>
   } | null,
   stop: vi.fn()
 }))
@@ -18,7 +19,7 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-import { $wakeWord, applyWakeStartResult, resetWakeWordState } from './wake-word'
+import { $wakeWord, applyWakeStartResult, armWakeWord, resetWakeWordState, toggleWakeWord } from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -43,5 +44,33 @@ describe('client capture failure surfacing (issue #119089)', () => {
       listening: false,
       notice: 'client wake capture hears only silence'
     })
+  })
+})
+
+describe('one socket per arm', () => {
+  it('feeds and stops over the socket that armed the listener', async () => {
+    // The backend leases the listener to the transport that sent wake.start and refuses feeds
+    // from any other. With a named agent on screen the window holds two sockets to it, so a
+    // feed over a different one left the ear deaf and every re-toggle answered "owned".
+    const armedSocket = vi.fn(async (method: string) =>
+      method === 'wake.status'
+        ? { available: true, enabled: true, listening: false }
+        : method === 'wake.start'
+          ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+          : { fed: true, stopped: true }
+    )
+
+    await armWakeWord(armedSocket as never)
+    await flush()
+    await capture.options?.request('wake.feed', { pcm: 'AAAA', sample_rate: 16000 })
+    await toggleWakeWord()
+
+    expect(armedSocket.mock.calls.map(([method]) => method)).toEqual([
+      'wake.status',
+      'wake.start',
+      'wake.feed',
+      'wake.stop'
+    ])
+    expect($wakeWord.get()).toMatchObject({ listening: false, notice: '' })
   })
 })

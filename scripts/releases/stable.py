@@ -17,10 +17,10 @@ from typing import Iterable
 from urllib.parse import unquote, urlsplit
 
 from hermes_cli.update_channel import STABLE_TAG_RE
-from scripts.releases import lanes as lane_set, waiver
+from scripts.releases import failure_report, lanes as lane_set, waiver
 from scripts.releases.desktop_targets import MANIFEST_TARGETS
 from scripts.releases.draft_warning import strip_draft_warning
-from scripts.releases.versioning import tag_record
+from scripts.releases.versioning import parse_attempt_ref, tag_record
 SHA = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 DESKTOP_TARGETS = tuple(f"{platform}/{arch}" for platform, arch in MANIFEST_TARGETS)
@@ -1176,14 +1176,16 @@ def ensure_final_tag(tag: str, commit: str, claim: dict, *, candidate_manifest_s
 
 
 def edit_draft_release(repository: str, release_id: int, tag: str, commit: str, *,
-                       waivers: Iterable[dict] = (), run=output) -> None:
+                       waivers: Iterable[dict] = (), auto_waived: Iterable[str] = (), run_url: str = "",
+                       run=output) -> None:
     """Retarget the draft onto the receipt tag and strip the warning blocks.
 
     Immutable releases take no edits after publication, so every edit happens
     here while the release is still a draft, and the tag name, draft flag, and
     body are read back before anything else touches the release. A release that
     is already public is left alone: nothing can repair it. An attempt published
-    past a waived test opens its notes with one line per waived job.
+    past a waived or accepted auto-waived test ENDS its notes with one line per such job
+    (owner rule: the waiver note never goes at the top).
     """
     endpoint = f"repos/{repository}/releases/{release_id}"
     current = json.loads(run(["gh", "api", endpoint]))
@@ -1195,9 +1197,9 @@ def edit_draft_release(repository: str, release_id: int, tag: str, commit: str, 
     if current.get("draft") is not True:
         raise ValueError("Stable release is no longer a draft and cannot be repaired")
     body = strip_draft_warning(current.get("body") or "")
-    note = waiver.release_note(list(waivers))
+    note = waiver.release_note(list(waivers), list(auto_waived), run_url)
     if note and note not in body:
-        body = f"{note}\n\n{body}"
+        body = f"{body.rstrip()}\n\n{note}" if body.strip() else note
     run([
         "gh", "api", "--method", "PATCH", endpoint,
         "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
@@ -1256,7 +1258,8 @@ def publish_attempt(record: dict, *, repository: str, run=output, read_archive) 
                      docker_manifest_digest=docker_digest,
                      release_id=record["release_id"], run=run)
     edit_draft_release(repository, record["release_id"], record["tag"], record["commit"],
-                       waivers=record.get("waivers", ()), run=run)
+                       waivers=record.get("waivers", ()), auto_waived=record.get("auto_waived", ()),
+                       run_url=record.get("run_url") or "", run=run)
     publish_release_draft(repository, record["release_id"], record["tag"], run=run)
     return {"candidate_manifest_sha256": manifest_sha256, "docker_manifest_digest": docker_digest}
 
@@ -1273,31 +1276,56 @@ def complete(env: dict) -> None:
     require_targets_match_claim(candidate, claim["lanes"])
 
 
-def gate(required: list[str], env: dict, run=output) -> None:
+def gate(required: list[str], env: dict, run=output, *, read_log=None) -> None:
     """The gate job: every required job's result as the claim's lanes expect.
 
-    When a waivable test job is red, a stable release's gate reads the waivers recorded on
-    its claim for this run (scripts/releases/waiver.py) if the workflow names the claim: a
-    red caller then reads as passed only when the run's job listing shows every red under it
-    is a waived leg (or its gate, red because of them); an empty listing excuses nothing, and
-    a failed listing fails the gate. A run with no such red reads nothing, so a green release
-    never depends on that lookup; without a waiver the verdict is unchanged.
+    When a waivable test job is red, a stable release's gate reads the run's job listing and
+    the manual waivers recorded on its claim (scripts/releases/waiver.py) if the workflow names
+    the claim. A red test caller reads as passed when a manual waiver clears it, or when every
+    red under it is an executed test leg or an aggregator of them: the leg is AUTO-WAIVED, the
+    run goes on to publication, and ``release.py publish`` must accept it explicitly. A red
+    planner or setup job, a job the graph cannot place, or an empty listing excuses nothing;
+    a failed listing fails the gate. A run with no such red reads nothing.
+
+    With ``FAILURE_REPORT_DIR`` set (the acceptance gate), any red required job also writes
+    the failure report (scripts/releases/failure_report.py) there and to the job summary.
     """
     observed = json.loads(env["RELEASE_NEEDS"])
     policy = env.get("POLICY") or "stable"
     needs, notes = observed, []
-    waivable_red = any(name in waiver.WAIVABLE and observed.get(name, {}).get("result") in waiver.FAILED
-                       for name in required)
-    if policy == "stable" and env.get("RELEASE_CLAIM_TAG") and waivable_red:
+    stable_claim = policy == "stable" and bool(env.get("RELEASE_CLAIM_TAG"))
+    red = [name for name in required if observed.get(name, {}).get("result") in waiver.FAILED]
+    if stable_claim and (any(name in waiver.WAIVABLE for name in red)
+                         or (red and env.get("FAILURE_REPORT_DIR"))):
         recorded = waiver.read(env["GITHUB_REPOSITORY"], env["RELEASE_CLAIM_TAG"], env["RELEASE_COMMIT"], run)
-        if recorded:
-            jobs = waiver.latest_jobs(env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], run)
-            needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]), jobs)
+        rows = waiver.latest_rows(env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], run)
+        jobs = {row["name"]: row.get("conclusion") for row in rows}
+        needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]), jobs)
+        if env.get("FAILURE_REPORT_DIR"):
+            _failure_report(env, rows, jobs, recorded, read_log=read_log)
     summary("\n".join([*(f"- {name}: {observed.get(name, {}).get('result', 'missing')}" for name in required),
                        *(f"- WAIVED {note}" for note in notes)]), env)
     for note in notes:
         print(f"::warning title=Waived test::{note}", flush=True)
     require_gate(needs, required, lanes=lane_set.from_flags(json.loads(env.get("LANES") or "null")), policy=policy)
+
+
+def _failure_report(env: dict, rows: list[dict], jobs: dict, recorded: list[dict], *, read_log=None) -> None:
+    repository, run_id = env["GITHUB_REPOSITORY"], int(env["GITHUB_RUN_ID"])
+    read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
+    verdict = failure_report.verdicts(jobs, recorded, run_id)
+    failures = failure_report.collect(rows, verdict, read_log=read_log)
+    auto = waiver.auto_waived(jobs, recorded, run_id)
+    _excused, blocking = waiver.auto_waive(jobs)
+    claim_tag = env["RELEASE_CLAIM_TAG"]
+    version = (parse_attempt_ref(claim_tag) or ("X.Y.Z", 0))[0]
+    text = failure_report.markdown(
+        failures, title=f"Stable release failure report: {claim_tag} (run {run_id})", auto=auto,
+        publish_hint=f"Read it, then `python scripts/release.py publish --version {version} --accept-waived`.")
+    failure_report.write(env["FAILURE_REPORT_DIR"], text, failure_report.document(
+        failures, run_id=run_id, run_attempt=int(env.get("GITHUB_RUN_ATTEMPT") or 1), claim_tag=claim_tag,
+        auto=auto, blocking=blocking))
+    summary(text, env)
 
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> None:

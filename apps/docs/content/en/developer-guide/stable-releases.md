@@ -243,14 +243,22 @@ and skip flags.
 ## Failure and recovery
 
 When a stable run fails, its completion event starts `Stable Release
-Publication`, which at once reruns only the failed jobs in the same GitHub
-Actions run. There is no backoff and no schedule. The pass applies only the
-oldest unresolved retry, because GitHub keeps only one pending run in the shared
-stable-release concurrency group. The rerun waits in that group until the pass
-ends. At most two retries are admitted (run attempts 2 and 3). After attempt 3
-fails, the claim is burned and the sequencer may resolve later claims. A lost
-retry request, or a crash between publication mutations, is recovered by the
-next failure event or by dispatching `Stable Release Publication` by hand.
+Publication`. A run that is red only because test legs failed is not a failure
+to retry: it is green with auto-waived tests (below) and waits for a person.
+Any other red reruns at most once, and only when it reads as an infrastructure
+failure (`scripts/releases/failure_report.py` `infra`): every red that blocks
+the run (not a summary gate, not an auto-waived leg or its aggregator) either
+failed no step (the runner was lost), failed a setup step (`Set up job`,
+checkout, `setup-pm`), or has a network error in its log (`Failed to connect`,
+`Operation timed out`, `content-length mismatch`, ...). That rerun is run attempt
+2, via `rerun-failed-jobs` in the same GitHub Actions run, applied at once with
+no backoff. A real build, signing, staging or smoke red, or a second infra red,
+burns the claim at once: a whole-job rerun costs 15-100 minutes and repeats a
+deterministic red. A burned claim with no abandon marker is still derived from
+its run, so a manual `gh run rerun <run> --failed` after a fix to CI that the
+claim does not need brings it back. A lost retry request, or a crash between
+publication mutations, is recovered by the next failure event or by
+dispatching `Stable Release Publication` by hand.
 
 Every source install/update E2E leg also retries itself once inside its own job
 (`tests/install/e2e-assets/leg_retry.py`) when a network or service fault failed
@@ -262,14 +270,49 @@ summary. Any other failure fails at once, its log saying why it was not retried:
 a retry of a deterministic red only doubles the time to it. A known failure
 (`tests/install/KNOWN_FAILURES.md`) is never retried.
 
-### Waive a flaky test
+### Auto-waived tests and the failure report
 
-A red test job blocks `publish` even after every build passed, and nothing after
-`All release acceptance checks pass` runs on a red attempt (staging, the Store
-submission, the final gate). When a maintainer has read the log and judges a
-test red a flake, they can record a waiver once the run has finished. First
-list the exact names of the jobs that failed in the run's latest attempt
-(a waiver must quote them byte for byte; GitHub writes `->` in matrix names):
+A red test leg never blocks or slows a stable release. The acceptance and final
+gates list the run's jobs; a red test caller (`Full CI pipeline`, `nix`,
+`pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
+`Bootstrap installer release identity`, `Windows signed-package acceptance`,
+`macOS arm64 signed-package acceptance`) reads as passed when every red under it
+is an executed test leg or an aggregator of them (`waiver.auto_waive`). Staging,
+publication and the final gate then run, and the run is **green with N
+auto-waived**. Builds, signing, candidate staging, Docker build and tests, the
+desktop install-and-chat smokes and the summary gates stay hard gates. A red
+planner or setup job a leg needs (`Install and update E2E / Expand
+combinations`, `Full CI pipeline / Python tests / e2e-upgrade-plan`,
+`termux-checks / Detect R2 credentials`) keeps its caller blocking: the tests
+never ran. Auto-waiving does not need the executed-coverage rule below; when no
+leg of an OS passed, the report says `COVERAGE LOST` instead.
+
+`All release acceptance checks pass` writes the failure report to its job
+summary and as the run artifact `release-failure-report` (`failure-report.md`,
+`failure-report.json`): each red job's name, URL, conclusion, first failed
+step, verdict (auto-waived test leg, aggregator, manually waived, or
+BLOCKING with why), whether it reads as infra, and an excerpt of its log from
+the first failing assertion. Log reads are bounded (3 tries of 60 s each) and
+never fail the gate.
+
+Publishing is the human decision. `python scripts/release.py publish --version
+X.Y.Z --remote origin` reads the attempt's run live, prints the same report and
+refuses while any auto-waived leg is not covered by a manual waiver; read it,
+then publish with `--accept-waived`. That flag reaches the sequencer as the
+`accept-waived` input of `Stable Release Publication`; the sequencer never
+autopublishes an attempt with auto-waived legs and never flushes one ahead of a
+later green claim. The published notes END with one line per accepted test:
+`Published with auto-waived test: <job> (failed in the release run; accepted at
+publish)`. The report is computed from the run's latest attempt, so rerunning a
+fixed test inside the same run (`gh run rerun --job <job id>`, or a
+tests-only retry) updates both the report and what `--accept-waived` covers.
+
+### Waive a flaky test by hand
+
+A manual waiver is the admin record that a red is a flake; a leg it names needs
+no `--accept-waived`. Record one once the run has finished. First list the
+exact names of the jobs that failed in the run's latest attempt (a waiver must
+quote them byte for byte; GitHub writes `->` in matrix names):
 
 ```bash
 gh run view <run-id> --repo NousResearch/hermes-agent --json jobs \
@@ -286,51 +329,32 @@ python scripts/release.py waive --version 0.23.6 --remote origin \
 
 `waive` refuses unless the version's outstanding attempt has a finished, red run,
 and unless every `--job` is the exact name of a job that failed in that run's
-latest attempt and is an executed test leg of a test caller: `Full CI pipeline`,
-`nix`, `pm-bundle`, `termux-checks`, `windows-live`, `Install and update E2E`,
-`Bootstrap installer release identity`, `Windows signed-package acceptance` or
-`macOS arm64 signed-package acceptance`. Which jobs under a caller are legs comes
-from the workflow graph of the checkout (`scripts/releases/workflow_jobs.py`), not
-from their names: a leg is a real job (not a `uses:` call) that no job in its own
-workflow file lists in `needs`, except aggregators, the jobs whose `if:` holds
-`always()`. A job anything else waits on (`Install and update E2E / Pick release
-tags`, `/ Expand combinations`, `Full CI pipeline / Python tests /
-e2e-upgrade-plan`, `termux-checks / Detect R2 credentials`) is never waivable, and
-a red one keeps its caller blocking: a matrix that never expanded tested nothing.
-A job name the graph cannot place on exactly one workflow job blocks too. An
-aggregator (`Install and update E2E / Source matrix gate`, `/ Result chart`,
-`Full CI pipeline / All required checks pass (v2)`) is never named, and its
-red is excused only while every other red under the caller is a waived leg, at
-least one waived leg is red, and, for `Install and update E2E`, Linux, macOS
-and Windows each still have a source leg that passed (the source gate's
-executed-coverage rule: waiving the only leg an OS ran leaves that OS untested,
-so it stays blocked). `waive` also refuses until the waiver names every failed
-leg of each caller it touches. Builds, signing, candidate staging, Docker (its
-tests run inside the build caller that `publish-docker` needs) and the desktop
-smokes (inside the candidate builds that staging needs) are never waivable, nor
-are the summary gates. It then writes the annotated tag
+latest attempt and is an executed test leg of a test caller listed above. Which
+jobs under a caller are legs comes from the workflow graph of the checkout
+(`scripts/releases/workflow_jobs.py`), not from their names: a leg is a real job
+(not a `uses:` call) that no job in its own workflow file lists in `needs`,
+except aggregators, the jobs whose `if:` holds `always()`. A job anything else
+waits on is never waivable, and a job name the graph cannot place on exactly one
+workflow job blocks too. An aggregator (`Install and update E2E / Source matrix
+gate`, `/ Result chart`, `Full CI pipeline / All required checks pass (v2)`) is
+never named, and a manual waiver excuses its red only while every other red
+under the caller is a waived leg, at least one waived leg is red, and, for
+`Install and update E2E`, Linux, macOS and Windows each still have a source leg
+that passed. `waive` also refuses until the waiver names every failed leg of
+each caller it touches. It then writes the annotated tag
 `waived-rc.<N>-vX.Y.Z-<k>` on the attempt's commit, a permanent public record
 naming the run, its attempt, the jobs, the reason and the GitHub login that
 waived them, and runs `gh run rerun <run> --failed`.
 
-In that rerun, the acceptance and final gates read the attempt's waivers for
-their own run ID and list the run's jobs. A red test caller reads as passed
-only on that positive evidence: a failed job is listed under it and every one
-is a waived leg (or its gate, red because of them), whether the waived leg's
-rerun fails again or passes. A red caller with no failed job listed under it,
-a job with an unknown conclusion, or a listing the API cannot serve blocks.
-Every other job is judged as before, and a run with no red test job reads no
-waiver at all. The rest of the graph (staging, publication, the final gate)
-runs, and `publish` proceeds as usual. A waived leg that fails its rerun still
-leaves the workflow run's conclusion `failure`; the sequencer then reads that
-run's latest-attempt jobs and treats it as green only when `Stable release is
-green` passed, the listing shows at least one red, and every red belongs to a
-test caller the same rule clears (any other red, a summary gate included,
-keeps it red). A rerun after attempt 3 is attempt 4, which the sequencer
-accepts the same way. `publish` opens the release notes with one line per
-waived job: `Published with waived test: <job> (<reason>, waived by @<login>)`.
-A waiver cannot help a build, staging or Docker red, and a code fix still needs
-a new attempt, because a rerun executes the claim's code.
+The gates read the attempt's waivers for their own run ID. A run whose only reds
+are waived or auto-waived legs concludes `failure`; the sequencer reads its
+latest-attempt jobs and treats it as green when `Stable release is green`
+passed, the listing shows at least one red, and every red belongs to a test
+caller a manual waiver or auto-waiving clears (any other red, a summary gate
+included, keeps it red). The notes end with one line per waived job:
+`Published with waived test: <job> (<reason>, waived by @<login>)`. Neither
+helps a build, staging or Docker red, and a code fix still needs a new attempt,
+because a rerun executes the claim's code.
 
 Two limits of the record itself. `waivedBy` is the `gh` login of whoever ran
 `waive`, as that machine recorded it; the gate trusts the tag, so it is not

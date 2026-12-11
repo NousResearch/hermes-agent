@@ -11,7 +11,9 @@ export interface LoopbackNavigationRetryOptions {
 
 const DEFAULT_MAX_ATTEMPTS = 3
 const DEFAULT_RETRY_DELAYS_MS: readonly number[] = [250, 500]
-const NETWORK_CHANGED_RE = /\bnet::ERR_NETWORK_CHANGED\b/
+// Playwright reports a failed navigation as `<api>: net::ERR_<CODE> at <url>` plus a call log, so only
+// the code right after the API name is the failure; the same text later is the URL or the call log.
+const NETWORK_CHANGED_RE = /^(?:[\w.]+: )*net::ERR_NETWORK_CHANGED\b/
 const LOOPBACK_IPV4_RE =
   /^127\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)\.(?:25[0-5]|2[0-4]\d|1?\d?\d)$/
 

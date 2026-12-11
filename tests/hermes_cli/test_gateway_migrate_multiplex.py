@@ -1161,3 +1161,37 @@ def test_a_default_unit_whose_account_has_no_group_entry_is_refused_before_any_s
     out = capsys.readouterr().out
     assert "before changing anything" in out and "Unknown group: the primary group of grpless-svc" in out
     assert fleet.ops == [] and _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()
+
+
+@pytest.mark.parametrize("unit", ["continued", "no-user"])
+def test_a_secondary_unit_whose_user_cannot_be_read_is_refused_before_any_removal(fleet, tmp_path, monkeypatch,
+                                                                                  capsys, unit):
+    """No default unit, so the multiplexer's unit is installed for the secondaries' ``User=``. A ``User=``
+    the parser cannot read (a continued line) is an unknown account, not "none recorded": the migration
+    refuses before removing a unit instead of installing the replacement as SUDO_USER. A unit with no
+    ``User=`` still means the installing account, as before."""
+    import getpass
+
+    from hermes_cli import gateway as gw
+    unit_dir = tmp_path / "system"; unit_dir.mkdir()
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", unit_dir)
+    service = {"continued": "[Service]\nUser=svc\\\n    account\nExecStart=/bin/true\n",
+               "no-user": "[Service]\nExecStart=/bin/true\n"}[unit]
+    for name in ("coder", "ops"):
+        with gm._home_env(fleet.root / "profiles" / name):
+            gw.get_systemd_unit_path(system=True).write_text(service, encoding="utf-8")
+    fleet.services.update({"coder": ("systemd", True), "ops": ("systemd", True)})
+    monkeypatch.setattr(gm, "_preflight_apply", _real_preflight)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)  # we are "root"
+    monkeypatch.setenv("SUDO_USER", getpass.getuser())
+
+    plan = gm.build_migration_plan()
+    blocker = gm._preflight_apply(plan, plan.target_service_kind(), plan.target_run_as_user())
+
+    if unit == "no-user":
+        assert plan.target_run_as_user() is None and blocker is None
+        return
+    assert blocker and "User= cannot be read" in blocker
+    assert gm.apply_migration(plan, served_wait=0.1) is False
+    assert "before changing anything" in capsys.readouterr().out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()

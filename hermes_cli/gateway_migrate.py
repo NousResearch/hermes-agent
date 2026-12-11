@@ -34,7 +34,8 @@ from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
-from hermes_cli.gateway_systemd_unit_text import account_ids, unknown_group
+from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT
+from hermes_cli.gateway_systemd_unit_text import account_ids, unit_service_user, unknown_group
 
 logger = logging.getLogger(__name__)
 
@@ -339,12 +340,14 @@ def _windows_task_installed() -> bool:
 
 
 def _systemd_service_user(home: Path, services: list[tuple[str, bool]]) -> Optional[str]:
-    """Read ``User=`` before migration removes a system-scope unit."""
+    """Read ``User=`` before migration removes a system-scope unit: None when it names none (the installing
+    account), ``UNKNOWN_ACCOUNT`` when it cannot be read (``unit_service_user``), never run as another."""
     if ("systemd", True) not in services:
         return None
     from hermes_cli import gateway as gw
     with _home_env(home):
-        return gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
+        readable, user = unit_service_user(gw.get_systemd_unit_path(system=True))
+    return user if readable else UNKNOWN_ACCOUNT
 
 
 def _service_op(kind: str, system: bool, verb: str, home: Path, *, run_as_user: Optional[str] = None) -> None:
@@ -1039,6 +1042,9 @@ def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], ru
             gw._require_root_for_system_service("migration")
         except Exception as exc:
             return str(exc)
+    if run_as_user == UNKNOWN_ACCOUNT:  # a unit's User= could not be read: no account to install for
+        return ("a system unit's User= cannot be read here, so the account the multiplexer would run as is "
+                "unknown; fix or reinstall that unit with --run-as-user <account> first")
     if plan.default.service is None and target == ("systemd", True):
         if run_as_user is not None and account_ids(run_as_user) is None:  # a numeric User= is a uid
             return f"default: the recorded service user '{run_as_user}' does not exist on this host"

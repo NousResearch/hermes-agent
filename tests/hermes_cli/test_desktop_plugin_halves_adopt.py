@@ -5,6 +5,7 @@ from, and only a name with no copy takes the first home that has it.
 """
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -79,7 +80,12 @@ def test_a_refused_update_of_a_picked_copy_keeps_it_and_says_so(tmp_path):
 
     # work's package updates to a desktop half the plain-tree check refuses (a link inside it).
     (work / "plugins" / "xpanel" / "plugin.yaml").write_text("name: xpanel\nversion: 2.1.0\n", encoding="utf-8")
-    (work / "plugins" / "xpanel" / "desktop" / "plugin.js").write_text("v2.1", encoding="utf-8")
+    entry = work / "plugins" / "xpanel" / "desktop" / "plugin.js"
+    before = entry.stat().st_mtime_ns
+    entry.write_text("v2.1", encoding="utf-8")
+    # The copy is refreshed when plugin.js's mtime moves; a coarse filesystem clock (CI runners
+    # tick in ms or jiffies) can give the rewrite the adopted copy's own mtime.
+    os.utime(entry, ns=(before, before + 1_000_000_000))
     (work / "plugins" / "xpanel" / "desktop" / "escape").symlink_to(tmp_path)
 
     report = reconcile_desktop_halves_report(root, app_root)

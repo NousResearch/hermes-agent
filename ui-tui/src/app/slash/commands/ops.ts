@@ -1,3 +1,4 @@
+import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 import type {
   BrowserManageResponse,
   CommandsCatalogResponse,
@@ -12,7 +13,6 @@ import type {
   SpawnTreeLoadResponse,
   ToolsConfigureResponse
 } from '@hermes/shared/gateway-types'
-import type { ReloadMcpResult } from '@hermes/shared/gateway-events'
 
 import { t } from '../../../i18n/runtime.js'
 import { appendTranscriptMessage } from '../../../lib/messages.js'

@@ -63,7 +63,8 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
   const mismatch = desktopHalfMismatch(agent, desktop)
   const adopt = window.hermesDesktop?.adoptDesktopHalf
   const adoptProfile = normalizeProfileKey(profile ?? windowProfile)
-  const refusal = useDesktopHalfRefusal(agent, desktop)
+  // Asked only while there is a mismatch to act on.
+  const refusal = useDesktopHalfRefusal(agent, mismatch ? desktop : null)
   // This agent's package is the one the app just refused: copying it would only be refused again.
   const refusedHere = refusal?.profile && normalizeProfileKey(refusal.profile) === adoptProfile ? refusal.reason : null
 
@@ -121,8 +122,25 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
 }
 
 interface DesktopHalfRefusal {
+  name: string
   profile?: string
   reason: string
+}
+
+let reportThisTick: null | Promise<DesktopHalfRefusal[]> = null
+
+/** One reconcile for every notice that asks in the same commit: a Plugins page mounts a notice per
+ *  package and the sheet two, and each pass is a full scan that queues behind the root's writer (adopts
+ *  included). Only that commit shares it: a notice whose package moved later asks for a fresh pass. */
+function refusedHalves(report: () => Promise<{ refused: DesktopHalfRefusal[] }>): Promise<DesktopHalfRefusal[]> {
+  if (!reportThisTick) {
+    reportThisTick = report().then(({ refused }) => refused)
+    queueMicrotask(() => {
+      reportThisTick = null
+    })
+  }
+
+  return reportThisTick
 }
 
 /** The refusal the same reconcile an install runs names for this package, if any: asked when the sheet
@@ -147,8 +165,8 @@ function useDesktopHalfRefusal(
 
     let live = true
 
-    report().then(
-      ({ refused }) => live && setRefusal(refused.find(entry => entry.name === packageName) ?? null),
+    refusedHalves(report).then(
+      refused => live && setRefusal(refused.find(entry => entry.name === packageName) ?? null),
       () => undefined
     )
 

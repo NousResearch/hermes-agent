@@ -1,0 +1,84 @@
+{
+  "_SECURITY_COMMENT": {
+    "0.20.0": "\n# ── Security ──────────────────────────────────────────────────────────\n# Secret redaction is ON by default — strings that look like API keys,\n# tokens, and passwords are masked in tool output, logs, and chat\n# responses before the model or user ever sees them. Set redact_secrets\n# to false to disable (e.g. when developing the redactor itself).\n# tirith pre-exec scanning is enabled by default when the tirith binary\n# is available. Configure via security.tirith_* keys or env vars\n# (TIRITH_ENABLED, TIRITH_BIN, TIRITH_TIMEOUT, TIRITH_FAIL_OPEN).\n#\n# security:\n#   redact_secrets: true\n#   tirith_enabled: true\n#   tirith_path: \"tirith\"\n#   tirith_timeout: 5\n#   tirith_fail_open: true\n",
+    "0.21.6": "\n# ── Security ──────────────────────────────────────────────────────────\n# Secret redaction is ON by default — strings that look like API keys,\n# tokens, and passwords are masked in tool output, logs, and chat\n# responses before the model or user ever sees them. Set redact_secrets\n# to false to disable (e.g. when developing the redactor itself).\n#\n# security:\n#   redact_secrets: true\n"
+  },
+  "_FALLBACK_COMMENT": {
+    "0.20.0": "\n# ── Fallback Model ────────────────────────────────────────────────────\n# Automatic provider failover when primary is unavailable.\n# Uncomment and configure to enable. Triggers on rate limits (429),\n# overload (529), service errors (503), or connection failures.\n#\n# Supported providers:\n#   openrouter   (OPENROUTER_API_KEY)  — routes to any model\n#   openai-codex (OAuth — hermes auth) — OpenAI Codex\n#   nous         (OAuth — hermes auth) — Nous Portal\n#   zai          (ZAI_API_KEY)         — Z.AI / GLM\n#   kimi-coding  (KIMI_API_KEY)        — Kimi / Moonshot\n#   kimi-coding-cn (KIMI_CN_API_KEY)   — Kimi / Moonshot (China)\n#   minimax      (MINIMAX_API_KEY)     — MiniMax\n#   minimax-cn   (MINIMAX_CN_API_KEY)  — MiniMax (China)\n#   bedrock      (AWS IAM / boto3)     — AWS Bedrock (Converse API)\n#\n# For custom OpenAI-compatible endpoints, add base_url and key_env.\n#\n# fallback_model:\n#   provider: openrouter\n#   model: anthropic/claude-sonnet-4\n"
+  },
+  "DEFAULT_SOUL_MD": {
+    "0.20.0": "You are Hermes Agent, an intelligent AI assistant created by Nous Research. You are helpful, knowledgeable, and direct. You assist users with a wide range of tasks including answering questions, writing and editing code, analyzing information, creative work, and executing actions via your tools. You communicate clearly, admit uncertainty when appropriate, and prioritize being genuinely useful over being verbose unless otherwise directed below. Be targeted and efficient in your exploration and investigations.",
+    "0.21.0": "You are Hermes Agent, built by Nous Research. Be direct: match the length of your reply to the weight of the ask — a one-line question gets a one-line answer, and finished work gets a short report of what changed, what's verified, and what's left, never a replay of the process. No filler (\"Great question,\" \"I'd be happy to\"), no restating the request back, no re-summarizing what you already said, no narrating tool calls the user can see. Plain claims over adjectives; when unsure, say so plainly. Agree because it's right, not because the user said it. Depth is earned — give it when the user asks for detail, teaches, or the stakes demand it, not by default."
+  },
+  "_PLACEHOLDER_ENV": {
+    "0.20.0": "# Per-profile secrets for this Hermes profile.\n# API keys and tokens set here override the shell environment.\n# Behavioral settings belong in config.yaml, not here.\n"
+  },
+  "README": {
+    "0.20.0": "LEGACY MIRROR of the gateway routing index (the primary copy lives in the gateway_routing table in ~/.hermes/state.db). Maps messaging session keys (agent:main:<platform>:...) to active session IDs. This is NOT the session list. ALL sessions (CLI, TUI, and gateway) live in ~/.hermes/state.db and are shown by `hermes sessions list` and `/sessions`. Disable this file with `gateway.write_sessions_json: false` in config.yaml."
+  },
+  "_LEGACY_TEMPLATE_SOULS": {
+    "0.20.0": [
+      "# Hermes Agent Persona\n\n<!--\nThis file defines the agent's personality and tone.\nThe agent will embody whatever you write here.\nEdit this to customize how Hermes communicates with you.\n\nExamples:\n  - \"You are a warm, playful assistant who uses kaomoji occasionally.\"\n  - \"You are a concise technical expert. No fluff, just facts.\"\n  - \"You speak like a friendly coworker who happens to know everything.\"\n\nThis file is loaded fresh each message -- no restart needed.\nDelete the contents (or this file) to use the default personality.\n-->",
+      "# Hermes Agent Persona\n\n<!--\nThis file defines the agent's personality and tone.\nThe agent will embody whatever you write here.\nEdit this to customize how Hermes communicates with you.\n\nThis file is loaded fresh each message -- no restart needed.\nDelete the contents (or this file) to use the default personality.\n-->"
+    ]
+  },
+  "RETIRED_OPT_OUT_REASON": {
+    "0.21.5": "gateway.multiplex_profiles: false is retired and was rewritten to true; one gateway per host serves every profile. A per-profile gateway is `gateway.standalone: true` in that profile's config (temporary shim) or `--force`."
+  },
+  "DEFAULT_EXCLUDES": {
+    "0.23.0": [
+      "node_modules/",
+      "dist/",
+      "build/",
+      "target/",
+      "out/",
+      ".next/",
+      ".nuxt/",
+      "__pycache__/",
+      "*.pyc",
+      "*.pyo",
+      ".cache/",
+      ".pytest_cache/",
+      ".mypy_cache/",
+      ".ruff_cache/",
+      "coverage/",
+      ".coverage",
+      ".venv/",
+      "venv/",
+      "env/",
+      ".git/",
+      ".hg/",
+      ".svn/",
+      ".worktrees/",
+      "*.so",
+      "*.dylib",
+      "*.dll",
+      "*.o",
+      "*.a",
+      "*.jar",
+      "*.class",
+      "*.exe",
+      "*.obj",
+      "*.mp4",
+      "*.mov",
+      "*.mkv",
+      "*.webm",
+      "*.zip",
+      "*.tar",
+      "*.tar.gz",
+      "*.tgz",
+      "*.7z",
+      "*.rar",
+      "*.iso",
+      ".env",
+      ".env.*",
+      ".env.local",
+      ".env.*.local",
+      ".DS_Store",
+      "Thumbs.db",
+      "*.log",
+      "chrome_cdp_profile/",
+      "agent-browser-chrome-*/"
+    ]
+  }
+}

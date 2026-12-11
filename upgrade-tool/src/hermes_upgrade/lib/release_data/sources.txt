@@ -1,0 +1,149 @@
+0.20.0
+# Copied from hermes-agent v2026.8.3 hermes_cli/config_defaults.py:7-3126; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.3 hermes_cli/config.py:3430-3446; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.3 hermes_cli/config.py:3448-3470; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.3 hermes_cli/default_soul.py:4-10; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.3 hermes_cli/profiles.py:1267-1269; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.3 gateway/session.py:1557-1564; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.3 hermes_cli/default_soul.py:23-56; changes: literal data, delta encoded
+0.20.1
+# Copied from hermes-agent v2026.8.13 hermes_cli/config_defaults.py:7-3351; changes: literal data, delta encoded
+0.20.2
+# Copied from hermes-agent v2026.8.16 hermes_cli/config_defaults.py:7-3477; changes: literal data, delta encoded
+0.20.3
+# Copied from hermes-agent v2026.8.16.2 hermes_cli/config_defaults.py:7-3534; changes: literal data, delta encoded
+0.20.4
+# Copied from hermes-agent v2026.8.18 hermes_cli/config_defaults.py:7-3561; changes: literal data, delta encoded
+0.20.5
+# Copied from hermes-agent v2026.8.19 hermes_cli/config_defaults.py:7-3631; changes: literal data, delta encoded
+0.20.6
+# Copied from hermes-agent v2026.8.27 hermes_cli/config_defaults.py:7-3848; changes: literal data, delta encoded
+0.21.0
+# Copied from hermes-agent v2026.8.31 hermes_cli/config_defaults.py:7-3965; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.8.31 hermes_cli/default_soul.py:11-21; changes: literal data, delta encoded
+0.21.1
+# Copied from hermes-agent v2026.9.7 hermes_cli/config_defaults.py:21-2343; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.9.7 hermes_cli/config_defaults.py:8-18; changes: literal data, delta encoded
+0.21.2
+# Copied from hermes-agent v2026.9.11 hermes_cli/config_defaults.py:21-2372; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.9.11 hermes_cli/config_defaults.py:8-18; changes: literal data, delta encoded
+0.21.3
+# Copied from hermes-agent v2026.9.14 hermes_cli/config_defaults.py:21-2419; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.9.14 hermes_cli/config_defaults.py:8-18; changes: literal data, delta encoded
+0.21.4
+# Copied from hermes-agent v2026.9.21 hermes_cli/config_defaults.py:21-2607; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.9.21 hermes_cli/config_defaults.py:8-18; changes: literal data, delta encoded
+0.21.5
+# Copied from hermes-agent v2026.9.24 hermes_cli/config_defaults.py:21-2653; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.9.24 hermes_cli/config_defaults.py:8-18; changes: literal data, delta encoded
+# Copied from hermes-agent v2026.9.24 hermes_cli/gateway_multiplex_mode.py:44-46; changes: literal data, delta encoded
+0.21.6
+# Copied from hermes-agent v0.21.6 hermes_cli/config_defaults.py:33-2722; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.6 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.6 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.6 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.6 hermes_cli/config.py:2394-2403; changes: literal data, delta encoded
+0.21.7
+# Copied from hermes-agent v0.21.7 hermes_cli/config_defaults.py:33-2722; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.7 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.7 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.21.7 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.0
+# Copied from hermes-agent v0.22.0 hermes_cli/config_defaults.py:33-2722; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.0 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.0 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.0 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.2
+# Copied from hermes-agent v0.22.2 hermes_cli/config_defaults.py:33-2722; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.2 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.2 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.2 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.1
+# Copied from hermes-agent v0.22.1 hermes_cli/config_defaults.py:33-2722; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.1 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.1 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.1 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.3
+# Copied from hermes-agent v0.22.3 hermes_cli/config_defaults.py:33-2733; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.3 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.3 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.3 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.4
+# Copied from hermes-agent v0.22.4 hermes_cli/config_defaults.py:33-2733; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.4 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.4 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.4 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.5
+# Copied from hermes-agent v0.22.5 hermes_cli/config_defaults.py:33-2732; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.5 hermes_cli/config_defaults.py:12-12; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.5 hermes_cli/config_defaults.py:16-16; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.5 hermes_cli/config_defaults.py:20-30; changes: literal data, delta encoded
+0.22.6
+# Copied from hermes-agent v0.22.6 hermes_cli/config_defaults.py:21-2712; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.6 hermes_cli/config_defaults.py:13-13; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.6 hermes_cli/config_defaults.py:17-17; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.6 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+0.22.7
+# Copied from hermes-agent v0.22.7 hermes_cli/config_defaults.py:21-2712; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.7 hermes_cli/config_defaults.py:13-13; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.7 hermes_cli/config_defaults.py:17-17; changes: literal data, delta encoded
+# Copied from hermes-agent v0.22.7 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+0.23.0
+# Copied from hermes-agent v0.23.0 hermes_cli/config_defaults.py:21-2710; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.0 hermes_cli/config_defaults.py:13-13; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.0 hermes_cli/config_defaults.py:17-17; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.0 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.0 tools/checkpoint_manager.py:98-163; changes: literal data, delta encoded
+0.23.1
+# Copied from hermes-agent v0.23.1 hermes_cli/config_defaults.py:21-2701; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.1 hermes_cli/config_defaults.py:13-13; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.1 hermes_cli/config_defaults.py:17-17; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.1 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+0.23.2
+# Copied from hermes-agent v0.23.2 hermes_cli/config_defaults.py:22-2667; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.2 hermes_cli/config_defaults.py:14-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.2 hermes_cli/config_defaults.py:18-18; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.2 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.2 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+0.23.3
+# Copied from hermes-agent v0.23.3 hermes_cli/config_defaults.py:22-2667; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.3 hermes_cli/config_defaults.py:14-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.3 hermes_cli/config_defaults.py:18-18; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.3 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.3 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+0.23.4
+# Copied from hermes-agent v0.23.4 hermes_cli/config_defaults.py:22-2666; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.4 hermes_cli/config_defaults.py:14-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.4 hermes_cli/config_defaults.py:18-18; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.4 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.4 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+0.23.5
+# Copied from hermes-agent v0.23.5 hermes_cli/config_defaults.py:22-2666; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.5 hermes_cli/config_defaults.py:14-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.5 hermes_cli/config_defaults.py:18-18; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.5 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.5 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+0.23.6
+# Copied from hermes-agent v0.23.6 hermes_cli/config_defaults.py:22-2664; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.6 hermes_cli/config_defaults.py:14-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.6 hermes_cli/config_defaults.py:18-18; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.6 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v0.23.6 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+1.0.0
+# Copied from hermes-agent v1.0.0 hermes_cli/config_defaults.py:22-2664; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.0 hermes_cli/config_defaults.py:15-15; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.0 hermes_cli/config_defaults.py:19-19; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.0 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.0 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+1.0.1
+# Copied from hermes-agent v1.0.1 hermes_cli/config_defaults.py:22-2661; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.1 hermes_cli/config_defaults.py:15-15; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.1 hermes_cli/config_defaults.py:19-19; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.1 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.1 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded
+1.0.2
+# Copied from hermes-agent v1.0.2 hermes_cli/config_defaults.py:22-2661; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.2 hermes_cli/config_defaults.py:15-15; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.2 hermes_cli/config_defaults.py:19-19; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.2 hermes_cli/config_defaults_auxiliary.py:4-14; changes: literal data, delta encoded
+# Copied from hermes-agent v1.0.2 hermes_cli/config_defaults_voice.py:3-38; changes: literal data, delta encoded

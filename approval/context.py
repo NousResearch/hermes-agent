@@ -407,6 +407,11 @@ def _deny_rules_unverifiable(config) -> bool:
     return "\x00" in text or _DENY_KEY_RE.search(text) is not None
 
 
+def asks_in_local_turns(tool: str) -> bool:
+    """``approvals.ask_in_local_turns.<tool>``: whether a local viewer's own turn still asks for the whole script."""
+    return is_truthy_value(cfg_get(_get_approval_config(), "ask_in_local_turns", tool))
+
+
 def _get_approval_mode() -> str:
     """Return 'manual', 'smart', or 'off' (a hosted-room policy overrides config).
 

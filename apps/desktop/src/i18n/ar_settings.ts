@@ -520,6 +520,7 @@ export const arSettings = {
       'approvals.mode': 'نمط الموافقات',
       'approvals.timeout': 'مهلة الموافقة',
       'approvals.mcpReloadConfirm': 'تأكيد إعادة تحميل MCP',
+      'approvals.askInLocalTurns.executeCode': 'السؤال قبل تشغيل السكربتات في المحادثات المحلية',
       commandAllowlist: 'قائمة الأوامر المسموحة',
       'security.redactSecrets': 'إخفاء الأسرار',
       'security.allowPrivateUrls': 'السماح بالروابط الخاصة',
@@ -599,6 +600,8 @@ export const arSettings = {
       fileReadMaxChars: 'أقصى عدد أحرف يستطيع Hermes قراءته من ملف واحد في الطلب.',
       'approvals.mode': 'كيف يتعامل Hermes مع الأوامر التي تحتاج موافقة صريحة.',
       'approvals.timeout': 'مدة انتظار طلبات الموافقة قبل انتهاء المهلة.',
+      'approvals.askInLocalTurns.executeCode':
+        'يسأل قبل أن يشغّل Hermes سكربتًا (أداة execute_code) في المحادثات التي تكتبها بنفسك في Desktop أو CLI أو TUI أو محرر. عند إيقاف هذا الخيار، لا تسأل إلا الأوامر التي يرسلها السكربت إلى الطرفية. قد يوافق وضع Smart على السكربت من تلقاء نفسه.',
       'security.redactSecrets': 'يخفي الأسرار المكتشفة من المحتوى المرئي للنموذج قدر الإمكان.',
       'checkpoints.enabled': 'ينشئ لقطات رجوع قبل تعديلات الملفات.',
       'memory.memoryEnabled': 'يحفظ ذكريات دائمة يمكن أن تساعد الجلسات القادمة.',

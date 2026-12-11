@@ -1556,6 +1556,13 @@ def _is_local_viewer_turn() -> bool:
             and _gateway_notify_cb(get_current_session_key()) is not None)
 
 
+def _local_turn_skips(tool: str, *, is_gateway: bool, is_ask: bool) -> bool:
+    """No whole-script approval: no gateway and no ask bridge, or a local viewer's own turn
+    unless ``approvals.ask_in_local_turns.<tool>`` is on."""
+    return (not is_gateway and not is_ask) or (
+        _is_local_viewer_turn() and not approval_context.asks_in_local_turns(tool))
+
+
 def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = False) -> dict:
     """Approve an execute_code script before its child process is spawned.
 
@@ -1602,10 +1609,11 @@ def check_execute_code_guard(code: str, env_type: str, has_host_access: bool = F
     # on every execute_code call. Ask-mode still takes this path even with INTERACTIVE set (how gateway/smart tests
     # and messaging ask-mode drive whole-script approval); when that leaks into a CLI with no notify callback, the
     # engine falls through to the CLI Dangerous Command panel instead of a silent pending_approval.
-    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule: the script's terminal()
-    # calls reach the session's own prompt per call, so no whole-script prompt. Injected and automation turns keep the
-    # gate (cron/-q resolved above; messaging/API unchanged).
-    if (not is_gateway and not is_ask) or _is_local_viewer_turn():
+    # A gateway-run local CLI/TUI/Desktop session's own turns keep that interactive-CLI rule (the script's terminal()
+    # calls reach the session's own prompt per call, so no whole-script prompt) unless
+    # approvals.ask_in_local_turns.execute_code is on. Injected and automation turns keep the gate (cron/-q resolved
+    # above; messaging/API unchanged).
+    if _local_turn_skips("execute_code", is_gateway=is_gateway, is_ask=is_ask):
         return _approved()
 
     session_key = get_current_session_key()

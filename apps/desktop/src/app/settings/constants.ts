@@ -462,7 +462,10 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
   approvals: {
     mode: 'Approval Mode',
     timeout: 'Approval Timeout',
-    mcpReloadConfirm: 'Confirm MCP Reloads'
+    mcpReloadConfirm: 'Confirm MCP Reloads',
+    askInLocalTurns: {
+      executeCode: 'Ask Before Scripts in Local Chats'
+    }
   },
   commandAllowlist: 'Command Allowlist',
   security: {
@@ -643,7 +646,11 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   fileReadMaxChars: 'Maximum characters Hermes can read from one file request.',
   approvals: {
     mode: 'How Hermes handles commands that need explicit approval.',
-    timeout: 'How long approval prompts wait before timing out.'
+    timeout: 'How long approval prompts wait before timing out.',
+    askInLocalTurns: {
+      executeCode:
+        'Ask before Hermes runs a script (the execute_code tool) in chats you type yourself in Desktop, the CLI, the TUI or an editor. When this switch is off, only the commands a script sends to the terminal ask. Smart mode may still approve a script on its own.'
+    }
   },
   security: {
     redactSecrets: 'Hide detected secrets from model-visible content when possible.'
@@ -758,6 +765,7 @@ export const SECTIONS: DesktopConfigSection[] = [
       'approvals.mode',
       'approvals.timeout',
       'approvals.mcp_reload_confirm',
+      'approvals.ask_in_local_turns.execute_code',
       'command_allowlist',
       'security.redact_secrets',
       'security.allow_private_urls',

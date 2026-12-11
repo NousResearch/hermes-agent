@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest'
 
 import type { HermesConfigRecord } from '@/types/hermes'
 
-import { BUILTIN_PERSONALITIES } from './constants'
+import { configSubpageForField } from './config-subpages'
+import { BUILTIN_PERSONALITIES, FIELD_DESCRIPTIONS, FIELD_LABELS } from './constants'
 import { defineFieldCopy, fieldCopyForSchemaKey, schemaKeyToFieldCopyKey } from './field-copy'
 import {
   clearsEnabledToolsets,
@@ -443,6 +444,26 @@ describe('settings helpers', () => {
 
     it('hides declared keys absent from both schema and config', () => {
       expect(sectionFieldEntries({}, {}).get('memory') ?? []).toHaveLength(0)
+    })
+
+    it('offers the local-turn script approval switch on the Approvals page when Hermes has the key', () => {
+      const key = 'approvals.ask_in_local_turns.execute_code'
+      const safety = new Map(sectionFieldEntries({ [key]: { type: 'boolean' as const } }, {}).get('safety') ?? [])
+
+      expect(safety.get(key)?.type).toBe('boolean')
+      expect(configSubpageForField('safety', key)).toBe('approvals')
+      expect(fieldCopyForSchemaKey(FIELD_LABELS, key)).toBeTruthy()
+      expect(fieldCopyForSchemaKey(FIELD_DESCRIPTIONS, key)).toBeTruthy()
+      expect(setConfigField({}, key, true)).toEqual({ approvals: { ask_in_local_turns: { execute_code: true } } })
+      // A Hermes without the key serves no schema entry and no value: no switch that does nothing.
+      const older = new Map(
+        sectionFieldEntries({ 'approvals.mode': { type: 'select' as const } }, { approvals: { mode: 'smart' } }).get(
+          'safety'
+        ) ?? []
+      )
+
+      expect(older.has('approvals.mode')).toBe(true)
+      expect(older.has(key)).toBe(false)
     })
   })
 

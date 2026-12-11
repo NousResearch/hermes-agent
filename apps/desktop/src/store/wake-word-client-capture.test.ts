@@ -87,6 +87,12 @@ describe('an armed but failing engine (#127034)', () => {
     applyWakeStatus({ available: true, enabled: true, engine_error: 'RuntimeError: boom', hint, listening: true })
 
     expect($wakeWord.get()).toMatchObject({ listening: true, notice: hint })
+    // What the Portal wake menus show.
+    expect(wakeWordProblem($wakeWord.get())).toBe(hint)
+
+    // The engine scores again: the listening ear shows no problem.
+    applyWakeStatus({ available: true, enabled: true, hint: '', listening: true })
+    expect(wakeWordProblem($wakeWord.get())).toBe('')
   })
 })
 
@@ -285,6 +291,35 @@ describe('a client mic failure holds the ear off (#145749)', () => {
     expect(calls(socket).map(([m]) => m)).toEqual(['wake.start'])
     expect(startClientWakeCapture).toHaveBeenCalledTimes(1)
     expect($wakeWord.get().listening).toBe(true)
+  })
+
+  it('an arm already waiting on its reply when the mic fails does not re-open it', async () => {
+    const socket = fakeSocket()
+    sockets.onScreen = socket
+
+    await armWakeWord()
+    await flush()
+
+    // A second arm (a reconnect racing the gateway-open effect) is waiting on wake.status...
+    let answer: (value: unknown) => void = () => undefined
+    socket.request.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)) as never)
+    const late = armWakeWord()
+    await flush()
+
+    // ...when the mic fails. Its reply lands afterwards.
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+    socket.request.mockClear()
+    vi.mocked(startClientWakeCapture).mockClear()
+    answer({ available: true, capture: 'client', enabled: true, listening: false })
+    await late
+    await flush()
+
+    expect(calls(socket).map(([m]) => m)).not.toContain('wake.start')
+    expect(startClientWakeCapture).not.toHaveBeenCalled()
+    expect($wakeWord.get()).toMatchObject({
+      listening: false,
+      notice: 'microphone track ended during client wake capture'
+    })
   })
 })
 

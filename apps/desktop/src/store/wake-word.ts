@@ -21,6 +21,8 @@ export interface WakeWordState {
   enabled: boolean
   /** The listener is armed and owned by this surface. */
   listening: boolean
+  /** Armed, but the engine fails on every frame: `notice` holds the backend's hint. */
+  engineFailing: boolean
   /** Last failure reason/hint (start refused, unavailable, …) for the tooltip. */
   notice: string
   /** A toggle RPC is in flight — guards double-clicks. */
@@ -48,6 +50,7 @@ export interface WakeUnheardPhrase {
 const INITIAL_WAKE_WORD_STATE: WakeWordState = {
   available: false,
   enabled: false,
+  engineFailing: false,
   listening: false,
   notice: '',
   pending: false,
@@ -70,6 +73,9 @@ let captureEpoch = 0
  *  passive arm (gateway open, reconnect, end of a voice turn) re-armed a failing mic on a cadence
  *  and "stop listening" never held (#145749). Only the toggle clears it. */
 let heldOffByCaptureFailure = false
+/** Bumped by every capture failure: an arm or resume already waiting on a reply when the mic
+ *  failed is stale and must not re-open it. */
+let captureHoldEpoch = 0
 
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
@@ -102,7 +108,8 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
 
     stopClientCapture()
     heldOffByCaptureFailure = true
-    $wakeWord.set({ ...$wakeWord.get(), listening: false, notice: message, pending: false, unheard: [] })
+    captureHoldEpoch += 1
+    $wakeWord.set({ ...$wakeWord.get(), engineFailing: false, listening: false, notice: message, pending: false, unheard: [] })
 
     // Best-effort: release the server lease this capture held.
     void (owner?.request ?? wakeRequester)('wake.stop', {})
@@ -370,10 +377,15 @@ const noticeFrom = (result: { hint?: string; reason?: string | null } | null | u
 }
 
 /** Why the wake word is not listening (mic refused or missing, engine unavailable, another
- *  surface owns the mic), including a first enable that failed before config flipped on;
- *  '' while it listens, arms, or is simply off. */
+ *  surface owns the mic), including a first enable that failed before config flipped on, or why a
+ *  listening ear cannot fire (its engine fails every frame); '' while it arms, is simply off, or
+ *  listens fine. */
 export function wakeWordProblem(state: WakeWordState): string {
-  return state.listening || state.pending || state.notice === REASON_TEXT.disabled ? '' : state.notice
+  if (state.listening) {
+    return state.engineFailing ? state.notice : '' // armed, yet it can never fire
+  }
+
+  return state.pending || state.notice === REASON_TEXT.disabled ? '' : state.notice
 }
 
 /** Agents' phrases the ear will not answer to: while it listens, or when it refused to arm
@@ -402,6 +414,7 @@ export function applyWakeStatus(status: WakeStatusResponse | null | undefined): 
     ...current,
     available: Boolean(status?.available),
     enabled: Boolean(status?.enabled),
+    engineFailing: listening && Boolean(status?.engine_error),
     listening,
     notice,
     phrase: status?.phrase?.trim() || current.phrase,
@@ -419,6 +432,7 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
       ...current,
       available: true,
       enabled: true,
+      engineFailing: false,
       listening: true,
       notice: '',
       pending: false,
@@ -442,6 +456,7 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
     // (config truth) as-is so the button stays mounted through transient
     // refusals instead of vanishing mid-session.
     available: result?.reason === 'unavailable' ? false : current.available,
+    engineFailing: false,
     listening: false,
     notice: noticeFrom(result),
     pending: false,
@@ -461,6 +476,7 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
   $wakeWord.set({
     ...current,
     enabled: result?.disabled_persisted ? false : current.enabled,
+    engineFailing: false,
     listening: false,
     notice: result?.stopped ? '' : noticeFrom(result),
     pending: false,
@@ -468,6 +484,15 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
     unsaved: '',
     unsavedIf: ''
   })
+}
+
+/** A listener armed with client capture whose PCM feeder is not running here: open the mic. */
+function reattachClientFeeder(status: WakeStatusResponse): void {
+  const mode = (status.capture || '').toLowerCase()
+
+  if (mode === 'client' || mode === 'remote' || mode === 'external') {
+    void maybeStartClientCapture({ capture: 'client', frame_length: status.frame_length ?? 1280, started: true })
+  }
 }
 
 /**
@@ -482,15 +507,18 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
     return
   }
 
-  // A connection switch during any await below means this arm was aimed at the old backend.
+  // A connection switch during any await below means this arm was aimed at the old backend; a
+  // capture failure meanwhile means the mic it would open is the one that just failed.
   const epoch = homeEpoch
+  const hold = captureHoldEpoch
   let armedHome: null | WakeHome = null
 
   try {
     const request = await wakeHome(socket)
     armedHome = home
     // A switch that left this home running (a registered secondary) does not make the arm stale.
-    const stale = () => epoch !== homeEpoch && !(armedHome?.survivesConnectionSwitch && home === armedHome)
+    const stale = () =>
+      hold !== captureHoldEpoch || (epoch !== homeEpoch && !(armedHome?.survivesConnectionSwitch && home === armedHome))
 
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
@@ -506,15 +534,7 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
     if (!status?.available || status.listening) {
       // Armed already (e.g. another surface/restart) — reattach feeder if client.
       if (status?.listening) {
-        const mode = (status.capture || '').toLowerCase()
-
-        if (mode === 'client' || mode === 'remote' || mode === 'external') {
-          void maybeStartClientCapture({
-            started: true,
-            capture: 'client',
-            frame_length: status.frame_length ?? 1280
-          })
-        }
+        reattachClientFeeder(status)
       }
 
       return
@@ -526,7 +546,7 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
     })
 
     if (stale()) {
-      // Started on the old backend after the switch released it: stop that ear again.
+      // Started on the old backend after the switch released it, or after the mic failed: stop it.
       void (armedHome?.request ?? request)('wake.stop', {}).catch(() => undefined)
 
       return
@@ -618,6 +638,8 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
     return
   }
 
+  const hold = captureHoldEpoch
+  const failedMeanwhile = () => hold !== captureHoldEpoch
   const request = socket ? await wakeHome(socket) : wakeRequester
   // On for this session though config could not record it: config's "off" is not the user's,
   // unless it changed since (the backend refuses the retry then: `disabled_elsewhere`).
@@ -638,6 +660,10 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
         surface: 'gui'
       })
 
+      if (failedMeanwhile()) {
+        return
+      }
+
       applyWakeStatus(status)
 
       // Config says off (or the feature can't run) — off is the correct rest
@@ -649,15 +675,7 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
       if (status.listening) {
         // Server lease is still armed (e.g. wake.resume after voice).
         // Client PCM was stopped on wake.detected — reattach if needed.
-        const mode = (status.capture || '').toLowerCase()
-
-        if (mode === 'client' || mode === 'remote' || mode === 'external') {
-          void maybeStartClientCapture({
-            started: true,
-            capture: 'client',
-            frame_length: status.frame_length ?? 1280
-          })
-        }
+        reattachClientFeeder(status)
 
         return
       }
@@ -668,6 +686,12 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
         // Re-arm as the gesture did, and try the save again over the same saved state only.
         ...(unsaved ? { persist: true, ...(unsavedIf ? { persist_if: unsavedIf } : {}) } : {})
       })
+
+      if (failedMeanwhile()) {
+        void request('wake.stop', {}).catch(() => undefined) // armed after the mic failed: undo it
+
+        return
+      }
 
       applyWakeStartResult(started)
 

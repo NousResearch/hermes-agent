@@ -240,6 +240,37 @@ class TestConsentInvoke:
         assert len(uploads) == 1
         assert "expired or was already answered" in inst.sent_texts[-1][1]
 
+    def test_accept_retry_while_uploading_is_silent(self, tmp_path, monkeypatch) -> None:
+        inst = _adapter(tmp_path, conv_type="personal")
+        _, token = _offer(inst, tmp_path)
+        uploads = []
+
+        async def check_retry():
+            started = asyncio.Event()
+            release = asyncio.Event()
+
+            async def upload(_url, path):
+                uploads.append(path.read_bytes())
+                started.set()
+                await release.wait()
+
+            monkeypatch.setattr(inst, "_upload_to_consent_url", upload)
+            await inst._on_file_consent(_invoke(token))
+            task, = inst._file_consent_tasks
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                await inst._on_file_consent(_invoke(token))
+                assert inst.sent_texts == []
+                assert inst._file_consent_tasks == {task}
+            finally:
+                release.set()
+                await task
+
+        _run(check_retry())
+        assert uploads == [PDF]
+        assert len(inst.sent_activities) == 2  # one offer and one download card
+        assert not list(tmp_path.glob(f"{token}*"))
+
     def test_decline_drops_snapshot_without_upload_and_says_so(self, tmp_path, uploads) -> None:
         inst = _adapter(tmp_path, conv_type="personal")
         _, token = _offer(inst, tmp_path)

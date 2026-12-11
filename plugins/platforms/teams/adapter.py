@@ -1149,6 +1149,7 @@ class TeamsAdapter(BasePlatformAdapter):
         if denied:
             await self.send(conv_id, denied)
             return
+        claimed = None
         try:
             directory = self._file_consent_dir()
             pending = directory / f"{token}.json"
@@ -1163,6 +1164,12 @@ class TeamsAdapter(BasePlatformAdapter):
             # Scope and authorization are checked before a click can consume the offer.
             os.rename(pending, claimed)
         except FileNotFoundError:
+            # A retry can arrive after the offer is claimed but before the upload finishes.
+            if action == "accept" and claimed is not None:
+                with suppress(OSError, ValueError):
+                    active = json.loads(claimed.read_text(encoding="utf-8"))
+                    if isinstance(active, dict) and active.get("chat_id") == conv_id:
+                        return
             await self.send(conv_id, "That file offer has expired or was already answered.")
             return
         except (OSError, ValueError, TypeError) as exc:

@@ -36,7 +36,7 @@ def memory_provider_tools_enabled(enabled_toolsets: Optional[list[str]], disable
     if "memory" in enabled_toolsets:
         return True
     try:
-        from toolsets import resolve_toolset
+        from tools.toolsets import resolve_toolset
 
         return any("memory" in resolve_toolset(name) for name in enabled_toolsets)
     except Exception:
@@ -90,6 +90,25 @@ def inject_memory_provider_tools(agent: Any) -> int:
     if getattr(agent, "valid_tool_names", None) is None:
         agent.valid_tool_names = set()
     existing_tool_names = {_tool_name(tool) for tool in tools if isinstance(tool, dict)}
+    # A provider tool named in the tools.tool_search.defer list that the provider
+    # also registered in the tool registry is served by the tool_search bridge
+    # like any other deferred tool; appending its full schema here would silently
+    # defeat the deferral, because this injection runs after assemble_tool_defs
+    # has classified the registry defs. Skip only those names: a defer-listed
+    # name with no registry entry keeps the outright append below, so a provider
+    # whose registry registration did not land loses nothing. valid_tool_names
+    # still records every provider tool: the session reaches the skipped ones
+    # through the bridge.
+    _defer_names: frozenset = frozenset()
+    _registry = None
+    try:
+        from tools.deferral import load_config_readonly as _ts_cfg_readonly
+        _defer_names = _ts_cfg_readonly().effective_defer_tools
+        if _defer_names:
+            from tools.registry import registry as _registry
+    except Exception:
+        _defer_names = frozenset()
+        _registry = None
     added = 0
     for raw_schema in get_schemas():
         schema = normalize_tool_schema(raw_schema)
@@ -98,6 +117,10 @@ def inject_memory_provider_tools(agent: Any) -> int:
                 "Memory provider returned a tool schema with no resolvable "
                 "name; skipping to avoid poisoning the request (%r)", raw_schema,
             )
+        elif (schema["name"] in _defer_names and _registry is not None
+              and _registry.get_entry(schema["name"]) is not None):
+            agent.valid_tool_names.add(schema["name"])
+            existing_tool_names.add(schema["name"])
         elif schema["name"] not in existing_tool_names:
             tools.append({"type": "function", "function": schema})
             agent.valid_tool_names.add(schema["name"])

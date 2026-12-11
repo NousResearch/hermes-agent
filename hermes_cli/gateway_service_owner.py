@@ -25,7 +25,7 @@ from xml.parsers.expat import ExpatError
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
 from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
-from hermes_cli.gateway_systemd_unit_text import resolved_unit_account
+from hermes_cli.gateway_systemd_unit_text import account_ids, installed_unit_account
 
 
 def pinned_home(definition_path: Path) -> str | None:
@@ -306,11 +306,12 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
 
 
 def _installed_unit_uid() -> int | None:
-    """The uid of the installed system unit's account (``resolved_unit_account``: a numeric ``User=`` is
-    that uid); None when it names no account that exists here (a replacement is then a new unit)."""
+    """The uid of the installed system unit's account (``account_ids``: a numeric ``User=`` is that uid; no
+    group lookup); None when it names no account that exists here (a replacement is then a new unit)."""
     from hermes_cli import gateway as gw
-    resolved = resolved_unit_account(gw.get_systemd_unit_path(system=True))
-    return None if resolved is None else resolved[1]
+    account = installed_unit_account(gw.get_systemd_unit_path(system=True))
+    ids = account_ids(account) if account is not None else None
+    return None if ids is None else ids[1]
 
 
 def watchdog_setting(home: str | Path, uid: int | None, load_gateway_config):

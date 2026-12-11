@@ -369,3 +369,20 @@ def test_migration_preflight_reads_a_recorded_numeric_user_as_a_uid(tmp_path, mo
     verdict = gateway_migrate._preflight_apply(plan, ("systemd", True), "31415")
 
     assert verdict == (None if mapped else "default: the recorded service user '31415' does not exist on this host")
+
+
+def test_the_installed_unit_uid_needs_no_group_entry(tmp_path, monkeypatch):
+    """The owner's installed-unit uid (the config-read decision) comes from the passwd entry alone: a
+    primary gid with no group entry does not raise."""
+    import grp
+    import pwd
+
+    by_name, by_gid = pwd.getpwnam, grp.getgrgid
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31415, 31415, "", str(tmp_path), "/bin/false")) if n == "grpless-svc" else by_name(n))
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == 31415 else by_gid(g))
+    unit = tmp_path / "hermes-gateway.service"
+    unit.write_text("[Service]\nUser=grpless-svc\n", encoding="utf-8")
+    monkeypatch.setattr(gw, "get_systemd_unit_path", lambda system=False: unit)
+
+    assert gso._installed_unit_uid() == 31415

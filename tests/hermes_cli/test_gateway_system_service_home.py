@@ -1432,6 +1432,10 @@ def test_unit_comparison_reads_the_watchdog_as_the_account_systemd_runs_it_as(
     monkeypatch.setattr(gw, '_systemd_watchdog_seconds', observe)
     monkeypatch.setattr(gw, '_system_service_identity', lambda user: (
         SERVICE_USER, SERVICE_USER, str(target.parent), os.geteuid() + (not fragment_is_own)))
+    import pwd  # the installed unit's uid is read from the passwd entry alone (no group lookup)
+    by_name = pwd.getpwnam
+    monkeypatch.setattr(pwd, 'getpwnam', lambda n: pwd.struct_passwd((n, 'x', os.geteuid() + (not fragment_is_own),
+        os.getegid(), '', str(target.parent), '/bin/false')) if n == SERVICE_USER else by_name(n))
     if manager_kind == 'unknown':
         service_account.manager.answers = False
     elif manager_kind == 'dynamic':

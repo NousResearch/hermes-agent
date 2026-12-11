@@ -1107,3 +1107,29 @@ def test_standalone_profile_is_listed_left_alone_and_not_a_fold_target(fleet):
     assert payload["standalone_by_config"] == list(plan.standalone_by_config)
     assert "ops" not in [p["profile"] for p in payload["profiles"]]
     assert any("ops" in line for line in gm.format_plan(plan, dry_run=True))
+
+
+def test_a_unit_account_without_a_group_entry_still_gets_a_dry_run_plan(fleet, tmp_path, monkeypatch, capsys):
+    """The principal check needs only the uid: a stopped unit's ``User=`` whose primary gid has no group
+    entry is identified by its passwd entry, and ``--dry-run`` shows the plan."""
+    import grp
+    import pwd
+
+    from hermes_cli import gateway as gw
+    unit_dir = tmp_path / "system"; unit_dir.mkdir()
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", unit_dir)
+    by_name = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31415, 31415, "", str(tmp_path), "/bin/false")) if n == "grpless-svc" else by_name(n))
+    by_gid = grp.getgrgid
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == 31415 else by_gid(g))
+    for name in ("default", "coder"):
+        with gm._home_env(fleet.root if name == "default" else fleet.root / "profiles" / name):
+            gw.get_systemd_unit_path(system=True).write_text("[Service]\nUser=grpless-svc\n", encoding="utf-8")
+    fleet.services.update({"default": ("systemd", True), "coder": ("systemd", True)})
+    fleet.pids.clear()  # stopped: identity comes from User=
+
+    plan = gm.build_migration_plan()
+    gm.cmd_migrate(SimpleNamespace(multiplex=True, dry_run=True, yes=True))
+
+    assert plan.default.uid == 31415 and "Migration plan (dry run" in capsys.readouterr().out

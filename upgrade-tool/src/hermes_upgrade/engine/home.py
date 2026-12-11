@@ -26,7 +26,7 @@ def reserved(name: str) -> bool:
     return name.casefold() == ".upgrade" or name.casefold().startswith(".hermes-upgrade-")
 
 
-def relative(rel: str) -> PurePosixPath:
+def relative(rel: str, *, pattern: bool = False) -> PurePosixPath:
     """Validate migration input before following any actual filesystem links."""
     p = PurePosixPath(rel)
     if (
@@ -34,6 +34,7 @@ def relative(rel: str) -> PurePosixPath:
         or PureWindowsPath(rel).drive
         or "\\" in rel
         or ".." in p.parts
+        or (not pattern and os.name == 'nt' and os.path.isreserved(rel))
         or any(reserved(n) for n in p.parts)
     ):
         raise ValueError(f"not a home-relative path: {rel!r}")
@@ -91,10 +92,20 @@ class Probe(sqlite3.Connection):
             self.directory = None
 
 
+def sidecar_size(path: Path) -> int | None:
+    """Only a missing sidecar is absent; exists() also hides access and I/O errors."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return None
+    # Follow real sidecars but do not mistake a dangling link for an absent entry.
+    return path.stat().st_size
+
+
 def reader(path: Path, probe: Path) -> sqlite3.Connection:
     """Recover a hot journal on a disposable writable copy; expose only a read-only connection."""
     directory = None
-    if any(p.exists() and p.stat().st_size for p in (Path(f"{path}-wal"), Path(f"{path}-journal"))):
+    if any(sidecar_size(Path(f"{path}{ext}")) for ext in ("-wal", "-journal")):
         private_directory(probe)
         directory = Path(mkdtemp(dir=probe))
         private_directory(directory, create=False)
@@ -102,7 +113,7 @@ def reader(path: Path, probe: Path) -> sqlite3.Connection:
         if directory:
             for ext in ("", *SIDECARS):
                 src = Path(f"{path}{ext}")
-                if src.exists():
+                if not ext or sidecar_size(src) is not None:
                     copy_file(src, directory / ("db" + ext))
             path = directory / "db"
             with closing(sqlite3.connect(path, autocommit=True)) as recovery:
@@ -168,8 +179,17 @@ class View:
                 raise ValueError(f"symlink loop: {rel!r}")
             target = q.readlink()
             if target.is_absolute():
-                here = Path(target.anchor)
-                target = target.relative_to(here)
+                anchor = target.anchor
+                target = target.relative_to(anchor)
+                # Windows readlink returns the substitution path (extended drive
+                # or UNC). Match discover()'s ordinary spelling so aliases share
+                # a stage, without resolving any more links outside the overlay.
+                if os.name == 'nt' and not self.home.path.drive.startswith('\\\\?\\'):
+                    if anchor.startswith('\\\\?\\UNC\\'):
+                        anchor = '\\\\' + anchor[8:]
+                    elif anchor.startswith('\\\\?\\') and anchor.endswith(':\\'):
+                        anchor = anchor[4:]
+                here = Path(anchor)
             todo[:0] = target.parts
         return here
 
@@ -265,7 +285,7 @@ class View:
 
     def glob(self, pattern: str) -> Iterator[str]:
         """Match logical paths without recursively descending through symlink cycles."""
-        parts = relative(pattern).parts
+        parts = relative(pattern, pattern=True).parts
         found: set[str] = set()
 
         def visit(rel: str, i: int) -> None:

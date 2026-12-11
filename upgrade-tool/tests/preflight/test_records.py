@@ -1,7 +1,6 @@
 import json
 import os
 import sqlite3
-import sys
 import time
 from contextlib import closing
 from pathlib import Path
@@ -95,7 +94,7 @@ def test_execution_store_and_sidecars(tmp_path: Path) -> None:
     assert set(path.parent.iterdir()) == {path, wal}
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symbolic link")
+@pytest.mark.usefixtures('symlinks')
 def test_unprobeable_lock(tmp_path: Path) -> None:
     path = tmp_path / "gateway.lock"
     path.symlink_to(tmp_path / "missing")
@@ -103,7 +102,7 @@ def test_unprobeable_lock(tmp_path: Path) -> None:
     assert path.is_symlink() and not path.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symbolic link")
+@pytest.mark.usefixtures('symlinks')
 def test_linked_store_sidecars(tmp_path: Path) -> None:
     from hermes_upgrade.preflight import space
 

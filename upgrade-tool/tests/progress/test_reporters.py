@@ -97,11 +97,14 @@ def test_text() -> None:
 
 
 def test_ascii() -> None:
-    raw = io.BytesIO()
-    stream = io.TextIOWrapper(raw, encoding='ascii')
-    run(PlainReporter(stream))
-    assert raw.getvalue().decode('ascii') == PLAIN.replace('→', '->')
-    PlainReporter(stream).migration_failed(1, 1, 'é')
+    # The reporter writes one logical LF; the caller owns text-stream translation.
+    for newline in ('', '\r\n'):
+        raw = io.BytesIO()
+        with io.TextIOWrapper(raw, encoding='ascii', newline=newline) as stream:
+            run(PlainReporter(stream))
+            expected = PLAIN.replace('→', '->').replace('\n', newline or '\n')
+            assert raw.getvalue() == expected.encode('ascii')
+            PlainReporter(stream).migration_failed(1, 1, 'é')
 
 
 def test_json_and_null() -> None:

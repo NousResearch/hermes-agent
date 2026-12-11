@@ -1,12 +1,49 @@
 """Subprocess entry point: both migrations are convergent on their own and later outputs."""
 
+import os
+import stat
 import sys
-from pathlib import Path
+from pathlib import Path, UnsupportedOperation
+from tempfile import TemporaryDirectory
+
+import pytest
 
 from hermes_upgrade.engine.api import Migration, Step
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.lock import LockHeldError, installation_lock
 from hermes_upgrade.engine.runner import recover, rollback, run
+
+
+def supports(root: Path, capability: str) -> bool:
+    """Probe the test filesystem, not the OS label. Disable individually for local replay."""
+    if capability in os.environ.get('HERMES_UPGRADE_TEST_DISABLE', '').split(','):
+        return False
+    with TemporaryDirectory(dir=root) as folder:
+        source = Path(folder) / 'source'
+        source.touch()
+        link = Path(folder) / 'link'
+        try:
+            if capability == 'modes':
+                source.chmod(0o640)
+                return stat.S_IMODE(source.stat().st_mode) == 0o640
+            if capability == 'symlinks':
+                link.symlink_to(source.name)
+                return link.is_symlink() and link.samefile(source)
+            if capability == 'hardlinks':
+                link.hardlink_to(source)
+                return link.samefile(source)
+        except (PermissionError, UnsupportedOperation, NotImplementedError):
+            return False
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) == 1314:  # ERROR_PRIVILEGE_NOT_HELD
+                return False
+            raise
+    raise ValueError(capability)
+
+
+def require(root: Path, capability: str) -> None:
+    if not supports(root, capability):
+        pytest.skip(f'{capability} unavailable on the test filesystem or disabled by test override')
 
 
 class Reporter:

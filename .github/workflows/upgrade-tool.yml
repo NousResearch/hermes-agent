@@ -69,7 +69,11 @@ jobs:
             runner: blacksmith-16vcpu-windows-2025
           - platform: windows-arm64
             runner: windows-latest-16-core-arm
+            python: cpython-3.14-windows-aarch64-none
     runs-on: ${{ matrix.runner }}
+    env:
+      # Even native ARM64 uv may default to an emulated x64 interpreter.
+      UV_PYTHON: ${{ matrix.python || '3.14' }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
@@ -83,7 +87,7 @@ jobs:
         env:
           TARGET: ${{ matrix.platform }}
         run: |
-          uv run --python 3.14 python - <<'PY'
+          uv run --python "$UV_PYTHON" python - <<'PY'
           import os, platform, sys, sysconfig
           machine = sysconfig.get_platform().split('-')[-1] if sys.platform == 'win32' else platform.machine()
           arch = {'amd64': 'x64', 'x86_64': 'x64', 'aarch64': 'arm64'}.get(machine.lower(), machine.lower())
@@ -94,7 +98,7 @@ jobs:
           PY
       - name: Run pytest
         timeout-minutes: 15
-        run: uv run --python 3.14 pytest -q -p no:cacheprovider -W error::DeprecationWarning 2>&1 | tee pytest.log
+        run: uv run --python "$UV_PYTHON" pytest -q -p no:cacheprovider -W error::DeprecationWarning 2>&1 | tee pytest.log
       - name: Upload failed test log
         if: failure()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

@@ -1,0 +1,78 @@
+"""Platform-specific filesystem semantics at the transaction boundary."""
+
+import os
+from pathlib import Path
+
+import pytest
+from driver import Reporter
+from test_datum_verification import apply_to
+
+from hermes_upgrade.engine.home import discover, readonly_views
+from hermes_upgrade.engine.journal import InstallationJournal, JournalCorruptError
+from hermes_upgrade.engine.runner import recover, rollback
+
+
+def test_long_path(tmp_path: Path):
+    name = '/'.join(['long-component' * 4] * 5 + ['payload'])
+    apply_to(tmp_path, lambda c: c.home.write_bytes(name, b'long'))
+    assert (tmp_path / name).read_bytes() == b'long'
+    rollback(discover(tmp_path), reporter=Reporter())
+    assert list(tmp_path.iterdir()) == [tmp_path / '.upgrade']
+
+
+def test_open_handle_at_commit(tmp_path: Path):
+    p = tmp_path / 'document'
+    p.write_bytes(b'old')
+    installation = discover(tmp_path)
+
+    def edit(c):
+        c.home.write_bytes('document', b'new')
+
+    with p.open('rb') as held:
+        if os.name == 'nt':
+            # CRT handles deny FILE_SHARE_DELETE. Never unlink to work around it.
+            with pytest.raises(PermissionError):
+                apply_to(tmp_path, edit)
+            assert p.read_bytes() == b'old'
+        else:
+            apply_to(tmp_path, edit)
+        assert held.read() == b'old'
+    recover(installation, reporter=Reporter())
+    assert p.read_bytes() == b'new'
+    rollback(installation, reporter=Reporter())
+    assert p.read_bytes() == b'old'
+
+
+def test_unreadable_sidecar_is_not_absent(tmp_path: Path, monkeypatch):
+    # Path.exists() suppresses access errors too. Exercise both entry points
+    # even on filesystems where we cannot deny access via chmod.
+    (tmp_path / 'db').touch()
+    wal = tmp_path / 'db-wal'
+    wal.write_bytes(b'pending')
+    stat = Path.stat
+
+    def denied(path, **kwargs):
+        if path == wal:
+            raise PermissionError(path)
+        return stat(path, **kwargs)
+
+    monkeypatch.setattr(Path, 'stat', denied)
+    with readonly_views(discover(tmp_path)) as (home,), pytest.raises(PermissionError):
+        home.store_reader('db')
+    with pytest.raises(PermissionError):
+        apply_to(tmp_path, lambda c: c.home.store('db'))
+    assert wal.read_bytes() == b'pending'
+
+
+def test_reserved_components(tmp_path: Path):
+    with readonly_views(discover(tmp_path)) as (home,):
+        assert list(home.glob('**/*.txt')) == []
+        for rel in ('folder/NUL.txt', 'folder/config:stream', '.upgrade./lock', 'aux ', 'folder/C:other'):
+            if os.name == 'nt':
+                with pytest.raises(ValueError):
+                    home.location(rel)
+                with pytest.raises(JournalCorruptError):
+                    InstallationJournal(tmp_path).decode('root/' + rel)
+            else:
+                assert home.location(rel) == str(tmp_path / rel)
+                assert InstallationJournal(tmp_path).decode('root/' + rel) == str(tmp_path / rel)

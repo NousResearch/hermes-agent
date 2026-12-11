@@ -97,7 +97,6 @@ def test_existing_lock(tmp_path: Path, holder: str) -> None:
     assert snapshot(tmp_path) == before
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX flock")
 def test_external_checkout_lease(tmp_path: Path) -> None:
     home = tmp_path / "home"
     stamp = home / "installs/checkout/inputs/.project-root"
@@ -114,7 +113,12 @@ def test_external_checkout_lease(tmp_path: Path) -> None:
     lock.touch()
     before = snapshot(tmp_path)
     inst = discover(home)
-    with child("import fcntl,sys;f=open(sys.argv[1],'rb');fcntl.flock(f,fcntl.LOCK_EX)", str(lock)):
+    # Last Windows checkout slot, not byte zero.
+    holder = (
+        "import msvcrt;f.seek((1<<20)+16);msvcrt.locking(f.fileno(),msvcrt.LK_NBLCK,1)"
+        if sys.platform == "win32" else "import fcntl;fcntl.flock(f,fcntl.LOCK_EX)"
+    )
+    with child("import sys;f=open(sys.argv[1],'r+b');" + holder, str(lock)):
         assert [p.paths for p in liveness.check(inst)] == [(str(lock),)]
     assert not liveness.check(inst)
     assert before == snapshot(tmp_path)

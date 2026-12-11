@@ -9,7 +9,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 
 from archives import DATA, unpack
-from dump import snapshot
+from dump import compare_modes, snapshot
 from masks import BACKUP, COLUMNS
 
 from hermes_upgrade import RELEASES
@@ -53,6 +53,9 @@ def _select(tree: dict, data: list[str], target: str) -> dict:
         relative = _relative(path)
         if not any(PurePosixPath(relative).full_match(pattern) for pattern in data):
             continue
+        # Drop unsupported modes on BOTH sides before sorting backup multisets.
+        if not compare_modes():
+            entry = {k: v for k, v in entry.items() if k != 'mode'}
         if target in BACKUP.targets and BACKUP.pattern.fullmatch(path):
             backups[path.rsplit(".", 1)[0]].append(entry)
         else:

@@ -5,6 +5,7 @@ from contextlib import closing
 from itertools import pairwise
 
 import pytest
+from dump import compare_modes
 from harness import assert_matches, compare, pairs, stage
 
 from hermes_upgrade import RELEASES
@@ -92,10 +93,11 @@ def test_backup_names_only(tmp_path):
     renamed = backup.rename(folder / "config.yaml.good.20261212-120000")
     data = ["backups/config/*"]
     assert_matches(home, SEED, target, data=data)
-    mode = renamed.stat().st_mode
-    renamed.chmod(mode ^ 0o100)
-    assert compare(home, SEED, target, data=data)
-    renamed.chmod(mode)
+    if compare_modes():
+        mode = renamed.stat().st_mode
+        renamed.chmod(mode ^ 0o100)
+        assert compare(home, SEED, target, data=data)
+        renamed.chmod(mode)
     renamed.write_bytes(b"corrupt")
     assert compare(home, SEED, target, data=data)
 

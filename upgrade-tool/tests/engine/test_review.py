@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from driver import Reporter
+from driver import Reporter, require
 
 from hermes_upgrade.engine.api import Migration, Step, StepContext
 from hermes_upgrade.engine.home import discover, readonly_views
@@ -122,20 +122,21 @@ def test_relocation(tmp_path: Path, point: str) -> None:
     assert not root.exists()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="requires POSIX symlinks")
 def test_link_targets(tmp_path: Path) -> None:
+    require(tmp_path, 'symlinks')
     root = tmp_path / "home"
     profile = root / "profiles/p"
     profile.mkdir(parents=True)
     (root / ".env").write_text("before")
     (profile / ".env").symlink_to("../../.env")
+    (root / 'absolute').symlink_to(root / '.env')
     (root / "dir").mkdir()
-    (root / "linked").symlink_to("dir")
+    (root / "linked").symlink_to("dir", target_is_directory=True)
     (root / "dangling").symlink_to("linked/new")
 
     def apply(c: StepContext) -> None:
         h = c.homes[1]
-        assert h.writable(".env") == c.root.writable(".env")
+        assert h.writable(".env") == c.root.writable(".env") == c.root.writable('absolute')
         h.write_text(".env", "after")
         assert c.root.read_text(".env") == h.read_text(".env") == "after"
         assert not c.root.exists("dangling")

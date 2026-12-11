@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from driver import ONE, TWO, Reporter
+from driver import ONE, TWO, Reporter, supports
 
 from hermes_upgrade.engine.api import Migration, Owed, Step, VerificationError
 from hermes_upgrade.engine.home import discover
@@ -29,7 +29,7 @@ def original(tmp_path):
     (root / 'gone').write_bytes(b'deleted')
     (root / 'tree/sub').mkdir(parents=True)
     (root / 'tree/sub/leaf').touch()
-    if os.name != 'nt':
+    if supports(root, 'symlinks'):
         (root / 'real').write_text('target')
         (root / 'alias').symlink_to('real')
     with closing(sqlite3.connect(tmp_path / 'wal', autocommit=True)) as c:
@@ -80,7 +80,7 @@ def test_crash_matrix(original, tmp_path):
     assert (gold / 'new/sub/file').read_bytes() == b'created'
     assert (gold / 'after').read_bytes() == b'moved'
     assert not any((gold / n).exists() for n in ('before', 'tree', 'gone', 'db-wal', 'db-shm'))
-    if os.name != 'nt':
+    if (original / 'alias').is_symlink():
         assert (gold / 'alias').is_symlink() and (gold / 'real').read_bytes() == b'linked'
     assert (gold / 'profiles/z/note').read_bytes() == b'two\n'
     with closing(sqlite3.connect((gold / 'db').as_uri() + '?immutable=1', uri=True, autocommit=True)) as db:
@@ -212,7 +212,8 @@ def test_events(original):
     expected = [
         ('run_started', (3, 'a', 'd')), ('migration_started', (1, 3, 'a', 'b', 1)),
         ('step_started', (1, 1, 'one', 'root')), ('step_progress', (1, 1)),
-        ('step_finished', (1, 1), {'skipped': False}), ('committing', (8 + int(os.name != 'nt'),)),
+        ('step_finished', (1, 1), {'skipped': False}),
+        ('committing', (8 + int((original / 'alias').is_symlink()),)),
         ('migration_committed', (1, 3)), ('migration_started', (2, 3, 'b', 'c', 2)),
         ('step_started', (1, 2, 'two', 'root')), ('step_finished', (1, 2), {'skipped': False}),
         ('step_started', (2, 2, 'two', 'profile:z')), ('step_finished', (2, 2), {'skipped': True}),

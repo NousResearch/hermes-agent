@@ -5,8 +5,10 @@ import json
 import os
 import sqlite3
 import stat
+import tarfile
 from contextlib import closing
-from pathlib import Path
+from io import BytesIO
+from pathlib import Path, PurePosixPath
 
 
 # Adapted from the research builder inside/dump.py:13-74; portable paths and byte serialization.
@@ -35,6 +37,28 @@ def database(p: Path) -> dict:
             )
             tables[name] = {"count": len(rows), "rows": rows}
         return {"sqlite_master": master, "tables": tables}
+
+
+def compare_modes() -> bool:
+    """Win32 stat synthesizes POSIX bits. Never use them as a comparison oracle."""
+    return os.name != 'nt' and 'modes' not in os.environ.get('HERMES_UPGRADE_TEST_DISABLE', '').split(',')
+
+
+def stage_snapshot(home: Path, tar: bytes) -> dict:
+    """Verify extracted data, using tar modes only where the OS cannot reproduce them.
+
+    Stages contain only files and directories. Reject future links on this fallback
+    rather than silently accepting a tarfile substitution of a link by a file.
+    """
+    tree = snapshot(home)
+    if not compare_modes():
+        with tarfile.open(fileobj=BytesIO(tar), mode='r:') as archive:
+            for member in archive:
+                if not (member.isfile() or member.isdir()):
+                    raise ValueError(f'unsupported portable stage member: {member.name}')
+                path = PurePosixPath(member.name).relative_to('home').as_posix()
+                tree[path]['mode'] = oct(member.mode)
+    return tree
 
 
 def snapshot(home: Path) -> dict:

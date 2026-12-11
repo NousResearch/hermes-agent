@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from driver import Reporter
+from driver import Reporter, require, supports
 from test_datum_verification import apply_to
 
 from hermes_upgrade.engine import recovery, txn
@@ -22,17 +22,19 @@ def test_entries_and_locations(tmp_path):
     p = tmp_path / "old"
     p.mkdir()
     (p / "data").touch()
-    (p / "alias").symlink_to("data")
-    (tmp_path / "dangling").symlink_to("absent")
-    (tmp_path / "loop").symlink_to("loop")
-    (tmp_path / "hard").hardlink_to(p / "data")
+    links = supports(tmp_path, "symlinks")
+    if links:
+        (p / "alias").symlink_to("data")
+        (tmp_path / "dangling").symlink_to("absent")
+        (tmp_path / "loop").symlink_to("loop")
     (tmp_path / "equal").touch()
     with readonly_views(discover(tmp_path)) as (h,):
-        assert h.info("hard").ino == h.info("old/alias").ino != h.info("equal").ino
-        assert h.info("dangling", follow_symlinks=False).link_target == "absent"
-        assert h.info("dangling") is None
-        with pytest.raises(ValueError, match="loop"):
-            h.location("loop")
+        assert h.info("old/data").ino != h.info("equal").ino
+        if links:
+            assert h.info("dangling", follow_symlinks=False).link_target == "absent"
+            assert h.info("dangling") is None
+            with pytest.raises(ValueError, match="loop"):
+                h.location("loop")
         for bad in ["../out", ".upgrade/lock"]:
             with pytest.raises(ValueError):
                 h.location(bad)
@@ -45,13 +47,26 @@ def test_entries_and_locations(tmp_path):
         h = c.home
         original = h.info("old/data")
         h.move("old", "new")
-        assert h.info("new/alias") == original
-        assert h.location("new/alias") == str(tmp_path / "new/data")
-        h.writable("new/alias")
+        name = "new/alias" if links else "new/data"
+        assert h.info(name) == original
+        assert h.location(name) == str(tmp_path / "new/data")
+        h.writable(name)
         assert h.info("new/data").ino != original.ino
-        assert h.location("new/alias") == str(tmp_path / "new/data")
+        assert h.location(name) == str(tmp_path / "new/data")
         h.create("implicit/file")
         assert h.info("implicit").kind == "dir" and h.info("implicit").ino is None
+
+    apply_to(tmp_path, apply)
+
+
+def test_hardlink_identity(tmp_path):
+    require(tmp_path, "hardlinks")
+    (tmp_path / "data").touch()
+    (tmp_path / "hard").hardlink_to(tmp_path / "data")
+
+    def apply(c):
+        h = c.home
+        assert h.info("hard").ino == h.info("data").ino
         h.remove("hard")
         assert h.info("hard") is None
 
@@ -133,8 +148,8 @@ def test_notice_rows(tmp_path):
         )
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_mode_only_drift(tmp_path):
+    require(tmp_path, 'modes')
     p = tmp_path / ".env"
     p.touch(mode=0o644)
     apply_to(tmp_path, lambda c: c.home.writable(".env").chmod(0o600))
@@ -163,8 +178,8 @@ def test_fk_same_row_same_parent(tmp_path):
         apply_to(tmp_path, lambda c: c.home.store("db").execute("update c set b=2"))
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_insecure_workspace(tmp_path):
+    require(tmp_path, 'modes')
     work = tmp_path / ".upgrade"
     work.mkdir()
     work.chmod(0o755)
@@ -174,23 +189,33 @@ def test_insecure_workspace(tmp_path):
 
 
 def bundle(c):
-    c.home.writable(".env").chmod(0o600)
+    staged = c.home.writable(".env")
+    staged.write_bytes(b"updated")
+    modes = supports(staged.parent, "modes")
+    if modes:
+        staged.chmod(0o600)
     c.home.mkdir("implicit/empty", mode=0o750)
     c.home.copy_text("src", "implicit/empty/bad.json", encoding="utf-8-sig", newline="\n")
     db = c.home.store("cron/executions.db")
     assert db.execute("pragma journal_mode=wal").fetchone() == ("wal",)
     db.executescript("pragma user_version=9; create table executions(id integer primary key);")
     c.home.chmod("cron/executions.db", 0o640)
-    c.home.chmod("src", 0o600)
-    c.home.chmod("", 0o750)
+    if modes:
+        c.home.chmod("src", 0o600)
+        c.home.chmod("", 0o750)
+    else:
+        # Windows chmod is a no-op. Keep seven real interruption points in
+        # both directions, including the last two operations of the bundle.
+        c.home.create("first").write_bytes(b"first")
+        c.home.create("last").write_bytes(b"last")
     c.owe("row", "first add 7")
 
 
 def seed(root):
     (root / ".env").write_bytes(b"sensitive-data")
-    (root / ".env").chmod(0o644)
     (root / "src").write_bytes(b"bad\r\n")
-    if os.name != "nt":
+    if supports(root, 'modes'):
+        (root / ".env").chmod(0o644)
         root.chmod(0o700)
         (root / "src").chmod(0o644)
 
@@ -202,9 +227,18 @@ def invoke_crash(root, command, cut, when):
     assert result.returncode == 70, result.stderr
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def assert_restored(root):
+    assert (root / '.env').read_bytes() == b'sensitive-data'
+    assert (root / 'src').read_bytes() == b'bad\r\n'
+    assert not any((root / n).exists() for n in ('implicit', 'cron', 'first', 'last'))
+    if supports(root, 'modes'):
+        assert (root / '.env').stat().st_mode & 0o777 == 0o644
+        assert root.stat().st_mode & 0o777 == 0o700
+        assert (root / 'src').stat().st_mode & 0o777 == 0o644
+
+
 @pytest.mark.parametrize("undo", [False, True])
-@pytest.mark.parametrize("cut", range(7))  # five renames and two metadata operations
+@pytest.mark.parametrize("cut", range(7))  # five renames and two chmods (two creates without modes)
 @pytest.mark.parametrize("when", ["before", "after"])
 def test_rename_boundaries(tmp_path, undo, cut, when):
     seed(tmp_path)
@@ -215,14 +249,19 @@ def test_rename_boundaries(tmp_path, undo, cut, when):
     reporter = Reporter()
     result = recover(installation, reporter=reporter)
     if not undo:
-        assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
-        assert (tmp_path / "implicit/empty").stat().st_mode & 0o777 == 0o750
+        assert (tmp_path / '.env').read_bytes() == b'updated'
         assert (tmp_path / "implicit/empty/bad.json").read_bytes() == b"bad\n"
-        assert tmp_path.stat().st_mode & 0o777 == 0o750
-        assert (tmp_path / "src").stat().st_mode & 0o777 == 0o600
         store = tmp_path / "cron/executions.db"
         assert list(store.parent.iterdir()) == [store]
-        assert store.stat().st_mode & 0o777 == 0o640
+        if supports(tmp_path, 'modes'):
+            assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
+            assert (tmp_path / "implicit/empty").stat().st_mode & 0o777 == 0o750
+            assert tmp_path.stat().st_mode & 0o777 == 0o750
+            assert (tmp_path / "src").stat().st_mode & 0o777 == 0o600
+            assert store.stat().st_mode & 0o777 == 0o640
+        else:
+            assert (tmp_path / 'first').read_bytes() == b'first'
+            assert (tmp_path / 'last').read_bytes() == b'last'
         assert store.read_bytes()[18:20] == b"\x02\x02"  # WAL read and write versions
         with closing(sqlite3.connect(store.as_uri() + "?immutable=1", uri=True)) as db:
             assert db.execute("pragma user_version").fetchone() == (9,)
@@ -232,32 +271,27 @@ def test_rename_boundaries(tmp_path, undo, cut, when):
         rollback(installation, reporter=Reporter())
     else:
         assert result.owed == ()
-    assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o644
-    assert not (tmp_path / "implicit").exists() and not (tmp_path / "cron").exists()
-    assert tmp_path.stat().st_mode & 0o777 == 0o700
-    assert (tmp_path / "src").stat().st_mode & 0o777 == 0o644
+    assert_restored(tmp_path)
     assert b"sensitive-data" not in (tmp_path / ".upgrade/journal.jsonl").read_bytes()
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 @pytest.mark.parametrize("when", ["before", "after"])
 @pytest.mark.parametrize("cut", [5, 6])
-def test_abandon_chmod(tmp_path, when, cut):
+def test_abandon_final_operations(tmp_path, when, cut):
     seed(tmp_path)
     invoke_crash(tmp_path, "commit", cut, when)
     recover(discover(tmp_path), rollback=True, reporter=Reporter())
-    assert tmp_path.stat().st_mode & 0o777 == 0o700
-    assert (tmp_path / "src").stat().st_mode & 0o777 == 0o644
-    assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o644
-    assert not (tmp_path / "implicit").exists() and not (tmp_path / "cron").exists()
+    assert_restored(tmp_path)
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
-def test_replay_rejects_staged_chmod(tmp_path):
+def test_replay_rejects_staged_drift(tmp_path):
     seed(tmp_path)
     invoke_crash(tmp_path, "commit", 0, "before")
     op = InstallationJournal(tmp_path).records[-1]["data"]["operations"][0]
-    Path(op["stage"]).chmod(0o644)
+    if supports(tmp_path, 'modes'):
+        Path(op["stage"]).chmod(0o644)
+    else:
+        Path(op["stage"]).write_bytes(b'tampered')
     with pytest.raises(txn.UpgradeError, match="staged content changed"):
         recover(discover(tmp_path), reporter=Reporter())
 
@@ -283,7 +317,6 @@ def test_legacy_intent(tmp_path):
     assert recover(discover(tmp_path), reporter=Reporter()).owed is None
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 def test_copy_is_private_on_open(tmp_path, monkeypatch):
     src = tmp_path / "secret"
     src.touch(mode=0o600)
@@ -304,12 +337,16 @@ def test_copy_is_private_on_open(tmp_path, monkeypatch):
         fsx.copy_file(src, dst)
     finally:
         os.umask(old)
-    assert seen == [0o600] and dst.read_bytes() == src.read_bytes()
+    assert dst.read_bytes() == src.read_bytes()
+    if supports(tmp_path, 'modes'):
+        assert seen == [0o600]
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
 @pytest.mark.parametrize("slot", ["stage", "backup", "probe", "external"])
 def test_workspace_ancestors(tmp_path, slot):
+    require(tmp_path, 'modes')
+    if slot == 'external':
+        require(tmp_path, 'symlinks')
     root = tmp_path / "home"
     root.mkdir()
     if slot in ("stage", "backup", "external"):
@@ -332,21 +369,26 @@ def test_workspace_ancestors(tmp_path, slot):
     assert broad.stat().st_mode & 0o777 == 0o755
 
 
-@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks and permissions")
 def test_readonly_location_and_denials(tmp_path):
+    links = supports(tmp_path, 'symlinks')
+    modes = supports(tmp_path, 'modes')
     root = tmp_path / "old"
     home = root / "profiles/p"
     home.mkdir(parents=True)
-    (root / "current").symlink_to("profiles/p")
-    (home / "outside").symlink_to(tmp_path / "external")
+    if links:
+        (root / "current").symlink_to("profiles/p", target_is_directory=True)
+        (home / "outside").symlink_to(tmp_path / "external", target_is_directory=True)
     renamed = tmp_path / "new"
     root.rename(renamed)
     with readonly_views(discover(renamed)) as (h, profile):
-        assert h.location("current") == profile.location() == str(renamed / "profiles/p")
-        assert profile.location("outside/absent") == str(tmp_path / "external/absent")
+        assert h.location("profiles/p") == profile.location() == str(renamed / "profiles/p")
+        if links:
+            assert h.location("current") == profile.location()
+            assert profile.location("outside/absent") == str(tmp_path / "external/absent")
         info = profile.info()
-        assert info.uid == os.geteuid() and info.owned_by_effective_user is True
-        if os.geteuid() != 0:
+        if modes:
+            assert info.uid == os.geteuid() and info.owned_by_effective_user is True
+        if modes and os.geteuid() != 0:
             inaccessible = renamed / "profiles/p"
             inaccessible.chmod(0)
             try:
@@ -359,10 +401,13 @@ def test_readonly_location_and_denials(tmp_path):
 
 def test_mkdir_collisions(tmp_path):
     (tmp_path / "file").touch()
-    (tmp_path / "link").symlink_to("absent")
+    names = ['file']
+    if supports(tmp_path, 'symlinks'):
+        (tmp_path / "link").symlink_to("absent")
+        names.append('link')
 
     def apply(c):
-        for name in ("file", "link"):
+        for name in names:
             with pytest.raises(FileExistsError):
                 c.home.mkdir(name, exist_ok=True)
         with pytest.raises(NotADirectoryError):

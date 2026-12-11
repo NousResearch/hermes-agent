@@ -124,7 +124,8 @@ class InstallationJournal(Journal):
             parts.insert(0, anchor.removeprefix('profile:'))
         else:
             raise JournalCorruptError(f'unknown journal path anchor: {anchor}')
-        if any(n in ('', '.', '..') or Path(n).name != n or Path(n).drive for n in parts):
+        if any(n in ('', '.', '..') or Path(n).name != n or Path(n).drive
+               or (os.name == 'nt' and os.path.isreserved(n)) for n in parts):
             raise JournalCorruptError(f'invalid journal path: {name}')
         return str(base.joinpath(*parts))
 

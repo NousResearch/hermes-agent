@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from archives import DATA, unpack
-from dump import canonical, snapshot
+from dump import canonical, stage_snapshot
 
 from hermes_upgrade import RELEASES
 
@@ -29,7 +29,7 @@ def test_integrity(tmp_path):
             assert len(tar) == info["tar_bytes"], path
             assert sha256(tar).hexdigest() == info["tar_sha256"], path
             with TemporaryDirectory(dir=tmp_path) as dest:
-                dump = canonical(snapshot(unpack(tar, Path(dest))))
+                dump = canonical(stage_snapshot(unpack(tar, Path(dest)), tar))
             assert len(dump) == info["snapshot_bytes"], path
             assert sha256(dump).hexdigest() == info["snapshot_sha256"], path
     assert not files

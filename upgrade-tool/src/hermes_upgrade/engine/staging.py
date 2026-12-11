@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
 from hermes_upgrade.engine.api import EntryInfo, UpgradeError, VerificationError
-from hermes_upgrade.engine.home import SIDECARS, Home, Installation
+from hermes_upgrade.engine.home import SIDECARS, Home, Installation, sidecar_size
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.lib.fsx import (
     copy_file,
@@ -318,7 +318,7 @@ class Overlay:
             for suffix in SIDECARS:
                 side = Path(f'{p}{suffix}')
                 q = self.lookup(side)
-                if q and q.exists():
+                if q is not None and sidecar_size(q) is not None:
                     copy_file(q, Path(f'{s}{suffix}'))
                     self.remove(side, home)
             self.stores.add(s)

@@ -56,7 +56,7 @@ def test_open_store(tmp_path: Path, mode: str) -> None:
         assert not Path(str(db) + "-shm").exists()
 
 
-@pytest.mark.skipif(sys.platform not in {"linux", "darwin"}, reason="native POSIX struct flock")
+@pytest.mark.skipif(sys.platform == "win32", reason="requires POSIX F_GETLK")
 def test_process_and_description_locks(tmp_path: Path) -> None:
     import fcntl
 
@@ -75,16 +75,18 @@ def test_process_and_description_locks(tmp_path: Path) -> None:
             for path, offset, length in [(p, first, 510), (Path(str(p) + "-shm"), 128, 1)]:
                 path.touch()
                 request = struct.pack("@hhqqi0q", fcntl.F_RDLCK, 0, offset, length, 0)
-                code = (
-                    f"import fcntl,sys;f=open(sys.argv[1],'rb');fcntl.fcntl(f,fcntl.F_OFD_SETLK,{request!r})"
-                )
+                # Linux UAPI asm-generic/fcntl.h: x86_64/aarch64 SETLK for OFD is 37.
+                # Standalone Python built with old headers can omit the name even on
+                # recent kernels. The probe itself only needs F_GETLK.
+                setlk = getattr(fcntl, "F_OFD_SETLK", 37)
+                code = f"import fcntl,sys;f=open(sys.argv[1],'rb');fcntl.fcntl(f,{setlk},{request!r})"
                 with child(code, str(path)), path.open("rb") as probe:
                     raw = stores.query(probe.fileno(), offset, length)
                     print("OFD", offset, raw)
                     assert raw == (fcntl.F_RDLCK, -1)
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink")
+@pytest.mark.usefixtures('symlinks')
 def test_shm_symlink(tmp_path: Path) -> None:
     db = tmp_path / "board.db"
     db.touch()
@@ -95,7 +97,7 @@ def test_shm_symlink(tmp_path: Path) -> None:
     before = snapshot(tmp_path)
     (problem,) = liveness.check(discover(tmp_path))
     assert problem.code == "liveness-inconclusive" and problem.paths == (str(shm),)
-    assert before == snapshot(tmp_path) and shm.readlink() == target
+    assert before == snapshot(tmp_path) and shm.resolve() == target.resolve()
 
 
 @pytest.mark.skipif(

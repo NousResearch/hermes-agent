@@ -73,10 +73,33 @@ def main():
             refusals['script_result'] = script_result
         result = agent.run_conversation('WORKER_INFERENCE')
         context = store.get_session(command['session_id'])
+        delegate = None
+        if command.get('run_delegate'):
+            from agent.subagents.spawn import _build_child_agent
+            child = _build_child_agent(
+                task_index=0, goal='CHILD_INFERENCE', context=None, toolsets=[],
+                model='worker-model', max_iterations=7, task_count=1, parent_agent=agent,
+                override_provider='custom', override_base_url=command['url'],
+                override_api_key='loopback-only', override_reasoning_effort='high')
+            try:
+                assert child.reasoning_config == {'enabled': True, 'effort': 'high'}
+                assert getattr(child, '_session_db_reserved', False) is not True
+                child_result = child.run_conversation('CHILD_INFERENCE')
+                child._session_db.flush_token_counts()
+                delegate = {'session_id': child.session_id,
+                            'failed': child_result.get('failed'),
+                            'result': child_result['final_response'],
+                            'failure': child._session_db.failure,
+                            'finished': child._session_db.finish(),
+                            'parent_before': context['model_config'],
+                            'parent_after': store.get_session(command['session_id'])['model_config']}
+            finally:
+                child._end_session_on_close = False
+                child.close()
         store.flush_token_counts()
         finished = store.finish()
         receipt = {'result': result['final_response'], 'failed': result.get('failed'),
-                   'context': context, 'finished': finished, 'opens': opens, 'fds': writable_fds(), 'refusals': refusals}
+                   'context': context, 'finished': finished, 'opens': opens, 'fds': writable_fds(), 'refusals': refusals, 'delegate': delegate}
         Path(command['receipt']).write_text(json.dumps(receipt, default=str))
     finally:
         agent._end_session_on_close = False  # session lifecycle belongs to the authority

@@ -415,11 +415,14 @@ def admit_durable_turn_lease(
         # Read the row only now: the previous holder may have created or deleted it while this
         # turn waited, so an answer from before admission can be stale either way.
         durable = _durable_session_exists(db, store, session_id)
-        if durable and getattr(agent, "_session_db_reserved", False) is not True:
+        # A managed worker's delegate row was minted by the owner (#141793) holding only its lineage
+        # marker; the child's first create is what merges its constructor config beside it.
+        owner_reserved = store is None and getattr(db, "reserved_session_id", None) == session_id
+        if durable and getattr(agent, "_session_db_reserved", False) is not True and not owner_reserved:
             # Row proven to exist — suppress the redundant create attempt. A missing row leaves
             # the flag alone: the flush heals a row deleted under a live agent (#123583). So does
             # an unknown one: the create is an upsert that never overwrites an existing row.
-            # A child reserved only its identity for transcript readers. Its first turn must
+            # A reserved child row (local or owner-minted) is excluded above: its first turn must
             # still persist constructor config (including lineage) and the completed prompt.
             agent._session_db_created = True
         # Reload only a transcript that may exist: callers may seed a fresh id in memory before its

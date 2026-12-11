@@ -959,7 +959,8 @@ def _collect_pre_llm_call_context(
     runaway plugin can't inflate every subsequent turn's prompt. Each
     ``{"action": "block", "message": ...}`` veto is appended to ``blocks`` (#57364); one
     without a message is ignored, as for ``pre_tool_call``. A veto with
-    ``store_prompt`` false appends False to ``retain`` so the typed text is not kept."""
+    ``store_prompt`` false appends False to ``retain`` so the stored prompt and
+    display metadata keep a marker instead of the typed text."""
     if getattr(agent, "_persist_disabled", False):
         return ""
     try:

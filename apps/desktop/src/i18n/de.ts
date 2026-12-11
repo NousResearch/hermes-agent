@@ -3001,6 +3001,8 @@ export const deOverrides = {
       debugShareViewLink: 'Link für Mitarbeitende',
       debugShareReference: 'Referenz-ID',
       debugShareFailed: 'Debug-Freigabe fehlgeschlagen',
+      debugShareBackendTooOld:
+        'Nicht gesendet: Das verbundene Hermes ist zu alt für die private Debug-Freigabe. Aktualisieren Sie Hermes auf diesem Rechner und versuchen Sie es erneut.',
       copyLink: 'Link kopieren',
       linkCopied: 'Link kopiert',
       copyId: 'ID kopieren',

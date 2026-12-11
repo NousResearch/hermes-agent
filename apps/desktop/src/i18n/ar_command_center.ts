@@ -189,6 +189,8 @@ export const arCommandCenter = {
       debugShareViewLink: 'رابط الموظفين',
       debugShareReference: 'المعرّف المرجعي',
       debugShareFailed: 'فشلت مشاركة التصحيح',
+      debugShareBackendTooOld:
+        'لم يُرسل: إصدار Hermes المتصل به هذا التطبيق قديم ولا يدعم مشاركة التصحيح الخاصة. حدّث Hermes على ذلك الجهاز ثم أعد المحاولة.',
       copyLink: 'نسخ الرابط',
       linkCopied: 'تم نسخ الرابط',
       copyId: 'نسخ المعرّف',

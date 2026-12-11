@@ -2592,6 +2592,8 @@ export const en: Translations = {
       debugShareViewLink: 'Staff link',
       debugShareReference: 'Reference ID',
       debugShareFailed: 'Debug share failed',
+      debugShareBackendTooOld:
+        'Not sent: the Hermes this app is connected to is too old for private debug sharing. Update Hermes where it runs, then try again.',
       copyLink: 'Copy link',
       linkCopied: 'Link copied',
       copyId: 'Copy ID',

@@ -2538,6 +2538,8 @@ export const zhOverrides = {
       debugShareViewLink: '员工链接',
       debugShareReference: '参考 ID',
       debugShareFailed: '调试分享失败',
+      debugShareBackendTooOld:
+        '未发送：此应用连接的 Hermes 版本过旧，不支持私密调试分享。请在该机器上更新 Hermes 后重试。',
       copyLink: '复制链接',
       linkCopied: '链接已复制',
       copyId: '复制 ID',

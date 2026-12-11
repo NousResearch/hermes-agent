@@ -1753,6 +1753,8 @@ export const jaOverrides = {
       debugShareViewLink: 'スタッフ用リンク',
       debugShareReference: '参照 ID',
       debugShareFailed: 'デバッグ共有に失敗しました',
+      debugShareBackendTooOld:
+        '送信されていません：接続先の Hermes が古いため、非公開のデバッグ共有に対応していません。そのマシンで Hermes を更新してから、もう一度お試しください。',
       copyLink: 'リンクをコピー',
       linkCopied: 'リンクをコピーしました',
       copyId: 'ID をコピー',

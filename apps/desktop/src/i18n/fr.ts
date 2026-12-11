@@ -3010,6 +3010,8 @@ export const frOverrides = {
       debugShareViewLink: 'Lien réservé à l’équipe',
       debugShareReference: 'Identifiant de référence',
       debugShareFailed: 'Échec du partage de débogage',
+      debugShareBackendTooOld:
+        'Non envoyé : le Hermes auquel cette app est connectée est trop ancien pour le partage de débogage privé. Mettez Hermes à jour sur cette machine, puis réessayez.',
       copyLink: 'Copier le lien',
       linkCopied: 'Lien copié',
       copyId: 'Copier l’identifiant',

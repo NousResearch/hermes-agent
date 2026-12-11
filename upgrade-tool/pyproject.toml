@@ -28,6 +28,7 @@ packages = ["src/hermes_upgrade"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests/golden"]
 addopts = "-ra --strict-markers"
 filterwarnings = ["error::DeprecationWarning", "error::PendingDeprecationWarning"]
 

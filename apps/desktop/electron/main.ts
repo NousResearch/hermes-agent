@@ -16027,7 +16027,13 @@ ipcMain.on('hermes:quick-entry:ack', (event, payload) => {
 // Primary renderer → main → quick window: gateway connection state + the
 // recent-session list for the target picker. Cached so a quick window spawned
 // AFTER the last push still boots from truth instead of "disconnected".
-ipcMain.on('hermes:quick-entry:state', (_event, payload) => {
+ipcMain.on('hermes:quick-entry:state', (event, payload) => {
+  // Only the primary renderer owns this truth — the quick window runs the full
+  // app graph, so an unguarded handler lets any window overwrite the cache.
+  if (!mainWindow || event.sender !== mainWindow.webContents) {
+    return
+  }
+
   quickEntryLastState = payload ?? null
 
   if (quickEntryWindow && !quickEntryWindow.isDestroyed()) {

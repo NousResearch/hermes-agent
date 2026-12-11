@@ -30,6 +30,17 @@ const localSkin = ipcRenderer.sendSync('hermes:skin:local')
 // a preference set in another window or in this machine's Webapp paints at once.
 const uiPreferencesSnapshot = ipcRenderer.sendSync('hermes:ui-preferences:snapshot')
 
+// The quick window's state push can land before its React tree subscribes:
+// main replays the cached payload on `did-finish-load`, which fires ahead of
+// the dynamic import that mounts the app, and `onState` below is a bare
+// listener with no buffer of its own. Keep the last payload here so a late
+// subscriber still boots from truth instead of "Not connected".
+let quickEntryStateCache: unknown = null
+
+ipcRenderer.on('hermes:quick-entry:state', (_event, payload) => {
+  quickEntryStateCache = payload ?? null
+})
+
 contextBridge.exposeInMainWorld('hermesDesktop', {
   glassSupported: translucencySupport?.glass === true,
   translucencySupported: translucencySupport?.translucency === true,
@@ -264,6 +275,13 @@ contextBridge.exposeInMainWorld('hermesDesktop', {
     onState: callback => {
       const listener = (_event, payload) => callback(payload)
       ipcRenderer.on('hermes:quick-entry:state', listener)
+
+      // Subscribe first, then replay: a push that arrived before this
+      // subscription — the `did-finish-load` replay, typically — is delivered
+      // instead of dropped.
+      if (quickEntryStateCache) {
+        callback(quickEntryStateCache)
+      }
 
       return () => ipcRenderer.removeListener('hermes:quick-entry:state', listener)
     },

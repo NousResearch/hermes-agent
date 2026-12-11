@@ -1,0 +1,24 @@
+name: brightspace-hermes-bridge
+title: Brightspace Hermes Bridge
+repo: https://github.com/ruoyouz/brightspace-hermes-bridge
+sha: ef60495724ed8a68ecba28772d62fb28800b3f69
+version: "0.3.0"
+description: Read Brightspace courses, grades, and deadlines and download coursework through Hermes Browser Use.
+maintainer: ruoyouz
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+    - brightspace_courses
+    - brightspace_coursework
+    - brightspace_content
+    - brightspace_files
+    - brightspace_people
+    - brightspace_submissions
+    - brightspace_session
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - BRIGHTSPACE_BASE_URL

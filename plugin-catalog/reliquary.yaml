@@ -1,0 +1,43 @@
+name: reliquary
+title: Reliquary
+repo: https://github.com/Lokee86/reliquary-hermes
+sha: 56d5970fe96fcdf79fed79c909aeca5396e552d8
+version: "0.3.6"
+description: "Local, inspectable long-term memory with source provenance, Memory Context retrieval, dedicated RELs for persistent agents, active PHY recall, opt-in Ego context, and a relationship graph. Disclosure — on Linux and macOS this package ships four CI-built, attested native hosts; Reliquary launches the matching executable and removes the other three from its installed plugin directory after authenticated startup. The local Rust process binds authenticated loopback HTTP and can keep running after a session for recovery. It reads and writes the selected REL files and stores copied sources and recovery data under the active profile. Opt-in Ego and private PHY Perception can write to the active PHY, and approved local create_memory requests can write to the authorized active PHY. Setup writes a profile-scoped host token into the profile .env through Hermes' secret writer and sets memory.provider and plugins.enabled in config.yaml. Processing and recall use the active Hermes profile's provider for general and structured completions, including from a background worker outside a chat turn. For embeddings the native host reads the Reliquary Switchboard config you select and its API key from the OS key store (shared by every profile of that OS user; an existing config may live outside the profile) and sends bounded queries and text for indexing directly to that config's embedding endpoint. Opt-in Perception decisions may call a separately configured endpoint. Provider calls can incur charges. Memory Context rewrites each model request, changing which Reliquary tools are offered and replacing its own earlier tool results, so those requests can lose the provider prompt cache (set RELIQUARY_HERMES_MEMORY_CONTEXT=0 for direct recall). Automatic conversation capture, project routing and the Desktop graph need Hermes core patches the repo ships but never applies (patches/hermes-168a923-copied-turn-attribution.patch, patches/hermes-v023-live-memory-attribution.patch, patches/hermes-104a7c4-hu08-history-export.patch, patches/hermes-45882968-plugin-rest-bytes.patch); on stock Hermes capture stays on hold. No telemetry or self-updater."
+maintainer: Lokee86
+tier: community
+category: memory
+requires_hermes: ">=0.23.4"
+docs_url: https://github.com/Lokee86/reliquary-hermes/tree/56d5970fe96fcdf79fed79c909aeca5396e552d8
+screenshots:
+  - https://raw.githubusercontent.com/Lokee86/reliquary-hermes/56d5970fe96fcdf79fed79c909aeca5396e552d8/assets/graph-overview.png
+readme: true
+platforms:
+  - windows
+  - linux
+  - macos
+attested_binaries:
+  - host/bundled/linux-x86_64/reliquary-hermes-host
+  - host/bundled/linux-arm64/reliquary-hermes-host
+  - host/bundled/macos-x86_64/reliquary-hermes-host
+  - host/bundled/macos-arm64/reliquary-hermes-host
+known_issues:
+  - Linux supports x86-64 and ARM64 with glibc 2.35 or newer. macOS supports Intel and Apple Silicon on macOS 15 or newer.
+  - To approve the new hook when upgrading, run hermes plugins update reliquary in a terminal.
+  - Reinstall after moving a pruned plugin checkout to a different OS or CPU. Hermes may report the pruned executable paths as local edits on update.
+  - On Windows, install the matching attested host or build it with scripts/build-native.ps1 before running Hermes memory setup.
+  - Semantic processing and recall require a protected Switchboard configuration selected for the profile. Restart the native host after changing the embedding route or credentials.
+  - Stock Desktop supports browsing. Graph bytes, setup, and writes depend on the Desktop SDK and native admission. The web dashboard supports setup and writes.
+  - Automatic chat capture requires trusted history and completed-turn attribution. Capture stays on hold on stock Hermes v0.23.4 and v0.23.5. Project routing requires trusted project attribution.
+  - Mixed REL and PHY recall after rewind can withhold the result if a selected PHY Memory cites a removed turn.
+  - Reliquary is unavailable during Codex App Server turns. Standard Hermes Codex Responses supports Reliquary.
+  - Imported Memories without accepted source provenance may appear in the dashboard while production recall refuses them.
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - on_session_delete
+    - pre_llm_call
+  provides_middleware:
+    - llm_execution
+    - tool_execution
+  requires_env: []

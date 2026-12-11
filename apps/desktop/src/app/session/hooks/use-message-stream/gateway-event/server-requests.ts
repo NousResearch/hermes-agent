@@ -1,9 +1,11 @@
-import { JSON_RPC_INTERNAL_ERROR, type SetupBeat } from '@hermes/shared'
+import type { SetupBeat } from '@hermes/shared'
 
+import { $apiRequestScope } from '@/api/client'
 import {
   hasLivePreviewSurface,
   requestPopoutPreviewAct,
-  requestPopoutPreviewRead
+  requestPopoutPreviewRead,
+  requestPopoutPreviewVault
 } from '@/app/chat/right-rail/preview-popout-bridge'
 import { readActivePreview } from '@/app/chat/right-rail/preview-reader'
 import {
@@ -13,8 +15,10 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
+import { abortPluginRequest, runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
+import { hostHas } from '@/lib/host-capabilities'
 import type { PreviewActAction } from '@/lib/preview-act/act-in-page'
 import type { TourAction, TourStep } from '@/lib/tour'
 import { type AppearanceValues, applyAppearance, THEME_MODES } from '@/store/appearance-apply'
@@ -22,8 +26,8 @@ import { type ClarifyRequest, normalizeQuestions, setClarifyRequest } from '@/st
 import type { ScopedServerRequest } from '@/store/gateway'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import type { PreviewOwner } from '@/store/preview-ownership'
+import { normalizeProfileKey } from '@/store/profile'
 import {
-  receiveApprovalRequest,
   setSecretRequest,
   setSudoRequest,
   setVaultCodeRequest,
@@ -43,7 +47,15 @@ import { parkThemePick } from '@/store/theme-pick'
 import { requestScrollToBottom } from '@/store/thread-scroll'
 import { $toursEnabled } from '@/store/tours'
 
-import type { GatewayEventDeps } from './types'
+import { approval } from './approval-request'
+import { DEVICE_REQUEST_HANDLERS } from './device-requests'
+import {
+  declineIfSessionStopped,
+  type Handler,
+  markNeedsInput,
+  type ServerRequestContext,
+  str
+} from './server-request-context'
 
 /** The preview engine, loaded on demand so ~25KB of page-injectable source stays
  *  off the boot path (dev: a fresh copy per action so edits reach the guest — see
@@ -60,7 +72,10 @@ const loadPreviewEngine = () => {
     .then(mod => mod.actOnActivePreview as Awaited<ReturnType<typeof stable>>['actOnActivePreview'])
 }
 
-const str = (v: unknown): string => (typeof v === 'string' ? v : '')
+// This module owns short-lived bindings shared across open/evaluate/close
+// requests. Keep its module instance stable even in dev HMR; the page script
+// itself remains request data and is never cached here.
+const loadPreviewVault = () => import('@/app/chat/right-rail/preview-vault')
 
 /** Whose preview tabs a scoped agent request may see: the requesting
  *  runtime's stored id plus the tabs that runtime opened before the id bound,
@@ -83,20 +98,6 @@ const num = (v: unknown): number | undefined => (typeof v === 'number' ? v : und
 /** Answer a string-valued request with a JSON-encoded result ('' = nothing / unavailable). */
 const answerValue = (request: ScopedServerRequest, result: unknown) =>
   request.respond({ value: result ? JSON.stringify(result) : '' })
-
-export interface ServerRequestContext {
-  deps: Pick<
-    GatewayEventDeps,
-    'activeSessionIdRef' | 'sessionInterrupted' | 'sessionStateByRuntimeIdRef' | 'updateSessionState' | 'upsertToolCall'
-  >
-  request: ScopedServerRequest
-  /** The session the request names ('' when unscoped). */
-  sessionId: string
-  /** The named session is the one on screen. */
-  isActiveSession: boolean
-}
-
-type Handler = (ctx: ServerRequestContext) => void
 
 type PreviewSessionRoute = 'ignore' | 'retry' | 'run'
 
@@ -260,32 +261,6 @@ export function previewSessionRoute({
   return replayed && !activeSessionId ? 'retry' : 'ignore'
 }
 
-const markNeedsInput = (ctx: ServerRequestContext) => {
-  if (ctx.sessionId) {
-    ctx.deps.updateSessionState(ctx.sessionId, state => ({ ...state, needsInput: true }))
-  }
-}
-
-/**
- * A blocking-input card must not park for a session whose runtime is already
- * interrupted — the user hit Stop, or `removeSession` marked the doomed runtime
- * interrupted before it deletes the row. A frame still in flight would otherwise
- * re-create an overlay (and native notification) for a turn that is gone
- * (#75587). Answer it rather than drop it: the backend blocks on this frame, and
- * an error reply is the same "unanswered" its own `request.cancel` produces, so
- * the tool returns now instead of waiting out its deadline. Sessionless requests
- * (app-level Bot Screen install) are never gated.
- */
-const declineIfSessionStopped = (ctx: ServerRequestContext): boolean => {
-  if (!ctx.sessionId || !ctx.deps.sessionInterrupted(ctx.sessionId)) {
-    return false
-  }
-
-  ctx.request.fail(JSON_RPC_INTERNAL_ERROR, 'session interrupted')
-
-  return true
-}
-
 const notifyInput = (ctx: ServerRequestContext, body: string) => {
   if (!ctx.request.replayed) {
     dispatchNativeNotification({
@@ -376,53 +351,6 @@ const clarify: Handler = ctx => {
     requestId: request.id,
     sessionId: sessionId || null
   })
-}
-
-const approval: Handler = ctx => {
-  const { request, sessionId } = ctx
-  const p = request.params
-  const command = str(p.command)
-  const description = str(p.description) || 'dangerous command'
-
-  if (declineIfSessionStopped(ctx)) {
-    return
-  }
-
-  rememberServerRequest(request)
-  void receiveApprovalRequest(null, {
-    // false only when the backend forbids a permanent allow; it omits the field otherwise.
-    allowPermanent: p.allow_permanent !== false,
-    choices: Array.isArray(p.choices)
-      ? p.choices.filter((choice): choice is string => typeof choice === 'string')
-      : undefined,
-    command,
-    description,
-    // The approval queue's own id — `approval.pending` / `approval.received` / `approval.respond` key on it.
-    requestId: str(p.request_id) || undefined,
-    serverRequestId: request.id,
-    sessionId: sessionId || null,
-    smartDenied: p.smart_denied === true
-  }).catch(() => undefined)
-  markNeedsInput(ctx)
-
-  if (!request.replayed) {
-    dispatchNativeNotification({
-      actions: [
-        {
-          id: str(p.request_id) ? `approve:${str(p.request_id)}` : 'approve',
-          text: translateNow('notifications.native.approveAction')
-        },
-        {
-          id: str(p.request_id) ? `reject:${str(p.request_id)}` : 'reject',
-          text: translateNow('notifications.native.rejectAction')
-        }
-      ],
-      body: command || description,
-      kind: 'approval',
-      sessionId: sessionId || null,
-      title: translateNow('notifications.native.approvalTitle')
-    })
-  }
 }
 
 const sudo: Handler = ctx => {
@@ -528,10 +456,13 @@ const previewRead: Handler = ({ request, sessionId }) => {
   const opts = { count: num(request.params.count), start: num(request.params.start) }
   const owner = previewOwnerFor(sessionId)
 
+  // A browser host has no pop-out and no readable surface to forward to, so
+  // asking would only wait out the pop-out timeout before the same answer.
   void (async () => {
-    const result = hasLivePreviewSurface(owner)
-      ? await readActivePreview(opts, owner)
-      : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
+    const result =
+      hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
+        ? await readActivePreview(opts, owner)
+        : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
 
     answerValue(request, result)
   })()
@@ -544,6 +475,116 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   // offer, don't hijack). Window ownership is settled by WINDOW_OWNED_REQUESTS
   // before this runs, so a refusal here reaches the tool instead of stalling it.
   const p = request.params
+
+  if (str(p.action) === 'vault') {
+    const vault = p.vault && typeof p.vault === 'object' ? (p.vault as Record<string, unknown>) : {}
+    const operation = str(vault.operation)
+    const target = str(vault.target)
+    const expression = str(vault.expression)
+    const signal = trackPreviewTyping(request.id)
+
+    const isSessionActive = () => {
+      const storedIdForRuntimeId = (runtimeId: string) =>
+        deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId ?? undefined
+
+      return requestNamesActiveSession({
+        activeSessionId: deps.activeSessionIdRef.current,
+        sessionId,
+        storedIdForRuntimeId
+      })
+    }
+
+    const watch = sessionId
+      ? setInterval(() => {
+          if (deps.sessionInterrupted(sessionId)) {
+            abortPreviewTyping(request.id, 'interrupted')
+          }
+        }, 50)
+      : undefined
+
+    const scope = { connectionId: request.connectionId ?? null, profile: request.profile, sessionId }
+    const owner = previewOwnerFor(sessionId)
+
+    // After pop-out the live document lives in the Browser window; this window
+    // still owns the session gate. Forward the binding op there (mirroring the
+    // non-vault act path below) and answer with the pop-out's result. No pop-out
+    // answering (null) falls through to the local binding map, which keeps the
+    // legacy behaviour for a pane docked in this window (#150283 pop-out vault).
+    const forwardVault = (operation: string) =>
+      hasLivePreviewSurface(owner)
+        ? null
+        : requestPopoutPreviewVault({ expression, operation, owner, scope, target }, owner, signal)
+
+    void loadPreviewVault()
+      .then(async mod => {
+        // Close is cleanup and must remain available after the request was
+        // withdrawn; it only drops the opaque renderer binding.
+        if (operation === 'close') {
+          return (await forwardVault('close')) ?? mod.closePreviewVaultBinding({ ...scope, target })
+        }
+
+        // A cancelled or stopped request may settle while the lazy module is
+        // loading. Never let that delayed load reach the guest page.
+        if (signal.aborted || (sessionId && deps.sessionInterrupted(sessionId))) {
+          return { error: 'The preview vault action was interrupted.', success: false as const }
+        }
+
+        if (operation === 'open') {
+          if (!isSessionActive()) {
+            return { error: 'The session changed before the preview vault action.', success: false as const }
+          }
+
+          return (await forwardVault('open')) ?? mod.openPreviewVaultBinding(scope, owner)
+        }
+
+        if (operation === 'evaluate') {
+          // The local binding re-checks isSessionActive itself; the forwarded
+          // path cannot, so gate here before reaching across to the pop-out.
+          if (!hasLivePreviewSurface(owner)) {
+            if (!isSessionActive()) {
+              return { error: 'The session changed before the preview vault action.', success: false as const }
+            }
+
+            const forwarded = await forwardVault('evaluate')
+
+            if (forwarded) {
+              return forwarded
+            }
+          }
+
+          return mod.evaluatePreviewVaultBinding({
+            ...scope,
+            expression,
+            isSessionActive,
+            signal,
+            target
+          })
+        }
+
+        return { error: 'The preview vault operation is invalid.', success: false as const }
+      })
+      .then(
+        result => {
+          if ('decline' in result) {
+            request.decline?.('This window does not own the preview vault target.')
+
+            return
+          }
+
+          answerValue(request, result)
+        },
+        () => answerValue(request, { error: 'The preview vault request failed.', success: false })
+      )
+      .finally(() => {
+        if (watch !== undefined) {
+          clearInterval(watch)
+        }
+
+        releasePreviewTyping(request.id, signal)
+      })
+
+    return
+  }
 
   if (!isActiveSession) {
     answerValue(request, {
@@ -617,7 +658,21 @@ const previewAct: Handler = ({ deps, isActiveSession, request, sessionId }) => {
   })()
 }
 
+/** read_window_below's `{error, platform}` answer on a browser host: the
+ *  agent relays it instead of retrying a call that can never succeed. */
+const BROWSER_WINDOW_READ_REFUSAL = {
+  error:
+    'read_window_below needs the Hermes desktop app: this session is in a browser tab, which cannot see the OS windows around it.',
+  platform: 'browser'
+}
+
 const windowRead: Handler = ({ request }) => {
+  if (!hostHas('osWindowEnumeration')) {
+    answerValue(request, BROWSER_WINDOW_READ_REFUSAL)
+
+    return
+  }
+
   // read_window_below tool: main owns native window enumeration. Empty =
   // unavailable (older shell without the handler, Wayland, …) — without an
   // answer the tool would stall its full 30s deadline.
@@ -765,11 +820,75 @@ const setupBeat: Handler = ctx => {
   notifyInput(ctx, question)
 }
 
+// ── plugin.request ──────────────────────────────────────────────────────────
+
+/** A plugin's Python half asking its own desktop half (`ctx.request_client` →
+ *  `ctx.onRequest`). The plugin decides whether this window is the place to
+ *  act (`windowShowsSession`, `request.decline()`); a window without the
+ *  plugin's handler answers `ok: false` at once rather than leaving the tool
+ *  waiting out its deadline. */
+const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
+  const p = request.params
+  const pluginId = str(p.plugin)
+  const name = str(p.name)
+
+  if (!pluginId || !name) {
+    request.respond({ error: 'plugin.request needs a plugin and a name.', ok: false })
+
+    return
+  }
+
+  // windowHostsSession's rule (the primary view or an open session tile), and only for a chat of the
+  // (connection, profile) this window's REST calls go to ($apiRequestScope, which follows the active
+  // gateway): the handler's `ctx.rest` talks to that one, so a background profile's chat with a same-id
+  // tile must never act on the foreground profile's data.
+  const profile = normalizeProfileKey(request.profile)
+  const owner = `${request.connectionId ?? ''}|${profile}`
+  const restOwner = (scope = $apiRequestScope.get()) => `${scope.connectionId ?? ''}|${normalizeProfileKey(scope.profile)}`
+  const inWindowScope = owner === restOwner()
+
+  const windowShowsSession =
+    inWindowScope &&
+    (isActiveSession ||
+      $sessionTiles
+        .get()
+        .some(tile => tile.runtimeId === sessionId && normalizeProfileKey(tile.ownerProfile ?? profile) === profile))
+
+  const outcome = runPluginRequest(pluginId, name, request.id, {
+    payload: p.payload ?? null,
+    sessionId,
+    windowServesProfile: inWindowScope,
+    windowShowsSession
+  })
+
+  // The scope is checked once, here: a window that switches profile or gateway while the handler
+  // works aborts it, so a late `ctx.rest` write never lands on the newly selected owner.
+  const stopWatchingOwner = inWindowScope
+    ? $apiRequestScope.listen(scope => {
+        if (restOwner(scope) !== owner) {
+          abortPluginRequest(request.id)
+        }
+      })
+    : () => {}
+
+  void outcome.then(outcome => {
+    stopWatchingOwner()
+
+    if (outcome.kind === 'decline') {
+      declineNotShown(request)
+    } else {
+      request.respond(outcome.result)
+    }
+  })
+}
+
 /** Method → handler. Every `ServerRequestMap` key the desktop answers. */
 export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
+  ...DEVICE_REQUEST_HANDLERS,
   approval,
   clarify,
   'display.install.sudo': displayInstallSudo,
+  'plugin.request': pluginRequest,
   'preview.act': previewAct,
   'preview.read': previewRead,
   secret,

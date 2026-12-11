@@ -17,7 +17,8 @@ from fastapi import APIRouter, FastAPI, HTTPException, WebSocket, WebSocketDisco
 
 from agent.interrupt_scope import InterruptScope, bind_interrupt_scope
 from hermes_cli.active_sessions import ActiveSessionRegistryError, active_session_registry_snapshot
-from hermes_cli.pty_session import RegistryFull
+from hermes_cli.backend_retirement import retirement
+from hermes_cli.pty_session import RegistryFull, terminal_admission
 from hermes_cli.web_deps import LateState, late
 from hermes_cli.web_server_chat import (
     _build_sidecar_url, _close_stalled_pty_input, _get_console_executor, _legacy_pump, _pty_fail, _ws_auth_ok,
@@ -128,8 +129,8 @@ _CONSOLE_OUTPUT_LIMIT = 50000
 def _execute_console_line(
     engine: Any, line: str, *, confirmed: bool, profile: Optional[str], scope: Optional[InterruptScope] = None,
 ) -> Any:
-    # _profile_scope swaps process-global skill module paths; keep it inside
-    # the worker thread and never hold it across awaits.
+    # _profile_scope holds a process-wide lock; keep it inside the worker
+    # thread and never hold it across awaits.
     with _profile_scope(profile), bind_interrupt_scope(scope):
         return engine.execute(line, confirmed=confirmed)
 
@@ -273,11 +274,28 @@ async def console_ws(ws: WebSocket) -> None:
     command_generation = 0
 
     async def run_command(line: str, *, confirmed: bool, command_id: int) -> None:
+        nonlocal active_task
+        # A command is work a retiring backend must wait for (or refuse), like an agent turn.
+        if retirement.acquire():
+            return await run_admitted_command(line, confirmed=confirmed, command_id=command_id)
+        if command_id == command_generation:
+            active_task = None
+        await out.error_then_complete("Hermes is restarting; run the command again in a moment.", line, command_id,
+                                      "error")
+
+    async def run_admitted_command(line: str, *, confirmed: bool, command_id: int) -> None:
         nonlocal active_task, pending_confirmation, command_generation
         scope = InterruptScope()
-        worker = _get_console_executor().submit(
-            _execute_console_line, engine, line, confirmed=confirmed, profile=profile, scope=scope,
-        )
+        try:
+            worker = _get_console_executor().submit(
+                _execute_console_line, engine, line, confirmed=confirmed, profile=profile, scope=scope,
+            )
+        except BaseException:
+            retirement.release()
+            raise
+        # The worker thread, not this waiter, owns the admission: a timed-out or cancelled command
+        # whose thread is still running keeps a retiring backend waiting until the thread ends.
+        worker.add_done_callback(lambda _worker: retirement.release())
         try:
             result = await _wait_for_console_worker(worker)
         except asyncio.CancelledError:
@@ -290,7 +308,7 @@ async def console_ws(ws: WebSocket) -> None:
                 await out.error_then_complete(
                     "Command timed out. Hermes Console returned to the prompt.", line, command_id, "timeout",
                 )
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- any command failure ends at its prompt; traceback logged
             if command_id == command_generation:
                 pending_confirmation = None
                 _log.exception("console command failed")
@@ -554,8 +572,9 @@ async def pty_ws(ws: WebSocket) -> None:
     if attach_token is None:
         # Legacy path: 1:1 socket<->PTY, killed on disconnect.
         try:
-            bridge = _spawn()
-        except PtyUnavailableError as exc:
+            with terminal_admission():  # this socket is already counted; only the spawn needs fencing
+                bridge = _spawn()
+        except (PtyUnavailableError, RegistryFull) as exc:
             await _pty_fail(ws, exc)
             return
         except (FileNotFoundError, OSError) as exc:
@@ -651,6 +670,21 @@ def _authority_for_ticket_home(authority, home: str):
 async def gateway_ws(ws: WebSocket) -> None:
     if not await _close_unless_sidecar_allowed(ws, allow_internal=True, socket=GATEWAY_SOCKET):
         return
+    relay = getattr(ws.app.state, "session_relay", None)
+    if relay is not None:
+        # Standalone process with dashboard.sessions=gateway: the gateway runs every turn
+        # (``web_server_session_relay``), except on a host where no gateway runs and none may be
+        # started from here: there this process stays the owner, as on main. Profile-bound Webapp
+        # tickets are routed by the relay to the ticket's profile gateway (refusing cross-profile
+        # ``?profile=`` mismatches with 4403, and allowing local fallback only for the launch home).
+        await relay.relay(ws, getattr(ws, "_hermes_auth_identity", None), getattr(ws, "_hermes_ws_subprotocol", None),
+                          local=lambda: _gateway_ws_in_process(ws))
+        return
+    await _gateway_ws_in_process(ws)
+
+
+async def _gateway_ws_in_process(ws: WebSocket) -> None:
+    """Main's path: the in-process dispatcher (or this process's composed authority) answers the socket."""
     from hermes_cli.mcp_startup import start_deferred_mcp_discovery_now
     from tui_gateway.ws import handle_ws
 
@@ -675,7 +709,13 @@ async def gateway_ws(ws: WebSocket) -> None:
         # every profile), so its socket may select any served sibling too.
         identity = {**identity, 'profile_scope': 'host'}
     ticket_home = getattr(ws, "_hermes_ticket_profile_home", None)
-    if ticket_home and authority is not None and identity is not None:
+    served = authority
+    if ticket_home and authority is None:
+        # Only the gateway mints a profile-bound ticket, and it unbinds its authority while the
+        # listener stops: serving the launch profile now would answer the tab for the wrong one.
+        await ws.close(code=1013)
+        return
+    if ticket_home and identity is not None:
         # A Webapp tab's ticket names its profile (``webapp.issue_gateway_ticket``): bind the socket
         # to that home's authority, as a native ticket does (``gateway/run_api.py``), so a request
         # that names no profile is answered for the tab's profile, not the launch profile.
@@ -685,12 +725,20 @@ async def gateway_ws(ws: WebSocket) -> None:
             return
         ws.scope['hermes.session_authority'] = served
         identity = {**identity, 'profile_id': served.profile_id, 'instance_id': served.instance_id}
-    await handle_ws(
-        ws,
-        auth_identity=identity,
-        operator=True,  # The dashboard upgrade gate above has verified this operator.
-        subprotocol=getattr(ws, "_hermes_ws_subprotocol", None),
-    )
+    # The socket runs in the served profile's scope, as a native ticket's does (``gateway/run_api.py``):
+    # legacy handlers (billing, usage, subscription) read that profile's secrets with no scope of
+    # their own, and a multiplexed gateway refuses an unscoped read.
+    profile_scope = contextlib.nullcontext()
+    if served is not None:
+        from gateway.session_authorities import owner_scope
+        profile_scope = owner_scope(served)
+    with profile_scope:
+        await handle_ws(
+            ws,
+            auth_identity=identity,
+            operator=True,  # The dashboard upgrade gate above has verified this operator.
+            subprotocol=getattr(ws, "_hermes_ws_subprotocol", None),
+        )
 
 
 # --- /api/pub + /api/events: the PTY-side tui_gateway.entry opens /api/pub

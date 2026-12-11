@@ -5,6 +5,7 @@ reload / targeted unload unwind registries in reverse order. Mixed into :class:`
 from __future__ import annotations
 
 import logging
+import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Set, Union
@@ -42,6 +43,9 @@ class PluginRegistration:
     # A ``transform_llm_output`` registration that must see the reply before the user does
     # (``register_hook(..., hold_stream=True)``; read by ``PluginDispatchMixin.holds_stream``).
     hold_stream: bool = False
+    # Staged change applied only once the plugin's load succeeded (``_publish_staged_registrations``); a failed
+    # or timed-out load disposes the handle first, so the change is never applied.
+    publish: Optional[Callable[[], Any]] = None
     _disposed: bool = field(default=False, init=False, repr=False)
     _on_dispose: Optional[Callable[[PluginRegistration], None]] = field(default=None, init=False, repr=False)
 
@@ -63,6 +67,9 @@ class PluginRegistration:
 
 
 class PluginLedgerMixin:
+    _hooks: dict[str, list[Callable]]
+    _hook_owners: dict[tuple[str, int], str]
+
     def _track_registration(
         self, manifest: PluginManifest, kind: str, key: str, release: Callable[[], None], *,
         persistent: bool = False,
@@ -95,6 +102,31 @@ class PluginLedgerMixin:
             finalize=finalize,
         )
         return self._track_registration(manifest, kind, name, lease.dispose)
+
+    def _track_context_reference(
+        self, manifest: PluginManifest, provider: Any, register: Callable[..., Any],
+    ) -> PluginRegistration:
+        """Claim ``provider.prefix`` in the process-wide context-reference table and record the claim. The table
+        keeps the provider when the plugin unloads, so the same plugin on the same manager loading again (a
+        reload) holds the prefix with no live claim: its new provider is staged and published on load success.
+        A live claim (a second registration in the same load), another plugin or another manager is refused."""
+        prefix, plugin_key = provider.prefix.lower().strip(), manifest_key(manifest)
+        reclaim = not any(r.active and r.kind == "context_reference" and r.key == prefix
+                          for r in self._ownership_ledger.get(plugin_key, ()))
+        publish = register(provider, owner=(plugin_key, weakref.ref(self)), reclaim=reclaim)
+        registration = self._track_registration(manifest, "context_reference", prefix, lambda: None)
+        registration.publish = publish
+        return registration
+
+    @staticmethod
+    def _publish_staged_registrations(ctx: Any) -> None:
+        """Apply the staged changes of a plugin load that succeeded: only the ones this load's ``ctx`` made.
+        Neither an offset into ``_registration_order`` (an earlier registration disposed mid-load shortens it)
+        nor the plugin's whole ledger (a timed-out load's worker can stage into it late) is safe."""
+        for registration in ctx._staged:
+            if registration.active and registration.publish is not None:
+                registration.publish()
+        ctx._staged.clear()  # a provider that keeps its ctx must not keep the provider it replaced
 
     def _active_persistent(self) -> list[PluginRegistration]:
         """Live persistent registrations across every plugin in the ownership ledger."""
@@ -137,6 +169,8 @@ class PluginLedgerMixin:
         self._remove_identity(callbacks, callback)
         if not callbacks:
             mapping.pop(key, None)
+        if mapping is self._hooks and not any(cb is callback for cb in callbacks):
+            self._hook_owners.pop((key, id(callback)), None)
 
     def _restore_mapping(self, mapping: dict[str, Any], key: str, current: Any, previous: Optional[Any]) -> bool:
         """Restore a manager-local mapping only when *current* is still present."""
@@ -198,7 +232,7 @@ class PluginLedgerMixin:
         if hook_source is None:
             return context.register_hook(hook_name, callback, hold_stream=hold_stream)
         owned = any(loaded.enabled and _hook_source_of(loaded.manifest.name, loaded.module) == hook_source
-                    for loaded in self._plugins.values())
+                    for loaded in list(self._plugins.values()))
         handle = (context._track("hook", hook_name, lambda: None) if owned
                   else context.register_hook(hook_name, callback, hold_stream=hold_stream))
         self._memory_hook_registrations.setdefault(hook_source, []).append(handle)
@@ -224,8 +258,9 @@ class PluginLedgerMixin:
         return manifest_key(plugin) if isinstance(plugin, PluginManifest) else str(plugin)
 
     def unload(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
-        """Unload registrations while excluding discovery/deferred loading."""
-        with self._discovery_lock, _plugin_home_scope(self.home_path):
+        """Unload registrations while excluding discovery/deferred loading. Unloading stops plugin work, so it still
+        runs once no profile name leads to the directory (``owner_home`` refuses then), under the directory."""
+        with self._discovery_lock, _plugin_home_scope(self._name_leading_here() or self.home_path):
             return self._unload_scoped(plugin)
 
     def _unload_scoped(self, plugin: str | PluginManifest | LoadedPlugin | None = None) -> bool:
@@ -270,10 +305,11 @@ class PluginLedgerMixin:
         from gateway.platform_registry import platform_registry
         for platform_name in tuple(self._plugin_platform_names):
             platform_registry.unregister(platform_name)
+        platform_registry.forget_failed_loads(self.scope_key)
         # Ledger-owned tool names are excluded: their handles already restored the previous entry, and blanket
         # deregistration would remove what the ledger just restored.
         ledger_tool_names = {r.key for r in registrations if r.kind == "tool"}
-        preledger_tools = tuple(n for n in self._plugin_tool_names if n not in ledger_tool_names)
+        preledger_tools = tuple(n for n in list(self._plugin_tool_names) if n not in ledger_tool_names)
         if preledger_tools:
             try:
                 from tools.registry import registry as tool_registry
@@ -290,7 +326,7 @@ class PluginLedgerMixin:
         carryover_ids = {id(r) for r in self._persistent_carryover}
         self._persistent_carryover.extend(r for r in self._active_persistent() if id(r) not in carryover_ids)
         for container in (
-            self._ownership_ledger, self._plugins, self._hooks, self._middleware,
+            self._ownership_ledger, self._plugins, self._hooks, self._hook_owners, self._middleware,
             self._plugin_tool_names, self._plugin_platform_names, self._cli_commands,
             self._plugin_commands, self._plugin_skills, self._automation_blueprints, self._portable_mcp_servers,
             self._portable_mcp_server_plugins, self._aux_tasks, self._system_prompt_sections, self._approval_transports,

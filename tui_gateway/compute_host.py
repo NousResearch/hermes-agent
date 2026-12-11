@@ -24,6 +24,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Collection
 
+from agent.deadline import poll_until
+from hermes_cli.config_backend import ConfigBackendUnavailable
 from tui_gateway.host_supervisor import MUTATOR_ROUTE_TABLE, _build_sha
 
 
@@ -102,11 +104,12 @@ class ComputeHost:
     def close(self) -> None:
         self._closed.set()
         self._executor.shutdown(wait=False, cancel_futures=True)
-        # Every caller hard-exits next (os._exit skips atexit): a foreground command still
-        # running in its own process group would outlive the host.
+        # Every caller exits next: a foreground command still running in its own process group
+        # would outlive the host. The hard kill (no TERM grace, 0.5 s budget) keeps a
+        # SIGTERM-ignoring command from spending the flush reserve below.
         with contextlib.suppress(Exception):
-            from tools.environments.base import kill_live_foreground_processes
-            kill_live_foreground_processes()
+            from terminal_backends.environment_foreground import kill_live_foreground_processes
+            kill_live_foreground_processes(now=True)
         # ...and the opt-in shared-metrics rows that atexit hook would have written (bounded).
         from hermes_cli.observability.shared_metrics_process import flush_before_hard_exit
         flush_before_hard_exit()
@@ -122,13 +125,7 @@ class ComputeHost:
         """
         self._closed.set()
         budget = max(0.0, wait)
-        deadline = time.monotonic() + budget - min(_FLUSH_RESERVE_SECS, budget / 2.0)
-        while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0 or not self._live_turns():
-                break
-            # Bounded by ``remaining``: a flat sleep would eat the reserve it protects.
-            time.sleep(min(0.05, remaining))
+        poll_until(lambda: not self._live_turns(), budget - min(_FLUSH_RESERVE_SECS, budget / 2.0), 0.05)
         with self._turn_futures_lock:
             live_sids = {sid for f, sid in self._turn_futures.items() if sid and not f.done()}
         self.flush_all_sessions(reason=reason, skip_sids=live_sids)
@@ -186,7 +183,7 @@ class ComputeHost:
         try:
             from tui_gateway import server
             body(server, sid, request_id)
-        except Exception as exc:
+        except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- the frame's one reply (the outage is a SystemExit)
             if on_error is not None:
                 on_error(sid)
             self._reply(error_kind, sid, request_id, **error_extra, message=str(exc))
@@ -216,7 +213,7 @@ class ComputeHost:
                 self._reply("respond.error", sid, request_id, message=error)
                 return
             from tui_gateway import server_requests
-            if isinstance(params.get("lock"), dict):
+            if isinstance(params, dict) and isinstance(params.get("lock"), dict):
                 response = server._methods["clarify.lock"](request_id, params["lock"])
             elif isinstance(cancel := params.get("cancel"), dict):
                 withdrawn = server_requests.cancel(sid, str(cancel.get("reason") or "resolved"), method=str(cancel["method"]))
@@ -255,6 +252,7 @@ class ComputeHost:
                     self._reply("turn.error", sid, request_id, message="session busy")
                     return
                 session.update(running=True, _turn_cancel_requested=False, last_active=time.time())
+                session.pop("_notif_turn_claim", None)
                 server._start_inflight_turn(session, inflight)
                 turn_started_at = time.time()
             self._reply("turn.started", sid, request_id, started_ns=now_ns())
@@ -291,7 +289,7 @@ class ComputeHost:
             self._reply(
                 "turn.end", sid, request_id, **meta, interrupted=interrupted, ended_ns=now_ns(),
                 session_info=session_info, session_info_emitted=True)
-        except Exception as exc:
+        except (Exception, ConfigBackendUnavailable) as exc:  # health: allow BLE001 -- the turn's one reply (the outage is a SystemExit)
             with contextlib.suppress(Exception):
                 from tui_gateway import server
                 session = server._sessions.get(sid)
@@ -346,14 +344,14 @@ class ComputeHost:
         key = str(frame.get("session_key") or sid)
         history = frame.get("history") if isinstance(frame.get("history"), list) else []
         profile_home = str(frame.get("profile_home") or "")
-        session_db = home_token = secret_token = None
+        session_db = persistence = home_token = secret_token = None
         owns_db = False
         try:
             if profile_home:
                 from hermes_constants import set_hermes_home_override
                 from agent.secret_scope import build_profile_secret_scope, set_secret_scope
                 from hermes_cli.env_loader import hydrate_profile_secret_sources
-                from hermes_state_registry import acquire
+                from persistence_assembly import open_persistence, profile_scope
                 home_token = set_hermes_home_override(profile_home)
                 # External sources first (1Password / Bitwarden / secrets.command): this isolated
                 # turn process never ran the launch dotenv path for the routed profile, so without
@@ -365,8 +363,9 @@ class ComputeHost:
                     build_profile_secret_scope(Path(profile_home)), profile_home=profile_home)
                 # DEDICATED handle — ours only until _make_agent succeeds, then the agent owns
                 # it. A RAISING _make_agent is the one path where nothing takes it (``owns_db``).
-                session_db = acquire(Path(profile_home) / "state.db")
+                session_db = open_persistence(profile_scope(home=Path(profile_home)), eager=True)
                 owns_db = True
+                persistence = server._persistence_beside(session_db)
             agent = server._make_agent(
                 sid, key, session_id=key, model_override=frame.get("model_override"),
                 reasoning_config_override=frame.get("reasoning_config_override"),
@@ -375,14 +374,14 @@ class ComputeHost:
                 cwd_override=str(frame.get("cwd") or "") or None,
                 context_cwd_is_launch_artifact=bool(
                     frame.get("context_cwd_is_launch_artifact", False)),
-                session_db=session_db, auth_user_id=frame.get("auth_user_id"))
+                session_db=session_db, persistence=persistence, auth_user_id=frame.get("auth_user_id"))
             if server._transfer_db_to_agent(agent, session_db):
                 owns_db = False
         finally:
             if owns_db and session_db is not None:
                 with contextlib.suppress(Exception):
-                    from hermes_state_registry import release_or_close
-                    release_or_close(session_db)
+                    session_db.close()
+                server._release_persistence(persistence)
             if home_token is not None:
                 with contextlib.suppress(Exception):
                     from hermes_constants import reset_hermes_home_override

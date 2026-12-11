@@ -17,8 +17,8 @@ import {
 import { ProfileGlyph } from '@/components/ui/profile-glyph'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
+import { hostHas } from '@/lib/host-capabilities'
 import { Loader2 } from '@/lib/icons'
-import { isBrowserHostedDesktop } from '@/lib/platform'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { cn } from '@/lib/utils'
 import {
@@ -83,14 +83,14 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const roster = useStore($fleetRoster)
   const [createOpen, setCreateOpen] = useState(false)
   const [pendingRoute, setPendingRoute] = useState<null | string>(null)
-  const { dialog: localDeviceDialog, request: requestLocalDevice } = useLocalDeviceSwitch()
+  const { request: requestLocalDevice } = useLocalDeviceSwitch()
 
   useFleetRoster(multipleConnections)
   const unserved = useUnservedProfiles(profiles)
   // The Webapp always takes this dropdown in place of the rail's squares
   // (profile-switcher.tsx), so there it keeps the list fresh the same way and
   // carries the rail's right-click launch menu. Native Desktop's picker is main's.
-  const browserHost = isBrowserHostedDesktop()
+  const browserHost = !hostHas('profileRailSquares')
   useProfileRailRefreshOnActive(browserHost)
 
   // The `profile.create` hotkey bumps this request atom; the rail answers it
@@ -98,7 +98,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
   const createRequest = useStore($profileCreateRequest)
   const lastCreateRef = useRef(createRequest)
 
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     if (createRequest === lastCreateRef.current) {
       return
@@ -163,9 +163,7 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
 
     void requestLocalDevice({
       connectionId: agent.connectionId,
-      label: agent.connectionLabel,
-      profile: agent.profile,
-      replaceCenter: agent.profile === 'default'
+      label: agent.connectionLabel
     }).then(accepted => {
       setPendingRoute(current => (current === key ? null : current))
 
@@ -288,7 +286,6 @@ export function ProfileSwitcher({ compact = false }: { compact?: boolean }) {
         open={createOpen}
         profiles={profiles}
       />
-      {localDeviceDialog}
     </div>
   )
 }

@@ -31,3 +31,23 @@ export const SHIKI_HIGHLIGHT_SCOPE = `hermes-shiki-v1:${JSON.stringify({
   light: SHIKI_THEME.light,
   colorReplacements: SHIKI_COLOR_REPLACEMENTS
 })}`
+
+/**
+ * Stable identity for "no color replacements" so memo and cache-key deps do
+ * not churn on renders that omit the prop.
+ */
+export const SHIKI_NO_COLOR_REPLACEMENTS: Record<string, Record<string, string>> = {}
+
+/**
+ * Cache scope for one theme configuration. Part of the highlight-cache key: a
+ * block highlighted under a different theme is a different render.
+ *
+ * Deliberately dependency-free (no shiki import) so the viewport gate in the
+ * entry bundle computes the same key as the lazy shiki chunk.
+ */
+export function highlightScope(
+  theme: { dark: string; light: string },
+  colorReplacements: Record<string, Record<string, string>>
+): string {
+  return `${SHIKI_HIGHLIGHT_SCOPE}:${theme.dark}:${theme.light}:${JSON.stringify(colorReplacements)}`
+}

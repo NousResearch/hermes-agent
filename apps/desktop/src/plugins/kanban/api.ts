@@ -34,9 +34,9 @@ import type {
   BoardImportResult,
   BoardMeta,
   BoardsResponse,
+  KanbanAgentProject,
   KanbanBoard,
   KanbanProfile,
-  KanbanProject,
   KanbanTask,
   KanbanTaskDetail,
   OrchestrationSettings,
@@ -52,6 +52,32 @@ let os: null | PluginOs = null
 
 /** Selected board slug ('' = the server's current board). Persisted. */
 export const $boardSlug = atom<string>('')
+
+/** Pinned board slugs, in tab order, for the active connection. Persisted. */
+export const $pinnedBoards = atom<string[]>([])
+
+export function setBoardPinned(slug: string, pinned: boolean): void {
+  const current = $pinnedBoards.get()
+
+  if (current.includes(slug) !== pinned) {
+    $pinnedBoards.set(pinned ? [...current, slug] : current.filter(item => item !== slug))
+  }
+}
+
+/** Move `slug` into `target`'s position. */
+export function movePinnedBoard(slug: string, target: string): void {
+  const next = [...$pinnedBoards.get()]
+  const from = next.indexOf(slug)
+  const to = next.indexOf(target)
+
+  if (from < 0 || to < 0 || from === to) {
+    return
+  }
+
+  next.splice(from, 1)
+  next.splice(to, 0, slug)
+  $pinnedBoards.set(next)
+}
 
 /** Whether the "how this board works" intro was dismissed. Persisted. */
 export const $introDismissed = atom<boolean>(false)
@@ -70,6 +96,7 @@ const LOCAL_SCOPE = 'local'
 const KANBAN_KEY_ROOT = ['kanban'] as const
 
 const BOARD_SLUG_KEY = 'boardSlug'
+const PINNED_BOARDS_KEY = 'pinnedBoards'
 const INTRO_KEY = 'introDismissed'
 const LANES_KEY = 'lanesByProfile'
 const COLLAPSED_KEY = 'collapsedLanes'
@@ -167,27 +194,30 @@ function onEventsFrame(scope: string, slug: string, data: unknown, selectedSlug 
     eventCursorByBoard.set(cursorKey(scope, slug), frame.cursor)
   }
 
-  const events = frame?.events
+  // Heartbeats only renew worker liveness. The existing polls refresh that
+  // metadata; refetching every board and drawer per worker defeats their cadence.
+  // Advance the socket cursor above even when there is nothing to invalidate.
+  const events = frame?.events?.filter(event => event.kind !== 'heartbeat')
 
-  if (!events?.length) {
-    return
-  }
+  if (events?.length) {
+    void queryClient.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
+    // Any event can change a board's card count — keep the switcher badge honest.
+    void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
 
-  void queryClient.invalidateQueries({ queryKey: boardKeyPrefix(scope) })
-  // Any event can change a board's card count — keep the switcher badge honest.
-  void queryClient.invalidateQueries({ queryKey: boardsKey(scope) })
+    for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
+      void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
 
-  for (const taskId of new Set(events.map(event => event.task_id).filter(Boolean))) {
-    void queryClient.invalidateQueries({ queryKey: taskKey(scope, slug, taskId!) })
-
-    if (selectedSlug !== slug) {
-      void queryClient.invalidateQueries({ queryKey: taskKey(scope, selectedSlug, taskId!) })
+      if (selectedSlug !== slug) {
+        void queryClient.invalidateQueries({ queryKey: taskKey(scope, selectedSlug, taskId!) })
+      }
     }
   }
 
-  // Completion notification (after invalidation so notify failure
-  // never interferes with cache invalidation).
-  void onKanbanEventsFrame(slug, events).catch(() => undefined)
+  // Completion notification (after invalidation so notify failure never
+  // interferes with cache invalidation). It gets the heartbeats too: the first
+  // frame seeds its baseline, and a baseline fetched only when the first
+  // terminal event lands already includes that event, so it would never notify.
+  void onKanbanEventsFrame(slug, frame?.events).catch(() => undefined)
 }
 
 // A persisted, subscribable atom (the structural slice we need — avoids
@@ -306,13 +336,25 @@ export function bindApi(
   // The local connection keeps the BARE key (the bare-local rule of
   // lib/connection-scoped: byte-identical storage for single-backend users, and
   // the slug picked before per-connection keys existed survives the upgrade).
-  // Remotes are suffixed by registry id.
-  const slugStorageKey = () => {
+  // Remotes are suffixed by registry id. Pins follow the same rule: boards
+  // belong to a gateway, so each connection keeps its own tabs.
+  const scopedKey = (key: string) => {
     const scope = kanbanConnectionScope()
 
-    return scope === LOCAL_SCOPE ? BOARD_SLUG_KEY : `${BOARD_SLUG_KEY}.${scope}`
+    return scope === LOCAL_SCOPE ? key : `${key}.${scope}`
   }
 
+  const slugStorageKey = () => scopedKey(BOARD_SLUG_KEY)
+
+  const restorePins = () => {
+    const stored = storage.get<unknown>(scopedKey(PINNED_BOARDS_KEY), [])
+    const slugs = Array.isArray(stored) ? stored.filter((s): s is string => typeof s === 'string' && !!s) : []
+
+    $pinnedBoards.set([...new Set(slugs)])
+  }
+
+  restorePins()
+  unsubs.push($pinnedBoards.listen(pins => storage.set(scopedKey(PINNED_BOARDS_KEY), pins)))
   $boardSlug.set(storage.get(slugStorageKey(), ''))
   unsubs.push($boardSlug.listen(slug => storage.set(slugStorageKey(), slug)))
   open($boardSlug.get())
@@ -328,6 +370,7 @@ export function bindApi(
         return
       }
 
+      restorePins()
       const previous = $boardSlug.get()
       $boardSlug.set(storage.get(slugStorageKey(), ''))
 
@@ -403,7 +446,16 @@ export const fetchBoards = () => call<BoardsResponse>('/boards')
 export const fetchProfiles = () => call<{ profiles: KanbanProfile[] }>('/profiles')
 
 /** First-class Hermes projects, for scoping a board's default workspace. */
-export const fetchProjects = () => call<{ projects: KanbanProject[] }>('/projects')
+/** Every agent's projects, each tagged with its owning agent (boards are shared by all agents). */
+export async function fetchAgentProjects(): Promise<{ projects: KanbanAgentProject[] }> {
+  const { projects } = await call<{ projects: Array<Omit<KanbanAgentProject, 'profile'> & { profile?: string }> }>(
+    '/projects?all_agents=1'
+  )
+
+  // An older gateway ignores `all_agents` and lists the requesting agent's projects untagged:
+  // '' = that agent (no owner is recorded, as before).
+  return { projects: projects.map(project => ({ ...project, profile: project.profile ?? '' })) }
+}
 
 export const fetchOrchestration = () => call<OrchestrationSettings>('/orchestration')
 
@@ -456,8 +508,9 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
     })
   )
 
+// No `author`: the server names the person (verified login, else the gateway host's account).
 export const addComment = (id: string, body: string) =>
-  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { author: 'desktop', body } })
+  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { body } })
 
 export const reassignTask = (id: string, profile: string) =>
   nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))
@@ -467,10 +520,22 @@ export const reclaimTask = (id: string) => nudged(call(withBoard(`/tasks/${id}/r
 export const uploadAttachment = (id: string, upload: { filename: string; contentType?: string; bytes: ArrayBuffer }) =>
   call(withBoard(`/tasks/${id}/attachments`), { method: 'POST', upload })
 
-export const createBoard = (slug: string, name: string, projectId?: string) =>
+/** A board's project and the agent whose store holds it ('' / '' = no project). */
+export interface BoardProjectChoice {
+  id: string
+  profile: string
+}
+
+/** A board write's project fields: the owner only when known ('' = the requesting agent's). */
+export const projectFields = (project: BoardProjectChoice) => ({
+  project_id: project.id,
+  ...(project.id && project.profile ? { project_profile: project.profile } : {})
+})
+
+export const createBoard = (slug: string, name: string, project?: BoardProjectChoice) =>
   call<{ board: { slug: string } }>('/boards', {
     method: 'POST',
-    body: { slug, name, ...(projectId ? { project_id: projectId } : {}) }
+    body: { slug, name, ...(project?.id ? projectFields(project) : {}) }
   })
 
 /** Rough auxiliary-model estimate for a task (tokens + complexity). Makes a

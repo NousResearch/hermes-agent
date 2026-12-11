@@ -10,8 +10,10 @@
  */
 
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
+import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
-import type { ClientSessionState } from '@/app/types'
+import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
+import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
 import {
   branchGroupForUser,
@@ -22,13 +24,21 @@ import {
   hasUnresolvedToolCall,
   textPart
 } from '@/lib/chat-messages'
+import { readDesktopFileDataUrl } from '@/lib/desktop-fs'
+import type { ComposerAttachment } from '@/store/composer'
+import { serverOwnsComposerQueue } from '@/store/composer-queue'
 import type { ConfirmRequest } from '@/store/confirm'
 
+import { captureSubmissionDestination } from './submission-destination'
+import { uploadServerOwnedImage } from './upload-server-image'
 import {
   appendText,
+  isAdmittedFailedTurn,
   isFailedUserTurn,
   isSessionBusyError,
+  isSessionNotFoundError,
   isVisibleUserMessage,
+  readImageForRemoteAttach,
   visibleUserIndexAtOrdinal,
   visibleUserMessageIndices,
   visibleUserOrdinal,
@@ -262,6 +272,146 @@ export async function resolveDurableRowId(
 }
 
 /**
+ * Re-attach a source turn's original refs to its resubmitted prompt. File refs
+ * ride the wire text exactly as the composer sends them (`buildContextText`);
+ * image refs are staged separately so a persisted host path never reaches an
+ * admission that only accepts its own image cache.
+ */
+function retryWireText(text: string, refs: readonly string[] | undefined, hasImage: boolean): string {
+  return [refs?.join('\n'), text].filter(Boolean).join('\n\n') || (hasImage ? 'What do you see in this image?' : '')
+}
+
+/** Filesystem paths behind `@image:` refs. Inline previews (`blob:` / `data:`)
+ *  carry no source the gateway can stage and are left out. */
+function retryImagePaths(refs: readonly string[] | undefined): string[] {
+  const paths: string[] = []
+
+  for (const ref of refs ?? []) {
+    if (!ref.startsWith('@image:')) {
+      continue
+    }
+
+    const path = unquoteReferenceValue(ref.slice('@image:'.length).trim())
+
+    if (path && !/^(?:blob|data):/i.test(path)) {
+      paths.push(path)
+    }
+  }
+
+  return paths
+}
+
+/** Canonical admission takes server-cached image paths in `attachments` (the
+ *  authority refuses anything outside its image cache), so upload each original
+ *  image through the same HTTP staging path the composer uses. */
+async function uploadRetryImages(
+  requestGateway: RequestGateway,
+  sessionId: string,
+  storedSessionId: null | string | undefined,
+  paths: readonly string[]
+): Promise<{ mime: string; path: string }[]> {
+  if (!paths.length) {
+    return []
+  }
+
+  const destination = captureSubmissionDestination(storedSessionId ?? sessionId, requestGateway)
+  const owner =
+    typeof destination.owner === 'object' && destination.owner
+      ? {
+          connectionId: destination.owner.connectionId || undefined,
+          profile: destination.owner.targetProfile || destination.owner.profile || undefined
+        }
+      : typeof destination.owner === 'string'
+        ? { profile: destination.owner }
+        : undefined
+  const attachments: { mime: string; path: string }[] = []
+
+  for (const path of paths) {
+    const label = path.split(/[\\/]/).pop() || path
+    // A remote canonical owner stages bytes over HTTP: read through the session's
+    // own FS route (local bridge or `/api/fs/read-data-url`) instead of assuming
+    // this client can see the path.
+    const previewUrl = await readDesktopFileDataUrl(path, { owner, sessionId })
+    const attachment = { id: `retry-image:${path}`, kind: 'image', label, path, previewUrl } as ComposerAttachment
+    const staged = await uploadServerOwnedImage(attachment, destination, path, label, sessionId)
+
+    if (!staged.path || !staged.mime) {
+      throw new Error(`Could not attach ${label}`)
+    }
+
+    attachments.push({ mime: staged.mime, path: staged.path })
+  }
+
+  return attachments
+}
+
+/** Legacy `prompt.submit` has no `attachments` field: stage into the session's
+ *  pending-image queue instead, letting the directive text reference it. A
+ *  local path is tried first; a remote gateway needs the bytes uploaded. */
+async function stageLegacyImage(requestGateway: RequestGateway, sessionId: string, path: string): Promise<void> {
+  try {
+    const attached = await requestGateway<ImageAttachResponse>('image.attach', { path, session_id: sessionId })
+
+    if (attached?.attached) {
+      return
+    }
+  } catch (error) {
+    // Let the caller's withSessionNotFoundResume recover a stale runtime
+    // instead of masking it as an unreadable local file.
+    if (isSessionNotFoundError(error)) {
+      throw error
+    }
+
+    // A remote gateway cannot see a desktop-local path; upload bytes below.
+  }
+
+  const label = path.split(/[\\/]/).pop() || path
+  const payload = await readImageForRemoteAttach(path)
+
+  if (!payload) {
+    throw new Error(`Could not attach ${label}`)
+  }
+
+  const attached = await requestGateway<ImageAttachResponse>('image.attach_bytes', {
+    session_id: sessionId,
+    content_base64: payload.contentBase64,
+    filename: payload.filename
+  })
+
+  if (!attached?.attached) {
+    throw new Error(attached?.message || `Could not attach ${label}`)
+  }
+}
+
+/** Which canonical-only field a legacy contract rejected before its handler
+ *  ran (4000 extra="forbid"), or null for any other failure. */
+function rejectedPreAdmissionField(
+  error: unknown,
+  params: Record<string, unknown>
+): 'attachments' | 'confirm_deep_truncate' | 'submission_id' | null {
+  if (!(error instanceof JsonRpcGatewayError) || error.code !== 4000) {
+    return null
+  }
+
+  if ('submission_id' in params && error.message.startsWith('invalid params for prompt.submit: submission_id:')) {
+    return 'submission_id'
+  }
+
+  if ('attachments' in params && error.message.startsWith('invalid params for prompt.submit: attachments:')) {
+    return 'attachments'
+  }
+
+  if (
+    'confirm_deep_truncate' in params &&
+    error.message.startsWith('invalid params for prompt.submit: confirm_deep_truncate:')
+  ) {
+    return 'confirm_deep_truncate'
+  }
+
+  return null
+}
+
+/**
  * Rewind a turn: `prompt.submit` with an optional `truncate_before_user_ordinal`
  * / `truncate_before_message_id` / `truncate_before_row_id` (drops that user turn + everything after).
  * Idle rewinds submit directly; live/stuck turns interrupt first, and a raced
@@ -284,11 +434,51 @@ export async function runRewindSubmit(
   rebindRowIds?: readonly number[],
   // Omitted never means confirmed: restore/edit (explicit target) and a
   // confirmed deep regenerate pass true; tail regenerate passes false (#133716).
-  confirmDeepTruncate?: boolean
+  confirmDeepTruncate?: boolean,
+  submissionId?: string,
+  attachmentRefs?: readonly string[]
 ): Promise<SurvivorUserRowIds | undefined> {
   // Recovery may rebind the live id mid-flight; interrupt/submit must both
   // follow it rather than pinning the dead one.
   let liveSessionId = sessionId
+  // Refs are split: files stay in the wire text, images must never expose a
+  // persisted host path to admission. Canonical takes server-cached paths in
+  // `attachments`; legacy stages into its pending-image queue and references it
+  // inline. `legacyWire` also flips if a real legacy peer rejects the canonical
+  // fields at admission (version skew), so the retry matches its contract.
+  const allRefs = attachmentRefs ?? []
+  const fileRefs = allRefs.filter(ref => !ref.startsWith('@image:'))
+  const imagePaths = retryImagePaths(attachmentRefs)
+  const hasImages = allRefs.some(ref => ref.startsWith('@image:'))
+  let legacyWire = !serverOwnsComposerQueue(recovery?.storedSessionId ?? sessionId)
+  let canonicalImagesStaged = false
+  let legacyImagesStagedFor: string | null = null
+  let imageAttachments: { mime: string; path: string }[] = []
+
+  const stageImages = async (targetId: string) => {
+    if (legacyWire) {
+      if (legacyImagesStagedFor === targetId) {
+        return
+      }
+
+      for (const path of imagePaths) {
+        await stageLegacyImage(requestGateway, targetId, path)
+      }
+
+      // A recovered runtime is a different pending-image queue: staging once
+      // for the dead id would leave the retry's prompt without its images.
+      legacyImagesStagedFor = targetId
+
+      return
+    }
+
+    if (canonicalImagesStaged) {
+      return
+    }
+
+    imageAttachments = await uploadRetryImages(requestGateway, targetId, recovery?.storedSessionId, imagePaths)
+    canonicalImagesStaged = true
+  }
 
   // A truncation without a durable address is the #87059 shape: the gateway
   // fails it closed (4004) for any persisted session, so sending it can only
@@ -343,13 +533,31 @@ export async function runRewindSubmit(
     }
   }
 
-  const submitFor = (targetId: string) =>
-    requestGateway<PromptSubmitResult>(
-      'prompt.submit',
-      {
+  // Set once a backend rejected confirm_deep_truncate: the later sends of this submit (busy retries,
+  // a resumed runtime) leave it out instead of paying a rejected round trip each.
+  let deepConfirmUnsupported = false
+  // A legacy peer refuses `submission_id` at contract admission (4000, handler
+  // never ran). The retry drops it — and the canonical image fields with it.
+  let submissionIdUnsupported = false
+
+  const submitTo = async (targetId: string) => {
+    for (;;) {
+      // Staging precedes admission, so a stale runtime id fails here first and
+      // the surrounding withSessionNotFoundResume recovers before retrying.
+      await stageImages(targetId)
+
+      const textRefs = legacyWire ? allRefs : fileRefs
+      const params = {
         session_id: targetId,
-        text,
-        ...truncateSubmitParams(resolvedOrdinal, resolvedMessageId, resolvedRowId, confirmDeepTruncate),
+        ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
+        text: retryWireText(text, textRefs, hasImages),
+        ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
+        ...truncateSubmitParams(
+          resolvedOrdinal,
+          resolvedMessageId,
+          resolvedRowId,
+          confirmDeepTruncate && !deepConfirmUnsupported
+        ),
         // A first-turn rewind resolves to an empty transcript, which the
         // gateway additionally gates behind confirm_empty_truncate. In
         // resolved-row-id mode the tail-local ordinal was dropped (see
@@ -359,18 +567,43 @@ export async function runRewindSubmit(
         ...(resolvedOrdinal === undefined && (resolvedRowId !== undefined || truncateOrdinal === 0)
           ? { confirm_empty_truncate: true }
           : {}),
-        ...(rebindRowIds?.length
-          ? { rebind_survivor_row_ids: [...new Set(rebindRowIds.filter(Number.isInteger))] }
-          : {})
-      },
-      PROMPT_SUBMIT_REQUEST_TIMEOUT_MS
-    )
+        ...(rebindRowIds?.length ? { rebind_survivor_row_ids: [...new Set(rebindRowIds.filter(Number.isInteger))] } : {})
+      }
+
+      try {
+        return await requestGateway<PromptSubmitResult>('prompt.submit', params, PROMPT_SUBMIT_REQUEST_TIMEOUT_MS)
+      } catch (error) {
+        // Desktop and backend can update independently. A 4000 naming one of
+        // these fields is contract admission (the handler never ran), so the
+        // same prompt is safe to retry in the peer's own shape.
+        const rejected = rejectedPreAdmissionField(error, params)
+
+        if (rejected === 'submission_id') {
+          submissionIdUnsupported = true
+          legacyWire = true
+          continue
+        }
+
+        if (rejected === 'attachments') {
+          legacyWire = true
+          continue
+        }
+
+        if (rejected === 'confirm_deep_truncate') {
+          deepConfirmUnsupported = true
+          continue
+        }
+
+        throw error
+      }
+    }
+  }
 
   const submit = async () => {
     const { result, sessionId: usedId } = await withSessionNotFoundResume(
       liveSessionId,
       recovery?.storedSessionId,
-      submitFor,
+      submitTo,
       {
         requestGateway,
         onRecovered: recoveredId => {
@@ -542,7 +775,11 @@ export interface ReloadPlan {
   confirmDeepTruncate: boolean
   /** Original persisted text of the turn — the durable-row-id content key. */
   sourceText: string
+  /** New admission replacing a free-limit refusal, not another candidate answer. */
+  submissionId?: string
   text: string
+  /** The source user turn's `@file:` / `@image:` refs, resent with the prompt. */
+  attachmentRefs?: string[]
   truncateOrdinal: number | undefined
   truncateMessageId?: string
   truncateRowId?: number
@@ -563,8 +800,9 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   const userIndex = parentIndex - userBack
   const userMessage = messages[userIndex]
   const text = userMessage ? chatMessageText(userMessage).trim() : ''
+  const attachmentRefs = userMessage?.attachmentRefs ?? []
 
-  if (!userMessage || !text) {
+  if (!userMessage || (!text && !attachmentRefs.length)) {
     return null
   }
 
@@ -576,12 +814,21 @@ export function planReload(messages: ChatMessage[], parentId: null | string): nu
   // Failed turn: the user msg never reached the gateway, so any truncation
   // address would mis-aim (#86573/#86623) — resubmit plainly instead.
   const isFailedTurn = isFailedUserTurn(messages, userIndex)
+  // A stored prompt whose turn failed (free-plan refusal, rejected key, ...): the
+  // retry is a new admission that replaces it, not another candidate answer.
+  const replacesFailure =
+    targetAssistant?.errorSurface?.code === 'free_plan_limit' || isAdmittedFailedTurn(messages, userIndex)
 
   return {
     branchGroupId: targetAssistant?.branchGroupId ?? branchGroupForUser(userMessage),
     confirmDeepTruncate: false,
-    sourceText: text,
+    // Gateway history persists attachment refs inline before the prompt, while
+    // the hydrated bubble carries them in `attachmentRefs`. Rebuild that wire
+    // text so an attachment-only turn still has a durable content key.
+    sourceText: retryWireText(text, attachmentRefs, false),
+    ...(replacesFailure ? { submissionId: randomUuid() } : {}),
     text,
+    ...(attachmentRefs.length ? { attachmentRefs } : {}),
     truncateOrdinal: isFailedTurn ? undefined : visibleUserOrdinal(messages, userIndex),
     truncateMessageId: isFailedTurn ? undefined : userMessage.id,
     truncateRowId: isFailedTurn ? undefined : userMessage.rowId,
@@ -639,19 +886,32 @@ async function confirmIfDeepCut<P extends { truncateOrdinal: number | undefined 
 export function applyReloadOptimistic(state: ClientSessionState, plan: ReloadPlan): ClientSessionState {
   const nextUserIndex = state.messages.findIndex((m, i) => i > plan.userIndex && m.role === 'user')
   const end = nextUserIndex < 0 ? state.messages.length : nextUserIndex
+  // The rewind archives the refused user row and its error. The new prompt
+  // needs the SAME optimistic identity as the new wire submission; keeping
+  // the old rowId makes a refresh correctly see *two different* prompts.
+  const messages = state.messages.slice(0, plan.userIndex + 1)
+
+  if (plan.submissionId) {
+    messages[plan.userIndex] = {
+      ...messages[plan.userIndex],
+      id: `user-${plan.submissionId}`,
+      rowId: undefined,
+      submissionId: plan.submissionId
+    }
+  } else {
+    for (let i = plan.userIndex + 1; i < end; i++) {
+      const m = state.messages[i]
+      messages.push(m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m)
+    }
+  }
 
   return {
     ...state,
     awaitingResponse: true,
     busy: true,
     interrupted: false,
-    messages: [
-      ...state.messages.slice(0, plan.userIndex + 1),
-      ...state.messages
-        .slice(plan.userIndex + 1, end)
-        .map(m => (m.role === 'assistant' ? { ...m, branchGroupId: plan.branchGroupId, hidden: true } : m))
-    ],
-    pendingBranchGroup: plan.branchGroupId,
+    messages,
+    pendingBranchGroup: plan.submissionId ? null : plan.branchGroupId,
     sawAssistantPayload: false,
     // Arm the turn clock with the optimistic busy. The clock is what bounds
     // the no-payload settle gate's pre-start hold (#86795): an armed turn
@@ -821,8 +1081,9 @@ export function revalidateEditPlan<P extends EditPlan>(
  * Edit's plan step around the deep-cut confirm. Returns the plan and the transcript it is aimed at,
  * null when there is nothing to send (declined, nothing changed, or the confirm was answered after
  * the session switched away), or 'moved' when the edited turn moved during the confirm.
- * *answeredFor* is the transcript a 4033 confirm already covered: the re-run forces the deep cut
- * only while the transcript is still exactly that one.
+ * *answeredFor* is the transcript an earlier answer already covers (a 4033 re-run, or a stale-target
+ * retry whose refresh kept the same later turns): the deep cut is forced only while *planning* is
+ * still exactly that transcript.
  */
 export async function planEditAfterConfirm(opts: {
   answeredFor?: ChatMessage[]
@@ -851,8 +1112,7 @@ export async function planEditAfterConfirm(opts: {
 
 /**
  * A stale-target retry re-addresses the same turn after a history refresh. The user's deep-cut
- * answer covers the later turns they saw; if the refresh shows more, the retry goes unconfirmed and
- * the server gate decides.
+ * answer covers the later turns they saw; if the refresh shows more, the retry asks again.
  */
 export function retryKeepsDeepConfirm(
   plan: EditPlan & { confirmDeepTruncate: boolean },

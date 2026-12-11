@@ -16,7 +16,8 @@ import {
   sectionFieldEntries,
   setConfigField,
   setNested,
-  stripToolsetLabel
+  stripToolsetLabel,
+  voiceFieldVisible
 } from './helpers'
 
 describe('settings helpers', () => {
@@ -35,7 +36,7 @@ describe('settings helpers', () => {
     })
 
     it('treats built-in aliases and empty values as not external', () => {
-      for (const value of ['', 'builtin', 'built-in', 'Builtin', 'none', '  ', undefined, null, 7]) {
+      for (const value of ['', 'builtin', 'built-in', 'Builtin', 'none', 'Default', '  ', undefined, null, 7]) {
         expect(isExternalMemoryProvider(value)).toBe(false)
       }
     })
@@ -181,6 +182,17 @@ describe('settings helpers', () => {
   describe('enumOptionsFor — backend selector dropdowns', () => {
     const config: HermesConfigRecord = {}
 
+    it('keeps the managed Nous subscription selectable for TTS and STT', () => {
+      // The runtime routes ``nous`` through its OpenAI audio path, so it is a
+      // real selection even though it is not a native OpenAI provider name.
+      // Without it in the display list, switching away from Nous erased the
+      // option for good (the select could only show the current value).
+      expect(enumOptionsFor('tts.provider', 'edge', config)).toContain('nous')
+      expect(enumOptionsFor('stt.provider', 'local', config)).toContain('nous')
+      expect(enumOptionsFor('tts.provider', 'nous', config)).toContain('nous')
+      expect(enumOptionsFor('stt.provider', 'nous', config)).toContain('nous')
+    })
+
     it('narrows OpenAI TTS voice suggestions to what the selected model supports', () => {
       // gpt-4o-mini-tts (and unset/unknown models): full 13-voice set.
       const full = enumOptionsFor('tts.openai.voice', 'alloy', { tts: { openai: { model: 'gpt-4o-mini-tts' } } })
@@ -299,6 +311,35 @@ describe('settings helpers', () => {
       // deepinfra is a listed built-in: it appears once, as the native provider.
       expect(opts!.filter(o => o === 'deepinfra')).toHaveLength(1)
       expect(opts).toContain('myasr')
+    })
+  })
+
+  describe('voiceFieldVisible — managed Nous subscription', () => {
+    it('shows the openai TTS fields while Nous is selected', () => {
+      const config: HermesConfigRecord = {
+        tts: { provider: 'nous', openai: { model: 'gpt-4o-mini-tts', voice: 'alloy' }, edge: {} }
+      }
+
+      expect(voiceFieldVisible('tts.openai.model', config)).toBe(true)
+      expect(voiceFieldVisible('tts.openai.voice', config)).toBe(true)
+      expect(voiceFieldVisible('tts.edge.voice', config)).toBe(false)
+    })
+
+    it('shows the openai STT fields while Nous is selected', () => {
+      const config: HermesConfigRecord = {
+        stt: { enabled: true, provider: 'nous', openai: { model: 'whisper-1' }, local: {} }
+      }
+
+      expect(voiceFieldVisible('stt.openai.model', config)).toBe(true)
+      // The managed gateway has no OpenAI Realtime WebSocket.
+      expect(voiceFieldVisible('stt.openai.streaming_model', config)).toBe(false)
+      expect(voiceFieldVisible('stt.local.model', config)).toBe(false)
+    })
+
+    it('still hides every STT sub-field when Nous is selected but STT is off', () => {
+      const config: HermesConfigRecord = { stt: { enabled: false, provider: 'nous', openai: {} } }
+
+      expect(voiceFieldVisible('stt.openai.model', config)).toBe(false)
     })
   })
 

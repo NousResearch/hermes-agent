@@ -10,14 +10,17 @@ from __future__ import annotations
 
 import json
 import os
+from contextlib import ExitStack
 from pathlib import Path
 import subprocess
-import sys
 import time
 
 import pytest
 
+from hermes_cli.update_lock import _try_lock
 from tests.installation_launcher_fixture import publish_fixture_launcher
+from tests.scripts.desktop_update.windows_handoff_support import _log
+from tests.waiting import wait_until
 
 ROOT = Path(__file__).resolve().parent.parent.parent.parent
 SCRIPT = ROOT / 'scripts/desktop-update/windows.ps1'
@@ -61,11 +64,23 @@ def main():
     receipt = os.environ.get('HANDOFF_RECEIPT')   # this run's finalized receipt: outcome[,correlation]
     if receipt:
         outcome, correlation = (receipt.split(',') + [''])[:2]
-        path = Path(os.environ['HERMES_HOME']) / 'logs' / 'update_receipts' / 'latest.json'
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({'correlation_id': correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID'),
-                                    'outcome': outcome, 'finished_at': '2026-10-05T12:00:00+00:00'}, indent=2),
-                        encoding='utf-8')
+        receipt_dir = Path(os.environ['HERMES_HOME']) / 'logs' / 'update_receipts'
+        receipt_dir.mkdir(parents=True, exist_ok=True)
+        record = json.dumps({'correlation_id': correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID'),
+                             'outcome': outcome, 'finished_at': '2026-10-05T12:00:00+00:00'}, indent=2)
+        if os.environ.get('HANDOFF_PM_OVERWRITES_LATEST'):
+            (receipt_dir / 'latest-update.json').write_text(record, encoding='utf-8')
+            (receipt_dir / 'latest.json').write_text(
+                json.dumps({'kind': 'sync', 'outcome': 'ok', 'finished_at': '2026-10-05T12:00:01+00:00'}, indent=2),
+                encoding='utf-8',
+            )
+        elif os.environ.get('HANDOFF_OLD_PARENT_CLOSED'):   # new child left it open; a pre-PMF-01 parent closed it
+            open_copy = json.loads(record)
+            open_copy.update(outcome='running', finished_at=None)
+            (receipt_dir / 'latest-update.json').write_text(json.dumps(open_copy, indent=2), encoding='utf-8')
+            (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
+        else:
+            (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
         return int(os.environ.get('HANDOFF_EXIT', '0'))
     print('Update complete!', flush=True)
     return 0
@@ -74,7 +89,7 @@ if __name__ == '__main__':
 """
 
 
-def _handoff(tmp_path: Path, *args: str, verify: str = 'pass\n', timeout: int = 150, prepare=None, **env: str):
+def _handoff(tmp_path: Path, *args: str, verify: str = 'pass\n', timeout: int = 150, prepare=None, after_start=None, **env: str):
     install = tmp_path / 'checkout'
     publish_fixture_launcher(install, CLI)
     (install / 'hermes_cli/desktop_update_verify.py').write_text(verify, encoding='utf-8')
@@ -90,11 +105,17 @@ def _handoff(tmp_path: Path, *args: str, verify: str = 'pass\n', timeout: int = 
              'HANDOFF_CALLS': str(calls), 'PYTHONIOENCODING': 'utf-8', **env},
     )
     try:
+        if after_start is not None:
+            after_start(home, proc)
         out, _ = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True, check=False)
         out, _ = proc.communicate()
         pytest.fail(f'hand-off did not finish within {timeout}s: {out}')
+    finally:
+        if proc.poll() is None:
+            subprocess.run(['taskkill', '/T', '/F', '/PID', str(proc.pid)], capture_output=True, check=False)
+            proc.communicate()
     argv = [json.loads(line) for line in calls.read_text(encoding='utf-8-sig').splitlines()] if calls.exists() else []
     result_path = home / '.hermes-update-result.json'
     result = json.loads(result_path.read_text(encoding='utf-8-sig')) if result_path.is_file() else None
@@ -152,33 +173,59 @@ def test_nonzero_exit_after_the_commit_point_is_installed_with_a_followup(tmp_pa
         assert (result['ok'], result['exit_code']) == (False, 130), result
 
 
-_TIMED_CHECKOUT_HOLDER = """
-import msvcrt, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDWR | os.O_CREAT | os.O_BINARY, 0o644)
-os.lseek(fd, 1 << 20, os.SEEK_SET)
-msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)   # hermes_cli/update_lock.py::_try_lock's byte
-time.sleep(float(sys.argv[2]))
-"""
+@pytest.mark.platforms('windows')
+def test_committed_receipt_survives_intervening_pm_sync_in_latest_json(tmp_path: Path) -> None:
+    """PMF-01: a PM sync overwriting ``latest.json`` must not blind ``windows.ps1`` to a committed
+    update recorded in ``latest-update.json``."""
+    code, out, argv, result, _ = _handoff(
+        tmp_path, HANDOFF_RECEIPT='interrupted', HANDOFF_EXIT='130', HANDOFF_PM_OVERWRITES_LATEST='1',
+    )
+    assert code == 0, out
+    assert (result['ok'], result['exit_code'], result['manual']) == (True, 0, True), result
+    assert result['message'].startswith('Hermes was updated, but'), result
+    assert argv[-1] == ['gateway', 'start', '--all'], argv
+
+
+@pytest.mark.platforms('windows')
+def test_run_left_open_in_latest_update_but_closed_by_pre_pmf01_parent_is_committed(tmp_path: Path) -> None:
+    """Updating FROM a pre-PMF-01 release: the new completion child's open copy stays in
+    ``latest-update.json`` when the old parent, Ctrl-C'd after the commit point, closes the run
+    in ``latest.json`` only. The hand-off still sees the commit."""
+    code, out, argv, result, _ = _handoff(
+        tmp_path, HANDOFF_RECEIPT='interrupted', HANDOFF_EXIT='130', HANDOFF_OLD_PARENT_CLOSED='1',
+    )
+    assert code == 0, out
+    assert (result['ok'], result['exit_code'], result['manual']) == (True, 0, True), result
+    assert result['message'].startswith('Hermes was updated, but'), result
+    assert argv[-1] == ['gateway', 'start', '--all'], argv
 
 
 @pytest.mark.platforms('windows')
 def test_result_finished_at_is_stamped_after_the_r6_release_wait(tmp_path: Path) -> None:
-    # The relaunched Desktop drops a non-manual result whose finished_at is 30 minutes old; the
-    # R6 wait lasts up to 2 h. The result must carry the time the hand-off actually finished.
-    holders = []
+    released_at = 0
+    with ExitStack() as held:
+        def hold_checkout(_home: Path, install: Path) -> None:
+            lock = held.enter_context((install / '.hermes-update.lock').open('w+b'))
+            assert _try_lock(lock.fileno())
 
-    def hold_checkout(_home: Path, install: Path) -> None:
-        holders.append((subprocess.Popen([sys.executable, '-c', _TIMED_CHECKOUT_HOLDER,
-                                          str(install / '.hermes-update.lock'), '25']), time.time() + 25))
-    try:
-        code, out, _, result, home = _handoff(tmp_path, '-NoGateway', prepare=hold_checkout)
-    finally:
-        for proc, _ in holders:
-            proc.kill(); proc.wait()
+        def release_after_wait(home: Path, proc: subprocess.Popen) -> None:
+            nonlocal released_at
+            wait_until(lambda: 'keeping the update marker' in _log(home) or proc.poll() is not None,
+                       timeout=90, what='hand-off to observe the held checkout lock')
+            assert 'keeping the update marker' in _log(home), _log(home)
+            # Write-Result precedes the R6 wait. Hold into a distinct Unix second so
+            # a missing second publication cannot pass by timestamp coincidence.
+            result_path = home / '.hermes-update-result.json'
+            initial = json.loads(result_path.read_text(encoding='utf-8-sig'))['finished_at']
+            wait_until(lambda: int(time.time()) > initial, what='a distinct release timestamp')
+            released_at = int(time.time())
+            held.close()
+
+        code, out, _, result, _ = _handoff(
+            tmp_path, '-NoGateway', prepare=hold_checkout, after_start=release_after_wait,
+        )
     assert code == 0, out
-    log = (home / 'logs/desktop-update-handoff.log').read_text(encoding='utf-8-sig')
-    assert 'keeping the update marker' in log, log
-    assert result['ok'] is True and result['finished_at'] >= int(holders[0][1]) - 1, result
+    assert result is not None and result['ok'] is True and result['finished_at'] >= released_at, result
 
 
 @pytest.mark.platforms('windows')

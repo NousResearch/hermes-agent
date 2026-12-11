@@ -21,7 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from agent.auxiliary_client import call_llm
-from agent.message_content import flatten_message_text
+from session_rules.turns import flatten_message_text
 from agent.message_metadata import DATA_USE
 from agent.moa_alternation import destination_key, is_role_alternation_rejection, merge_same_role_messages
 from agent.transports import get_transport
@@ -126,8 +126,10 @@ def _resolve_preset_cached(preset_name: str) -> tuple[dict[str, Any], Any]:
     (skips resolve_moa_preset's full validation of the moa block on every create())."""
     from hermes_cli.config import get_config_path, load_config
     from hermes_cli.moa_config import resolve_moa_preset
-    from hermes_cli.config_backend import config_version_or_none
-    cfg_stamp = config_version_or_none(get_config_path())
+    from hermes_cli.config_backend import config_cache_version_or_none
+    from agent.safe_worker_policy import worker_config_snapshot
+    # A safe worker's config is its frozen snapshot: never open the profile file (uncached there).
+    cfg_stamp = None if worker_config_snapshot() is not None else config_cache_version_or_none(get_config_path())
     moa_raw = load_config().get("moa") or {}
     key = (cfg_stamp, preset_name)
     with _preset_cache_lock:
@@ -146,6 +148,8 @@ _runtime_cache: dict[tuple[str, str, str], tuple[float, dict[str, Any]]] = {}
 
 # Short TTL so rotated keys / base_url edits are picked up within 5 minutes.
 _RUNTIME_CACHE_TTL_SECONDS = 300.0
+# Marks a slot runtime whose api_key is the credential pool's current pick (not a pinned key).
+_POOL_OWNED_KEY = "_pool_owned_key"
 
 # Cap on concurrent reference calls (guards pathologically large presets).
 _MAX_REFERENCE_WORKERS = 8
@@ -266,6 +270,8 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
         from hermes_cli.runtime_provider import resolve_runtime_provider
         rt = resolve_runtime_provider(requested=provider, target_model=model)
         out.update({k: rt[k] for k in ("base_url", "api_key", "api_mode") if rt.get(k)})
+        if _auxiliary_picks_pool_key(provider, rt):
+            out[_POOL_OWNED_KEY] = True
         overrides = rt.get("request_overrides")
         extra_body = overrides.get("extra_body") if isinstance(overrides, dict) else None
         if isinstance(extra_body, dict) and extra_body:
@@ -279,6 +285,40 @@ def _slot_runtime(slot: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _auxiliary_picks_pool_key(provider: str, rt: dict[str, Any]) -> bool:
+    """True when ``rt``'s key is the pick of a pool the auxiliary layer picks from the same way once the key is
+    left out: the pool is the slot provider's own (a bare ``custom`` slot can resolve a named endpoint's pool,
+    which the auxiliary layer would not look up for it), and every row serves the resolved endpoint (the
+    auxiliary pick is not endpoint-filtered, so a row bound elsewhere would have its key sent to this URL).
+    Anything else keeps the resolved key pinned, as before."""
+    pool = rt.get("credential_pool")
+    if pool is None or not rt.get("api_key"):
+        return False
+    from agent.auxiliary_client import _normalize_aux_provider
+    pool_provider = str(getattr(pool, "provider", "") or "")
+    if pool_provider.startswith("custom") or pool_provider != _normalize_aux_provider(provider):
+        return False
+    base = str(rt.get("base_url") or "").rstrip("/")
+    bases = {str(entry.runtime_base_url or "").rstrip("/") for entry in pool.entries()}
+    if "" in bases and len(bases) > 1:
+        # A row without its own URL (a seeded OAuth login) serves the provider's default endpoint.
+        from providers import get_provider_profile
+        profile = get_provider_profile(pool_provider)
+        bases = (bases - {""}) | {str(getattr(profile, "base_url", "") or "").rstrip("/")}
+        return bases <= {base}  # an unknown default ("") never matches a resolved URL
+    return bases - {""} <= {base}  # rows that all lack a URL serve whatever the resolver resolved
+
+
+def _call_runtime(runtime: dict[str, Any]) -> dict[str, Any]:
+    """``call_llm`` kwargs of a slot runtime. A pool-picked key is left out so the auxiliary layer
+    selects it per call: the cached snapshot outlives a rotation by another process, and a pinned
+    key would also pin every retry after the auxiliary ladder rotated the pool. The snapshot keeps
+    the key for metadata lookups (pricing, context length)."""
+    if not runtime.get(_POOL_OWNED_KEY):
+        return runtime
+    return {k: v for k, v in runtime.items() if k not in ("api_key", _POOL_OWNED_KEY)}
+
+
 def _merge_slot_extra_body(slot_extra_body: Any, caller_extra_body: Any) -> Any:
     """Merge slot defaults with a caller override (caller wins) for ``call_llm``."""
     if not (isinstance(slot_extra_body, dict) and slot_extra_body):
@@ -288,9 +328,13 @@ def _merge_slot_extra_body(slot_extra_body: Any, caller_extra_body: Any) -> Any:
     return caller_extra_body or dict(slot_extra_body)
 
 
-def _agent_cache_opts(agent: Any) -> tuple[Any, Any]:
-    """The live agent's ``(_cache_disabled, _cache_ttl)``; ``(None, None)`` without an agent."""
-    return (None, None) if agent is None else (getattr(agent, "_cache_disabled", None), getattr(agent, "_cache_ttl", None))
+def _agent_cache_opts(agent: Any) -> tuple[Any, Any, bool]:
+    """The live agent's ``(_cache_disabled, _cache_ttl, _cache_ttl_auto)``; ``(None, None, False)``
+    without an agent. ``auto`` rides with the tier so the per-destination clamp matches the main loop."""
+    if agent is None:
+        return None, None, False
+    return (getattr(agent, "_cache_disabled", None), getattr(agent, "_cache_ttl", None),
+            bool(getattr(agent, "_cache_ttl_auto", False)))
 
 
 def _with_cache_disabled(runtime: dict[str, Any], cache_disabled: Any) -> dict[str, Any]:
@@ -331,7 +375,7 @@ def _touch_fanout_progress(agent: Any, description: str) -> None:
 
 def _maybe_apply_moa_cache_control(
     messages: list[dict[str, Any]], runtime: dict[str, Any], *, cache_disabled: bool | None = None,
-    cache_ttl: str | None = None,
+    cache_ttl: str | None = None, cache_ttl_auto: bool = False,
 ) -> list[dict[str, Any]]:
     """Apply cache_control to an advisor/aggregator request when its route honors it.
 
@@ -363,7 +407,8 @@ def _maybe_apply_moa_cache_control(
         # None → "5m"; cache-disabled routes already returned above. Envelope routes
         # reject part-level markers in tool_result.content[].
         return apply_anthropic_cache_control(
-            messages, cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model),
+            messages, cache_ttl=effective_cache_ttl(cache_ttl, provider=provider, model=model, base_url=base_url,
+                                                     auto=cache_ttl_auto),
             native_anthropic=native_layout,
             tool_part_markers=envelope_tool_part_cache_markers_supported(provider, base_url),
         )
@@ -412,7 +457,8 @@ def _slot_request_headers(runtime: dict[str, Any], agent: Any = None) -> dict[st
 def _run_reference(
     slot: dict[str, Any], ref_messages: list[dict[str, Any]], *, temperature: float | None = None,
     max_tokens: int | None = None, reference_timeout: float | None = None, context_length_cache: Any = None,
-    cache_disabled: bool | None = None, cache_ttl: str | None = None, agent: Any = None,
+    cache_disabled: bool | None = None, cache_ttl: str | None = None, cache_ttl_auto: bool = False,
+    agent: Any = None,
 ) -> tuple[str, str, Any]:
     """Call one reference model; return ``(label, text, accounting)``. Never raises:
     a failed reference becomes a labelled ``[failed: …]`` note. Runs in a thread pool."""
@@ -432,7 +478,8 @@ def _run_reference(
         trimmed = _trim_messages_for_reference(
             messages, slot, runtime, reserve_output_tokens=max_tokens, context_length_cache=context_length_cache,
         )
-        trimmed = _maybe_apply_moa_cache_control(trimmed, _with_cache_disabled(runtime, cache_disabled), cache_ttl=cache_ttl)
+        trimmed = _maybe_apply_moa_cache_control(trimmed, _with_cache_disabled(runtime, cache_disabled), cache_ttl=cache_ttl,
+                                                 cache_ttl_auto=cache_ttl_auto)
 
         # Providers may gate premium models on request attribution; MoA fan-out serves the
         # user's current turn, so mirror the main agent's user-initiated request headers.
@@ -445,14 +492,14 @@ def _run_reference(
                     task="moa_reference", messages=trimmed, temperature=temperature,
                     max_tokens=max_tokens,
                     timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                    extra_headers=initiator_headers, **runtime,
+                    extra_headers=initiator_headers, **_call_runtime(runtime),
                 )
         else:
             response = call_llm(
                 task="moa_reference", messages=trimmed, temperature=temperature,
                 max_tokens=max_tokens,
                 timeout=reference_timeout, reasoning_config=_slot_reasoning_config(slot),
-                extra_headers=initiator_headers, **runtime,
+                extra_headers=initiator_headers, **_call_runtime(runtime),
             )
         output_text = _extract_text(response) or "(empty response)"
         acct = _RefAccounting(*_price_reference_response(response, slot, runtime), messages=trimmed, output=output_text, **trace_fields)
@@ -634,13 +681,13 @@ def _run_references_parallel(
     results: list[tuple[str, str, Any] | None] = [None] * total
     futures: dict[Any, int] = {}
     # Propagate the turn's contextvars (approval callbacks, Nous conversation tag).
-    from tools.thread_context import propagate_context_to_thread
+    from tools.context import propagate_context_to_thread
     completed = 0
     executor = ThreadPoolExecutor(max_workers=min(_MAX_REFERENCE_WORKERS, total))
     interrupted = False
     # Shared per-fan-out context-length cache (dict get/set is GIL-atomic).
     ctx_len_cache: dict[tuple[str, str], int | None] = {}
-    cache_disabled, cache_ttl = _agent_cache_opts(agent)
+    cache_disabled, cache_ttl, cache_ttl_auto = _agent_cache_opts(agent)
 
     def collect(done: set[Any]) -> None:
         nonlocal completed
@@ -674,6 +721,7 @@ def _run_references_parallel(
                     context_length_cache=ctx_len_cache,
                     cache_disabled=cache_disabled,
                     cache_ttl=cache_ttl,
+                    cache_ttl_auto=cache_ttl_auto,
                     agent=agent,
                 )
             ] = idx
@@ -970,7 +1018,7 @@ def aggregate_moa_context(
         # reads it back and a marker would only pay a cache write (is_one_shot_request).
         synthesis = _extract_text(call_llm(
             task="moa_aggregator", messages=[{"role": "user", "content": synth_prompt}], temperature=aggregator_temperature,
-            reasoning_config=_aggregator_reasoning_config(aggregator), **agg_runtime,
+            reasoning_config=_aggregator_reasoning_config(aggregator), **_call_runtime(agg_runtime),
         ))
     except Exception as exc:
         logger.warning("MoA aggregator model %s failed: %s", agg_label, exc)
@@ -1075,6 +1123,9 @@ class MoAChatCompletions:
         self._accounting_lock = threading.Lock()
         # Real aggregator slot so cost accounting prices the acting turn at its model.
         self.last_aggregator_slot: Any = None
+        # Resolved aggregator destination + the cache facts of the payload sent (prompt-cache clock).
+        self.last_aggregator_route: Any = None
+        self.last_aggregator_attempt: Any = None
         # Full-turn trace parts from a cache-MISS create(), flushed by consume_and_save_trace.
         self._pending_trace: Any = None
         # Per-advisor metrics for observability hooks; NOT consumed (post_api_request
@@ -1185,13 +1236,13 @@ class MoAChatCompletions:
             # copies, so the prepared state stays canonical. Tri-state: only pass a bool when a live agent
             # snapshot exists. See #76085.
             _agent = getattr(self, "_agent", None)
-            cache_disabled, cache_ttl = _agent_cache_opts(_agent)
+            cache_disabled, cache_ttl, cache_ttl_auto = _agent_cache_opts(_agent)
             # Agent TTL + stable system prefix so MoA does not regress 1h → 5m.
             agg_messages, tools = plan_cache_sections_for_destination(
                 planning_messages, tools, provider=agg_runtime.get("provider") or "",
                 base_url=agg_runtime.get("base_url") or "", api_mode=agg_runtime.get("api_mode") or "",
                 model=agg_runtime.get("model") or "", cache_disabled=cache_disabled, cache_ttl=cache_ttl,
-                static_system_prefix=getattr(_agent, "_cached_system_prompt_static", None),
+                cache_ttl_auto=cache_ttl_auto, static_system_prefix=getattr(_agent, "_cached_system_prompt_static", None),
             )
             if guidance:
                 _attach_reference_guidance(agg_messages, str(guidance))
@@ -1211,6 +1262,10 @@ class MoAChatCompletions:
         agg_messages, tools = self._plan_aggregator_cache(
             prepared["messages"], api_kwargs.get("tools"), prepared.get("guidance"), agg_runtime
         )
+        # The prompt-cache clock reads the resolved destination and the payload actually sent, not the
+        # configured slot (which has no base_url/api_mode) or the virtual preset's request.
+        from agent.prompt_cache_clock import attempt_facts
+        self.last_aggregator_route = {k: agg_runtime.get(k) for k in ("provider", "model", "base_url", "api_mode")}
         trace = self._pending_trace
         if trace is not None:
             trace["aggregator_label"] = _slot_label(aggregator)
@@ -1237,8 +1292,9 @@ class MoAChatCompletions:
             call_llm, task="moa_aggregator", temperature=prepared["aggregator_temperature"],
             max_tokens=api_kwargs.get("max_tokens"), tools=tools, extra_body=agg_extra_body,
             reasoning_config=_aggregator_reasoning_config(aggregator),  # same policy as direct create()
-            **stream_kwargs, **agg_runtime,
+            **stream_kwargs, **_call_runtime(agg_runtime),
         )
+        self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools, "extra_body": agg_extra_body})
         try:
             agg_response = send(messages=agg_messages)
         except Exception as exc:
@@ -1253,6 +1309,8 @@ class MoAChatCompletions:
                 "destination for the rest of the session and retrying once: %.200s", _slot_label(aggregator), exc,
             )
             agg_messages = retry_messages
+            self.last_aggregator_attempt = attempt_facts({"messages": agg_messages, "tools": tools,
+                                                          "extra_body": agg_extra_body})
             agg_response = send(messages=agg_messages)
         if trace is not None:
             # Trace the exact aggregator INPUT as sent (persisted copy redacted; live input raw).
@@ -1329,7 +1387,7 @@ class MoAChatCompletions:
                 self._fanout_last_state_sig = state_sig
                 self._fanout_iteration_count += 1
             # Iteration 1 is on-cadence; then every Nth iteration after it.
-            if (self._fanout_iteration_count - 1) % every_n != 0 and self._ref_cache_outputs:
+            if (self._fanout_iteration_count - 1) % every_n != 0 and self._ref_cache_outputs and self._ref_cache_key is not None:
                 return self._ref_cache_key
 
         return (self.preset_name, _hash_messages(sig_messages), tuple(_slot_label(s) for s in reference_models))
@@ -1495,6 +1553,14 @@ class MoAClient:
     @property
     def last_aggregator_slot(self) -> Any:
         return getattr(self.chat.completions, "last_aggregator_slot", None)
+
+    @property
+    def last_aggregator_route(self) -> Any:
+        return getattr(self.chat.completions, "last_aggregator_route", None)
+
+    @property
+    def last_aggregator_attempt(self) -> Any:
+        return getattr(self.chat.completions, "last_aggregator_attempt", None)
 
     def consume_and_save_trace(self, session_id: Any = None, aggregator_output_fallback: Any = None) -> None:
         return self.chat.completions.consume_and_save_trace(session_id, aggregator_output_fallback=aggregator_output_fallback)

@@ -1,4 +1,4 @@
-import { type KeyboardEventHandler, type ReactNode, type RefObject, useState } from 'react'
+import { type FocusEventHandler, type KeyboardEventHandler, type ReactNode, type RefObject, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
@@ -21,6 +21,7 @@ interface SearchFieldProps {
   inputClassName?: string
   loading?: boolean
   onClear?: () => void
+  onFocus?: FocusEventHandler<HTMLInputElement>
   onKeyDown?: KeyboardEventHandler<HTMLInputElement>
   inputRef?: RefObject<HTMLInputElement | null>
   trailingAction?: ReactNode
@@ -34,6 +35,8 @@ interface SearchFieldProps {
    */
   variant?: 'underline' | 'box'
   'aria-label'?: string
+  /** Escape clears the text first, then a second press leaves the field (one press, one thing). */
+  escapeClears?: boolean
 }
 
 /**
@@ -52,11 +55,13 @@ export function SearchField({
   loading = false,
   onClear,
   onKeyDown,
+  onFocus,
   inputRef,
   trailingAction,
   leadingContent,
   variant = 'underline',
-  'aria-label': ariaLabel
+  'aria-label': ariaLabel,
+  escapeClears = false
 }: SearchFieldProps) {
   const { t } = useI18n()
   const clear = onClear ?? (() => onChange(''))
@@ -68,6 +73,23 @@ export function SearchField({
   const hintCount = hints?.length ?? 0
   const effectivePlaceholder = hintCount > 0 ? hints![hintIndex % hintCount] : placeholder
 
+  const handleKeyDown: KeyboardEventHandler<HTMLInputElement> = event => {
+    onKeyDown?.(event)
+
+    if (!escapeClears || event.defaultPrevented || event.key !== 'Escape') {
+      return
+    }
+
+    event.preventDefault()
+    event.stopPropagation()
+
+    if (value) {
+      clear()
+    } else {
+      event.currentTarget.blur()
+    }
+  }
+
   return (
     <div
       className={cn(
@@ -76,14 +98,16 @@ export function SearchField({
         // instead of shrinking to fit its context.
         'inline-flex min-w-0 max-w-full items-center gap-1.5 transition-[color,border-color,opacity]',
         boxed
-          ? 'w-full gap-2 rounded-full border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-3.5 py-2 hover:border-(--ui-stroke-secondary) focus-within:border-(--ui-stroke-secondary)'
+          ? 'w-full gap-2 rounded-full border border-(--ui-stroke-tertiary) bg-(--ui-bg-quinary) px-3.5 py-2 hover:border-(--ui-stroke-secondary) has-[>input:focus]:border-ring'
           : cn(
-              'border-b border-transparent px-0.5',
+              'border-b border-transparent px-0.5 has-[>input:focus]:border-ring',
               // Recede until the user reaches for it.
               !value && 'opacity-30 focus-within:opacity-100'
             ),
         containerClassName
       )}
+      data-slot="search-field"
+      data-variant={variant}
     >
       <Search className={cn('pointer-events-none shrink-0 text-muted-foreground/70', boxed ? 'size-4' : 'size-3.5')} />
       {leadingContent}
@@ -97,14 +121,15 @@ export function SearchField({
           // button to the row's right edge instead of trailing the typed
           // text (#119204). Long queries scroll inside the field.
           // text-xs matches the form controls (Input/Select via controlVariants).
-          'h-7 min-w-0 max-w-full flex-1 bg-transparent text-xs text-foreground [field-sizing:content] placeholder:text-muted-foreground focus:outline-none',
+          'h-7 min-w-0 max-w-full flex-1 bg-transparent text-xs text-foreground [field-sizing:content] placeholder:text-muted-foreground focus:outline-hidden',
           // Boxed: the wrapper owns the chrome, the input fills it (same as an
           // adorned Input).
           boxed && 'h-auto w-full flex-1 text-sm leading-5 [field-sizing:initial]',
           inputClassName
         )}
         onChange={event => onChange(event.target.value)}
-        onKeyDown={onKeyDown}
+        onFocus={onFocus}
+        onKeyDown={escapeClears ? handleKeyDown : onKeyDown}
         placeholder={effectivePlaceholder}
         ref={inputRef}
         type="text"

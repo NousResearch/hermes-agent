@@ -95,8 +95,9 @@ def test_dispatch_all_handles_partial_failure(
 class _Args:
     """Lightweight argparse-like namespace for the helper."""
 
-    def __init__(self, no_supervise: bool = False) -> None:
+    def __init__(self, no_supervise: bool = False, listen: str | None = None) -> None:
         self.no_supervise = no_supervise
+        self.listen = listen
 
 
 def _stub_s6(monkeypatch: pytest.MonkeyPatch, *, on_s6: bool) -> _CallRecorder:
@@ -290,3 +291,40 @@ def test_missing_slot_stays_an_error_outside_the_repair_case(
     assert mgr.registered == []
     assert mgr.calls == []
     assert "no such gateway 'coder'" in capsys.readouterr().out
+
+
+def test_cmd_run_refuses_listen_under_s6_supervision_redirect_and_allows_no_supervise(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """Inside an s6 container, ``gateway run --listen`` must refuse cleanly instead of
+    redirecting to the fixed s6 slot and silently dropping ``--listen``; passing
+    ``--no-supervise`` lets the foreground run proceed with ``--listen`` intact."""
+    from hermes_cli import gateway as gw
+
+    rec = _stub_s6(monkeypatch, on_s6=True)
+    monkeypatch.delenv("HERMES_S6_SUPERVISED_CHILD", raising=False)
+    monkeypatch.delenv("HERMES_GATEWAY_NO_SUPERVISE", raising=False)
+
+    run_calls: list[dict] = []
+    monkeypatch.setattr(gw, "run_gateway", lambda *a, **k: run_calls.append(k))
+
+    with pytest.raises(SystemExit) as excinfo:
+        gw._cmd_run(_Args(listen="127.0.0.1:9119"))
+
+    assert excinfo.value.code == 2
+    assert rec.calls == []
+    assert run_calls == []
+    err = capsys.readouterr().err
+    assert "--listen" in err
+    assert "--no-supervise" in err
+    assert "webapp.host" in err and "webapp.port" in err
+
+    # With --no-supervise, the foreground run proceeds and receives --listen.
+    gw._cmd_run(_Args(no_supervise=True, listen="127.0.0.1:9119"))
+    assert rec.calls == []
+    assert len(run_calls) == 1 and run_calls[0]["listen"] == "127.0.0.1:9119"
+
+    # Outside s6, --listen proceeds without --no-supervise.
+    _stub_s6(monkeypatch, on_s6=False)
+    gw._cmd_run(_Args(listen="[::1]:9119"))
+    assert len(run_calls) == 2 and run_calls[1]["listen"] == "[::1]:9119"

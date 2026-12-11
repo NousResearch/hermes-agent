@@ -12,7 +12,8 @@ import type {
   SpawnTreeListResponse,
   SpawnTreeLoadResponse,
   ToolsConfigureResponse
-} from '../../../gatewayTypes.js'
+} from '@hermes/shared/gateway-types'
+
 import { t } from '../../../i18n/runtime.js'
 import { appendTranscriptMessage } from '../../../lib/messages.js'
 import type { PanelSection } from '../../../types.js'
@@ -22,7 +23,9 @@ import { getSpawnHistory, pushDiskSnapshot, setDiffPair, type SpawnSnapshot } fr
 import { turnController } from '../../turnController.js'
 import { noSkillsInstalled } from '../../userMessages.js'
 import { canonicalTools } from '../canonicalSessionCommands.js'
-import type { SlashCommand } from '../types.js'
+import type { SlashCommand, SlashRunCtx } from '../types.js'
+
+import { runPluginsUpdateAll } from './pluginsUpdateAll.js'
 
 interface SkillInfo {
   category?: string
@@ -66,6 +69,107 @@ interface SkillsReloadResponse {
   output?: string
 }
 
+/** `/reload mcp [now|always]` (formerly `/reload-mcp`). */
+function reloadMcp(arg: string, ctx: SlashRunCtx): void {
+  const a = (arg || '').trim().toLowerCase()
+
+  // The shared owner serves a session-scoped reload.mcp: it reconciles only this profile's
+  // servers and moves this session to a new policy generation when idle (session_ancillary.py).
+  // It has no persistent opt-out (`always`), so `always` confirms this once like `now`.
+  if (ctx.gateway.gw?.isCanonical) {
+    const confirm = ['always', 'approve', 'now', 'once', 'yes'].includes(a)
+
+    return void ctx.gateway
+      .rpc<ReloadMcpResponse>('reload.mcp', { session_id: ctx.sid, ...(confirm ? { confirm: true } : {}) })
+      .then(
+        ctx.guarded<ReloadMcpResponse>(r =>
+          ctx.transcript.sys(
+            r.message ||
+              (r.status === 'confirm_required'
+                ? t('slashCmd.ops.reloadMcp.confirmRequired')
+                : t('slashCmd.ops.reloadMcp.reloaded'))
+          )
+        )
+      )
+      .catch(ctx.guardedErr)
+  }
+
+  // Parse arg: `now` / `always` skip the confirmation gate.
+  // `always` additionally persists approvals.mcp_reload_confirm=false.
+  const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
+    session_id: ctx.sid
+  }
+
+  if (a === 'now' || a === 'approve' || a === 'once' || a === 'yes') {
+    params.confirm = true
+  } else if (a === 'always') {
+    params.confirm = true
+    params.always = true
+  }
+
+  ctx.gateway
+    .rpc<ReloadMcpResponse>('reload.mcp', params)
+    .then(
+      ctx.guarded<ReloadMcpResponse>(r => {
+        if (r.status === 'confirm_required') {
+          ctx.transcript.sys(r.message || t('slashCmd.ops.reloadMcp.confirmRequired'))
+
+          return
+        }
+
+        if (r.status === 'reloaded') {
+          ctx.transcript.sys(
+            params.always ? t('slashCmd.ops.reloadMcp.reloadedAlways') : t('slashCmd.ops.reloadMcp.reloaded')
+          )
+
+          return
+        }
+
+        ctx.transcript.sys(t('slashCmd.ops.reloadMcp.complete'))
+      })
+    )
+    .catch(ctx.guardedErr)
+}
+
+/** `/reload skills` (formerly `/reload-skills`). */
+function reloadSkills(ctx: SlashRunCtx): void {
+  // Bound to the session so the rescan and the refreshed catalog see its
+  // repo's project-local skills, not the launch environment's.
+  const params = ctx.sid ? { session_id: ctx.sid } : {}
+
+  ctx.gateway
+    .rpc<SkillsReloadResponse>('skills.reload', params)
+    .then(
+      ctx.guarded<SkillsReloadResponse>(r => {
+        ctx.transcript.page(
+          r.output || t('slashCmd.ops.reloadSkills.reloaded'),
+          t('slashCmd.ops.reloadSkills.pageTitle')
+        )
+        ctx.gateway
+          .rpc<CommandsCatalogResponse>('commands.catalog', params)
+          .then(
+            ctx.guarded<CommandsCatalogResponse>(catalog => {
+              if (!catalog?.pairs) {
+                return
+              }
+
+              ctx.local.setCatalog({
+                canon: (catalog.canon ?? {}) as Record<string, string>,
+                categories: catalog.categories ?? [],
+                commands: catalog.commands ?? {},
+                pairs: catalog.pairs as [string, string][],
+                retired: catalog.retired ?? {},
+                skillCount: (catalog.skill_count ?? 0) as number,
+                sub: (catalog.sub ?? {}) as Record<string, string[]>
+              })
+            })
+          )
+          .catch(() => {})
+      })
+    )
+    .catch(ctx.guardedErr)
+}
+
 export const opsCommands: SlashCommand[] = [
   {
     help: 'stop background processes',
@@ -98,75 +202,24 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['reload_mcp'],
-    help: 'reload MCP servers in the live session (warns about prompt cache invalidation)',
-    name: 'reload-mcp',
-    run: (arg, ctx) => {
-      const a = (arg || '').trim().toLowerCase()
-
-      // The shared owner serves a session-scoped reload.mcp: it reconciles only this profile's
-      // servers and moves this session to a new policy generation when idle (session_ancillary.py).
-      // It has no persistent opt-out (`always`), so `always` confirms this once like `now`.
-      if (ctx.gateway.gw?.isCanonical) {
-        const confirm = ['always', 'approve', 'now', 'once', 'yes'].includes(a)
-
-        return void ctx.gateway
-          .rpc<ReloadMcpResponse>('reload.mcp', { session_id: ctx.sid, ...(confirm ? { confirm: true } : {}) })
-          .then(
-            ctx.guarded<ReloadMcpResponse>(r =>
-              ctx.transcript.sys(
-                r.message ||
-                  (r.status === 'confirm_required'
-                    ? t('slashCmd.ops.reloadMcp.confirmRequired')
-                    : t('slashCmd.ops.reloadMcp.reloaded'))
-              )
-            )
-          )
-          .catch(ctx.guardedErr)
-      }
-
-      // Parse arg: `now` / `always` skip the confirmation gate.
-      // `always` additionally persists approvals.mcp_reload_confirm=false.
-      const params: { session_id: string | null; confirm?: boolean; always?: boolean } = {
-        session_id: ctx.sid
-      }
-
-      if (a === 'now' || a === 'approve' || a === 'once' || a === 'yes') {
-        params.confirm = true
-      } else if (a === 'always') {
-        params.confirm = true
-        params.always = true
-      }
-
-      ctx.gateway
-        .rpc<ReloadMcpResponse>('reload.mcp', params)
-        .then(
-          ctx.guarded<ReloadMcpResponse>(r => {
-            if (r.status === 'confirm_required') {
-              ctx.transcript.sys(r.message || t('slashCmd.ops.reloadMcp.confirmRequired'))
-
-              return
-            }
-
-            if (r.status === 'reloaded') {
-              ctx.transcript.sys(
-                params.always ? t('slashCmd.ops.reloadMcp.reloadedAlways') : t('slashCmd.ops.reloadMcp.reloaded')
-              )
-
-              return
-            }
-
-            ctx.transcript.sys(t('slashCmd.ops.reloadMcp.complete'))
-          })
-        )
-        .catch(ctx.guardedErr)
-    }
-  },
-
-  {
-    help: 're-read ~/.hermes/.env into the running gateway (CLI parity)',
+    help: 'reload .env, or MCP servers / skills: /reload [mcp|skills]',
     name: 'reload',
-    run: (_arg, ctx) => {
+    run: (arg, ctx) => {
+      const [sub = '', ...rest] = arg.trim().split(/\s+/).filter(Boolean)
+      const target = sub.toLowerCase()
+
+      if (target === 'mcp') {
+        return reloadMcp(rest.join(' '), ctx)
+      }
+
+      if (target === 'skills') {
+        return reloadSkills(ctx)
+      }
+
+      if (target) {
+        return ctx.transcript.sys(t('slashCmd.ops.reloadEnv.usage'))
+      }
+
       // The shared gateway serves `/reload` for one session this client controls.
       ctx.gateway
         .rpc<ReloadEnvResponse>('reload.env', ctx.gateway.gw?.isCanonical && ctx.sid ? { session_id: ctx.sid } : {})
@@ -528,47 +581,6 @@ export const opsCommands: SlashCommand[] = [
   },
 
   {
-    aliases: ['reload_skills'],
-    help: 're-scan installed skills in the live TUI gateway',
-    name: 'reload-skills',
-    run: (_arg, ctx) => {
-      // Bound to the session so the rescan and the refreshed catalog see its
-      // repo's project-local skills, not the launch environment's.
-      const params = ctx.sid ? { session_id: ctx.sid } : {}
-
-      ctx.gateway
-        .rpc<SkillsReloadResponse>('skills.reload', params)
-        .then(
-          ctx.guarded<SkillsReloadResponse>(r => {
-            ctx.transcript.page(
-              r.output || t('slashCmd.ops.reloadSkills.reloaded'),
-              t('slashCmd.ops.reloadSkills.pageTitle')
-            )
-            ctx.gateway
-              .rpc<CommandsCatalogResponse>('commands.catalog', params)
-              .then(
-                ctx.guarded<CommandsCatalogResponse>(catalog => {
-                  if (!catalog?.pairs) {
-                    return
-                  }
-
-                  ctx.local.setCatalog({
-                    canon: (catalog.canon ?? {}) as Record<string, string>,
-                    categories: catalog.categories ?? [],
-                    pairs: catalog.pairs as [string, string][],
-                    skillCount: (catalog.skill_count ?? 0) as number,
-                    sub: (catalog.sub ?? {}) as Record<string, string[]>
-                  })
-                })
-              )
-              .catch(() => {})
-          })
-        )
-        .catch(ctx.guardedErr)
-    }
-  },
-
-  {
     help: 'browse, inspect, install skills',
     name: 'skills',
     run: (arg, ctx, cmd) => {
@@ -776,6 +788,10 @@ export const opsCommands: SlashCommand[] = [
       // text slash worker so it stays at parity with `hermes plugins`.
       if (!arg.trim()) {
         return patchOverlayState({ pluginsHub: true })
+      }
+
+      if (arg.trim() === 'update') {
+        return runPluginsUpdateAll(ctx)
       }
 
       ctx.gateway.gw

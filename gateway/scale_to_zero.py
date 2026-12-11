@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import socket
 import time
 import urllib.parse
@@ -36,7 +37,7 @@ _malformed_sleep_url_logged = False
 # Short is safe: real work always blocks the suspend, resume is sub-second; longer bills idle RAM.
 DEFAULT_IDLE_TIMEOUT_MINUTES = 2
 _TRUTHY = {"1", "true", "yes", "on"}
-# Dashboard-client liveness marker, touched by the (separate) dashboard process on every /api/ws
+# Dashboard-client liveness marker, touched by every /api/ws client socket on each
 # connect and inbound frame. Folded into the inbound clock so an open client holds the box awake —
 # otherwise it suspends under the client, whose reconnect re-pokes the wake URL and the instance
 # flaps every ~60s. Deliberately NO staleness cutoff: is_idle decides whether the mtime is recent.
@@ -90,10 +91,13 @@ def is_idle(*, active_work_count: int, seconds_since_last_inbound: float,
 
 
 def dashboard_client_heartbeat_path(hermes_home: Optional[os.PathLike | str] = None):
-    """Path of the dashboard-client liveness marker under HERMES_HOME."""
+    """Path of the dashboard-client liveness marker under the process's own HERMES_HOME.
+
+    One marker per process, never per profile scope: the gateway's idle watcher reads it with no
+    override, so a socket served in a secondary profile's scope must stamp the same file."""
     if hermes_home is None:
-        from hermes_constants import get_hermes_home
-        hermes_home = get_hermes_home()
+        from hermes_constants import get_process_hermes_home
+        hermes_home = get_process_hermes_home()
     return Path(hermes_home) / DASHBOARD_CLIENT_HEARTBEAT_REL
 
 
@@ -194,12 +198,72 @@ FLY_FREEZE_GRACE_S = 15.0
 FLY_FREEZE_GRACE_TICK_S = 0.25
 
 
+class _Refused:
+    """What a suspend lever returns when its request was answered with a refusal.
+
+    Falsy, like the ``False`` a lever returns when it got no usable answer, so a caller that only
+    asks "accepted?" need not tell the two apart. Only a refusal makes the watcher wait longer
+    before it asks again (``next_suspend_wait``).
+    """
+
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "REFUSED"
+
+
+REFUSED = _Refused()
+SuspendAnswer = bool | _Refused
+
+# "Not now" rather than "no": the same request may be accepted as it stands.
+_BUSY_STATUSES = frozenset({408, 429, 503})
+
+# Seconds before the watcher asks again after an abandoned suspend, and after the 1st, 2nd, 3rd
+# and every later refusal in a row. The cap is the platform reconnect backoff's (gateway.run).
+SUSPEND_RETRY_S = 60.0
+REFUSAL_BACKOFF_S = (60.0, 120.0, 240.0, 300.0)
+_JITTER = 0.1
+
+
+def suspend_answer(status: int) -> SuspendAnswer:
+    """What a suspend endpoint's HTTP status means: True when accepted, ``REFUSED`` when it said
+    no, False when it gave no usable answer (busy, a 5xx, or no status at all)."""
+    if 200 <= status < 300:
+        return True
+    if status < 200 or status >= 500 or status in _BUSY_STATUSES:
+        return False
+    return REFUSED
+
+
+def next_suspend_wait(refusals: int, answer: SuspendAnswer) -> tuple[int, float]:
+    """The refusal streak after a lever's ``answer``, and the seconds to wait before asking again.
+
+    An accepted suspend ends the streak, with nothing to wait for. A refusal extends it and waits
+    1, 2, 4, then 5 minutes, give or take a tenth; the watcher asks again on its first look after
+    that. The jitter runs both ways because the watcher looks on a fixed interval: a wait that
+    could only run long would always land on the look after, and spread nothing. No usable answer
+    keeps the flat wait and the streak as it was: a suspend that was accepted may still end as no
+    reply when the machine stops before the reply is read, and counting those would make a gateway
+    that sleeps fine sleep later and later.
+    """
+    if answer:
+        return 0, 0.0
+    if answer is not REFUSED:
+        return refusals, SUSPEND_RETRY_S
+    refusals += 1
+    wait = REFUSAL_BACKOFF_S[min(refusals, len(REFUSAL_BACKOFF_S)) - 1]
+    return refusals, random.uniform(wait * (1 - _JITTER), wait * (1 + _JITTER))
+
+
 def request_brokered_suspend(
     url: str,
     *,
     timeout: float = BROKERED_SUSPEND_TIMEOUT_S,
     opener: Any = None,
-) -> bool:
+) -> SuspendAnswer:
     """POST the NAS sleep URL so NAS stops this machine on our behalf.
 
     Same contract as ``suspend_self``: never raises, True only on 2xx, fail-awake.
@@ -220,20 +284,20 @@ def request_brokered_suspend(
             exc.code,
             exc.reason,
         )
-        return False
+        return suspend_answer(exc.code)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         logger.warning("scale-to-zero: brokered suspend request failed: %s", exc)
         return False
-    ok = 200 <= status < 300
-    if ok:
+    answer = suspend_answer(status)
+    if answer:
         logger.info("scale-to-zero: machine suspend accepted by NAS (%s)", status)
     else:
         logger.warning("scale-to-zero: brokered suspend returned %s", status)
-    return ok
+    return answer
 
 
 def suspend_self(environ: Optional[dict] = None, *, socket_path: str = FLY_API_SOCKET,
-                 timeout: float = 10.0) -> bool:
+                 timeout: float = 10.0) -> SuspendAnswer:
     """POST /v1/apps/{app}/machines/{id}/suspend on the local flaps socket (the socket is the
     credential). Returns True when flaps accepted (2xx); the kernel then freezes this process
     shortly after, so treat as fire-and-forget. Never raises: a failed suspend leaves the machine
@@ -258,11 +322,11 @@ def suspend_self(environ: Optional[dict] = None, *, socket_path: str = FLY_API_S
         return False
     status_line = response.split(b"\r\n", 1)[0].decode("ascii", "replace")
     parts = status_line.split()
-    ok = len(parts) >= 2 and parts[1].isdigit() and 200 <= int(parts[1]) < 300
-    if ok:
+    answer = suspend_answer(int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0)
+    if answer:
         logger.info("scale-to-zero: machine suspend accepted by flaps (%s)", status_line)
     else:
         body = response.split(b"\r\n\r\n", 1)[-1][:500].decode("utf-8", "replace")
-        logger.warning("scale-to-zero: flaps suspend rejected: %s %s", status_line,
+        logger.warning("scale-to-zero: flaps suspend rejected: %s %s", status_line,  # health: allow HX017 -- flaps API error body
                        json.dumps(body)[:500])
-    return ok
+    return answer

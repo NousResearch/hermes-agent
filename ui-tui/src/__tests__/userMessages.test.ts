@@ -43,6 +43,27 @@ describe('describeTurnFailure', () => {
     expect(text).toContain('/retry')
   })
 
+  it('names the local model server when the managed local runtime is down, not a custom endpoint', () => {
+    const text = describeTurnFailure({
+      error: "The local model server isn't running. It may still be starting.",
+      error_surface: { code: 'local_runtime_unavailable', layer: 'endpoint', provider: 'llamacpp', retryable: true }
+    })
+
+    expect(text.split('\n')[0]).toContain('local model server')
+    expect(text).not.toContain('custom model endpoint')
+    expect(text).toContain('/model')
+  })
+
+  it('names where to start a switched-off local model server, and never suggests /retry', () => {
+    const text = describeTurnFailure({
+      error: 'The local model server is turned off.',
+      error_surface: { code: 'local_runtime_unavailable', layer: 'endpoint', provider: 'llamacpp', retryable: false }
+    })
+
+    expect(text).not.toContain('/retry')
+    expect(text).toContain('hermes model')
+  })
+
   it('falls back to the layer copy, and to a generic title, when the code is unknown', () => {
     const streaming = describeTurnFailure({
       error: 'peer closed connection',
@@ -53,6 +74,19 @@ describe('describeTurnFailure', () => {
 
     const bare = describeTurnFailure({ error: 'boom' })
     expect(bare).toContain('Details: boom')
+  })
+
+  it('points a data-policy refusal at a no-training model or /new, never /compress or /retry', () => {
+    const text = describeTurnFailure({
+      error: "No endpoint for 'moonshotai/kimi-k3' meets this request's data-use requirement (no_training).",
+      error_surface: { code: 'data_policy_denied', layer: 'provider', provider: 'nous', retryable: false },
+      recoverable: true
+    })
+
+    expect(text.split('\n')[0]).toContain('may train on your data')
+    expect(text).toContain('/model')
+    expect(text).toContain('/new')
+    expect(text).not.toMatch(/\/compress|\/retry/)
   })
 
   it('honours error_surface.retryable=false even though the backend always sets recoverable=true', () => {

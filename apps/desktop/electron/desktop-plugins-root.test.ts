@@ -5,9 +5,11 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  adoptDesktopHalf,
   materializeDesktopHalf,
   migrateProfileScopedDesktopPlugins,
   PACKAGE_MARKER,
+  reconcileDesktopHalvesReport,
   reconcileUnifiedDesktopHalves
 } from './desktop-plugins-root'
 
@@ -23,6 +25,19 @@ function makeHome(): string {
 function write(file: string, text: string) {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, text)
+}
+
+/** Whether this host's temporary folder ignores case: create `X`, look for `x`. */
+function caseInsensitiveTmp(): boolean {
+  const probe = fs.mkdtempSync(path.join(os.tmpdir(), 'hermes-dp-case-'))
+
+  try {
+    fs.mkdirSync(path.join(probe, 'Desktop'))
+
+    return fs.existsSync(path.join(probe, 'desktop'))
+  } finally {
+    fs.rmSync(probe, { force: true, recursive: true })
+  }
 }
 
 afterEach(() => {
@@ -220,6 +235,121 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(raw.repo).toBe('file:///srv/raw.git')
   })
 
+  it('copies a root-layout package (plugin.js at the package root) as the installers publish it, minus .git and __pycache__', async () => {
+    // plugin.yaml + __init__.py + a ROOT plugin.js: the probe reports both halves, so a local-backend
+    // install puts the agent half down alone and counts on this pass for the desktop one.
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const pkg = path.join(home, 'plugins', 'radar')
+    write(path.join(pkg, 'plugin.yaml'), 'name: radar')
+    write(path.join(pkg, '__init__.py'), 'def register(ctx):\n    pass\n')
+    write(path.join(pkg, 'plugin.js'), 'root entry')
+    write(path.join(pkg, 'panel.js'), 'asset')
+    write(path.join(pkg, '__pycache__', 'x.pyc'), 'pyc')
+    write(path.join(pkg, '.git', 'config'), '[remote "origin"]\n\turl = https://github.com/o/radar\n')
+    // A root entry beside a link would publish whatever the link names: refused, never copied.
+    const leaky = path.join(home, 'plugins', 'leaky')
+    write(path.join(leaky, 'plugin.js'), 'x')
+    write(path.join(home, 'secret'), 's')
+    fs.symlinkSync(path.join(home, 'secret'), path.join(leaky, 'secret'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'radar')])
+    } finally {
+      warn.mockRestore()
+    }
+
+    expect(fs.readFileSync(path.join(appRoot, 'radar', 'plugin.js'), 'utf8')).toBe('root entry')
+    expect(fs.readFileSync(path.join(appRoot, 'radar', 'panel.js'), 'utf8')).toBe('asset')
+    expect(fs.existsSync(path.join(appRoot, 'radar', '.git'))).toBe(false)
+    expect(fs.existsSync(path.join(appRoot, 'radar', '__pycache__'))).toBe(false)
+    expect(fs.existsSync(path.join(appRoot, 'leaky'))).toBe(false)
+    const marker = JSON.parse(fs.readFileSync(path.join(appRoot, 'radar', PACKAGE_MARKER), 'utf8'))
+    expect(marker).toMatchObject({ package: 'radar', source: pkg, repo: 'https://github.com/o/radar' })
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+
+    fs.rmSync(path.join(pkg, 'plugin.js'))
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'radar')])
+    expect(fs.existsSync(path.join(appRoot, 'radar'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'publishes a real copy of a LINKED root-layout checkout, keeps its marker out of the checkout, and prunes it with the link',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const checkout = path.join(home, 'src', 'radar')
+      write(path.join(checkout, 'plugin.yaml'), 'name: radar')
+      write(path.join(checkout, 'plugin.js'), 'root entry')
+      fs.mkdirSync(path.join(home, 'plugins'), { recursive: true })
+      const link = path.join(home, 'plugins', 'radar')
+      fs.symlinkSync(checkout, link)
+      const target = path.join(appRoot, 'radar')
+
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([target])
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(false)
+      expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('root entry')
+      expect(JSON.parse(fs.readFileSync(path.join(target, PACKAGE_MARKER), 'utf8'))).toMatchObject({
+        linked: true,
+        package: 'radar',
+        source: link
+      })
+      expect(fs.existsSync(path.join(checkout, PACKAGE_MARKER))).toBe(false)
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+
+      fs.unlinkSync(link)
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([target])
+      expect(fs.existsSync(target)).toBe(false)
+      expect(fs.readdirSync(checkout).sort()).toEqual(['plugin.js', 'plugin.yaml'])
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'replaces an earlier copy that kept the checkout link, and drops it once the package link is gone',
+    async () => {
+      // What a pass that copied the link itself left: <appRoot>/radar -> the checkout, marker inside it.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const checkout = path.join(home, 'src', 'radar')
+      const link = path.join(home, 'plugins', 'radar')
+      const target = path.join(appRoot, 'radar')
+      write(path.join(checkout, 'plugin.js'), 'root entry')
+      const ghost = { linked: true, package: 'radar', source: link, sourceMtimeMs: Date.now() + 60_000 }
+      write(path.join(checkout, PACKAGE_MARKER), JSON.stringify(ghost))
+      fs.mkdirSync(path.join(home, 'plugins'), { recursive: true })
+      fs.mkdirSync(appRoot, { recursive: true })
+      fs.symlinkSync(checkout, link)
+      fs.symlinkSync(checkout, target)
+
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([target])
+      expect(fs.lstatSync(target).isSymbolicLink()).toBe(false)
+      expect(fs.readFileSync(path.join(target, 'plugin.js'), 'utf8')).toBe('root entry')
+
+      // The same leftover once the package link is gone: the link in the app root goes, the checkout stays.
+      fs.rmSync(target, { force: true, recursive: true })
+      fs.symlinkSync(checkout, target)
+      fs.unlinkSync(link)
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([target])
+      expect(fs.existsSync(target)).toBe(false)
+      expect(fs.readFileSync(path.join(checkout, 'plugin.js'), 'utf8')).toBe('root entry')
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')('never stamps a marker into a plugin the user linked into the app root', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const own = path.join(home, 'src', 'pkg')
+    write(path.join(own, 'plugin.js'), 'same')
+    write(path.join(home, 'plugins', 'pkg', 'desktop', 'plugin.js'), 'same')
+    fs.mkdirSync(appRoot, { recursive: true })
+    fs.symlinkSync(own, path.join(appRoot, 'pkg'))
+
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+    expect(fs.existsSync(path.join(own, PACKAGE_MARKER))).toBe(false)
+    expect(fs.lstatSync(path.join(appRoot, 'pkg')).isSymbolicLink()).toBe(true)
+  })
+
   it('never overwrites a standalone plugin the user installed under the same name', async () => {
     const home = makeHome()
     const appRoot = path.join(home, 'desktop-plugins')
@@ -263,6 +393,81 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(fs.existsSync(path.join(appRoot, 'media', PACKAGE_MARKER))).toBe(true)
     expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
   })
+
+  it('stamps the package version, and keeps the copy the user picked from another agent on later passes', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 1.0.0\n')
+    write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v1')
+    write(path.join(home, 'profiles', 'work', 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: "2.0.0"\n')
+    write(path.join(home, 'profiles', 'work', 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v2')
+    const marker = () => JSON.parse(fs.readFileSync(path.join(appRoot, 'xpanel', PACKAGE_MARKER), 'utf8'))
+
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v1')
+    expect(marker().version).toBe('1.0.0')
+
+    expect((await adoptDesktopHalf(home, appRoot, 'work', 'xpanel')).published).toEqual([path.join(appRoot, 'xpanel')])
+    expect(marker().version).toBe('2.0.0')
+
+    // The default home still has v1, but the next passes follow the copy the user picked.
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v2')
+
+    // Uninstalled from work: the copy falls back to the first home that still has the package.
+    fs.rmSync(path.join(home, 'profiles', 'work', 'plugins', 'xpanel'), { force: true, recursive: true })
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v1')
+
+    // A launched profile's home is never a source, and neither is a path.
+    await expect(adoptDesktopHalf(home, appRoot, 'work', 'xpanel', name => name === 'work')).rejects.toThrow()
+    await expect(adoptDesktopHalf(home, appRoot, '..', 'xpanel')).rejects.toThrow()
+  })
+
+  it('stamps the version a manifest declares as written, from any manifest the inventory reads', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 1.10 # bare\n')
+    write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'x')
+    write(path.join(home, 'plugins', 'ypanel', 'plugin.yml'), 'name: ypanel\nversion: 0.9\n')
+    write(path.join(home, 'plugins', 'ypanel', 'desktop', 'plugin.js'), 'y')
+    const version = (name: string) =>
+      JSON.parse(fs.readFileSync(path.join(appRoot, name, PACKAGE_MARKER), 'utf8')).version
+
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    // `declared_version` (the agent row's reader) says the same: never a mismatch with itself.
+    expect(version('xpanel')).toBe('1.10')
+    expect(version('ypanel')).toBe('0.9')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the copy the user picked when its update is refused, and names the refusal',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const work = path.join(home, 'profiles', 'work', 'plugins', 'xpanel')
+      write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v1')
+      write(path.join(work, 'desktop', 'plugin.js'), 'v2')
+      await adoptDesktopHalf(home, appRoot, 'work', 'xpanel')
+
+      // work's package updates to a half the plain-tree check refuses (a link inside it).
+      write(path.join(work, 'desktop', 'plugin.js'), 'v2.1')
+      fs.utimesSync(path.join(work, 'desktop', 'plugin.js'), new Date(), new Date(Date.now() + 60_000))
+      fs.symlinkSync(home, path.join(work, 'desktop', 'escape'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        const report = await reconcileDesktopHalvesReport(home, appRoot)
+
+        expect(report.refused.map(entry => entry.name)).toEqual(['xpanel'])
+      } finally {
+        warn.mockRestore()
+      }
+
+      // Not default's v1: the app never switches copies by itself.
+      expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v2')
+    }
+  )
 
   it('overlapping passes publish a half once, from the first home that has it', async () => {
     // Every window's disk poll and the Plugins page each run a pass through IPC,
@@ -309,4 +514,161 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(fs.existsSync(path.join(appRoot, 'media'))).toBe(false)
     expect(fs.readdirSync(appRoot)).toEqual([])
   })
+})
+
+describe('desktop tree publication', () => {
+  it.skipIf(process.platform === 'win32')(
+    'refuses an installed combined package whose desktop half links elsewhere in the package',
+    async () => {
+      // The Desktop install modal lands a combined package through the agent install, then publishes its
+      // desktop half from plugins/<name>/desktop via this reconcile, not through the git installer.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const pkg = path.join(home, 'plugins', 'media')
+      write(path.join(pkg, 'plugin.yaml'), 'name: media\n')
+      write(path.join(pkg, 'assets', 'asset.txt'), 'package file')
+      write(path.join(pkg, 'desktop', 'plugin.js'), 'export default {}')
+      fs.symlinkSync('../assets/asset.txt', path.join(pkg, 'desktop', 'asset.txt'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+        expect(warn.mock.calls.flat().join(' ')).toContain('symbolic link (asset.txt)')
+      } finally {
+        warn.mockRestore()
+      }
+
+      // Nothing published and nothing staged.
+      expect(fs.existsSync(appRoot) ? fs.readdirSync(appRoot) : []).toEqual([])
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')('refuses an installed package whose desktop folder is a link', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'elsewhere', 'plugin.js'), 'export default {}')
+    fs.mkdirSync(path.join(home, 'plugins', 'media'), { recursive: true })
+    fs.symlinkSync(path.join(home, 'elsewhere'), path.join(home, 'plugins', 'media', 'desktop'))
+
+    await expect(materializeDesktopHalf(path.join(home, 'plugins', 'media'), appRoot)).rejects.toThrow(
+      'folder is a symbolic link'
+    )
+    expect(fs.existsSync(path.join(appRoot, 'media'))).toBe(false)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'publishes a desktop folder whose on-disk name differs only in case',
+    async () => {
+      // macOS and Windows find `desktop/plugin.js` in a folder named `Desktop/`, and their realpath
+      // returns the on-disk spelling. Stand that in on any filesystem: realpath answers `Desktop`.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const pkg = path.join(home, 'plugins', 'media')
+      write(path.join(pkg, 'desktop', 'plugin.js'), 'export default {}')
+      write(path.join(pkg, 'Desktop', 'plugin.js'), 'export default {}')
+      const realpath = fs.promises.realpath
+
+      const spy = vi
+        .spyOn(fs.promises, 'realpath')
+        .mockImplementation(async p =>
+          realpath(String(p) === path.join(pkg, 'desktop') ? path.join(pkg, 'Desktop') : p)
+        )
+
+      try {
+        expect(await materializeDesktopHalf(pkg, appRoot)).toBe(path.join(appRoot, 'media'))
+      } finally {
+        spy.mockRestore()
+      }
+
+      expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('export default {}')
+    }
+  )
+
+  // The stand-in above runs everywhere; this one runs where the temporary folder really ignores case
+  // (macOS APFS and Windows NTFS by default), with `Desktop/` the only spelling on disk.
+  it.runIf(caseInsensitiveTmp())(
+    'publishes a Desktop/ folder that a case-insensitive volume finds as desktop/',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const pkg = path.join(home, 'plugins', 'media')
+      write(path.join(pkg, 'Desktop', 'plugin.js'), 'export default {}')
+
+      await expect(reconcileDesktopHalvesReport(home, appRoot)).resolves.toEqual({
+        published: [path.join(appRoot, 'media')],
+        refused: []
+      })
+      expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('export default {}')
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'still publishes a development checkout the user linked in, links inside it included',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const checkout = path.join(home, 'src', 'media')
+      write(path.join(checkout, 'desktop', 'plugin.js'), 'export default {}')
+      write(path.join(checkout, 'assets', 'asset.txt'), 'checkout file')
+      fs.symlinkSync('../assets/asset.txt', path.join(checkout, 'desktop', 'asset.txt'))
+      fs.mkdirSync(path.join(home, 'plugins'), { recursive: true })
+      fs.symlinkSync(checkout, path.join(home, 'plugins', 'media'))
+
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
+      expect(fs.readFileSync(path.join(appRoot, 'media', 'asset.txt'), 'utf8')).toBe('checkout file')
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'names each refused package and its reason beside the halves it did publish',
+    async () => {
+      // The install dialog reads this to report a refused desktop half as failed, not installed.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const pkg = path.join(home, 'plugins', 'media')
+      write(path.join(pkg, 'assets', 'asset.txt'), 'package file')
+      write(path.join(pkg, 'desktop', 'plugin.js'), 'export default {}')
+      fs.symlinkSync('../assets/asset.txt', path.join(pkg, 'desktop', 'asset.txt'))
+      write(path.join(home, 'plugins', 'good', 'desktop', 'plugin.js'), 'export default {}')
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({
+          published: [path.join(appRoot, 'good')],
+          refused: [
+            {
+              name: 'media',
+              profile: 'default',
+              reason: 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.'
+            }
+          ]
+        })
+      } finally {
+        warn.mockRestore()
+      }
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
+    'does not report a refusal once another profile published the same package',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const pkg = path.join(home, 'plugins', 'media')
+      write(path.join(pkg, 'assets', 'asset.txt'), 'package file')
+      write(path.join(pkg, 'desktop', 'plugin.js'), 'export default {}')
+      fs.symlinkSync('../assets/asset.txt', path.join(pkg, 'desktop', 'asset.txt'))
+      write(path.join(home, 'profiles', 'workbot', 'plugins', 'media', 'desktop', 'plugin.js'), 'profile copy')
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({
+          published: [path.join(appRoot, 'media')],
+          refused: []
+        })
+      } finally {
+        warn.mockRestore()
+      }
+    }
+  )
 })

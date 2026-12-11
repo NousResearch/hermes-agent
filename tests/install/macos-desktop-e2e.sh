@@ -89,7 +89,17 @@ export HOME_SANDBOX="$WORK_ROOT/home"
 
 step() { printf '\n=== %s ===\n' "$*"; }
 ok()   { printf '  OK %s\n' "$*"; }
-fail() { printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2; exit 1; }
+fail() {
+  # An in-app update's build error is only in the handoff log; owed-build.py prints its end
+  # when the update owes the build, and nothing otherwise (see its docstring).
+  # Only the sandbox home this driver selects: a fail() before that must not read the caller's.
+  [ "${HERMES_HOME:-}" != "${WORK_ROOT:-}/home/.hermes" ] \
+    || python3 -B "$REPO_ROOT/tests/install/e2e-assets/owed-build.py" "$HERMES_HOME" >&2 || true
+  printf 'E2E ASSERTION FAILED: %s\n' "$*" >&2
+  # The checked update hands this exact line to the known-failure classifier.
+  [ -z "${FAILURE_FILE:-}" ] || printf 'E2E ASSERTION FAILED: %s\n' "$*" > "$FAILURE_FILE"
+  exit 1
+}
 # shellcheck source=../e2e-assets/ts-prefix.sh
 source "$(dirname "$0")/e2e-assets/ts-prefix.sh" 2>/dev/null || ts_prefix() { cat; }
 # shellcheck source=../install/e2e-assets/preserve-plugins.sh
@@ -178,6 +188,20 @@ find_installed_app() {
   return 1
 }
 
+quit_installed_app() {
+  # Request normal Quit of any running instance of ONLY this installation's
+  # Hermes.app before Playwright owns it. Both the initial dmg bootstrap and
+  # in-app updates (open-app-update / hermes-desktop-app-update) can leave a
+  # self-relaunched instance running against the same HERMES_HOME; leaving it
+  # alive lets two Hermes.app processes race the gateway lock and
+  # ui-preferences.json during the smoke checkpoint.
+  local app installed_bin
+  app="$(find_installed_app)" || return 0
+  installed_bin="$app/Contents/MacOS/Hermes"
+  osascript -l JavaScript "$ASSETS/mac-quit-installed-app.js" "$installed_bin" \
+    || fail "installed app did not close normally; no smoke launch attempted"
+}
+
 phase_install() {
   # shellcheck disable=SC1090
   . "$STATE"
@@ -250,24 +274,7 @@ phase_install() {
   ok "installed app: $(find_installed_app)"
   # The bootstrap can leave its launched app running. Preserve that handoff,
   # then request normal Quit of only this installed binary before smoke owns it.
-  local installed_bin
-  installed_bin="$(find_installed_app)/Contents/MacOS/Hermes"
-  osascript -l JavaScript -e 'ObjC.import("AppKit"); function run(args) {
-    const apps = $.NSWorkspace.sharedWorkspace.runningApplications;
-    for (let i = 0; i < apps.count; i++) {
-      const app = apps.objectAtIndex(i);
-      if (app.executableURL && ObjC.unwrap(app.executableURL.path) === args[0]) {
-        if (!app.terminate) throw new Error("normal Quit refused");
-        // AppKit updates `terminated` only from the run loop, and delay()
-        // does not run it, so poll by spinning the run loop instead.
-        const deadline = Date.now() + 120000;
-        while (!app.terminated && Date.now() < deadline) {
-          $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.2));
-        }
-        if (!app.terminated) throw new Error("installed app did not quit normally");
-      }
-    }
-  }' "$installed_bin" || fail "installed app did not close normally; no smoke launch attempted"
+  quit_installed_app
   # One journey mock from the first checkpoint on, as installer-script-e2e.sh does: the gateway
   # this checkpoint starts is detached, survives this step, and keeps the provider URL it read
   # at boot; phase_update's mock_start rebinds that URL's port. Without it the smoke starts a
@@ -440,14 +447,45 @@ PYEOF
     || fail "hermes --version failed after update"
   ok "hermes --version works post-update"
   preserve_after_upgrade
+  quit_installed_app
   desktop_checkpoint new "$TARGET_SHA" "$UPDATE_METHOD"
   step "PASS: $OLD_REF -> $TARGET_LABEL via $UPDATE_METHOD"
+}
+
+# Runs the real update path unchanged. A failure stays a failure unless
+# known-failures.cjs matches the exact start commit, method pair, assertion
+# and fresh bootstrap-installer.log signatures (tests/install/KNOWN_FAILURES.md).
+phase_checked_update() {
+  local hermes_logs="$HOME_SANDBOX/.hermes/logs" rc=0 error receipt
+  rm -f "$WORK_ROOT/known-failure.json" "$LOG_DIR/known-failure.json" "$WORK_ROOT/update-failure.txt"
+  # Only evidence produced by this update attempt can match an exception.
+  if [ -f "$hermes_logs/bootstrap-installer.log" ]; then
+    mv -f "$hermes_logs/bootstrap-installer.log" "$hermes_logs/bootstrap-installer.log.before-update"
+  fi
+  set +e
+  (set -e; FAILURE_FILE="$WORK_ROOT/update-failure.txt"; phase_update)
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || return 0
+  # phase_update snapshots HERMES_HOME/logs only once the checkout lands.
+  mkdir -p "$LOG_DIR/install-logs"
+  cp -R "$hermes_logs" "$LOG_DIR/install-logs/hermes-logs" 2>/dev/null || true
+  error="$(cat "$WORK_ROOT/update-failure.txt" 2>/dev/null || true)"
+  receipt="$("$HERMES_E2E_NODE" "$ASSETS/known-failures.cjs" "$WORK_ROOT" desktop-installer@latest "$UPDATE_METHOD" "$error" macos)" \
+    || exit "$rc"
+  cp "$WORK_ROOT/known-failure.json" "$LOG_DIR/known-failure.json"
+  local id title
+  id="$(printf '%s' "$receipt" | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+  title="$(printf '%s' "$receipt" | python3 -c 'import json,sys; print(json.load(sys.stdin)["title"])')"
+  printf 'KNOWN FAILURE [%s]: %s\n' "$id" "$title"
+  [ -z "${GITHUB_OUTPUT:-}" ] || printf 'known_failure=%s\n' "$id" >> "$GITHUB_OUTPUT"
+  [ -z "${GITHUB_STEP_SUMMARY:-}" ] || printf 'Known historical failure: %s. See the result chart footnote and uploaded known-failure.json.\n' "$title" >> "$GITHUB_STEP_SUMMARY"
 }
 
 case "$PHASE" in
   stage)   phase_stage ;;
   install) phase_install ;;
-  update)  phase_update ;;
-  all)     phase_stage; phase_install; phase_update ;;
+  update)  phase_checked_update ;;
+  all)     phase_stage; phase_install; phase_checked_update ;;
   *) echo "error: --phase must be stage, install, update or all" >&2; exit 1 ;;
 esac

@@ -1,3 +1,5 @@
+// @vitest-environment jsdom
+
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
@@ -9,7 +11,9 @@ vi.mock('@/hermes', () => ({
   setApiRequestConnection: vi.fn(),
   HermesGateway: class {
     connectionState = 'closed'
-    connect = vi.fn(async () => { this.connectionState = 'open' })
+    connect = vi.fn(async () => {
+      this.connectionState = 'open'
+    })
     close = vi.fn()
     onEvent = vi.fn(() => () => {})
     onState = vi.fn(() => () => {})
@@ -21,17 +25,26 @@ vi.mock('@/store/notify-baseline', () => ({ markNativeNotifyBaseline: vi.fn() })
 
 const gateway = await import('./gateway')
 const { ensureGatewayAgent, $activeGatewayProfile, $gatewaySwapTarget } = await import('./profile')
-const { $connection, setConnection } = await import('./session')
+const { $profileSwitchFailure, trackProfileSwitch } = await import('./profile-switch-state')
+const { $connection, getComposerSelectionScope, setComposerSelectionOwner, setConnection } = await import('./session')
 const { desktopFsProfile, isDesktopFsRemoteMode, readDesktopDir } = await import('@/lib/desktop-fs')
 const getConnectionFor = vi.fn()
 
 const local = {
-  connectionId: 'local', profile: 'default', mode: 'local', baseUrl: '', registryScoped: true
+  connectionId: 'local',
+  profile: 'default',
+  mode: 'local',
+  baseUrl: '',
+  registryScoped: true
 } as HermesConnection
 
 const remote = {
-  connectionId: 'old-remote', profile: 'research', mode: 'remote',
-  baseUrl: 'https://old.invalid', wsUrl: 'wss://old.invalid/api/ws', registryScoped: true
+  connectionId: 'old-remote',
+  profile: 'research',
+  mode: 'remote',
+  baseUrl: 'https://old.invalid',
+  wsUrl: 'wss://old.invalid/api/ws',
+  registryScoped: true
 } as HermesConnection
 
 beforeEach(() => {
@@ -54,6 +67,7 @@ beforeEach(() => {
 afterEach(() => {
   gateway.closeSecondaryGateways()
   $connection.set(null)
+  $profileSwitchFailure.set(null)
   vi.clearAllMocks()
 })
 
@@ -93,24 +107,31 @@ it('retries a missing descriptor after fail-open activation', async () => {
   expect(getConnectionFor).toHaveBeenCalledTimes(2)
 })
 
-it('repairs a same-connection descriptor with the wrong profile on an exact route', async () => {
-  setConnection({ ...local, profile: 'research' })
+it.each([
+  ['wrong profile', { ...local, profile: 'research' }],
+  ['legacy scope', { ...local, registryScoped: false }]
+])('resolves an exact registry route when the descriptor has %s', async (_label, descriptor) => {
+  setConnection(descriptor)
   $activeGatewayProfile.set('default')
   getConnectionFor.mockResolvedValue(local)
   await ensureGatewayAgent('local', 'default')
   expect(getConnectionFor).toHaveBeenCalledOnce()
+  expect($connection.get()).toBe(local)
   expect(desktopFsProfile()).toBe('default')
 })
 
-it('does not wake an already-ready exact route with a matching descriptor', async () => {
+it.each([false, true])('reuses an exact route and honors preserveFailureRetry=%s', async preserveFailureRetry => {
   setConnection(local)
   $activeGatewayProfile.set('default')
+  setComposerSelectionOwner('old-remote', 'research')
+  const failure = new Error('failed rail pick')
+  await expect(trackProfileSwitch('writer', Promise.reject(failure), vi.fn())).rejects.toBe(failure)
   const events: (null | string)[] = []
   const off = $gatewaySwapTarget.listen(value => events.push(value))
   const hook = vi.fn(() => true)
 
   try {
-    await ensureGatewayAgent('local', 'default', { beforeActivate: hook })
+    await ensureGatewayAgent('local', 'default', { beforeActivate: hook, preserveFailureRetry })
   } finally {
     off()
   }
@@ -118,6 +139,8 @@ it('does not wake an already-ready exact route with a matching descriptor', asyn
   expect(hook).toHaveBeenCalledOnce()
   expect(getConnectionFor).not.toHaveBeenCalled()
   expect(events).toEqual([])
+  expect(getComposerSelectionScope()).toBe('.registry.local.default')
+  expect($profileSwitchFailure.get()?.profile ?? null).toBe(preserveFailureRetry ? 'writer' : null)
 })
 
 it('does not invoke a ready-route hook for an already-aborted owner', async () => {
@@ -134,8 +157,11 @@ it('does not invoke a ready-route hook for an already-aborted owner', async () =
 it('a ready-route veto invokes the hook without publication or wake', async () => {
   setConnection(local)
   $activeGatewayProfile.set('default')
+  setComposerSelectionOwner('old-remote', 'research')
   const hook = vi.fn(() => false)
-  const off = $connection.listen(() => { throw new Error('unexpected publication') })
+  const off = $connection.listen(() => {
+    throw new Error('unexpected publication')
+  })
 
   try {
     await ensureGatewayAgent('local', 'default', { beforeActivate: hook })
@@ -145,19 +171,26 @@ it('a ready-route veto invokes the hook without publication or wake', async () =
 
   expect(hook).toHaveBeenCalledOnce()
   expect(getConnectionFor).not.toHaveBeenCalled()
+  expect(getComposerSelectionScope()).toBe('.registry.old-remote.research')
 })
 
 it('a same-route waiter waits for descriptor publication before evaluating its no-op', async () => {
-  let release!: (value: HermesConnection) => void
-  getConnectionFor.mockImplementationOnce(() => new Promise(resolve => { release = resolve }))
+  const started = Promise.withResolvers<void>()
+  const descriptor = Promise.withResolvers<HermesConnection>()
+  getConnectionFor.mockImplementationOnce(() => {
+    started.resolve()
+
+    return descriptor.promise
+  })
   const first = ensureGatewayAgent('local', 'default')
+  await started.promise
   const hook = vi.fn(() => true)
   const second = ensureGatewayAgent('local', 'default', { beforeActivate: hook })
   await Promise.resolve()
-  expect(hook).not.toHaveBeenCalled()
-  release(local)
-  await first
-  await second
+  const callsBeforePublication = hook.mock.calls.length
+  descriptor.resolve(local)
+  await Promise.all([first, second])
+  expect(callsBeforePublication).toBe(0)
   expect(hook).toHaveBeenCalledOnce()
   expect(getConnectionFor).toHaveBeenCalledOnce()
   expect($connection.get()?.connectionId).toBe('local')

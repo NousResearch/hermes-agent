@@ -9,6 +9,8 @@ The pet wire predates the snake_case rule and travels camelCase (``displayName``
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result
@@ -251,6 +253,8 @@ class ProjectTreeLane(Result):
     # so the renderer never offers `git switch` on it (#61362).
     isGit: bool = True
     sessions: list[ProjectTreeSession] = Field(default_factory=list)
+    #: Exact total sessions in this lane across all pages (emitted in paged responses).
+    sessionCount: int | None = None
 
 
 class ProjectTreeRepo(Result):
@@ -278,11 +282,22 @@ class ProjectTreeNode(Result):
     repos: list[ProjectTreeRepo] = Field(default_factory=list)
     previewSessions: list[ProjectTreeSession] = Field(default_factory=list)
     sessionIds: list[str] = Field(default_factory=list)
+    #: Emitted only when the caller opted into paging (``per_project_limit`` / ``limit`` / ``cursor``).
+    hasMore: bool | None = None
+    #: Opaque keyset+snapshot cursor pointing after the last session of this page, or None at end.
+    nextCursor: str | None = None
+    #: Pinned or currently running sessions belonging to this project that fell outside page 1.
+    shelfSessions: list[ProjectTreeSession] | None = None
 
 
 class ProjectsTreeParams(ProfileParams):
     preview_limit: int | None = None
     session_limit: int | None = None
+    #: Opt into S4 paged mode: exact totals + up to this many newest chats per project,
+    #: ``shelfSessions``, ``hasMore`` and ``nextCursor`` (clamped to 1..200).
+    per_project_limit: int | None = None
+    #: Client-known pinned session ids (honored alongside DB ``sessions.pinned``) for ``shelfSessions``.
+    pinned_ids: list[str] | None = None
 
 
 class ProjectsTreeResult(Result):
@@ -298,6 +313,13 @@ method("projects.tree", params=ProjectsTreeParams, result=ProjectsTreeResult,
 class ProjectsProjectSessionsParams(ProfileParams):
     project_id: str
     session_limit: int | None = None
+    #: Opt into S4 paged mode: return at most this many chats for this page (clamped to 1..200;
+    #: defaults to 25 when ``cursor`` is passed without ``limit``).
+    limit: int | None = None
+    #: Opaque cursor from a prior paged ``projects.tree`` or ``projects.project_sessions`` reply.
+    cursor: str | None = None
+    #: Client-known pinned session ids (honored on page 1 alongside DB ``sessions.pinned``).
+    pinned_ids: list[str] | None = None
 
 
 class ProjectsProjectSessionsResult(Result):
@@ -360,6 +382,8 @@ class PetCellsParams(ProfileParams):
     state: str | None = None
     cols: int | None = None
     graphics: bool = False
+    # The client's own ``auto`` pick from its terminal's env (ui-tui lib/terminalGraphics.ts).
+    terminal: Literal["kitty", "unicode"] = "unicode"
 
 
 class PetCellsResult(Result):

@@ -44,13 +44,33 @@ receipt = os.environ.get('HANDOFF_RECEIPT')  # outcome[,correlation][,unfinished
 if receipt and sys.argv[1:2] == ['update']:
     import json
     outcome, correlation, finished = (receipt.split(',') + ['', ''])[:3]
-    path = Path(os.environ['HERMES_HOME']) / 'logs' / 'update_receipts' / 'latest.json'
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({
+    receipt_dir = Path(os.environ['HERMES_HOME']) / 'logs' / 'update_receipts'
+    receipt_dir.mkdir(parents=True, exist_ok=True)
+    record = json.dumps({
         'stages': [{'name': 'apply', 'outcome': 'failed'}],  # nested keys are never read
         'correlation_id': correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID'),
         'outcome': outcome, 'finished_at': None if finished else '2026-10-05T12:00:00.000001+00:00',
-    }, indent=2) + '\\n', encoding='utf-8')
+    }, indent=2) + '\\n'
+    if os.environ.get('HANDOFF_PM_OVERWRITES_LATEST'):
+        (receipt_dir / 'latest-update.json').write_text(record, encoding='utf-8')
+        (receipt_dir / 'latest.json').write_text(
+            json.dumps({'kind': 'sync', 'outcome': 'ok', 'finished_at': '2026-10-05T12:00:01+00:00'}, indent=2) + '\\n',
+            encoding='utf-8',
+        )
+    elif os.environ.get('HANDOFF_OLD_PARENT_CLOSED'):  # new child left it open; a pre-PMF-01 parent closed it
+        open_copy = json.loads(record)
+        open_copy.update(outcome='running', finished_at=None)
+        (receipt_dir / 'latest-update.json').write_text(json.dumps(open_copy, indent=2) + '\\n', encoding='utf-8')
+        (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
+    elif os.environ.get('HANDOFF_TRUNCATED_UPDATE_POINTER'):  # latest-update.json cut off before its outcome
+        cid = correlation or os.environ.get('HERMES_UPDATE_CORRELATION_ID')
+        (receipt_dir / 'latest-update.json').write_text(
+            '{\\n  "correlation_id": "%s",\\n  "finished_at": "2026-10-05T12:00:00.000001+00:00",\\n  "outc' % cid,
+            encoding='utf-8',
+        )
+        (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
+    else:
+        (receipt_dir / 'latest.json').write_text(record, encoding='utf-8')
 hold = os.environ.get('HANDOFF_HOLD')
 if hold:  # an update still running: report the pid, then wait to be released
     Path(hold + '.pid').write_text(str(os.getpid()), encoding='utf-8')
@@ -259,6 +279,54 @@ def test_nonzero_exit_after_the_commit_point_is_installed_with_a_followup(tmp_pa
     assert f"exited {code} after the commit point" in receipt["warnings"][0]
 
 
+def test_committed_receipt_survives_intervening_pm_sync_in_latest_json(tmp_path):
+    """PMF-01: a PM sync overwriting ``latest.json`` must not blind ``posix.sh`` to a committed
+    update recorded in ``latest-update.json``."""
+    home, install = _install(tmp_path)
+
+    result = _run(
+        tmp_path, home, install, HANDOFF_EXIT="130", HANDOFF_RECEIPT="interrupted",
+        HANDOFF_PM_OVERWRITES_LATEST="1",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (receipt["ok"], receipt["exit_code"], receipt["manual"]) == (True, 0, True), receipt
+    assert receipt["message"].startswith("Hermes was updated, but"), receipt
+
+
+def test_run_left_open_in_latest_update_but_closed_by_pre_pmf01_parent_is_committed(tmp_path):
+    """Updating FROM a pre-PMF-01 release: the new completion child's open copy stays in
+    ``latest-update.json`` when the old parent, Ctrl-C'd after the commit point, closes the run
+    in ``latest.json`` only. The hand-off still sees the commit."""
+    home, install = _install(tmp_path)
+
+    result = _run(
+        tmp_path, home, install, HANDOFF_EXIT="130", HANDOFF_RECEIPT="interrupted",
+        HANDOFF_OLD_PARENT_CLOSED="1",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (receipt["ok"], receipt["exit_code"], receipt["manual"]) == (True, 0, True), receipt
+    assert receipt["message"].startswith("Hermes was updated, but"), receipt
+
+
+def test_update_pointer_cut_off_before_its_outcome_falls_to_latest_json(tmp_path):
+    """A ``latest-update.json`` whose outcome cannot be read is not this run's verdict: the
+    hand-off reads ``latest.json`` next instead of reporting a committed update as failed."""
+    home, install = _install(tmp_path)
+
+    result = _run(
+        tmp_path, home, install, HANDOFF_EXIT="130", HANDOFF_RECEIPT="interrupted",
+        HANDOFF_TRUNCATED_UPDATE_POINTER="1",
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    receipt = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (receipt["ok"], receipt["exit_code"], receipt["manual"]) == (True, 0, True), receipt
+
+
 def test_handoff_interrupted_while_a_committed_update_finishes_is_still_installed(tmp_path):
     """Ctrl-C reaches the hand-off too: it waits for the update child, whose receipt says it
     passed the commit point. The hand-off's own interruption is then an owed follow-up."""
@@ -300,6 +368,26 @@ def test_nonzero_exit_without_this_runs_committed_receipt_still_fails(tmp_path, 
     assert result.returncode == 130, result.stdout + result.stderr
     outcome = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
     assert (outcome["ok"], outcome["exit_code"]) == (False, 130), outcome
+
+
+@pytest.mark.parametrize("output", ["", "sweeping the venv\n\nERROR: the autostash cannot be re-applied"],
+                         ids=["no-output", "names-the-failing-layer"])
+def test_failed_update_carries_the_updaters_own_output(tmp_path, output):
+    """The generic failure copy is the only thing the shim and the next-boot result dialog can
+    show the user; without the updater's tail the exit code names nothing (#137327). Empty
+    updater output keeps the original copy byte-identical."""
+    home, install = _install(tmp_path)
+
+    result = _run(tmp_path, home, install, HANDOFF_EXIT="1", HANDOFF_OUTPUT=output)
+
+    assert result.returncode == 1, result.stdout + result.stderr
+    outcome = json.loads((home / ".hermes-update-result.json").read_text(encoding="utf-8-sig"))
+    assert (outcome["ok"], outcome["exit_code"]) == (False, 1), outcome
+    assert outcome["message"].startswith("Update failed (exit 1). Run hermes debug share"), outcome
+    if output:
+        assert "Last output: sweeping the venv ERROR: the autostash cannot be re-applied" in outcome["message"], outcome
+    else:
+        assert "Last output:" not in outcome["message"], outcome
 
 
 def test_interrupted_app_swap_is_rolled_back_at_the_next_run(tmp_path):

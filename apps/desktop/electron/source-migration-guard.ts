@@ -165,6 +165,13 @@ export interface SourceMigrationGuardDeps {
   runningAppPath?: string | null
   /** On macOS, false while running from a DMG / App Translocation so we defer migration until moved. */
   canProvisionCliLinks?: () => boolean
+  /**
+   * False when this launch must not change CLI launchers (e.g. a Linux downgrade where the user chose
+   * to keep links unchanged): the accepted-migration launcher repair then never runs.
+   */
+  canRepairLaunchers?: () => boolean
+  /** True when a repaired launcher path now starts a working (executable) command. */
+  launcherWorks?: (launcher: string) => boolean
   /** Inspect whether a managed source checkout or source shims/services exist (read-only). */
   inspectSource: (opts: {
     hermesHome: string
@@ -560,6 +567,13 @@ async function repairStaleSourceLaunchers(
         failure = 'could not re-inspect source launchers after repair'
       } else if (remaining.length > 0) {
         failure = `source launcher(s) still present after repair: ${remaining.join(', ')}`
+      } else if (deps.launcherWorks) {
+        // Stale evidence being gone is not enough: the command itself must still work.
+        const broken = launchers.filter(item => !deps.launcherWorks?.(item))
+
+        if (broken.length > 0) {
+          failure = `repaired launcher(s) are not a working command: ${broken.join(', ')}`
+        }
       }
     }
   } catch (error) {
@@ -812,7 +826,7 @@ export async function guardSourceToBundleMigration(
     const saved = readSourceMigrationPreference(deps.userDataDir)
     const repairable = acceptedMigrationRepairableLaunchers(saved, report)
 
-    if (saved && repairable.length > 0) {
+    if (saved && repairable.length > 0 && (deps.canRepairLaunchers?.() ?? true)) {
       return await repairStaleSourceLaunchers(deps, saved, repairable, {
         runningAppPath,
         bundleVersion,

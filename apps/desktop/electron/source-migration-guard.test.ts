@@ -393,6 +393,43 @@ describe('guardSourceToBundleMigration', () => {
       return makeMigrationResult({ status: 'cleaned_dangling_shims', source_root: null, deleted_checkout: false })
     }
 
+    it('never repairs while launcher provisioning is suppressed (Linux downgrade kept links unchanged)', async () => {
+      const inspectSource = vi.fn(async () => danglingReport())
+      const { deps, dialog, migrateSource, afterMigrate, userDataDir } = makeDeps({
+        inspectSource,
+        canRepairLaunchers: () => false
+      })
+      seed(userDataDir, { dismissed: true, outcome: 'cleaned-dangling', sourceRoot: null })
+
+      const result = await guardSourceToBundleMigration(deps)
+      expect(result.reason).not.toBe('repaired-launchers')
+      expect(migrateSource).not.toHaveBeenCalled()
+      expect(afterMigrate).not.toHaveBeenCalled()
+      expect(dialog.showMessageBox).not.toHaveBeenCalled()
+      expect(readSourceMigrationPreference(userDataDir)).toEqual({
+        dismissed: true,
+        outcome: 'cleaned-dangling',
+        sourceRoot: null
+      })
+    })
+
+    it('stays retryable when the repaired launcher is not a working command afterwards', async () => {
+      const inspectSource = vi
+        .fn<() => Promise<SourceInspectionReport>>()
+        .mockResolvedValueOnce(danglingReport())
+        .mockResolvedValueOnce(clean())
+      const migrateSource = vi.fn<SourceMigrationGuardDeps['migrateSource']>().mockResolvedValue(repaired())
+      const launcherWorks = vi.fn(() => false)
+      const { deps, userDataDir } = makeDeps({ inspectSource, migrateSource, launcherWorks })
+      seed(userDataDir, { dismissed: true, outcome: 'cleaned-dangling', sourceRoot: null })
+
+      const result = await guardSourceToBundleMigration(deps)
+      expect(result.reason).toBe('repair-failed')
+      expect(result.error).toContain('not a working command')
+      expect(launcherWorks).toHaveBeenCalled()
+      expect(readSourceMigrationPreference(userDataDir)?.repair?.state).toBe('failed')
+    })
+
     it('first launch saves cleaned-dangling with a warning; second launch repairs and verifies the launcher', async () => {
       const inspectSource = vi
         .fn<() => Promise<SourceInspectionReport>>()

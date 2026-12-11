@@ -288,16 +288,34 @@ def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...]) -> bool:
     listing = _tree_listing(source_dir, skip)
     if listing is None or listing != _tree_listing(target, skip):
         return False
-    return all(_same_entry(entry.kind, source_dir / rel, target / rel) for rel, entry in listing.items())
+    return all(_same_entry(entry.kind, source_dir, target, rel) for rel, entry in listing.items())
 
 
-def _same_entry(kind: str, source: Path, copy: Path) -> bool:
+def _same_entry(kind: str, source_dir: Path, target: Path, rel: str) -> bool:
     """A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve
-    to the same place, or to files with the same bytes: the copy may keep a link verbatim or resolved, and a
-    checkout that repoints ``plugin.js`` at another build must still be re-copied."""
-    if kind == "link" and os.path.realpath(source) == os.path.realpath(copy):
+    to the same place, when both keep the same relative text into the half (its target is then compared as
+    part of the tree), or when both resolve to files with the same bytes: the copy may keep a link verbatim or
+    resolved, and a checkout that repoints ``plugin.js`` at another build must still be re-copied."""
+    source, copy = source_dir / rel, target / rel
+    if kind == "link" and (
+        os.path.realpath(source) == os.path.realpath(copy) or _same_link_into_half(source_dir, source, copy)
+    ):
         return True
     return (kind == "file" or (source.is_file() and copy.is_file())) and _same_bytes(source, copy)
+
+
+def _same_link_into_half(source_dir: Path, source: Path, copy: Path) -> bool:
+    try:
+        text = os.readlink(source)
+        if os.path.isabs(text) or os.readlink(copy) != text:
+            return False
+    except OSError:
+        return False
+    half = os.path.realpath(source_dir)
+    try:
+        return os.path.commonpath([half, os.path.realpath(source)]) == half
+    except ValueError:  # another drive
+        return False
 
 
 def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[str, ...]) -> bool:

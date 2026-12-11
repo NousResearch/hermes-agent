@@ -211,10 +211,14 @@ def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
                          "with different files; stage a new attempt instead")
     referenced = {row.get("path") for other in committed.values() for row in other.get("files") or []
                   if isinstance(row, dict)}
+    # Only a tag or channel prefix has one stager at a time (one claim run, one build id). Two
+    # commit builds of one SHA can stage the same prefix at once, where replacing a file
+    # another stager is about to commit could leave its receipt naming other bytes.
+    replaceable = "tag" in receipt or "request" in receipt
 
     def _put_row(row: dict) -> None:
-        r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"],
-               file=str(selected[row["path"]]), key_is_full=True, immutable=row["path"] in referenced)
+        r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"], file=str(selected[row["path"]]),
+               key_is_full=True, immutable=not replaceable or row["path"] in referenced)
 
     if len(rows) <= 1:
         for row in rows:

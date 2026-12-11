@@ -241,8 +241,15 @@ def test_commit_claim_staging_runs_on_fresh_controller_only_jobs_without_builder
             if "scripts.releases.handoff stage" in step.get("run", ""):
                 assert not gate(step.get("if", "true"), claim, needs, job_if=False), (build_name, step["name"])
         # Builder uploads only built package artifacts for commit claims (never sidecar metadata JSON).
-        uploads = [step for step in build_job["steps"]
-                   if str(step.get("uses", "")).startswith("actions/upload-artifact@")]
+        # Worst case: every step that runs fails, so each fallback upload after it is tried too.
+        outcomes = {"stage_direct": {"outcome": "failure"}}
+        uploads = []
+        for step in build_job["steps"]:
+            if not str(step.get("uses", "")).startswith("actions/upload-artifact@"):
+                continue
+            runs = gate(step["if"], claim, needs, job_if=False, steps=outcomes)
+            outcomes[step.get("id", "")] = {"outcome": "failure" if runs else "skipped"}
+            uploads += [step] if runs else []
         assert len(uploads) == 1, build_name
         upload = uploads[0]
         assert upload.get("id") == "commit_artifact", build_name

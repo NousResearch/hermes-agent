@@ -177,3 +177,52 @@ def test_stop_ends_the_pause_before_a_compressed_retry():
     slept.assert_not_called()
     assert result["interrupted"] is True
     assert retry.restart_with_compressed_messages is False
+
+
+def test_stop_wins_in_restart_after_compression_even_when_pause_is_zero(monkeypatch):
+    from agent.turn_overflow import restart_after_compression
+    from agent.turn_retry_state import TurnRetryState
+
+    monkeypatch.setattr("agent.turn_overflow.COMPRESSION_RETRY_PAUSE_S", 0)
+    agent = _agent()
+    agent._interrupt_requested = True
+    retry = TurnRetryState()
+    with patch.object(agent, "_persist_session"):
+        result = restart_after_compression(
+            agent, retry, messages=[{"role": "user", "content": "q"}], conversation_history=[], api_call_count=1,
+        )
+    assert result is not None and result["interrupted"] is True
+    assert retry.restart_with_compressed_messages is False
+
+
+def test_stop_during_mid_turn_pre_api_compaction_wins_over_timeout_exhaustion():
+    """Stop racing a mid-turn pre-API compression timeout must end interrupted, never compression_exhausted."""
+    agent = _agent()
+    compressor = agent.context_compressor
+    compressor.threshold_tokens = 1
+    compressor._resolved_context_length = 1
+    # Turn-start preflight does not run; mid-turn pre-API compression triggers inside the loop.
+    compressor.should_compress = MagicMock(side_effect=[False, True])
+    compressor.should_compress_preflight = MagicMock(return_value=False)
+    compressor.should_defer_preflight_to_real_usage = MagicMock(return_value=False)
+    compressor.get_active_compression_failure_cooldown = MagicMock(return_value=None)
+    triggers = []
+
+    def stop_and_timeout(messages, system_message, **kwargs):
+        triggers.append(kwargs.get("trigger"))
+        agent._interrupt_requested = True
+        compressor._last_compress_timed_out = True
+        return messages, system_message
+
+    history = [{"role": "user", "content": "u" * 500}, {"role": "assistant", "content": "a" * 500}]
+    with patch.object(agent, "_compress_context", side_effect=stop_and_timeout), \
+            patch("agent.turn_preflight.context_compression_timed_out", return_value=True), \
+            patch("agent.turn_preflight.timed_out_request_fits_window", return_value=False), \
+            patch.object(agent, "_persist_session"), patch.object(agent, "_save_trajectory"), \
+            patch.object(agent, "_cleanup_task_resources"):
+        result = agent.run_conversation("continue", conversation_history=history)
+
+    assert "compression_exhausted" not in result
+    assert result["interrupted"] is True and not result.get("failed")
+    assert "pre_api" in triggers
+    agent.client.chat.completions.create.assert_not_called()

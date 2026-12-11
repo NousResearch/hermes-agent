@@ -27,7 +27,7 @@ from agent.model_metadata import (
 )
 from agent.process_transport import is_local_server
 from agent.turn_failure_copy import site_copy, stamp_failure
-from agent.turn_recovery import end_turn_on_interrupt, interruptible_backoff_sleep
+from agent.turn_recovery import abort_turn_on_interrupt, interruptible_backoff_sleep
 from agent.turn_retry_state import TurnRetryState
 
 logger = logging.getLogger("agent.conversation_loop")
@@ -259,12 +259,35 @@ class _Recovery(OverflowVerdict):
         return estimate_request_tokens_rough(self.api_messages, tools=self.agent.tools or None)
 
 
+def end_turn_on_interrupt(
+    agent: Any, _retry: Optional[TurnRetryState], *, messages: list[dict[str, Any]],
+    conversation_history: Any, api_call_count: int, abort_message: str, interrupt_text: str,
+) -> Optional[dict[str, Any]]:
+    """A pending interrupt's exit: ``None`` with ``_retry.restart_with_redirected_messages`` armed
+    when it carries a redirect, else the ``interrupted`` result dict."""
+    if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
+        _retry.restart_with_redirected_messages = True
+        return None
+    return abort_turn_on_interrupt(
+        agent, messages, conversation_history, api_call_count,
+        abort_message=abort_message, interrupt_text=interrupt_text,
+    )
+
+
 def restart_after_compression(
     agent: Any, _retry: TurnRetryState, *, messages: list[dict[str, Any]], conversation_history: Any,
     api_call_count: int,
 ) -> Optional[dict[str, Any]]:
     """Pause briefly, then arm the compressed-request restart. A Stop ends the pause at once with
-    the ``interrupted`` result; a pending redirect arms its own restart instead."""
+    the ``interrupted`` result (even when ``COMPRESSION_RETRY_PAUSE_S == 0``); a pending redirect
+    arms its own restart instead."""
+    if getattr(agent, "_interrupt_requested", False):
+        return end_turn_on_interrupt(
+            agent, _retry, messages=messages, conversation_history=conversation_history,
+            api_call_count=api_call_count,
+            abort_message="Interrupt detected before retry after compression, aborting.",
+            interrupt_text="Operation interrupted: waiting to retry after context compression.",
+        )
     stopped = interruptible_backoff_sleep(
         agent, COMPRESSION_RETRY_PAUSE_S, _retry, messages=messages,
         conversation_history=conversation_history, api_call_count=api_call_count,

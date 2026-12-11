@@ -1439,37 +1439,24 @@ def abort_turn_on_interrupt(
     return result
 
 
-def end_turn_on_interrupt(
-    agent: Any, _retry: Optional[TurnRetryState], *, messages: list[dict[str, Any]],
-    conversation_history: Any, api_call_count: int, abort_message: str, interrupt_text: str,
-) -> Optional[dict[str, Any]]:
-    """A pending interrupt's exit: ``None`` with ``_retry.restart_with_redirected_messages`` armed
-    when it carries a redirect, else the ``interrupted`` result dict."""
-    if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
-        _retry.restart_with_redirected_messages = True
-        return None
-    return abort_turn_on_interrupt(
-        agent, messages, conversation_history, api_call_count,
-        abort_message=abort_message, interrupt_text=interrupt_text,
-    )
-
-
 def interruptible_backoff_sleep(
     agent: Any, wait_time: float, _retry: Optional[TurnRetryState], *,
     messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int,
     abort_message: str, interrupt_text: str, activity_label: str,
 ) -> Optional[dict[str, Any]]:
-    """Sleep ``wait_time`` in 200 ms slices so interrupts are honoured promptly, touching
-    activity every ~30 s so the gateway's inactivity monitor knows we are alive.
-
-    On interrupt returns ``end_turn_on_interrupt``'s verdict; ``None`` when the wait completed."""
+    """Sleep ``wait_time`` in 200 ms slices, honouring interrupts promptly and touching activity every ~30 s.
+    With ``_retry`` and a pending redirect, arms ``restart_with_redirected_messages`` and returns ``None``;
+    otherwise returns the ``interrupted`` dict (or ``None`` when the wait completed)."""
     sleep_end = time.time() + wait_time
     _touch_counter = 0
     while time.time() < sleep_end:
         if agent._interrupt_requested:
-            return end_turn_on_interrupt(
-                agent, _retry, messages=messages, conversation_history=conversation_history,
-                api_call_count=api_call_count, abort_message=abort_message, interrupt_text=interrupt_text,
+            if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
+                _retry.restart_with_redirected_messages = True
+                return None
+            return abort_turn_on_interrupt(
+                agent, messages, conversation_history, api_call_count,
+                abort_message=abort_message, interrupt_text=interrupt_text,
             )
         time.sleep(0.2)
         _touch_counter += 1
@@ -1928,12 +1915,9 @@ def route_classified_error(
                     )
                 )
                 from agent.turn_overflow import restart_after_compression
-
-                stopped = restart_after_compression(
-                    agent, _retry, messages=messages, conversation_history=conversation_history,
-                    api_call_count=api_call_count,
-                )
-                if stopped is not None:
+                if (stopped := restart_after_compression(
+                    agent, _retry, messages=messages, conversation_history=conversation_history, api_call_count=api_call_count,
+                )) is not None:
                     return _verdict("return", stopped)
                 # Provider proved the request doesn't fit the reduced window; row count
                 # isn't proof the rebuilt one does. Recheck before the next call.

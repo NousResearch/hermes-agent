@@ -17,6 +17,7 @@ import { voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply } from '@/lib/voice-reply-length'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
+import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
 
@@ -66,6 +67,8 @@ interface VoiceLiveConversationOptions {
   seedHistory: () => LiveHistoryMessage[]
   /** How far the running turn has got (quiet progress for the voice). */
   turnProgress?: () => null | VoiceTurnProgress
+  /** A clarify question or approval the turn is blocked on: asked aloud, answered by voice. */
+  voicePrompts?: VoicePrompts
   beforeMicOpen?: () => Promise<void> | void
 }
 
@@ -167,6 +170,7 @@ export function useVoiceLiveConversation({
   consumePendingResponse,
   seedHistory,
   turnProgress,
+  voicePrompts,
   beforeMicOpen
 }: VoiceLiveConversationOptions) {
   const { t } = useI18n()
@@ -229,10 +233,14 @@ export function useVoiceLiveConversation({
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
   const resultFlowingRef = useRef(false)
+  // The card asked aloud (its key), and the one already answered by voice.
+  const askedPromptRef = useRef<null | string>(null)
+  const answeredPromptRef = useRef<null | string>(null)
   const wasEnabledRef = useRef(enabled)
 
   const latest = useRef({
     turnProgress,
+    voicePrompts,
     beforeMicOpen,
     onFatalError,
     onInterrupt,
@@ -246,6 +254,7 @@ export function useVoiceLiveConversation({
 
   latest.current = {
     turnProgress,
+    voicePrompts,
     beforeMicOpen,
     onFatalError,
     onInterrupt,
@@ -270,6 +279,38 @@ export function useVoiceLiveConversation({
   const setDelegation = useCallback((id: null | string) => {
     delegationRef.current = id
     setActiveDelegation(id)
+  }, [])
+
+  /** The user's words answering the card asked aloud: null when no asked card is pending, else
+   *  whether they answered it (then nothing else may use them). */
+  const answerAskedPrompt = useCallback((text: string): null | Promise<boolean> => {
+    const prompts = latest.current.voicePrompts
+    const prompt: null | VoicePrompt = prompts?.pending() ?? null
+
+    if (!prompts || !prompt || prompt.key !== askedPromptRef.current || !text.trim()) {
+      return null
+    }
+
+    if (answeredPromptRef.current === prompt.key) {
+      return Promise.resolve(true)
+    }
+
+    answeredPromptRef.current = prompt.key
+
+    return prompts.answer(prompt, text).then(
+      answered => {
+        if (!answered) {
+          answeredPromptRef.current = null
+        }
+
+        return answered
+      },
+      () => {
+        answeredPromptRef.current = null
+
+        return false
+      }
+    )
   }, [])
 
   const refreshStatus = useCallback(() => {
@@ -357,6 +398,7 @@ export function useVoiceLiveConversation({
           utteranceTimerRef.current = null
           const utterance = userUtteranceRef.current
           userUtteranceRef.current = ''
+          void answerAskedPrompt(utterance)
 
           if (sessionRef.current === session && isVoiceStopCommand(utterance)) {
             stopTimerRef.current = window.setTimeout(() => {
@@ -407,6 +449,13 @@ export function useVoiceLiveConversation({
 
         const heard = delegationPrompt(context)
         const heardPrompt = options?.request?.trim() || heard.prompt
+
+        // "The second one." / "Yes, go ahead." answers the card the turn is blocked on, not a new task.
+        const answering = answerAskedPrompt(heard.prompt || heardPrompt)
+
+        if (answering && (await answering)) {
+          return
+        }
 
         // No engine should delegate a bare "stop", so a delegation whose request
         // is one is "Stop. Actually, …" whose rest has not transcribed yet:
@@ -536,7 +585,7 @@ export function useVoiceLiveConversation({
       setStatus('idle')
       latest.current.onFatalError?.()
     }
-  }, [end, floor, ledger, levelStore, refreshStatus, setDelegation, voiceCopy])
+  }, [answerAskedPrompt, end, floor, ledger, levelStore, refreshStatus, setDelegation, voiceCopy])
 
   // Drive the reply back into the voice: stream commentary as Hermes writes
   // it (sentence-chunked), quiet tool progress as thinking appends, and clear
@@ -584,9 +633,16 @@ export function useVoiceLiveConversation({
 
       const response = latest.current.pendingResponse()
       const now = Date.now()
+      const prompt = latest.current.voicePrompts?.pending() ?? null
+
+      // The turn is blocked on a card: ask it out loud once, when nobody is talking.
+      if (prompt && prompt.key !== askedPromptRef.current && floor.free(now)) {
+        askedPromptRef.current = prompt.key
+        session.speak(delegationId, latest.current.voicePrompts?.speech(prompt) ?? prompt.question)
+      }
 
       // A long task with nobody talking: one short spoken progress line, then at most one per interval.
-      if (!response && ledger.empty && floor.progressDue(now, lastProgressAtRef.current)) {
+      if (!response && !prompt && ledger.empty && floor.progressDue(now, lastProgressAtRef.current)) {
         lastProgressAtRef.current = now
         session.progress(delegationId, progressNoteRef.current)
       }

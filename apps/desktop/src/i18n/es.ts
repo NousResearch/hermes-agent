@@ -529,6 +529,8 @@ export const esOverrides = {
       ackCode: 'Estoy en ello.',
       ackDefault: 'Un momento.',
       ackWeb: 'Lo compruebo ahora.',
+      promptApproval: what => `Hermes quiere ${what}. ¿Sigue adelante? Di sí o no.`,
+      promptChoices: list => `Tus opciones: ${list}.`,
       fullAnswerInChat: 'La respuesta completa está en el chat.',
       progressCode: 'Ejecutando un comando.',
       progressDefault: 'Sigo trabajando en ello.',

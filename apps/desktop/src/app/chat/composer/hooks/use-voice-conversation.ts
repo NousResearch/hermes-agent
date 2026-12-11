@@ -24,6 +24,7 @@ import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
 import { $voicePlayback } from '@/store/voice-playback'
 import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voiceSilenceMs } from '@/store/voice-prefs'
+import type { VoicePrompts } from '@/store/voice-prompts'
 
 import { useComposerScope } from '../scope'
 
@@ -48,6 +49,8 @@ interface VoiceConversationOptions {
    *  interrupting it; false when the turn refused them. */
   onAside?: (text: string) => Promise<boolean> | boolean
   onSubmit: (text: string) => Promise<void> | void
+  /** A clarify question or approval the turn is blocked on: asked aloud, the next words answer it. */
+  voicePrompts?: VoicePrompts
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   pendingResponse: () => PendingVoiceResponse | null
   consumePendingResponse: () => void
@@ -138,6 +141,9 @@ const STOP_FOLLOW_UP_MS = 1_500
 /** Idle listening take with no speech before it re-arms. */
 const IDLE_LISTEN_MS = 12_000
 
+/** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
+const VOICE_PROMPT_POLL_MS = 300
+
 export function useVoiceConversation({
   activeToolLabel,
   busy,
@@ -147,6 +153,7 @@ export function useVoiceConversation({
   onStopWord,
   onAside,
   onSubmit,
+  voicePrompts,
   onTranscribeAudio,
   pendingResponse: pendingReply,
   consumePendingResponse,
@@ -225,6 +232,22 @@ export function useVoiceConversation({
   const onSubmitRef = useRef(onSubmit)
   const onAsideRef = useRef(onAside)
   onAsideRef.current = onAside
+  const voicePromptsRef = useRef(voicePrompts)
+  voicePromptsRef.current = voicePrompts
+  // The card asked aloud (its key): the next utterance answers it.
+  const askedPromptRef = useRef<null | string>(null)
+
+  /** The utterance answers the card asked aloud: true when it did (nothing else may use it). */
+  const answerAskedPrompt = useCallback(async (transcript: string): Promise<boolean> => {
+    const prompts = voicePromptsRef.current
+    const prompt = prompts?.pending() ?? null
+
+    if (!prompts || !prompt || prompt.key !== askedPromptRef.current) {
+      return false
+    }
+
+    return prompts.answer(prompt, transcript).catch(() => false)
+  }, [])
   // The barge capture tripped while the turn was still running: its words go to that turn.
   const bargedMidTurnRef = useRef(false)
   // Per-turn latency marks (lib/voice-timing.ts): the listen take's timing
@@ -558,6 +581,13 @@ export function useVoiceConversation({
             return
           }
 
+          // An approval can outlive its turn: the words after it was asked answer it.
+          if (await answerAskedPrompt(transcript)) {
+            resumeAfterEmptyTake(enabledRef.current)
+
+            return
+          }
+
           awaitingSpokenResponseRef.current = true
           dropSpeechSession()
           // The reply we just finished playing is stale the moment a new turn
@@ -600,6 +630,7 @@ export function useVoiceConversation({
     },
     [
       ackGate,
+      answerAskedPrompt,
       consumePendingResponse,
       consumeStopPhrase,
       handle,
@@ -868,6 +899,16 @@ export function useVoiceConversation({
           return
         }
 
+        // The turn is blocked on the card that was just asked aloud: these words answer it.
+        if (await answerAskedPrompt(transcript)) {
+          if (live()) {
+            takeVoicePlaybackInterrupted()
+            setStatus('thinking')
+          }
+
+          return
+        }
+
         // Words said while the task runs go INTO it ("what's twelve squared?", "how's it going?"):
         // the turn answers briefly and keeps working. Only a cancel or a refused aside interrupts.
         if (midTurn && !isVoiceTaskCancel(transcript)) {
@@ -937,6 +978,7 @@ export function useVoiceConversation({
     },
     [
       ackGate,
+      answerAskedPrompt,
       consumePendingResponse,
       consumeStopPhrase,
       focusInput,
@@ -1479,6 +1521,29 @@ export function useVoiceConversation({
       stopThinkingSound()
     }
   }, [$ackPhase, enabled, muted, status])
+
+  // A card the turn is blocked on is asked out loud once, between other speech.
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- records which card was asked (a key), not an atom mirror
+  useEffect(() => {
+    if (!enabled || muted) {
+      return undefined
+    }
+
+    const timer = window.setInterval(() => {
+      const prompts = voicePromptsRef.current
+      const prompt = prompts?.pending() ?? null
+
+      if (!prompts || !prompt || prompt.key === askedPromptRef.current || $voicePlayback.get().status === 'speaking') {
+        return
+      }
+
+      askedPromptRef.current = prompt.key
+      ackGate.stopWatching()
+      void playSpeechText(prompts.speech(prompt), { ...ownerRef.current, source: 'voice-conversation' })
+    }, VOICE_PROMPT_POLL_MS)
+
+    return () => window.clearInterval(timer)
+  }, [ackGate, enabled, muted])
 
   // Drive the loop: when a voice-submitted reply appears, open a live speech
   // session (which feeds itself from then on). Otherwise start listening when

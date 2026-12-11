@@ -28,6 +28,7 @@ import {
   selectedVoiceChatMode
 } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
+import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -234,6 +235,17 @@ export function useComposerVoice({
 
   const activeToolLabel = () => activeTool()?.name ?? null
 
+  /** Clarify questions and approvals this chat's turn blocks on, asked and answered by voice. */
+  const voicePrompts: VoicePrompts = {
+    answer: answerVoicePrompt,
+    pending: () => pendingVoicePrompt(sessionId),
+    speech: prompt =>
+      voicePromptSpeech(prompt, {
+        approval: t.notifications.voice.promptApproval,
+        choices: t.notifications.voice.promptChoices
+      })
+  }
+
   /** How far the running turn has got, for the live voice's status notes. */
   const turnProgress = (): VoiceTurnProgress => {
     const messages = $messages.get()
@@ -277,6 +289,7 @@ export function useComposerVoice({
     onInterrupt,
     // Words said while the turn runs join it as a note (it answers them briefly and keeps working).
     onAside: onSteerHidden ? text => onSteerHidden(voiceAsideNote(text)) : undefined,
+    voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off
     // switch — the enabled=false prop + effect below drive conversation.end()
@@ -292,6 +305,7 @@ export function useComposerVoice({
 
   const liveConversation = useVoiceLiveConversation({
     turnProgress,
+    voicePrompts,
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,

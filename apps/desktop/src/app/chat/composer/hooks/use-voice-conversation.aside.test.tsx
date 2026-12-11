@@ -143,6 +143,7 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     const heard = ['Research the full history of the espresso machine and write me a report.']
     const onInterrupt = vi.fn()
 
+    let markBusy: () => void = () => undefined
     const hook = renderHook(
       ({ busy }) =>
         useVoiceConversation({
@@ -150,12 +151,13 @@ describe('chained Voice Chat: speech while a turn runs', () => {
           consumePendingResponse: vi.fn(),
           enabled: true,
           onInterrupt,
-          onSubmit: vi.fn(async () => hook.rerender({ busy: true })),
+          onSubmit: vi.fn(async () => markBusy()),
           onTranscribeAudio: async () => heard.shift() ?? '',
           pendingResponse: () => null
         }),
       { initialProps: { busy: false } }
     )
+    markBusy = () => hook.rerender({ busy: true })
 
     await act(async () => {
       await hook.result.current.start()
@@ -173,5 +175,66 @@ describe('chained Voice Chat: speech while a turn runs', () => {
 
     expect(onInterrupt).not.toHaveBeenCalled()
     expect(hook.result.current.status).toBe('idle')
+  })
+
+  it('a spoken "yes" answers the approval the turn is blocked on, once, and is not handed to the task', async () => {
+    const prompt = {
+      choices: [],
+      key: 'approval:a1',
+      kind: 'approval' as const,
+      question: 'run rm -rf build',
+      sessionId: 's1'
+    }
+    let pending: null | typeof prompt = null
+    const answer = vi.fn(async () => {
+      pending = null
+
+      return true
+    })
+    const heard = ['Clean the build folder.', 'Yes, go ahead.']
+    const onAside = vi.fn(async () => true)
+    const onInterrupt = vi.fn()
+
+    let markBusy: () => void = () => undefined
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onAside,
+          onInterrupt,
+          onSubmit: vi.fn(async () => markBusy()),
+          onTranscribeAudio: async () => heard.shift() ?? '',
+          pendingResponse: () => null,
+          voicePrompts: { answer, pending: () => pending, speech: p => `Hermes wants to ${p.question}. Say yes or no.` }
+        }),
+      { initialProps: { busy: false } }
+    )
+    markBusy = () => hook.rerender({ busy: true })
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    micHandle.stop.mockResolvedValueOnce({ audio: new Blob(['q']), durationMs: 900, heardSpeech: true })
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(mocks.barge).toHaveLength(1))
+
+    pending = prompt
+    await waitFor(() =>
+      expect(mocks.playSpeechText.mock.calls.map(([text]) => text)).toContain('Hermes wants to run rm -rf build. Say yes or no.')
+    )
+    await act(async () => {
+      mocks.barge[0].onSpeech(false)
+      mocks.barge[0].onUtterance(new Blob(['a']))
+    })
+
+    await waitFor(() => expect(answer).toHaveBeenCalledOnce())
+    expect(answer).toHaveBeenCalledWith(prompt, 'Yes, go ahead.')
+    expect(onAside).not.toHaveBeenCalled()
+    expect(onInterrupt).not.toHaveBeenCalled()
   })
 })

@@ -315,6 +315,8 @@ export const zhOverrides = {
       ackCode: '正在处理。',
       ackDefault: '请稍等。',
       ackWeb: '我这就查一下。',
+      promptApproval: what => `Hermes 想要${what}。要继续吗？请说是或否。`,
+      promptChoices: list => `选项：${list}。`,
       fullAnswerInChat: '完整回答在聊天里。',
       progressCode: '正在运行命令。',
       progressDefault: '还在处理。',

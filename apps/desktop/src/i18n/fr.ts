@@ -526,6 +526,8 @@ export const frOverrides = {
       ackCode: 'Je m\'en occupe.',
       ackDefault: 'Un instant.',
       ackWeb: 'Je vérifie tout de suite.',
+      promptApproval: what => `Hermes veut ${what}. Il continue ? Dites oui ou non.`,
+      promptChoices: list => `Vos options : ${list}.`,
       fullAnswerInChat: 'La réponse complète est dans le chat.',
       progressCode: "J'exécute une commande.",
       progressDefault: 'Je suis toujours dessus.',

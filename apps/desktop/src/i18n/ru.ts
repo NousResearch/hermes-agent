@@ -211,6 +211,8 @@ export const ruOverrides = {
       ackCode: 'Уже работаю.',
       ackDefault: 'Секунду.',
       ackWeb: 'Сейчас проверю.',
+      promptApproval: what => `Hermes хочет ${what}. Продолжить? Скажите да или нет.`,
+      promptChoices: list => `Варианты: ${list}.`,
       fullAnswerInChat: 'Полный ответ — в чате.',
       progressCode: 'Выполняю команду.',
       progressDefault: 'Всё ещё работаю над этим.',

@@ -2540,6 +2540,8 @@
     "notifications.voice.progressDefault",
     "notifications.voice.progressRead",
     "notifications.voice.progressSearch",
+    "notifications.voice.promptApproval",
+    "notifications.voice.promptChoices",
     "notifications.voice.recordingFailed",
     "notifications.voice.sayStopToEnd",
     "notifications.voice.speechFailed",

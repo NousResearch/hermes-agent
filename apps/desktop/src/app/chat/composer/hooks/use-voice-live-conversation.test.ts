@@ -776,4 +776,62 @@ describe('Live voice while Hermes works', () => {
     expect(session.wrapUp).toHaveBeenCalledOnce()
     expect(session.wrapUp).toHaveBeenCalledWith('d1', expect.stringContaining('Big Agnes'), 2)
   })
+
+  it('a clarify the turn blocks on is asked aloud once, and "the second one" answers it instead of starting a task', async () => {
+    const prompt = {
+      choices: ['Book the 7 pm table', 'Book the 8 pm table'],
+      key: 'clarify:r1:q1',
+      kind: 'clarify' as const,
+      question: 'Which table should I book?',
+      sessionId: 's1'
+    }
+    let pending: null | typeof prompt = null
+    const answer = vi.fn(async () => {
+      pending = null
+
+      return true
+    })
+    const onSubmit = vi.fn()
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => [],
+        voicePrompts: { answer, pending: () => pending, speech: p => `${p.question} Options: 1, 7 pm; 2, 8 pm.` }
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+    act(() => {
+      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'book me a table at Nopa' }])
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    pending = prompt
+    await wait(3_000)
+
+    expect(session.speak.mock.calls.filter(([, text]) => String(text).startsWith('Which table'))).toEqual([
+      ['d1', 'Which table should I book? Options: 1, 7 pm; 2, 8 pm.']
+    ])
+
+    // The voice may also hand the answer off as a request: it is the card's answer, not a new task.
+    act(() => handlers.onTranscript?.({ endMs: 2, speaker: 'user', startMs: 1, text: 'The second one.' }))
+    act(() => {
+      handlers.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'The second one.' }])
+    })
+    await wait(2_000)
+
+    expect(answer).toHaveBeenCalledOnce()
+    expect(answer).toHaveBeenCalledWith(prompt, 'The second one.')
+    expect(onSubmit).toHaveBeenCalledOnce()
+  })
 })

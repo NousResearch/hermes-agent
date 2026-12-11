@@ -244,7 +244,8 @@ def _imported_names(node: ast.AST, package: tuple[str, ...]) -> list[str]:
 
 
 def old_name_importers(tracked: list[str] | None = None, read_text: Callable[[Path], str | None] | None = None,
-                       parse_ast: Callable[[Path], ast.Module | None] | None = None) -> list[str]:
+                       parse_ast: Callable[[Path], ast.Module | None] | None = None,
+                       generated_paths: frozenset[str] = frozenset()) -> list[str]:
     """Tree code with an import statement naming a moved or ``COMPAT_ONLY`` module instead of its owner.
 
     ``tests/conftest.py`` refuses an old name only when a test runs the import; this inspects every static
@@ -271,7 +272,7 @@ def old_name_importers(tracked: list[str] | None = None, read_text: Callable[[Pa
     compat_files = {f"{mod.replace('.', '/')}.py" for mod in COMPAT_ONLY}
     found = []
     for rel in sorted(rel for rel in tracked if rel.endswith(".py")
-                      and rel not in compat_files
+                      and rel not in generated_paths and rel not in compat_files
                       and "/tests/" not in rel
                       and not rel.startswith(CALLERS_EXEMPT)):
         path = ROOT / rel
@@ -308,7 +309,7 @@ def run_check(tracked: list[str] | None = None, read_text: Callable[[Path], str 
     stale = strays(files)
     missing = missing_startup_files(files)
     hand = hand_written_problems()
-    importers = old_name_importers(tracked, read_text, parse_ast)
+    importers = old_name_importers(tracked, read_text, parse_ast, frozenset(files))
     files[ATTRIBUTES] = attributes([p for p in files if p != ATTRIBUTES])
     changed = [rel for rel, data in files.items() if not (ROOT / rel).is_file() or (ROOT / rel).read_bytes() != data]
     out: list[str] = []

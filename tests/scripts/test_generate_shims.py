@@ -207,6 +207,7 @@ def test_check_rejects_in_tree_imports_of_moved_and_compat_only_modules(repo):
     _write(repo, {
         "app/bad_top.py": "from oldpkg.tool import VALUE\n",
         "app/bad_spaced.py": "import oldpkg . tool\n",
+        "app/bad_continued.py": "from hermes_cli \\\n    import plugin_compat\n",
         "app/bad_lazy.py": "def f():\n    import model_tools\n    return model_tools\n",
         "agent/bad_rel.py": "from  . import copilot_acp_client\n",
         "app/good.py": "from hermes_agent.oldpkg.tool import VALUE\n",
@@ -216,7 +217,15 @@ def test_check_rejects_in_tree_imports_of_moved_and_compat_only_modules(repo):
     assert result.returncode == 1
     assert "app/bad_top.py:1: imports the old name oldpkg.tool; import hermes_agent.oldpkg.tool instead" in result.stdout
     assert "app/bad_spaced.py:1: imports the old name oldpkg.tool; import hermes_agent.oldpkg.tool instead" in result.stdout
+    assert "app/bad_continued.py:1: imports hermes_cli.plugin_compat, kept only for releases and plugins" in result.stdout
     assert "app/bad_lazy.py:2: imports model_tools, kept only for releases and plugins" in result.stdout
     assert "agent/bad_rel.py:1: imports agent.copilot_acp_client, kept only for releases and plugins" in result.stdout
     assert "app/good.py" not in result.stdout
     assert "tests/test_compat.py" not in result.stdout
+
+
+def test_check_accepts_generated_copy_with_relative_sibling_import(repo):
+    _write(repo, {"hermes_agent/oldpkg/data.py": '"""Values for oldpkg."""\nfrom .tool import VALUE\n'})
+    assert _generate(repo).returncode == 0
+    result = _generate(repo, "--check")
+    assert result.returncode == 0, result.stdout

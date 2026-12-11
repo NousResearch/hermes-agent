@@ -120,8 +120,9 @@ def test_the_pending_report_and_release_note_name_every_pending_and_failed_test(
     from scripts.releases import failure_report
 
     jobs = {BUILD: "success", LEG: None, FAILED_LEG: "failure", waiver.PUBLISHABLE: "success"}
-    verdict = failure_report.pending_verdicts(jobs)
-    assert verdict == {FAILED_LEG: "failed test job (its caller is still running)"}
+    verdict = waiver.pending_verdicts(jobs)
+    assert {name: failure_report.label(ruling) for name, ruling in verdict.items()} == {
+        FAILED_LEG: "failed test job (its caller is still running)"}
     rows = [{"name": name, "conclusion": result} for name, result in jobs.items()]
     text = failure_report.markdown(failure_report.collect(rows, verdict, read_log=lambda job_id: ""),
                                    title="t", auto=waiver.failed_tests(jobs), pending=waiver.pending_tests(jobs))

@@ -2,7 +2,8 @@
 
 ``collect`` turns the run's red jobs into ``Failure`` rows: job name, URL, the first failed
 step, an excerpt around the first failing assertion of its log, the verdict (auto-waived test
-leg, manually waived, or blocking) and whether it reads as an infrastructure failure. The
+leg, manually waived, or blocking: a ``waiver.Ruling``, decided by the waiver policy and only
+labelled here, in ``LABELS``) and whether it reads as an infrastructure failure. The
 acceptance gate writes ``markdown`` to its job summary and ``failure-report.md`` /
 ``failure-report.json`` to ``FAILURE_REPORT_DIR`` (uploaded as the run artifact
 ``release-failure-report``); ``release.py publish`` prints the same report before it asks for
@@ -64,7 +65,7 @@ class Failure:
     step: str
     excerpt: str
     infra: bool
-    verdict: str
+    verdict: waiver.Ruling
 
 
 def failed_step(row: dict) -> str:
@@ -106,32 +107,26 @@ def fetch_log(repository: str, job_id: int, *, sleep=time.sleep) -> str:
     return ""
 
 
-def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> dict[str, str]:
-    """``{red job: verdict}`` for every red job of the run but the summary gates."""
-    automatic, blocking = waiver.auto_waive(jobs)
-    manual = set().union(*waiver.named(waivers, run_id).values())
-    auto = {leg for found in automatic.values() for leg in found.legs}
-    out = {}
-    for name, result in jobs.items():
-        if result not in BAD or name in waiver.GATES:
-            continue
-        caller = waiver.caller_of(name)
-        if name in manual:
-            out[name] = "waived (manual)"
-        elif name in auto:
-            out[name] = "auto-waived test leg"
-        elif caller in automatic:
-            out[name] = "aggregator of auto-waived legs"
-        else:
-            out[name] = "BLOCKING" + (f": {blocking[caller]}" if caller in blocking else "")
-    return out
+# Display text of each verdict; the report JSON carries the same strings (schema 1).
+LABELS = {
+    waiver.Verdict.MANUAL: "waived (manual)",
+    waiver.Verdict.AUTO_LEG: "auto-waived test leg",
+    waiver.Verdict.AGGREGATOR: "aggregator of auto-waived legs",
+    waiver.Verdict.BLOCKING: "BLOCKING",
+    waiver.Verdict.PENDING_TEST: "failed test job (its caller is still running)",
+    waiver.Verdict.PENDING_OTHER: "failed (outside the publishable set)",
+}
 
 
-def collect(rows: list[dict], verdict: dict[str, str], *, read_log) -> list[Failure]:
-    """A ``Failure`` per job in ``verdict``; ``read_log(job id)`` reads logs, MAX_LOGS at most."""
+def label(ruling: waiver.Ruling) -> str:
+    return LABELS[ruling.verdict] + (f": {ruling.why}" if ruling.why else "")
+
+
+def collect(rows: list[dict], verdict: dict[str, waiver.Ruling], *, read_log) -> list[Failure]:
+    """A ``Failure`` per job in ``verdict`` (waiver.verdicts / pending_verdicts); ``read_log(job id)`` reads logs, MAX_LOGS at most."""
     chosen = [row for row in rows if row["name"] in verdict]
     # Logs of blocking jobs first: they decide the rerun and are what a person must read.
-    chosen.sort(key=lambda row: (not verdict[row["name"]].startswith("BLOCKING"), row["name"]))
+    chosen.sort(key=lambda row: (verdict[row["name"]].verdict is not waiver.Verdict.BLOCKING, row["name"]))
     readable = [row for row in chosen[:MAX_LOGS] if row.get("id")]
     pool = ThreadPoolExecutor(max_workers=8)
     futures = {row["name"]: pool.submit(read_log, row["id"]) for row in readable}
@@ -141,14 +136,6 @@ def collect(rows: list[dict], verdict: dict[str, str], *, read_log) -> list[Fail
     return [Failure(row["name"], str(row.get("conclusion")), str(row.get("html_url") or ""), failed_step(row),
                     excerpt(logs.get(row["name"], "")), infra(row, logs.get(row["name"], "")), verdict[row["name"]])
             for row in chosen]
-
-
-def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, str]:
-    """``{red job: verdict}`` for a run still in progress, gates excluded: a caller still
-    running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
-    return {name: "failed test job (its caller is still running)" if waiver.caller_of(name) else
-            "failed (outside the publishable set)"
-            for name, result in jobs.items() if result in BAD and name not in waiver.GATES}
 
 
 def lost_coverage(jobs: dict[str, str | None]) -> dict[str, list[str]]:
@@ -162,7 +149,7 @@ def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hi
     """``pending`` are the test jobs still running when the run is already publishable; ``lost``
     the coverage groups (per caller) with no passing leg, which a person must see before accepting."""
     lines = [f"## {title}", ""]
-    blocking = [item.name for item in failures if item.verdict.startswith("BLOCKING")]
+    blocking = [item.name for item in failures if item.verdict.verdict is waiver.Verdict.BLOCKING]
     if blocking:
         # Auto-waived legs never make a run green while a hard gate is red: no flag publishes it.
         lines += [f"**Blocked by {len(blocking)} job{'s' if len(blocking) != 1 else ''}** "
@@ -181,7 +168,7 @@ def markdown(failures: list[Failure], *, title: str, auto: list[str], publish_hi
         return "\n".join([*lines, "No failed jobs."])
     lines += ["| Job | Result | Verdict | Failed step |", "|---|---|---|---|"]
     lines += [f"| [{_cell(item.name)}]({item.url}) | {item.conclusion}{' (infra)' if item.infra else ''} | "
-              f"{_cell(item.verdict)} | {_cell(item.step)} |" for item in failures]
+              f"{_cell(label(item.verdict))} | {_cell(item.step)} |" for item in failures]
     for item in failures:
         if item.excerpt:
             lines += ["", f"### {item.name}", item.url, "```text", item.excerpt.replace("```", "'''"), "```"]
@@ -196,7 +183,7 @@ def document(failures: list[Failure], *, run_id: int, run_attempt: int, claim_ta
              auto: list[str], blocking: dict[str, str], lost: dict[str, list[str]] | None = None) -> dict:
     return {"schema": 1, "runId": run_id, "runAttempt": run_attempt, "claimTag": claim_tag,
             "autoWaived": list(auto), "blocking": dict(blocking), "coverageLost": dict(lost or {}),
-            "failures": [asdict(item) for item in failures]}
+            "failures": [{**asdict(item), "verdict": label(item.verdict)} for item in failures]}
 
 
 def write(directory: str | Path, text: str, data: dict) -> None:

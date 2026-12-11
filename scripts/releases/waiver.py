@@ -48,6 +48,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass
+from enum import Enum
 
 from scripts.releases import workflow_jobs
 from scripts.releases.versioning import parse_attempt_ref, tag_record
@@ -214,6 +215,53 @@ def auto_waived(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -
     decided = set().union(*named(waivers, run_id).values())
     excused, _blocking = auto_waive(jobs)
     return sorted(leg for auto in excused.values() for leg in auto.legs if leg not in decided)
+
+
+class Verdict(Enum):
+    """How the release policy treats one red job; failure_report owns the display text."""
+
+    MANUAL = "manual"            # a manual waiver of this run names it
+    AUTO_LEG = "auto_leg"        # an executed test leg, auto-waived
+    AGGREGATOR = "aggregator"    # an aggregator whose caller's reds are all auto-waived legs
+    BLOCKING = "blocking"        # nothing excuses it: the run does not publish
+    PENDING_TEST = "pending_test"    # under a test caller that is still running
+    PENDING_OTHER = "pending_other"  # outside the publishable set, in a run still running
+
+
+@dataclass(frozen=True)
+class Ruling:
+    """One red job's ``verdict``, and for a BLOCKING one under a test caller why it blocks."""
+
+    verdict: Verdict
+    why: str = ""
+
+
+def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> dict[str, Ruling]:
+    """``{red job: Ruling}`` for every red job of a finished run but the summary gates."""
+    automatic, blocking = auto_waive(jobs)
+    manual = set().union(*named(waivers, run_id).values())
+    auto = {leg for found in automatic.values() for leg in found.legs}
+    out = {}
+    for name, result in jobs.items():
+        if result not in FAILED or name in GATES:
+            continue
+        caller = caller_of(name)
+        if name in manual:
+            out[name] = Ruling(Verdict.MANUAL)
+        elif name in auto:
+            out[name] = Ruling(Verdict.AUTO_LEG)
+        elif caller in automatic:
+            out[name] = Ruling(Verdict.AGGREGATOR)
+        else:
+            out[name] = Ruling(Verdict.BLOCKING, blocking.get(caller, ""))
+    return out
+
+
+def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, Ruling]:
+    """``{red job: Ruling}`` for a run still in progress, gates excluded: a caller still
+    running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
+    return {name: Ruling(Verdict.PENDING_TEST if caller_of(name) else Verdict.PENDING_OTHER)
+            for name, result in jobs.items() if result in FAILED and name not in GATES}
 
 
 def failed_tests(jobs: dict[str, str | None]) -> list[str]:

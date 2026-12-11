@@ -416,7 +416,9 @@ async def test_a_batch_off_the_queue_still_counts_as_queued_for_the_orphan_sweep
     async def blocked_delivery(*_args):
         await proceed.wait()
 
-    batch = ledger.take_held(isolated_registry.completion_queue)
+    from agent.completion_notices.awaiting import take_ready
+
+    batch = take_ready(isolated_registry.completion_queue, 0)
     assert isolated_registry.completion_queue.empty()
     assert queued() == {"deleg_held_batch"}
     with patch.object(ledger, "deliver_async_events", blocked_delivery):

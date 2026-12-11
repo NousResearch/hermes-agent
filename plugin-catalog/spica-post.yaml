@@ -1,13 +1,13 @@
 name: spica-post
 repo: https://github.com/unbowedgod/spica-post-mcp
-sha: 609f81fbc81ddeafffc393f5053719265b67ad38
+sha: 822574f99aaff417ec0fa1e256fd23913400ec3b
 description: >-
   Plan, write, schedule and publish social posts to Instagram, X, LinkedIn, Bluesky,
   Mastodon and WordPress from Hermes, with the brand kit, content calendar, unified inbox,
   approvals and results in one place, through the hosted Spica Post Streamable HTTP MCP
   server plus 15 workflow skills. Portable Agent Plugins v1 package (mcp.json + skills/),
   no plugin code. Requires a Spica Post account and browser OAuth consent (add the server
-  with auth: oauth, then hermes mcp login spica-post); no API key or client secret is
+  with auth: oauth and trust: untrusted, then hermes mcp login spica-post); no API key or client secret is
   stored in the plugin. Disclosure: hosted-only connector; captions, media and the brand
   details you share go to app.spicapost.com, and approved posts publish publicly to the
   social accounts you connect. The skills tell the model to publish, schedule or reply

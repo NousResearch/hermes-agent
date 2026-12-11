@@ -23,6 +23,7 @@ import { capabilityScoped, getApiRequestConnection } from '@/api/client'
 import { mutateSessionFenced } from '@/api/sessions'
 import { PRIMARY_SESSION_VIEW } from '@/app/chat/session-view'
 import { openSession, type OpenSessionIntent } from '@/app/open-session'
+import { $activeOverviewKey, $overviewPaneVisible, toggleOverviewPane } from '@/app/redesign/developer-tool-panel'
 import { syncWorkspaceRoute } from '@/app/routes'
 import type { ClientSessionState } from '@/app/types'
 import {
@@ -44,6 +45,7 @@ import type { PluginWorkspaceOptions, WorkspaceMode } from '@/contrib/types'
 import { deleteProfile, getLogs, getStatus, hermesApi, type HermesGateway } from '@/hermes'
 import { traceIdentityChange } from '@/lib/identity-trace'
 import { completeMcpOAuth as completeMcpOAuthForHost } from '@/lib/mcp-oauth-host'
+import { $focusedAgentOwner, $focusedAgentProfile, type FocusedAgentOwner } from '@/store/focused-agent'
 import {
   $gateway,
   activeGatewayConnectionId,
@@ -61,6 +63,7 @@ import {
   $profiles,
   ensureGatewayAgent,
   ensureGatewayProfile,
+  freshSessionServed,
   newSessionInAgent,
   newSessionInProfile,
   normalizeProfileKey,
@@ -78,11 +81,7 @@ import {
   $gatewayState,
   $messages,
   $selectedStoredSessionId,
-  $sessions,
-  getSessionOwnerHints,
-  rememberedSessionProfile,
   requestSessionResume,
-  sessionMatchesStoredId,
   setResumeExhaustedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
@@ -97,6 +96,7 @@ import {
   sessionTileDelegate
 } from '@/store/session-states'
 import { runGatewayRestart } from '@/store/system-actions'
+import { redialWindowMachineForUserOpen } from '@/store/window-machine-redial'
 import type { PaginatedSessions, UsageStats } from '@/types/hermes'
 
 import type { SessionMutationSnapshot } from '../../../shared/src/session-http-mutations'
@@ -155,69 +155,9 @@ const $focusedAwaitingResponse = focusedTurnFlag(
   PRIMARY_SESSION_VIEW.$awaitingResponse
 )
 
-export interface PluginFocusedSessionOwner {
-  connectionId: string
-  profile: string
-}
-
-/**
- * Connection-qualified owner of the FOCUSED chat. The gateway-routing atom
- * (`$activeGatewayProfile`) answers "which backend is the live socket homed
- * on" — but tab/tile focus moves without swapping the socket, and a cold
- * start can restore a route into a session the booting gateway doesn't own.
- * Any per-bot readout must follow the chat the user is LOOKING AT, so this
- * resolves the focused stored session to a unique immutable owner hint or a
- * unique connection-qualified aggregated row. Ambiguous or unresolved focused
- * ids fail closed with null; only a draft/no focused id uses the active gateway
- * owner. `focusedSessionProfile` remains the profile-only compatibility ladder.
- */
-const $focusedSessionOwner = computed(
-  [$focusedStoredSessionId, $sessions, $activeGatewayProfile, $connection],
-  (focused, sessions, activeProfile, connection): PluginFocusedSessionOwner | null => {
-    const activeConnectionId = String(connection?.connectionId || (connection?.mode === 'local' ? 'local' : '')).trim()
-
-    const fallback = {
-      connectionId: activeConnectionId,
-      profile: normalizeProfileKey(activeProfile)
-    }
-
-    if (!focused) {
-      return fallback
-    }
-
-    const hints = getSessionOwnerHints(focused)
-
-    if (hints.length === 1) {
-      return {
-        connectionId: hints[0].connectionId,
-        profile: normalizeProfileKey(hints[0].profile)
-      }
-    }
-
-    if (hints.length > 1) {
-      return null
-    }
-
-    const owners = new Map<string, PluginFocusedSessionOwner>()
-
-    for (const row of sessions.filter(session => sessionMatchesStoredId(session, focused))) {
-      const connectionId = String(row.connection_id || '').trim()
-      const profile = normalizeProfileKey(row.profile)
-
-      if (connectionId) {
-        owners.set(`${connectionId}::${profile}`, { connectionId, profile })
-      }
-    }
-
-    return owners.size === 1 ? [...owners.values()][0] : null
-  }
-)
-
-const $focusedSessionProfile = computed(
-  [$focusedSessionOwner, $focusedStoredSessionId, $sessions, $activeGatewayProfile],
-  (owner, focused, sessions, activeProfile) =>
-    owner?.profile || rememberedSessionProfile(sessions, focused, activeProfile)
-)
+/** Connection-qualified owner of the focused chat — the agent a plugin is used for
+ *  (`@/store/focused-agent`, ENGINEERING.md § Plugin scoping). */
+export type PluginFocusedSessionOwner = FocusedAgentOwner
 
 /** Runtime session id → mid-turn. Not gateway socket state. */
 const $busyBySession = computed($sessionStates, states => {
@@ -578,11 +518,11 @@ export const host = {
     focusedSessionId: readonlyAtom<null | string>($focusedRuntimeId),
     /** Connection-qualified owner of the focused chat. Prefer this for any
      *  readout or mutation where separate sources can share a profile name. */
-    focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedSessionOwner),
+    focusedSessionOwner: readonlyAtom<PluginFocusedSessionOwner | null>($focusedAgentOwner),
     /** Owner profile of the focused chat (session-row stamp, falling back to
      *  the gateway profile for drafts/uncached ids). Compatibility projection
      *  of `focusedSessionOwner`; use the complete owner for source routing. */
-    focusedSessionProfile: readonlyAtom<string>($focusedSessionProfile),
+    focusedSessionProfile: readonlyAtom<string>($focusedAgentProfile),
     /** Stored (durable) id of the focused session — for navigation and
      *  session-list matching, where runtime ids don't survive reloads. */
     focusedStoredSessionId: readonlyAtom<null | string>($focusedStoredSessionId),
@@ -596,8 +536,17 @@ export const host = {
     gateway: readonlyAtom<string>($gatewayState),
     /** Current main model slug. */
     model: readonlyAtom<string>($currentModel),
-    /** Profile the live gateway is routed to. */
-    profile: readonlyAtom<string>($activeGatewayProfile),
+    /** Key of the contribution currently displayed in the open Portal Overview pane, else null. */
+    activeOverviewKey: readonlyAtom<null | string>($activeOverviewKey),
+    /** True while the Portal Overview side-panel tab is open and visible. */
+    overviewOpen: readonlyAtom<boolean>($overviewPaneVisible),
+    /** The agent the plugin is being used for: the focused chat's owner, a draft's agent, else the
+     *  window's own agent. Same derivation as `focusedSessionOwner`; follows focus live. */
+    profile: readonlyAtom<string>($focusedAgentProfile),
+    /** The agent the window's gateway socket is homed on. One backend serves every agent, so this
+     *  does not follow the chat on screen — read it only to fence work to that socket (with
+     *  `connectionId` and `gateway`). */
+    gatewayProfile: readonlyAtom<string>($activeGatewayProfile),
     /** Window geometry ({ width, height, narrow }). */
     viewport: readonlyAtom<ViewportRect>($viewport)
   },
@@ -792,6 +741,11 @@ export const host = {
    *  against older behavior unchanged. */
   ensureAgent: async (connectionId: null | string | undefined, profile: string): Promise<void> =>
     ensureGatewayAgent(connectionId ?? null, (profile ?? '').trim() || 'default'),
+
+  /** Before a user-initiated open (row click, Open chat) of an agent: redial the window's own
+   *  machine when its socket is down, as the user's Reconnect would (see `@/store/window-machine-redial`). */
+  prepareUserOpen: (connectionId: null | string | undefined): Promise<void> =>
+    redialWindowMachineForUserOpen(connectionId),
 
   /** Session-list mutations (pin, reorder, colour) — see `./sessions`. */
   sessions: sessionsHost,
@@ -1160,6 +1114,11 @@ export const host = {
    *  fallback. */
   openWorkspace: (id: string, options: PluginWorkspaceOptions): (() => void) => openPluginWorkspace(id, options),
 
+  /** Toggle the Portal Overview side-panel tab (fronts Overview if closed, behind another tab, or
+   *  switching from another split pane; hides the panel only when Overview is already active for
+   *  `targetPaneId`). */
+  toggleOverviewPane: (targetPaneId?: string): boolean => toggleOverviewPane(targetPaneId),
+
   /** Name a workspace owner on its tabs (a bot's display name). A canonical
    *  chat's STORED title is an identity the backend resolves by name; this is
    *  the caption shown for it. Feature-detect on older desktops. */
@@ -1174,8 +1133,9 @@ export const host = {
 
   /** Start a fresh chat draft, optionally pointed at another profile (its
    *  backend spins up in the background — same door the sidebar's per-profile
-   *  "+" uses). */
-  newChat: (profile?: null | string | PluginProfileRoute, options: PluginNewChatOptions = {}): void => {
+   *  "+" uses). Resolves once the draft is on screen: opening it clears
+   *  ordinary notices, so a confirmation shown after that stays up. */
+  newChat: async (profile?: null | string | PluginProfileRoute, options: PluginNewChatOptions = {}): Promise<void> => {
     if (options.workspaceMode === 'bots') {
       if (!profile || typeof profile === 'string' || !options.workspaceOwnerKey) {
         notify({ kind: 'error', message: 'Select a Bot before starting another chat.' })
@@ -1205,6 +1165,7 @@ export const host = {
     }
 
     window.location.hash = '#/'
+    await freshSessionServed()
   },
 
   /** Front the tab a Bot Mode owner already has open — the tile that owner's
@@ -1391,6 +1352,7 @@ export const host = {
 
     return hermesApi<PaginatedSessions>({
       ...(route ? { connectionId: route.connectionId } : {}),
+      ...(route?.mode === 'remote' ? { passive: true } : {}),
       path: `/api/profiles/sessions?${query.toString()}`,
       timeoutMs: 60_000
     })
@@ -1520,6 +1482,7 @@ export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-cl
  *  unread / draft / idle) and the project color. Never hand-roll a status
  *  circle beside it — a plugin's own dot inverts core's color vocabulary the
  *  moment either side moves. */
+export { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
 export { SessionStatusDot, type SessionStatusDotProps } from '@/app/chat/session-status-dot'
 /** The sidebar row's leading cell — the fixed box a dot, icon or handle sits in.
  *  Reserve it and your label starts on the same left edge as every session row
@@ -1563,6 +1526,7 @@ export {
   PanelRowMenu,
   PanelSectionLabel
 } from '@/app/overlays/panel'
+export { OVERVIEW_STATUS_LABELS, type OverviewStatus } from '@/app/redesign/overview-status'
 export {
   type ProfileGroupHeaderContribution,
   type ProfileGroupRoute,
@@ -1688,6 +1652,7 @@ export { Kbd, KbdGroup } from '@/components/ui/kbd'
  *  page loads) — the same one every core page uses. */
 export { Loader, type LoaderType } from '@/components/ui/loader'
 export { LogView } from '@/components/ui/log-view'
+export { PixelIcon } from '@/components/ui/pixel-icon'
 export { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 /** Full-row / region click target. Imposes NO styling — the caller keeps its own
  *  layout classes — it just bakes in `type="button"` and a stable `data-slot`.
@@ -1696,11 +1661,19 @@ export { RowButton } from '@/components/ui/row-button'
 /** The sanctioned embed primitive for external web content: a sandboxed
  *  iframe (opaque origin, `allow-scripts` by default) — never a raw
  *  `<webview>`, which would land on the app's own preview partition. */
-export { SandboxedFrame, type SandboxedFrameProps } from '@/components/ui/sandboxed-frame'
+export { frameSandboxFor, SandboxedFrame, type SandboxedFrameProps } from '@/components/ui/sandboxed-frame'
 export { ScrollArea } from '@/components/ui/scroll-area'
 export { SearchField } from '@/components/ui/search-field'
 export { SegmentedControl } from '@/components/ui/segmented-control'
-export { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+export {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 export { Separator } from '@/components/ui/separator'
 export { Skeleton } from '@/components/ui/skeleton'
 export { Switch } from '@/components/ui/switch'
@@ -1750,6 +1723,8 @@ export {
   useI18n,
   usePluginI18n
 } from '@/i18n'
+/** Subscribe to live Webapp UI-scale changes across the two-frame Blink settle window. */
+export { onBrowserZoomSettled } from '@/lib/browser-zoom'
 /** THE way to run a decorative rAF animation (avatars, shimmer, sprites):
  *  fps budget + hidden/minimized/unfocused pause + idle dormancy + teardown.
  *  Plugins must route animation clocks through this instead of raw rAF loops
@@ -1758,6 +1733,14 @@ export { type BudgetedLoop, type BudgetedLoopOptions, createBudgetedLoop } from 
 /** The blank transcript as a contribution area: claim the sessions you own and
  *  render what stands in the gap. Core's own splash keeps a fresh draft. */
 export { CHAT_EMPTY_AREA, type ChatEmptyContribution, type ChatEmptyProps } from '@/lib/chat-empty'
+/** Whose chat is open, as a contribution area: replace the stored session
+ *  title with the owner's real name + compact artwork (a bot chat's badge). */
+export {
+  CHAT_HEADER_IDENTITY_AREA,
+  type ChatHeaderIdentity,
+  type ChatHeaderIdentityContribution,
+  type ChatHeaderIdentityProps
+} from '@/lib/chat-header-identity'
 /** THE copy-to-clipboard path (CopyButton's): Electron's IPC first, the Clipboard API, and a
  *  selection copy where an insecure origin has no Clipboard API. Never call
  *  `navigator.clipboard.writeText` directly. */
@@ -1765,6 +1748,7 @@ export { writeClipboardText } from '@/lib/clipboard'
 /** One short sentence for a request a proxy answered with an HTML error page, else null: show
  *  it instead of the page's markup wherever an error's text is shown inline. */
 export { errorPageText } from '@/lib/error-page-text'
+export { openExternalLink } from '@/lib/external-link'
 /** THE confirm flow for guarded model switches — when a gateway model-switch
  *  RPC answers `confirm_required` (data-policy / expensive-model guard),
  *  route it through this shared applier instead of forking a per-surface
@@ -1795,6 +1779,7 @@ export { captureGatewayFileDownload } from '@/lib/media'
 /** True when a saved provider id names this `model.options` row: its slug,
  *  display name, or a custom-provider alias (`custom:<key>` vs the bare key). */
 export { catalogProviderMatches } from '@/lib/model-options'
+export type { PixelIconName } from '@/lib/pixel-icon-registry'
 /** The app's deterministic identity color for a name (profiles, assignees,
  *  authors), its translucent tag fill, and the curated picker swatches — so
  *  plugin-rendered identities read the same hue as everywhere else. The
@@ -1837,11 +1822,27 @@ export {
   type TranscriptDirectiveProps
 } from '@/lib/transcript-directives'
 export { cn } from '@/lib/utils'
+export { $artifactRegistry, artifactPreviewTarget, type ArtifactRecord } from '@/store/artifacts'
 export { gatewayActivationEpoch, useGatewayActivationEpoch } from '@/store/gateway'
 export {
-  defaultAvatarIndexFor, formatOrbShape, parseOrbShape, type PortalAgentAvatarConfig, setPortalAgentAvatar
+  type OverviewContribution,
+  publishOverviewContribution,
+  unpublishOverviewContribution
+} from '@/store/overview-contributions'
+export {
+  defaultAvatarIndexFor,
+  formatOrbShape,
+  parseOrbShape,
+  type PortalAgentAvatarConfig,
+  setPortalAgentAvatar
 } from '@/store/portal-agent-avatar'
-export { setProfileColor } from '@/store/profile'
+export { openPreview } from '@/store/preview'
+export { defaultAgentDisplayName, setProfileColor } from '@/store/profile'
+/** Bot-mode scope of a chat opened as a bot's canonical forever-chat. A real
+ *  canonical Bot Chat is `hidden` and excluded from `$sessions`, so a surface
+ *  resolves its owner through this scope (or the roster's `canonical_session`),
+ *  never through the stored title alone. */
+export { $botChatScopes, $botChatSessionIds, type SessionTileWorkspaceScope } from '@/store/session-states'
 /** THE unread store behind `SessionStatusDot`'s emerald dot. A plugin that
  *  learns out-of-band that a session produced something the user hasn't seen
  *  (a roster poll's activity watermark, say) writes HERE rather than keeping

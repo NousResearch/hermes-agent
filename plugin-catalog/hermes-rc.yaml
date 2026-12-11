@@ -1,0 +1,37 @@
+name: hermes-rc
+repo: https://github.com/dork40/hermes-rc
+sha: 264aa6887862662f04735e724b5fbfcfc7761d5f
+subdir: plugin/hermes-rc
+description: >-
+  /rc remote control, like Claude's: type /rc and scan the QR code with the open-source
+  Tether Android app to continue the session live from your phone. You get streamed replies,
+  tool calls, clarify cards, "needs approval" alerts (approvals are answered on the PC), file and image uploads, media previews, Stop, and
+  slash commands. The phone is one more viewer of the same gateway session as the TUI and
+  Desktop. Disclosure: /rc starts a long-running background bridge (rc_bridge.py) that
+  listens on TCP 8787 on loopback and the Tailscale address only (all interfaces only after
+  an explicit /rc lan on), with TLS (self-signed cert pinned by the phone, pairing token
+  required), plus 127.0.0.1:8788. It attaches to the local gateway as a normal client
+  through hermes_cli.gateway_client, so a paired phone can drive sessions like a local
+  viewer. The pairing QR/token is only shown when /rc runs on the local CLI, TUI or
+  Desktop; on messaging platforms /rc replies "run /rc on the PC to pair". Phone uploads
+  are written to ~/Downloads/Tether. A paired phone can only download files shared with it
+  (its uploads, and media paths that appeared in messages sent to it), never anything under
+  the Hermes home, ~/.config/hermes-rc or a dot-folder, up to 400 MB. The pairing token and
+  TLS key are stored in ~/.config/hermes-rc. Python deps (qrcode, websockets) are declared in
+  plugin.yaml; nothing is pip-installed at runtime. First use shows a link to the
+  Tether APK on the project's GitHub releases. Shell commands: qrencode, tailscale ip,
+  systemctl --user, sudo -n ufw status (read-only, to print the rule if the firewall blocks
+  the port), and on Hyprland hyprctl plus kitty (QR popup). No third-party network
+  services, no telemetry. It never answers approval prompts, and the phone cannot answer them (approval commands /approve, /deny, /yolo, /approvals and their aliases typed on the phone are refused).
+maintainer: dork40
+tier: community
+category: tools
+requires_hermes: ">=0.23.4"
+docs_url: https://github.com/dork40/hermes-rc#readme
+version: "0.3.3"
+platforms: [linux]
+capabilities:
+  provides_tools: []
+  provides_hooks: [on_session_prompt, post_llm_call]
+  provides_middleware: []
+  requires_env: []

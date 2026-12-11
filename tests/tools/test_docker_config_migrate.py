@@ -221,6 +221,24 @@ def test_docker_config_migrate_restores_backups_when_version_does_not_advance(
     assert env_path.read_text(encoding="utf-8") == original_env
 
 
+def test_docker_config_migrate_leaves_file_untouched_on_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A transient FailedConfigRead reports failed_step and exits cleanly without overwriting config."""
+    import hermes_cli.config as cfg
+    from hermes_cli.config_read_errors import FailedConfigRead
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    module = _load_script_module()
+    config_path = tmp_path / "config.yaml"
+    original = yaml.safe_dump({"_config_version": 40, "custom_setting": "preserved"})
+    config_path.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(cfg, "read_raw_config", lambda: FailedConfigRead(error=OSError("EIO")))
+
+    assert module.main() == 0
+    assert config_path.read_text(encoding="utf-8") == original
+
+
 def test_docker_config_migrate_second_boot_preserves_env_byte_for_byte(tmp_path: Path) -> None:
     """Regression for #51579: booting ``gateway run`` twice (i.e. a host
     reboot under ``--restart unless-stopped``) must not strip or rewrite

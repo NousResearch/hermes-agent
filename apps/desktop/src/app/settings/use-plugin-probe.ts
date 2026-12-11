@@ -4,7 +4,7 @@ import type { ProbeResult } from './plugin-install-run'
 
 const NO_PROBE: Promise<null> = Promise.resolve(null)
 
-export type GatewayProbe = (repo: string) => Promise<ProbeResult>
+export type GatewayProbe = (repo: string, ref?: string) => Promise<ProbeResult>
 
 /** Inspect a repository once per request. `settled()` lets Install wait on an inspection still running, and a
  *  newer start (or `cancel`) turns every older answer stale, so a late result never paints over newer intent.
@@ -22,18 +22,36 @@ export function usePluginProbe(unavailableMessage: string, gatewayProbe?: Gatewa
     gateway.current = gatewayProbe
   }, [gatewayProbe])
 
-  // `ref` is a catalog pick's pin, which Electron reads the repository at; the backend reads a catalog
-  // entry at its own pin.
+  // Both inspection doors must read the same requested commit before showing its powers.
   const start = useCallback(
     (repo: string, ref?: string) => {
       const mine = ++token.current
       const probeFn = window.hermesDesktop?.probePluginRepo
       const viaGateway = gateway.current
 
-      const run: Promise<ProbeResult> = probeFn
-        ? probeFn(ref ? { identifier: repo, ref } : { identifier: repo })
+      const nativeRun = probeFn?.(ref ? { identifier: repo, ref } : { identifier: repo })
+
+      const run: Promise<ProbeResult> = nativeRun
+        ? nativeRun.then(async native => {
+            // Host authority, not the client binary, decides which powers exist. A manifest that declares
+            // none has nothing for the host to decide, so that inspection stands on its own as it always
+            // did; an unknown declaration asks. Older hosts (no disclosure) and hosts that cannot inspect
+            // keep the native inspection and install pending, never with inferred grants.
+            if (!native.ok || !native.agent || !viaGateway || native.declaredCapabilities?.length === 0) {
+              return native
+            }
+
+            const host = await viaGateway(repo, ...(ref ? [ref] : []))
+
+            if (!host.ok || !host.capabilities) {
+              return native
+            }
+
+            // The host's disclosure, and the commit it read, over the native component detection.
+            return { ...native, ...(host.sha ? { sha: host.sha } : {}), capabilities: host.capabilities }
+          })
         : viaGateway
-          ? viaGateway(repo)
+          ? viaGateway(repo, ...(ref ? [ref] : []))
           : Promise.resolve({
               ok: false,
               agent: false,

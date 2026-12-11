@@ -15,7 +15,7 @@ from typing import Any, NamedTuple, Optional
 
 from hermes_cli.providers import (
     LLAMACPP_ALIASES, ProviderDef, custom_provider_aliases, determine_api_mode, get_label,
-    host_mandated_api_mode, is_aggregator, normalize_provider, resolve_provider_full)
+    host_mandated_api_mode, is_aggregator, normalize_provider, overlay_profile_id, resolve_provider_full)
 from hermes_cli.model_normalize import normalize_model_for_provider
 from agent.models_dev import (
     ModelCapabilities, ModelInfo, get_model_capabilities, get_model_info, list_provider_models)
@@ -24,6 +24,7 @@ from utils import base_url_host_matches, base_url_hostname, base_url_origin
 from hermes_cli.model_switch_providers import (
     _extra_headers_from_config, _saved_entry_on_other_origin, alias_credential_on_disk, alias_route_provider,
     list_authenticated_providers, user_alias_table)
+from hermes_cli.route_identity import normalize_route_base_url
 
 
 logger = logging.getLogger(__name__)
@@ -1252,7 +1253,8 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
     if pdef is None:
         return st.fail(_unknown_provider_message(st.explicit_provider))
 
-    st.target_provider, st.provider_label = pdef.id, pdef.name  # label is re-derived in the credential step
+    # pdef.id is an overlay's models.dev key (github-copilot); save the provider's own id (#157658).
+    st.target_provider, st.provider_label = overlay_profile_id(pdef.id), pdef.name  # label re-derived later
     if st.target_provider == "moa" and not st.new_model:
         st.new_model = _moa_default_preset()
 
@@ -1279,12 +1281,13 @@ def _route_explicit_provider(st: _Switch) -> Optional[ModelSwitchResult]:
         return st.fail(_ambiguous_alias_message(err), target_provider=st.target_provider)
     if alias_result is not None:
         alias_provider, st.new_model, alias_name = alias_result
-        # Adopt the alias (and with it its base_url and key) only when it belongs to the provider
-        # the user named: a reverse model-id match may land on another provider's alias, and
-        # honouring it would send the turn to that provider's endpoint under this one's identity.
+        # Adopt the alias (its url/key) only if it is the named provider's, else it borrows this identity.
         if (_provider_identity(alias_provider, st.user_providers, st.custom_providers)
                 == _provider_identity(st.target_provider, st.user_providers, st.custom_providers)):
             st.resolved_alias = alias_name
+            if (da := DIRECT_ALIASES.get(alias_name)) and normalize_provider(da.provider) == "custom" and (
+                    normalize_route_base_url(da.base_url) not in ("", normalize_route_base_url(pdef.base_url))):
+                st.target_provider = "custom"  # bare `custom` -> model.base_url's entry; elsewhere is its own route
     return None
 
 
@@ -1858,7 +1861,6 @@ def model_selection_config_updates(result: ModelSwitchResult, current_model_cfg:
 def selection_route_changed(model_cfg: dict, result: ModelSwitchResult) -> bool:
     """Provider or endpoint differs between a ``model:`` block and the switch target. The one
     route-identity test for endpoint-bound credentials (inline keys, ``key_env``, launch keys)."""
-    from hermes_cli.route_identity import normalize_route_base_url
     if str(model_cfg.get("provider") or "").strip().lower() != str(result.target_provider or "").strip().lower():
         return True
     return normalize_route_base_url(model_cfg.get("base_url")) != normalize_route_base_url(result.base_url)

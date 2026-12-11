@@ -11,7 +11,7 @@ import acp
 from acp.schema import ToolCallLocation, ToolCallProgress, ToolCallStart, ToolKind
 
 from agent.display import build_tool_preview
-from tools.patch_parser import PatchShape, patch_shape
+from tools.builtin.files.v4a import PatchShape, patch_shape
 
 logger = logging.getLogger(__name__)
 

@@ -21,6 +21,16 @@ export const isWindowsPlatform = (): boolean =>
 export const isLinuxPlatform = (): boolean =>
   typeof navigator !== 'undefined' && /linux/i.test(navigator.platform || navigator.userAgent || '')
 
+/** The OS this window runs on, for telemetry rows measured in the renderer (the backend may run on
+ * another machine). Android reports `Linux` too, so it reads as not known. */
+export function rendererOsFamily(): 'linux' | 'macos' | 'windows' | undefined {
+  if (typeof navigator !== 'undefined' && /android/i.test(navigator.userAgent || '')) {
+    return undefined
+  }
+
+  return isWindowsPlatform() ? 'windows' : isMacPlatform() ? 'macos' : isLinuxPlatform() ? 'linux' : undefined
+}
+
 /** Globals the Hermes web server injects into the page it serves. */
 export interface BrowserHostGlobals {
   __HERMES_AUTH_REQUIRED__?: boolean

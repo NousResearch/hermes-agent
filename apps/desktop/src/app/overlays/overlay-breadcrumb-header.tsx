@@ -20,9 +20,11 @@ interface OverlayBreadcrumbHeaderProps {
   group: OverlayNavGroup
   /** Whether clicking the group crumb navigates away from the current page (HADESK-395). */
   groupNavigable?: boolean
-  /** Optional click handler for the root breadcrumb (e.g. Settings opens the sidebar menu). */
+  /** Optional click handler for the root breadcrumb (e.g. Settings returns to its home). */
   onRootClick?: () => void
   rootLabel: string
+  /** Draw `root › group` even when the page has no child step (a top-level Settings destination). */
+  showRootBreadcrumb?: boolean
   trailing?: ReactNode
 }
 
@@ -34,10 +36,11 @@ export function OverlayBreadcrumbHeader({
   groupNavigable = true,
   onRootClick,
   rootLabel,
+  showRootBreadcrumb = false,
   trailing
 }: OverlayBreadcrumbHeaderProps) {
-  // HADESK-265 §6 (Figma 2663:16689 & 2663:16908): Settings drops its 340px list panel and shows
-  // a clickable Settings / breadcrumb that opens the sidebar's Settings popover menu.
+  // HADESK-265 §6/HADESK-440: Settings drops its 340px list panel and shows a clickable Settings
+  // breadcrumb. It now runs back to the full-page Settings home instead of a popover menu.
   if (usePortalShell()) {
     // HADESK-387: a trail only on a detail page reached from a list (Settings › Section › Page).
     // A top-level destination opened from the menu is the page itself: no trail, and its H1 is the
@@ -48,14 +51,21 @@ export function OverlayBreadcrumbHeader({
       <PageHeader
         actions={trailing}
         breadcrumb={
-          current ? (
+          current || showRootBreadcrumb ? (
             <PageBreadcrumb
-              items={[
-                onRootClick ? { label: rootLabel, onClick: onRootClick } : { label: rootLabel },
-                groupNavigable ? { label: group.label, onClick: group.onSelect } : { label: group.label },
-                ...(grandchild && child ? [{ label: child.label, onClick: child.onSelect }] : []),
-                { label: current.label }
-              ]}
+              items={
+                current
+                  ? [
+                      onRootClick ? { label: rootLabel, onClick: onRootClick } : { label: rootLabel },
+                      groupNavigable ? { label: group.label, onClick: group.onSelect } : { label: group.label },
+                      ...(grandchild && child ? [{ label: child.label, onClick: child.onSelect }] : []),
+                      { label: current.label }
+                    ]
+                  : [
+                      onRootClick ? { label: rootLabel, onClick: onRootClick } : { label: rootLabel },
+                      { label: group.label }
+                    ]
+              }
               label={rootLabel}
             />
           ) : undefined
@@ -73,7 +83,13 @@ export function OverlayBreadcrumbHeader({
     // carve the band out.
     <div className={cn('mb-3 flex shrink-0 items-start justify-between gap-3 [-webkit-app-region:no-drag]', PAGE_INSET_X)}>
       <nav aria-label={group.label} className="flex min-w-0 items-center gap-1.5 text-xs text-(--ui-text-tertiary)">
-        <span className="shrink-0">{rootLabel}</span>
+        {onRootClick ? (
+          <Button onClick={onRootClick} size="inline" variant="text">
+            {rootLabel}
+          </Button>
+        ) : (
+          <span className="shrink-0">{rootLabel}</span>
+        )}
         <ChevronRight aria-hidden className="size-3 shrink-0" />
         {child ? (
           <>

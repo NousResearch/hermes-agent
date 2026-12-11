@@ -8,8 +8,10 @@ state (when available) is acknowledged through its authoritative SQLite API.
 
 import asyncio
 import json
+import logging
 import queue
 from collections import OrderedDict
+from threading import Event, Thread
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -17,6 +19,7 @@ import pytest
 
 from gateway import run_notifications
 from gateway.config import Platform
+from gateway.restart_when_idle import queued_notice_units
 from gateway.run import GatewayRunner
 from tests.module_clock import install_module_clock
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
@@ -111,6 +114,29 @@ def _stop_after_sleeps(monkeypatch, runner, count, *, minutes_apart=False):
     monkeypatch.setattr(asyncio, "sleep", _bounded_sleep)
 
 
+def test_restart_counts_completion_during_watcher_handoff(monkeypatch, isolated_registry):
+    event = _distinct_async_event("deleg_restart_handoff")
+    _persist_pending_completion(event)
+    isolated_registry.completion_queue.put(dict(event))
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    _stop_after_sleeps(monkeypatch, runner, count=2)
+    snapshots = []
+    drain = runner._drain_watch_notifications
+
+    async def drain_and_schedule_idle_check(pending):
+        await drain(pending)
+        # A ready restart poll runs at the watcher's next yield, before the new delivery task.
+        asyncio.get_running_loop().call_soon(lambda: snapshots.append(queued_notice_units(runner)))
+
+    monkeypatch.setattr(runner, "_drain_watch_notifications", drain_and_schedule_idle_check)
+    asyncio.run(runner._async_delegation_watcher(interval=0))
+
+    assert [[unit["id"] for unit in units] for units in snapshots] == [[event["delegation_id"]]]
+    adapter.handle_message.assert_awaited_once()
+    assert queued_notice_units(runner) == []
+
+
 def test_duplicate_async_queue_replay_injects_once(monkeypatch, isolated_registry):
     """Byte-identical queue replays produce one turn in one gateway lifecycle."""
     isolated = queue.Queue()
@@ -125,6 +151,368 @@ def test_duplicate_async_queue_replay_injects_once(monkeypatch, isolated_registr
     asyncio.run(runner._async_delegation_watcher(interval=0))
 
     adapter.handle_message.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_watcher_keeps_draining_while_orphan_sweep_holds_ledger_lock(
+    monkeypatch, isolated_registry,
+):
+    from agent.subagents import background as async_delegation
+    from persistence.sqlite.authority.coordination import SQLiteCoordinationRepository
+    from tests.waiting import async_wait_until
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    pending = isolated_registry.completion_queue
+    events = [_distinct_async_event(f"deleg_while_locked_{i}") for i in range(2)]
+    for event in events:
+        _persist_pending_completion(event)
+        pending.put(dict(event))
+    monkeypatch.setenv("HERMES_BACKGROUND_NOTIFICATIONS", "all")
+    monkeypatch.setattr(async_delegation, "ORPHAN_SWEEP_INTERVAL_S", 0)
+
+    entered, release = Event(), Event()
+    list_orphans = SQLiteCoordinationRepository.list_orphan_completions
+
+    def stall_first_sweep(store, **kwargs):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(15), "test did not release the ledger lock"
+        return list_orphans(store, **kwargs)
+
+    sweeps = []
+    sweep = runner._sweep_orphaned_completion_ledgers
+
+    def count_sweeps():
+        sweeps.append(None)
+        sweep()
+
+    ticks = 0
+    drain = runner._drain_watch_notifications
+
+    async def observe_drains(completion_queue):
+        nonlocal ticks
+        await drain(completion_queue)
+        ticks += 1
+        if ticks == 1:
+            # This event can only be delivered on a later tick, after the watcher saw the durable batch.
+            pending.put({"type": "watch_match", "session_id": "proc_ledger_test",
+                         "session_key": "agent:main:telegram:dm:123:42", "pattern": "READY"})
+
+    monkeypatch.setattr(SQLiteCoordinationRepository, "list_orphan_completions", stall_first_sweep)
+    monkeypatch.setattr(runner, "_sweep_orphaned_completion_ledgers", count_sweeps)
+    monkeypatch.setattr(runner, "_drain_watch_notifications", observe_drains)
+
+    watcher = asyncio.create_task(runner._async_delegation_watcher(interval=0.01))
+    try:
+        await async_wait_until(lambda: entered.is_set(), what="sweep inside the ledger lock")
+        await async_wait_until(lambda: ticks >= 3, timeout=5, what="watcher ticks while ledger is locked")
+        assert async_delegation._DB_LOCK.locked()
+        adapter.handle_message.assert_awaited_once()
+        assert 'watch pattern "READY"' in adapter.handle_message.await_args.args[0].text
+        assert not runner._scale_to_zero_has_live_background_work()
+
+        watcher.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await watcher
+        before_restart = ticks
+        watcher = asyncio.create_task(runner._async_delegation_watcher(interval=0.01))
+        await async_wait_until(lambda: ticks >= before_restart + 2, what="restarted watcher ticks")
+        assert async_delegation._DB_LOCK.locked()
+        assert len(sweeps) == 1
+        adapter.handle_message.assert_awaited_once()
+
+        monkeypatch.setattr(async_delegation, "ORPHAN_SWEEP_INTERVAL_S", 60)
+        release.set()
+        await async_wait_until(lambda: adapter.handle_message.await_count == 2, what="durable batch admission")
+        runner._running = False
+        await asyncio.wait_for(watcher, timeout=5)  # let the acceptance settle both ledger claims
+    finally:
+        release.set()
+        watcher.cancel()
+        await asyncio.gather(watcher, *runner._background_tasks, return_exceptions=True)
+
+    assert len(sweeps) == 1
+    assert pending.empty()
+    delivered = adapter.handle_message.await_args.args[0].text
+    for event in events:
+        delegation_id = event["delegation_id"]
+        assert delegation_id in delivered
+        row = async_delegation.get_durable_delegation(delegation_id)
+        assert row is not None
+        assert (row["delivery_state"], row["delivery_attempts"]) == ("delivered", 1)
+        # A fresh runner has no in-memory dedupe; the durable claim itself must reject a replay.
+        assert await _runner(adapter)._deliver_async_delegation_group([dict(event)]) is None
+    assert adapter.handle_message.await_count == 2
+
+
+
+@pytest.mark.asyncio
+async def test_watcher_keeps_draining_when_the_ledger_lock_is_taken_between_sweeps(
+    monkeypatch, isolated_registry,
+):
+    """#160366: a stalled file read held the SQLite registry lock after a sweep had finished, so the
+    durable claim blocked and every later notice waited for the lock."""
+    from agent.subagents import background as async_delegation
+    from hermes_cli import sqlite_safe_read
+    from tests.waiting import async_wait_until
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    pending = isolated_registry.completion_queue
+    event = _distinct_async_event("deleg_between_sweeps")
+    _persist_pending_completion(event)
+    monkeypatch.setenv("HERMES_BACKGROUND_NOTIFICATIONS", "all")
+    monkeypatch.setattr(async_delegation, "ORPHAN_SWEEP_INTERVAL_S", 60)
+
+    def texts():
+        return [call.args[0].text for call in adapter.handle_message.await_args_list]
+
+    held, release = Event(), Event()
+
+    def stalled_read():
+        with sqlite_safe_read._live_lock:
+            held.set()
+            release.wait(15)
+
+    holder = Thread(target=stalled_read, daemon=True)
+    watcher = asyncio.create_task(runner._async_delegation_watcher(interval=0.01))
+    try:
+        await async_wait_until(lambda: getattr(runner, "_orphan_sweep_finished_at", None) is not None,
+                               what="first orphan sweep finished")
+        holder.start()
+        assert held.wait(5)
+        pending.put(dict(event))
+        pending.put({"type": "watch_match", "session_id": "proc_between_sweeps",
+                     "session_key": "agent:main:telegram:dm:123:42", "pattern": "READY"})
+        await async_wait_until(lambda: any('watch pattern "READY"' in t for t in texts()),
+                               what="first notice")
+        pending.put({"type": "watch_match", "session_id": "proc_between_sweeps",
+                     "session_key": "agent:main:telegram:dm:123:42", "pattern": "LATER"})
+        await async_wait_until(lambda: any('watch pattern "LATER"' in t for t in texts()), timeout=5,
+                               what="a notice queued while the durable claim is blocked")
+        assert not any("deleg_between_sweeps" in t for t in texts())
+        assert runner._scale_to_zero_has_live_background_work()  # the blocked batch keeps the gateway awake
+
+        release.set()
+        await async_wait_until(lambda: any("deleg_between_sweeps" in t for t in texts()),
+                               what="durable completion after the lock is released")
+        runner._running = False
+        await asyncio.wait_for(watcher, timeout=5)
+    finally:
+        release.set()
+        watcher.cancel()
+        await asyncio.gather(watcher, *runner._background_tasks, return_exceptions=True)
+
+    row = async_delegation.get_durable_delegation("deleg_between_sweeps")
+    assert (row["delivery_state"], row["delivery_attempts"]) == ("delivered", 1)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim():
+    """A cancelled caller does not wait for a ledger claim stuck behind a held lock; the claim that
+    lands later is deferred so its row does not sit claimed until the lease expires."""
+    from gateway import run_notifications_ledger as ledger
+    from tests.waiting import async_wait_until
+
+    started, unblock, settled, daemon = Event(), Event(), [], []
+    scope = __import__("contextvars").ContextVar("profile_scope", default="launch")
+    scope.set("secondary")
+
+    def blocked_claim():
+        daemon.append(__import__("threading").current_thread().daemon)
+        started.set()
+        unblock.wait(10)
+        return "claim-1"
+
+    task = asyncio.create_task(ledger.claim(lambda *op: settled.append((*op, scope.get())), blocked_claim,
+                                            "deleg_late"))
+    await async_wait_until(started.is_set, what="claim running on the pool")
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    assert settled == []
+
+    unblock.set()
+    await async_wait_until(lambda: settled, what="late claim deferred")
+    assert settled == [("defer", "deleg_late", "claim-1", "secondary")]  # the claim's profile scope
+    assert daemon == [True]  # a wedged op cannot hold process exit open
+
+
+@pytest.mark.asyncio
+async def test_a_second_cancel_still_defers_the_late_claim_once():
+    from gateway import run_notifications_ledger as ledger
+    from tests.waiting import async_wait_until
+
+    started, unblock, settled = Event(), Event(), []
+
+    def blocked_claim():
+        started.set()
+        unblock.wait(10)
+        return "claim-2"
+
+    task = asyncio.create_task(ledger.claim(lambda *op: settled.append(op), blocked_claim, "deleg_twice"))
+    await async_wait_until(started.is_set, what="claim running on the pool")
+    task.cancel()
+    for _ in range(5):
+        await asyncio.sleep(0)  # let the first cancel unwind
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, timeout=2)
+    unblock.set()
+    await async_wait_until(lambda: settled, what="late claim deferred")
+    await asyncio.sleep(0.1)  # health: allow HX013 -- the absence of a second defer is the behaviour under test
+    assert settled == [("defer", "deleg_twice", "claim-2")]  # deferred exactly once
+
+
+
+
+def test_shutdown_keeps_state_db_open_while_a_ledger_op_runs(caplog):
+    """A ledger write still on the pool when shutdown reaches the close keeps the SessionDB open,
+    as a live executor worker does (#101093)."""
+    import time
+
+    from gateway import run_notifications_ledger as ledger
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    started, unblock = Event(), Event()
+
+    def wedged_settle():
+        started.set()
+        unblock.wait(10)
+
+    runner = _runner(SimpleNamespace(handle_message=AdmittingHandler()))
+    runner._session_db = MagicMock()
+    runner._active_cron_job_count = lambda: 0
+    runner._active_api_worker_count = lambda: 0
+    ledger._submit_op(wedged_settle)
+    assert started.wait(5)
+    ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0, started_at=time.monotonic())
+    try:
+        with caplog.at_level(logging.WARNING, logger="gateway.run"), \
+                patch("gateway.run._EXECUTOR_QUIESCE_TIMEOUT", 0.2):
+            GatewayRunner._stop_quiesce_and_close_session_dbs(runner, 3.0, ctx)
+    finally:
+        unblock.set()
+
+    assert "1 deferred/authority/ledger worker(s) still running" in caplog.text
+    runner._session_db.close.assert_not_called()
+    assert ledger.quiesce(5) == 0
+
+
+
+@pytest.mark.asyncio
+async def test_a_batch_off_the_queue_still_counts_as_queued_for_the_orphan_sweep(isolated_registry):
+    """From the drain until its delivery ends, a batch is held, so the sweep never re-offers it as lost."""
+    from agent.subagents import background as async_delegation
+    from gateway import run_notifications_ledger as ledger
+
+    event = _distinct_async_event("deleg_held_batch")
+    isolated_registry.completion_queue.put(dict(event))
+    queued = lambda: async_delegation._queued_completion_ids(isolated_registry.completion_queue)
+    proceed = asyncio.Event()
+    runner = SimpleNamespace(_async_notices_in_delivery=[])
+
+    async def blocked_delivery(*_args):
+        await proceed.wait()
+
+    from agent.completion_notices.awaiting import take_ready
+
+    batch = take_ready(isolated_registry.completion_queue, 0)
+    assert isolated_registry.completion_queue.empty()
+    assert queued() == {"deleg_held_batch"}
+    with patch.object(ledger, "deliver_async_events", blocked_delivery):
+        task = ledger.start_async_delivery(runner, batch, isolated_registry, lambda: 0.0)
+        await asyncio.sleep(0)
+        assert queued() == {"deleg_held_batch"}
+        proceed.set()
+        await task
+    await asyncio.sleep(0)  # done callbacks
+    assert queued() == set()
+
+
+
+@pytest.mark.asyncio
+async def test_a_ledger_op_cancelled_before_it_runs_leaves_nothing_counted():
+    """A queued sweep whose task is cancelled before a worker picks it up is no longer counted, so
+    later shutdowns can still close state.db."""
+    from gateway import run_notifications_ledger as ledger
+
+    started, unblock = Event(), Event()
+
+    def busy():
+        started.set()
+        unblock.wait(10)
+
+    ledger._submit_op(busy, ledger._SWEEP_POOL)
+    assert started.wait(5)
+    runner = SimpleNamespace(_sweep_orphaned_completion_ledgers=lambda: None)
+    sweep = asyncio.create_task(ledger.run_orphan_sweep(runner, lambda: 0.0))
+    await asyncio.sleep(0)
+    sweep.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sweep
+    unblock.set()
+    assert ledger.quiesce(5) == 0
+
+
+def test_a_late_claim_is_deferred_even_after_its_event_loop_closes():
+    """Shutdown can close the loop while a claim is still stuck behind the lock; the claim that lands
+    afterwards is still deferred, by the worker that made it."""
+    from gateway import run_notifications_ledger as ledger
+
+    started, unblock, deferred, settled = Event(), Event(), Event(), []
+
+    def blocked_claim():
+        started.set()
+        unblock.wait(10)
+        return "claim-4"
+
+    def settle(*op):
+        settled.append(op)
+        deferred.set()
+
+    async def cancelled_delivery():
+        task = asyncio.create_task(ledger.claim(settle, blocked_claim, "deleg_closed"))
+        while not started.is_set():
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancelled_delivery())  # the loop is closed from here on
+    unblock.set()
+    assert deferred.wait(5)
+    assert settled == [("defer", "deleg_closed", "claim-4")]
+
+
+@pytest.mark.asyncio
+async def test_settling_on_the_way_out_of_a_cancel_waits_only_the_bound(monkeypatch):
+    """A batch whose later claim got stuck settles its earlier claims in a finally; that settle sits
+    behind the same held lock, so it must not hold the cancelled task (and shutdown) open."""
+    from gateway import run_notifications_ledger as ledger
+
+    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
+    unblock, entered = Event(), asyncio.Event()
+
+    def blocked_settle(*_op):
+        unblock.wait(10)
+
+    async def delivery():
+        try:
+            entered.set()
+            await asyncio.Event().wait()
+        finally:
+            await ledger.settle_claims(blocked_settle, [("defer", "deleg_sibling", "claim-3")])
+
+    task = asyncio.create_task(delivery())
+    await entered.wait()
+    task.cancel()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+    finally:
+        unblock.set()
 
 
 def test_unroutable_async_event_remains_retryable(
@@ -900,6 +1288,224 @@ def test_sibling_claimed_by_other_consumer_is_not_double_delivered(
     assert "Result for deleg_owned_1" not in delivered.text
     row = async_delegation.get_durable_delegation(events[1]["delegation_id"])
     assert row["delivery_state"] == "pending"
+
+
+def test_async_delegation_ledger_io_stays_off_the_event_loop(
+    monkeypatch, isolated_registry,
+):
+    """A same-session batch claims and acks every row from a worker thread.
+
+    Each ledger op opens state.db under the process lock and waits out the busy
+    timeout. On the gateway loop that freezes adapter heartbeats.
+    """
+    from agent.subagents import background as async_delegation
+
+    on_loop = []
+
+    def _watch(name, fn):
+        def wrapped(*args, **kwargs):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                pass
+            else:
+                on_loop.append(name)
+            return fn(*args, **kwargs)
+        return wrapped
+
+    for name in (
+        "claim_completion_delivery",
+        "claim_event_delivery",
+        "complete_completion_delivery",
+        "defer_completion_delivery",
+        "release_completion_delivery",
+        "drop_completion_delivery",
+    ):
+        monkeypatch.setattr(async_delegation, name, _watch(name, getattr(async_delegation, name)))
+
+    isolated = queue.Queue()
+    monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
+    events = [_distinct_async_event(f"deleg_offloop_{i}") for i in range(3)]
+    for event in events:
+        _persist_pending_completion(event)
+        isolated.put(dict(event))
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    _stop_after_sleeps(monkeypatch, runner, count=2)
+
+    asyncio.run(runner._async_delegation_watcher(interval=0))
+
+    assert on_loop == []
+    adapter.handle_message.assert_awaited_once()
+    delivered = adapter.handle_message.await_args.args[0]
+    assert "3 background subagent delegations" in delivered.text
+    for event in events:
+        assert f"Result for {event['delegation_id']}" in delivered.text
+        row = async_delegation.get_durable_delegation(event["delegation_id"])
+        assert row is not None
+        assert row["delivery_state"] == "delivered"
+    assert isolated.empty()
+
+
+def test_sibling_claim_lock_defers_claimed_rows_for_retry(
+    monkeypatch, isolated_registry,
+):
+    """A locked state.db on a later sibling must not leave earlier siblings claimed.
+
+    The next watcher tick delivers the whole batch, every row ends delivered, and
+    the rolled-back claim spends no delivery attempt.
+    """
+    import sqlite3
+
+    from agent.subagents import background as async_delegation
+
+    isolated = queue.Queue()
+    monkeypatch.setattr(isolated_registry, "completion_queue", isolated)
+    events = [_distinct_async_event(f"deleg_lock_{i}") for i in range(3)]
+    for event in events:
+        _persist_pending_completion(event)
+        isolated.put(dict(event))
+
+    real_claim = async_delegation.claim_event_delivery
+    calls = {"n": 0}
+
+    def claim_then_lock_once(evt, consumer):
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise sqlite3.OperationalError("database is locked")
+        return real_claim(evt, consumer)
+
+    monkeypatch.setattr(async_delegation, "claim_event_delivery", claim_then_lock_once)
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    _stop_after_sleeps(monkeypatch, runner, count=3, minutes_apart=True)
+
+    asyncio.run(runner._async_delegation_watcher(interval=0))
+
+    adapter.handle_message.assert_awaited_once()
+    delivered = adapter.handle_message.await_args.args[0]
+    assert "3 background subagent delegations" in delivered.text
+    for event in events:
+        assert f"Result for {event['delegation_id']}" in delivered.text
+        row = async_delegation.get_durable_delegation(event["delegation_id"])
+        assert row is not None
+        assert row["delivery_state"] == "delivered"
+        assert row["delivery_attempts"] == 1
+    assert isolated.empty()
+
+
+def test_cancel_during_off_loop_settle_leaves_no_row_claimed(isolated_registry):
+    """Shutdown cancelling a failed batch mid-settle still settles every claim before it unwinds.
+
+    Off the loop, the settle is an await a cancel can land in; an abandoned settle would leave the
+    remaining rows claimed until their lease ends.
+    """
+    import threading
+
+    from agent.subagents import background as async_delegation
+
+    events = [_distinct_async_event(f"deleg_cancel_{i}") for i in range(3)]
+    for event in events:
+        _persist_pending_completion(event)
+    settling, proceed = threading.Event(), threading.Event()
+    real_release = async_delegation.release_completion_delivery
+
+    def slow_release(delegation_id, claim_id):
+        settling.set()
+        proceed.wait(timeout=5)
+        return real_release(delegation_id, claim_id)
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler(side_effect=RuntimeError("temporary")))
+    runner = _runner(adapter)
+
+    async def _exercise():
+        task = asyncio.create_task(runner._deliver_async_delegation_group([dict(e) for e in events]))
+        await asyncio.to_thread(settling.wait, 5)
+        task.cancel()
+        for _ in range(3):
+            await asyncio.sleep(0)
+        proceed.set()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with patch.object(async_delegation, "release_completion_delivery", slow_release):
+        asyncio.run(_exercise())
+
+    adapter.handle_message.assert_awaited_once()
+    for event in events:
+        assert async_delegation.claim_completion_delivery(event["delegation_id"], "next-consumer:claim")
+
+
+
+def test_cancel_after_the_durable_claim_during_preflight_leaves_no_row_claimed(isolated_registry):
+    """A cancel landing in the owner check, after the row is claimed, still settles that claim."""
+    from agent.subagents import background as async_delegation
+
+    event = _distinct_async_event("deleg_preflight_cancel")
+    event["parent_session_id"] = "parent-session"
+    _persist_pending_completion(event)
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    runner._completion_delivery_ready = AsyncMock(return_value=True)
+    runner._classify_completion_owner = AsyncMock(side_effect=asyncio.CancelledError)
+
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(runner._deliver_completion_notification("result", dict(event)))
+
+    runner._classify_completion_owner.assert_awaited_once()
+    adapter.handle_message.assert_not_awaited()
+    assert async_delegation.claim_completion_delivery(event["delegation_id"], "next-consumer:claim")
+
+
+
+def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(isolated_registry):
+    """The caller's settle must not release a claim still in flight: that would spend the attempt
+    the late defer refunds."""
+    import threading
+
+    from agent.subagents import background as async_delegation
+    from gateway import run_notifications_ledger as ledger
+
+    event = _distinct_async_event("deleg_inflight_claim")
+    _persist_pending_completion(event)
+    committed, unblock, deferred = threading.Event(), threading.Event(), threading.Event()
+    real_claim = async_delegation.claim_completion_delivery
+
+    def slow_claim(delegation_id, claim_id):
+        claimed = real_claim(delegation_id, claim_id)  # committed, but the call has not returned yet
+        committed.set()
+        unblock.wait(10)
+        return claimed
+
+    adapter = SimpleNamespace(handle_message=AdmittingHandler())
+    runner = _runner(adapter)
+    real_settle = runner._settle_durable_claim
+
+    def settle(operation, delegation_id, claim_id):
+        result = real_settle(operation, delegation_id, claim_id)
+        if operation == "defer" and delegation_id:
+            deferred.set()
+        return result
+
+    runner._settle_durable_claim = settle
+
+    async def cancelled_delivery():
+        task = asyncio.create_task(runner._deliver_completion_notification("result", dict(event)))
+        await asyncio.to_thread(committed.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    with patch.object(async_delegation, "claim_completion_delivery", slow_claim):
+        asyncio.run(cancelled_delivery())
+        unblock.set()
+        assert deferred.wait(5)
+
+    adapter.handle_message.assert_not_awaited()
+    row = async_delegation.get_durable_delegation(event["delegation_id"])
+    assert (row["delivery_state"], row["delivery_attempts"]) == ("pending", 0)
 
 
 @pytest.mark.parametrize("unavailable", ["raw_adapter", "transport", "owner_db", "api_db"])

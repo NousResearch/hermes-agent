@@ -360,7 +360,7 @@ def _fold_patch(base: str, old_string: str, new_string: str, replace_all: Any = 
     ``(content, 0, None, error)`` contract. Local import: keeps write_approval importable
     without the tool chain (fuzzy_match is core-adjacent but guarded for safety anyway).
     """
-    from tools.fuzzy_match import fuzzy_find_and_replace
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace
     folded, match_count, _strategy, error = fuzzy_find_and_replace(
         base, old_string, str(new_string), bool(replace_all))
     if error or match_count == 0:

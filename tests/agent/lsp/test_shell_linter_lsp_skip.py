@@ -29,8 +29,6 @@ These tests pin the contract:
     typescript-language-server via ``_maybe_lsp_diagnostics`` — the
     diagnostics show up on ``lsp_diagnostics``, not ``lint``.
 """
-from __future__ import annotations
-
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -38,7 +36,7 @@ import pytest
 
 def _make_fops():
     from terminal_backends.local import LocalEnvironment
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     return ShellFileOperations(LocalEnvironment())
 
 
@@ -59,10 +57,10 @@ def test_shell_linter_skipped_when_lsp_will_handle(ext, tmp_path):
             "shell linter was invoked despite LSP claiming the file"
         )
 
-    with patch.object(fops, "_lsp_will_handle", return_value=True), \
-         patch.object(fops, "_exec", side_effect=_exec_must_not_run), \
-         patch.object(fops, "_has_command", return_value=True):
-        result = fops._check_lint(str(src))
+    with patch.object(fops.linter, "_lsp_will_handle", return_value=True), \
+         patch.object(fops.shell, "run", side_effect=_exec_must_not_run), \
+         patch.object(fops.shell, "has_command", return_value=True):
+        result = fops.linter.check(str(src))
 
     assert result.skipped is True
     assert "LSP" in (result.message or "")
@@ -79,9 +77,9 @@ def test_lsp_will_handle_swallows_enabled_for_exception(tmp_path):
     fake_svc = MagicMock()
     fake_svc.enabled_for.side_effect = RuntimeError("server crashed")
 
-    with patch.object(fops, "_lsp_local_only", return_value=True), \
+    with patch.object(fops.linter, "_lsp_local_only", return_value=True), \
          patch("agent.lsp.get_service", return_value=fake_svc):
-        assert fops._lsp_will_handle(str(src)) is False
+        assert fops.linter._lsp_will_handle(str(src)) is False
 
 
 def test_ts_shell_linter_skipped_when_ancestor_tsconfig_present(tmp_path):
@@ -90,7 +88,7 @@ def test_ts_shell_linter_skipped_when_ancestor_tsconfig_present(tmp_path):
     project config, so its diagnostics are pure noise. This closes the
     LSP-disabled gap (the common default).
 
-    _exec is patched to raise so any accidental shell-linter invocation fails
+    shell.run is patched to raise so any accidental shell-linter invocation fails
     the test.
     """
     fops = _make_fops()
@@ -103,11 +101,11 @@ def test_ts_shell_linter_skipped_when_ancestor_tsconfig_present(tmp_path):
     def _exec_must_not_run(*args, **kwargs):  # pragma: no cover
         raise AssertionError("shell tsc ran despite an ancestor tsconfig.json")
 
-    with patch.object(fops, "_lsp_local_only", return_value=True), \
-         patch.object(fops, "_lsp_will_handle", return_value=False), \
-         patch.object(fops, "_exec", side_effect=_exec_must_not_run), \
-         patch.object(fops, "_has_command", return_value=True):
-        result = fops._check_lint(str(src))
+    with patch.object(fops.linter, "_lsp_local_only", return_value=True), \
+         patch.object(fops.linter, "_lsp_will_handle", return_value=False), \
+         patch.object(fops.shell, "run", side_effect=_exec_must_not_run), \
+         patch.object(fops.shell, "has_command", return_value=True):
+        result = fops.linter.check(str(src))
 
     assert result.skipped is True
     assert "tsconfig.json" in (result.message or "")
@@ -116,7 +114,7 @@ def test_ts_shell_linter_skipped_when_ancestor_tsconfig_present(tmp_path):
 def test_ts_shell_linter_runs_when_no_ancestor_tsconfig(tmp_path):
     """Without any ancestor tsconfig.json (a standalone .ts file), the shell
     tsc still runs — the ancestor-skip must not suppress lint for non-project
-    files. We assert _exec IS reached (LSP inactive)."""
+    files. We assert the managed node linter IS reached (LSP inactive)."""
     fops = _make_fops()
     src = tmp_path / "loose.ts"
     src.write_text("const x: number = 'nope'\n")
@@ -125,11 +123,11 @@ def test_ts_shell_linter_runs_when_no_ancestor_tsconfig(tmp_path):
     exec_result.exit_code = 2
     exec_result.stdout = "loose.ts(1,7): error TS2322: Type 'string' ...\n"
 
-    with patch.object(fops, "_lsp_local_only", return_value=True), \
-         patch.object(fops, "_lsp_will_handle", return_value=False), \
-         patch.object(fops, "_local_workspace_untrusted", return_value=False), \
-         patch.object(fops, "_run_managed_node_linter", return_value=exec_result) as exec_mock:
-        fops._check_lint(str(src))
+    with patch.object(fops.linter, "_lsp_local_only", return_value=True), \
+         patch.object(fops.linter, "_lsp_will_handle", return_value=False), \
+         patch.object(fops.linter, "_local_workspace_untrusted", return_value=False), \
+         patch.object(fops.linter, "_run_managed_node_linter", return_value=exec_result) as exec_mock:
+        fops.linter.check(str(src))
 
     assert exec_mock.called, "tsc should run when there's no project tsconfig"
 

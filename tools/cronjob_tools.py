@@ -60,6 +60,7 @@ from cron.job_args import (
     _resolve_cron_context_deliver,
     _split_monitor_arg,
     _validate_bot_chat_deliver,
+    _validate_backend_script_path,
     _validate_context_from_refs,
     _validate_cron_base_url,
     _validate_cron_script_path)
@@ -696,7 +697,6 @@ def _with_guidance(result: dict[str, Any], job: dict[str, Any], deliver: Optiona
 
 
 def _action_create(a: dict[str, Any]) -> str:
-    from cron.job_args import _validate_backend_script_path
     prompt, script = a["prompt"], a["script"]
     deliver = _normalize_deliver_param(a["deliver"])
     if not a["schedule"]:
@@ -947,7 +947,6 @@ def _update_core_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[st
 
 def _update_script_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str, Any]) -> Optional[str]:
     """script / monitor_script / monitor_url (empty string clears); returns an error string or None."""
-    from cron.job_args import _validate_backend_script_path
     monitor_script, monitor_url = a["monitor_script"], a["monitor_url"]
     target = a["target"] if a["target"] is not None else job.get("target") or "scheduler"
     if target not in {"scheduler", "backend"}:

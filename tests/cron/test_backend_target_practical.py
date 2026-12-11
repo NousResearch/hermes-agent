@@ -1,6 +1,62 @@
 """Contract for backend-target cron jobs."""
 
 
+def test_backend_validation_exception_is_logged_without_secret(monkeypatch, caplog):
+    import logging
+    from cron.job_args import _validate_backend_script_path
+    from tools import terminal_tool
+
+    def broken(**kwargs):
+        raise RuntimeError("sensitive-backend-value")
+
+    monkeypatch.setattr(terminal_tool, "terminal_tool", broken)
+    with caplog.at_level(logging.ERROR):
+        result = _validate_backend_script_path("/workspace/task.py")
+    assert "inaccessible" in result
+    assert "Backend script validation failed" in caplog.text
+    assert "sensitive-backend-value" not in caplog.text
+
+
+def test_backend_execution_exception_is_logged_without_secret(monkeypatch, caplog):
+    import logging
+    from cron.scheduler_script import _run_job_script_in_backend
+    from tools import terminal_tool
+
+    def broken(**kwargs):
+        raise RuntimeError("sensitive-backend-value")
+
+    monkeypatch.setattr(terminal_tool, "terminal_tool", broken)
+    with caplog.at_level(logging.ERROR):
+        ok, message = _run_job_script_in_backend("/workspace/task.py")
+    assert not ok and "Backend execution failed" in message
+    assert "Backend cron execution failed" in caplog.text
+    assert "sensitive-backend-value" not in caplog.text
+
+
+def test_backend_cleanup_exception_is_logged_without_secret(monkeypatch, caplog):
+    import json
+    import logging
+    from threading import Event
+    from cron.scheduler_script import _run_job_script_in_backend
+    from tools import terminal_tool
+    from terminal_backends.process_registry import process_registry
+
+    monkeypatch.setattr(terminal_tool, "terminal_tool", lambda **kw: json.dumps(
+        {"session_id": "cleanup-test"} if kw.get("background") else {"exit_code": 0}))
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("sensitive-backend-value")
+
+    monkeypatch.setattr(process_registry, "kill_process", broken)
+    cancel = Event()
+    cancel.set()
+    with caplog.at_level(logging.ERROR):
+        ok, message = _run_job_script_in_backend("/workspace/task.py", cancel_event=cancel)
+    assert not ok and "unconfirmed" in message
+    assert "Backend cron cleanup failed" in caplog.text
+    assert "sensitive-backend-value" not in caplog.text
+
+
 def test_backend_job_routes_script_to_backend(monkeypatch):
     from cron import scheduler_script
 

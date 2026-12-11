@@ -24,6 +24,8 @@ import pytest
 from agent import secret_scope
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.run import GatewayRunner
+from gateway.run_turn_runner import TurnRunner
+from gateway.turn_context import TurnContext
 from gateway.platforms.event import MessageEvent, MessageType
 
 
@@ -2399,10 +2401,8 @@ class TestFormatMessage:
         ("content", r"test_.*_.*\.py"),
     ])
     async def test_tool_progress_preserves_search_pattern(self, adapter, target, pattern):
-        from gateway.run_turn_runner import TurnRunner
-
         args = {"target": target, "pattern": pattern}
-        ctx = SimpleNamespace(source=None, progress_mode="all", last_was_terminal_block=[False])
+        ctx = TurnContext(progress_mode="all")
         runner = SimpleNamespace(_delivery_adapter_for=lambda source: adapter)
         message = TurnRunner(runner, ctx)._progress_build_message("search_files", pattern, args)
         client = adapter._app.client

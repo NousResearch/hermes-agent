@@ -5,11 +5,13 @@ from types import SimpleNamespace
 
 import pytest
 
+from agent import display
 from gateway import run_turn_progress
 from gateway.config import Platform
 from gateway.display_config import resolve_display_setting
 from gateway.platforms.base import SendResult
 from gateway.run_turn_progress import GatewayTurnProgressMixin
+from gateway.turn_context import TurnContext
 
 
 class _Adapter:
@@ -33,24 +35,26 @@ class _Adapter:
         pass
 
 
-READ, RUN, OTHER = ("read_file", {"path": "/secret/a.py"}), ("terminal", {"command": "rm secret"}), ("my_tool", {"q": "secret"})
+READ = ("read_file", {"path": "/secret/a.py"})
+RUN = ("terminal", {"command": "# secret label #\nrm secret"})
+OTHER = ("my_tool", {"q": "secret"})
 TEXT = ("__reset__",)  # the gateway sent the model's text below the progress message
 CARDS = [{"type": f"tool.{state}", "tool_call_id": name, "tool_name": name, "preview": "secret"}
          for state, name in (("started", "slow"), ("started", "quick"), ("completed", "quick"), ("completed", "slow"))]
 
 
-async def _run(monkeypatch, events, *, adapter, cards=False):
+async def _run(monkeypatch, events, *, adapter, cards=False, friendly=True):
     """``events``: (seconds, item): a tool, or a raw queue entry (hint, thinking text, TEXT, a card event)."""
     config = {"display": {"platforms": {"feishu": {"tool_progress_grouping": "latest"}}}}
     loop, events = GatewayTurnProgressMixin(), list(events)
     loop._runner = SimpleNamespace(_delivery_adapter_for=lambda source: adapter)
     clock = SimpleNamespace(now=10.0)
-    loop._ctx = SimpleNamespace(
+    loop._ctx = TurnContext(
         source=SimpleNamespace(chat_id="c", platform=Platform.DISCORD, thread_id=None), _progress_metadata={},
-        _progress_reply_to=None, _cleanup_progress=False, _run_still_current=lambda: clock.now < 40, event_message_id=None,
+        _run_still_current=lambda: clock.now < 40,
         progress_grouping=resolve_display_setting(config, "feishu", "tool_progress_grouping"), progress_mode="all",
-        agent_holder=[SimpleNamespace(is_interrupted=False)], stream_consumer_holder=[None], last_was_terminal_block=[False],
-        progress_queue=queue.Queue(), last_progress_msg=[None], repeat_count=[0], _native_slack_task_cards=cards)
+        tool_progress_comment_descriptions=True, friendly_tool_labels=friendly,
+        agent_holder=[SimpleNamespace(is_interrupted=False)], progress_queue=queue.Queue(), _native_slack_task_cards=cards)
 
     async def sleep(delay):
         clock.now += max(delay, 0.1)
@@ -68,6 +72,14 @@ async def _run(monkeypatch, events, *, adapter, cards=False):
     await loop.send_progress_messages()
     assert not events and "secret" not in str(adapter.log)
     return adapter.log
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("friendly", [True, False])
+async def test_latest_uses_turn_label_without_comment_or_arguments(monkeypatch, friendly):
+    monkeypatch.setattr(display, "_friendly_tool_labels", not friendly)
+    log = await _run(monkeypatch, [(1, RUN)], adapter=_Adapter(True), friendly=friendly)
+    assert log[0][1].endswith("Running…" if friendly else "terminal...")
 
 
 @pytest.mark.asyncio

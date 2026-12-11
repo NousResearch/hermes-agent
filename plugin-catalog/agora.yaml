@@ -5,7 +5,7 @@ description: "Self-driving multi-agent development team. Role-based workers (arc
 maintainer: yzy806806
 tier: community
 category: automation
-requires_hermes: '>=0.20.1'
+requires_hermes: ">=0.20.1"
 docs_url: https://github.com/yzy806806/agora#readme
 version: "2.1.0"
 platforms: []

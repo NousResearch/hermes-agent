@@ -68,6 +68,30 @@ def test_count_rejection_is_learned_and_keeps_the_latest_upload():
     untouched = _conversation(14)
     assert apply_learned_image_count_limit(other, untouched) == 0
 
+    # The retirement boundary never moves back: image turn → text turn → image turn must not
+    # bring an older image back into the request (that would rewrite the cached prefix).
+    route = SimpleNamespace(provider="gw", model="vlm", _image_count_limits={("gw", "vlm"): 8})
+    uploads = [row for i in range(11) for row in (
+        {"role": "user", "content": [{"type": "text", "text": f"u{i}"}, _img(f"u{i}")]},
+        {"role": "assistant", "content": "ok"})]
+    sent_sets = []
+    for extra in ([], [{"role": "user", "content": "text only"}, {"role": "assistant", "content": "ok"}],
+                  [{"role": "user", "content": [{"type": "text", "text": "u11"}, _img("u11")]}]):
+        uploads = uploads + extra
+        attempt = list(uploads)
+        apply_learned_image_count_limit(route, attempt)
+        sent_sets.append(set(_image_urls(attempt)))
+        assert len(sent_sets[-1]) <= 8
+    assert sent_sets[2] - {"u11"} <= sent_sets[1], "an older image came back"
+
+    # No stated ceiling: the guess never goes below the newest message, so the old image is retired
+    # instead of the turn failing (route accepts 3, newest upload carries 3, one older image).
+    unstated = SimpleNamespace(provider="gw2", model="vlm", _image_count_limits={})
+    rows = [{"role": "user", "content": [_img("old")]}, {"role": "assistant", "content": "ok"},
+            {"role": "user", "content": [_img("n1"), _img("n2"), _img("n3")]}]
+    assert learn_image_count_limit(unstated, _ApiError("too much media"), rows) == (1, 3)
+    assert _image_urls(rows) == ["n1", "n2", "n3"]
+
 
 # (body, ceiling the body states) from local engines and hosted gateways. None = no ceiling stated
 # (recovery halves the rejected count).

@@ -1,17 +1,17 @@
 name: catalogo-zh
 title: Plugin Catalog (Chinese)
 repo: https://github.com/moriweiji/hm-plugin-catalogo-zh
-sha: bee175f9fe44fdcb90aa375d8ccb620f76a56424
-version: "1.1.0"
-description: "The official Hermes plugin catalog and the locally installed plugins in one native page (sidebar entry, route /catalogo-zh, plus command-palette entries), with a Simplified-Chinese interface and descriptions translated to zh-CN on the fly. The market list renders only the rows in view, so it stays smooth with the whole catalog; the divider between list and detail can be dragged and the width is remembered between visits; the search box expands the query with the profile's title-generation model slot, falling back to the raw query after 8 seconds. Disclosure — it fetches the public catalog feed (hermes-agent.nousresearch.com, read-only JSON) for the market list, and sends an entry's English description to translate.googleapis.com (Google Translate's keyless public endpoint) only when that entry is opened or scrolled into view, falling back to api.mymemory.translated.net; only that description text leaves the machine, never credentials, and no other host is contacted; the local plugin list comes from Hermes's own plugins.manage route, not the network. The translation cache, favourites, filters and the split-pane width are stored in the Desktop's localStorage under catalogo-zh keys. The page is read-only: it never enables, disables or installs a plugin. No telemetry and no account."
+sha: fe65d73021012d232c2f1138a8a0e45bafb5f2a9
+version: "1.2.0"
+description: "The official Hermes plugin catalog and the locally installed plugins in one native page (sidebar entry, route /catalogo-zh, plus command-palette entries), with a Simplified-Chinese interface and descriptions translated to zh-CN on the fly. The market list renders only the rows in view, so it stays smooth with the whole catalog; the divider between list and detail can be dragged and the width is remembered between visits; the search box expands the query with the profile's title-generation model slot, falling back to the raw query after 8 seconds; entries already installed on this machine are marked in the market list and link straight to Settings; the page restores where you were — tab, query, filters, open detail, scroll position and the expanded search terms — when you switch to another page and come back; plugin names, authors and versions copy with one click. Disclosure — it fetches the public catalog feed (hermes-agent.nousresearch.com, read-only JSON) for the market list, and sends an entry's English description to translate.googleapis.com (Google Translate's keyless public endpoint) only when that entry is opened or scrolled into view, falling back to api.mymemory.translated.net; only that description text leaves the machine, never credentials, and no other host is contacted; the local plugin list comes from Hermes's own plugins.manage route, not the network. The translation cache, favourites, filters, the split-pane width and the page snapshot are stored in the Desktop's localStorage under catalogo-zh keys. The page is read-only: it never enables, disables or installs a plugin. No telemetry and no account."
 maintainer: moriweiji
 tier: community
 category: desktop
 requires_hermes: ">=0.21.6"
 docs_url: https://github.com/moriweiji/hm-plugin-catalogo-zh#readme
-image: https://raw.githubusercontent.com/moriweiji/hm-plugin-catalogo-zh/bee175f9fe44fdcb90aa375d8ccb620f76a56424/docs/screenshots/cover.png
+image: https://raw.githubusercontent.com/moriweiji/hm-plugin-catalogo-zh/fe65d73021012d232c2f1138a8a0e45bafb5f2a9/docs/screenshots/cover.png
 screenshots:
-  - https://raw.githubusercontent.com/moriweiji/hm-plugin-catalogo-zh/bee175f9fe44fdcb90aa375d8ccb620f76a56424/docs/screenshots/01-two-pane.png
+  - https://raw.githubusercontent.com/moriweiji/hm-plugin-catalogo-zh/fe65d73021012d232c2f1138a8a0e45bafb5f2a9/docs/screenshots/01-two-pane.png
 readme: true
 platforms: []
 capabilities:

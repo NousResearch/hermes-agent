@@ -108,9 +108,9 @@ def _download_artifact_zip(download_url: str, token: str) -> bytes:
 def _has_more_pages(batch_len: int, per_page: int, raw_seen: int, total_count: Any) -> bool:
     if batch_len == 0:
         return False
-    if batch_len >= per_page:
-        return True
-    return isinstance(total_count, int) and not isinstance(total_count, bool) and raw_seen < total_count
+    if isinstance(total_count, int) and not isinstance(total_count, bool):
+        return raw_seen < total_count  # known size: an exactly full last page ends the walk
+    return batch_len >= per_page
 
 
 def _run_in_scope(run: dict[str, Any], *, branch: str, cutoff_iso: str) -> bool:

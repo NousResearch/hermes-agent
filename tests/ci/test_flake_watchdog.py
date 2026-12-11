@@ -599,6 +599,28 @@ def test_collect_github_observations_truncated_artifact_listing_prevents_auto_cl
     assert res.complete is False
 
 
+def test_collect_github_observations_exactly_full_listing_at_the_bound_is_complete():
+    """20 full artifact pages whose total_count says that is everything are not a truncated listing."""
+    now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)
+    run = {"id": 3301, "status": "completed", "conclusion": "success", "event": "push",
+           "head_branch": "main", "head_sha": "sha-3301", "created_at": "2026-12-09T10:00:00Z"}
+    page = [{"name": "flake-report-python-sha-3301", "expired": False, "archive_download_url": "https://dl/junit"},
+            *({"name": f"coverage-{i}", "expired": False, "archive_download_url": f"https://dl/{i}"} for i in range(99))]
+    green = _zip_files({"junit.xml": '<testsuite><testcase classname="tests.ci.test_demo" name="test_ok"/></testsuite>'})
+
+    def fake_api_get(path: str, token: str, params=None):
+        if path.endswith("/runs"):
+            return {"workflow_runs": [run], "total_count": 1}
+        return {"artifacts": page, "total_count": 2000} if int((params or {}).get("page", 1)) <= 20 else {"artifacts": []}
+
+    res = fw.collect_github_observations(
+        repo="o/r", token="tok", workflows=("ci.yaml",), now=now,
+        api_get=fake_api_get, download_zip=lambda url, token: green,
+    )
+    assert res.failures == 0
+    assert res.complete is True
+
+
 # ── Single rolling GitHub issue lifecycle ───────────────────────────────────
 
 

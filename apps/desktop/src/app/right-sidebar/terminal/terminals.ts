@@ -5,12 +5,14 @@ import { atom, computed, type ReadableAtom } from 'nanostores'
 
 import { readKey, writeKey } from '@/lib/storage'
 import { closeTarget, keepOpener, openedFrom, type TabOpener } from '@/lib/tab-opener'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { notifyError } from '@/store/notifications'
 import { $currentCwd } from '@/store/session'
 
 import { setTerminalTakeover } from '../store'
 
 import { seedAgentTerminalCommand } from './agent-terminal-stream'
+import { terminalApiFor } from './remote-terminal-api'
 import type { TerminalGateway } from './terminal-gateway'
 
 // xterm WebGL terminals that share one glyph atlas (same font/theme/DPR) keep
@@ -497,7 +499,9 @@ const closingTerminals = new Set<string>()
  *  the last one closes the whole pane. */
 export function closeTerminal(id: string): void {
   const entry = $terminals.get().find(term => term.id === id)
-  const closeSaved = window.hermesDesktop?.terminal?.closeSaved
+  // The shell lives where the tab runs: a remote gateway's host terminal closes there.
+  const gateway = entry?.connectionId ? { connectionId: entry.connectionId } : undefined
+  const closeSaved = terminalApiFor(gateway, $connectionsRegistry.get())?.closeSaved
 
   if (entry?.kind !== 'user' || !closeSaved) {
     removeExitedTerminal(id)

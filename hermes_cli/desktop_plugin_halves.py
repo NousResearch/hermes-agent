@@ -281,12 +281,16 @@ def _same_bytes(a: Path, b: Path) -> bool:
         return False
 
 
-def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...]) -> bool:
+def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...], *, plain: bool) -> bool:
     """True when the copy at *target* holds the whole half at *source_dir*: the same files and sizes, then the
     same bytes. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
-    a timestamp-preserving rewrite can each make a timestamp lie."""
+    a timestamp-preserving rewrite can each make a timestamp lie. A *plain* source (an installed package or a
+    root-layout half, held to the plain-tree rule) with any link never holds, so its refusal is reported on
+    every pass while the old copy stays; the link rules apply to a linked dev checkout only."""
     listing = _tree_listing(source_dir, skip)
     if listing is None or listing != _tree_listing(target, skip):
+        return False
+    if plain and any(entry.kind == "link" for entry in listing.values()):
         return False
     return all(_same_entry(entry.kind, source_dir, target, rel) for rel, entry in listing.items())
 
@@ -343,7 +347,7 @@ def _same_link_into_half(source_dir: Path, source: Path, copy: Path) -> bool:
         return False
 
 
-def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[str, ...]) -> bool:
+def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[str, ...], *, plain: bool) -> bool:
     """Whether the copy at *target* stays: the same source, link mode and version as *marker*, holding the
     whole half. A timestamp alone misses a ``cp -p``, an archive extracted with its own mtimes or a same-tick
     rewrite, and an update that changes only a stylesheet or chunk; a new version is always a new copy, so the
@@ -354,7 +358,7 @@ def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[s
         existing["source"] != marker["source"]
         or bool(existing.get("linked")) != bool(marker.get("linked"))
         or existing.get("version") != marker.get("version")
-        or not _copy_holds(Path(marker["source"]), target, skip)
+        or not _copy_holds(Path(marker["source"]), target, skip, plain=plain)
     ):
         return False
     if existing["sourceMtimeMs"] == -1:
@@ -405,7 +409,11 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
                 _write_marker(target, marker)
                 return target
             return None
-        if existing is not None and not target_is_link and _keep_current_copy(target, existing, marker, skip):
+        if (
+            existing is not None
+            and not target_is_link
+            and _keep_current_copy(target, existing, marker, skip, plain=ignore is not None or not linked)
+        ):
             return None
 
     if ignore is not None or not linked:

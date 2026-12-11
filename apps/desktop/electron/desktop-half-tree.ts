@@ -92,15 +92,24 @@ async function sameBytes(a: string, b: string): Promise<boolean> {
 
 /** The copy at `target` holds the whole half at `sourceDir`: the same files and sizes, then the same bytes.
  *  No clock is consulted: a network share's clock behind the client, a host clock stepped back or a
- *  timestamp-preserving rewrite can each make a timestamp lie (the gateway's `_copy_holds`). */
-export async function copyHolds(sourceDir: string, target: string, skip: ReadonlySet<string>): Promise<boolean> {
+ *  timestamp-preserving rewrite can each make a timestamp lie. A `plain` source (an installed package or a
+ *  root-layout half, held to the plain-tree rule) with any link never holds, so its refusal is reported on
+ *  every pass while the old copy stays; the link rules apply to a linked dev checkout only (the gateway's
+ *  `_copy_holds`). */
+export async function copyHolds(
+  sourceDir: string,
+  target: string,
+  skip: ReadonlySet<string>,
+  plain: boolean
+): Promise<boolean> {
   const [listing, copy] = await Promise.all([treeListing(sourceDir, skip), treeListing(target, skip)])
 
   if (
     !listing ||
     !copy ||
     copy.size !== listing.size ||
-    [...listing].some(([rel, [kind, size]]) => copy.get(rel)?.[0] !== kind || copy.get(rel)?.[1] !== size)
+    [...listing].some(([rel, [kind, size]]) => copy.get(rel)?.[0] !== kind || copy.get(rel)?.[1] !== size) ||
+    (plain && [...listing.values()].some(([kind]) => kind === 'link'))
   ) {
     return false
   }

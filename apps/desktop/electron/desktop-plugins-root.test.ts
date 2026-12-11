@@ -793,6 +793,31 @@ describe('desktop tree publication', () => {
   })
 
   it.skipIf(process.platform === 'win32')(
+    'reports an installed package whose source and copy hold the same dangling link as refused, every pass',
+    async () => {
+      // An installed half is held to the plain-tree rule, so a link in it never makes the copy current.
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      write(path.join(home, 'plugins', 'media', 'desktop', 'plugin.js'), 'v1')
+      await reconcileUnifiedDesktopHalves(home, appRoot)
+      fs.symlinkSync('missing.js', path.join(home, 'plugins', 'media', 'desktop', 'lnk'))
+      fs.symlinkSync('missing.js', path.join(appRoot, 'media', 'lnk'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        for (const _pass of [1, 2]) {
+          const report = await reconcileDesktopHalvesReport(home, appRoot)
+          expect(report.refused.map(entry => entry.name)).toEqual(['media'])
+        }
+      } finally {
+        warn.mockRestore()
+      }
+
+      expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('v1')
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
     'names each refused package and its reason beside the halves it did publish',
     async () => {
       // The install dialog reads this to report a refused desktop half as failed, not installed.

@@ -8,6 +8,7 @@ import { useI18n } from '@/i18n'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import type { AgentPluginRow } from '@/store/agent-plugins'
 import { notify, notifyError } from '@/store/notifications'
+import { $activeGatewayProfile, normalizeProfileKey } from '@/store/profile'
 import { $connection } from '@/store/session'
 
 /** An agent's installed package against the app's one copy of its desktop half, as display labels. */
@@ -42,8 +43,8 @@ export function desktopHalfMismatch(
 interface DesktopHalfMismatchNoticeProps {
   agent: AgentPluginRow | null | undefined
   desktop: null | PluginRecord | undefined
-  /** The agent's profile key, whose installed package "Use … in the app" copies. */
-  profile: string
+  /** The agent's profile key, whose installed package "Use … in the app" copies; null is the window's agent. */
+  profile: null | string
   /** The agent's display name. */
   agentLabel: string
 }
@@ -57,6 +58,7 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
   // The Webapp's connection reads as remote, but its plugin folder and the agents' packages are on the
   // host that serves it, so the copy works there.
   const remote = useStore($connection)?.mode === 'remote' && !isBrowserHostedDesktop()
+  const windowProfile = useStore($activeGatewayProfile)
   const [busy, setBusy] = useState(false)
   const mismatch = desktopHalfMismatch(agent, desktop)
   const adopt = window.hermesDesktop?.adoptDesktopHalf
@@ -75,7 +77,7 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
     setBusy(true)
 
     try {
-      await adopt({ name: packageName, profile })
+      await adopt({ name: packageName, profile: normalizeProfileKey(profile ?? windowProfile) })
       // Loaded on use: the loader's module graph is the app's plugin host, not this row's.
       const { discoverRuntimePlugins } = await import('@/contrib/runtime-loader')
       await discoverRuntimePlugins()

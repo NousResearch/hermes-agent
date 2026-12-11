@@ -1,0 +1,35 @@
+name: whoosh-memory
+repo: https://github.com/dorel14/hermes-whoosh-memory
+sha: 871cd2749e87535be11eaf7263f703427117e632
+description: "Local memory provider built on whoosh-ng: indexes conversation turns, MEMORY.md / USER.md writes and agent notes, recalls relevant context before each turn, and adds optional indexes for skills, saved web research and folders of files or photos described by a vision model, with a Webapp / Desktop page (UI in English or French). Disclosure — local by default; when configured, images are sent to the chosen vision backend (an MCP server declared in Hermes, an OpenAI-compatible API or Hermes' vision model); reads skill directories, Hermes config.yaml and folders an admin adds to a collection (limited to HERMES_HOME and collections_allowed_roots); writes to HERMES_HOME/whoosh-memory and, when the codemode plugin is enabled, adds its four search tools to codemode's extra_tools; background threads for indexing; one optional secret (WHOOSH_MEMORY_VISION_TOKEN) read through Hermes; no telemetry."
+maintainer: dorel14
+tier: community
+category: memory
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/dorel14/hermes-whoosh-memory#readme
+version: "0.14.3"
+readme: true
+platforms: [linux, macos]
+capabilities:
+  provides_tools:
+  - whoosh_search
+  - whoosh_open
+  - whoosh_add
+  - whoosh_forget
+  - whoosh_skill_search
+  - whoosh_reindex
+  - whoosh_vision_test
+  - whoosh_vision_mcp_list
+  - whoosh_collections
+  - whoosh_collection_add
+  - whoosh_collection_search
+  - whoosh_veille_add
+  - whoosh_veille_search
+  - whoosh_stats
+  - wm_skill_search
+  - wm_collection_search
+  - wm_veille_search
+  - wm_veille_add
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

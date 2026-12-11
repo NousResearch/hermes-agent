@@ -808,6 +808,255 @@ class TestOlderClientsPrompts:
         assert json.loads(sent) == {"jsonrpc": "2.0", "id": 4, "method": "approval.respond", "params": {
             "session_id": self.SID, "execution_generation": 7, "prompt_id": "p1", "choice": "session"}}
 
+    def test_old_wire_answer_preserves_session_profile(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        wire.mark_old()
+        # Production receipts carry the authority's filesystem home path in ref.profile_id
+        receipt = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "admission_id": "adm-work-1",
+            "ref": {"profile_id": "/var/lib/hermes/profiles/work", "session_id": self.SID},
+            "status": "queued", "generation": 7}})
+        assert wire.to_client(receipt) == receipt
+        clarify = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "clarify.request", "session_id": self.SID, "execution_generation": 7,
+            "admission_id": "adm-work-1",
+            "payload": {"kind": "clarify", "prompt_id": "c1", "execution_generation": 7,
+                        "question": "colour?", "choices": ["red", "blue"], "multi_select": False}}})
+        assert wire.to_client(clarify) is not None
+        sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c1",
+                                              "result": {"answers": {"c1": "blue"}}}))
+        answered = json.loads(sent)
+        assert answered["method"] == "clarify.respond"
+        assert answered["params"]["profile"] == "work"
+        assert answered["params"]["answer"] == "blue"
+
+    def test_old_wire_answer_keeps_authoritative_profile_when_same_session_id_interleaves_across_profiles(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        wire.mark_old()
+        # Same imported session_id touched first in "work", then in "personal" before the work prompt arrives,
+        # using production-shaped absolute home paths in ref.profile_id.
+        work_submit = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "prompt.submit",
+                                  "params": {"session_id": self.SID, "profile": "work", "text": "from work"}})
+        assert wire.to_gateway(work_submit) == (work_submit, None)
+        work_receipt = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "admission_id": "adm-work",
+            "ref": {"profile_id": "/var/lib/hermes/profiles/work", "session_id": self.SID},
+            "status": "started", "generation": 7}})
+        assert wire.to_client(work_receipt) == work_receipt
+
+        personal_submit = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "prompt.submit",
+                                      "params": {"session_id": self.SID, "profile": "personal", "text": "from personal"}})
+        assert wire.to_gateway(personal_submit) == (personal_submit, None)
+        personal_receipt = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {
+            "admission_id": "adm-personal",
+            "ref": {"profile_id": "/var/lib/hermes/profiles/personal", "session_id": self.SID},
+            "status": "started", "generation": 3}})
+        assert wire.to_client(personal_receipt) == personal_receipt
+
+        # The prompt event belongs to the work admission, not the most recently touched profile
+        work_prompt = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "approval.request", "session_id": self.SID, "execution_generation": 7,
+            "admission_id": "adm-work",
+            "payload": {"kind": "approval", "prompt_id": "p-work", "execution_generation": 7,
+                        "command": "rm -rf x", "description": "delete", "choices": ["once", "deny"]}}})
+        assert wire.to_client(work_prompt) is not None
+        sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p-work",
+                                              "result": {"choice": "once"}}))
+        answered = json.loads(sent)
+        assert answered["method"] == "approval.respond"
+        assert answered["params"]["profile"] == "work"
+        assert answered["params"]["prompt_id"] == "p-work"
+
+    def test_old_wire_answer_resolves_profile_from_session_info_pending_snapshot(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        wire.mark_old()
+        # Viewer attaches to an already-running turn in a sibling profile via session.info pending list
+        info = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "session.info", "session_id": self.SID,
+            "payload": {"pending": [{"admission_id": "adm-ops",
+                                     "ref": {"profile_id": "/var/lib/hermes/profiles/ops", "session_id": self.SID},
+                                     "status": "started", "generation": 4}]}}})
+        assert wire.to_client(info) == info
+        prompt = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "clarify.request", "session_id": self.SID, "execution_generation": 4,
+            "admission_id": "adm-ops",
+            "payload": {"kind": "clarify", "prompt_id": "c-ops", "execution_generation": 4,
+                        "question": "env?", "choices": ["staging", "prod"], "multi_select": False}}})
+        assert wire.to_client(prompt) is not None
+        sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c-ops",
+                                              "result": {"answers": {"c-ops": "staging"}}}))
+        answered = json.loads(sent)
+        assert answered["method"] == "clarify.respond"
+        assert answered["params"]["profile"] == "ops"
+        assert answered["params"]["answer"] == "staging"
+
+    def test_old_wire_answer_omits_profile_for_unrecognized_home_path(self):
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        wire = OldPromptWire()
+        wire.mark_old()
+        receipt = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+            "admission_id": "adm-unknown",
+            "ref": {"profile_id": "/tmp/not-a-hermes-profile-home", "session_id": self.SID},
+            "status": "started", "generation": 7}})
+        assert wire.to_client(receipt) == receipt
+        prompt = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+            "type": "approval.request", "session_id": self.SID, "execution_generation": 7,
+            "admission_id": "adm-unknown",
+            "payload": {"kind": "approval", "prompt_id": "p-unk", "execution_generation": 7,
+                        "command": "rm -rf x", "description": "delete", "choices": ["once", "deny"]}}})
+        assert wire.to_client(prompt) is not None
+        sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p-unk",
+                                              "result": {"choice": "once"}}))
+        answered = json.loads(sent)
+        assert answered["method"] == "approval.respond"
+        assert "profile" not in answered["params"]
+
+    def test_old_wire_answer_routes_through_host_scoped_dispatcher_for_sibling_and_default_homes(
+        self, tmp_path, monkeypatch
+    ):
+        """End-to-end routability: production receipts with absolute home paths translate to
+        canonical profile selectors that a real host-scoped AuthorityConnection routes cleanly."""
+        import asyncio
+        from pathlib import Path
+        from gateway.config import Platform
+        from gateway.run_runtime import initialize_gateway_runtime
+        from gateway.runtime_ownership import process_ownership
+        from gateway.session import SessionSource
+        from gateway.session_authorities import authority_for_profile_id, owner_scope
+        from gateway.session_authority import LiveSession
+        from gateway.session_controls import AuthorityConnection
+        from hermes_cli.web_server_session_relay_prompts import OldPromptWire
+        from persistence_assembly import close_stores_under
+        from tests.fixtures.storage_seed import seed_session
+        from tests.gateway.test_session_authorities_multiplex import _reserve_homes, _runner
+
+        class _Transport:
+            def write(self, frame):
+                return True
+
+            def close(self):
+                pass
+
+        async def exercise():
+            root, homes = _reserve_homes(tmp_path, monkeypatch)
+            process_ownership.reserve([home for _, home in homes])
+            connection, runner = None, None
+            try:
+                runner = _runner(root, homes)
+                await initialize_gateway_runtime(runner)
+                root_id = str(root.resolve())
+                beta_id = str(next(home for name, home in homes if name == "beta").resolve())
+                root_auth = authority_for_profile_id(runner, root_id)
+                beta_auth = authority_for_profile_id(runner, beta_id)
+
+                # Same session_id in both authorities to also exercise cross-profile disambiguation.
+                for auth in (root_auth, beta_auth):
+                    seed_session(auth.persistence, self.SID, "telegram")
+                    auth.sessions[self.SID] = LiveSession(
+                        SessionSource(platform=Platform.TELEGRAM, chat_id=f"chat-{auth.profile_id}",
+                                      user_id="uid:operator"),
+                        "route",
+                    )
+
+                store = runner.session_ticket_store
+                ticket = store.mint(profile_id=root_id, subject="uid:operator",
+                                    purpose="interactive", scope="host")
+                grant = store.redeem(ticket, profile_id=None, purpose="interactive")
+                identity = {"user_id": grant["subject"], "provider": "local",
+                            "profile_id": grant["profile_id"], "instance_id": grant["instance_id"],
+                            "capabilities": grant["capabilities"], "native_bootstrap": True,
+                            "profile_scope": grant.get("scope", "profile")}
+                with owner_scope(root_auth):
+                    connection = AuthorityConnection(root_auth, _Transport(), identity, operator=True)
+                    # Subscribe the host-scoped connection to the same session_id on both profiles.
+                    for sel in ("beta", "default"):
+                        resumed = await connection.dispatch({
+                            "jsonrpc": "2.0", "id": f"resume-{sel}", "method": "session.resume",
+                            "params": {"session_id": self.SID, "profile": sel}})
+                        assert "error" not in resumed, resumed
+
+                wire = OldPromptWire()
+                wire.mark_old()
+
+                # 1. Sibling profile receipt carrying production-shaped absolute home path
+                beta_resolved = []
+                beta_live = beta_auth.sessions[self.SID]
+                beta_live.controls.pending["p-beta"] = (
+                    "route", {"kind": "approval", "prompt_id": "p-beta",
+                              "execution_generation": 7, "choices": ["once", "deny"]})
+                beta_live.controls.remote_responders["p-beta"] = (
+                    lambda kind, pid, val: beta_resolved.append((kind, pid, val)))
+                beta_auth.executing[self.SID] = 7
+
+                beta_receipt = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {
+                    "admission_id": "adm-beta",
+                    "ref": {"profile_id": beta_id, "session_id": self.SID},
+                    "status": "started", "generation": 7}})
+                assert wire.to_client(beta_receipt) == beta_receipt
+
+                # Interleave a default-profile receipt for the same session_id before beta's prompt opens
+                root_resolved = []
+                root_live = root_auth.sessions[self.SID]
+                root_live.controls.pending["c-root"] = (
+                    "route", {"kind": "clarify", "prompt_id": "c-root",
+                              "execution_generation": 3, "question": "q?", "choices": ["yes"]})
+                root_live.controls.remote_responders["c-root"] = (
+                    lambda kind, pid, val: root_resolved.append((kind, pid, val)))
+                root_auth.executing[self.SID] = 3
+
+                root_receipt = json.dumps({"jsonrpc": "2.0", "id": 2, "result": {
+                    "admission_id": "adm-root",
+                    "ref": {"profile_id": root_id, "session_id": self.SID},
+                    "status": "started", "generation": 3}})
+                assert wire.to_client(root_receipt) == root_receipt
+
+                # Emit old-wire answer for beta's approval and dispatch through real host-scoped connection
+                beta_event = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "approval.request", "session_id": self.SID, "execution_generation": 7,
+                    "admission_id": "adm-beta",
+                    "payload": {"kind": "approval", "prompt_id": "p-beta", "execution_generation": 7,
+                                "command": "ls", "description": "list", "choices": ["once", "deny"]}}})
+                assert wire.to_client(beta_event) is not None
+                beta_sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-p-beta",
+                                                           "result": {"choice": "once"}}))
+                beta_call = json.loads(beta_sent)
+                assert beta_call["params"]["profile"] == "beta"
+                with owner_scope(root_auth):
+                    beta_reply = await connection.dispatch(beta_call)
+                assert "error" not in beta_reply, beta_reply
+                assert beta_reply["result"] == {"status": "resolved", "prompt_id": "p-beta"}
+                assert beta_resolved == [("approval", "p-beta", "once")]
+
+                # 2. Same-profile (default home) receipt also translates to routable "default" selector
+                root_event = json.dumps({"jsonrpc": "2.0", "method": "event", "params": {
+                    "type": "clarify.request", "session_id": self.SID, "execution_generation": 3,
+                    "admission_id": "adm-root",
+                    "payload": {"kind": "clarify", "prompt_id": "c-root", "execution_generation": 3,
+                                "question": "q?", "choices": ["yes"], "multi_select": False}}})
+                assert wire.to_client(root_event) is not None
+                root_sent, _ = wire.to_gateway(json.dumps({"jsonrpc": "2.0", "id": "relay-prompt-c-root",
+                                                           "result": {"answers": {"c-root": "yes"}}}))
+                root_call = json.loads(root_sent)
+                assert root_call["params"]["profile"] == "default"
+                with owner_scope(root_auth):
+                    root_reply = await connection.dispatch(root_call)
+                assert "error" not in root_reply, root_reply
+                assert root_reply["result"] == {"status": "resolved", "prompt_id": "c-root"}
+                assert root_resolved == [("clarify", "c-root", "yes")]
+            finally:
+                if connection is not None:
+                    with owner_scope(connection.authority):
+                        await connection.close()
+                for auth in list(getattr(runner, "session_authorities", []) or []):
+                    close_stores_under(auth.persistence.scope.profile_dir)
+                for _, home in homes:
+                    process_ownership.release(Path(home))
+
+        asyncio.run(exercise())
+
     def test_a_current_client_gets_every_frame_unchanged(self):
         from hermes_cli.web_server_session_relay_prompts import OldPromptWire
         wire = OldPromptWire()

@@ -8,6 +8,7 @@ import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { I18nProvider } from '@/i18n'
 import { formatCombo } from '@/lib/keybinds/combo'
 import { $composerAttachments } from '@/store/composer'
+import { $portalAgentAvatars } from '@/store/portal-agent-avatar'
 import { $voiceLiveStatus } from '@/store/voice-live'
 import { $wakeWord } from '@/store/wake-word'
 
@@ -241,6 +242,58 @@ describe('simplified composer (HADESK-378)', () => {
     const strip = view.container.querySelector('[data-slot="portal-voice-strip"]')
     expect(strip?.hasAttribute('data-muted')).toBe(true)
     expect(screen.getByRole('button', { name: 'Unmute microphone' }).getAttribute('aria-pressed')).toBe('true')
+  })
+})
+
+describe('PortalVoiceStrip state and identity', () => {
+  const conversation = (status: 'listening' | 'speaking' | 'thinking' | 'transcribing') => ({
+    active: true,
+    levelStore: atom(0),
+    muted: false,
+    onEnd: vi.fn(),
+    onStart: vi.fn(),
+    onStopTurn: vi.fn(),
+    onToggleMute: vi.fn(),
+    status
+  })
+
+  const statusText = (view: ReturnType<typeof wrap>) =>
+    view.container.querySelector('[data-slot="portal-voice-status"]')?.textContent
+
+  afterEach(() => $portalAgentAvatars.set({}))
+
+  it('names transcribing and thinking instead of saying the agent is still listening (HADESK-714)', () => {
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('listening')} disabled={false} />))).toBe(
+      'Hermes is listening…'
+    )
+    cleanup()
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('transcribing')} disabled={false} />))).toBe(
+      'Transcribing'
+    )
+    cleanup()
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('thinking')} disabled={false} />))).toBe(
+      'Thinking'
+    )
+    cleanup()
+    expect(statusText(wrap(<PortalVoiceStrip conversation={conversation('speaking')} disabled={false} />))).toBe(
+      'Hermes is talking…'
+    )
+  })
+
+  it("shows the remote agent's own avatar, not the same-named local agent's (HADESK-685)", () => {
+    $portalAgentAvatars.set({ default: { index: 5 }, 'homelab:default': { index: 77 } })
+
+    const view = wrap(
+      <PortalVoiceStrip
+        connectionId="homelab"
+        conversation={conversation('listening')}
+        disabled={false}
+        profile="default"
+      />
+    )
+
+    const orb = view.container.querySelector('[data-slot="portal-voice-strip"] [data-slot="agent-orb"]')
+    expect(orb?.getAttribute('data-avatar-index')).toBe('77')
   })
 })
 

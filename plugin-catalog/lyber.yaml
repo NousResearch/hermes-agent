@@ -2,15 +2,7 @@ name: lyber
 title: Lyber
 repo: https://github.com/Tektonic-Company/hermes-lyber
 sha: 055884bafa5b167edb4e683915dd8fbb1190fdc0
-description: >-
-  Lyber-hosted uncensored and abliterated models through an OpenAI-compatible API.
-  Disclosure: Hermes sends the Lyber API key to api.lyber.ai for model discovery
-  and inference; inference sends conversation messages, images when used, tool
-  definitions and tool results to Lyber and consumes paid subscription or prepaid
-  credit. Auxiliary tasks use Ling 3.2 Flash by default and are also paid.
-  The plugin registers a provider profile and delegates credentials and requests
-  to Hermes. It does not read credential files, run shell commands, start
-  background services, add telemetry or update itself. Retention varies by model.
+description: "Lyber-hosted uncensored and abliterated models through an OpenAI-compatible API. Disclosure — Hermes sends the Lyber API key to api.lyber.ai for model discovery and inference; inference sends conversation messages, images when used, tool definitions and tool results to Lyber and consumes paid subscription or prepaid credit, and auxiliary tasks default to a paid Lyber model. The models are uncensored/abliterated and retention varies by model."
 maintainer: Lyber (ConejoCapital)
 tier: community
 category: models

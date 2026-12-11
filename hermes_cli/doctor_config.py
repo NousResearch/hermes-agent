@@ -275,6 +275,11 @@ def _provider_credential_present(provider: str) -> bool:
                 return bool(resolve_qwen_runtime_credentials(refresh_if_expiring=False).get("api_key"))
             except AuthError:
                 return False
+        if provider == "qwen-subscription":
+            # Its status builder refresh-validates by default, which redeems the single-use rotating
+            # grant; doctor reads the stored CLI login instead, under the same rule as qwen-oauth (#68004).
+            from hermes_cli.auth import get_qwen_subscription_auth_status
+            return bool((get_qwen_subscription_auth_status(refresh=False) or {}).get("logged_in"))
         return bool((auth.get_auth_status(provider) or {}).get("logged_in"))
     if (getattr(auth, getter)() or {}).get("logged_in"):
         return True

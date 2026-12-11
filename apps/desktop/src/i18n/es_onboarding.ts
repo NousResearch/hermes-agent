@@ -85,7 +85,7 @@ export const esOnboarding: TranslationOverrides['onboarding'] = {
   externalPending: provider =>
     `${provider} inicia sesión con su propia CLI. Ejecuta este comando en una terminal y luego vuelve y elige "Ya inicié sesión":`,
   qwenOAuthDiscontinued:
-    'El inicio de sesión OAuth de Qwen se ha discontinuado. Ejecuta este comando en una terminal, elige un proveedor de Qwen con clave de API y luego vuelve y elige "Ya inicié sesión":',
+    'El inicio de sesión OAuth de Qwen se ha discontinuado. Una suscripción de Qwen Plus/Pro sigue funcionando con el inicio de sesión de la CLI de Qwen: ejecuta este comando en una terminal y elige Qwen Plus/Pro. Si no, elige un proveedor de Qwen con clave de API y luego vuelve y selecciona «Ya inicié sesión»:',
   signedIn: 'Ya inicié sesión',
   deviceCodeOpened: provider => `Abrimos ${provider} en tu navegador. Introduce este código allí:`,
   reopenVerification: 'Volver a abrir página de verificación',

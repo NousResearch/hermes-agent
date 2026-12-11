@@ -239,10 +239,11 @@ _OAUTH_PROVIDER_CATALOG: tuple[dict[str, Any], ...] = (
      "cli_command": "hermes auth add openai-codex", "docs_url": "https://platform.openai.com/docs",
      "status_fn": None},
     {"id": "qwen-oauth", "name": "Qwen (legacy Qwen CLI login, discontinued)", "flow": "external",
-     # The login is discontinued: the fix is an API-key Qwen provider picked in `hermes model`, which
-     # saves that choice itself, so the re-check confirms the saved model (#161244).
-     "cli_command": "hermes model", "docs_url": "https://github.com/QwenLM/qwen-code",
-     "status_fn": None, "completion": "saved_model"},
+     "cli_command": "hermes auth add qwen-oauth", "docs_url": "https://github.com/QwenLM/qwen-code",
+     "status_fn": None},
+    {"id": "qwen-subscription", "name": "Qwen Plus/Pro (Qwen CLI login)", "flow": "external",
+     "cli_command": "hermes auth add qwen-subscription", "docs_url": "https://github.com/QwenLM/qwen-code",
+     "status_fn": None},
     # Structurally device-code (verification URI + user code + token polling) with a PKCE
     # code-binding extension that doesn't change the operator UX.
     {"id": "minimax-oauth", "name": "MiniMax (OAuth)", "flow": "device_code",

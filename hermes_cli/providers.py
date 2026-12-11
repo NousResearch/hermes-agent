@@ -37,6 +37,9 @@ HERMES_OVERLAYS: dict[str, HermesOverlay] = {
                                base_url_override="https://cli-chat-proxy.grok.com/v1", base_url_env_var="XAI_BASE_URL"),
     "qwen-oauth": HermesOverlay(auth_type="oauth_external", base_url_override="https://portal.qwen.ai/v1",
                                 base_url_env_var="HERMES_QWEN_BASE_URL"),
+    "qwen-subscription": HermesOverlay(auth_type="oauth_external",
+                                       base_url_override="https://api.qwen.ai/compatible-mode/v1",
+                                       base_url_env_var="HERMES_QWEN_SUBSCRIPTION_BASE_URL"),
     "lmstudio": HermesOverlay(extra_env_vars=("LM_API_KEY",), base_url_override="http://127.0.0.1:1234/v1",
                               base_url_env_var="LM_BASE_URL"),
     "anthropic": HermesOverlay(transport="anthropic_messages", extra_env_vars=("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")),
@@ -124,6 +127,10 @@ _ALIAS_GROUPS: dict[str, tuple[str, ...]] = {
     "opencode": ("opencode-zen", "zen"), "opencode-go": ("go", "opencode-go-sub"), "kilo": ("kilocode", "kilo-code", "kilo-gateway"),
     "deepseek": ("deep-seek",), "alibaba": ("dashscope", "aliyun", "qwen", "alibaba-cloud"),
     "alibaba-coding-plan": ("alibaba_coding", "alibaba-coding", "alibaba_coding_plan"),
+    # The Qwen CLI subscription login's aliases: the plugin declares them and
+    # hermes_cli.auth._PROVIDER_ALIASES maps them; this table must agree, or a caller
+    # that normalizes before consulting the registry sees an unknown provider id.
+    "qwen-subscription": ("qwen-plus", "qwen-pro", "qwen-sub", "qwen-cli-subscription"),
     "huggingface": ("hf", "hugging-face", "huggingface-hub"), "novita": ("novita-ai", "novitaai"),
     "xiaomi": ("mimo", "xiaomi-mimo"), "tencent-tokenhub": ("tencent", "tokenhub", "tencent-cloud", "tencentmaas"),
     "tencent-tokenplan": ("tokenplan", "tencent-lkeap"),
@@ -151,6 +158,7 @@ _LABEL_OVERRIDES: dict[str, str] = {
     "nebius-token-factory": "Nebius Token Factory", "tencent-tokenplan": "Tencent TokenPlan", "lmstudio": "LM Studio",
     "custom": "Custom endpoint", "bedrock": "AWS Bedrock", "vertex": "Google Vertex AI", "ollama-cloud": "Ollama Cloud",
     "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)",
+    "qwen-subscription": "Qwen Plus/Pro (Qwen CLI login)",
 }
 
 

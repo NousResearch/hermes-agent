@@ -1789,6 +1789,10 @@ stt:
     model: "base"              # tiny | base | small | medium | large-v3 | turbo
     # language: ""             # blank = inherit stt.language; set "en", "es", "fr", etc. to force
     # initial_prompt: ""       # Optional faster-whisper prompt, e.g. bias Chinese output to simplified Chinese
+    # device: "auto"           # auto | cuda | cpu — auto lets ctranslate2 pick
+    # compute_type: "auto"     # auto | float16 | int8 | float32 — pair with device
+    # cuda_lib_dir: ""         # dir holding libcublas*.so.12 / libcudnn*.so.9 when they are not
+    #                          # on the loader path; "" also probes the pip nvidia-*-cu12 wheels
     # --- Anti-hallucination hardening (whisper decodes junk from silence without these) ---
     # vad: true                # Silero VAD filter (default on) — silence never reaches whisper.
     #                          # Set false to restore raw behavior (e.g. transcribing music/ambient audio).

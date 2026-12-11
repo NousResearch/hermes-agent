@@ -299,21 +299,44 @@ describe('ingestBackendSkin', () => {
     expect($pendingSkinApply.get()).toBe('neon')
   })
 
-  it('keeps the boot-time skin when the connection on screen is first named', () => {
-    $activeGatewayProfile.set('default')
-    // Electron's boot seed (window.hermesDesktop.localSkin) lands before any connection id exists.
-    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default' })
-    ingestBackendSkin(skinWithCSS('mono', '.boot { color: gold; }'), {
-      apply: false,
-      profile: 'work',
-      background: true
-    })
+  // Electron's boot seed: `window.hermesDesktop.localSkin`, read once when the module loads.
+  async function bootWith(localSkin: ReturnType<typeof skin> & { customCSS?: string }) {
+    vi.resetModules()
+    vi.stubGlobal('hermesDesktop', { localSkin: { skin: localSkin, profile: 'default' } })
 
-    activateConnectionSkins('local')
-    expect($backendProfileSkins.get()).toEqual({ default: 'neon', work: 'mono' })
+    try {
+      const [sync, profile] = await Promise.all([import('./backend-sync'), import('@/store/profile')])
+      profile.$activeGatewayProfile.set('default')
 
-    $activeGatewayProfile.set('work')
-    expect($backendCustomCSS.get()).toEqual({ mono: '.boot { color: gold; }' })
+      return { ...sync, $activeGatewayProfile: profile.$activeGatewayProfile }
+    } finally {
+      vi.unstubAllGlobals()
+    }
+  }
+
+  it('keeps the boot-time skin when the connection on screen is first named', async () => {
+    const fresh = await bootWith(skinWithCSS('mono', '.boot { color: gold; }'))
+    expect(fresh.$backendProfileSkins.get()).toEqual({ default: 'mono' })
+
+    // $activeConnectionId goes null -> 'local' before that gateway's first gateway.ready.
+    fresh.activateConnectionSkins('local')
+    expect(fresh.$backendProfileSkins.get()).toEqual({ default: 'mono' })
+    expect(fresh.$backendCustomCSS.get()).toEqual({ mono: '.boot { color: gold; }' })
+  })
+
+  it('retires the boot-time skin once the gateway on screen reports that profile, and never gives it to that gateway', async () => {
+    const fresh = await bootWith(skinWithCSS('mono', '.boot { color: gold; }'))
+
+    // A remote primary is the first connection named, and its default profile is on the stock skin.
+    fresh.activateConnectionSkins('remote')
+    fresh.ingestBackendSkin({ name: 'default' }, { apply: false, profile: 'default', connectionId: 'remote' })
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+    expect(fresh.$backendCustomCSS.get()).toEqual({})
+
+    fresh.activateConnectionSkins('local')
+    fresh.activateConnectionSkins('remote')
+    expect(fresh.$backendProfileSkins.get()).toEqual({})
+    expect(fresh.$backendCustomCSS.get()).toEqual({})
   })
 
   it('a reconnect gap that names no connection keeps the skins on screen', () => {

@@ -85,3 +85,33 @@ def test_chosen_cloud_provider_without_a_key_names_that_key(no_faster_whisper, m
     assert "GROQ_API_KEY" in result["error"]
     assert "No STT provider available" not in result["error"]
 
+
+def test_a_failed_install_reports_its_reason_and_runs_once_per_dictation(monkeypatch, clip):
+    """An install that ran but needs a restart (or was refused) must say so, not "not installed";
+    and one dictation (warm-up at recording start, then transcription) runs it once, not twice."""
+    from pm.package import InstallError
+    from speech.transcription import local
+    from speech.transcription.lease import warm_stt_provider
+
+    installs: list[str] = []
+
+    def refused(extra):
+        installs.append(extra)
+        raise InstallError("venv", f"{extra} installed; restart Hermes to activate it")
+
+    monkeypatch.setattr(transcription_tools, "_HAS_FASTER_WHISPER", False)
+    monkeypatch.setattr(transcription_tools, "_has_local_command", lambda: False)
+    monkeypatch.setattr(transcription_tools, "_try_lazy_install_stt", local._try_lazy_install_stt)
+    monkeypatch.setattr(local, "_install_failure", None)
+    monkeypatch.setattr("pm.ensure_import", refused)
+    monkeypatch.setattr("pm.install.lazy_installs_allowed", lambda: True)
+    monkeypatch.setattr("pm.extras.extra_supported", lambda _extra: True)
+    _explicit(monkeypatch, transcription_tools, "local")
+
+    warmed = warm_stt_provider()
+    result = transcription_tools.transcribe_audio(clip)
+
+    assert installs == ["stt-whisper"]
+    for message in (warmed["error"], result["error"]):
+        assert "restart Hermes" in message
+

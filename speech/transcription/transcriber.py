@@ -36,7 +36,7 @@ from speech.transcription.local import (
     _get_idle_unload_seconds, _has_local_command, _join_confident_segments,
     _load_local_whisper_model, _looks_like_cuda_lib_error, _normalize_local_model,
     _normalize_local_stt_language, _transcribe_local_command, _try_lazy_install_stt,
-    build_local_transcribe_kwargs)
+    build_local_transcribe_kwargs, lazy_install_failure)
 # The ``_transcribe_<provider>`` handlers are looked up in this module's globals by _dispatch_stt_provider.
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
@@ -204,6 +204,13 @@ _has_deepinfra_key = _has_key("DEEPINFRA_API_KEY", "deepinfra", needs_openai=Tru
 # transcription failure's reason whole only when it fits a toast (store/notifications.ts).
 _SETUP_HINT = "Set it up in this agent's Voice settings or with `hermes tools`."
 LOCAL_STT_NOT_INSTALLED = f"Local Whisper can't run: faster-whisper not installed. {_SETUP_HINT}"
+
+
+def _local_stt_unavailable() -> str:
+    """Why Local Whisper can't run: a failed on-demand install's own reason (e.g. it installed but
+    needs a restart) when there is one, else the not-installed hint."""
+    reason = lazy_install_failure()
+    return f"Local Whisper couldn't be set up: {reason}" if reason else LOCAL_STT_NOT_INSTALLED
 
 # Cloud providers in AUTO-DETECT priority order:
 #   name -> (explicit-selection probe, auto-detect probe, explicit-selection reason, auto-detect log)
@@ -400,7 +407,7 @@ def _transcribe_local(
 ) -> dict[str, Any]:
     """Transcribe using faster-whisper (local, free)."""
     if not _HAS_FASTER_WHISPER and not _try_lazy_install_stt():
-        return _error_result(LOCAL_STT_NOT_INSTALLED, provider="local")
+        return _error_result(_local_stt_unavailable(), provider="local")
     try:
         stt_config = _load_stt_config()
         local_cfg = stt_config.get("local") or {}
@@ -588,7 +595,7 @@ def _no_provider_error(provider: str, stt_config: dict[str, Any]) -> dict[str, A
         if reason is not None:
             return _error_result(reason)
     if explicit in ("local", "local_command"):
-        return _error_result(LOCAL_STT_NOT_INSTALLED, provider="local")
+        return _error_result(_local_stt_unavailable(), provider="local")
     reason = (_CLOUD_PROVIDER_SPECS.get(explicit or "") or (None, None, None))[2]
     if reason:
         return _error_result(reason, provider=explicit)

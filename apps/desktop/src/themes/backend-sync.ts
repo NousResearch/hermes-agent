@@ -104,6 +104,35 @@ let activeConnectionKey = ''
 const OWNER_SEPARATOR = '\u0000'
 const ownerKey = (connection: string, profile: string) => `${connection}${OWNER_SEPARATOR}${profile}`
 
+/** The connection a skin report or activation names. An unnamed one is the connection on screen: a
+ *  single-gateway session, Electron's boot seed (before any connection id exists) and a failed
+ *  reconnect (`$connection` dropped to null) all name none. Reports and activations both resolve
+ *  through here, so one gateway never ends up under two keys. */
+const ownerConnection = (connectionId?: null | string) => connectionId?.trim() || activeConnectionKey
+
+/** Make `connection` the one on screen. Naming it for the first time adopts what was reported
+ *  before any connection had a name (the boot seed): that was this same connection, unnamed. */
+function nameActiveConnection(connection: string): void {
+  if (!activeConnectionKey && connection) {
+    const unnamed = ownerKey('', '')
+
+    for (const owners of [skinsByOwner, currentSkinByOwner, lastSyncedByOwner] as Map<string, unknown>[]) {
+      for (const [key, value] of [...owners]) {
+        if (key.startsWith(unnamed)) {
+          const named = ownerKey(connection, key.slice(unnamed.length))
+          owners.delete(key)
+
+          if (!owners.has(named)) {
+            owners.set(named, value)
+          }
+        }
+      }
+    }
+  }
+
+  activeConnectionKey = connection
+}
+
 function ownedProfiles(connection: string): string[] {
   const prefix = ownerKey(connection, '')
 
@@ -179,7 +208,7 @@ export function retainBackendProfileSkins(reported: ReadonlySet<string>, connect
   const active = normalizeProfileKey($activeGatewayProfile.get())
 
   // Every $backendProfileSkins entry has its skin remembered here first (ingestBackendSkin).
-  for (const profile of ownedProfiles(connectionId?.trim() || activeConnectionKey)) {
+  for (const profile of ownedProfiles(ownerConnection(connectionId))) {
     if (!reported.has(profile)) {
       ingestBackendSkin({ name: 'default' }, { apply: false, profile, background: profile !== active, connectionId })
     }
@@ -261,7 +290,7 @@ $activeGatewayProfile.listen(profile => publishOwnerSkins(profile))
 /** `connectionId` became the active connection: its profiles' skins take the shared entries and the
  *  per-profile fallbacks back, exactly as its own `gateway.ready` left them. */
 export function activateConnectionSkins(connectionId: null | string): void {
-  activeConnectionKey = connectionId?.trim() ?? ''
+  nameActiveConnection(ownerConnection(connectionId))
 
   const fallbacks: Record<string, string> = {}
 
@@ -288,7 +317,7 @@ function rememberReport(
   const reporter = options.connectionId?.trim() || ''
 
   if (options.activeConnection ?? true) {
-    activeConnectionKey = reporter || activeConnectionKey
+    nameActiveConnection(ownerConnection(reporter))
     const owner = ownerKey(activeConnectionKey, profileKey)
     rememberOwnerSkin(owner, name, skin)
     recordBackendProfileSkin(profileKey, name)

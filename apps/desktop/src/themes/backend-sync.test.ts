@@ -298,4 +298,39 @@ describe('ingestBackendSkin', () => {
     ingestBackendSkin(colored('#ffffff'), { apply: true, profile: 'default', connectionId: 'b' })
     expect($pendingSkinApply.get()).toBe('neon')
   })
+
+  it('keeps the boot-time skin when the connection on screen is first named', () => {
+    $activeGatewayProfile.set('default')
+    // Electron's boot seed (window.hermesDesktop.localSkin) lands before any connection id exists.
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default' })
+    ingestBackendSkin(skinWithCSS('mono', '.boot { color: gold; }'), {
+      apply: false,
+      profile: 'work',
+      background: true
+    })
+
+    activateConnectionSkins('local')
+    expect($backendProfileSkins.get()).toEqual({ default: 'neon', work: 'mono' })
+
+    $activeGatewayProfile.set('work')
+    expect($backendCustomCSS.get()).toEqual({ mono: '.boot { color: gold; }' })
+  })
+
+  it('a reconnect gap that names no connection keeps the skins on screen', () => {
+    $activeGatewayProfile.set('default')
+    ingestBackendSkin(skinWithCSS('mono', '.local { color: gold; }'), {
+      apply: false,
+      profile: 'default',
+      connectionId: 'local'
+    })
+    activateConnectionSkins('local')
+
+    // use-gateway-request drops $connection to null on a failed reconnect attempt.
+    activateConnectionSkins(null)
+    expect($backendProfileSkins.get()).toEqual({ default: 'mono' })
+    expect($backendCustomCSS.get()).toEqual({ mono: '.local { color: gold; }' })
+
+    activateConnectionSkins('local')
+    expect($backendProfileSkins.get()).toEqual({ default: 'mono' })
+  })
 })

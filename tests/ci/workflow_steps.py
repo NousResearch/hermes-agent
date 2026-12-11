@@ -162,6 +162,8 @@ def selected_files(step: dict, ctx: dict, repo: Path) -> set[str]:
                 assert args[i] in ("platforms and integration", "platforms and not integration"), args
             elif arg == "--split-over":
                 i += 1  # runs a selected file as -k chunks; selects no other files
+            elif arg == "-k":
+                i += 1  # one journey of a selected file (tests/ci/test_windows_journeys.py)
             elif arg.startswith("--ignore-glob="):
                 ignores.append(arg.split("=", 1)[1])
             elif arg in ("--", "--include-integration", "-v", "--tb=short", "-rA"):

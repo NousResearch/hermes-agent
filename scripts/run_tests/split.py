@@ -28,7 +28,7 @@ import ast
 import math
 from dataclasses import dataclass
 
-__all__ = ["Chunk", "plan_chunks"]
+__all__ = ["Chunk", "FixtureGroup", "fixture_groups", "plan_chunks"]
 
 _WIDE_SCOPES = frozenset({"module", "package", "session"})
 
@@ -118,6 +118,44 @@ def _merge_overlapping(groups: list[list[str]]) -> list[list[str]]:
     return merged
 
 
+def _keywords(buckets: list[list[str]]) -> list[str]:
+    """One ``-k`` expression per bucket; the last selects every test the others do not."""
+    selected = [" or ".join(sorted(b)) for b in buckets[:-1]]
+    return [*selected, "not (" + " or ".join(selected) + ")"]
+
+
+@dataclass(frozen=True)
+class FixtureGroup:
+    """The tests of one file that share its wide fixtures, as one ``-k`` selection."""
+
+    fixtures: tuple[str, ...]
+    keyword: str
+
+
+def fixture_groups(source: str) -> list[FixtureGroup]:
+    """One group per set of wide fixtures (a journey) in a test file; [] keeps the file whole.
+
+    For a file whose module fixtures are independent journeys (one install each), so each
+    can run on its own machine. Tests that request no wide fixture ride with the first
+    journey: a unit test is no reason for a machine of its own. The last group is the
+    complement of the others, so a test the AST walk cannot see still runs.
+    """
+    try:
+        units = _units(ast.parse(source))
+    except SyntaxError:
+        return []
+    if not units:
+        return []
+    wide = dict(units)
+    groups = _merge_overlapping(_groups(units))
+    journeys = [g for g in groups if any(wide[n] for n in g)]
+    if len(journeys) < 2:
+        return []
+    journeys[0] = [n for g in groups if g not in journeys for n in g] + journeys[0]
+    return [FixtureGroup(tuple(sorted(set().union(*(wide[n] for n in g)))), k)
+            for g, k in zip(journeys, _keywords(journeys))]
+
+
 def plan_chunks(source: str, weight: float, split_over: float) -> list[Chunk]:
     """The chunks to run a file of committed *weight* seconds in; [] runs it whole."""
     if split_over <= 0 or weight <= split_over:
@@ -135,7 +173,4 @@ def plan_chunks(source: str, weight: float, split_over: float) -> list[Chunk]:
     buckets: list[list[str]] = [[] for _ in range(count)]
     for group in sorted(groups, key=len, reverse=True):
         min(buckets, key=len).extend(group)
-    selected = [" or ".join(sorted(b)) for b in buckets[:-1]]
-    chunks = [Chunk(i + 1, count, expr) for i, expr in enumerate(selected)]
-    chunks.append(Chunk(count, count, "not (" + " or ".join(selected) + ")"))
-    return chunks
+    return [Chunk(i + 1, count, expr) for i, expr in enumerate(_keywords(buckets))]

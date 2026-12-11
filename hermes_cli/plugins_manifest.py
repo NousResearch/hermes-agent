@@ -577,7 +577,7 @@ def package_manifest_version(package_dir: Path) -> str:
     for name in MANIFEST_FILES:
         try:
             text = (package_dir / name).read_text(encoding="utf-8-sig")
-        except OSError:
+        except (OSError, UnicodeError):  # One unreadable manifest must not break a listing that reads every one.
             continue
         try:
             return declared_version(text)

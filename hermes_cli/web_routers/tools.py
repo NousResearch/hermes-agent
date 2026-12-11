@@ -6,6 +6,7 @@ monkeypatching on web_server stays authoritative.
 """
 
 import asyncio
+import copy
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional
@@ -354,6 +355,7 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
         web_provider_capabilities)
     from hermes_cli.config import get_env_value
     from hermes_cli.nous_subscription import get_nous_subscription_features
+    from hermes_cli.tools_config_providers import provider_selection_keys
 
     def _read():
         with _profile_scope(profile):
@@ -361,11 +363,12 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
             config = load_config()
             cat = TOOL_CATEGORIES.get(name)
             providers = []
+            visible = _visible_providers(cat, config, force_fresh=True) if cat else []
             active_provider = None
             if cat:
                 # Entitlement state fetched once for the whole matrix.
                 features = get_nous_subscription_features(config, force_fresh=True)
-                for prov in _visible_providers(cat, config, force_fresh=True):
+                for prov in visible:
                     def _env_rows(entries):
                         return [
                             {
@@ -425,6 +428,10 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                 # health: allow PLC0415 -- the transcriber pulls the audio stack; only the STT panel asks
                 from speech.transcription.transcriber import auto_stt_provider
                 payload["stt_auto_provider"] = auto_stt_provider(config.get("stt") or {})
+            if cat is not None:
+                # The keys a pick writes through PUT .../provider: the page never saves them through
+                # the plain config save, so a queued or rolled-back draft cannot write a pick back.
+                payload["selection_keys"] = provider_selection_keys(visible, config)
             if name == "web":
                 # Resolve active backends exactly as the web_search/web_extract dispatchers do, so badges
                 # reflect what a call would hit now — plus whether that call rides the Nous Tool Gateway
@@ -535,6 +542,7 @@ async def select_toolset_provider(
     login, so an unentitled selection would write config and never activate.
     """
     from hermes_cli.tools_config import apply_provider_selection, web_provider_capabilities
+    from hermes_cli.tools_config_providers import config_changes
     from hermes_cli.nous_subscription import (
         MANAGED_FEATURE_COVERAGE_CATEGORY, get_nous_subscription_features)
 
@@ -554,6 +562,7 @@ async def select_toolset_provider(
             _require_known_toolset(name)
             with CONFIG_MUTATION_LOCK:
                 config = load_config()
+                before = copy.deepcopy(config)
                 if body.capability is not None:
                     # Per-capability path writes web.<capability>_backend only —
                     # web.backend is untouched so the other capability keeps
@@ -579,7 +588,11 @@ async def select_toolset_provider(
                     except KeyError as exc:
                         raise _bad_request(str(exc).strip('"'))
                 save_config(config)
-                response: dict[str, Any] = {"ok": True, "name": name, "provider": body.provider}
+                # Exactly what this pick wrote (dotted key -> value, None when removed): the page
+                # shows these keys from the backend's answer, never from its own draft.
+                response: dict[str, Any] = {
+                    "ok": True, "name": name, "provider": body.provider,
+                    "written": config_changes(before, config)}
                 if body.capability is not None:
                     response["capability"] = body.capability
 

@@ -98,7 +98,15 @@ _install_failure: Optional[tuple[float, str]] = None
 
 
 def lazy_install_failure() -> Optional[str]:
-    """Why the last on-demand faster-whisper install failed, while that still holds off a retry."""
+    """Why the last on-demand faster-whisper install failed, while that still holds off a retry.
+
+    An install that succeeded since (the Voice settings button runs it in another process) ends
+    the hold at once: the package is re-checked before the remembered failure is honoured."""
+    global _install_failure
+    if _install_failure is not None and _ilu.find_spec("faster_whisper"):
+        from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
+        transcriber._HAS_FASTER_WHISPER = True
+        _install_failure = None
     if _install_failure is not None and time.monotonic() - _install_failure[0] < _INSTALL_RETRY_AFTER_S:
         return _install_failure[1]
     return None

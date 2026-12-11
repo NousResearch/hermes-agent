@@ -41,7 +41,7 @@ from speech.transcription.local import (
 from speech.transcription.cloud import (
     _has_xai_stt_credentials, _resolve_openai_audio_client_config, _transcribe_deepinfra,
     _transcribe_elevenlabs, _transcribe_groq, _transcribe_mistral, _transcribe_openai,
-    _transcribe_xai)
+    _transcribe_xai, unset_openai_audio_route)
 from speech.transcription.command import (
     _apply_pre_transcription_hook, _dispatch_to_plugin_provider, _enforce_prompt_length_limit,
     _resolve_command_stt_provider_config, _transcribe_command_stt, _unregistered_stt_provider_error)
@@ -315,11 +315,18 @@ def _action_provider(stt_config: dict) -> str:
 
 
 def auto_stt_provider(stt_config: dict) -> Optional[str]:
-    """What an UNSET ``stt.provider`` runs right now (the action resolver's own answer, ``"none"`` when
-    nothing can), or None when the user picked a provider. Passive: never installs."""
+    """What an UNSET ``stt.provider`` runs right now, named as the picker's row value: the action
+    resolver's own answer (``"none"`` when nothing can), ``"nous"`` when its ``openai`` answer rides
+    the managed gateway rather than the user's own key, ``"disabled"`` when speech-to-text is off,
+    or None when the user picked a provider. Passive: never installs."""
     if _explicit_stt_selection(stt_config) is not None:
         return None
-    return _action_provider(stt_config)
+    if not is_stt_enabled(stt_config):
+        return "disabled"
+    provider = _action_provider(stt_config)
+    if provider == "openai":
+        return unset_openai_audio_route(stt_config.get("openai") or {})
+    return provider
 
 
 # ---- Provider: local (faster-whisper) -----------------------------------

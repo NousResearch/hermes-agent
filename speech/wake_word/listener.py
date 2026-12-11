@@ -622,7 +622,11 @@ class WakeWordDetector:
 
     def _note_silence(self, frame, silent_alert_frames: int) -> None:
         """Track consecutive near-zero frames; flag/unflag ``audio_silent``. ``frame`` is None when
-        no client frame arrived (counts as silence for status, but is never logged as a dead mic)."""
+        no client frame arrived (counts as silence for status, but is never logged as a dead mic).
+        Client capture is exempt: the client sends nothing in a quiet room and judges a dead mic
+        itself (exact zeros, ended track, stalled graph), so missing or quiet feeds mean nothing."""
+        if self.external_audio:
+            return
         try:
             peak = 0 if frame is None or not len(frame) else int(abs(frame).max())
         except Exception:

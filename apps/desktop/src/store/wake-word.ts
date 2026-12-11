@@ -115,6 +115,12 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     // Refused or failed feeds are the link (a backend restart, sleep, a Wi-Fi blip, a lease lost
     // to a reconnect), not the mic: keep the home and its reconnect re-arm, and no hold.
     if (error instanceof WakeFeedError || owner?.isOpen() === false) {
+      // Still ours on an open socket (feed_audio failing, a hung backend timing out): release the
+      // detector so it does not keep the wake lock while this ear shows off. Not another owner's.
+      if (owner?.isOpen() !== false && !(error instanceof WakeFeedError && error.reason === 'not_owner')) {
+        void (owner?.request ?? wakeRequester)('wake.stop', {}).catch(() => undefined)
+      }
+
       return
     }
 

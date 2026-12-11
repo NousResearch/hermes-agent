@@ -39,8 +39,16 @@ const QUIET_TAIL_MS = 2000
 /** Quiet audio held back and sent just before the next non-quiet frame, as the phrase's lead-in. */
 const QUIET_PRE_ROLL_MS = 1000
 
-/** wake.feed was refused or failed: the link to the backend, not the microphone. */
-export class WakeFeedError extends Error {}
+/** wake.feed was refused or failed: the link to the backend, not the microphone. `reason` is the
+ *  last refusal's (`not_owner`: another surface holds the listener), null when the calls threw. */
+export class WakeFeedError extends Error {
+  constructor(
+    message: string,
+    readonly reason: null | string
+  ) {
+    super(message)
+  }
+}
 
 export type WakeFeedRequester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
@@ -267,9 +275,12 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     if (feedFailures >= maxFeedFailures) {
       fail(
         new WakeFeedError(
-          `client wake capture deaf: wake.feed refused ${feedFailures} consecutive frames` +
-            (reason ? ` (${reason})` : '') +
-            ' — re-toggle the ear to re-arm'
+          reason === 'not_owner'
+            ? 'another surface is using the wake word'
+            : `client wake capture deaf: wake.feed refused ${feedFailures} consecutive frames` +
+                (reason ? ` (${reason})` : '') +
+                ' — re-toggle the ear to re-arm',
+          reason
         )
       )
     }

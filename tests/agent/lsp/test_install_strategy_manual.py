@@ -157,16 +157,21 @@ def test_reset_install_cache_forgets_every_profile(tmp_path):
     assert not install._install_results and not install._install_locks
 
 
-def test_missing_preferred_server_falls_through_without_marking_broken(world):
+def test_missing_preferred_server_falls_through_without_marking_broken(world, full_registry, monkeypatch):
     """When the preferred server for an extension has no binary, resolve_server falls through
     to the next runnable candidate and start_edit_check uses it without marking the preferred
     server permanently broken."""
+    import pm
+    from agent.lsp import servers as lsp_servers
+
     home, repo, configure, _go_calls = world
     (repo / "pyproject.toml").write_text('[project]\nname = "demo"\n', encoding="utf-8")
     _executable(
         home / "lsp" / "bin" / "pyright-langserver",
         f'exec "{sys.executable}" "{_MOCK}" "$@"\n',
     )
+    real_python_tool = pm.python_tool
+    monkeypatch.setattr(pm, "python_tool", lambda name, *a, **k: None if name == "ty" else real_python_tool(name, *a, **k))
     svc = configure(
         install_strategy="manual",
         servers={"pyright": {"env": {"MOCK_LSP_SCRIPT": "errors"}}},
@@ -174,11 +179,15 @@ def test_missing_preferred_server_falls_through_without_marking_broken(world):
     src = repo / "app.py"
     src.write_text("x: int = 1\n", encoding="utf-8")
     try:
+        cands = svc._candidates(str(src))
+        assert [c.server_id for c in cands][:2] == ["ty", "pyright"]
+        assert lsp_servers.resolve_command(cands[0], str(repo), svc._context(str(repo), True)) is None
         resolved = svc.resolve_server(str(src))
         assert resolved.reason == "" and resolved.server is not None
         assert resolved.server.server_id == "pyright"
         result = _settle(svc.start_edit_check(str(src), pre_text=None, post_text="x: int = 1\n"))
         assert result is not None and result.diagnostics and result.diagnostics[0]["source"] == "mock-lsp"
+        assert ("ty", str(repo)) not in svc._broken
         assert not any(sid == "ty" for sid, _ in svc._broken)
     finally:
         svc.shutdown()

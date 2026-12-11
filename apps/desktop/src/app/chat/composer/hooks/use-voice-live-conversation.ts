@@ -11,6 +11,7 @@ import {
   type VoiceLiveTransport
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
+import { VoiceFloor } from '@/lib/voice-live-floor'
 import { voiceProgressNote, type VoiceToolActivity } from '@/lib/voice-progress'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
@@ -210,6 +211,11 @@ export function useVoiceLiveConversation({
   // The newest status note for this delegation, and the one the voice was last given.
   const progressNoteRef = useRef<null | string>(null)
   const sentNoteRef = useRef<null | string>(null)
+  // Who is speaking (lib/voice-live-floor.ts), and when the voice last gave unprompted progress.
+  const floorRef = useRef<null | VoiceFloor>(null)
+  floorRef.current ??= new VoiceFloor()
+  const floor = floorRef.current
+  const lastProgressAtRef = useRef(0)
   const wasEnabledRef = useRef(enabled)
 
   const latest = useRef({
@@ -320,6 +326,8 @@ export function useVoiceLiveConversation({
           return
         }
 
+        floor.userHeard(Date.now())
+
         userUtteranceRef.current += fragment.text
 
         // More words after a bare stop phrase: it was an interruption.
@@ -427,6 +435,8 @@ export function useVoiceLiveConversation({
           turnObservedRef.current = false
           idleSinceRef.current = null
           submittedAtRef.current = Date.now()
+          floor.touch(submittedAtRef.current)
+          lastProgressAtRef.current = 0
           latest.current.consumePendingResponse()
           refreshStatus()
           void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
@@ -459,7 +469,9 @@ export function useVoiceLiveConversation({
       onError: (message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
       },
+      onUserSpeaking: speaking => floor.userSpeakingChange(speaking, Date.now()),
       onSpeakingChange: speaking => {
+        floor.mouthSpeakingChange(speaking, Date.now())
         speakingRef.current = speaking
         levelStore.set(speaking ? 0.6 : 0)
         refreshStatus()
@@ -501,7 +513,7 @@ export function useVoiceLiveConversation({
       setStatus('idle')
       latest.current.onFatalError?.()
     }
-  }, [end, levelStore, refreshStatus, setDelegation, voiceCopy])
+  }, [end, floor, levelStore, refreshStatus, setDelegation, voiceCopy])
 
   // Drive the reply back into the voice: stream commentary as Hermes writes
   // it (sentence-chunked), quiet tool progress as thinking appends, and clear
@@ -542,6 +554,13 @@ export function useVoiceLiveConversation({
       }
 
       const response = latest.current.pendingResponse()
+      const now = Date.now()
+
+      // A long task with nobody talking: one short spoken progress line, then at most one per interval.
+      if (!response && spokenLengthRef.current === 0 && floor.progressDue(now, lastProgressAtRef.current)) {
+        lastProgressAtRef.current = now
+        session.progress(delegationId, progressNoteRef.current)
+      }
 
       if (response) {
         turnObservedRef.current = true
@@ -602,7 +621,7 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [activeDelegation, busy, refreshStatus, setDelegation, status])
+  }, [activeDelegation, busy, floor, refreshStatus, setDelegation, status])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

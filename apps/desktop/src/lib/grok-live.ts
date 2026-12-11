@@ -5,6 +5,7 @@ import {
   chunkForCommentary,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
+  progressInstruction,
   transcriptWindow,
   type VoiceLiveDelegationOptions,
   type VoiceLiveHandlers,
@@ -229,7 +230,11 @@ export class GrokLiveSession implements VoiceLiveTransport {
   private readonly eventHandlers: Readonly<Record<string, (event: GrokServerEvent) => void>> = {
     'conversation.item.input_audio_transcription.completed': event => this.onUserTranscript(event),
     error: event => this.handlers.onError(errorText(event), false),
-    'input_audio_buffer.speech_started': () => this.flushPlayback(),
+    'input_audio_buffer.speech_started': () => {
+      this.flushPlayback()
+      this.handlers.onUserSpeaking?.(true)
+    },
+    'input_audio_buffer.speech_stopped': () => this.handlers.onUserSpeaking?.(false),
     'response.audio.delta': event => this.onAudio(event),
     'response.audio_transcript.delta': event => this.onAssistantTranscript(event.delta),
     'response.created': () => {
@@ -533,6 +538,10 @@ export class GrokLiveSession implements VoiceLiveTransport {
     for (const chunk of chunkForCommentary(content)) {
       this.speakVerbatim(chunk)
     }
+  }
+
+  progress(_delegationId: null | string, note: null | string): void {
+    this.instruct(progressInstruction(note))
   }
 
   instruct(content: string): void {

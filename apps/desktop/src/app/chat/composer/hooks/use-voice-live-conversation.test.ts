@@ -22,6 +22,7 @@ const transport = vi.hoisted(() => ({
   handlers: [] as VoiceLiveHandlers[],
   sessions: [] as {
     instruct: ReturnType<typeof vi.fn>
+    progress: ReturnType<typeof vi.fn>
     speak: ReturnType<typeof vi.fn>
     think: ReturnType<typeof vi.fn>
   }[]
@@ -37,6 +38,7 @@ vi.mock('@/lib/voice-live', async importOriginal => {
       close = vi.fn()
       connected = true
       instruct = vi.fn()
+      progress = vi.fn()
       sessionId: null | string = null
       setMuted = vi.fn()
       speak = vi.fn()
@@ -64,6 +66,7 @@ vi.mock('@/lib/gemini-live', () => ({
     close = vi.fn()
     connected = true
     instruct = vi.fn()
+    progress = vi.fn()
     sessionId: null | string = null
     setMuted = vi.fn()
     speak = vi.fn()
@@ -540,5 +543,29 @@ describe('Live voice while Hermes works', () => {
     expect(session.think).toHaveBeenLastCalledWith('d1', 'Hermes is reading a web page on news.ycombinator.com. Not done yet.')
     expect(session.think).toHaveBeenCalledTimes(2)
     expect(session.speak).not.toHaveBeenCalled()
+  })
+
+  it('a long silent task gets one spoken progress line at 12 s, then none before 32 s, never over the user', async () => {
+    const turn: Turn = { reply: null, tool: { args: { query: 'Hacker News top stories' }, name: 'web_search' } }
+    const { handlers, session, wait } = await delegating(turn)
+
+    await wait(11_800)
+    expect(session.progress).not.toHaveBeenCalled()
+    await wait(400)
+    expect(session.progress).toHaveBeenCalledOnce()
+    expect(session.progress).toHaveBeenCalledWith('d1', 'Hermes is searching the web for "Hacker News top stories". Not done yet.')
+
+    await wait(19_600)
+    expect(session.progress).toHaveBeenCalledOnce()
+
+    // The user is talking when the next one would be due: wait for them.
+    act(() => handlers.onUserSpeaking?.(true))
+    await wait(1_000)
+    expect(session.progress).toHaveBeenCalledOnce()
+    act(() => handlers.onUserSpeaking?.(false))
+    await wait(11_000)
+    expect(session.progress).toHaveBeenCalledOnce()
+    await wait(1_400)
+    expect(session.progress).toHaveBeenCalledTimes(2)
   })
 })

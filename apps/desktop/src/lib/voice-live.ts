@@ -93,6 +93,8 @@ export interface VoiceLiveTransport {
   start(history: LiveHistoryMessage[]): Promise<void>
   think(delegationId: null | string, content: string): void
   speak(delegationId: null | string, content: string): void
+  /** Say one short "still working" line now, from the latest status note (null: none yet). */
+  progress(delegationId: null | string, note: null | string): void
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
@@ -113,6 +115,9 @@ export interface VoiceLiveHandlers {
   onTranscript?: (fragment: LiveTranscriptFragment) => void
   /** Assistant audio output level hint: the remote track is speaking. */
   onSpeakingChange?: (speaking: boolean) => void
+  /** The engine's VAD heard the user start / stop talking. GPT-Live has no such event: its input
+   *  transcript deltas (`onTranscript`) stand in. */
+  onUserSpeaking?: (speaking: boolean) => void
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
@@ -222,6 +227,15 @@ export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTran
 /** What a model-voiced engine is told when the call connects (`voice.greeting`'s line as the model). */
 export function greetingInstruction(greeting: string): string {
   return `The call just connected. Greet the user now with one short line in your own words, like "${greeting}", then listen.`
+}
+
+/** What a model-voiced engine is told to make it say one progress line while Hermes works. */
+export function progressInstruction(note: null | string): string {
+  return (
+    `Hermes is still working on the user's request; it is not done. Latest status: ${note ?? 'none yet'} ` +
+    'Tell the user in one short sentence that it is still in progress, based only on that status. ' +
+    'Do not guess the result and do not call a tool.'
+  )
 }
 
 /** Split a reply into append-sized chunks on sentence boundaries. */
@@ -604,6 +618,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
         type: 'session.commentary.append'
       })
     }
+  }
+
+  /** GPT-Live says commentary aloud (paraphrased): a status update in words, marked as not the result. */
+  progress(delegationId: null | string, note: null | string): void {
+    this.speak(delegationId, `Status update, not the result yet: ${note ?? 'Hermes is still working on it.'}`)
   }
 
   /** Steer the live persona mid-conversation (session-wide). */

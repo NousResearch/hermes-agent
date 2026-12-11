@@ -6,6 +6,7 @@ import {
   greetingInstruction,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
+  progressInstruction,
   transcriptWindow,
   type VoiceLiveHandlers,
   type VoiceLiveTransport
@@ -801,12 +802,17 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.userSpeakingTimer = null
     }
 
+    if (this.userSpeaking !== speaking) {
+      this.handlers.onUserSpeaking?.(speaking)
+    }
+
     this.userSpeaking = speaking
 
     if (speaking) {
       this.userSpeakingTimer = globalThis.setTimeout(() => {
         this.userSpeakingTimer = null
         this.userSpeaking = false
+        this.handlers.onUserSpeaking?.(false)
 
         if (this.pendingNotices.length > 0) {
           this.scheduleNotices(0)
@@ -1237,6 +1243,10 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     for (const chunk of chunks) {
       this.queueNotice(`[Hermes reply] ${chunk}`)
     }
+  }
+
+  progress(_delegationId: null | string, note: null | string): void {
+    this.instruct(progressInstruction(note))
   }
 
   /** Steer Gemini mid-conversation (e.g. "The user has finished speaking. Respond now."). */

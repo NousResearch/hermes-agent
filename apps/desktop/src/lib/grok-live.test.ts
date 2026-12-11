@@ -199,6 +199,22 @@ describe('GrokLiveSession', () => {
     session.close()
   })
 
+  it('reports the user talking from server VAD and turns a progress request into one model turn', async () => {
+    installApi('')
+    const h = { ...handlers(), onUserSpeaking: vi.fn<NonNullable<VoiceLiveHandlers['onUserSpeaking']>>() }
+    const { session, socket } = await connect(h)
+    socket.receive({ type: 'input_audio_buffer.speech_started' })
+    socket.receive({ type: 'input_audio_buffer.speech_stopped' })
+    expect(h.onUserSpeaking.mock.calls).toEqual([[true], [false]])
+
+    session.progress('call_1', 'Hermes is searching the web. Not done yet.')
+    const [note, create] = socket.sent.slice(-2)
+    expect(JSON.stringify(note)).toContain('Hermes is searching the web. Not done yet.')
+    expect((note.item as { role?: string }).role).toBe('system')
+    expect(create).toEqual({ type: 'response.create' })
+    session.close()
+  })
+
   it('confirms a steer through the model and routes it to the running delegation', async () => {
     installApi('')
     const { h, session, socket } = await connect()

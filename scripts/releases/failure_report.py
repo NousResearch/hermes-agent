@@ -112,11 +112,14 @@ def verdicts(jobs: dict[str, str | None], waivers: list[dict], run_id: int) -> d
     manual = set().union(*waiver.named(waivers, run_id).values())
     auto = {leg for found in automatic.values() for leg in found.legs}
     out = {}
+    listing = frozenset(jobs)
     for name, result in jobs.items():
         if result not in BAD or name in waiver.GATES:
             continue
         caller = waiver.caller_of(name)
-        if name in manual:
+        if caller is not None and waiver.advisory(name, listing):
+            out[name] = "best effort (continue-on-error): fails nothing"
+        elif name in manual:
             out[name] = "waived (manual)"
         elif name in auto:
             out[name] = "auto-waived test leg"
@@ -146,7 +149,9 @@ def collect(rows: list[dict], verdict: dict[str, str], *, read_log) -> list[Fail
 def pending_verdicts(jobs: dict[str, str | None]) -> dict[str, str]:
     """``{red job: verdict}`` for a run still in progress, gates excluded: a caller still
     running cannot be judged by ``auto_waive`` (it needs every conclusion)."""
-    return {name: "failed test job (its caller is still running)" if waiver.caller_of(name) else
+    listing = frozenset(jobs)
+    return {name: ("best effort (continue-on-error): fails nothing" if waiver.advisory(name, listing)
+                   else "failed test job (its caller is still running)") if waiver.caller_of(name) else
             "failed (outside the publishable set)"
             for name, result in jobs.items() if result in BAD and name not in waiver.GATES}
 

@@ -231,6 +231,21 @@ def test_a_waived_run_that_ends_red_is_green_for_publication_only_while_every_re
     assert state({**green, "Stable release is green": "failure"}) == "burned"
 
 
+def test_a_red_best_effort_job_never_blocks_the_auto_waive_of_a_flaky_leg():
+    # Prepare <os> leg inputs is continue-on-error: the legs need it but run whatever it did, so
+    # its red hides no test. A network blip there plus one flaky leg stays auto-waivable.
+    prepare = "Install and update E2E / Prepare macos leg inputs"
+    jobs = {"Install and update E2E / Expand combinations": "success", prepare: "failure",
+            GATE: "failure", LEG: "failure", **_source_legs("success")}
+    excused, blocking = waiver.auto_waive(jobs)
+    assert blocking == {} and excused["install-e2e"].legs == (LEG,)
+    from scripts.releases import failure_report
+    assert not failure_report.verdicts(jobs, [], RUN_ID)[prepare].startswith("BLOCKING")
+    # Red on its own (every leg passed) it is no failed test either.
+    assert waiver.failed_tests({prepare: "failure", LEG: None}) == []
+    assert waiver.auto_waive({prepare: "failure", **_source_legs("success")}) == ({}, {})
+
+
 def test_only_an_executed_leg_is_waivable_and_its_lanes_gate_is_excused_only_alongside_it():
     planner = "Install and update E2E / Expand combinations"
     needs = {"install-e2e": {"result": "failure"}}

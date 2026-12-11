@@ -49,7 +49,12 @@ if outcome in ("fail", "flake") and seen[phase] == 1:
     gateway = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(600)"],
                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     (work / "gateway.pid").write_text(str(gateway.pid))
-if outcome == "flake":
+if outcome == "hang":
+    print("phase", phase, "hangs", flush=True)
+    import time; time.sleep(600)
+if outcome == "slow-flake":
+    import time; time.sleep(2)
+if outcome in ("flake", "slow-flake"):
     print("HTTPError: Response code 618 (jwt:expired) for https://release-assets.githubusercontent.com/kit.zip")
 elif outcome == "fail":
     print("E2E ASSERTION FAILED: the fixture's own check")
@@ -61,7 +66,7 @@ elif outcome == "fail-after-survived-faults":
     print("::warning::download of https://x failed (Error 618 jwt:expired); retrying in 10s")
     print("E2E ASSERTION FAILED: the fixture's own check")
 print("phase", phase, "ends", outcome, flush=True)
-sys.exit(1 if outcome in ("fail", "flake", "fail-after-survived-faults") else 0)
+sys.exit(1 if outcome in ("fail", "flake", "slow-flake", "fail-after-survived-faults") else 0)
 '''
 
 
@@ -171,6 +176,37 @@ def test_only_a_fault_in_the_last_lines_that_was_not_retried_away_earns_a_retry(
     assert result.returncode == 1, result.stdout + result.stderr
     assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 1, "install": 1}
     assert "not retried" in result.stdout
+
+
+@pytest.mark.platforms("posix")
+def test_a_hung_pass_is_stopped_at_its_pass_timeout_and_fails_without_a_retry(tmp_path):
+    began = time.monotonic()
+    result, paths = _leg(tmp_path, {"install": ["hang", "pass"]}, extra=("--pass-timeout", "3"))
+    # Well short of the fixture's 600 s sleep: the leg dies on its own clock, not the job's.
+    assert time.monotonic() - began < 60
+    assert result.returncode == 124, result.stdout + result.stderr
+    assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 1, "install": 1}
+    assert "timed out" in result.stdout and "not retried" in result.stdout
+
+
+@pytest.mark.platforms("posix")
+def test_a_network_fault_is_not_retried_when_the_budget_cannot_hold_another_pass(tmp_path):
+    result, paths = _leg(tmp_path, {"install": ["slow-flake", "pass"]}, extra=("--budget", "3"))
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert json.loads(paths["counts"].read_text(encoding="utf-8-sig")) == {"stage": 1, "install": 1}
+    assert "on a network fault" in result.stdout and "--budget leaves" in result.stdout
+
+
+@pytest.mark.platforms("posix")
+def test_a_runner_that_lost_its_network_earns_the_leg_a_retry(tmp_path):
+    # tonight's macOS miss: install.sh's pinned uv download never connected.
+    driver = DRIVER.replace(
+        'print("HTTPError: Response code 618 (jwt:expired) for https://release-assets.githubusercontent.com/kit.zip")',
+        'print("[+03:46]     curl: (28) Failed to connect to releases.astral.sh port 443 after 225015 ms: '
+        'Couldn\'t connect to server")')
+    result, _paths = _leg(tmp_path, {"install": ["flake", "pass"]}, driver_source=driver)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "on a network fault: [+03:46]     curl: (28) Failed to connect to releases.astral.sh" in result.stdout
 
 
 def test_a_progress_meter_redrawn_with_bare_carriage_returns_stays_one_judged_line(tmp_path):

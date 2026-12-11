@@ -1375,8 +1375,7 @@ def _record_task_failure(
     error = error[:500]
     with _kb.write_txn(conn):
         row = conn.execute(
-            "SELECT consecutive_failures, status, max_retries, current_run_id "
-            "FROM tasks WHERE id = ?", (task_id,),
+            "SELECT consecutive_failures, status, max_retries, current_run_id FROM tasks WHERE id = ?", (task_id,),
         ).fetchone()
         if row is None:
             return False
@@ -1408,8 +1407,7 @@ def _record_task_failure(
         # unblocking must restore review even when the breaker stopped retries.
         payload["resume_status"] = retry_status
         if tripped:
-            payload.update(effective_limit=effective_limit, limit_source=limit_source,
-                           trigger_outcome=outcome)
+            payload.update(effective_limit=effective_limit, limit_source=limit_source, trigger_outcome=outcome)
         if infrastructure:
             # The early close below writes this payload as run metadata, so the
             # flag must be present before ``_end_run`` rather than merged into
@@ -1421,7 +1419,6 @@ def _record_task_failure(
             # A lost CAS must not spend a retry or announce a stale timeout.
             run_id = _kb._end_run(
                 conn, task_id, outcome="gave_up" if tripped else outcome,
-
                 error=error, metadata=payload, expected_run_id=expected_run_id,
             )
             if run_id is None:
@@ -1431,24 +1428,19 @@ def _record_task_failure(
             if release_claim:
                 # Spawn path: restore the claimed source phase + clear claim.
                 conn.execute(
-                    "UPDATE tasks SET status = ?, claim_lock = NULL, "
-                    "claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
-                    "consecutive_failures = ?, last_failure_error = ? "
-                    "WHERE id = ? AND status = 'running'",
+                    "UPDATE tasks SET status = ?, claim_lock = NULL, claim_expires = NULL, "
+                    "worker_pid = NULL, worker_started_at = NULL, consecutive_failures = ?, "
+                    "last_failure_error = ? WHERE id = ? AND status = 'running'",
                     (retry_status, failures, error, task_id),
                 )
             else:
                 conn.execute(
-                    "UPDATE tasks SET consecutive_failures = ?, "
-                    "last_failure_error = ? WHERE id = ?",
+                    "UPDATE tasks SET consecutive_failures = ?, last_failure_error = ? WHERE id = ?",
                     (failures, error, task_id),
                 )
             # Timeout/crash path's caller already emitted its own event.
             if end_run:
-                detail = {"failures": failures, "retry_status": retry_status}
-                if infrastructure:
-                    detail["infrastructure"] = True
-                payload.update(detail)
+                payload["retry_status"] = retry_status
                 _kb._append_event(conn, task_id, outcome, payload, run_id=run_id)
             return False
 
@@ -1458,18 +1450,9 @@ def _record_task_failure(
             "UPDATE tasks SET status = 'blocked', "
             + ("claim_lock = NULL, claim_expires = NULL, worker_pid = NULL, worker_started_at = NULL, "
                if release_claim else "")
-            + "consecutive_failures = ?, last_failure_error = ? "
-            "WHERE id = ? AND status IN ('running', 'ready', 'review')",
+            + "consecutive_failures = ?, last_failure_error = ? WHERE id = ? AND status IN ('running', 'ready', 'review')",
             (failures, error, task_id),
         )
-        payload.update({
-            "failures": failures,
-            "effective_limit": effective_limit,
-            "limit_source": limit_source,
-            "error": error,
-            "trigger_outcome": outcome,
-            "retry_status": "blocked",
-        })
         if force_trip:
             # The caller applied its own bounded policy, so the counter cannot
             # judge this block: ``recompute_ready`` holds it for an operator.

@@ -1824,35 +1824,21 @@ def _end_run(
     ``worker_pid`` / ``worker_started_at`` / ``claim_lock`` stay on the closed
     row: they are the only evidence left of the OS process once the task row
     is wiped, and :func:`kanban_db_dispatch.reap_terminal_workers` needs them
-    to end a worker that survived its own terminal transition.
-
-    When ``expected_run_id`` is set, refuse to close any other run so a stale
-    finalizer cannot end a successor attempt."""
+    to end a worker that survived its own terminal transition. When
+    ``expected_run_id`` is set, refuse to close any other run."""
     now = int(time.time())
     run_id = _current_run_id(conn, task_id)
     if run_id is None or (expected_run_id is not None and run_id != expected_run_id):
         return None
     cur = conn.execute(
-        """
-        UPDATE task_runs
-           SET status        = ?,
-               outcome       = ?,
-               summary       = ?,
-               error         = ?,
-               metadata      = ?,
-               ended_at      = ?,
-               claim_expires = NULL
-         WHERE id = ?
-           AND ended_at IS NULL
-        """,
+        "UPDATE task_runs SET status = ?, outcome = ?, summary = ?, error = ?, "
+        "metadata = ?, ended_at = ?, claim_expires = NULL "
+        "WHERE id = ? AND ended_at IS NULL",
         (status or outcome, outcome, summary, error, _json_or_null(metadata), now, run_id),
     )
     if cur.rowcount != 1:
         return None
-    conn.execute(
-        "UPDATE tasks SET current_run_id = NULL WHERE id = ? AND current_run_id = ?",
-        (task_id, run_id),
-    )
+    conn.execute("UPDATE tasks SET current_run_id = NULL WHERE id = ? AND current_run_id = ?", (task_id, run_id))
     return run_id
 
 
@@ -2810,9 +2796,9 @@ def _completed_event_payload(
     result: Optional[str], event_summary: Optional[str], verified_cards: list[str], metadata: Any,
 ) -> dict:
     """``completed`` event payload: lossless summary so adapters can chunk at
-    their native delivery limit; verified
-    cards; and ``metadata["artifacts"]`` promoted so the notifier can upload
-    them as native attachments without fetching the run row."""
+    their native delivery limit; verified cards; and ``metadata["artifacts"]``
+    promoted so the notifier can upload them as native attachments without
+    fetching the run row."""
     # Mirror CLI's _show_voice_status: include STT/TTS provider availability so the user can tell at a
     # glance *why* voice mode isn't working ("STT provider: MISSING ..." is the common case). ``record_key``
     # mirrors the configured ``voice.record_key`` so the TUI can both bind it (frontend

@@ -837,11 +837,11 @@ class _KanbanNotification:
     async def deliver(self) -> None:
         try:
             self.task, self.d["events"] = await _to_thread_process_service(_refresh_delivery, self.d)
-        except Exception as exc:
+        except Exception as exc:  # health: allow BLE001 -- freshness re-read boundary must rewind claimed cursor on any transient error
             # Claim already advanced the cursor; a failed freshness re-read must
             # rewind so the envelope can retry instead of vanishing forever.
             logger.warning("kanban notifier: freshness re-read failed for %s on board %s: %s; rewinding claim",
-                           self.task_id, self.board_slug, exc)
+                           self.task_id, self.board_slug, exc, exc_info=True)
             await self.rewind()
             return
         if not self.d["events"]:
@@ -890,9 +890,9 @@ class _KanbanNotification:
             # dispatcher claiming the retry. Never wake from the older snapshot.
             try:
                 self.task, self.d["events"] = await _to_thread_process_service(_refresh_delivery, self.d)
-            except Exception as exc:
+            except Exception as exc:  # health: allow BLE001 -- post-send freshness re-read boundary must rewind claimed cursor on any error
                 logger.warning("kanban notifier: post-send freshness re-read failed for %s on board %s: %s; rewinding claim",
-                               self.task_id, self.board_slug, exc)
+                               self.task_id, self.board_slug, exc, exc_info=True)
                 await self.rewind()
                 return
             # All text pings delivered (or skipped for non-push / wake-only).

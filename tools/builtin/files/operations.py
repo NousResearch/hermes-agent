@@ -218,23 +218,33 @@ def _refuse_introduced_json_constant(path: str, content: str,
 class Shell:
     """Backend command transport and path/environment primitives shared by FileOps, Linter, and Searcher.
 
-    The only class in ``tools/file_operations*`` that reads attributes from ``terminal_env``.
+    Linter and Searcher reach the backend through it; Searcher still hands ``shell.env``
+    to the native rg spawn env, the macOS ``is_local`` check and the filename-search root keys.
     """
 
     def __init__(self, terminal_env, cwd: str | None = None):
         self.env = terminal_env
+        # Never os.getcwd(): that is the HOST path, absent inside container backends.
         self.init_cwd = (
             cwd
             or getattr(terminal_env, "cwd", None)
             or getattr(getattr(terminal_env, "config", None), "cwd", None)
             or "/"
         )
+        # Ordinary executables: bool cache (hits AND misses). rg is special — it has
+        # an off-PATH resolver and may be installed mid-session — so only successful
+        # rg resolutions are cached (see ``resolve_command``).
         self._command_cache: dict[str, bool] = {}
         self._rg_resolution_cache: dict[str, str] = {}
 
     @property
     def cwd(self) -> str:
-        """Live backend working directory (never cached across commands)."""
+        """Live backend working directory (never cached across commands).
+
+        Every ``run`` prefers the LIVE ``env.cwd`` so a ``cd`` run via the terminal tool is
+        picked up immediately; ``init_cwd`` is only a fallback for envs that don't track cwd
+        (using it for every call once made patches "succeed" with a plausible diff while
+        landing in the wrong directory)."""
         return getattr(self.env, "cwd", None) or self.init_cwd
 
     @property
@@ -251,21 +261,32 @@ class Shell:
         )
 
     def native_read_enabled(self) -> bool:
-        """True on POSIX host backends unless ``HERMES_NATIVE_FILE_READ=0``."""
+        """Whether ``read_file`` and ``search_files`` may bypass the shell: only POSIX + a backend whose
+        files are the host's (``uses_host_filesystem``: the file is on this host, path already native;
+        Windows keeps the shell path since the file tools hold Git-Bash-style paths there).
+        ``HERMES_NATIVE_FILE_READ=0`` turns the fast path off."""
         flag = os.environ.get("HERMES_NATIVE_FILE_READ", "1").strip().lower()
         if flag in ("0", "false", "no", "off"):
             return False
         return sys.platform != "win32" and self.host_fs
 
     def native_path(self, path: str) -> str:
+        """``path`` resolved the way the shell resolves it: against the live backend cwd."""
         return path if os.path.isabs(path) else os.path.join(self.cwd, path)
 
     def session_cwd_usable(self) -> tuple[str, bool]:
-
+        """The session's working directory, and whether a child can be started in it: it exists
+        and is enterable. A removed worktree or an ``rm -rf`` of the cwd leaves it remembered."""
         cwd = self.cwd
         return cwd, _cwd_usable(cwd)
 
     def lookup_cwd(self) -> Optional[str]:
+        """Where a command whose answer does not depend on the session directory runs (``echo
+        $HOME``, ``command -v``, ``rg --version``, ``find``/``stat`` over absolute paths): None,
+        the session directory, while it can be entered, so nothing changes for a live session;
+        ``/`` once it is gone on a host backend, where the search itself needs no shell and the
+        wrapper's failed ``cd`` read as "ripgrep missing" or "path not found". Other backends
+        run the search through the wrapper, which reports the missing directory itself."""
         if not self.native_read_enabled():
             return None
         _cwd, usable = self.session_cwd_usable()
@@ -278,7 +299,11 @@ class Shell:
         timeout: int | None = None,
         stdin_data: str | None = None,
     ) -> ExecuteResult:
-        """Run ``command`` on the backend (explicit cwd -> live ``env.cwd`` -> ``init_cwd``)."""
+        """Run ``command`` on the backend (explicit cwd -> live ``env.cwd`` -> ``init_cwd``).
+        ``stdin_data`` is piped (bypasses ARG_MAX).
+
+        A command whose answer does not depend on the session directory passes
+        ``cwd=self.lookup_cwd()``; an explicit cwd other than the session's never moves it."""
         kwargs: dict = {}
         if timeout:
             kwargs["timeout"] = timeout
@@ -288,9 +313,12 @@ class Shell:
         result = self.env.execute(command, cwd=effective_cwd, **kwargs)
         exit_code = result.get("returncode", 0)
         output = result.get("output", "")
+        # The command wrapper's own ``builtin cd -- <cwd> || exit 126`` failed: the
+        # working directory does not exist on this backend (typically ``terminal.cwd``
+        # is a host path and the backend is a container). Name that, or the raw
+        # ``cd:`` line reads like a sandbox/mount fault at the requested path.
         cwd_error = ""
         if exit_code == 126 and "cd: " in output:
-    
             env_type = getattr(self.env, "env_type", None)
             hint = (
                 "; for container backends use a path inside the container, e.g. /workspace"
@@ -301,27 +329,37 @@ class Shell:
                 f"working directory {effective_cwd!r} does not exist on the active terminal "
                 f"backend (check terminal.cwd or the session cwd{hint}). {output.strip()}"
             )
+        # A stdin write failure with a clean child exit is still a failure: the
+        # child never received the input.
         if result.get("stdin_error") and exit_code == 0:
             exit_code = 1
         return ExecuteResult(stdout=output, exit_code=exit_code, cwd_error=cwd_error)
 
     def has_command(self, cmd: str, cwd: str | None = None) -> bool:
+        """Check if a command exists in the environment (cached); rg goes through
+        the resolver so a mid-session install becomes visible. ``cwd``: see ``run``."""
         if cmd == "rg":
             return self.resolve_command(cmd) is not None
         if cmd not in self._command_cache:
             result = self.run(f"command -v {cmd} >/dev/null 2>&1 && echo 'yes'", cwd=cwd)
-            if result.cwd_error:
+            if result.cwd_error:  # the probe never ran: no verdict to cache
                 return False
             self._command_cache[cmd] = result.stdout.strip() == "yes"
         return self._command_cache[cmd]
 
     def resolve_command(self, cmd: str) -> Optional[str]:
+        """Resolve an executable in the command host's namespace. Ordinary commands
+        keep the bool hit/miss cache; rg alone caches successful resolved paths and
+        re-probes misses so a mid-session install becomes visible (with off-PATH
+        Windows candidates: cargo, scoop, winget)."""
         if cmd != "rg":
             return cmd if self.has_command(cmd) else None
         cached = self._rg_resolution_cache.get(cmd)
         if cached:
             return cached
 
+        # A host search is Hermes's own work, so it runs the pinned ripgrep, never the
+        # first rg on the terminal PATH, where the user's tools come first.
         on_host = self.host_fs
         bundled = _bundled_rg() if on_host else None
         if bundled:
@@ -331,8 +369,11 @@ class Shell:
         result = self.run("command -v rg 2>/dev/null", cwd=lookup_cwd)
         if result.exit_code == 0 and result.stdout.strip():
             resolved = result.stdout.strip().splitlines()[0]
-            if resolved == "yes":
+            if resolved == "yes":  # compatibility with old boolean-probe fakes
                 resolved = "rg"
+            # Looked up from "/" because the session directory is gone, a relative PATH entry
+            # answers relative to "/": right for this search, which also starts there, and wrong
+            # for every later one once the session has a directory again. Do not remember it.
             if not lookup_cwd or os.path.isabs(resolved):
                 self._rg_resolution_cache[cmd] = resolved
             return resolved
@@ -354,6 +395,20 @@ class Shell:
         return None
 
     def quote(self, arg: str, translate_path: bool = True) -> str:
+        """Escape a string for safe use in shell commands.
+
+        On Windows native drive paths (``C:\\Users\\x`` / ``C:/Users/x``)
+        and mixed MSYS leftovers (``/c/Users\\x``) are rewritten to the
+        Git Bash ``/c/Users/x`` form via ``_bash_safe_path``: bash eats
+        backslashes and MSYS otherwise mangles drive paths into the
+        ``Directory \\drivers\\etc does not exist`` failure class. Reuses
+        the env-layer translator so shell file ops and the terminal ``cd``
+        agree on the path form. No-op off Windows and for plain POSIX paths.
+
+        ``translate_path=False`` skips that translation for non-path values
+        such as regex patterns. Backslash compensation applies only to the
+        local Windows argv transport. Serialized shell text stays literal.
+        """
 
         if translate_path:
             arg = _bash_safe_path(arg)
@@ -363,12 +418,19 @@ class Shell:
 
     def quote_native(self, arg: str) -> str:
 
+        """Quote a path for a NATIVE Windows binary (rg, node, git ...): those don't
+        understand the MSYS ``/c/...`` form and Hermes disables MSYS argument
+        conversion, so nothing translates it back (→ ``os error 3``). ``C:/Users/x``
+        is accepted by every layer. Identical to ``quote`` off Windows."""
         if _IS_WINDOWS and arg:
             arg = _msys_to_windows_path(arg).replace("\\", "/")
         return "'" + arg.replace("'", "'\"'\"'") + "'"
 
     def expand_path(self, path: str) -> str:
-
+        """Expand ``~`` / ``~user`` via the backend's shell (its HOME, not the
+        host's). A host path under the configured workspace mount is rewritten
+        to that container path first, so a Windows drive path is readable
+        inside Docker. Must run BEFORE shell escaping — ~ doesn't expand in quotes."""
         host_root, container_root = self.host_mount()
         translated = translate_mounted_host_path(path, host_root, container_root)
         if translated:
@@ -382,6 +444,8 @@ class Shell:
                 return home
             if path.startswith("~/"):
                 return home + path[1:]
+            # ~username: validate and expand ONLY that token, so neither "~; rm -rf /"
+            # nor "~user/$(malicious)" reaches the shell.
             rest = path[1:]
             slash_idx = rest.find("/")
             username = rest[:slash_idx] if slash_idx >= 0 else rest
@@ -392,9 +456,24 @@ class Shell:
         return path
 
     def fenced_read(self, body: str, *more: str) -> tuple[Optional[list[str]], Optional[int], ExecuteResult]:
+        """Run BODY, then each of MORE, each in its own sentinel-delimited segment; return (those
+        segments, BODY's exit status, reply).
+
+        The transport merges the backend's own stdout with the command's, and every caller here
+        decodes a segment into file bytes, so the payload has to be delimited rather than taken to
+        be the whole reply: a remote shell announcing ``TERM`` is four base64 characters that would
+        otherwise join the payload and decode to ``b"LDL"`` at the head of it. The fence drops noise
+        OUTSIDE it only; output emitted while BODY runs (a ``BASH_ENV`` DEBUG hook) lands inside the
+        payload, so a caller that writes the bytes back must verify them independently (MORE). The
+        status rides in its own trailing segment so a failed BODY is still told apart from an empty
+        file. ``(None, None, reply)`` when no fenced reply came back — the command never ran as
+        written.
+        """
         sentinel = _new_sentinel(_BYTES_SENTINEL_PREFIX)
         mark = f"echo {sentinel}"
         rest = "".join(f"{mark}; {cmd}; " for cmd in more)
+        # xtrace off first: a traced ``+ echo <sentinel>`` line is an extra separator, and the
+        # traces of the transport commands would land inside the payload segments.
         result = self.run(f"{{ set +x; }} 2>/dev/null; {mark}; {body}; __hb=$?; {rest}{mark}; echo $__hb")
         segments = _split_segments(result.stdout or "", sentinel)
         if len(segments) != len(more) + 3:
@@ -423,14 +502,6 @@ class ShellFileOperations(FileOperations):
     @property
     def _command_cache(self) -> dict[str, bool]:
         return self.shell._command_cache
-
-    @property
-    def _rg_resolution_cache(self) -> dict[str, str]:
-        return self.shell._rg_resolution_cache
-
-    @property
-    def _rg_modified_capability(self) -> dict[str, Optional[str]]:
-        return self.searcher._rg_modified_capability
 
     def _exec(self, command: str, cwd: str | None = None, timeout: int | None = None,
               stdin_data: str | None = None) -> ExecuteResult:
@@ -1625,17 +1696,26 @@ class ShellFileOperations(FileOperations):
         if refused is not None:
             return refused
 
+        # Pre-content is read only for extensions in the UNION of in-process lint and
+        # LSP coverage (keeps the hot path fast for binaries).
         want_pre = ext in LINTERS_INPROC or self.linter.handles_extension(ext)
         has_bom, pre_content, original_ending = self._probe_write_target(path, pre_content, want_pre)
         if ext == ".json":
             refused = _refuse_introduced_json_constant(path, content, pre_content)
             if refused is not None:
                 return refused
+        # read_file strips the BOM and models send bare-LF text, so a round-trip would
+        # otherwise normalize CRLF files and drop the BOM (prepend only when absent).
         if original_ending == "\r\n":
             content = _normalize_line_endings(content, "\r\n")
         if has_bom and not _has_bom(content):
             content = _UTF8_BOM + content
+        # ``dirs_created`` means "parent dirs ensured" (mkdir -p is folded into
+        # _atomic_write; its failure surfaces as the atomic-write error below).
         dirs_created = bool(os.path.dirname(path))
+        # surrogateescape is the exact inverse of the decode that may have produced
+        # this content, so these are the bytes on disk; the early rejection above
+        # guarantees this cannot raise.
         content_bytes = content.encode("utf-8", "surrogateescape")
         write_result = self._atomic_write(path, content)
         if write_result.exit_code != 0:
@@ -1646,6 +1726,8 @@ class ShellFileOperations(FileOperations):
         self.linter.record_write(path, content)
 
         lint_result = self.linter.delta(path, pre_content=pre_content, post_content=content)
+        # LSP diagnostics are a separate channel, fired only when the syntax tier is
+        # clean (no point asking an LSP about a file that won't parse).
         lsp_diagnostics: Optional[str] = None
         if lint_result.success or lint_result.skipped:
             lsp_diagnostics = self.linter.lsp_diagnostics(

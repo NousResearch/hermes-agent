@@ -69,8 +69,8 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_p
                 assert time.monotonic() < deadline, "child never entered the exiting state"
                 time.sleep(0.001)
 
-    import terminal_backends.local as local_mod
-    real_kill = local_mod._kill_process_group_posix
+    from tools.builtin.files import search as search_mod
+    real_kill = search_mod._kill_process_group_posix
     teardown_done = threading.Event()
 
     def kill_then_release(proc):
@@ -92,7 +92,7 @@ def test_native_rg_lane_keeps_its_output_when_the_child_is_already_exiting(tmp_p
     releaser = threading.Thread(target=release, daemon=True)
     argv = [shlex.quote(sys.executable), shlex.quote(str(script)), shlex.quote(slave_name)]
     monkeypatch.setattr(subprocess, "Popen", ReturnsOnceExiting)
-    monkeypatch.setattr(local_mod, "_kill_process_group_posix", kill_then_release)
+    monkeypatch.setattr(search_mod, "_kill_process_group_posix", kill_then_release)  # bound there at import
     releaser.start()
     try:
         result = ops.searcher._run_rg_native(argv, 3, timeout=30)

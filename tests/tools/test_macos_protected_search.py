@@ -82,7 +82,7 @@ def test_grep_pruned_search_still_finds_nested_protected_names(tmp_path, monkeyp
     (protected / "secret.txt").write_text("needle protected\n")
     monkeypatch.setattr(file_search, "_HOME", str(home))
     ops = ShellFileOperations(LocalEnvironment(cwd=str(home)))
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
 
     result = ops.search("needle", path=str(home), target="content")
 

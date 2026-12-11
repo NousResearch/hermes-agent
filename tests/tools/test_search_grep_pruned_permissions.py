@@ -42,7 +42,7 @@ def _grep_only_ops(root, monkeypatch):
     ops = ShellFileOperations(LocalEnvironment(str(root)), cwd=str(root))
     # rg absent, grep present: forces the grep lane, and a hidden root forces
     # its pruned (find ... -exec grep) variant.
-    monkeypatch.setattr(ops, "_has_command", lambda command: command == "grep")
+    monkeypatch.setattr(ops.shell, "has_command", lambda command, cwd=None: command == "grep")
     return ops
 
 

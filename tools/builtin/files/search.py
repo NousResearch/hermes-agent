@@ -18,6 +18,8 @@ from typing import TYPE_CHECKING, Any, List, Optional
 
 from agent.search_policy import SEARCH_PRUNE_DIR_NAMES
 from gateway.status import get_process_start_time
+import pm
+from terminal_backends.environment import env_uses_host_filesystem
 from terminal_backends.local import (
     _IS_WINDOWS,
     _kill_process_group_posix,
@@ -73,9 +75,6 @@ _FILENAME_SEARCH_WAIT_SECONDS = 0.05
 
 def _normalized_filename_search_root(env: Any, root: str, fallback_cwd: str) -> str:
     """Normalize a filename-walk root without resolving remote paths locally."""
-    from terminal_backends.environment import env_uses_host_filesystem
-    from terminal_backends.local import _IS_WINDOWS, _msys_to_windows_path
-
     cwd = getattr(env, "cwd", None) or fallback_cwd
     if env_uses_host_filesystem(env):
         if _IS_WINDOWS:
@@ -134,7 +133,7 @@ def _search_stdout_and_limit(result: ExecuteResult) -> tuple[str, Optional[str]]
 
 def _missing_session_cwd_error(cwd: str, path: str) -> str:
     """Refusal for a search that needs a session directory that is gone (same family as
-    ``ShellFileOperations._exec``'s ``cwd_error``): names the directory and the way out."""
+    ``Shell.run``'s ``cwd_error``): names the directory and the way out."""
     return (f"working directory {cwd!r} does not exist or is not accessible on the active terminal "
             f"backend (check terminal.cwd or the session cwd); {path!r} is resolved against it and "
             "was not searched. Pass an absolute path, or cd to an existing directory first.")
@@ -142,8 +141,6 @@ def _missing_session_cwd_error(cwd: str, path: str) -> str:
 
 def _bundled_rg() -> Optional[str]:
     """Hermes's pinned ripgrep, forward-slashed for the shell transports, or None."""
-    import pm
-
     try:
         installed = pm.installed_package("ripgrep")
     except (OSError, RuntimeError, ValueError):
@@ -609,6 +606,7 @@ class Searcher:
             return SearchResult(error=(f"Terminal environment unavailable: could not stat {path} "
                                        "(the sandbox may still be starting or was removed). Retry shortly."))
         if "not_found" in exists_probe:
+            # Models often pass several paths in one string: search the parts that exist.
             multi = self._try_multi_path_search(
                 pattern, path, target, file_glob, limit, offset, output_mode, context, order)
             if multi is not None:
@@ -652,7 +650,13 @@ class Searcher:
     # --- native rg transport (local POSIX) --------------------------------------
 
     def _rg_spawn_cwd(self, args: list[str]) -> tuple[str, Optional[str]]:
-        """Where a native rg starts, and the refusal when there is no right place."""
+        """Where a native rg starts, and the refusal when there is no right place: the session
+        directory while it can be entered (Popen would fail in a missing one before rg starts).
+        Once it is gone, roots (they follow the last ``--``) decide: absolute ones do not need it
+        and run from "/"; a relative one is refused here as well as in ``_path_exists_probe``,
+        because the directory can vanish between that probe and this spawn (a filename search
+        waits for its root in between), and it must never be searched under "/" or an ancestor,
+        where it would find a namesake."""
         cwd, usable = self.shell.session_cwd_usable()
         if usable:
             return cwd, None

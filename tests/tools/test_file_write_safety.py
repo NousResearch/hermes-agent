@@ -1203,6 +1203,7 @@ class TestPseudoFilesystemWriteGuard:
 
         for name in ("_atomic_write", "_read_exact_bytes", "_exec_python_snippet", "_exec"):
             monkeypatch.setattr(ops, name, no_io)
+        monkeypatch.setattr(ops.shell, "run", no_io)  # _cat/_head/_fenced_read and Linter/Searcher skip ops._exec
 
         safe = str(tmp_path / "regular.txt")
         actions = (

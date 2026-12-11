@@ -204,7 +204,7 @@ def test_an_unreadable_hidden_dir_leaves_hidden_files_unverified(proj, monkeypat
     ops = _get_file_ops(task_id=task)
     if not ops._has_command("rg"):
         pytest.skip("rg not installed")
-    monkeypatch.setattr(ops, "_native_read_enabled", lambda: False)  # the shell `| head` lane
+    monkeypatch.setattr(ops.shell, "native_read_enabled", lambda: False)  # the shell `| head` lane
     locked = proj / ".private"
     locked.mkdir()
     locked.chmod(0)

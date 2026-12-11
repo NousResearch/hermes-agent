@@ -180,6 +180,13 @@ def record_attempt_sent(agent: Any, api_kwargs: Any) -> None:
         agent._prompt_cache_attempt = facts
 
 
+def record_chat_stream(agent: Any, kwargs: dict[str, Any]) -> None:
+    """Keep the final dispatch mode for replay (#167667). Stream policy runs after the
+    attempt starts, and a 5xx can lead to a plain retry within that same attempt."""
+    if isinstance(attempt := getattr(agent, "_prompt_cache_attempt", None), dict):
+        attempt["chat_stream"] = {k: kwargs[k] for k in ("stream", "stream_options") if k in kwargs}
+
+
 # ── Route classes and rules ─────────────────────────────────────────────────
 
 

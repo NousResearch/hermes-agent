@@ -10,7 +10,7 @@ acceptance gate writes ``markdown`` to its job summary and ``failure-report.md``
 ``--accept-waived``.
 
 ``infra`` decides the one automatic rerun the sequencer still makes: a red build that never
-reached its own work (runner lost, a setup step, a network timeout in the log) reruns once;
+reached its own work (runner lost, a setup step) or hit a network error in the failed step reruns once;
 any other red does not, because a whole-job rerun costs 15-100 minutes and repeats a real
 failure. Log reads are advisory: a log that cannot be read leaves an empty excerpt and is
 never infra, and never fails a gate.
@@ -27,6 +27,7 @@ import json
 import re
 import subprocess
 import time
+from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -41,7 +42,7 @@ INFRA_LOG = re.compile(
     r"lost communication with the server|runner has received a shutdown signal|TLS handshake timeout|"
     r"content-length mismatch|ECONNRESET|ETIMEDOUT|502 Bad Gateway|503 Service Unavailable|"
     r"Connection timed out|Temporary failure in name resolution", re.IGNORECASE)
-_STAMP = re.compile(r"^\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+_STAMP = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.\d+)?Z(?: |$)")
 _ASSERTION = re.compile(r"AssertionError|^E {3}|^FAILED |✘|Traceback \(most recent call last\)|\bError: |"
                         r"\berror: |\bTimeoutError\b|expect\(")
 _NOISE = re.compile(r"##\[error\]Process completed with exit code")
@@ -68,9 +69,15 @@ class Failure:
     verdict: waiver.Ruling
 
 
+def _failed_index(steps: list[dict]) -> int | None:
+    return next((i for i, step in enumerate(steps) if step.get("conclusion") in BAD), None)
+
+
 def failed_step(row: dict) -> str:
     """The first step that failed or was cancelled, or "" when none did (the runner was lost)."""
-    return next((step["name"] for step in row.get("steps") or [] if step.get("conclusion") in BAD), "")
+    steps = row.get("steps") or []
+    index = _failed_index(steps)
+    return steps[index]["name"] if index is not None else ""
 
 
 def excerpt(log: str) -> str:
@@ -85,10 +92,62 @@ def excerpt(log: str) -> str:
     return "\n".join(lines[max(anchor - 2, 0):anchor + EXCERPT_LINES - 2])[:EXCERPT_CHARS]
 
 
+def _work_lines(log: str) -> Iterator[tuple[str, str]]:
+    """Exclude passing check output before slicing: a group can open in a shared second."""
+    passing = 0
+    for line in log.splitlines():
+        stamp = _STAMP.match(line)
+        if not stamp:
+            continue
+        body = line[stamp.end():].lstrip()
+        if passing:
+            if body.startswith("##[endgroup]"):
+                passing -= 1
+            elif body.startswith("##[group]"):
+                passing += 1
+        elif body.startswith("##[group]PASS "):
+            passing = 1
+        else:
+            yield stamp[1] + "Z", body
+
+
+def _network_error(log: str, start: str, end: str, *, previous: str, shared_end: bool) -> bool:
+    """Compare whole UTC seconds, the precision of the Actions jobs API."""
+    pending = earlier_error = False
+    for second, body in _work_lines(log):
+        # A recovered warning in the previous step's last second can fit both steps.
+        if second <= previous or not start <= second <= end:
+            continue
+        error = body.startswith("##[error]")
+        if shared_end and second == end:
+            # The timeout can precede the runner exit by milliseconds, then cleanup
+            # starts in that same second. Without an error to bound it, trust none of it.
+            if earlier_error or body.startswith(("Post job cleanup.", "##[group]Run ")):
+                return False
+            pending = pending or bool(INFRA_LOG.search(body))
+            if error:
+                return pending
+        else:
+            earlier_error |= error
+            if INFRA_LOG.search(body):
+                return True
+    return False
+
+
 def infra(row: dict, log: str) -> bool:
-    """A red that never reached the job's own work, or one its log blames on the network."""
-    step = failed_step(row)
-    return not step or bool(INFRA_STEP.fullmatch(step)) or bool(INFRA_LOG.search(log))
+    """A lost runner, failed setup, or network error attributable to the first failed step."""
+    steps = [step for step in row.get("steps") or [] if step.get("conclusion") != "skipped"]
+    index = _failed_index(steps)
+    if index is None or INFRA_STEP.fullmatch(steps[index]["name"]):
+        return True
+    start, end = steps[index].get("started_at"), steps[index].get("completed_at")
+    previous = steps[index - 1].get("completed_at") if index else ""
+    following = steps[index + 1].get("started_at") if index + 1 < len(steps) else ""
+    if not start or not end or previous is None or following is None:
+        return False
+    if following and following < end:
+        return False
+    return _network_error(log, start, end, previous=previous, shared_end=following == end)
 
 
 def fetch_log(repository: str, job_id: int, *, sleep=time.sleep) -> str:

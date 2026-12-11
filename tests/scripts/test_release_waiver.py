@@ -121,7 +121,7 @@ def _inspect_for(run_status: str, jobs: list[dict]):
     def inspect(command):
         calls.append(command)
         if command[:3] == ["gh", "run", "list"]:
-            return json.dumps([{"databaseId": RUN_ID, "url": "https://example.test/runs/777", "headBranch": "main",
+            return json.dumps([{"databaseId": RUN_ID, "url": "https://example.test/runs/777", "headBranch": "main", "event": "workflow_dispatch",
                                 "headSha": "0" * 40, "displayTitle": "Stable release rc.1-v0.22.1",
                                 "status": run_status}])
         if command[:3] == ["gh", "api", "user"]:

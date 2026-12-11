@@ -969,9 +969,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     if (gatewayState === 'open') {
       // Status-then-arm, syncing $wakeWord so the composer toggle reflects the
       // same listener this auto-arm claims.
-      void armWakeWord(requestGateway)
+      void armWakeWord()
     }
-  }, [gatewayState, requestGateway])
+  }, [gatewayState])
 
   useEffect(() => {
     if (gatewayState !== 'open' || isAuxiliaryWindow()) {

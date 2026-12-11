@@ -1,7 +1,7 @@
 import { atom } from 'nanostores'
 
 import { type ClientWakeCaptureHandle, startClientWakeCapture } from '@/lib/wake-client-capture'
-import { $gateway } from '@/store/gateway'
+import { $gateway, ensureActiveGatewayOpen } from '@/store/gateway'
 
 // "Hey Hermes" wake-word listener state for the composer toggle. The gateway is
 // the single source of truth (the listener lives in the backend and is shared
@@ -155,6 +155,15 @@ export type WakeRequester = <T>(method: string, params?: Record<string, unknown>
 // fired mid-install, leaving a dead button that went blue on its own later.
 const WAKE_START_TIMEOUT_MS = 180_000
 
+type WakeSocket = NonNullable<ReturnType<typeof $gateway.get>>
+
+const socketRequester =
+  (gateway: WakeSocket): WakeRequester =>
+  <T>(method: string, params: Record<string, unknown> = {}) =>
+    method === 'wake.start'
+      ? gateway.request<T>(method, params, WAKE_START_TIMEOUT_MS)
+      : gateway.request<T>(method, params)
+
 const gatewayRequester: WakeRequester = async <T>(method: string, params: Record<string, unknown> = {}) => {
   const gateway = $gateway.get()
 
@@ -162,17 +171,25 @@ const gatewayRequester: WakeRequester = async <T>(method: string, params: Record
     throw new Error('Hermes gateway unavailable')
   }
 
-  return method === 'wake.start'
-    ? gateway.request<T>(method, params, WAKE_START_TIMEOUT_MS)
-    : gateway.request<T>(method, params)
+  return socketRequester(gateway)<T>(method, params)
 }
 
-/** Every wake RPC of one arm rides ONE socket. The backend leases the listener to the transport
- *  that called `wake.start` and refuses `wake.feed`/`stop`/`resume` from any other (`not_owner`).
- *  A window with a named agent on screen holds two sockets to that agent, so the boot arm (the
- *  chat controller's requester) and a feed over `$gateway` landed on different ones: a deaf ear
- *  that no toggle could re-arm ("another surface owns the listener"). */
+/** Every wake RPC of one arm rides the socket that armed it. The backend leases the listener to
+ *  the transport that called `wake.start` and refuses `wake.feed`/`stop`/`pause`/`resume` from
+ *  any other (`not_owner`). A routing requester (`$gateway`, the chat controller's) re-picks its
+ *  socket per call and follows the agent on screen, so after the route moved (an agent switch, or
+ *  boot settling on a named agent) the mic fed a socket without the lease: a deaf ear that no
+ *  toggle could re-arm ("another surface owns the listener"). Arming pins the socket on screen. */
 let wakeRequester: WakeRequester = gatewayRequester
+
+/** Pin the wake lifecycle to `request`, else to the socket of the agent on screen now. */
+async function pinWakeSocket(request?: WakeRequester): Promise<WakeRequester> {
+  const gateway = request ? null : await ensureActiveGatewayOpen()
+
+  wakeRequester = request ?? (gateway ? socketRequester(gateway) : gatewayRequester)
+
+  return wakeRequester
+}
 
 // Friendly text for the gateway's wake refusal codes (mirrors the TUI's
 // START_REASON_TEXT). Unknown codes fall through raw so new server-side
@@ -197,10 +214,11 @@ const noticeFrom = (result: { hint?: string; reason?: string | null } | null | u
   return reason ? (REASON_TEXT[reason] ?? reason) : ''
 }
 
-/** Why a wake word that config has on is not listening (mic refused or missing, engine
- *  unavailable, another surface owns the mic); '' while it listens, arms, or is simply off. */
+/** Why the wake word is not listening (mic refused or missing, engine unavailable, another
+ *  surface owns the mic), including a first enable that failed before config flipped on;
+ *  '' while it listens, arms, or is simply off. */
 export function wakeWordProblem(state: WakeWordState): string {
-  return state.enabled && !state.listening && !state.pending ? state.notice : ''
+  return state.listening || state.pending || state.notice === REASON_TEXT.disabled ? '' : state.notice
 }
 
 /** Sync the atom from a `wake.status` payload (mount / gateway-ready). */
@@ -278,10 +296,9 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  * Best-effort: a gateway without the wake.* methods leaves the atom at its
  * hidden default.
  */
-export async function armWakeWord(request: WakeRequester = gatewayRequester): Promise<void> {
-  wakeRequester = request
-
+export async function armWakeWord(socket?: WakeRequester): Promise<void> {
   try {
+    const request = await pinWakeSocket(socket)
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
       surface: 'gui'
@@ -318,8 +335,7 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
 }
 
 /** The composer button's click handler: stop when listening, start otherwise. */
-export async function toggleWakeWord(request: WakeRequester = wakeRequester): Promise<void> {
-  wakeRequester = request
+export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
   const state = $wakeWord.get()
 
   if (state.pending) {
@@ -335,6 +351,9 @@ export async function toggleWakeWord(request: WakeRequester = wakeRequester): Pr
   })
 
   try {
+    // Stop on the socket holding the lease; a start pins the socket on screen now.
+    const request = socket || !state.listening ? await pinWakeSocket(socket) : wakeRequester
+
     if (state.listening) {
       applyWakeStopResult(await request<WakeStopResponse>('wake.stop', { persist: true }))
     } else {
@@ -377,8 +396,8 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  * of spaced retries to ride out mic-release latency. Never passes `persist` —
  * this is a passive path and must not flip config.
  */
-export async function resumeWakeAfterVoice(request: WakeRequester = wakeRequester): Promise<void> {
-  wakeRequester = request
+export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void> {
+  const request = socket ? await pinWakeSocket(socket) : wakeRequester
 
   try {
     await request('wake.resume', {})

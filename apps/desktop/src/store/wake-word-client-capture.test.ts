@@ -19,7 +19,22 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-import { $wakeWord, applyWakeStartResult, armWakeWord, resetWakeWordState, toggleWakeWord } from './wake-word'
+// The window's sockets: `onScreen` is the one the agent on screen routes to right now.
+const sockets = vi.hoisted(() => ({ onScreen: null as unknown }))
+
+vi.mock('@/store/gateway', () => ({
+  $gateway: { get: () => sockets.onScreen },
+  ensureActiveGatewayOpen: async () => sockets.onScreen
+}))
+
+import {
+  $wakeWord,
+  applyWakeStartResult,
+  armWakeWord,
+  pauseWakeWord,
+  resetWakeWordState,
+  toggleWakeWord
+} from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 
@@ -48,29 +63,39 @@ describe('client capture failure surfacing (issue #119089)', () => {
 })
 
 describe('one socket per arm', () => {
-  it('feeds and stops over the socket that armed the listener', async () => {
-    // The backend leases the listener to the transport that sent wake.start and refuses feeds
-    // from any other. With a named agent on screen the window holds two sockets to it, so a
-    // feed over a different one left the ear deaf and every re-toggle answered "owned".
-    const armedSocket = vi.fn(async (method: string) =>
+  const fakeSocket = () => ({
+    request: vi.fn(async (method: string) =>
       method === 'wake.status'
         ? { available: true, enabled: true, listening: false }
         : method === 'wake.start'
           ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
-          : { fed: true, stopped: true }
+          : { fed: true, paused: true, stopped: true }
     )
+  })
 
-    await armWakeWord(armedSocket as never)
+  it('feeds, pauses and stops over the socket that armed the listener after the agent on screen moves', async () => {
+    // The backend leases the listener to the transport that sent wake.start and refuses the
+    // rest from any other: following the route to the new agent's socket left the ear deaf
+    // and every re-toggle answered "another surface owns the listener".
+    const armed = fakeSocket()
+    const other = fakeSocket()
+    sockets.onScreen = armed
+
+    await armWakeWord()
     await flush()
+    sockets.onScreen = other
     await capture.options?.request('wake.feed', { pcm: 'AAAA', sample_rate: 16000 })
+    await pauseWakeWord()
     await toggleWakeWord()
 
-    expect(armedSocket.mock.calls.map(([method]) => method)).toEqual([
+    expect(armed.request.mock.calls.map(([method]) => method)).toEqual([
       'wake.status',
       'wake.start',
       'wake.feed',
+      'wake.pause',
       'wake.stop'
     ])
+    expect(other.request).not.toHaveBeenCalled()
     expect($wakeWord.get()).toMatchObject({ listening: false, notice: '' })
   })
 })

@@ -384,7 +384,7 @@ async def _unsubscribe_event(session, args: dict, server_name: str) -> dict:
         if error is None:
             raise
         if error["code"] != _NOT_FOUND:
-            logger.warning("MCP server '%s': events/unsubscribe for %s failed: %s", server_name, route_name, error)
+            return {"error": error}  # keep the route: the server may still deliver, and a retry needs it
     await asyncio.to_thread(_write_route, route_name, None)
     return {"unsubscribed": {"name": args["name"], "arguments": arguments}}
 

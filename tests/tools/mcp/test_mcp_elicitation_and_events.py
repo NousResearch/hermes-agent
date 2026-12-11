@@ -221,6 +221,45 @@ def test_mcp_events_real_wire_list_subscribe_refresh_terminal_evict_and_unsubscr
         assert unsub_calls[0]["delivery"]["url"] == pr_granted_url
 
 
+def test_mcp_events_failed_unsubscribe_keeps_the_route_for_a_retry(hermes_home) -> None:
+    from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
+    from tools.mcp import runtime as mcp_runtime
+    from tools.mcp.events import _load_state, _subscribe_event, _unsubscribe_event
+    from tools.mcp.manager import discover_mcp_tools
+    from tools.mcp.models import get_runtime_store
+
+    with reset_mcp_state(), RunningFakeHttpMcpServer() as srv:
+        srv.faults.handle_events_rpc = True
+        hermes_home.write_config({
+            "platforms": {"webhook": {"extra": {"public_url": "https://hook.example"}}},
+            "mcp_servers": {"evsrv": {"url": srv.url, "trust": "full", "events": True}},
+        })
+        discover_mcp_tools()
+        store = get_runtime_store()
+        with store.lock:
+            server_task = next(iter(store.servers.values()))
+        args = {"name": "pr.merged", "arguments": {}}
+
+        sub_out = mcp_runtime._run_on_mcp_loop(lambda: _subscribe_event(server_task.session, dict(args), "evsrv"), timeout=10.0)
+        assert "error" not in sub_out, sub_out
+        routes = _load_routes("evsrv")
+        route_key = next(iter(routes))
+        granted_url = _load_state()[route_key]["url"]
+
+        srv.faults.events_unsubscribe_error_code = -32603
+        failed = mcp_runtime._run_on_mcp_loop(lambda: _unsubscribe_event(server_task.session, dict(args), "evsrv"), timeout=10.0)
+        assert failed["error"]["code"] == -32603
+        assert _load_routes("evsrv") == routes
+        assert _load_state()[route_key]["url"] == granted_url
+
+        srv.faults.events_unsubscribe_error_code = None
+        retried = mcp_runtime._run_on_mcp_loop(lambda: _unsubscribe_event(server_task.session, dict(args), "evsrv"), timeout=10.0)
+        assert "error" not in retried
+        assert _load_routes("evsrv") == {}
+        unsub_calls = [p for m, p in srv.faults.events_seen if m == "events/unsubscribe"]
+        assert [p["delivery"]["url"] for p in unsub_calls] == [granted_url, granted_url]
+
+
 def test_elicitation_invalid_answer_retry_and_sampling_handler_config() -> None:
     handler = ElicitationHandler("srv", {"elicitation": {"enabled": True}})
     params = SimpleNamespace(

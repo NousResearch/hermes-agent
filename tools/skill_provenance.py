@@ -32,6 +32,10 @@ _curator_archives: contextvars.ContextVar[dict[str, str] | None] = contextvars.C
     "curator_archives", default=None)
 
 
+def is_curator_consolidation() -> bool:
+    return _curator_archives.get() is not None
+
+
 @contextmanager
 def capture_curator_archives() -> Iterator[dict[str, str]]:
     """Share successful archive records with the consolidation fork's tool workers."""

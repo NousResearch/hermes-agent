@@ -330,7 +330,7 @@ CURATOR_REVIEW_PROMPT = (
     "2. DO NOT delete any skill. Archiving (moving the skill's directory "
     "into ~/.hermes/skills/.archive/) is the maximum destructive action. "
     "Archives are recoverable; deletion is not.\n"
-    "3. DO NOT touch skills shown as pinned=yes. Skip them entirely.\n"
+    "3. Skip pinned skills entirely. The candidate list excludes them.\n"
     "3b. DO NOT archive, delete, consolidate, move, or otherwise modify any "
     "skill named in the protected built-ins list (currently: plan). These "
     "back load-bearing UX (slash-command entry points referenced in docs and "
@@ -906,7 +906,8 @@ def _render_candidate_list() -> str:
     that ``_background_review_delete_guard`` unconditionally refuses,
     burning tool calls until the loop guard aborts the run.
 
-    Skills in ``skills.disabled`` (global or platform list) are excluded for
+    Pinned skills are protected from curator writes. Skills in
+    ``skills.disabled`` (global or platform list) are excluded for
     the same reason on the read side: ``skill_view`` — the pass's only read
     path — refuses them, so the fork retries the same refused read until
     the same-tool-failure halt ends the run with zero findings.
@@ -914,14 +915,14 @@ def _render_candidate_list() -> str:
     disabled = get_disabled_skill_names()
     rows = [
         r for r in skill_usage.curated_report()
-        if not skill_usage.is_bundled(r["name"]) and r["name"] not in disabled
+        if not r.get("pinned") and not skill_usage.is_bundled(r["name"]) and r["name"] not in disabled
     ]
     if not rows:
         return "No agent-created skills to review."
     cron_referenced = _cron_referenced_skills()
     return "\n".join([f"Agent-created skills ({len(rows)}):\n"] + [
         f"- {r['name']}  provenance={r.get('provenance', 'agent')}  state={r['state']}  "
-        f"pinned={'yes' if r.get('pinned') else 'no'}  cron={'yes' if r['name'] in cron_referenced else 'no'}  "
+        f"cron={'yes' if r['name'] in cron_referenced else 'no'}  "
         f"activity={r.get('activity_count', 0)}  use={r.get('use_count', 0)}  view={r.get('view_count', 0)}  "
         f"patches={r.get('patch_count', 0)}  last_activity={r.get('last_activity_at') or 'never'}"
         for r in rows

@@ -10,6 +10,9 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from tools import skill_usage
+from tools.skill_provenance import is_curator_consolidation
+
 logger = logging.getLogger("tools.skill_manager_tool")
 
 
@@ -253,16 +256,34 @@ def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:
         return _refusal(f"Refusing {action}: {skill_refusal(locked)}", _locked=True)
     return None
 
+def _curator_pinned_guard(name: str, skill_dir: Path) -> Optional[dict[str, Any]]:
+    """Pins protect existing skills from the curator's consolidation writes."""
+    if not is_curator_consolidation():
+        return None
+    declared = skill_usage.read_skill_name(skill_dir / "SKILL.md", fallback=skill_dir.name)
+    try:
+        usage = skill_usage._load_usage_strict()
+    except (OSError, ValueError):
+        logger.debug("Curator pin state could not be read", exc_info=True)
+        return _refusal(f"Cannot consolidate '{name}': its pin state could not be verified.")
+    if any(usage.get(alias, {}).get("pinned") for alias in (declared, name, skill_dir.name)):
+        return _refusal(f"Cannot consolidate '{name}': the skill is pinned.", _pinned=True)
+    return None
+
+
 def _background_review_preflight(action: str, name: str) -> Optional[dict[str, Any]]:
-    """Guards that run on the bare action/name before any handler, for the single-op AND the
-    batch path: the content lock (every mutating action) and the ownership delete guard."""
+    """Check locks, curator pins and archive ownership before staging single or batch writes."""
     if (locked := _locked_guard(name, action)) is not None:
         return locked
-    if action != "delete":
+    if action != "delete" and not is_curator_consolidation():
         return None
     from tools import skill_manager_tool as _smt
     existing = _smt._find_skill(name)
-    return _background_review_delete_guard(name, existing["path"]) if existing else None
+    if existing is None:
+        return None
+    if pinned := _curator_pinned_guard(name, existing["path"]):
+        return pinned
+    return _background_review_delete_guard(name, existing["path"]) if action == "delete" else None
 
 
 def _curator_consolidation_delete_guard(

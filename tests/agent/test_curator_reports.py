@@ -142,6 +142,74 @@ def _write_managed_skill(env, name):
     return skill
 
 
+def test_curator_skips_pinned_consolidation_candidates(curator_env, monkeypatch):
+    curator = curator_env["curator"]
+    _write_managed_skill(curator_env, "pinned-procedure")
+    assert curator_env["skill_usage"].set_pinned("pinned-procedure", True)
+    prompts = []
+
+    def review(prompt):
+        prompts.append(prompt)
+        return _make_llm_meta()
+
+    monkeypatch.setattr(curator, "_run_llm_review", review)
+    curator.run_curator_review(synchronous=True, consolidate=True)
+    assert prompts == []
+    assert "skipped (no candidates)" in curator.load_state()["last_run_summary"]
+
+
+@pytest.mark.parametrize("approval_enabled", [False, True])
+def test_curator_refuses_writes_after_a_skill_is_pinned(curator_env, monkeypatch, approval_enabled):
+    from approval import write_approval as approval
+    from model_tools import handle_function_call
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+
+    curator = curator_env["curator"]
+    usage = curator_env["skill_usage"]
+    name = "report-procedure"
+    directory = _write_managed_skill(curator_env, name)
+    relative_path = "reports/example"
+    alias = directory.parent / relative_path
+    alias.parent.mkdir()
+    directory.rename(alias)
+    body = alias / "SKILL.md"
+    original = body.read_text(encoding="utf-8") + "\nUse the source report.\n"
+    body.write_text(original, encoding="utf-8")
+    patch = {"action": "patch", "name": relative_path, "old_string": "Use the source report.",
+             "new_string": "Verify the source report."}
+    add_reference = {"action": "write_file", "name": relative_path,
+                     "file_path": "references/guide.md", "file_content": "Keep the original report."}
+    monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: approval_enabled)
+    results = []
+
+    def review(_prompt):
+        assert usage.set_pinned(name, True)
+        token = set_current_write_origin(BACKGROUND_REVIEW)
+        try:
+            loaded = json.loads(handle_function_call("skill_view", {"name": relative_path}))
+            assert loaded["success"], loaded
+            results.append(json.loads(handle_function_call("skill_manage", patch)))
+            results.append(json.loads(handle_function_call("skill_manage", {"operations": [add_reference]})))
+        finally:
+            reset_current_write_origin(token)
+        return _make_llm_meta()
+
+    monkeypatch.setattr(curator, "_run_llm_review", review)
+    curator.run_curator_review(synchronous=True, consolidate=True)
+
+    assert len(results) == 2
+    for result in results:
+        assert result.get("success") is False and "pinned" in result["error"], result
+    assert not approval.list_pending(approval.SKILLS)
+    assert body.read_text(encoding="utf-8") == original
+    assert not (alias / "references" / "guide.md").exists()
+
+    monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: False)
+    foreground = json.loads(handle_function_call("skill_manage", patch))
+    assert foreground["success"], foreground
+    assert "Verify the source report." in body.read_text(encoding="utf-8")
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_curator_does_not_rewrite_cron_after_concurrent_skill_removal(curator_env_with_cron, monkeypatch, dry_run):
     curator = curator_env_with_cron["curator"]

@@ -149,14 +149,14 @@ def test_core_shards_have_distinct_job_and_failure_artifact_names():
         cond,
         {
             "__status__": {"always": True, "success": True, "failure": False, "cancelled": False},
-            "steps": {"flakes": {"outputs": {"has_flaky": "true"}}},
+            "steps": {"core": {"outputs": {"has_flaky": "true"}}},
         },
     )
     assert not gha.condition(
         cond,
         {
             "__status__": {"always": True, "success": True, "failure": False, "cancelled": False},
-            "steps": {"flakes": {"outputs": {"has_flaky": "false"}}},
+            "steps": {"core": {"outputs": {"has_flaky": "false"}}},
         },
     )
     assert not gha.condition(cond, {"__status__": {"always": True, "success": True, "failure": False, "cancelled": False}})
@@ -205,25 +205,15 @@ def test_core_retry_gating_is_strict_on_pr_and_dispatch_and_enabled_on_release_a
     assert gha.render(retries_expr, _shard_ctx(1, 6, retry_flakes=True)) == "1"
 
 
-def test_core_flake_report_step_runs_always_and_matches_upload_artifact_name():
+def test_core_run_step_exports_matching_artifact_name_for_flake_reporter():
     job = _load_core_job()
-    flakes_step = next(s for s in job["steps"] if s.get("id") == "flakes")
+    run_step = next(s for s in job["steps"] if s.get("name") == "Run the core suite under xvfb")
     upload_step = next(s for s in job["steps"] if str(s.get("uses", "")).startswith("actions/upload-artifact@"))
 
-    assert flakes_step.get("working-directory") == "apps/desktop"
-    assert gha.condition(
-        flakes_step.get("if"),
-        {"__status__": {"always": True, "success": False, "failure": True, "cancelled": False}},
-    )
-    assert gha.condition(
-        flakes_step.get("if"),
-        {"__status__": {"always": True, "success": True, "failure": False, "cancelled": False}},
-    )
+    assert run_step.get("id") == "core"
+    artifact_env = (run_step.get("env") or {}).get("HERMES_E2E_CORE_ARTIFACT")
+    assert artifact_env is not None
 
     ctx = _shard_ctx(4, 6, commit="deadbeef" * 5)
-    rendered_run = gha.render(str(flakes_step.get("run") or ""), ctx)
     expected_artifact = gha.render(str((upload_step.get("with") or {}).get("name") or ""), ctx)
-    assert "e2e/core/flake-report.ts" in rendered_run
-    assert "--results test-results/core/results.json" in rendered_run
-    assert '--shard "4/6"' in rendered_run
-    assert f'--artifact-name "{expected_artifact}"' in rendered_run
+    assert gha.render(str(artifact_env), ctx) == expected_artifact

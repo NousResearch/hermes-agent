@@ -99,6 +99,7 @@ jobs:
         run: pnpm run builder --dir --publish never --linux
 
       - name: Run the core suite under xvfb
+        id: core
         working-directory: apps/desktop
         run: |
           xvfb-run -a --server-args="-screen 0 1280x1024x24" \
@@ -107,6 +108,7 @@ jobs:
         env:
           CI: 'true'
           HERMES_E2E_CORE_RETRIES: ${{ inputs.retry_flakes == true && '1' || '0' }}
+          HERMES_E2E_CORE_ARTIFACT: desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}
           HERMES_E2E_PYTHON: ${{ steps.pm.outputs.python-path }}
           # The pack step above ran: a missing release/linux-unpacked is a failure, not a skip.
           HERMES_E2E_REQUIRE_PACKAGED: '1'
@@ -115,23 +117,8 @@ jobs:
           NOUS_API_KEY: ''
           ANTHROPIC_API_KEY: ''
 
-      - name: Report flaky tests
-        id: flakes
-        if: always()
-        working-directory: apps/desktop
-        run: |
-          if [ ! -f test-results/core/results.json ]; then
-            echo "flaky_count=0" >> "$GITHUB_OUTPUT"
-            echo "has_flaky=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          node e2e/core/flake-report.ts \
-            --results test-results/core/results.json \
-            --shard "${{ matrix.shard }}/${{ strategy.job-total }}" \
-            --artifact-name "desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}"
-
       - name: Upload failure or flaky artifacts
-        if: failure() || cancelled() || steps.flakes.outputs.has_flaky == 'true'
+        if: failure() || cancelled() || steps.core.outputs.has_flaky == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: desktop-core-e2e-${{ inputs.commit || github.sha }}-shard-${{ matrix.shard }}

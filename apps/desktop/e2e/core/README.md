@@ -100,7 +100,7 @@ by the turn's own marker), no visual baselines, `forbidOnly: true`, one worker,
 sandboxed `HOME`/`HERMES_HOME`/user-data per test, all `HERMES_*` and
 credential env stripped from the spawned app.
 
-Retries and flake telemetry (`core-config.ts`, `flake-report.ts`):
+Retries and flake telemetry (`core-config.ts`, `flake-reporter.ts`):
 
 - **PR, manual non-release dispatch, and local runs stay strict (`retries: 0`)**
   so flakes are exposed before merge and local repros never mask them.
@@ -111,11 +111,12 @@ Retries and flake telemetry (`core-config.ts`, `flake-report.ts`):
   whole-shard rerun.
 - **Flakes are never hidden:** Playwright writes structured results to
   `test-results/core/results.json` and retains attempt-1 traces/screenshots on
-  disk. `flake-report.ts` emits a `::warning::` annotation per flaky test
+  disk. The core-only `FlakeReporter` (`flake-reporter.ts`) inspects
+  `suite.allTests()` in `onEnd`, emits a `::warning::` annotation per flaky test
   (spec file, line, title, and attempt-1 error), appends a `FLAKY` table to
-  `$GITHUB_STEP_SUMMARY`, and sets `has_flaky=true` so the shard uploads its
-  attempt-1 traces, screenshots, `results.json`, and HTML report even when the
-  retry makes the shard green.
+  `$GITHUB_STEP_SUMMARY`, and writes `flaky_count` / `has_flaky` to
+  `$GITHUB_OUTPUT` so the shard uploads its attempt-1 traces, screenshots,
+  `results.json`, and HTML report even when the retry makes the shard green.
 
 Run locally (Linux, after `pnpm run build` in `apps/desktop`):
 

@@ -105,6 +105,7 @@ describe('buildCoreConfig', () => {
       expect(cfg.reporter).toEqual([
         ['list'],
         ['../fail-now-reporter.ts'],
+        ['./flake-reporter.ts'],
         ['json', { outputFile: CORE_RESULTS_JSON }],
         ['html', { open: 'never', outputFolder: CORE_HTML_REPORT_DIR }]
       ])

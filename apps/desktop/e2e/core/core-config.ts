@@ -63,9 +63,10 @@ export function buildCoreConfig(env: NodeJS.ProcessEnv = process.env): Playwrigh
     reporter: [
       ['list'],
       ['../fail-now-reporter.ts'],
-      // Write structured results inside `test-results/core` (not `playwright-report/core`,
-      // which the HTML reporter wipes during `onEnd`) so the post-run flake reporter can
-      // emit `::warning::` annotations, a FLAKY step summary, and trigger artifact upload.
+      ['./flake-reporter.ts'],
+      // Keep structured JSON results in `test-results/core` (not `playwright-report/core`,
+      // which the HTML reporter wipes during `onEnd`) so failed and flaky-shard artifacts
+      // retain machine-readable results alongside traces and screenshots.
       ['json', { outputFile: CORE_RESULTS_JSON }],
       ['html', { open: 'never', outputFolder: CORE_HTML_REPORT_DIR }]
     ],

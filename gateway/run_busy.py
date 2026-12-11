@@ -24,7 +24,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -375,6 +375,25 @@ class GatewayBusySessionMixin:
                     session_key or "?", leftover_steer[:40],
                 )
         return pending_event, pending
+
+    @contextlib.contextmanager
+    def _follow_up_turn_event(
+        self, next_source: SessionSource, session_key: Optional[str], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: str,
+    ) -> Iterator[tuple[Any, MessageEvent]]:
+        """``(intake adapter, event)`` of a drained follow-up turn: its own event, or, with none (a late
+        /steer, interrupt text), a carry-over event for its text (``_carry_over_event``). The adapter
+        class may claim either (``claim_follow_up_event``, a context manager), also one promoted straight
+        from the queue overflow that its own dequeue never saw. Inside the block what preparing the
+        follow-up's text sends is that turn's; after it, a chain that ends there (the follow-up refused)
+        is the opener's again, and the processing hooks see the claimed event, so per-turn adapter state
+        (Slack's slash reply lane) is not the opener's."""
+        adapter = self._intake_adapter_for(next_source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        event = pending_event if pending_event is not None else self._carry_over_event(
+            session_key, source, pending)  # ty: ignore[invalid-argument-type]  # a None key is a plain dict key
+        claim = getattr(type(adapter), "claim_follow_up_event", None)
+        with claim(adapter, event) if callable(claim) else contextlib.nullcontext(event) as claimed:
+            yield adapter, claimed
 
     def _follow_up_turn_scope(
         self, session_key: Optional[str], source: SessionSource, pending_event: Optional[MessageEvent], pending: str,
@@ -1393,6 +1412,9 @@ class GatewayBusySessionMixin:
             adapter = self._delivery_adapter_for(source)
             if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
                 text=steer_text, message_type=MessageType.TEXT, source=event.source,
+                # A slash command dict carries the invocation's reply context (Slack); a platform
+                # object such as a Discord interaction is no chat message, so the turn gets none.
+                raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, edit_revision=event.edit_revision,
             ), adapter, reply):

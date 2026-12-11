@@ -284,7 +284,10 @@ desktop install-and-chat smokes and the summary gates stay hard gates. A red
 planner or setup job a leg needs (`Install and update E2E / Expand
 combinations`, `Full CI pipeline / Python tests / e2e-upgrade-plan`,
 `termux-checks / Detect R2 credentials`) keeps its caller blocking: the tests
-never ran. Auto-waiving does not need the executed-coverage rule below; when no
+never ran. A job with job-level `continue-on-error: true` (install-e2e's
+`Prepare <os> leg inputs`, which every step of keeps green anyway) is best
+effort: the jobs that need it still run, so its red neither blocks nor needs a
+waiver. Auto-waiving does not need the executed-coverage rule below; when no
 leg of an OS passed, the report says `COVERAGE LOST` instead.
 
 `All release acceptance checks pass` writes the failure report to its job
@@ -478,7 +481,11 @@ commit: the release commit's tree with `tests/` (or each `--test-path` under
 it) taken from REF. Its only parent is the release commit, and it is pushed as
 `retest-<claim>-<k>`. REF must be on the default branch (merged, reviewed
 test code); a maintainer who reviewed an unmerged fix can pass
-`--allow-unmerged-test-ref` (`retry` and `test-overlay` both take it).
+`--allow-unmerged-test-ref` (`retry` and `test-overlay` both take it). A hand
+dispatch of `install-e2e.yml` with `commit` is refused in `Pick release tags`,
+before any job runs code from that checkout or saves a cache from it, unless the
+commit is on the default branch or a release or claim tag names it: only
+reviewed code can feed a release run.
 Admission accepts it only when it has that one parent and changes nothing
 outside `tests/`. The source test callers (`ci`, `nix`,
 `pm-bundle`, `termux-checks`, `windows-live`) then check out the overlay.

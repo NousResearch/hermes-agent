@@ -799,3 +799,40 @@ def test_prologue_names_a_subagent_run_through_the_writer_handle():
     agent.persistence.sessions.set_auto_title.assert_called_once_with(
         "sess-1", "Subagent: Audit the billing module", source=TitleSource.DERIVED)
     assert not agent._session_db.set_auto_title.called
+
+
+def test_store_prompt_false_keeps_a_marker_not_the_typed_payload():
+    """A veto with store_prompt false keeps a placeholder plus a marker.
+
+    The typed secret is not in the row the prologue persists, and the
+    replay /retry uses is the marker. Regression for #167907.
+    """
+    import json
+
+    from agent.turn_context import PRE_LLM_BLOCK_WITHHELD_PROMPT
+    from session_rules.turns import typed_prompt_content, withheld_prompt_text
+
+    secret = "pw-9f3c1a-secret"
+    typed = f"login password {secret}"
+    marker = "[redacted: the vetoing hook asked not to retain this payload]"
+    block = "not now"
+    agent = _FakeAgent()
+    stored: dict = {}
+    agent._persist_session = lambda messages, _history: stored.update(
+        messages=messages,
+    )
+    verdicts = [{
+        "action": "block",
+        "message": block,
+        "store_prompt": False,
+    }]
+    with patch("hermes_cli.lifecycle.invoke_hook", return_value=verdicts):
+        ctx = _build(agent, user_message=typed)
+    row = ctx.messages[ctx.current_turn_user_idx]
+    assert ctx.plugin_block_message == block
+    assert row["content"] == PRE_LLM_BLOCK_WITHHELD_PROMPT
+    assert withheld_prompt_text(row) == marker
+    assert secret not in json.dumps(row)
+    replay = typed_prompt_content(row["content"], row)
+    assert replay == marker and secret not in replay
+    assert secret not in json.dumps(stored["messages"])

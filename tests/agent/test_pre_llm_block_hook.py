@@ -170,6 +170,14 @@ def test_retry_and_undo_after_a_block_resubmit_the_typed_text(provider_url, tmp_
     ('{"action": "block", "message": "no"}', {"action": "block", "message": "no"}),
     ('{"decision": "block", "reason": "no"}', {"action": "block", "message": "no"}),
     ('{"context": "today is Friday"}', {"context": "today is Friday"}),
+    (
+        '{"action": "block", "message": "no", "store_prompt": false}',
+        {"action": "block", "message": "no", "store_prompt": False},
+    ),
+    (
+        '{"decision": "block", "reason": "no", "store_prompt": false}',
+        {"action": "block", "message": "no", "store_prompt": False},
+    ),
 ])
 def test_shell_hook_pre_llm_call_block_in_both_dialects(stdout, expected):
     assert shell_hooks._parse_response("pre_llm_call", stdout) == expected

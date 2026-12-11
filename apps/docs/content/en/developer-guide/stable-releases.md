@@ -518,7 +518,9 @@ the nightly rebuilds it when Stable has a newer version. Otherwise it resumes
 an unpublished claim or skips an already published build.
 
 After the sequencer verifies a stable advance, either publication workflow
-requests one Canary catch-up with the nightly build and smoke policy. It waits
+requests one Canary catch-up with the nightly build and smoke policy.
+If verification failed after the channels moved, a successful recovery requests
+the same check even when there's nothing left to publish. The check waits
 for any running Canary build, then compares the published stable version with
 the stable core of the live Canary. If Stable is ahead, the catch-up run
 tags whichever published commit contains the other. That can mean

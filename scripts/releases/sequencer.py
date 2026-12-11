@@ -680,26 +680,25 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
         # Every attempt, not one per version: a draft an abandoned attempt uploaded still has an owner.
         _reconcile_store(env, attempts, read_archive)
         _reconcile_linux(list(final.values()))
+    # Verification can fail after the last channel write. On recovery the plan
+    # is empty, but the published head still warrants an idempotent Canary check.
+    if env.get("GITHUB_OUTPUT") and (steps or final.get(head, {}).get("state") == "published"):
+        stable.emit({"check-canary": True}, env)
     log("Stable sequencer finished: " + (", ".join(
         f"{kind} {version}" for step in steps for kind, version in step.items()) or "nothing to do"))
     return steps
 
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> None:
-    from scripts.releases.stable import emit
-
     if argv is None:
         argv = sys.argv[1:]
     if argv:
         raise ValueError("The stable sequencer takes no positional arguments")
-    env = dict(os.environ if env is None else env)
     try:
-        steps = reconcile(env)
+        steps = reconcile(dict(os.environ if env is None else env))
     except Exception as exc:
         log_error(f"{type(exc).__name__}: {exc}", title="Stable sequencer failed")
         raise
-    if env.get("GITHUB_OUTPUT") and any("advance" in step or "finish" in step for step in steps):
-        emit({"stable-advanced": True}, env)
     print(json.dumps(steps, sort_keys=True))
 
 

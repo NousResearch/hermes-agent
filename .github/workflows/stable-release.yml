@@ -949,7 +949,7 @@ jobs:
     name: Stable release is green
     if: always()
     outputs:
-      stable-advanced: ${{ steps.sequencer.outputs.stable-advanced }}
+      check-canary: ${{ steps.sequencer.outputs.check-canary }}
     needs: [admit, ci, docker, acceptance, candidate-manifest, publication, publish-docker,
             publish-canary, windows-packaged, macos-packaged-arm64]
     # imagetools needs no BuildKit, but it reads the current builder's buildkitd.toml
@@ -1094,7 +1094,7 @@ jobs:
     needs: [admit, complete]
     if: >-
       !cancelled() && needs.admit.outputs.policy == 'stable' && needs.complete.result == 'success'
-      && needs.complete.outputs.stable-advanced == 'true'
+      && needs.complete.outputs.check-canary == 'true'
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions:
       actions: write

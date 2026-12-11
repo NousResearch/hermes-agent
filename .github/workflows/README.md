@@ -587,7 +587,8 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 
 - **Runs:** daily at 06:41 UTC, after stable advances, or by manual dispatch from the default branch.
 - **Stable catch-up:** both stable publishers dispatch with `catch_up=true` and
-  `require_green=false` after a verified advance. The tag job waits for any
+  `require_green=false` after a verified advance or a successful recovery that
+  finds the published head already in place. The tag job waits for any
   running Canary build, then compares the published versions. If Stable is
   ahead, it builds the later of the two published commits as a Canary, not
   the current tip of `main`. A catch-up skips pruning.

@@ -94,7 +94,7 @@ jobs:
           # Repository variable; 'true' commits the draft held for Publish now.
           MS_STORE_HOLD: ${{ vars.MS_STORE_HOLD }}
       - name: Request a Canary catch-up after stable publication
-        if: steps.sequencer.outputs.stable-advanced == 'true'
+        if: steps.sequencer.outputs.check-canary == 'true'
         continue-on-error: true
         run: gh workflow run canary-release.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" -f catch_up=true -f require_green=false
         env:

@@ -663,20 +663,20 @@ def test_publication_reconciler_has_every_recovery_trigger_and_shared_lock():
     assert not any(step.get("run", "").startswith("sleep ") for step in reconcile["steps"])
 
 
-def test_both_stable_publishers_request_catch_up_only_after_advancing():
+def test_both_stable_publishers_request_catch_up_only_on_the_sequencer_signal():
     controller = workflow("stable-release.yml")
     dispatch = controller["jobs"]["canary-catch-up"]
     reconcile = workflow("stable-release-publication.yml")["jobs"]["reconcile"]
     follow_up = next(step for step in reconcile["steps"] if "canary-release.yml" in step.get("run", ""))
-    for advanced in (True, False):
-        steps = {"sequencer": {"outputs": {"stable-advanced": "true"} if advanced else {}}}
-        output = controller["jobs"]["complete"]["outputs"]["stable-advanced"]
+    for requested in (True, False):
+        steps = {"sequencer": {"outputs": {"check-canary": "true"} if requested else {}}}
+        output = controller["jobs"]["complete"]["outputs"]["check-canary"]
         needs = {
-            "complete": {"result": "success", "outputs": {"stable-advanced": evaluate(output, {}, {}, steps=steps)}},
+            "complete": {"result": "success", "outputs": {"check-canary": evaluate(output, {}, {}, steps=steps)}},
             "admit": {"result": "success", "outputs": {"policy": "stable"}},
         }
-        assert gate(dispatch["if"], {}, needs) == advanced
-        assert gate(follow_up["if"], {}, {}, steps=steps) == advanced
+        assert gate(dispatch["if"], {}, needs) == requested
+        assert gate(follow_up["if"], {}, {}, steps=steps) == requested
         assert not gate(dispatch["if"], {}, needs, cancelled=True)
         for policy in ("canary", "commit"):
             needs["admit"]["outputs"]["policy"] = policy

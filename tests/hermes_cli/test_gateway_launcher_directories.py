@@ -1,4 +1,4 @@
-"""Launcher directories root makes for another account's service (``gateway_service_owner.open_launcher_dirs``):
+"""Launcher directories root makes for another account's service (``gateway_service_writes.open_launcher_dirs``):
 created closed and opened on a verified descriptor; an existing one the account cannot enter is refused
 with the chmod for the class that applies."""
 
@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from hermes_cli import gateway_service_owner as gso
+from hermes_cli import gateway_service_writes
 
 pytestmark = pytest.mark.platforms("linux")  # ownership and search bits are POSIX
 
@@ -41,12 +41,12 @@ def test_the_refusal_names_the_chmod_that_lets_the_account_enter(tmp_path, monke
                         if name == "svc" else real_getpwnam(name))
 
     with pytest.raises(RuntimeError) as refused:
-        gso.open_launcher_dirs(real, real / ".hermes" / "bin", (uid, "svc"))
+        gateway_service_writes.open_launcher_dirs(real, real / ".hermes" / "bin", (uid, "svc"))
     (command,) = [part for part in str(refused.value).split("`") if part.startswith("chmod ")]
     assert shlex.split(command)[1] == f"{who}+x"
     subprocess.run(shlex.split(command), check=True)
 
-    gso.open_launcher_dirs(real, real / ".hermes", (uid, "svc"))  # the retry's check passes (nothing to make)
+    gateway_service_writes.open_launcher_dirs(real, real / ".hermes", (uid, "svc"))  # the retry's check passes (nothing to make)
     assert stat_mode(real / ".hermes") == mode | {"u": 0o100, "g": 0o010, "o": 0o001}[who]
 
 
@@ -74,12 +74,12 @@ def test_a_launcher_directory_changed_after_its_mkdir_is_not_opened_up(tmp_path,
         return info
 
     view = {n: getattr(os, n) for n in dir(os) if not n.startswith("__")}
-    monkeypatch.setattr(gso, "os", SimpleNamespace(**{**view, "lstat": lstat}))
+    monkeypatch.setattr(gateway_service_writes, "os", SimpleNamespace(**{**view, "lstat": lstat}))
     monkeypatch.setattr("pwd.getpwnam", lambda name: SimpleNamespace(pw_name=name, pw_uid=os.geteuid() + 1,
                                                                      pw_gid=0o7654321))
 
     with pytest.raises((RuntimeError, OSError)):
-        gso.open_launcher_dirs(real, target / "bin", (os.geteuid() + 1, "svc"))
+        gateway_service_writes.open_launcher_dirs(real, target / "bin", (os.geteuid() + 1, "svc"))
 
     assert not (target / "bin").exists()
     assert target.stat().st_mode & 0o777 != 0o755  # (for the link: the moved directory it names)
@@ -102,7 +102,7 @@ def test_launcher_route_is_walked_as_the_kernel_resolves_it(monkeypatch, tmp_pat
                     .get(which, "writable/nested"))
     root = link / ".." / "safe" if which == "dotdot-after-link-in-input" else link
 
-    checked = gso.launcher_root(root, owner)
+    checked = gateway_service_writes.launcher_root(root, owner)
 
     assert (checked is None) is (which != "relative-safe")
     if checked is not None:

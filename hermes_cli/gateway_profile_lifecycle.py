@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
-from hermes_cli import gateway_service_owner
+from hermes_cli import gateway_service_owner, gateway_service_writes
 from hermes_cli.profiles import parked_marker_path, profile_is_parked, profile_is_standalone, profiles_to_serve
 
 
@@ -73,8 +73,8 @@ def _planned_stop_note() -> str:
     from hermes_cli import gateway as gw
     from hermes_cli.gateway_systemd_unit_text import repair_command
 
-    account = gateway_service_owner.write_account_here()
-    command = None if not account or account == gateway_service_owner.UNKNOWN_ACCOUNT or account.isdigit() else (
+    account = gateway_service_writes.write_account_here()
+    command = None if not account or account == gateway_service_writes.UNKNOWN_ACCOUNT or account.isdigit() else (
         repair_command(gw.get_systemd_unit_path(system=True), "install", "--system", "--force", "--run-as-user", account))
     hook = (f"`{command}` adds it" if command
             else "reinstalling it with `--system --force --run-as-user <account>` from its home adds it")
@@ -84,7 +84,7 @@ def _planned_stop_note() -> str:
 
 def mark_planned_stop(pid: int | None = None) -> None:
     """Best-effort planned-stop marker for ``pid`` (default: the recorded gateway PID)."""
-    if gateway_service_owner.skips_write("the planned-stop marker", _planned_stop_note()):
+    if gateway_service_writes.skips_write("the planned-stop marker", _planned_stop_note()):
         return
     try:
         from gateway.status import get_running_pid, write_planned_stop_marker
@@ -169,7 +169,7 @@ def restart_all_verb_scope(owner):
     """
     from gateway.restart_notice import write_planned_restart_marker
     with host_scope_for_all_verb(owner):
-        yield lambda: gateway_service_owner.skips_write(
+        yield lambda: gateway_service_writes.skips_write(
             "the restart notice marker", "There is no safe manual equivalent: {account}'s gateway starts "
             "without its online notice to home channels.") or write_planned_restart_marker()
 

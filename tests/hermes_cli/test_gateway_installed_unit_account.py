@@ -10,6 +10,7 @@ import pytest
 
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_service_owner as gso
+from hermes_cli import gateway_service_writes
 from hermes_cli import gateway_systemd_unit_text as unit_text
 
 pytestmark = pytest.mark.platforms("linux")  # system units are Linux-only
@@ -277,7 +278,7 @@ def test_a_default_named_unit_that_is_not_the_selected_one_gets_no_repair_comman
     other.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
     assert gw.get_systemd_unit_path(system=True) != other
 
-    assert gso.refuse_unknown_unit_account(other)
+    assert gateway_service_writes.refuse_unknown_unit_account(other)
 
     out = capsys.readouterr().out
     assert "sudo" not in out and "Select this unit's original home" in out
@@ -289,7 +290,7 @@ def test_repair_command_selects_the_refused_unit_after_sudo_clears_home(tmp_path
     monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", tmp_path)
     unit = gw.get_systemd_unit_path(system=True)
     unit.write_text('[Service]\nUser="daemon"\n', encoding="utf-8")
-    assert gso.refuse_unknown_unit_account(unit)
+    assert gateway_service_writes.refuse_unknown_unit_account(unit)
     command = shlex.split(capsys.readouterr().out.split("\n  sudo ", 1)[1])
 
     monkeypatch.delenv("HERMES_HOME")  # default sudo environment, before applying any explicit assignment

@@ -1,0 +1,119 @@
+"""``hermes gateway`` commands keep working when the process holds the previous release's owner module.
+
+The gateway parser imports ``gateway_service_owner`` (through ``gateway_setup_service``) before
+``hermes_cli.gateway``. A checkout that moves between the two leaves the previous release's owner loaded
+while the command imports the new ``hermes_cli.gateway``. Each case binds an owner holding only the names
+0eede3c076 defines in its place and runs the command.
+"""
+
+from __future__ import annotations
+
+import argparse
+from contextvars import ContextVar
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import types
+
+import pytest
+
+import hermes_cli
+from hermes_cli import gateway as gw
+from hermes_cli import gateway_profile_lifecycle as lifecycle
+from hermes_cli import gateway_service_owner as owner
+from tests.gateway.test_control_resolve_previous_release import PREVIOUS_OWNER
+
+pytestmark = pytest.mark.platforms("linux")
+
+
+def _hold_previous_owner(monkeypatch, **behaviour) -> types.ModuleType:
+    legacy = types.ModuleType(owner.__name__)
+    for name in PREVIOUS_OWNER:
+        if hasattr(owner, name):
+            setattr(legacy, name, getattr(owner, name))
+    for name, value in behaviour.items():
+        setattr(legacy, name, value)
+    monkeypatch.setitem(sys.modules, owner.__name__, legacy)
+    monkeypatch.setattr(hermes_cli, "gateway_service_owner", legacy)
+    for module in (gw, lifecycle):  # imported after the checkout moved, bound to what the process holds
+        monkeypatch.setattr(module, "gateway_service_owner", legacy)
+    return legacy
+
+
+def _run(tmp_path, monkeypatch, capsys, argv, previous_owner):
+    """``hermes gateway <argv>`` for an installed user service, dispatched as the parser does; the owner is
+    swapped after parsing, as a checkout moving at that point leaves it. Returns (exit code, output)."""
+    from hermes_cli.main import cmd_gateway
+    from hermes_cli.subcommands.gateway import build_gateway_parser
+
+    unit = tmp_path / "user.service"
+    home = tmp_path / "home"
+    home.mkdir(parents=True)
+    unit.write_text("[Service]\nType=simple\nExecStart=/usr/bin/true\n", encoding="utf-8")
+    (home / "gateway.pid").write_text("4242", encoding="utf-8")  # stale: no such gateway runs
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    for name, value in {"has_legacy_hermes_units": lambda: False, "has_conflicting_systemd_units": lambda: False,
+                        "get_systemd_unit_path": lambda **k: unit, "_ensure_user_systemd_env": lambda: None,
+                        "systemd_unit_is_current": lambda **k: True, "_ensure_linger_enabled": lambda: None,
+                        "_service_backend": lambda: "systemd", "_service_mgmt_blocked": lambda: False,
+                        "_is_service_installed": lambda: True, "find_gateway_pids": lambda *a, **k: [],
+                        "_wait_for_systemd_service_restart": lambda **k: True,
+                        "_read_systemd_unit_properties": lambda *a, **k: {"MainPID": "0", "ActiveState": "inactive"},
+                        "_run_systemctl": lambda args, **k: subprocess.CompletedProcess(args, 0, "", "")}.items():
+        monkeypatch.setattr(gw, name, value, raising=False)
+    parser = argparse.ArgumentParser()
+    build_gateway_parser(parser.add_subparsers(), cmd_gateway=cmd_gateway, cmd_proxy=print,
+                         cmd_gateway_enroll=print)
+    args = parser.parse_args(["gateway", *argv])
+    if previous_owner:
+        _hold_previous_owner(monkeypatch)
+    try:
+        args.func(args)
+        code = 0
+    except SystemExit as exc:
+        code = exc.code or 0
+    return code, capsys.readouterr().out.replace(str(tmp_path), "<tmp>")
+
+
+@pytest.mark.parametrize("argv", [["install"], ["start"], ["stop"], ["restart"], ["status"]], ids=" ".join)
+def test_user_service_verbs_with_the_previous_owner_held(tmp_path, capsys, argv):
+    """Each verb gives the exit code and output it gives with every module current."""
+    runs = []
+    for previous_owner in (False, True):
+        shutil.rmtree(tmp_path / "run", ignore_errors=True)  # the same home: unit names derive from it
+        with pytest.MonkeyPatch.context() as patch:
+            runs.append(_run(tmp_path / "run", patch, capsys, argv, previous_owner))
+    current, held = runs
+
+    assert held == current
+    assert current[0] == 0, current[1]
+
+
+@pytest.mark.parametrize("account", [None, "svc"], ids=["own-home", "adopted-foreign"])
+def test_skipped_writes_read_an_operation_opened_by_the_previous_owner(tmp_path, monkeypatch, capsys, account):
+    """The previous owner's operation records adopted homes' accounts in ``foreign_homes`` and keeps no
+    printed notes: a write in such a home is still skipped, with its note printed once."""
+    home = (tmp_path / "svc-home").resolve()
+    home.mkdir()
+    (home / "gateway.pid").write_text("4242", encoding="utf-8")
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    from hermes_cli import gateway_service_writes as writes
+
+    operation: ContextVar[types.SimpleNamespace | None] = ContextVar("gateway_service_operation", default=None)
+    operation.set(types.SimpleNamespace(foreign_homes={home: account} if account else {}))
+
+    def foreign_service_home_account(h):  # 0eede3c076's lookup, verbatim
+        op = operation.get()
+        return op.foreign_homes.get(Path(h).resolve()) if op else None
+
+    _hold_previous_owner(monkeypatch, _operation=operation, foreign_service_home_account=foreign_service_home_account)
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, cleanup_stale=True: None)
+
+    skipped = [writes.skips_write("the planned-stop marker", "Run it as {account}.") for _ in range(2)]
+    writes.running_gateway_pid()
+
+    assert skipped == [bool(account)] * 2
+    out = capsys.readouterr().out
+    assert out.count("Not writing the planned-stop marker") == (1 if account else 0)
+    assert ("Not writing the stale gateway.pid removal" in out) is bool(account)

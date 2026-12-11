@@ -15,9 +15,6 @@ from __future__ import annotations
 
 import os
 import plistlib
-import re
-import shlex
-import stat
 import sys
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -27,7 +24,8 @@ from xml.parsers.expat import ExpatError
 
 # Top-level: the update's post-swap gateway resume must not import from the replaced tree.
 from hermes_cli.gateway_launcher_viability import refuse_unbootable_launcher_write
-from hermes_cli.gateway_systemd_unit_text import installed_unit_account, repair_command_prefix, unit_service_user
+from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT, refuse_unknown_unit_account
+from hermes_cli.gateway_systemd_unit_text import installed_unit_account
 
 
 def pinned_home(definition_path: Path) -> str | None:
@@ -252,9 +250,6 @@ def _home_key(home: str | Path) -> str:
     return os.path.normpath(os.path.expanduser(os.path.expandvars(str(home))))
 
 
-UNKNOWN_ACCOUNT = "the unit's account"  # systemd gave no usable account: never a name to run as
-
-
 def _unit_account(shown: dict[str, str], own_home: bool) -> str | None:
     """The account a system unit's home belongs to, None when it is this process's: the uid systemd runs
     the unit as (*shown*: drop-ins included; an empty ``User=`` is root) is this one. Without that
@@ -269,145 +264,6 @@ def _unit_account(shown: dict[str, str], own_home: bool) -> str | None:
     except KeyError:
         return user
     return None if uid == os.geteuid() else user or "root"  # windows-footgun: ok — systemd only
-
-
-def write_account_here() -> str | None:
-    """``foreign_service_home_account`` for the process home."""
-    return foreign_service_home_account(os.environ.get("HERMES_HOME", ""))
-
-
-def skips_write(what: str, instead: str, command: tuple[str, ...] = ()) -> bool:
-    """True, after one note, when this process must not write *what* here. The note says *instead*
-    (``{account}`` filled in) and, for a known account, the *command* to run as it."""
-    operation = _operation.get()
-    if operation is None or (account := write_account_here()) is None:
-        return False
-    if what not in operation.noted:
-        operation.noted.add(what)
-        who = f"#{account}" if account.isdigit() else account  # sudo -u reads a bare number as a name
-        run = (f" To do it now, run `{shlex.join(('sudo', '-u', who, '--', *command))}`."
-               if command and account != UNKNOWN_ACCOUNT else "")
-        print(f"  ⚠ Not writing {what} in {os.environ['HERMES_HOME']}, the service home of {account}. "
-              + instead.format(account=account) + run)
-    return True
-
-
-def running_gateway_pid() -> int | None:
-    """``gateway.status.get_running_pid()``, leaving a stale ``gateway.pid`` where ``skips_write``."""
-    from gateway import status
-    from hermes_constants import get_process_hermes_home
-    if write_account_here() is None:
-        return status.get_running_pid()
-    pid = status.get_running_pid(cleanup_stale=False)
-    if pid is None and (get_process_hermes_home() / "gateway.pid").exists():
-        skips_write("the stale gateway.pid removal", "No step needed: {account}'s gateway replaces it when "
-                    "it starts.", ("rm", "--", str(get_process_hermes_home() / "gateway.pid")))
-    return pid
-
-
-def refuse_unconfirmed_stop(service: str) -> None:
-    """Exit 1 for a failed or timed-out stop where ``skips_write``: no manual stop writes there."""
-    if (account := write_account_here()) is not None:
-        print(f"✗ {service} did not confirm the stop, and its gateway runs as {account}. There is no safe "
-              f"manual stop from here; left to systemd. Check `systemctl status {service}` and retry the stop.")
-        sys.exit(1)
-
-
-def launcher_root(root: Path, owner: tuple[int, str] | None) -> tuple[Path, Path] | None:
-    """The real checkout and real ``.hermes/bin`` to publish *root*'s launchers into, or None when
-    *owner* ``(uid, name)``, another account, can change the route to either (``_checked_route``)."""
-    if owner is None or owner[0] == os.geteuid():  # windows-footgun: ok — owner is set for systemd units only
-        return root.resolve(), (root / ".hermes" / "bin").resolve()
-    import pwd  # windows-footgun: ok — system units are Linux systemd only
-    groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
-    if (real := _checked_route(root, groups, create=False)) is None:
-        return None
-    out = _checked_route(real / ".hermes" / "bin", groups, create=True)
-    return (real, out) if out is not None else None
-
-
-def open_launcher_dirs(real: Path, out: Path, owner: tuple[int, str]) -> None:
-    """Make ``<real>/.hermes`` and *out* for *owner* ``(uid, name)``'s service to reach its launcher while
-    they stay this process's. A missing one is created 0700 (a umask can only narrow that, so it is never
-    group- or other-writable), opened without following links, checked to be the directory just made and
-    this process's, and set to 0755 on that descriptor. An existing one is never changed: when the
-    account cannot search it, RuntimeError names the chmod for the class (owner, group, other) that
-    applies to the account."""
-    import pwd  # windows-footgun: ok — system units are Linux systemd only
-    groups = set(os.getgrouplist(owner[1], pwd.getpwnam(owner[1]).pw_gid))  # windows-footgun: ok
-    for path in dict.fromkeys((real / ".hermes", out)):
-        try:
-            os.mkdir(path, 0o700)
-        except FileExistsError:
-            info = path.stat()
-            search, who = ((0o100, "u") if info.st_uid == owner[0] else (0o010, "g") if info.st_gid in groups
-                           else (0o001, "o"))
-            if not info.st_mode & search:
-                raise RuntimeError(f"Not publishing the gateway launcher: {owner[1]} cannot enter {path} "
-                                   f"(mode {stat.S_IMODE(info.st_mode):o}). Allow it "
-                                   f"(`{shlex.join(('chmod', who + '+x', str(path)))}`), then retry.") from None
-            continue
-        made = os.lstat(path)
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            info = os.fstat(fd)
-            if ((info.st_dev, info.st_ino) != (made.st_dev, made.st_ino) or info.st_uid != os.geteuid()  # windows-footgun: ok
-                    or stat.S_IMODE(info.st_mode) & 0o077):
-                raise RuntimeError(f"Not publishing the gateway launcher: {path} changed while it was created.")
-            os.fchmod(fd, 0o755)
-        finally:
-            os.close(fd)
-
-
-def _checked_route(path: Path, groups: set[int], *, create: bool) -> Path | None:
-    """*path*'s real path, walked as the kernel does (one component at a time, a link's target spliced in,
-    ``..`` taken from the directory reached), or None when an entry on the way is not root's or this
-    process's, or a directory the account in *groups* can write. Sticky protects only a passed-through
-    entry, never the directory where (with *create*) the missing rest would be made."""
-    def changeable(entry: Path, creates_in: bool) -> bool:
-        info = os.lstat(entry)
-        writable = not stat.S_ISLNK(info.st_mode) and info.st_mode & (0o002 | (0o020 if info.st_gid in groups else 0))
-        return info.st_uid not in (0, os.geteuid()) or bool(writable and (creates_in or not info.st_mode & stat.S_ISVTX))  # windows-footgun: ok
-
-    raw = path if path.is_absolute() else Path.cwd() / path  # pathlib keeps ``..``; only ``.`` and ``//`` go
-    current, pending, hops = Path("/"), list(raw.parts[1:]), 0
-    if changeable(current, False):
-        return None
-    while pending:
-        if (name := pending.pop(0)) == "..":
-            current = current.parent  # *current* is a real directory: its parent is the kernel's ``..``
-            continue
-        if not os.path.lexists(entry := current / name):
-            if not create or ".." in pending:
-                return None
-            return None if changeable(current, True) else entry.joinpath(*pending)
-        if changeable(entry, False) or hops > 40:
-            return None
-        if entry.is_symlink():
-            hops, target = hops + 1, Path(os.readlink(entry))
-            pending[:0] = target.parts[1:] if target.is_absolute() else target.parts
-            current = Path("/") if target.is_absolute() else current
-        elif pending and not entry.is_dir():
-            return None
-        else:
-            current = entry
-    return None if create and changeable(current, True) else current
-
-
-def keep_account_launcher(root: Path, account: str) -> None:
-    """Name the command publishing *root*'s launcher as *account*; RuntimeError if it has none yet."""
-    from hermes_cli._launchers import _store_python, store_root
-    local = root / ".hermes" / "bin"
-    # The store the tree records, under the service's HERMES_HOME (the caller binds it), never this
-    # process's HERMES_RUNTIME_DIR.
-    python = _store_python(store_root(root, honor_runtime_override=False)) or "python3"
-    command = shlex.join(("sudo", "-u", account, "--", str(python), "-I",
-                          str(root / "hermes_cli" / "_launchers.py"), str(local)))
-    if not (local / "hermes").exists():
-        raise RuntimeError(f"Not publishing the gateway launcher into {local}, which {account} can change. "
-                           f"Run `{command}`, then retry.")
-    print(f"  ⚠ Not refreshing the gateway launcher in {local}, which {account} can change. "
-          f"To refresh it, run `{command}`.")
 
 
 def adopted_foreign_service_account() -> str | None:
@@ -447,32 +303,6 @@ def reads_local_config_only(home: str | Path, uid: int | None) -> bool:
     if uid is None or uid == os.geteuid():  # windows-footgun: ok — systemd only
         return False
     return not (judged and uid == _installed_unit_uid())
-
-
-def refuse_unknown_unit_account(unit_path: Path) -> bool:
-    """True, with the repair command, when the installed unit's account cannot be read
-    (``unit_service_user``): it is not rewritten for any guessed account."""
-    readable, hint = unit_service_user(unit_path)
-    if readable:
-        return False
-    named = hint if hint and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_.-]*\$?", hint) else None
-    prefix = repair_command_prefix(unit_path)
-    if prefix is None:
-        print(f"✗ Not rewriting {unit_path}: unknown service account. Select this unit's original home "
-              "before reinstalling with --system --force --run-as-user <account>.")
-        return True
-    print(f"✗ Not rewriting {unit_path}: its [Service] User= or DynamicUser= could not be read, so the "
-          "account it runs as is "
-          f"unknown. Fix that line, or reinstall the unit for its account:\n  {prefix} hermes gateway install "
-          f"--system --force --run-as-user {shlex.quote(named) if named else '<account>'}")
-    return True
-
-
-def require_known_unit_account(unit_path: Path, system: bool) -> None:
-    """Exit 1 (``refuse_unknown_unit_account``) before an install repairs, enables or reports success for
-    an existing system unit whose account is unknown."""
-    if system and refuse_unknown_unit_account(unit_path):
-        sys.exit(1)
 
 
 def _installed_unit_uid() -> int | None:

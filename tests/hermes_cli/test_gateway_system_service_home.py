@@ -21,6 +21,7 @@ import pytest
 import hermes_constants
 from hermes_cli import gateway as gw
 from hermes_cli import gateway_service_owner as gso
+from hermes_cli import gateway_service_writes
 from hermes_cli.gateway_systemd_unit_text import unit_service_user
 from hermes_cli.subcommands.gateway import build_gateway_parser
 
@@ -1077,9 +1078,9 @@ def test_launcher_route_check_follows_a_link_to_its_target_route(service_account
     (protected / "repo").symlink_to(owned / "repo")
     monkeypatch.setattr(pwd, "getpwnam", lambda name: SimpleNamespace(pw_uid=os.geteuid() + 1, pw_gid=0o7654321))
 
-    assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER)) is None
+    assert gateway_service_writes.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER)) is None
     owned.chmod(0o755)
-    assert gso.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER))[0] == (owned / "repo").resolve()
+    assert gateway_service_writes.launcher_root(protected / "repo", (os.geteuid() + 1, SERVICE_USER))[0] == (owned / "repo").resolve()
 
 
 @pytest.mark.parametrize("which", ["sticky-output-dir", "sticky-parent-missing-child", "sticky-parent-existing-child",
@@ -1106,7 +1107,7 @@ def test_launcher_output_directory_permissions(service_account, monkeypatch, tmp
     account = pwd.getpwnam(SERVICE_USER)
 
     refused = which in ("sticky-output-dir", "sticky-parent-missing-child", "account-group-writable")
-    assert (gso.launcher_root(repo, (account.pw_uid, SERVICE_USER)) is None) is refused
+    assert (gateway_service_writes.launcher_root(repo, (account.pw_uid, SERVICE_USER)) is None) is refused
     assert chowns == []
 
 
@@ -1295,10 +1296,10 @@ def test_a_second_look_at_a_moved_home_keeps_the_refusal(service_account, monkey
         assert gso.foreign_service_home_account(alias) is None
         alias.unlink()
         alias.symlink_to(service_account.target_home)
-        assert gso.foreign_service_home_account(alias) == gso.UNKNOWN_ACCOUNT
+        assert gso.foreign_service_home_account(alias) == gateway_service_writes.UNKNOWN_ACCOUNT
         gso.note_adopted_system_home(str(alias))
-        assert gso.foreign_service_home_account(alias) == gso.UNKNOWN_ACCOUNT
-        assert gso.foreign_service_home_account(service_account.target_home) == gso.UNKNOWN_ACCOUNT
+        assert gso.foreign_service_home_account(alias) == gateway_service_writes.UNKNOWN_ACCOUNT
+        assert gso.foreign_service_home_account(service_account.target_home) == gateway_service_writes.UNKNOWN_ACCOUNT
 
 
 def test_systemd_is_asked_once_per_unit_in_an_operation(service_account, monkeypatch):
@@ -1381,7 +1382,7 @@ def test_stop_preflight_and_adoption_share_the_home_decision(service_account, mo
 
     marker = status._PLANNED_STOP_MARKER_FILENAME
     assert seen == [None]
-    assert after_move == ([gso.UNKNOWN_ACCOUNT] if move else [])
+    assert after_move == ([gateway_service_writes.UNKNOWN_ACCOUNT] if move else [])
     assert 'service stopped' in capsys.readouterr().out
     assert (service_account.caller_home / marker).is_file() is not move
     assert not (service_account.target_home / marker).exists()
@@ -1403,7 +1404,7 @@ def test_unit_comparison_reads_the_watchdog_as_the_account_systemd_runs_it_as(
     original = gw.load_gateway_config
     hits, watchdogs = [], []
     def load():
-        hits.append((hermes_constants.get_hermes_home(), gso.write_account_here()))
+        hits.append((hermes_constants.get_hermes_home(), gateway_service_writes.write_account_here()))
         return original()
     watchdog = gw._systemd_watchdog_seconds
     def observe(home, uid):
@@ -1839,7 +1840,7 @@ def test_a_new_launcher_directory_is_never_group_or_other_writable(service_accou
 
     # Only the guard module's view of os: the test runner and the launcher writer keep the real one.
     view = {n: getattr(os, n) for n in dir(os) if not n.startswith("__")}
-    monkeypatch.setattr(gso, "os", SimpleNamespace(**{**view, "mkdir": mkdir, "chmod": chmod}))
+    monkeypatch.setattr(gateway_service_writes, "os", SimpleNamespace(**{**view, "mkdir": mkdir, "chmod": chmod}))
     old = os.umask(umask)
     try:
         _install(False)

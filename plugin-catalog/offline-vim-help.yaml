@@ -1,7 +1,7 @@
 name: offline-vim-help
 title: Offline Vim Help
 repo: https://github.com/nftpoetrist/hermes-offline-vim-help
-sha: d5e15fad1a2dfe2006cf80c2615b2776d8d0550b
+sha: a0a527ab5b535ea987e4b42a518232fbfe205aa5
 description: "Lets the agent search and read the Vim help on this machine without internet access: Vim's or Neovim's own reference manual, the doc folders of installed plugins, and translations such as vimdoc-ja, so answers match the versions the user has. vim_help_list lists the help found under plugins.entries.offline-vim-help.settings.paths (help folders, tags files, or folders such as ~/.vim searched for doc folders), vim_help_search matches tags exactly as :help does, best match first ('nu', :s, CTRL-W, i_CTRL-R, expand(), buf* and Vim patterns; a trailing @ja picks the language), or searches the help text for words, and vim_help_read opens an entry where :help {tag} lands, with its section and |links|, in parts. Tag matching ports Vim's help.c and tag.c, and its rankings equal Vim 9.1's on 17,733 queries; a doc folder without a tags file gets its tags as :helptags makes them. Standard library only. Not affiliated with the Vim or Neovim projects. Disclosure — reads only the help folders you configure and the files their tags files name (an absolute name, .., a hidden part or a backslash is refused); folders are listed to find help; does not run Vim or :helptags and writes nothing, keeps nothing between calls, makes no network calls, needs no credentials and runs no commands. Help text is returned as its authors wrote it."
 maintainer: nftpoetrist
 tier: community

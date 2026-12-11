@@ -4,12 +4,14 @@ Split out of ``gateway/run_notifications.py``. Every ledger op opens ``state.db`
 ``_DB_LOCK`` and waits out its 10 s busy timeout, so on the event loop a busy ``state.db`` freezes
 every adapter heartbeat. Ops run on a daemon pool that keeps each caller's context, so the profile
 scope that picked this ledger's ``state.db`` follows the hop, and an op wedged behind a held SQLite
-lock cannot hold process exit open (the ledger already survives a crash mid-op: leases expire).
+lock (#160366) cannot hold process exit open (the ledger already survives a crash mid-op: leases
+expire).
 
-A submitted op is never abandoned: on a cancel the caller waits for it to land and settles what it
-claimed before re-raising, so a cancelled delivery cannot leave a row claimed until its lease ends.
-That wait is bounded: an op stuck behind a held SQLite lock (#160366) must not hold a cancelled
-caller, and so gateway shutdown, forever. A claim that lands after the bound is deferred when it does.
+A cancelled caller never leaves a row claimed. A claim hands its cleanup to the worker that makes it:
+whenever the claim lands, a cancelled caller's row is deferred (refunding the attempt: nothing was
+delivered). A settle on the way out of a cancel is waited for at most ``CANCEL_LAND_TIMEOUT_S`` and
+then finishes on the pool. Shutdown counts every op still on the pool through :func:`quiesce` and
+keeps ``state.db`` open while one runs.
 """
 
 from __future__ import annotations
@@ -28,34 +30,64 @@ logger = logging.getLogger("gateway.run")
 Settle = Callable[[str, str, str], None]
 
 _POOL = DaemonThreadPoolExecutor(max_workers=4, thread_name_prefix="delegation-ledger")
+# One thread for the best-effort orphan sweep, which runs one at a time.
+_SWEEP_POOL = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="orphan-sweep")
+_inflight = 0
+_inflight_changed = threading.Condition()
 
-
-def _submit(fn: Callable[[], Any]) -> asyncio.Future:
-    """Run ``fn`` on the ledger pool in the caller's context."""
-    return asyncio.wrap_future(_POOL.submit(fn))
-
-# How long a cancelled caller waits for its in-flight ledger op before leaving it to finish alone.
+# How long a cancelled caller waits for its in-flight settle before leaving it to finish alone.
 CANCEL_LAND_TIMEOUT_S = 5.0
 # How long a watcher tick waits for the orphan sweep or the batch in delivery before draining on.
 WATCHER_WAIT_S = 1.0
-_NOT_LANDED = object()
 
 
-async def _landed(future: asyncio.Future) -> Any:
-    """The result of a worker op the caller was cancelled out of, once it lands; None if it raised,
-    ``_NOT_LANDED`` if it is still running after ``CANCEL_LAND_TIMEOUT_S``."""
+def _counted(fn: Callable[[], Any]) -> Callable[[], Any]:
+    """Wrap a pool op so :func:`quiesce` sees it from submission until it returns."""
+    global _inflight
+    with _inflight_changed:
+        _inflight += 1
+
+    def run() -> Any:
+        global _inflight
+        try:
+            return fn()
+        finally:
+            with _inflight_changed:
+                _inflight -= 1
+                _inflight_changed.notify_all()
+    return run
+
+
+def _submit_op(fn: Callable[[], Any], pool: DaemonThreadPoolExecutor = _POOL):
+    """Run ``fn`` on a ledger pool in the caller's context; the concurrent future."""
+    return pool.submit(_counted(fn))
+
+
+def _submit(fn: Callable[[], Any]) -> asyncio.Future:
+    return asyncio.wrap_future(_submit_op(fn))
+
+
+def quiesce(timeout: float) -> int:
+    """Wait up to ``timeout`` seconds for every submitted ledger op (claims, settles, late defers,
+    the orphan sweep) to return; the number still running. Shutdown calls this before it closes
+    ``state.db``: these ops write through the profile's shared store writer."""
+    with _inflight_changed:
+        _inflight_changed.wait_for(lambda: _inflight == 0, timeout=max(0.0, timeout))
+        return _inflight
+
+
+async def _landed(future: asyncio.Future) -> None:
+    """Wait for a settle the caller was cancelled out of, for at most ``CANCEL_LAND_TIMEOUT_S``."""
     try:
-        return await asyncio.wait_for(asyncio.shield(future), CANCEL_LAND_TIMEOUT_S)
+        await asyncio.wait_for(asyncio.shield(future), CANCEL_LAND_TIMEOUT_S)
     except TimeoutError:
-        logger.warning("Ledger op still running %.0fs after its caller was cancelled; not waiting for it",
+        logger.warning("Ledger settle still running %.0fs after its caller was cancelled; not waiting for it",
                        CANCEL_LAND_TIMEOUT_S)
-        return _NOT_LANDED
     except asyncio.CancelledError:
         raise
-    # health: allow BLE001 -- the cancelled caller only needs to know whether the op claimed a row
+    # health: allow BLE001 -- the cancelled caller is already unwinding; the op logs its own failure
     except Exception:
-        logger.debug("Ledger op failed after its caller was cancelled", exc_info=True)
-        return None
+        logger.debug("Ledger settle failed after its caller was cancelled", exc_info=True)
 
 
 async def settle_claims(settle: Settle, ops: Iterable[tuple[str, str, str]]) -> None:
@@ -77,59 +109,47 @@ async def settle_claims(settle: Settle, ops: Iterable[tuple[str, str, str]]) -> 
         raise
 
 
-async def claim(settle: Settle, fn: Callable[[], Any], delegation_id: str, claim_id: str = "") -> Any:
-    """Run one ledger claim off the loop and return its result. Truthy means claimed; the claim id is
-    ``claim_id``, else the result itself. A cancel while it runs defers a row it claimed (refunding the
-    attempt: nothing was delivered), then re-raises."""
-    late = _LateClaim(settle, delegation_id, claim_id)
+async def claim(settle: Settle, fn: Callable[[], Optional[str]], delegation_id: str) -> Optional[str]:
+    """Run one ledger claim off the loop: ``fn`` returns the claim id it holds, or None. A cancel while
+    it runs re-raises at once and leaves the claim to its worker, which defers it when it lands."""
+    late = _LateClaim(settle, delegation_id)
     future = _submit(lambda: late.landed(fn()))
     try:
         return await asyncio.shield(future)
     except asyncio.CancelledError:
-        try:
-            result = await _landed(future)
-        except asyncio.CancelledError:
-            result = _NOT_LANDED
-        if result is _NOT_LANDED:
-            # Stop waiting: the worker defers the claim itself when it lands, on its own thread and in
-            # this caller's profile scope, so the defer needs no surviving event loop.
-            late.give_up()
-        elif result:
-            await settle_claims(settle, [("defer", delegation_id, claim_id or str(result))])
+        late.give_up()
         raise
 
 
 class _LateClaim:
-    """Hands a claim that lands after its cancelled caller stopped waiting to the worker that made
-    it: whichever of ``landed`` and ``give_up`` runs second defers the row, exactly once."""
+    """Hands a claim whose caller was cancelled to the worker that makes it: whichever of ``landed``
+    and ``give_up`` runs second defers the row, exactly once, in the caller's profile scope."""
 
-    def __init__(self, settle: Settle, delegation_id: str, claim_id: str):
-        self._settle, self._delegation_id, self._claim_id = settle, delegation_id, claim_id
+    def __init__(self, settle: Settle, delegation_id: str):
+        self._settle, self._delegation_id = settle, delegation_id
         self._lock = threading.Lock()
-        self._result: Any = None
+        self._claim_id: Optional[str] = None
         self._landed = self._gave_up = self._deferred = False
 
-    def landed(self, result: Any) -> Any:
+    def landed(self, claim_id: Optional[str]) -> Optional[str]:
         """Called on the worker thread with the claim's result; defers it if the caller gave up."""
         with self._lock:
-            self._result, self._landed = result, True
+            self._claim_id, self._landed = claim_id, True
             defer = self._take()
         if defer:
-            self._settle("defer", self._delegation_id, self._claim_id or str(result))
-        return result
+            self._settle("defer", self._delegation_id, claim_id or "")
+        return claim_id
 
     def give_up(self) -> None:
-        """Called on the loop when the cancelled caller stops waiting; defers a claim already landed."""
+        """Called on the loop when the caller is cancelled; defers a claim that already landed."""
         with self._lock:
             self._gave_up = True
             defer = self._take()
         if defer:
-            from agent.memory_provider import spawn_context_thread  # health: allow PLC0415 -- keep memory_provider off the gateway import path
-            spawn_context_thread(self._settle, args=("defer", self._delegation_id, self._claim_id or str(self._result)),
-                                 name="ledger-late-defer").start()
+            _submit_op(lambda: self._settle("defer", self._delegation_id, self._claim_id or ""))
 
     def _take(self) -> bool:
-        if self._landed and self._gave_up and self._result and not self._deferred:
+        if self._landed and self._gave_up and self._claim_id and not self._deferred:
             self._deferred = True
             return True
         return False
@@ -141,7 +161,7 @@ class _LateClaim:
 async def claim_async_delegation_siblings(runner, deliverable) -> Optional[list[tuple[dict, str, str]]]:
     """Claim each sibling row this runner can take, as ``(evt, text, claim_id)``. A ledger error
     (``database is locked``) or a cancel defers the rows already claimed; an error returns None so
-    the group retries, where a raise would strand them until their lease ends."""
+    the group retries."""
     from agent.subagents import background as async_delegation
     claimed: list[tuple[dict, str, str]] = []
     complete = False
@@ -167,24 +187,47 @@ async def claim_async_delegation_siblings(runner, deliverable) -> Optional[list[
 
 
 async def run_orphan_sweep(runner, monotonic: Callable[[], float]) -> None:
-    """One best-effort orphan sweep on its own daemon thread; ``monotonic`` is the watcher's clock,
-    so the next sweep's interval is measured on the same clock as the check that schedules it."""
-    from agent.daemon_pool import DaemonThreadPoolExecutor
-    # A stuck best-effort sweep must not hold asyncio.run() open at shutdown.
-    executor = DaemonThreadPoolExecutor(max_workers=1, thread_name_prefix="orphan-sweep")
+    """One best-effort orphan sweep on its own daemon thread (a stuck sweep must not hold
+    ``asyncio.run()`` open at shutdown); ``monotonic`` is the watcher's clock, so the next sweep's
+    interval is measured on the same clock as the check that schedules it."""
     try:
-        with _log_suppressed(logging.DEBUG, "Orphaned async completion sweep failed: %s"):
-            await asyncio.get_running_loop().run_in_executor(executor, runner._sweep_orphaned_completion_ledgers)
+        await asyncio.wrap_future(_submit_op(runner._sweep_orphaned_completion_ledgers, _SWEEP_POOL))
     finally:
-        executor.shutdown(wait=False)
         runner._orphan_sweep_finished_at = monotonic()  # Leave time to drain before the next sweep.
 
 
+def take_held(completion_queue) -> list[dict]:
+    """Empty ``completion_queue``, marking every final-result copy held as it leaves the queue's mutex
+    (see ``agent.subagents.background.mark_copy_held``); pair with :func:`release_held`."""
+    from agent.subagents.background import completion_copy_id, mark_copy_held
+    with completion_queue.mutex:
+        events = list(completion_queue.queue)
+        completion_queue.queue.clear()
+        if events:
+            completion_queue.not_full.notify_all()
+        for evt in events:
+            mark_copy_held(completion_copy_id(evt))
+    return events
+
+
+def release_held(events: Iterable[dict]) -> None:
+    """End the holds :func:`take_held` took, once each event is back on the queue or delivered."""
+    from agent.subagents.background import completion_copy_id, unmark_copy_held
+    for evt in events:
+        unmark_copy_held(completion_copy_id(evt))
+
+
 def start_async_delivery(runner, async_events: list[dict], _pr, monotonic: Callable[[], float]) -> asyncio.Task:
+    """Deliver a drained, held batch on a new task; the holds end when the task does."""
     # Publish before yielding: a ready restart poll must see this batch even before its task starts.
     runner._async_notices_in_delivery = async_events
+    batch = list(async_events)
     task = asyncio.create_task(deliver_async_events(runner, async_events, _pr, monotonic))
-    task.add_done_callback(lambda _: async_events.clear())  # also clears a batch cancelled before entry
+
+    def finished(_task: asyncio.Task) -> None:  # also runs for a batch cancelled before entry
+        async_events.clear()
+        release_held(batch)
+    task.add_done_callback(finished)
     return task
 
 

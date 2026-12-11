@@ -8,6 +8,7 @@ state (when available) is acknowledged through its authoritative SQLite API.
 
 import asyncio
 import json
+import logging
 import queue
 from collections import OrderedDict
 from threading import Event, Thread
@@ -308,13 +309,12 @@ async def test_watcher_keeps_draining_when_the_ledger_lock_is_taken_between_swee
 
 
 @pytest.mark.asyncio
-async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypatch):
-    """A cancelled caller waits only a bounded time for a ledger claim stuck behind a held lock; the
-    claim that lands later is deferred so its row does not sit claimed until the lease expires."""
+async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim():
+    """A cancelled caller does not wait for a ledger claim stuck behind a held lock; the claim that
+    lands later is deferred so its row does not sit claimed until the lease expires."""
     from gateway import run_notifications_ledger as ledger
     from tests.waiting import async_wait_until
 
-    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
     started, unblock, settled, daemon = Event(), Event(), [], []
     scope = __import__("contextvars").ContextVar("profile_scope", default="launch")
     scope.set("secondary")
@@ -323,10 +323,10 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
         daemon.append(__import__("threading").current_thread().daemon)
         started.set()
         unblock.wait(10)
-        return True
+        return "claim-1"
 
     task = asyncio.create_task(ledger.claim(lambda *op: settled.append((*op, scope.get())), blocked_claim,
-                                            "deleg_late", "claim-1"))
+                                            "deleg_late"))
     await async_wait_until(started.is_set, what="claim running on the pool")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -340,24 +340,23 @@ async def test_cancelled_claim_stops_waiting_and_defers_the_late_claim(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_a_second_cancel_during_the_bounded_wait_still_defers_the_late_claim(monkeypatch):
+async def test_a_second_cancel_still_defers_the_late_claim_once():
     from gateway import run_notifications_ledger as ledger
     from tests.waiting import async_wait_until
 
-    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 5)
     started, unblock, settled = Event(), Event(), []
 
     def blocked_claim():
         started.set()
         unblock.wait(10)
-        return True
+        return "claim-2"
 
-    task = asyncio.create_task(ledger.claim(lambda *op: settled.append(op), blocked_claim, "deleg_twice", "claim-2"))
+    task = asyncio.create_task(ledger.claim(lambda *op: settled.append(op), blocked_claim, "deleg_twice"))
     await async_wait_until(started.is_set, what="claim running on the pool")
     task.cancel()
     for _ in range(5):
-        await asyncio.sleep(0)  # let the first cancel reach the bounded wait
-    task.cancel()  # lands inside the bounded wait
+        await asyncio.sleep(0)  # let the first cancel unwind
+    task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(task, timeout=2)
     unblock.set()
@@ -367,25 +366,87 @@ async def test_a_second_cancel_during_the_bounded_wait_still_defers_the_late_cla
 
 
 
-def test_a_late_claim_is_deferred_even_after_its_event_loop_closes(monkeypatch):
+
+def test_shutdown_keeps_state_db_open_while_a_ledger_op_runs(caplog):
+    """A ledger write still on the pool when shutdown reaches the close keeps the SessionDB open,
+    as a live executor worker does (#101093)."""
+    import time
+
+    from gateway import run_notifications_ledger as ledger
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    started, unblock = Event(), Event()
+
+    def wedged_settle():
+        started.set()
+        unblock.wait(10)
+
+    runner = _runner(SimpleNamespace(handle_message=AdmittingHandler()))
+    runner._session_db = MagicMock()
+    runner._active_cron_job_count = lambda: 0
+    runner._active_api_worker_count = lambda: 0
+    ledger._submit_op(wedged_settle)
+    assert started.wait(5)
+    ctx = GatewayShutdownMixin._StopContext(deferred_count=lambda: 0, started_at=time.monotonic())
+    try:
+        with caplog.at_level(logging.WARNING, logger="gateway.run"), \
+                patch("gateway.run._EXECUTOR_QUIESCE_TIMEOUT", 0.2):
+            GatewayRunner._stop_quiesce_and_close_session_dbs(runner, 3.0, ctx)
+    finally:
+        unblock.set()
+
+    assert "1 deferred/authority/ledger worker(s) still running" in caplog.text
+    runner._session_db.close.assert_not_called()
+    assert ledger.quiesce(5) == 0
+
+
+
+@pytest.mark.asyncio
+async def test_a_batch_off_the_queue_still_counts_as_queued_for_the_orphan_sweep(isolated_registry):
+    """From the drain until its delivery ends, a batch is held, so the sweep never re-offers it as lost."""
+    from agent.subagents import background as async_delegation
+    from gateway import run_notifications_ledger as ledger
+
+    event = _distinct_async_event("deleg_held_batch")
+    isolated_registry.completion_queue.put(dict(event))
+    queued = lambda: async_delegation._queued_completion_ids(isolated_registry.completion_queue)
+    proceed = asyncio.Event()
+    runner = SimpleNamespace(_async_notices_in_delivery=[])
+
+    async def blocked_delivery(*_args):
+        await proceed.wait()
+
+    batch = ledger.take_held(isolated_registry.completion_queue)
+    assert isolated_registry.completion_queue.empty()
+    assert queued() == {"deleg_held_batch"}
+    with patch.object(ledger, "deliver_async_events", blocked_delivery):
+        task = ledger.start_async_delivery(runner, batch, isolated_registry, lambda: 0.0)
+        await asyncio.sleep(0)
+        assert queued() == {"deleg_held_batch"}
+        proceed.set()
+        await task
+    await asyncio.sleep(0)  # done callbacks
+    assert queued() == set()
+
+
+def test_a_late_claim_is_deferred_even_after_its_event_loop_closes():
     """Shutdown can close the loop while a claim is still stuck behind the lock; the claim that lands
     afterwards is still deferred, by the worker that made it."""
     from gateway import run_notifications_ledger as ledger
 
-    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
     started, unblock, deferred, settled = Event(), Event(), Event(), []
 
     def blocked_claim():
         started.set()
         unblock.wait(10)
-        return True
+        return "claim-4"
 
     def settle(*op):
         settled.append(op)
         deferred.set()
 
     async def cancelled_delivery():
-        task = asyncio.create_task(ledger.claim(settle, blocked_claim, "deleg_closed", "claim-4"))
+        task = asyncio.create_task(ledger.claim(settle, blocked_claim, "deleg_closed"))
         while not started.is_set():
             await asyncio.sleep(0)
         task.cancel()
@@ -1372,7 +1433,7 @@ def test_cancel_after_the_durable_claim_during_preflight_leaves_no_row_claimed(i
 
 
 
-def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(monkeypatch, isolated_registry):
+def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(isolated_registry):
     """The caller's settle must not release a claim still in flight: that would spend the attempt
     the late defer refunds."""
     import threading
@@ -1380,7 +1441,6 @@ def test_a_cancelled_delivery_leaves_a_late_claim_to_its_defer(monkeypatch, isol
     from agent.subagents import background as async_delegation
     from gateway import run_notifications_ledger as ledger
 
-    monkeypatch.setattr(ledger, "CANCEL_LAND_TIMEOUT_S", 0.2)
     event = _distinct_async_event("deleg_inflight_claim")
     _persist_pending_completion(event)
     committed, unblock, deferred = threading.Event(), threading.Event(), threading.Event()

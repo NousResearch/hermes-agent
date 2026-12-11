@@ -1177,7 +1177,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             return claim
         # An interim per-task notice shares the batch's delegation_id but is not the durable
         # completion; claiming that row here would acknowledge the FINAL result before it exists.
-        if evt_type == "async_delegation" and not evt.get("task_failure_notice"):
+        from agent.subagents.background import is_interim_delegation_event
+        if evt_type == "async_delegation" and not is_interim_delegation_event(evt):
             delegation_id = str(evt.get("delegation_id") or "")
             if delegation_id:
                 try:
@@ -1187,8 +1188,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     # settle takes over only a claim that is already held.
                     if not await _ledger.claim(
                         self._settle_durable_claim,
-                        lambda: async_delegation.claim_completion_delivery(delegation_id, claim_id),
-                        delegation_id, claim_id,
+                        lambda: claim_id if async_delegation.claim_completion_delivery(delegation_id, claim_id) else None,
+                        delegation_id,
                     ):
                         claim.proceed = False
                         return claim
@@ -1672,20 +1673,20 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 self._orphan_sweep_task = self._retain_background_task(sweep)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 done, _ = await asyncio.wait({sweep}, timeout=_ledger.WATCHER_WAIT_S)
                 if not done:
-                    logger.warning("Orphaned async completion sweep timed out; continuing queue drain")
+                    logger.debug("Orphaned async completion sweep still running; continuing queue drain")
+            interval_left = interval
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.
-                # The rest goes back while take_ready still holds it: a stop gate never sees it gone.
+                # Every drained completion stays held until it is back on the queue or its batch's
+                # delivery ends, so neither a stop gate, the orphan sweep nor an owner reaper sees it gone.
                 ready = take_ready(_pr.completion_queue, 0)
-                try:
-                    async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
-                    for evt in ready:
-                        if evt.get("type") != "async_delegation":
-                            _pr.completion_queue.put(evt)
-                finally:
-                    release(ready)
+                async_events = [evt for evt in ready if evt.get("type") == "async_delegation"]
+                requeue = [evt for evt in ready if evt.get("type") != "async_delegation"]
+                for evt in requeue:
+                    _pr.completion_queue.put(evt)
+                release(requeue)
                 # A fan-out finishing together yields N completions for one session; group by full route +
                 # parent session so each group becomes ONE consolidated turn.
                 # A same-tick drain often carries several completions for the SAME originating session (a
@@ -1695,10 +1696,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 # (#160366) holds only its own batch: later ticks keep draining pattern notices, and
                 # completions that arrive meanwhile wait on the queue for the next batch.
                 delivery = getattr(self, "_async_delivery_task", None)
+                waited_from = time.monotonic()
                 if delivery is not None and not delivery.done():
                     for evt in async_events:
                         _pr.completion_queue.put(evt)
-                    # Pace the tick on the batch still in delivery, as long as it moves at all.
+                    _ledger.release_held(async_events)
+                    # Give the batch still in delivery up to WATCHER_WAIT_S of this tick.
                     await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
                 elif async_events:
                     delivery = _ledger.start_async_delivery(self, async_events, _pr, time.monotonic)
@@ -1706,11 +1709,20 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     # gateway awake until the result is delivered.
                     self._async_delivery_task = self._retain_background_task(delivery)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                     await asyncio.wait({delivery}, timeout=_ledger.WATCHER_WAIT_S)
-            await asyncio.sleep(interval)
-        # A stop lets the batch already in delivery finish, as it did when delivery ran inline.
+                # The wait counts toward the tick, so a batch in delivery does not stretch it.
+                interval_left = max(0.0, interval - (time.monotonic() - waited_from))
+            await asyncio.sleep(interval_left)
+        # A stop lets the batch already in delivery finish, for up to 5 s.
         delivery = getattr(self, "_async_delivery_task", None)
         if delivery is not None and not delivery.done():
             await asyncio.wait({delivery}, timeout=5.0)
+
+    @staticmethod
+    def _delegation_ledger_ops_live(budget: float) -> int:
+        """Delegation-ledger ops (claims, settles, late defers, the orphan sweep) still on their own
+        daemon pool after waiting up to ``min(budget, 1 s)``. They write through the profile's shared
+        store writer, so shutdown keeps state.db open while one runs (#101093)."""
+        return _ledger.quiesce(min(budget, 1.0))
 
     @staticmethod
     def _back_off_refused_completions(group: list[dict]) -> None:

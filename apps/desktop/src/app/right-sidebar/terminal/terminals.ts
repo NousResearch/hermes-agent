@@ -12,7 +12,7 @@ import { $currentCwd } from '@/store/session'
 import { setTerminalTakeover } from '../store'
 
 import { seedAgentTerminalCommand } from './agent-terminal-stream'
-import { terminalApiFor } from './remote-terminal-api'
+import { forgetRemoteTerminalApi, terminalApiFor } from './remote-terminal-api'
 import type { TerminalGateway } from './terminal-gateway'
 
 // xterm WebGL terminals that share one glyph atlas (same font/theme/DPR) keep
@@ -332,7 +332,8 @@ export function adoptTerminalGateway(id: string, gateway: TerminalGateway): void
   )
 }
 
-/** Mark tabs whose gateway is no longer registered. Sticky: see `gatewayRemoved`. */
+/** Mark tabs whose gateway is no longer registered. Sticky: see `gatewayRemoved`. Each such tab
+ *  ends its socket (`useTerminalApiStage`), and its gateway's client goes with its credential. */
 export function forgetRemovedTerminalGateways(registered: ReadonlySet<string>): void {
   const list = $terminals.get()
 
@@ -342,6 +343,31 @@ export function forgetRemovedTerminalGateways(registered: ReadonlySet<string>): 
   if (list.some(gone)) {
     $terminals.set(list.map(term => (gone(term) ? { ...term, gatewayRemoved: true } : term)))
   }
+
+  list.filter(gone).forEach(term => forgetRemoteTerminalApi(term.connectionId!))
+}
+
+/** How long removing a machine waits for its shells to end before it removes the machine anyway. */
+const MACHINE_CLOSE_WAIT_MS = 5_000
+
+/** Close every tab on `connectionId` and end its shells on that machine, while the connection can
+ *  still dial it: call this before removing the connection. Bounded, so an unreachable machine
+ *  still removes (its remote shells then end on the remote's own retention timer). */
+export async function closeMachineTerminals(connectionId: string): Promise<void> {
+  const tabs = $terminals.get().filter(term => term.kind === 'user' && term.connectionId === connectionId)
+  const closeSaved = terminalApiFor({ connectionId }, $connectionsRegistry.get())?.closeSaved
+
+  if (!tabs.length) {
+    return
+  }
+
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const waited = new Promise<void>(resolve => (timer = setTimeout(resolve, MACHINE_CLOSE_WAIT_MS)))
+  const closing = Promise.allSettled(tabs.map(term => closeSaved?.(term.id)))
+
+  await Promise.race([closing, waited]).finally(() => clearTimeout(timer))
+  tabs.forEach(term => removeExitedTerminal(term.id))
+  forgetRemoteTerminalApi(connectionId)
 }
 
 /** True once user tabs run on more than one host: only then do This device
@@ -503,7 +529,8 @@ export function closeTerminal(id: string): void {
   const gateway = entry?.connectionId ? { connectionId: entry.connectionId } : undefined
   const closeSaved = terminalApiFor(gateway, $connectionsRegistry.get())?.closeSaved
 
-  if (entry?.kind !== 'user' || !closeSaved) {
+  // A removed machine's tab has no client left to close a shell with, and no other machine's may.
+  if (entry?.kind !== 'user' || entry.gatewayRemoved || !closeSaved) {
     removeExitedTerminal(id)
 
     return

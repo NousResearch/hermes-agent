@@ -1,6 +1,9 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
+
 import type { DesktopConnectionsRegistry, HermesTerminalSession } from '@/global'
 import { createBrowserTerminal } from '@/lib/browser-terminal'
 import { hostHas } from '@/lib/host-capabilities'
+import { resolveSiblingWsUrl } from '@/lib/sibling-ws-url'
 
 import type { TerminalGateway } from './terminal-gateway'
 
@@ -41,12 +44,6 @@ class HostTerminalTooOld extends Error {}
 async function hostTerminalSocket(connectionId: string): Promise<{ url: string; protocols: string[] }> {
   const bridge = window.hermesDesktop
 
-  if (!bridge.getConnectionFor) {
-    throw new Error('This Desktop build cannot reach registry connections.')
-  }
-
-  const connection = await bridge.getConnectionFor({ connectionId })
-
   const minted = await bridge
     .api<{ ticket?: string }>({ connectionId, method: 'POST', path: TICKET_PATH })
     .catch((error: unknown) => {
@@ -57,10 +54,10 @@ async function hostTerminalSocket(connectionId: string): Promise<{ url: string; 
     throw new Error('The remote gateway did not issue a terminal ticket.')
   }
 
-  const url = new URL(HOST_TERMINAL_PATH, connection.baseUrl.replace(/\/*$/, '/'))
-  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  // Beside the connection's own /api/ws, so a gateway served under a path prefix keeps it.
+  const url = await resolveSiblingWsUrl({ connectionId }, HOST_TERMINAL_PATH, { stripGatewayCredential: true })
 
-  return { url: url.toString(), protocols: [GATEWAY_PROTOCOL, `${TICKET_PROTOCOL_PREFIX}${minted.ticket}`] }
+  return { url, protocols: [GATEWAY_PROTOCOL, `${TICKET_PROTOCOL_PREFIX}${minted.ticket}`] }
 }
 
 /** One terminal API per remote gateway, so each tab dials the gateway it was opened on. */
@@ -88,6 +85,15 @@ function createRemoteTerminalApi(connectionId: string): TerminalApi {
 
 const remoteApis = new Map<string, TerminalApi>()
 
+/** Whether a tab on `gateway` must wait for the connection list before it can pick its API: a
+ *  remote tab restored before the list loads would otherwise bind Electron's PTYs for good. */
+export function awaitsConnectionList(
+  gateway: TerminalGateway | undefined,
+  registry: DesktopConnectionsRegistry | null | undefined
+): boolean {
+  return !registry && Boolean(gateway && gateway.connectionId !== LOCAL_CONNECTION_ID) && hostHas('remoteHostTerminals')
+}
+
 /** The terminal API a tab on `gateway` uses: the remote gateway's host terminal, or Electron's PTYs. */
 export function terminalApiFor(
   gateway: TerminalGateway | undefined,
@@ -105,4 +111,26 @@ export function terminalApiFor(
   }
 
   return api
+}
+
+/** Drop a removed gateway's client: its dial credential is gone, so nothing may reuse it. */
+export function forgetRemoteTerminalApi(connectionId: string): void {
+  remoteApis.delete(connectionId)
+}
+
+/** A tab whose machine cannot be resolved: every start reports why instead of opening a shell. */
+export function unavailableTerminalApi(
+  reason: NonNullable<HermesTerminalSession['unavailable']>,
+  connectionId: string
+): TerminalApi {
+  return {
+    attach: async () => false,
+    cwd: async () => null,
+    dispose: async () => true,
+    onData: () => () => undefined,
+    onExit: () => () => undefined,
+    resize: async () => false,
+    start: async () => ({ connectionId, cwd: '', id: '', shell: '', unavailable: reason }),
+    write: async () => false
+  }
 }

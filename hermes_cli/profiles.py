@@ -557,6 +557,38 @@ def _is_wrapper_dir_in_path() -> bool:
     return str(_get_wrapper_dir()) in os.environ.get("PATH", "").split(os.pathsep)
 
 
+def _preserved_hermes_root() -> Optional[Path]:
+    """The active Hermes root when it is not the platform default, else None.
+
+    ``hermes -p <name>`` resolves the profile under ``HERMES_HOME``, so a wrapper
+    that omits a custom root (Docker layouts, an imported profile tree) would
+    silently target the native install instead of the one that created it.
+    """
+    from hermes_constants import _get_platform_default_hermes_home
+    current_root = _get_default_hermes_home()
+    if current_root.resolve() == _get_platform_default_hermes_home().resolve():
+        return None
+    return current_root
+
+
+def _build_wrapper_script(profile_name: str) -> str:
+    """Return wrapper contents for a profile-aware launcher (``.bat`` on Windows)."""
+    canon = normalize_profile_name(profile_name)
+    preserved_root = _preserved_hermes_root()
+    if sys.platform == "win32":
+        lines = ["@echo off"]
+        if preserved_root is not None:
+            lines.append(f'set "HERMES_HOME={preserved_root}"')
+        lines.append(f"hermes -p {canon} %*")
+        return "\r\n".join(lines) + "\r\n"
+    hermes_exe = shutil.which("hermes") or "hermes"
+    lines = ["#!/bin/sh"]
+    if preserved_root is not None:
+        lines.append(f"export HERMES_HOME={shlex.quote(str(preserved_root))}")
+    lines.append(f'exec {shlex.quote(hermes_exe)} -p {canon} "$@"')
+    return "\n".join(lines) + "\n"
+
+
 def create_wrapper_script(name: str, target: Optional[str] = None) -> Optional[Path]:
     """Create ``~/.local/bin/<name>`` activating profile *target* (default: *name*), so a
     custom alias can point at a differently-named profile without a post-hoc rewrite."""
@@ -571,11 +603,8 @@ def create_wrapper_script(name: str, target: Optional[str] = None) -> Optional[P
         return None
     wrapper_path = _wrapper_path(canon)
     try:
-        if sys.platform == "win32":
-            wrapper_path.write_text(f"@echo off\r\nhermes -p {profile} %*\r\n", encoding="utf-8")
-        else:
-            hermes_exe = shutil.which("hermes") or "hermes"
-            wrapper_path.write_text(f'#!/bin/sh\nexec {shlex.quote(hermes_exe)} -p {profile} "$@"\n', encoding="utf-8")
+        wrapper_path.write_text(_build_wrapper_script(profile), encoding="utf-8")
+        if sys.platform != "win32":
             wrapper_path.chmod(wrapper_path.stat().st_mode | stat.S_IEXEC | stat.S_IXGRP | stat.S_IXOTH)
         return wrapper_path
     except OSError as e:

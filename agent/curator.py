@@ -1,8 +1,7 @@
 """Curator — background skill maintenance orchestrator.
 
-Inactivity-triggered (no cron daemon): when the agent is idle and the last run is older than ``interval_hours``,
-``maybe_run_curator()`` auto-transitions lifecycle states from activity timestamps, optionally forks an AIAgent that
-may pin/archive/consolidate/patch skills via skill_manage, and persists scheduler state in ``.curator_state``.
+On idle ticks, ``maybe_run_curator()`` checks the interval and skill churn. The curator
+applies lifecycle transitions, reviews skill revisions, and optionally consolidates the library.
 Invariants: only curator-managed skills are touched; never delete, only archive (recoverable); pinned skills bypass
 all auto-transitions; the fork uses the auxiliary client and never touches the main session's prompt cache."""
 
@@ -12,7 +11,6 @@ import contextlib
 import importlib
 import json
 import logging
-import os
 import re
 import threading
 from collections import Counter
@@ -23,6 +21,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 
 from hermes_constants import get_hermes_home
 from agent.skill_utils import get_disabled_skill_names
+from agent.thread_scoped_output import thread_scoped_silence
 from tools import skill_usage
 from utils import atomic_json_write
 
@@ -155,7 +154,7 @@ def get_archive_after_days() -> int:
 
 
 def get_consolidate() -> bool:
-    """LLM consolidation pass — OFF by default (prune only, no aux-model fork); ``hermes curator run --consolidate`` overrides per invocation."""
+    """Whether to run the opt-in library-wide consolidation."""
     return bool(_load_config().get("consolidate", DEFAULT_CONSOLIDATE))
 
 
@@ -168,16 +167,29 @@ def _parse_iso(ts: Optional[str]) -> Optional[datetime]:
 
 
 def should_run_now(now: Optional[datetime] = None) -> bool:
-    """Gates: curator.enabled, not paused, ``last_run_at`` present AND older than interval_hours. First observation seeds
-    ``last_run_at`` to now and defers one interval, so a fresh install/update never mutates the library on its first tick.
-    ``hermes curator run`` bypasses this; the idle check is the caller's."""
+    """Run on the normal interval or after enough skill churn, subject to the idle gate."""
     from agent.idle_schedule import interval_due
+    from agent.curator_revision import select_candidate
 
     if not is_enabled() or is_paused():
         return False
-    return interval_due(
-        load_state(), get_interval_hours(), now=now or datetime.now(UTC), save=save_state,
-        seed_summary="deferred first run — curator seeded, will run after one interval; use `hermes curator run --dry-run` to preview now")
+    now = now or datetime.now(UTC)
+    state = load_state()
+    if interval_due(
+        state, get_interval_hours(), now=now, save=save_state,
+        seed_summary="deferred first run; use `hermes curator run --dry-run` to preview now",
+    ):
+        return True
+    last_run = _parse_iso(state.get("last_run_at"))
+    if last_run is None or now - last_run.replace(tzinfo=last_run.tzinfo or UTC) < timedelta(hours=1):
+        return False
+    last_probe = _parse_iso(state.get("_last_churn_probe_at"))
+    if last_probe is not None and now - last_probe < timedelta(minutes=15):
+        return False
+    if select_candidate(_safe_curated_report(), seed=True) is not None:
+        return True
+    save_state({**state, "_last_churn_probe_at": now.isoformat()})
+    return False
 
 
 # --- Automatic state transitions (pure function, no LLM) ---
@@ -929,14 +941,27 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
     return final_summary, llm_meta
 
 
+def _revision_pass(rows: list[dict[str, Any]]) -> str:
+    from agent.curator_revision import prune_revision_history, review_candidate, select_candidate
+
+    try:
+        prune_revision_history()
+        candidate = select_candidate(rows, periodic=True, seed=True)
+        if candidate is not None:
+            return review_candidate(candidate, lambda prompt: _run_llm_review(prompt, read_only=True))
+    except Exception:
+        logger.debug("Curator skill revision failed", exc_info=True)
+        return "revision failed"
+    return ""
+
+
 def run_curator_review(
     on_summary: Optional[Callable[[str], None]] = None, synchronous: bool = False,
     dry_run: bool = False, consolidate: Optional[bool] = None, trigger: str = "manual",
 ) -> dict[str, Any]:
-    """Execute a single curator review pass: (1) automatic state transitions (no LLM); (2) if *consolidate* and there are
-    candidates, fork an AIAgent on the review prompt; (3) update .curator_state; (4) call *on_summary*.
-    *synchronous* runs the LLM review in the calling thread (default: daemon thread). *consolidate* ``None`` reads
-    ``curator.consolidate`` (OFF by default); when off only the deterministic prune runs — no fork, no aux cost.
+    """Run lifecycle transitions, review a queued skill revision when due, and report.
+    *synchronous* runs the model in the calling thread (default: daemon thread). The opt-in
+    library-wide consolidation remains controlled by *consolidate* and ``curator.consolidate``.
     *dry_run* SKIPS the stale/archive transitions and instructs the fork to report only; REPORT.md is still written and
     recorded in ``state.last_report_path`` so users can read what WOULD have happened."""
     consolidate = get_consolidate() if consolidate is None else consolidate
@@ -978,12 +1003,16 @@ def run_curator_review(
         # Snapshot skill state BEFORE the LLM pass so the report can diff.
         before_report = _safe_curated_report()
         before_names = set(_by_name(before_report))
+        revision = _revision_pass(before_report) if not dry_run else ""
         if consolidate:
             final_summary, llm_meta = _consolidation_pass(prefix, auto_summary, dry_run, before_names)
         else:
             # Prune-only run: record it and write a report, but never fork.
             final_summary = f"{prefix}{auto_summary}; llm: skipped (consolidation off)"
             llm_meta = _llm_meta("skipped (consolidation off)")
+        if revision:
+            final_summary += f"; revision: {revision}"
+            llm_meta["summary"] += f"; revision: {revision}"
         elapsed = (datetime.now(UTC) - start).total_seconds()
         state2 = {**load_state(), "last_run_duration_seconds": elapsed, "last_run_summary": final_summary}
         # Per-run report, best-effort; path recorded for `hermes curator status`.
@@ -1101,7 +1130,21 @@ def _resolve_review_provider() -> tuple:
     return rp, model_name, provider, overrides
 
 
-def _run_llm_review(prompt: str) -> dict[str, Any]:
+def _run_review_prompt(review_agent: Any, prompt: str, *, read_only: bool) -> dict[str, Any]:
+    from tools.context import _get_tool_whitelist, _set_tool_whitelist
+
+    with thread_scoped_silence():
+        if not read_only:
+            return review_agent.run_conversation(user_message=prompt)
+        prior = _get_tool_whitelist()
+        _set_tool_whitelist((set(), None))
+        try:
+            return review_agent.run_conversation(user_message=prompt)
+        finally:
+            _set_tool_whitelist(prior)
+
+
+def _run_llm_review(prompt: str, *, read_only: bool = False) -> dict[str, Any]:
     """Spawn an AIAgent fork on the review prompt. Returns ``final`` (untruncated response), ``summary`` (240-char cap),
     ``model``/``provider`` (what ran), ``tool_calls`` ([{name, arguments}], truncated) and ``error``. Never raises."""
     result_meta: dict[str, Any] = _llm_meta("")
@@ -1133,13 +1176,13 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
             # with NO ledger entry, so rollback would restore a hollow skill. Every
             # mutation goes through ledgered skill_manage; dropping the toolset
             # closes the hole by construction (no command heuristic can).
-            enabled_toolsets=["skills"],
+            enabled_toolsets=[] if read_only else ["skills"],
             # Umbrella-building over hundreds of skills takes 50-100 API calls.
-            max_iterations=9999,
+            max_iterations=2 if read_only else 9999,
             quiet_mode=True, platform="curator", skip_context_files=True,
             # A curation run can compact (50-100 calls): under compression.checkpoint_required it needs the
             # provider it checkpoints with, scoped as a fork.
-            skip_memory=not checkpoint_required_from_config(), memory_agent_context="subagent",
+            skip_memory=read_only or not checkpoint_required_from_config(), memory_agent_context="subagent",
         )
         # Disable recursive nudges — the curator must never spawn its own review.
         review_agent._memory_nudge_interval = 0
@@ -1157,10 +1200,9 @@ def _run_llm_review(prompt: str) -> dict[str, Any]:
             from tools.skill_manager_guards import _reset_background_review_read_marks
 
             _reset_background_review_read_marks()
-        # Silence the fork's tool-call chatter (CLI synchronous foreground runs).
-        with open(os.devnull, "w", encoding="utf-8") as devnull, \
-             contextlib.redirect_stdout(devnull), contextlib.redirect_stderr(devnull):
-            conv_result = review_agent.run_conversation(user_message=prompt)
+        conv_result = _run_review_prompt(review_agent, prompt, read_only=read_only)
+        if read_only and isinstance(conv_result, dict) and (conv_result.get("failed") or conv_result.get("interrupted")):
+            return _llm_meta("revision model did not complete", "revision model did not complete")
         final = str(conv_result.get("final_response") or "").strip() if isinstance(conv_result, dict) else ""
         result_meta["final"] = final
         result_meta["summary"] = (final[:240] + "…") if len(final) > 240 else (final or "no change")

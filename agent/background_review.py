@@ -1,7 +1,7 @@
 """Background memory/skill review — fork the agent to evaluate the turn. After every turn
 ``AIAgent.run_conversation`` may spawn a daemon thread that replays the conversation snapshot in a
-forked :class:`AIAgent` and asks "should any skill/memory be saved or updated?". Writes go
-straight to the memory + skill stores; the main conversation and prompt cache are never touched.
+forked :class:`AIAgent` and asks what is worth retaining. Automatic skill observations go to
+the curator inbox; explicit reviews can edit skills. The conversation's prompt cache stays intact.
 The fork inherits the parent's live runtime (provider, model, credentials, cached system prompt)
 so it hits the same prefix cache, and runs under a dispatch-side tool whitelist."""
 
@@ -1148,22 +1148,10 @@ def _review_tool_whitelist(
     memory_on = review_agent._memory_enabled or review_agent._user_profile_enabled
     review_toolsets = ["memory", "skills"] if memory_on and review_memory else ["skills"]
     whitelist = {t["function"]["name"] for t in get_tool_definitions(enabled_toolsets=review_toolsets, quiet_mode=True)}
-    # Read-only file tools: denying read_file/search_files caused a per-review denial storm that
-    # starved the loop (read_file also registers the read with the read-before-write guard).
-    # Write tools stay denied — autonomous maintenance goes through skill_manage's validation.
+    # Read-only file tools stay available for reviewing existing guidance.
     whitelist |= {"read_file", "search_files"}
     # ``extra_tools`` admits named parent tools (e.g. a human-gated proposal tool). The whitelist
     # can only admit, never advertise: a listed tool must already exist in the inherited schema.
-    # Read-only file tools are whitelisted too (#61521, #39996): the model naturally reaches for
-    # read_file/search_files to inspect a skill before patching it. Denying them caused a per-review denial
-    # storm (~142 denials + ~204 read-before-write refusals over 2 days on one deployment) that starved the
-    # self-improvement loop — the model never loaded SKILL.md the way the read-before-write guard requires,
-    # so almost no patch landed. This is a DISPATCH-side change only: the advertised ``tools[]`` stays
-    # byte-identical to the parent's, so prompt-cache parity is untouched. read_file registers the read with
-    # the read-before-write guard (tools/builtin/files/tool.py), so a read_file → skill_manage(patch) sequence now
-    # succeeds. Write tools (write_file/patch/terminal) stay denied — autonomous maintenance must go through
-    # skill_manage's validation, and the deny message below names that substitute so one denial redirects
-    # the model instead of a storm.
     # Profile-configured opt-in tools (#44672, salvage #82146 by @BrinShadewater):
     # ``auxiliary.background_review.extra_tools`` admits named parent tools to the review whitelist — e.g. a
     # human-gated proposal tool or a memory-provider write surface. Read from task_cfg (the
@@ -1176,6 +1164,11 @@ def _review_tool_whitelist(
             configured_extra_tools = {name.strip() for name in extra_raw if isinstance(name, str) and name.strip()}
     except Exception:
         logger.debug("background_review extra_tools parse failed", exc_info=True)
+    if not getattr(review_agent, "_review_attended", False):
+        whitelist &= {"memory", "skills_list", "skill_view", "read_file", "search_files"}
+        configured_extra_tools -= {"skill_manage", "write_file", "patch", "terminal", "execute_code", "delegate_task"}
+        if getattr(review_agent, "_captures_skill_observations", False):
+            configured_extra_tools.clear()
     return whitelist | configured_extra_tools, configured_extra_tools
 
 
@@ -1185,6 +1178,8 @@ class _ReviewForkState:
 
     review_agent: Any = None
     review_messages: list[dict] = field(default_factory=list)
+    final_response: str = ""
+    capture_skills: bool = False
     review_usage: dict[str, Any] = field(default_factory=dict)
     store: Any = None  # the fork's own reference on the parent's store, for its usage write
 
@@ -1223,23 +1218,16 @@ def _run_review_fork(
     st.review_agent, _rt, _routed = build_cache_parity_fork(
         agent, task_cfg, max_iterations=_REVIEW_MAX_ITERATIONS)
     st.review_agent._review_attended = explicit
+    st.review_agent._captures_skill_observations = st.capture_skills
     _track_review_fork(agent, st.review_agent, register=True)
     from hermes_cli.plugins import set_thread_tool_whitelist, clear_thread_tool_whitelist
-    review_whitelist, configured_extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
-    extra_list = ", ".join(sorted(configured_extra_tools))
-    deny_extra = f" Configured extra tools also allowed: {extra_list}." if configured_extra_tools else ""
-    prompt_extra = f" Exception — these configured tools are also allowed: {extra_list}." if configured_extra_tools else ""
-    # Keep the deny/prompt wording in sync with the whitelist: a memory-less review must not
-    # tell the model that memory is available, or it will burn iterations on denied calls.
-    memory_phrase_deny = " and memory for notes (add only)" if "memory" in review_whitelist else ""
-    memory_phrase_prompt = "memory and skill " if "memory" in review_whitelist else "skill "
+    review_whitelist, _extra_tools = _review_tool_whitelist(st.review_agent, task_cfg, review_memory)
+    permitted = ", ".join(sorted(review_whitelist))
     set_thread_tool_whitelist(
         review_whitelist,
         deny_msg_fmt=(
             "Background review denied non-whitelisted tool: "
-            "{tool_name}. Allowed here: skill_view/skills_list/read_file/search_files to read, "
-            "skill_manage(action='patch'|...) to change skills"
-            + memory_phrase_deny + "." + deny_extra + " Do not retry {tool_name}."
+            "{tool_name}. Allowed here: " + permitted + ". Do not retry {tool_name}."
         ),
     )
     with suppress(Exception):
@@ -1249,14 +1237,14 @@ def _run_review_fork(
     try:
         if review_run is None or review_run.begin_request(st.review_agent):
             # Routed -> digest (cache cold anyway); same model -> full snapshot (warm cache reads).
-            st.review_agent.run_conversation(
+            result = st.review_agent.run_conversation(
                 user_message=(
-                    prompt + "\n\nYou can only call " + memory_phrase_prompt +
-                    "management tools. Other tools will be denied "
-                    "at runtime — do not attempt them." + prompt_extra
+                    prompt + "\n\nAllowed tools: " + permitted + "."
                 ),
                 conversation_history=_digest_history(messages_snapshot) if _routed else messages_snapshot,
             )
+            if isinstance(result, dict) and not (result.get("failed") or result.get("interrupted")):
+                st.final_response = result.get("final_response") or ""
     finally:
         clear_thread_tool_whitelist()
         # Attribute usage to the PARENT session. Snapshot BEFORE unregister/close so counters
@@ -1285,7 +1273,7 @@ def _publish_review_summary(agent: Any, actions: list[str]) -> None:
 def _run_review_in_thread(
     agent: Any, messages_snapshot: list[dict], prompt: str,
     task_cfg: Optional[dict[str, Any]] = None, review_run: Optional[_BackgroundReviewRun] = None,
-    review_memory: bool = False, explicit: bool = False,
+    review_memory: bool = False, explicit: bool = False, review_skills: bool = False,
 ) -> None:
     """Daemon-thread worker: build the fork, run the prompt, surface the action summary via
     ``agent._safe_print`` / ``background_review_callback``. ``review_run`` (from
@@ -1310,7 +1298,8 @@ def _run_review_in_thread(
         )
         _set_thread_approval_callback(None)
         return
-    st = _ReviewForkState()
+    st = _ReviewForkState(capture_skills=review_skills and not explicit)
+    source_session = getattr(agent, "session_id", "")
     # The gateway's stop may close the parent's handle while the review runs: the fork records its usage through its
     # own reference on the same store, released when the fork finishes.
     with suppress(Exception):
@@ -1329,6 +1318,13 @@ def _run_review_in_thread(
         from tools.skills_tool import bind_turn_secret_capture
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit)
+        if st.capture_skills and (review_run is None or not review_run.cancel_requested.is_set()):
+            from agent.curator_revision import record_observation
+
+            with suppress(OSError):
+                record_observation(st.final_response, source_session,
+                                   ((m.get("role"), _msg_text(m)) for m in messages_snapshot[-32:]
+                                    if isinstance(m, dict)))
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:
@@ -1401,6 +1397,12 @@ def spawn_background_review_thread(
     # Per-agent overrides (agent._MEMORY_REVIEW_PROMPT etc.) keep working.
     name = _PROMPT_NAME_BY_SCOPE[(review_memory, review_skills)]
     prompt = getattr(agent, name, globals()[name])
+    if review_skills and not explicit:
+        from agent.curator_revision import CAPTURE_PROMPT
+
+        prompt = CAPTURE_PROMPT
+        if review_memory:
+            prompt = "Review memory separately. " + _MEMORY_ROUTING_BLOCK + prompt
     if focus := (focus or "").strip():
         prompt = (
             f"{prompt}\n\nThe user explicitly requested this review with the following "
@@ -1410,7 +1412,7 @@ def spawn_background_review_thread(
     def _target() -> None:  # resolves _run_review_in_thread at call time (tests patch it)
         _run_review_in_thread(
             agent, messages_snapshot, prompt, task_cfg=task_cfg, review_run=review_run,
-            review_memory=review_memory, explicit=explicit)
+            review_memory=review_memory, explicit=explicit, review_skills=review_skills)
 
     return _target, prompt
 

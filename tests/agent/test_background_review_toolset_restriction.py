@@ -13,6 +13,8 @@ runtime via a thread-local whitelist on the existing
 that caused the prefix-cache miss.
 """
 
+import json
+from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 
@@ -124,7 +126,7 @@ def test_background_review_installs_thread_local_whitelist():
     whitelist = captured["whitelist"]
     # memory + skills tools must be allowed
     assert "memory" in whitelist
-    assert "skill_manage" in whitelist
+    assert "skill_manage" not in whitelist
     assert "skill_view" in whitelist
     assert "skills_list" in whitelist
     # read-only file tools are allowed too (#61521): the model reaches for
@@ -143,8 +145,149 @@ def test_background_review_installs_thread_local_whitelist():
     # The deny message must name the correct substitutes so a single denial
     # redirects the model instead of a 142-denial storm (#61521).
     deny = captured.get("deny_msg_fmt") or ""
-    assert "skill_manage" in deny
+    assert "skill_manage" not in deny
     assert "skill_view" in deny
+
+
+def test_capture_and_curator_rewrite_require_complete_dispositions(tmp_path, monkeypatch):
+    from agent import curator
+    from agent.background_review import spawn_background_review_thread
+    from hermes_cli import plugins
+    import run_agent
+    from tools import skill_usage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(curator, "_load_config", dict)
+    skill_dir = tmp_path / "skills" / "reporting"
+    skill_dir.mkdir(parents=True)
+    skill = skill_dir / "SKILL.md"
+    prefix = "---\nname: reporting\ndescription: Prepare local reports.\n---\n\n"
+    trigger = "## When to Use\nUse for local reporting."
+    old_rule = "Read the input before formatting the report."
+    old = prefix + trigger + "\n\n" + old_rule + "\n"
+    skill.write_text(old, encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+
+    quote = "The report should use the verified counts."
+    lesson = "Check counts against the source before preparing a report."
+
+    def capture(self, **kwargs):
+        directive, _message = plugins.get_pre_tool_call_directive("skill_manage", {})
+        assert directive == "block"
+        return {"final_response": json.dumps({
+            "observation": {"skill": "reporting", "lesson": lesson, "quote": quote},
+        })}
+
+    agent = _make_agent_stub(run_agent.AIAgent)
+    inbox = tmp_path / ".curator_revisions" / "inbox.json"
+    reports = []
+    dispositions = [
+        {"id": 1, "action": "kept", "target": 1, "reason": "Preserve the trigger."},
+        {"id": 2, "action": "moved", "target": "references/format.md", "reason": "Preserve formatting detail."},
+    ]
+    revised = trigger + "\n\n" + lesson + " See references/format.md."
+
+    def model(prompt, *, read_only):
+        assert read_only
+        assert old_rule in prompt and lesson in prompt
+        reports.append(prompt)
+        payload = {
+            "body": revised, "references": {"references/format.md": old_rule},
+            "dispositions": dispositions[:1] if len(reports) == 1 else dispositions,
+        }
+        return {"final": json.dumps(payload)}
+
+    monkeypatch.setattr(curator, "_run_llm_review", model)
+    with patch.object(run_agent.AIAgent, "__init__", lambda self, **kw: None), \
+         patch.object(run_agent.AIAgent, "run_conversation", capture):
+        for index in range(4):
+            agent.session_id = f"report-session-{index}"
+            target, _prompt = spawn_background_review_thread(
+                agent, [{"role": "user", "content": quote}], review_skills=True)
+            target()
+            assert skill.read_text(encoding="utf-8") == old
+            if index == 2:
+                rows = json.loads(inbox.read_text(encoding="utf-8"))["observations"]
+                assert {row["session"] for row in rows} == {f"report-session-{i}" for i in range(3)}
+                assert quote not in inbox.read_text(encoding="utf-8")
+                assert all(len(row["evidence_sha256"]) == 64 and row["date"] for row in rows)
+                curator.save_state({"last_run_at": (datetime.now(UTC) - timedelta(hours=2)).isoformat()})
+                assert curator.should_run_now()
+                curator.run_curator_review(synchronous=True, consolidate=False)
+                assert skill.read_text(encoding="utf-8") == old
+                assert not (skill_dir / "references" / "format.md").exists()
+                assert "incomplete dispositions" in curator.load_state()["last_run_summary"]
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert skill.read_text(encoding="utf-8") == prefix + revised + "\n"
+    assert (skill_dir / "references" / "format.md").read_text(encoding="utf-8") == old_rule
+    assert not json.loads(inbox.read_text(encoding="utf-8"))["observations"]
+    (audit,) = (inbox.parent / "history").glob("*.json")
+    record = json.loads(audit.read_text(encoding="utf-8"))
+    assert record["status"] == "applied"
+    assert record["before"] == old and record["dispositions"] == dispositions
+
+
+def test_curator_discards_a_rewrite_when_the_skill_changes_during_review(tmp_path, monkeypatch):
+    from agent import curator
+    from tools import skill_usage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(curator, "_load_config", dict)
+    skill = tmp_path / "skills" / "reporting" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    prefix = "---\nname: reporting\ndescription: Prepare local reports.\n---\n\n"
+    trigger = "## When to Use\nUse for local reporting."
+    original = prefix + trigger + "\n\nWe ran it on 2026-12-10.\n"
+    skill.write_text(original, encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+    concurrent = original + "\nValidate the source of every count.\n"
+
+    def model(prompt, *, read_only):
+        assert read_only
+        assert "We ran it on 2026-12-10." in prompt
+        skill.write_text(concurrent, encoding="utf-8")
+        return {"final": json.dumps({
+            "body": trigger,
+            "references": {},
+            "dispositions": [
+                {"id": 1, "action": "kept", "target": 1, "reason": "Preserve the trigger."},
+                {"id": 2, "action": "dropped", "target": None, "reason": "Remove old run state."},
+            ],
+        })}
+
+    monkeypatch.setattr(curator, "_run_llm_review", model)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert skill.read_text(encoding="utf-8") == concurrent
+    assert "skill changed while the revision was being reviewed" in curator.load_state()["last_run_summary"]
+    assert not list((tmp_path / ".curator_revisions" / "history").glob("*.json"))
+
+
+def test_curator_churn_candidate_uses_growth_and_patch_counts(tmp_path, monkeypatch):
+    from agent.curator_revision import select_candidate
+    from tools import skill_usage
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    skill = tmp_path / "skills" / "reporting" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    content = (
+        "---\nname: reporting\ndescription: Prepare local reports.\n---\n\n"
+        "## When to Use\nUse for local reporting.\n"
+    )
+    skill.write_text(content, encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+    assert select_candidate(skill_usage.curated_report(), seed=True) is None
+
+    skill.write_text(content + "\nCheck the counts against the source.\n", encoding="utf-8")
+    grown = select_candidate(skill_usage.curated_report())
+    assert grown is not None and grown.name == "reporting"
+
+    skill.write_text(content, encoding="utf-8")
+    for _ in range(9):
+        skill_usage.bump_patch("reporting")
+    assert select_candidate(skill_usage.curated_report()) is None
+    skill_usage.bump_patch("reporting")
+    patched = select_candidate(skill_usage.curated_report())
+    assert patched is not None and patched.name == "reporting"
 
 
 def test_read_file_registers_background_review_read_mark(tmp_path):

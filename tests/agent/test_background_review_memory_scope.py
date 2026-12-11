@@ -32,7 +32,14 @@ class TestReviewToolWhitelistScope:
     def test_skill_only_review_omits_memory_tool(self):
         whitelist, _extra = bg._review_tool_whitelist(_review_agent(), None, review_memory=False)
         assert "memory" not in whitelist
-        assert "skill_manage" in whitelist  # the skill review keeps its own surface
+        assert "skill_manage" not in whitelist
+        assert "skill_view" in whitelist
+
+    def test_explicit_review_keeps_skill_edits(self):
+        fork = _review_agent()
+        fork._review_attended = True
+        whitelist, _extra = bg._review_tool_whitelist(fork, None)
+        assert "skill_manage" in whitelist
 
     def test_memory_review_keeps_memory_tool(self):
         whitelist, _extra = bg._review_tool_whitelist(_review_agent(), None, review_memory=True)
@@ -55,8 +62,9 @@ class TestSpawnForwardsScope:
         captured = {}
 
         def fake_worker(agent, messages_snapshot, prompt, task_cfg=None, review_run=None,
-                        review_memory=False, explicit=False):
+                        review_memory=False, explicit=False, review_skills=False):
             captured["review_memory"] = review_memory
+            captured["review_skills"] = review_skills
 
         agent = SimpleNamespace()
         with patch.object(bg, "_run_review_in_thread", fake_worker):
@@ -64,11 +72,13 @@ class TestSpawnForwardsScope:
                 agent, [], review_memory=False, review_skills=True)
             target()
             assert captured["review_memory"] is False
+            assert captured["review_skills"] is True
 
             target, _prompt = bg.spawn_background_review_thread(
                 agent, [], review_memory=True, review_skills=False)
             target()
             assert captured["review_memory"] is True
+            assert captured["review_skills"] is False
 
 
 class TestExplicitRefineOrigin:
@@ -80,7 +90,7 @@ class TestExplicitRefineOrigin:
         captured = {}
 
         def fake_worker(agent, messages_snapshot, prompt, task_cfg=None, review_run=None,
-                        review_memory=False, explicit=False):
+                        review_memory=False, explicit=False, review_skills=False):
             captured["explicit"] = explicit
 
         with patch.object(bg, "_run_review_in_thread", fake_worker):

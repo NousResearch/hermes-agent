@@ -27,7 +27,7 @@ import {
   setRememberedSessionId,
   setSessionOwnerHint
 } from '@/store/session'
-import { isBrowserWindow, isHudWindow, isPeerInstanceWindow } from '@/store/windows'
+import { isBrowserWindow, isHudWindow, isPeerInstanceWindow, windowProfileOverride } from '@/store/windows'
 import type { SessionInfo } from '@/types/hermes'
 
 import { appViewForPath, isOverlayView, NEW_CHAT_ROUTE, routeSessionId, sessionRoute } from '../../routes'
@@ -99,6 +99,15 @@ function repairOwnerHintsForRestore(sessions: readonly RememberedSession[], id: 
  */
 function tryRestoreFocusedChat({ navigate, sessions }: ColdStartRestoreContext, chat: FocusedChat | null): boolean {
   if (!chat) {
+    return false
+  }
+
+  // A window launched for one agent (`?profile=`, e.g. a webapp tab) restores only that
+  // agent's chats. The key is shared by every window on the connection, so another
+  // window's last chat is not this one's; the entry stays for the windows it belongs to.
+  const pinnedProfile = windowProfileOverride()
+
+  if (pinnedProfile && pinnedProfile !== chat.owner.profile) {
     return false
   }
 

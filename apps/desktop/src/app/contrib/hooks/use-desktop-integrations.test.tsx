@@ -921,6 +921,28 @@ describe('useDesktopIntegrations', () => {
       })
     })
 
+    it("restores only its own agent's chats in a window launched with ?profile=", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default')
+
+      try {
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'work' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+
+        expect(navigate).toHaveBeenCalledTimes(1)
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+        // Another window's last chat stays remembered for that window.
+        expect(window.localStorage.getItem(focusedKey())).toContain('work-chat')
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
     it('remembers which of two same-id chats was opened last', () => {
       const twins = [
         session({ connection_id: 'local', id: 'twin', profile: 'default' }),

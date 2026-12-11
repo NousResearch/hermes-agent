@@ -513,8 +513,23 @@ Publication still waits for the selected suites to finish. The candidate must
 build and pass its smoke tests, but unrelated suite failures do not block it.
 A manual dispatch starts one at any time and requires every selected suite to
 pass unless its `require_green` input is off. Runs queue with
-`cancel-in-progress: false`. If `main` has no new commits, the run resumes an
-unpublished canary or does nothing. The retired `v<stable>+canary.<stamp>` and
+`cancel-in-progress: false`. If `main` has no new commits, the nightly resumes an
+unpublished canary or does nothing.
+
+After the sequencer verifies a stable advance, either publication workflow
+requests one Canary catch-up with the nightly build and smoke policy. It waits
+for any running Canary build, then compares the published stable version with
+the stable core of the live Canary. If Stable is ahead, the catch-up run
+tags whichever published commit contains the other. That can mean
+rebuilding the same Canary commit with a new version. It never takes extra
+commits from `main`, and refuses divergent histories or a target outside `main`.
+The result uses the Canary package identity and feeds, so existing installs
+keep receiving nightlies. The stable release does not wait for the rebuild.
+To preview the decision without creating a tag, run
+`python scripts/release.py --canary --catch-up --remote origin` in a full checkout
+with current tags and `origin/main`.
+
+The retired `v<stable>+canary.<stamp>` and
 `-canary.` identities are no longer produced; old ones age out through
 `--prune-canaries`.
 If a process stops after pushing the canary tag, rerunning the command verifies

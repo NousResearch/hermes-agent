@@ -54,6 +54,7 @@ release.py release       → stable-release.yml ─┬─ ci.yaml (release: true
                                                ├─ desktop-bundled-release.yml (candidate / publish)
                                                └─ install-e2e-{windows,macos}-run.yml (signed upgrade)
 Stable Release completed (failed) → stable-release-publication.yml (rerun failed jobs / publish)
+Verified stable advance (either publisher) → canary-release.yml (catch_up=true)
 ```
 
 ---
@@ -101,8 +102,8 @@ The pattern repeats across files:
   (shared with `stable-release-publication`), `pages` (deploy),
   `docs-search-monitor`, `install-e2e-red-tracker`. All of them queue
   (`cancel-in-progress: false`).
-  GitHub keeps only one *pending* run per group, so a newer queued run
-  replaces an older queued one. `install-e2e-red-tracker-auto` serializes
+  GitHub keeps only one *pending* run per group unless the workflow sets
+  `queue: max`, as `canary-release` does. `install-e2e-red-tracker-auto` serializes
   automatic canary tracking (`stable-release.yml`'s `track-canary-red` job)
   together with live manual replays (`install-e2e-red.yml`, `dry-run=false`)
   so both cannot open a duplicate issue; dry-run previews get a group of
@@ -584,20 +585,23 @@ Long-form reference: `apps/docs/content/en/developer-guide/stable-releases.md`.
 
 `canary-release.yml`, **Canary Release**
 
-- **Runs:** daily at 06:41 UTC, or on `workflow_dispatch` from the default branch.
+- **Runs:** daily at 06:41 UTC, after stable advances, or by manual dispatch from the default branch.
+- **Stable catch-up:** both stable publishers dispatch with `catch_up=true` and
+  `require_green=false` after a verified advance. The tag job waits for any
+  running Canary build, then compares the published versions. If Stable is
+  ahead, it builds the later of the two published commits as a Canary, not
+  the current tip of `main`. A catch-up skips pruning.
 - **Skipped:** the `tag` job skips when dispatched from any branch other than
   the default branch (it would tag unmerged code). `prune` skips when `tag`
   was skipped or cancelled.
-- **No new commits:** `release.py --canary` resumes an unpublished canary
-  until its protected head is live, or does nothing.
+- **No new commits:** a nightly resumes an unpublished canary or does nothing.
+  A catch-up can rebuild the same commit with a newer stable version.
 - **Flow:** `tag` runs `release.py --canary --publish`, which pushes the
   `canary.<UTC>-v<stable>` claim tag, drafts the prerelease, and **dispatches
   `stable-release.yml`** (a separate run titled `Canary release <tag>`).
   `prune` deletes canaries older than 14 days (GitHub, plus R2 when secrets
   are present, keeping the live canary head and APT pool).
 - **Manual:** `gh workflow run canary-release.yml` (on `main`).
-- A queued dispatch that a newer one superseded ends as `cancelled`. Only
-  `failure` signals a canary failure.
 
 ### Canary E2E
 

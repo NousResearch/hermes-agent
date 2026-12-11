@@ -686,15 +686,20 @@ def reconcile(env: dict, *, run=output, read_head=None, advance_head=None,
 
 
 def main(argv: list[str] | None = None, env: dict | None = None) -> None:
+    from scripts.releases.stable import emit
+
     if argv is None:
         argv = sys.argv[1:]
     if argv:
         raise ValueError("The stable sequencer takes no positional arguments")
+    env = dict(os.environ if env is None else env)
     try:
-        steps = reconcile(dict(os.environ if env is None else env))
+        steps = reconcile(env)
     except Exception as exc:
         log_error(f"{type(exc).__name__}: {exc}", title="Stable sequencer failed")
         raise
+    if env.get("GITHUB_OUTPUT") and any("advance" in step or "finish" in step for step in steps):
+        emit({"stable-advanced": True}, env)
     print(json.dumps(steps, sort_keys=True))
 
 

@@ -1095,6 +1095,23 @@ def test_a_held_claim_says_why_it_was_held(capsys):
     assert "plan 0.21.5: green but held" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("steps,expected", [
+    ([], False),
+    ([{"retry": "1.0.2", "attempt": 2}], False),
+    ([{"advance": "1.0.2"}], True),
+    ([{"finish": "1.0.2"}], True),
+    ([{"flip": "1.0.2"}, {"advance": "1.0.2"}, {"flip": "1.0.3"}, {"advance": "1.0.3"}], True),
+])
+def test_one_canary_check_per_verified_stable_advance_pass(tmp_path, monkeypatch, steps, expected):
+    from scripts.releases import sequencer
+
+    output = tmp_path / "output"
+    output.touch()
+    monkeypatch.setattr(sequencer, "reconcile", lambda env: steps)
+    sequencer.main([], {"GITHUB_OUTPUT": str(output)})
+    assert output.read_text().splitlines().count("stable-advanced=true") == int(expected)
+
+
 def test_main_prints_only_the_steps_on_stdout_and_annotates_a_failure(monkeypatch, capsys):
     from scripts.releases import sequencer
 

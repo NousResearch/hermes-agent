@@ -948,6 +948,8 @@ jobs:
   complete:
     name: Stable release is green
     if: always()
+    outputs:
+      stable-advanced: ${{ steps.sequencer.outputs.stable-advanced }}
     needs: [admit, ci, docker, acceptance, candidate-manifest, publication, publish-docker,
             publish-canary, windows-packaged, macos-packaged-arm64]
     # imagetools needs no BuildKit, but it reads the current builder's buildkitd.toml
@@ -1067,6 +1069,7 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Reconcile ordered stable publication
+        id: sequencer
         if: needs.admit.outputs.policy == 'stable'
         # The macOS feed merge parses YAML (hermes_yaml -> ruamel); the node toolchain has none.
         run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.sequencer
@@ -1085,6 +1088,23 @@ jobs:
           MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
           # Repository variable; 'true' commits the draft held for Publish now.
           MS_STORE_HOLD: ${{ vars.MS_STORE_HOLD }}
+
+  canary-catch-up:
+    name: Request a Canary catch-up after stable publication
+    needs: [admit, complete]
+    if: >-
+      !cancelled() && needs.admit.outputs.policy == 'stable' && needs.complete.result == 'success'
+      && needs.complete.outputs.stable-advanced == 'true'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      actions: write
+    continue-on-error: true
+    steps:
+      - run: gh workflow run canary-release.yml --repo "$GITHUB_REPOSITORY" --ref "$DEFAULT_BRANCH" -f catch_up=true -f require_green=false
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
 
   purge-cdn:
     name: Purge CDN77 for the files this release updated

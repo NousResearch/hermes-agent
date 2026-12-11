@@ -663,6 +663,34 @@ def test_publication_reconciler_has_every_recovery_trigger_and_shared_lock():
     assert not any(step.get("run", "").startswith("sleep ") for step in reconcile["steps"])
 
 
+def test_both_stable_publishers_request_catch_up_only_after_advancing():
+    controller = workflow("stable-release.yml")
+    dispatch = controller["jobs"]["canary-catch-up"]
+    reconcile = workflow("stable-release-publication.yml")["jobs"]["reconcile"]
+    follow_up = next(step for step in reconcile["steps"] if "canary-release.yml" in step.get("run", ""))
+    for advanced in (True, False):
+        steps = {"sequencer": {"outputs": {"stable-advanced": "true"} if advanced else {}}}
+        output = controller["jobs"]["complete"]["outputs"]["stable-advanced"]
+        needs = {
+            "complete": {"result": "success", "outputs": {"stable-advanced": evaluate(output, {}, {}, steps=steps)}},
+            "admit": {"result": "success", "outputs": {"policy": "stable"}},
+        }
+        assert gate(dispatch["if"], {}, needs) == advanced
+        assert gate(follow_up["if"], {}, {}, steps=steps) == advanced
+        assert not gate(dispatch["if"], {}, needs, cancelled=True)
+        for policy in ("canary", "commit"):
+            needs["admit"]["outputs"]["policy"] = policy
+            assert not gate(dispatch["if"], {}, needs)
+    for step in (dispatch["steps"][0], follow_up):
+        assert "-f catch_up=true" in step["run"] and "-f require_green=false" in step["run"]
+        assert step["continue-on-error"] == "true"
+
+    tag = workflow("canary-release.yml")["jobs"]["tag"]
+    pipeline = evaluate(controller["concurrency"]["group"], {"tag": "canary.20261021T064100Z-v1.2.3"}, {})
+    assert tag["concurrency"]["group"] == pipeline
+    assert tag["concurrency"]["queue"] == "max"
+
+
 def test_docker_recovery_refuses_to_replace_a_divergent_version_tag(tmp_path):
     publish = workflow("docker.yml")["jobs"]["release-publish-manifest"]
     step = next(item for item in publish["steps"] if item.get("name") == "Create both immutable versioned manifest lists")

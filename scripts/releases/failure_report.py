@@ -152,13 +152,21 @@ def infra(row: dict, log: str) -> bool:
 
 def fetch_log(repository: str, job_id: int, *, sleep=time.sleep) -> str:
     """The job's log, with bounded retries and a short per-try timeout; "" when it cannot be read."""
+    # utils loads YAML. Only the report and sequencer need it, not bare release interpreters.
+    from utils.text import sanitize_display_text
+
+    # gh refuses even captured logs with colour codes. Never replay them in the report.
+    flags = ["--allow-escape-sequences"]
     for attempt in range(LOG_TRIES):
         try:
-            done = subprocess.run(["gh", "api", f"repos/{repository}/actions/jobs/{job_id}/logs"],
+            done = subprocess.run(["gh", "api", *flags, f"repos/{repository}/actions/jobs/{job_id}/logs"],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace",
                                   timeout=LOG_TIMEOUT, check=False)
             if done.returncode == 0:
-                return done.stdout
+                return sanitize_display_text(done.stdout)
+            if "unknown flag: --allow-escape-sequences" in done.stderr:
+                flags = []  # Older gh did not reject colour codes.
+                continue
         except subprocess.TimeoutExpired:
             pass
         if attempt + 1 < LOG_TRIES:

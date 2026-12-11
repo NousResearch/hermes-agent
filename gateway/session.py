@@ -985,8 +985,8 @@ class SessionStore(
                 return store.sessions.count_at_least(2)
             except Exception:
                 pass  # fall through to heuristic
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             return len(self._entries) > 1
 
     def get_or_create_session(

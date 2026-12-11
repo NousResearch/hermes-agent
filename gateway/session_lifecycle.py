@@ -94,6 +94,7 @@ class SessionLifecycleMixin:
         def _next_full_snapshot_generation_locked(self) -> int: ...
         def _persist_routing_data(self, data: dict[str, Any], generation: int) -> bool: ...
         def _drop_routes_locked(self, keys: list[str]) -> None: ...
+        def _routing_save_locked(self, *replaced: str) -> tuple[dict[str, Any], int]: ...
         def _has_active_processes_safe(self, session_key: str, *, context: str) -> bool: ...
 
     def _is_session_ended_in_db(self, session_id: str, session_key: Optional[str] = None) -> bool:
@@ -235,18 +236,19 @@ class SessionLifecycleMixin:
         return True
 
     def _update_all_entries_locked(self, mutate) -> int:
-        """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once if any
-        returned True. Returns the count that did."""
+        """Apply ``mutate(entry) -> bool`` to every entry under ``_lock``; save once, after
+        releasing it, if any returned True. Returns the count that did."""
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             changed = sum(1 for entry in self._entries.values() if mutate(entry))
             held = getattr(self, "_unparsed_routes", None) or {}
             for key, data in list(held.items()):  # a held row gets the verdict now, on disk too
                 updated = _apply_to_held_row(data, mutate)
                 if updated is not None:
                     held[key], changed = updated, changed + 1
-            if changed:
-                self._save()
+            save = self._routing_save_locked() if changed else None
+        if save is not None:
+            self._persist_routing_data(*save)
         return changed
 
     def suspend_session(self, session_key: str) -> bool:
@@ -375,16 +377,17 @@ class SessionLifecycleMixin:
             return (not entry.suspended and entry.updated_at < cutoff
                     and not self._has_active_processes_safe(key, context="prune"))
 
+        self._ensure_loaded()
         with self._lock:
-            self._ensure_loaded_locked()
             held = getattr(self, "_unparsed_routes", None) or {}
             removed_keys = [key for key, entry in list(self._entries.items()) if _idle(entry.session_key, entry)]
             # A held route (platform not registered yet) expires on the same clock, or it outlives every peer.
             removed_keys += [key for key, data in held.items()
                              if key not in self._entries and _idle(key, _held_row_entry(data))]
             self._drop_routes_locked(removed_keys)
-            if removed_keys:
-                self._save()
+            save = self._routing_save_locked() if removed_keys else None
+        if save is not None:
+            self._persist_routing_data(*save)
         if removed_keys:
             logger.info("SessionStore pruned %d entries older than %d days",
                         len(removed_keys), max_age_days)

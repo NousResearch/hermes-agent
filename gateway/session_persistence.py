@@ -641,11 +641,6 @@ class SessionPersistenceMixin:
         self._db_replace_floor = getattr(self, "_routing_generation", 0)
         return True
 
-    def _entry_locked(self, session_key: str) -> Optional[SessionEntry]:
-        """Load the index and return the entry for *session_key*. Lock held."""
-        self._ensure_loaded_locked()
-        return self._entries.get(session_key)
-
     def _routing_scope(self) -> str:
         """Namespace for this store's gateway_routing rows: the resolved sessions_dir, so stores
         with different dirs never share entries."""

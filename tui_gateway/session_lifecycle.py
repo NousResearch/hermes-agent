@@ -67,7 +67,7 @@ def _lease_metadata(live_session_id: str, *, cwd: str | None = None) -> dict:
     (gateway/session_local_migration) instead of refusing every delivery while the pane stays open. Every
     claim and transfer writes it through here."""
     from hermes_cli.active_sessions import AUTHORITY_LEASE_KEY, current_repo_root
-    metadata: dict[str, Any] = {"live_session_id": live_session_id, AUTHORITY_LEASE_KEY: 1}
+    metadata = {"live_session_id": live_session_id, AUTHORITY_LEASE_KEY: 1}
     if cwd:
         from pathlib import Path
         # An explicitly chosen non-git cwd must not inherit the daemon's checkout.
@@ -76,8 +76,8 @@ def _lease_metadata(live_session_id: str, *, cwd: str | None = None) -> dict:
 
 
 def _claim_active_session_slot(
-    session_key: str, *, live_session_id: str, surface: str = "tui",
-    profile_home: str | Path | None = None, cwd: str | None = None,
+    session_key: str, *, live_session_id: str, surface: str = "tui", profile_home: str | Path | None = None,
+    cwd: str | None = None,
 ) -> tuple[Any, str | None]:
     try:
         from hermes_cli.active_sessions import try_acquire_active_session
@@ -217,7 +217,7 @@ def _reclaim_idle_released_lease(session: dict):
         return refusal
     lease, refusal = _claim_active_session_slot(
         str(session.get("session_key") or ""), live_session_id=sid, surface=_session_source(session),
-        profile_home=session.get("profile_home"))
+        profile_home=session.get("profile_home"), cwd=session.get("cwd"))
     if refusal is None:
         _attach_lease(session, lease)
     return refusal

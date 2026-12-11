@@ -18,7 +18,8 @@ from agent.turn_overflow import _Recovery
 
 def _recovery():
     agent = SimpleNamespace(
-        model="gpt-5", log_prefix="", _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None,
+        model="gpt-5", log_prefix="", _interrupt_requested=False,
+        _flush_status_buffer=lambda: None, _vprint=lambda *a, **k: None,
         _persist_session=lambda *a, **k: None,
     )
     return _Recovery(
@@ -29,7 +30,7 @@ def _recovery():
 
 
 def test_overflow_exhaustion_is_non_retryable_context_overflow_with_slash_commands():
-    verdict = _recovery().count_attempt(context_overflow=True)
+    verdict = _recovery().count_attempt("context_overflow")
     result = verdict.result
     assert result["failed"] is True and result["compression_exhausted"] is True
     assert result["failure_reason"] == "context_overflow" and result["failure_retryable"] is False
@@ -57,7 +58,7 @@ def _context_rejection(request_tokens: int, window: int = 65_536, error="HTTP 50
     st.agent._compress_context = lambda msgs, *a, **k: (compressed.append(1) or [{"role": "user", "content": "x"}], None)
     with patch("agent.model_metadata.estimate_request_tokens_rough", return_value=request_tokens), \
          patch("agent.model_metadata.estimate_messages_tokens_rough", side_effect=[request_tokens, 10]), \
-         patch("agent.turn_overflow.interruptible_backoff_sleep", lambda *a, **k: None):
+         patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", lambda *a, **k: None):
         verdict = _recover_context_length(st, TurnRetryState(), error)
     return verdict, compressed
 

@@ -1410,62 +1410,10 @@ def log_api_error_attempt(
     return error_type, error_msg, _provider, _base, _model
 
 
-def abort_turn_on_interrupt(
-    agent: Any, messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int, *,
-    abort_message: str, interrupt_text: str,
-) -> dict[str, Any]:
-    """Announce ``abort_message``, close any open tool sequence with ``interrupt_text``,
-    persist, clear the interrupt and return the ``interrupted`` result dict (with a leftover
-    ``pending_steer`` unless the interrupt is the user's own Stop)."""
-    _vlines(agent, f"⚡ {abort_message}")
-    # Empty-response recovery can leave a synthetic assistant+nudge pair after an
-    # already-executed tool result. Strip only that request-local scaffold before
-    # closing, so this exit owner can persist its specific interrupt reason.
-    agent._drop_trailing_empty_response_scaffolding(messages)
-    close_interrupted_tool_sequence(messages, interrupt_text, stopped=True)
-    agent._persist_session(messages, conversation_history)
-    result = {
-        "final_response": interrupt_text, "messages": messages, "api_calls": api_call_count,
-        "completed": False, "interrupted": True,
-    }
-    # Only the user's own Stop drops a pending steer (hard-cancel semantics). Any other interrupt
-    # (an incoming message, a watchdog) ends the turn the way the finalizer does: a ticketless
-    # steer is handed back as the next user turn and a ticketed transfer stays buffered for its
-    # owner to withdraw. This exit never reaches the finalizer, so the hand-back happens here.
-    from agent.interrupt_control import settle_turn_end_steer
-    _leftover_steer = settle_turn_end_steer(agent)
-    if _leftover_steer:
-        result["pending_steer"] = _leftover_steer
-    return result
-
-
-def interruptible_backoff_sleep(
-    agent: Any, wait_time: float, _retry: Optional[TurnRetryState], *,
-    messages: list[dict[str, Any]], conversation_history: Any, api_call_count: int,
-    abort_message: str, interrupt_text: str, activity_label: str,
-) -> Optional[dict[str, Any]]:
-    """Sleep ``wait_time`` in 200 ms slices, honouring interrupts promptly and touching activity every ~30 s.
-    With ``_retry`` and a pending redirect, arms ``restart_with_redirected_messages`` and returns ``None``;
-    otherwise returns the ``interrupted`` dict (or ``None`` when the wait completed)."""
-    sleep_end = time.time() + wait_time
-    _touch_counter = 0
-    while time.time() < sleep_end:
-        if agent._interrupt_requested:
-            if _retry is not None and agent.clear_interrupt(preserve_redirect=True):
-                _retry.restart_with_redirected_messages = True
-                return None
-            return abort_turn_on_interrupt(
-                agent, messages, conversation_history, api_call_count,
-                abort_message=abort_message, interrupt_text=interrupt_text,
-            )
-        time.sleep(0.2)
-        _touch_counter += 1
-        if _touch_counter % 150 == 0:  # 150 × 0.2s = 30s
-            agent._touch_activity(f"{activity_label}, {int(sleep_end - time.time())}s remaining")
-    # A long wait can outlive a short-lived credential (the free tier's JWT lives 15 minutes), and
-    # the per-iteration pre-expiry adoption does not run between retries.
-    agent._adopt_nous_key_before_expiry()
-    return None
+from agent.turn_interrupt_exit import (  # re-exported for callers & tests
+    abort_turn_on_interrupt, end_turn_on_interrupt, interruptible_backoff_sleep,
+    restart_after_compression,
+)
 
 
 _ZAI_POLICY_NOTES = {
@@ -1908,13 +1856,20 @@ def route_classified_error(
                 task_id=effective_task_id, trigger="overflow", overflow_reason=classified.reason.value,
             )
             conversation_history = conversation_history_after_compression(agent, messages, conversation_history)
+            if agent._interrupt_requested:
+                stopped = end_turn_on_interrupt(
+                    agent, _retry, messages=messages, conversation_history=conversation_history,
+                    api_call_count=api_call_count,
+                    abort_message="Interrupt detected during context compression, aborting.",
+                    interrupt_text="Operation interrupted: compressing the conversation after a context overflow.",
+                )
+                return _verdict("break") if stopped is None else _verdict("return", stopped)
             if len(messages) < original_len or old_ctx > _LONG_CONTEXT_TIER_CAP:
                 agent._buffer_diagnostic_status(
                     COMPRESSION_RETRY_CONTEXT_REDUCED_STATUS_TEMPLATE.format(
                         new_ctx=_LONG_CONTEXT_TIER_CAP, old_ctx=old_ctx
                     )
                 )
-                from agent.turn_overflow import restart_after_compression
                 if (stopped := restart_after_compression(
                     agent, _retry, messages=messages, conversation_history=conversation_history, api_call_count=api_call_count,
                 )) is not None:

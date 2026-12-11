@@ -136,8 +136,11 @@ def run_turn_start_compaction(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,
     )
-    _idle_compaction(agent, out, system_message, user_message, effective_task_id)
+    if _idle_compaction(agent, out, system_message, user_message, effective_task_id):
+        return out
     _preflight_compression(agent, out, system_message, user_message, effective_task_id)
+    if agent._interrupt_requested:
+        return out
     from agent.turn_proactive_prune import turn_start_cold_prune
 
     turn_start_cold_prune(agent, out, effective_task_id)
@@ -214,24 +217,25 @@ def idle_compaction_admission(
 def _idle_compaction(
     agent: Any, out: CompactionOutcome, system_message: Optional[str], user_message: Any,
     effective_task_id: str,
-) -> None:
+) -> bool:
     """Idle-triggered compaction (opt-in; ``idle_compact_after_seconds``): fires on the
     wall-clock gap since the newest pre-turn transcript row (``idle_reference_timestamp``;
-    ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate."""
+    ``_last_activity_ts`` only as a fallback); a cheap gap check gates the estimate.
+    Returns True iff Stop interrupted the idle pass."""
     messages = out.messages
     _idle_after = getattr(agent, "compression_idle_compact_after_seconds", 0)
     if not (agent.compression_enabled and _idle_after > 0 and messages):
-        return
+        return False
     _now = time.time()
     _idle_ref = idle_reference_timestamp(messages, out.current_turn_user_idx)
     if _idle_ref is None:
         _idle_ref = getattr(agent, "_last_activity_ts", _now)
     _idle_gap = _now - _idle_ref
     if _idle_gap < _idle_after:
-        return
+        return False
     admitted = idle_compaction_admission(agent, messages, out.active_system_prompt or "", _idle_gap)
     if admitted is None:
-        return
+        return False
     _compressor = agent.context_compressor
     _idle_tokens = admitted.tokens
     logger.info(
@@ -262,6 +266,7 @@ def _idle_compaction(
             agent, out.messages, out.conversation_history
         )
         out.current_turn_user_idx = _reanchor(agent, out.messages, user_message)
+    return bool(agent._interrupt_requested)
 
 
 def _codex_native_auto_compaction(agent: Any) -> bool:
@@ -438,7 +443,7 @@ def _run_preflight_passes(
             _preflight_input, system_message, approx_tokens=_preflight_tokens,
             task_id=effective_task_id, trigger="turn_start_threshold",
         )
-        if getattr(agent, "_interrupt_requested", False):
+        if agent._interrupt_requested:
             # Stop wins: a pass it cut short proves nothing, so never fail closed on it. The
             # loop's first iteration ends the turn as interrupted.
             out.conversation_history = conversation_history_after_compression(

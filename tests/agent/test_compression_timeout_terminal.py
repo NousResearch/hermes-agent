@@ -7,8 +7,9 @@ fail-closed boundary:
   ``PreflightCompressionTimedOut`` before the loop starts).
 - These tests pin the two consumers unique to #98741: the provider-overflow
   recovery path must not re-enter compression / re-send the unchanged request
-  once the wait budget was spent, and the mid-turn pre-API pass must end the
-  turn with the typed ``compression_exhausted`` recovery contract.
+  once the wait budget was spent (keeping the session intact, without
+  ``compression_exhausted``), and the mid-turn pre-API pass must end the turn
+  with the typed ``compression_exhausted`` recovery contract.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ def _no_compression_sleep(monkeypatch):
 
     monkeypatch.setattr(_time, "sleep", lambda *_a, **_k: None)
     monkeypatch.setattr("agent.retry_utils.jittered_backoff", lambda *a, **k: 0.0)
-    monkeypatch.setattr("agent.turn_overflow.COMPRESSION_RETRY_PAUSE_S", 0)
+    monkeypatch.setattr("agent.turn_interrupt_exit.COMPRESSION_RETRY_PAUSE_S", 0)
 
 
 def _make_agent():

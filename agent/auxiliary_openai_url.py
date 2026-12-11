@@ -29,12 +29,32 @@ def _is_dual_surface_anthropic_host(url: str) -> bool:
     ) or any(host.startswith(prefix) for prefix in _DUAL_SURFACE_ANTHROPIC_HOST_PREFIXES)
 
 
+# Ollama's default port. The daemon speaks OpenAI under ``/v1``; its root answers ``/chat/completions``
+# with 404, so an aux ``base_url`` of ``http://localhost:11434`` must gain ``/v1`` like the SDK needs.
+# Loopback-only and port-anchored: a user proxy on another port keeps its root untouched.
+_LOCAL_OLLAMA_PORTS = frozenset({11434})
+
+
+def _is_local_ollama_root(url: str) -> bool:
+    """True for a bare (no path) loopback URL on Ollama's default port."""
+    try:
+        parsed = urlparse(url)
+        if not is_loopback_host(parsed.hostname):
+            return False
+        if parsed.port not in _LOCAL_OLLAMA_PORTS:
+            return False
+    except ValueError:
+        return False
+    return (parsed.path or "").strip("/") == ""
+
+
 def _to_openai_base_url(base_url: str) -> str:
     """Normalize dual-surface Anthropic URLs to their OpenAI-compatible sibling.
 
     MiniMax-family: ``/anthropic`` → ``/v1``; ZAI Coding Plan → ``/coding/paas/v4`` (the general
     endpoint bills separately); Kimi Code ``/coding`` → ``/coding/v1`` (the OpenAI SDK path 404s
-    without it). Anthropic-only gateways keep their path.
+    without it). A local Ollama root (loopback, :11434, no path) → ``/v1``, same 404 reason.
+    Anthropic-only gateways keep their path.
     """
     url = str(base_url or "").strip().rstrip("/")
     if base_url_hostname(url) == "api.actual.inc":
@@ -55,6 +75,10 @@ def _to_openai_base_url(base_url: str) -> str:
     if base_url_host_matches(url, "api.kimi.com") and url.endswith("/coding"):
         rewritten = url + "/v1"
         logger.debug("Auxiliary client: rewrote Kimi base URL %s → %s", url, rewritten)
+        return rewritten
+    if _is_local_ollama_root(url):
+        rewritten = url + "/v1"
+        logger.debug("Auxiliary client: rewrote local Ollama base URL %s → %s", url, rewritten)
         return rewritten
     return url
 

@@ -131,6 +131,37 @@ def normalize_pool_model(provider: str, model: Optional[str]) -> Optional[str]:
     return raw
 
 
+def _canonical_cooldown_key(provider: Optional[str], model: str) -> str:
+    return (normalize_pool_model(provider, model) or model) if provider else model
+
+
+def _canonical_cooldown_entries(
+    cooldowns: Any, kinds: Any, provider: Optional[str],
+) -> tuple[dict[str, float], dict[str, str]]:
+    """Collapse legacy alias keys in one row's cooldowns/kinds onto canonical model keys.
+
+    When multiple keys normalize to the same canonical model, the later reset wins with its own
+    kind (on an exact tie, a keyed kind beats kindless and an already-canonical key beats an alias).
+    """
+    if not isinstance(cooldowns, dict):
+        return {}, {}
+    raw_kinds = kinds if isinstance(kinds, dict) else {}
+    winners: dict[str, tuple[float, int, int, Optional[str]]] = {}
+    for raw_model, raw_until in cooldowns.items():
+        if not isinstance(raw_until, (int, float)):
+            continue
+        key = _canonical_cooldown_key(provider, raw_model)
+        kind = raw_kinds.get(raw_model)
+        valid_kind = kind if isinstance(kind, str) and kind else None
+        cand = (float(raw_until), 1 if valid_kind else 0, 1 if raw_model == key else 0, valid_kind)
+        prev = winners.get(key)
+        if prev is None or cand[:3] > prev[:3]:
+            winners[key] = cand
+    canon_cd = {key: winner[0] for key, winner in winners.items()}
+    canon_kind = {key: winner[3] for key, winner in winners.items() if winner[3] is not None}
+    return canon_cd, canon_kind
+
+
 def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now: float) -> bool:
     """Whether *entry*'s cooldown for *model* says the plan lacks the model, not that a window is cooling.
 
@@ -138,9 +169,12 @@ def is_entitlement_bench(entry: PooledCredential, model: str, until: float, now:
     year-long bench would read as a window in its last month. A kindless row (written before kinds were
     recorded) falls back to that reading: further out than any rate window resets.
     """
-    kinds = entry.model_cooldown_kinds or {}
-    norm = normalize_pool_model(entry.provider, model)
-    kind = kinds.get(model) or (kinds.get(norm) if norm and norm != model else None)
+    key = _canonical_cooldown_key(entry.provider, model)
+    _, canon_kinds = _canonical_cooldown_entries(entry.model_cooldowns, entry.model_cooldown_kinds, entry.provider)
+    kind = canon_kinds.get(key)
+    if kind is None:
+        raw_kinds = entry.model_cooldown_kinds or {}
+        kind = raw_kinds.get(model) or raw_kinds.get(key)
     if kind in COOLDOWN_KINDS:
         return kind == COOLDOWN_KIND_ENTITLEMENT
     return until - now > MODEL_USAGE_WINDOW_CAP_SECONDS
@@ -155,23 +189,20 @@ def model_cooldown_until(entry: PooledCredential, model: Optional[str]) -> Optio
     that the login is cooling, and a model-less caller benched for a year reads a
     healthy login as gone (#156377).
     """
-    cooldowns = entry.model_cooldowns or {}
+    cooldowns, _ = _canonical_cooldown_entries(entry.model_cooldowns, entry.model_cooldown_kinds, entry.provider)
     if not cooldowns:
         return None
     now = time.time()
     if model:
-        norm = normalize_pool_model(entry.provider, model)
-        candidates = (model, norm) if norm and norm != model else (model,)
-        values = [cooldowns.get(key) for key in candidates]
-    else:
-        values = [
-            until for scoped, until in cooldowns.items()
-            if isinstance(until, (int, float)) and not is_entitlement_bench(entry, scoped, until, now)]
-    active = [float(until) for until in values if isinstance(until, (int, float)) and until > now]
+        until = cooldowns.get(_canonical_cooldown_key(entry.provider, model))
+        return until if until is not None and until > now else None
+    active = [
+        until for scoped, until in cooldowns.items()
+        if until > now and not is_entitlement_bench(entry, scoped, until, now)]
     return max(active) if active else None
 
 
-def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
+def merge_model_cooldowns(*maps: Any, provider: Optional[str] = None) -> dict[str, float]:
     """Latest reset per model across snapshots — each writer only observed its own model."""
     merged: dict[str, float] = {}
     for cooldowns in maps:
@@ -179,15 +210,20 @@ def merge_model_cooldowns(*maps: Any) -> dict[str, float]:
             continue
         for model, until in cooldowns.items():
             if isinstance(until, (int, float)):
-                merged[model] = max(float(until), merged.get(model, 0.0))
+                key = _canonical_cooldown_key(provider, model)
+                merged[key] = max(float(until), merged.get(key, 0.0))
     return merged
 
 
-def merge_model_cooldown_kinds(cooldowns: dict[str, float], *rows: dict[str, Any]) -> Optional[dict[str, str]]:
+def merge_model_cooldown_kinds(
+    cooldowns: dict[str, float], *rows: dict[str, Any], provider: Optional[str] = None,
+) -> Optional[dict[str, str]]:
     """The kind of each merged cooldown, from the row whose reset won (a later row on a tie)."""
     kinds: dict[str, str] = {}
     for row in rows:
-        row_cooldowns, row_kinds = row.get("model_cooldowns") or {}, row.get("model_cooldown_kinds") or {}
+        row_cooldowns, row_kinds = _canonical_cooldown_entries(
+            row.get("model_cooldowns"), row.get("model_cooldown_kinds"), provider,
+        )
         kinds.update({model: row_kinds[model] for model, until in cooldowns.items()
                       if model in row_kinds and row_cooldowns.get(model) == until})
     return kinds or None
@@ -195,6 +231,7 @@ def merge_model_cooldown_kinds(cooldowns: dict[str, float], *rows: dict[str, Any
 
 def merge_row_model_cooldowns(
     entry: dict[str, Any], disk_entry: dict[str, Any], base_fingerprint: Optional[str] = None,
+    *, provider: Optional[str] = None,
 ) -> tuple[dict[str, Any], bool]:
     """``(entry with the store row's model cooldowns merged in, whether entry is a re-login)``.
 
@@ -210,11 +247,11 @@ def merge_row_model_cooldowns(
     mem, disk = (row.get("access_token") or row.get("secret_fingerprint") or "" for row in (entry, disk_entry))
     if mem and disk and mem != disk:
         return entry, True
-    cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"))
+    cooldowns = merge_model_cooldowns(disk_entry.get("model_cooldowns"), entry.get("model_cooldowns"), provider=provider)
     if not cooldowns:
         return entry, False
     merged = {k: v for k, v in entry.items() if k != "model_cooldown_kinds"}
-    kinds = merge_model_cooldown_kinds(cooldowns, disk_entry, entry)
+    kinds = merge_model_cooldown_kinds(cooldowns, disk_entry, entry, provider=provider)
     return {**merged, "model_cooldowns": cooldowns, **({"model_cooldown_kinds": kinds} if kinds else {})}, False
 
 
@@ -308,8 +345,13 @@ class CredentialPoolModelCooldownMixin:
         for scoped in list(self._entries):
             if scoped.id != entry.id and not (failed_key and scoped.runtime_api_key == failed_key):
                 continue
-            cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until})
-            kinds = {**(scoped.model_cooldown_kinds or {}), model: kind}
+            cooldowns = merge_model_cooldowns(scoped.model_cooldowns, {model: until}, provider=self.provider)
+            kinds = merge_model_cooldown_kinds(
+                cooldowns,
+                {"model_cooldowns": scoped.model_cooldowns, "model_cooldown_kinds": scoped.model_cooldown_kinds},
+                {"model_cooldowns": {model: until}, "model_cooldown_kinds": {model: kind}},
+                provider=self.provider,
+            )
             extra = scoped.extra if strike is None else {**scoped.extra, "transient_strikes": strike, "transient_at": now}
             self._adopt(scoped, persist=False, model_cooldowns=cooldowns, model_cooldown_kinds=kinds, extra=extra)
         self._persist()

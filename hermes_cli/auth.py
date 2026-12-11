@@ -1043,7 +1043,7 @@ def _merge_disk_cooldown_state(
         if cleared_ts > (_parse_absolute_timestamp(entry.get("status_cleared_at")) or 0.0):
             reset_fields = ("model_cooldowns", "model_cooldown_kinds", "status_cleared_at")
             entry = {**entry, **{f: disk_entry.get(f) for f in reset_fields}}
-        merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint)
+        merged, reauthed = merge_row_model_cooldowns(entry, disk_entry, base_fingerprint, provider=provider_id)
 
         mem_ts = _parse_absolute_timestamp(entry.get("last_status_at")) or 0.0
         if entry.get("last_status") in (STATUS_DEAD, STATUS_EXHAUSTED) and cleared_ts > mem_ts:

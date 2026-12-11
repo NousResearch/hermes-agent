@@ -20,9 +20,14 @@ def listen_port():
     except (OSError, ValueError, IndexError):
         low = 49152  # macOS/Windows default ephemeral floor
     low = min(low, 32768)
+    floor = max(1024, low - 12000)
+    if floor >= low:  # e.g. a container's ``1024 65535``: no unprivileged port below the range, so
+        with socket.socket() as sock:  # fall back to the kernel's pick (the pre-range behaviour)
+            sock.bind(('127.0.0.1', 0))
+            return sock.getsockname()[1]
     picker = random.SystemRandom()
     for _ in range(100):
-        port = picker.randrange(max(1024, low - 12000), low)
+        port = picker.randrange(floor, low)
         with socket.socket() as sock:
             try:
                 sock.bind(('127.0.0.1', port))

@@ -6,19 +6,13 @@ against a real HTTP server standing in for Nous Portal. Only the machine-pass mi
 
 import json
 import os
-import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
 from tests.waiting import wait_until
-
-
-def _free_port() -> int:
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 @pytest.fixture

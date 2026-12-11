@@ -1,0 +1,20 @@
+name: agentsentinel
+repo: https://github.com/agent-sentinel/agent-plugins
+sha: c744d9980ee9d986a91ff9452487cf24486d5b1c
+subdir: plugins/hermes
+title: AgentSentinel
+description: "Caps what your agent can spend and blocks destructive actions. Free, local, no account. Checks each tool call before it runs: common destructive commands (dropping a database table, force-pushing main, deleting a data volume) are blocked; deploys, payments and refunds go to Hermes's own approval prompt; Stripe and Shopify refunds and payouts over US$50 are blocked; a daily model-spend cap (US$10 by default) pauses the agent once reached. Disclosure: rules run in-process; no network calls unless you sign in to AgentSentinel (approvals sent to your phone or Slack) or turn on anonymous install counts (off by default); stores its policy and counters under ~/.config/agentsentinel and ~/.local/state/agentsentinel; when signed in, its AgentSentinel key is stored there and sent only to AgentSentinel; reads Hermes's approval mode so actions needing approval are blocked, not let through, under --yolo and unattended runs."
+maintainer: AgentSentinel
+tier: community
+category: tools
+version: "0.1.2"
+requires_hermes: ">=0.21.6"
+docs_url: https://docs.agentsentinel.dev/plugins/hermes
+platforms: [linux, macos]
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+    - post_api_request
+  provides_middleware: []
+  requires_env: []

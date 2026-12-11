@@ -371,6 +371,12 @@ export const SETTINGS_MANIFEST = {
       available: () => NATIVE_CONTROL_OFFERED.disableF12($portalShell.get()),
       copy: t => ({ label: t.settings.config.disableF12Title, description: t.settings.config.disableF12Desc })
     },
+    alwaysExternalLinks: {
+      subpage: 'desktop',
+      keywords: ['link', 'links', 'external', 'browser', 'in-app browser', 'open externally'],
+      available: () => NATIVE_CONTROL_OFFERED.alwaysExternalLinks($portalShell.get()),
+      copy: t => ({ label: t.settings.config.alwaysExternalLinksTitle, description: t.settings.config.alwaysExternalLinksDesc })
+    },
     quickEntry: {
       subpage: 'desktop',
       keywords: ['quick entry', 'global shortcut', 'spotlight', 'summon', 'prompt anywhere'],

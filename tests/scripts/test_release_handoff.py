@@ -35,7 +35,10 @@ def test_stage_and_fetch_bind_tag_commit_and_files_without_feed_writes(tmp_path,
     assert all(key.startswith(prefix) for key in r2_server.store)
     puts = [path for method, path, _ in r2_server.requests if method == "PUT"]
     assert unquote(puts[-1]).endswith(receipt_key)
-    assert all(headers.get("If-None-Match") == "*" for method, _, headers in r2_server.requests if method == "PUT")
+    # Nothing is published yet, so only the receipt (the commit point) is conditional.
+    receipt_puts = [headers for method, path, headers in r2_server.requests
+                    if method == "PUT" and unquote(path).endswith(receipt_key)]
+    assert [headers.get("If-None-Match") for headers in receipt_puts] == ["*"]
 
     downloaded = tmp_path / "downloaded"
     handoff.main(["fetch", *identity, "--name", "win32-x64",
@@ -607,6 +610,7 @@ def test_stage_uploads_artifacts_in_parallel_and_writes_receipt_last(tmp_path, m
             barrier.wait()
 
     monkeypatch.setattr(r2, "put", fake_put)
+    monkeypatch.setattr(handoff, "_committed_receipts", lambda _prefix: {})
 
     receipt = handoff.stage("v1.2.3", "b" * 40, "win32-bundle", built, ["*.msix"])
     assert [row["path"] for row in receipt["files"]] == ["one.msix", "two.msix"]
@@ -643,3 +647,38 @@ def test_put_object_skips_whole_file_sha256_before_multipart_upload(tmp_path, mo
         multipart_part_size=64,
     )
     assert uploaded == [str(payload)]
+
+
+def test_a_rebuild_replaces_an_unpublished_partial_stage_but_not_a_published_one(tmp_path, request):
+    """rc.2-v1.0.2: attempt 1 left the feed yml and blockmaps before an upload timed out; the
+    rebuild's different bytes must replace them, while published receipts stay immutable."""
+    server = request.getfixturevalue("r2_server")
+    tag, commit, prefix = "rc.2-v1.0.2", "a" * 40, "releases/tag/rc.2-v1.0.2/"
+    root = tmp_path / "built"
+    root.mkdir()
+    (root / "Hermes-mac-arm64.zip").write_bytes(b"rebuilt zip bytes")
+    (root / "Hermes-mac-arm64.zip.blockmap").write_bytes(b"rebuilt blockmap")
+    (root / "arm64-stable-mac.yml").write_bytes(b"rebuilt feed")
+    # Leftovers of the dead attempt, and another leg's published files.
+    server.store[prefix + "Hermes-mac-arm64.zip.blockmap"] = (b"attempt-1 blockmap", '"old"')
+    server.store[prefix + "arm64-stable-mac.yml"] = (b"attempt-1 feed", '"old"')
+    other = {"schema": 1, "tag": tag, "commit": commit, "name": "win32-x64",
+             "files": [{"path": "app.msix", "size": 3, "sha256": "0" * 64}]}
+    server.store[prefix + "handoff-win32-x64.json"] = (json.dumps(other).encode(), '"r"')
+    stage = lambda: handoff.stage(tag, commit, "darwin-arm64", root, ["*.zip", "*.blockmap", "*-mac.yml"])
+
+    stage()
+    for name in ("Hermes-mac-arm64.zip", "Hermes-mac-arm64.zip.blockmap", "arm64-stable-mac.yml"):
+        assert server.store[prefix + name][0] == (root / name).read_bytes()
+    assert server.store[prefix + "handoff-win32-x64.json"][0] == json.dumps(other).encode()
+
+    # A rerun of a finished stage uploads nothing.
+    server.requests.clear()
+    stage()
+    assert not [method for method, _, _ in server.requests if method in {"PUT", "POST"}]
+
+    # Once published, different bytes fail instead of rewriting what the receipt names.
+    (root / "arm64-stable-mac.yml").write_bytes(b"third build")
+    with pytest.raises(ValueError, match="already published"):
+        stage()
+    assert server.store[prefix + "arm64-stable-mac.yml"][0] == b"rebuilt feed"

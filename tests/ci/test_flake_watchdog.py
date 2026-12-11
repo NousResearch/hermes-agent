@@ -563,6 +563,20 @@ def test_collect_github_observations_artifact_without_a_report_prevents_auto_clo
     assert res.complete is False
 
 
+def test_parse_artifact_zip_counts_each_unrecognised_report_next_to_a_valid_one():
+    """The desktop shard uploads its blocking and quarantine JSON in one artifact: a bad member
+    is a failure even when its sibling parses; an empty `suites` list is still a valid report."""
+    ok = json.dumps({"suites": [{"title": "a.spec.ts", "specs": [{"title": "works", "file": "a.spec.ts",
+                                                                  "tests": [{"results": [{"status": "passed"}]}]}]}]})
+    mixed = fw.parse_artifact_zip_result(
+        _zip_files({"desktop-core-e2e-shard-1.json": ok, "desktop-core-e2e-quarantine.json": "{}"}), run_id="1")
+    assert (mixed.reports_parsed, mixed.failures) == (1, 1)
+    empty = fw.parse_artifact_zip_result(
+        _zip_files({"desktop-core-e2e-shard-1.json": ok, "desktop-core-e2e-quarantine.json": '{"suites": []}'}),
+        run_id="1")
+    assert (empty.reports_parsed, empty.failures) == (2, 0)
+
+
 def test_collect_github_observations_truncated_artifact_listing_prevents_auto_close():
     """Past the artifact page bound a run's flake report may be unseen: that is not a clean run."""
     now = datetime(2026, 12, 10, 9, 0, tzinfo=UTC)

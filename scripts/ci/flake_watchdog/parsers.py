@@ -281,13 +281,17 @@ def parse_artifact_zip_result(
                     except (UnicodeDecodeError, json.JSONDecodeError):
                         failures += 1
                         continue
-                    if isinstance(payload, dict) and isinstance(payload.get("suites"), list):
-                        reports_parsed += 1
-                        observations.extend(
-                            parse_playwright_json(
-                                payload, run_id=run_id, timestamp=timestamp, head_sha=head_sha
-                            )
+                    if not (isinstance(payload, dict) and isinstance(payload.get("suites"), list)):
+                        # Every JSON in a flake-report artifact is a Playwright report; one without
+                        # `suites` (even next to a valid one) is missing telemetry, not a clean shard.
+                        failures += 1
+                        continue
+                    reports_parsed += 1
+                    observations.extend(
+                        parse_playwright_json(
+                            payload, run_id=run_id, timestamp=timestamp, head_sha=head_sha
                         )
+                    )
                 elif lower.endswith(".xml"):
                     raw = zf.read(info)
                     text = raw.decode("utf-8-sig", errors="replace")

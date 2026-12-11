@@ -65,6 +65,11 @@ let clientCapture: ClientWakeCaptureHandle | null = null
  *  Two arms racing (a reconnect and a foreground re-open) each opened a stream, one handle
  *  overwrote the other, and the orphan kept feeding past stop and voice. */
 let captureEpoch = 0
+/** The client mic failed (refused, dead track, stalled graph, deaf feed): the ear stays off for
+ *  this session until the user turns it on again. `wake_word.enabled` stays as saved, so every
+ *  passive arm (gateway open, reconnect, end of a voice turn) re-armed a failing mic on a cadence
+ *  and "stop listening" never held (#145749). Only the toggle clears it. */
+let heldOffByCaptureFailure = false
 
 /** Stop client-side PCM capture (also called on wake.detected before voice). */
 export function stopClientCapture(): void {
@@ -96,6 +101,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     }
 
     stopClientCapture()
+    heldOffByCaptureFailure = true
     $wakeWord.set({ ...$wakeWord.get(), listening: false, notice: message, pending: false, unheard: [] })
 
     // Best-effort: release the server lease this capture held.
@@ -470,6 +476,10 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  * hidden default.
  */
 export async function armWakeWord(socket?: WakeRequester): Promise<void> {
+  if (heldOffByCaptureFailure) {
+    return
+  }
+
   // A connection switch during any await below means this arm was aimed at the old backend.
   const epoch = homeEpoch
   let armedHome: null | WakeHome = null
@@ -540,6 +550,10 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
     return
   }
 
+  if (!state.listening) {
+    heldOffByCaptureFailure = false // the user turning it on again is what lifts the hold
+  }
+
   $wakeWord.set({
     ...state,
     // First arm may lazy-install the detection engine — say so instead of
@@ -598,6 +612,10 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  * this is a passive path and must not flip config.
  */
 export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void> {
+  if (heldOffByCaptureFailure) {
+    return
+  }
+
   const request = socket ? await wakeHome(socket) : wakeRequester
   // On for this session though config could not record it: config's "off" is not the user's,
   // unless it changed since (the backend refuses the retry then: `disabled_elsewhere`).
@@ -671,6 +689,7 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
 /** Test-only reset. */
 export function resetWakeWordState(): void {
   stopClientCapture()
+  heldOffByCaptureFailure = false
   homeEpoch += 1
   leaveWakeHome()
   $wakeWord.set(INITIAL_WAKE_WORD_STATE)

@@ -506,7 +506,8 @@ const TurnRow = memo(function TurnRow({ components, group, resetKey, virtualized
             <ResponseMessages components={components} ids={group.ids} />
           </div>
         ) : (
-          <ThreadPrimitive.Unstable_MessageById components={components} messageId={group.id} />
+          // Keep the outer row, but never reuse a lookup bound to a retired live id (#167358).
+          <ThreadPrimitive.Unstable_MessageById components={components} key={group.id} messageId={group.id} />
         )}
       </MessageRenderBoundary>
     </div>

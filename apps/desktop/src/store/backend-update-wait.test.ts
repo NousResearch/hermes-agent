@@ -1556,7 +1556,7 @@ describe('backend update wait store (HADESK-425)', () => {
     let resolveLateCancel!: (value: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
     cancelHermesUpdateMock.mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
+        new Promise(resolve => {
           resolveLateCancel = resolve
         })
     )
@@ -1688,7 +1688,7 @@ describe('backend update wait store (HADESK-425)', () => {
       let resolveCancel!: (value: { ok: boolean; cancelled: boolean; pending_exit?: boolean }) => void
       cancelHermesUpdateMock.mockImplementationOnce(
         () =>
-          new Promise((resolve) => {
+          new Promise(resolve => {
             resolveCancel = resolve
           })
       )
@@ -1753,7 +1753,7 @@ describe('backend update wait store (HADESK-425)', () => {
       .mockResolvedValueOnce({ action_id: 'act-force-1', name: 'hermes-update', ok: true, pid: 961 })
       .mockImplementationOnce(
         () =>
-          new Promise((resolve) => {
+          new Promise(resolve => {
             resolveLateForce = resolve
           })
       )

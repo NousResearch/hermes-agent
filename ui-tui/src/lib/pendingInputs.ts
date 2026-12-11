@@ -491,7 +491,11 @@ export function pendingInputOwner(destination: SubmissionDestination): Submissio
 }
 
 // Resume authorizes the source → successor mapping; navigation alone does not.
-export function migratePendingInputs(previous: SubmissionDestination, successorSid: string, successorStoredSid?: string): void {
+export function migratePendingInputs(
+  previous: SubmissionDestination,
+  successorSid: string,
+  successorStoredSid?: string
+): void {
   if (!previous.sid || !successorSid || (previous.sid === successorSid && previous.storedSid === successorStoredSid)) {
     return
   }
@@ -546,7 +550,20 @@ export function pendingInputRecord(item: QueueItem): string | undefined {
   }
 
   const ownerDestination = pendingInputOwner(item.ownerDestination ?? item.destination)
-  const { submissionId, display, text, preparedText, attachments, controlMethod, executionGeneration, inFlight, failed, createdAt, queued, legacyAttempted } = item
+  const {
+    submissionId,
+    display,
+    text,
+    preparedText,
+    attachments,
+    controlMethod,
+    executionGeneration,
+    inFlight,
+    failed,
+    createdAt,
+    queued,
+    legacyAttempted
+  } = item
   const destination = inFlight || failed ? item.destination : ownerDestination
 
   return JSON.stringify({
@@ -663,7 +680,11 @@ function readRecord(dir: string, name: string): StoredRecord | undefined {
   return record
 }
 
-const fromRecord = (record: StoredRecord): QueueItem => ({ ...record, inFlight: false, failed: Boolean(record.attempted) })
+const fromRecord = (record: StoredRecord): QueueItem => ({
+  ...record,
+  inFlight: false,
+  failed: Boolean(record.attempted)
+})
 
 const storedRecord = (item: QueueItem) =>
   item.submissionId ? readRecord(directory(item.destination?.profileHome), `${item.submissionId}.json`) : undefined

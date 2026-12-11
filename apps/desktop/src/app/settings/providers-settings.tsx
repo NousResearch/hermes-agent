@@ -62,7 +62,10 @@ function useSettingsMachine(): { connectionId: string; profile: null | string | 
   const scope = useSettingsRequestScope(useStore($settingsRequestProfile))
   const owned = typeof scope === 'object' && scope ? scope.connectionId : undefined
 
-  return { connectionId: owned || activeGatewayConnectionId() || LOCAL_CONNECTION_ID, profile: settingsScopeProfile(scope) }
+  return {
+    connectionId: owned || activeGatewayConnectionId() || LOCAL_CONNECTION_ID,
+    profile: settingsScopeProfile(scope)
+  }
 }
 
 // The embedded terminal (and thus the "run disconnect command" path) exists only in the Electron
@@ -231,67 +234,67 @@ function PortalOAuthPicker({
   const card = (
     <SettingsCard className="portal-provider-list">
       {featured && (
-          <div className="portal-provider-row">
-            <FeaturedProviderRow onSelect={select} provider={featured} />
-          </div>
-        )}
-        {$localModelsEnabled.get() && (
-          <div className="portal-provider-row">
-            <LocalModelsProviderRow onClick={onWantLocalModels} />
-          </div>
-        )}
-        {connected.length > 0 && (
-          <div className="portal-provider-row portal-provider-row-label">
-            <span>{p.connected}</span>
-          </div>
-        )}
-        {connected.map(provider => (
-          <div className="portal-provider-row" key={provider.id}>
-            <ConnectedProviderRow
-              disconnecting={disconnecting === provider.id}
-              onOpenKeys={onOpenKeys}
-              onRemove={onRemove}
-              onSelect={select}
-              onTerminalDisconnect={onTerminalDisconnect}
-              provider={provider}
-            />
-          </div>
-        ))}
-        {showOthers && (
-          <>
-            {connected.length > 0 && (
-              <div className="portal-provider-row portal-provider-row-label">
-                <span>{p.otherProviders}</span>
-              </div>
-            )}
-            {others.map(provider => (
-              <div className="portal-provider-row" key={provider.id}>
-                <ProviderRow onSelect={select} provider={provider} />
-              </div>
-            ))}
-            <div className="portal-provider-row">
-              <FireworksProviderRow onClick={onWantApiKey} />
+        <div className="portal-provider-row">
+          <FeaturedProviderRow onSelect={select} provider={featured} />
+        </div>
+      )}
+      {$localModelsEnabled.get() && (
+        <div className="portal-provider-row">
+          <LocalModelsProviderRow onClick={onWantLocalModels} />
+        </div>
+      )}
+      {connected.length > 0 && (
+        <div className="portal-provider-row portal-provider-row-label">
+          <span>{p.connected}</span>
+        </div>
+      )}
+      {connected.map(provider => (
+        <div className="portal-provider-row" key={provider.id}>
+          <ConnectedProviderRow
+            disconnecting={disconnecting === provider.id}
+            onOpenKeys={onOpenKeys}
+            onRemove={onRemove}
+            onSelect={select}
+            onTerminalDisconnect={onTerminalDisconnect}
+            provider={provider}
+          />
+        </div>
+      ))}
+      {showOthers && (
+        <>
+          {connected.length > 0 && (
+            <div className="portal-provider-row portal-provider-row-label">
+              <span>{p.otherProviders}</span>
             </div>
-            <div className="portal-provider-row">
-              <OpenRouterProviderRow onClick={onWantApiKey} />
+          )}
+          {others.map(provider => (
+            <div className="portal-provider-row" key={provider.id}>
+              <ProviderRow onSelect={select} provider={provider} />
             </div>
-          </>
-        )}
-        {collapsible && (
-          <div className="portal-provider-row portal-provider-row-action">
-            <Button
-              className="py-1 text-[length:var(--conversation-caption-font-size)]"
-              onClick={() => setShowAll(value => !value)}
-              size="inline"
-              type="button"
-              variant="text"
-            >
-              {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
-              <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
-            </Button>
+          ))}
+          <div className="portal-provider-row">
+            <FireworksProviderRow onClick={onWantApiKey} />
           </div>
-        )}
-      </SettingsCard>
+          <div className="portal-provider-row">
+            <OpenRouterProviderRow onClick={onWantApiKey} />
+          </div>
+        </>
+      )}
+      {collapsible && (
+        <div className="portal-provider-row portal-provider-row-action">
+          <Button
+            className="py-1 text-[length:var(--conversation-caption-font-size)]"
+            onClick={() => setShowAll(value => !value)}
+            size="inline"
+            type="button"
+            variant="text"
+          >
+            {showAll ? p.collapse : connected.length > 0 ? p.connectAnother : p.otherProviders}
+            <ChevronDown className={cn('size-3.5 transition', showAll && 'rotate-180')} />
+          </Button>
+        </div>
+      )}
+    </SettingsCard>
   )
 
   if (embedded) {
@@ -587,9 +590,7 @@ function ConnectedProviderRow({
           <p className="mt-1 text-xs leading-5 text-muted-foreground">
             {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
           </p>
-          {showHint && (
-            <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>
-          )}
+          {showHint && <p className="mt-0.5 text-[0.68rem] leading-5 text-muted-foreground/70">{hint}</p>}
         </RowButton>
         <div className="flex items-center gap-1 pr-2">
           {terminalDisconnect ? (
@@ -603,13 +604,7 @@ function ConnectedProviderRow({
               <Terminal className="size-4" />
             </Button>
           ) : (
-            <Button
-              aria-label={openLabel}
-              onClick={open}
-              size="icon-xs"
-              type="button"
-              variant="ghost"
-            >
+            <Button aria-label={openLabel} onClick={open} size="icon-xs" type="button" variant="ghost">
               <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />
             </Button>
           )}
@@ -894,7 +889,9 @@ export function ProvidersSettings({
     const name = providerTitle(provider)
     const copy = t.settings.providers
     const signOut = mode === 'sign_out'
-    const label = signOut ? provider.sign_out_label || copy.signOutLocal : provider.disconnect_label || copy.disconnectAccount
+    const label = signOut
+      ? provider.sign_out_label || copy.signOutLocal
+      : provider.disconnect_label || copy.disconnectAccount
 
     const ok = await confirm(
       mode
@@ -947,21 +944,20 @@ export function ProvidersSettings({
   const showApiKeys = view === 'keys' || (!hasOauth && !OWN_PANE_VIEW[view])
 
   const keyGroups = buildProviderKeyGroups(vars)
-  const viewTabs = redesign && showViewSwitcher ? (
-    <SettingsSubviewTabs
-      label={t.settings.nav.providers}
-      onChange={onViewChange}
-      tabs={[
-        { id: 'accounts', label: t.settings.nav.providerAccounts },
-        { id: 'keys', label: t.settings.nav.providerApiKeys },
-        { id: 'custom-endpoints', label: t.settings.nav.providerCustomEndpoints },
-        ...($localModelsEnabled.get()
-          ? [{ id: 'local' as const, label: t.settings.nav.providerLocalModels }]
-          : [])
-      ]}
-      value={view}
-    />
-  ) : null
+  const viewTabs =
+    redesign && showViewSwitcher ? (
+      <SettingsSubviewTabs
+        label={t.settings.nav.providers}
+        onChange={onViewChange}
+        tabs={[
+          { id: 'accounts', label: t.settings.nav.providerAccounts },
+          { id: 'keys', label: t.settings.nav.providerApiKeys },
+          { id: 'custom-endpoints', label: t.settings.nav.providerCustomEndpoints },
+          ...($localModelsEnabled.get() ? [{ id: 'local' as const, label: t.settings.nav.providerLocalModels }] : [])
+        ]}
+        value={view}
+      />
+    ) : null
 
   if (showApiKeys && redesign) {
     return (

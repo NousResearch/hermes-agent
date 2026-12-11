@@ -474,33 +474,35 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     ['conversation', 'Client Direct', { readAloud: false, shortcut: true }],
     ['transcription', 'Speech To Text', { readAloud: false, shortcut: false }],
     ['speech', 'Read Responses Aloud', { readAloud: true, shortcut: false }]
-  ] as const)('Settings → Voice files the Desktop rows on their own tab, not above every tab (%s)', async (page, tabRow, expected) => {
-    getHermesConfigRecord.mockResolvedValue({ voice: { auto_tts: false } })
-    getHermesConfigSchema.mockResolvedValue({
-      fields: {
-        'stt.enabled': { type: 'boolean' },
-        'voice.auto_tts': { type: 'boolean' },
-        'voice.client_direct': { type: 'boolean' }
-      }
-    })
+  ] as const)(
+    'Settings → Voice files the Desktop rows on their own tab, not above every tab (%s)',
+    async (page, tabRow, expected) => {
+      getHermesConfigRecord.mockResolvedValue({ voice: { auto_tts: false } })
+      getHermesConfigSchema.mockResolvedValue({
+        fields: {
+          'stt.enabled': { type: 'boolean' },
+          'voice.auto_tts': { type: 'boolean' },
+          'voice.client_direct': { type: 'boolean' }
+        }
+      })
 
-    render(
-      <MemoryRouter>
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
-          <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} subpage={page} />
-        </QueryClientProvider>
-      </MemoryRouter>
-    )
+      render(
+        <MemoryRouter>
+          <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+            <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} subpage={page} />
+          </QueryClientProvider>
+        </MemoryRouter>
+      )
 
-    // Wait for the tab's own schema rows, so an absent Desktop row is absent, not still loading.
-    await screen.findByRole('switch', { name: tabRow })
-    expect(Boolean(screen.queryByRole('switch', { name: 'Read replies aloud in this app' }))).toBe(expected.readAloud)
-    expect(Boolean(screen.queryByText('Voice recording shortcut'))).toBe(expected.shortcut)
-  })
+      // Wait for the tab's own schema rows, so an absent Desktop row is absent, not still loading.
+      await screen.findByRole('switch', { name: tabRow })
+      expect(Boolean(screen.queryByRole('switch', { name: 'Read replies aloud in this app' }))).toBe(expected.readAloud)
+      expect(Boolean(screen.queryByText('Voice recording shortcut'))).toBe(expected.shortcut)
+    }
+  )
 })
 
-const voiceProviderRow = () =>
-  globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
+const voiceProviderRow = () => globalThis.document.querySelector('[data-tour="field-tts.provider"]')?.textContent ?? ''
 
 it('adopts an externally saved voice config into a clean draft', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
@@ -571,9 +573,7 @@ it('cancels an in-flight config refetch before mirroring an autosave', async () 
     toggle.click()
     await vi.advanceTimersByTimeAsync(700)
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() =>
-      expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true })
-    )
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledWith({ queryKey: hermesConfigKey('default'), exact: true }))
 
     // The stale response lands after the save; it must not undo the edit.
     stale.resolve({ tts: { provider: 'edge' }, stt: { enabled: true } })
@@ -935,7 +935,11 @@ describe('Advanced sub-view tabs', () => {
     const advanced = renderConfigSettings('advanced')
 
     expect(await screen.findByRole('tablist', { name: 'Advanced' })).toBeTruthy()
-    expect(within(advanced.container).getAllByRole('tab').map(tab => tab.textContent)).toContain('Agent limits')
+    expect(
+      within(advanced.container)
+        .getAllByRole('tab')
+        .map(tab => tab.textContent)
+    ).toContain('Agent limits')
     advanced.unmount()
 
     getHermesConfigRecord.mockResolvedValue({ checkpoints: { enabled: false } })

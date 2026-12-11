@@ -17,7 +17,7 @@ from tests.gateway.test_shutdown_executor_quiesce import _FakeGateway
 
 @pytest.mark.asyncio
 async def test_shutdown_notice_and_restart_marker_precede_the_drain(monkeypatch):
-    """A stop cut short by the supervisor during the drain has already said goodbye."""
+    """A stop cut short by the supervisor during a pre-drain await has already said goodbye."""
     events = []
     gw = _FakeGateway(events)
     gw._home_shutdown_notice = None
@@ -34,15 +34,29 @@ async def test_shutdown_notice_and_restart_marker_precede_the_drain(monkeypatch)
 
     monkeypatch.setattr(restart_notice, "write_planned_restart_marker", _record_marker)
 
-    def _drain_cut_short(_runner):
+    async def _drain(_runner):
         events.append("drain")
-        raise RuntimeError("supervisor killed the stop inside the drain")
 
-    monkeypatch.setattr("gateway.run_runtime.drain_gateway_runtime", _drain_cut_short)
+    monkeypatch.setattr("gateway.run_runtime.drain_gateway_runtime", _drain)
 
-    with pytest.raises(RuntimeError, match="killed the stop inside the drain"):
+    async def _stop_room_worker(timeout=5.0):
+        events.append("room_worker")
+        return True
+
+    gw._stop_hosted_room_worker = _stop_room_worker
+
+    async def _stop_watchdog():
+        events.append("watchdog")
+        raise RuntimeError("supervisor killed the stop")
+
+    gw._stop_systemd_watchdog = _stop_watchdog
+
+    with pytest.raises(RuntimeError, match="supervisor killed the stop"):
         await gw_mod.GatewayRunner.stop(gw)
 
-    assert events == ["notify", "restart_marker", "drain"], (
-        f"the goodbye and its matching online marker must precede the drain: {events}"
+    assert events[:2] == ["notify", "restart_marker"], (
+        f"the goodbye and its matching online marker must precede every slow pre-drain await: {events}"
+    )
+    assert set(events[2:]) == {"drain", "room_worker", "watchdog"}, (
+        f"drain, room worker and watchdog must all run after the notice (order free): {events}"
     )

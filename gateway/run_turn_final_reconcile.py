@@ -61,15 +61,22 @@ def _edit_carries_whole(adapter: Any, chat_id: str, content: str) -> bool:
 
 
 def stream_showed_final(consumer: Any, final: str) -> bool:
-    """The consumer split ``final`` itself over several messages (a transform plugin holds the stream,
-    so the consumer delivers the TRANSFORMED reply) and its recorded delivery is exactly ``final``.
-    Its ``message_id`` is only the last chunk, so editing that with the whole reply posts it twice
-    (the stale-finalize branch skips split deliveries for the same reason, #78541). A part whose send
-    timed out leaves the delivery uncertain instead of split; the ledger's marked redelivery owns it."""
-    if not getattr(consumer, "_turn_split_delivery", False) and getattr(consumer, "delivery_uncertain", False) is not True:
+    """Skip the edit or resend only when the stream confirms the transformed final.
+
+    Native streams can deliver the rewrite without a message ID (#167937). A split's ID
+    belongs to its last chunk only (#78541), and the ledger handles timed-out deliveries.
+    Keep editing a single editable preview in place.
+    """
+    if (getattr(consumer, "message_id", None)
+            and not getattr(consumer, "_turn_split_delivery", False)
+            and getattr(consumer, "delivery_uncertain", False) is not True):
         return False
     matcher = getattr(consumer, "delivered_final_matches", None)
-    return callable(matcher) and matcher(final) is True
+    try:
+        return callable(matcher) and matcher(final) is True
+    except Exception:  # health: allow BLE001 -- a failed receipt check must not drop the reply
+        logger.debug("Could not verify streamed final delivery", exc_info=True)
+        return False
 
 
 def owns_reconcilable_preview(consumer: Any, chat_id: str = "", content: Optional[str] = None) -> bool:

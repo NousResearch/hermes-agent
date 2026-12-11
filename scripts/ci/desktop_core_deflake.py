@@ -25,11 +25,9 @@ from typing import NamedTuple
 # The compare API lists at most this many files and drops the rest without saying so.
 COMPARE_FILE_CAP = 300
 
-# Stress-running each spec 5x sequentially on one runner takes ~1-4 min per spec; above
-# this cap a mass refactor/rename PR skips the stress pass with a clear notice so it never
-# blows past runner timeouts.
 CORE_E2E_SPEC_PREFIX = "apps/desktop/e2e/core/"
 CORE_E2E_SPEC_SUFFIX = ".spec.ts"
+# Bound the work on one runner: the slowest specs take several minutes per repeat.
 MAX_CORE_E2E_DEFLAKE_SPECS = 6
 _NON_EXISTING_STATUSES = frozenset({"removed", "unchanged"})
 

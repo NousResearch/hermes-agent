@@ -13,6 +13,8 @@ import pytest
 from ruamel.yaml import YAML
 
 from hermes_platform.resolver import locate_command
+from scripts.ci import playwright_shards
+from scripts.ci.desktop_core_deflake import MAX_CORE_E2E_DEFLAKE_SPECS
 from tests.ci import _gha_expr as gha
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -215,6 +217,15 @@ def test_core_shards_have_distinct_job_and_failure_artifact_names():
         ]
         assert len(set(artifact_names)) == total, artifact_names
         assert all(expected_sha in name for name in artifact_names), artifact_names
+
+
+def test_deflake_timeout_fits_five_passes_of_the_slowest_allowed_selection():
+    weights = json.loads(playwright_shards.WEIGHTS.read_text(encoding="utf-8"))
+    measured = sorted((weights[s] for s in playwright_shards.specs() if s in weights), reverse=True)
+    assert len(measured) >= MAX_CORE_E2E_DEFLAKE_SPECS
+    test_seconds = 5 * sum(measured[:MAX_CORE_E2E_DEFLAKE_SPECS])
+    # The job clock also covers dependency setup, packaging and artifact upload.
+    assert _load_deflake_job()["timeout-minutes"] * 60 >= test_seconds + 10 * 60
 
 
 def _fresh_build(job: dict) -> list[dict]:

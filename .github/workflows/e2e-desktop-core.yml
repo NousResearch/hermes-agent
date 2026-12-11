@@ -251,8 +251,9 @@ jobs:
     name: Desktop core E2E deflake (Linux)
     if: inputs.deflake_specs != ''
     runs-on: blacksmith-8vcpu-ubuntu-2404
-    # Up to 6 touched specs × 5 repeats on one worker; this bound is for a hang.
-    timeout-minutes: 40
+    # Five passes of the six slowest specs in shard-weights.json take ~63 minutes
+    # on one worker. Leave room for setup, packaging and runner variance.
+    timeout-minutes: 90
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:

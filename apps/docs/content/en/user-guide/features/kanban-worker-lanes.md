@@ -82,6 +82,29 @@ Every claim must end in exactly one of:
 
 The kanban kernel enforces that exactly one of these terminates each run. A worker that calls neither and exits normally is treated as crashed.
 
+## Block-loop escalation and recovery
+
+When the same unresolved blocker recurs after an unblock, the block-loop breaker
+parks the card in `triage` with a `block_loop_detected` event. This is an operator
+recovery hold, not fresh intake: automatic decompose and specify sweeps leave its
+scope, owner and status unchanged and make no auxiliary model request for it.
+
+After resolving the prerequisite, explicitly re-scope the selected card:
+
+```bash
+hermes kanban specify <task_id> --force
+# Or deliberately replace the scope with a task graph:
+hermes kanban decompose <task_id> --force
+```
+
+A successful forced operation records `triage_escalation_recovered` and resets
+the block recurrence budget. A failed operation leaves the hold intact. Bulk
+`--all` sweeps exclude held cards, including when `--force` is present. Existing
+operator status moves, manual promotions and unblocks remain explicit releases;
+ordinary automatic promotion events do not release an escalation. `unblock`
+still applies only to `blocked` or `scheduled` cards; use the targeted `--force`
+operation above for a card parked in `triage`.
+
 ## Outputs and the review handoff
 
 For code-changing tasks, pick the review model encoded by the task graph:

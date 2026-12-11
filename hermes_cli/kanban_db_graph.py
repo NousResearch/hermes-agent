@@ -5,6 +5,8 @@ import sqlite3
 import time
 from typing import Any, Optional
 
+from hermes_cli.kanban_db_lifecycle import release_loop_park
+
 def inherit_creator_origin(
     conn: sqlite3.Connection, task_id: str, creator_task_id: Optional[str], *,
     created_at: int,
@@ -90,6 +92,7 @@ def _validate_children_graph(children: list) -> None:
 def decompose_triage_task(
     conn: sqlite3.Connection, task_id: str, *, root_assignee: Optional[str], children: list[dict],
     author: Optional[str] = None, auto_promote: bool = True,
+    allow_loop_parked: bool = False,
 ) -> Optional[list[str]]:
     """Fan a triage task out into children and move the root to ``todo``; the root
     waits on every child and wakes (``ready``) when all are done.
@@ -98,10 +101,14 @@ def decompose_triage_task(
     ``parents`` (indices into this list), optional workspace overrides.
     Returns child ids in input order, or None when the root is missing / not
     in triage, or has already decomposed. Atomic: malformed entries abort fan-out.
+
+    A loop-parked root (see ``kanban_db.is_loop_parked``) is refused — with
+    None — unless *allow_loop_parked* is set: the automatic decomposer sweep
+    must never re-promote a card the block-loop breaker parked for a human.
     """
     from hermes_cli.kanban_db import (
         _canonical_assignee, _link, _append_event, _insert_comment,
-        write_txn, recompute_ready,
+        write_txn, recompute_ready, is_loop_parked,
     )
 
     if not children:
@@ -126,6 +133,8 @@ def decompose_triage_task(
             "SELECT 1 FROM task_events WHERE task_id = ? AND kind = 'decomposed' LIMIT 1",
             (task_id,),
         ).fetchone():
+            return None
+        if not allow_loop_parked and is_loop_parked(conn, task_id):
             return None
         child_ids = [
             _insert_decomposed_child(conn, task_id, root_row, child, author, now)
@@ -156,6 +165,8 @@ def decompose_triage_task(
                 + ". Root will wake when all children complete.",
                 now,
             )
+        if allow_loop_parked:
+            release_loop_park(conn, task_id)
         _append_event(
             conn, task_id, "decomposed", {"child_ids": child_ids, "root_assignee": root_assignee},
         )

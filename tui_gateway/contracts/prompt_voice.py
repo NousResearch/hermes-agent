@@ -432,6 +432,9 @@ class WakeStartParams(Params):
     client_capture: bool | None = None
     session_id: str | None = None  # session the wake.detected event is addressed to
     profile: str | None = None
+    #: Retry of an enable that could not be saved: the ``persist_if`` its reply carried; the
+    #: start is refused (``disabled_elsewhere``) if config changed since.
+    persist_if: str | None = None
 
 
 class WakeUnheardPhrase(Result):
@@ -460,6 +463,8 @@ class WakeStartResult(Result):
     enabled_persisted: bool | None = None
     #: The listener started but ``wake_word.enabled: true`` could not be written: why.
     persist_error: str | None = None
+    #: With ``persist_error``: the saved state to retry the save over (echo as ``persist_if``).
+    persist_if: str | None = None
     capture: str | None = None
     sample_rate: int | None = None
     frame_length: int | None = None

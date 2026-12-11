@@ -32,6 +32,9 @@ export interface WakeWordState {
   /** On for this session only: the gesture armed it but `wake_word.enabled` could not be saved
    *  (why). Re-arms after a voice turn re-try the save instead of reading config's "off". */
   unsaved: string
+  /** The saved state that save was refused on (`persist_if`): a retry writes only over that, so
+   *  an "off" chosen elsewhere meanwhile is kept and this session's "on" is dropped. */
+  unsavedIf: string
 }
 
 /** `cannot_spell`: the keyword model has no pieces for it. `taken_by`: another agent keeps it. */
@@ -50,7 +53,8 @@ const INITIAL_WAKE_WORD_STATE: WakeWordState = {
   pending: false,
   phrase: '',
   unheard: [],
-  unsaved: ''
+  unsaved: '',
+  unsavedIf: ''
 }
 
 export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
@@ -151,6 +155,7 @@ export interface WakeStartResponse {
   capture?: string
   enabled_persisted?: boolean
   persist_error?: null | string
+  persist_if?: null | string
   frame_length?: number
   hint?: string
   owner_surface?: string | null
@@ -411,7 +416,8 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
       pending: false,
       phrase: result.phrase?.trim() || current.phrase,
       unheard: result.unheard ?? [],
-      unsaved: result.persist_error?.trim() ?? ''
+      unsaved: result.persist_error?.trim() ?? '',
+      unsavedIf: result.persist_error ? (result.persist_if ?? '') : ''
     })
     void maybeStartClientCapture(result)
 
@@ -432,7 +438,8 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
     notice: noticeFrom(result),
     pending: false,
     unheard: result?.unheard ?? [],
-    unsaved: ''
+    unsaved: '',
+    unsavedIf: ''
   })
 }
 
@@ -450,7 +457,8 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
     notice: result?.stopped ? '' : noticeFrom(result),
     pending: false,
     unheard: [],
-    unsaved: ''
+    unsaved: '',
+    unsavedIf: ''
   })
 }
 
@@ -591,8 +599,10 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  */
 export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void> {
   const request = socket ? await wakeHome(socket) : wakeRequester
-  // On for this session though config could not record it: config's "off" is not the user's.
-  const unsaved = Boolean($wakeWord.get().unsaved)
+  // On for this session though config could not record it: config's "off" is not the user's,
+  // unless it changed since (the backend refuses the retry then: `disabled_elsewhere`).
+  const { unsaved: unsavedReason, unsavedIf } = $wakeWord.get()
+  const unsaved = Boolean(unsavedReason)
 
   try {
     await request('wake.resume', {})
@@ -635,8 +645,8 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
       const started = await request<WakeStartResponse>('wake.start', {
         surface: 'gui',
         client_capture: true,
-        // Re-arm as the gesture did, and try the save again.
-        ...(unsaved ? { persist: true } : {})
+        // Re-arm as the gesture did, and try the save again over the same saved state only.
+        ...(unsaved ? { persist: true, ...(unsavedIf ? { persist_if: unsavedIf } : {}) } : {})
       })
 
       applyWakeStartResult(started)
@@ -645,8 +655,9 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
         return
       }
 
-      // Another surface holds the mic lease — theirs to keep.
-      if (started?.reason === 'owned') {
+      // Another surface holds the mic lease — theirs to keep. Or the user turned wake off
+      // elsewhere since this session's unsaved "on": that off stands.
+      if (started?.reason === 'owned' || started?.reason === 'disabled_elsewhere') {
         return
       }
     } catch {

@@ -142,11 +142,20 @@ async def prepare_compress(authority, live, payload, prepared):
                 in_place=not rollover and is_truthy_value(options.get('in_place'), default=True))
 
 
-def _rollover_awaits_input(store, target) -> bool:
-    """True when *target* is a compression continuation that has no user turn of its own.
+_TYPED_BY_USER = frozenset({None, '', 'steer', 'skill_invocation'})
 
-    Copied tail rows keep the parent's timestamps. The checkpoint row is marked. A delegate
-    delivery is not the user typing. A later user row is newer than the segment's start.
+
+def _typed_by_user(message) -> bool:
+    """A person sent this row. Producer cards, hidden scaffolding and checkpoints did not."""
+    return (message.role == 'user' and not message.compressed_summary
+            and message.display_kind in _TYPED_BY_USER)
+
+
+def _rollover_awaits_input(store, target) -> bool:
+    """True when *target* is a compression continuation with no user turn of its own.
+
+    Copied tail rows keep the parent's timestamps. A later row counts only when the person
+    typed it. A process completion, a delegate delivery and a checkpoint do not.
     """
     current = store.sessions.get(target)
     if current is None or not current.parent_session_id:
@@ -154,14 +163,8 @@ def _rollover_awaits_input(store, target) -> bool:
     parent = store.sessions.get(current.parent_session_id)
     if parent is None or parent.end_reason != 'compression':
         return False
-    for message in store.messages.read_conversation(target):
-        if message.role != 'user' or message.compressed_summary:
-            continue
-        if message.display_kind in {'async_delegation_complete', 'hidden'}:
-            continue
-        if message.timestamp is not None and message.timestamp > current.started_at:
-            return False
-    return True
+    return not any(_typed_by_user(message) and message.timestamp is not None and message.timestamp > current.started_at
+                   for message in store.messages.read_conversation(target))
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):

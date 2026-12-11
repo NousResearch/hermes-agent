@@ -89,6 +89,15 @@ def test_rollover_rotates_a_desktop_chat_and_refuses_other_surfaces(tmp_path):
             assert repeat.get('status') == 'noop' and repeat['target_session_id'] == child, repeat
             assert len(peer.requests) == calls
             assert rows('SELECT id FROM sessions WHERE parent_session_id=?', child) == []
+            started = rows('SELECT started_at FROM sessions WHERE id=?', child)[0][0]
+            with sqlite3.connect(home / 'state.db', timeout=5) as db:
+                db.execute(
+                    'INSERT INTO messages (session_id, role, content, timestamp, display_kind, active, _compressed_summary) '
+                    'VALUES (?, ?, ?, ?, ?, 1, 0)',
+                    (child, 'user', 'BACKGROUND_DONE', started + 5, 'process_complete'))
+            after_card = await mutate('compress', {'rollover': True}, 'continue-after-completion')
+            assert after_card.get('status') == 'noop' and after_card['target_session_id'] == child, after_card
+            assert len(peer.requests) == calls
             assert rows('SELECT title, pinned, end_reason FROM sessions WHERE id=?', sid) == [(None, 1, 'compression')]
             assert rows('SELECT title, pinned, end_reason FROM sessions WHERE id=?', child) == [(TITLE, 1, None)]
             assert any('Kanban board/card IDs' in str(message.get('content'))

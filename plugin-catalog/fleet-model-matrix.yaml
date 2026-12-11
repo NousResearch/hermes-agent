@@ -1,7 +1,7 @@
 name: fleet-model-matrix
 title: "Fleet Model Matrix"
 repo: https://github.com/cygnostik/hermes-FMM
-sha: "1b81f2fc70602f08b3ee627f28d105cb4c88bfcd"
+sha: "5e5eccacf8e94ba46e314e6f0893410c82fd2cf8"
 description: >-
   Unified multi-profile and cross-machine manager for Auxiliary task models,
   Delegation model_map routes/presets, and Mixture-of-Agents (MoA) presets with
@@ -23,12 +23,12 @@ requires_hermes: ">=1.0.0"
 version: "1.0.0"
 docs_url: https://github.com/cygnostik/hermes-FMM#readme
 readme: true
-image: https://raw.githubusercontent.com/cygnostik/hermes-FMM/1b81f2fc70602f08b3ee627f28d105cb4c88bfcd/docs/screenshots/catalog-banner-1200x600.png
+image: https://raw.githubusercontent.com/cygnostik/hermes-FMM/5e5eccacf8e94ba46e314e6f0893410c82fd2cf8/docs/screenshots/catalog-banner-1200x600.png
 screenshots:
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/1b81f2fc70602f08b3ee627f28d105cb4c88bfcd/docs/screenshots/01-matrix-overview-dark.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/1b81f2fc70602f08b3ee627f28d105cb4c88bfcd/docs/screenshots/02-fleet-diff-preview.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/1b81f2fc70602f08b3ee627f28d105cb4c88bfcd/docs/screenshots/03-moa-and-delegation-editor.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/1b81f2fc70602f08b3ee627f28d105cb4c88bfcd/docs/screenshots/04-light-theme.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/5e5eccacf8e94ba46e314e6f0893410c82fd2cf8/docs/screenshots/01-matrix-overview-dark.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/5e5eccacf8e94ba46e314e6f0893410c82fd2cf8/docs/screenshots/02-fleet-diff-preview.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/5e5eccacf8e94ba46e314e6f0893410c82fd2cf8/docs/screenshots/03-moa-and-delegation-editor.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/5e5eccacf8e94ba46e314e6f0893410c82fd2cf8/docs/screenshots/04-light-theme.png
 platforms: []
 capabilities:
   provides_tools: []

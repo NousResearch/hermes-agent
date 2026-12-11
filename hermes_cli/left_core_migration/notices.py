@@ -11,13 +11,15 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 
-def defer_startup_notice(message: str, *, log: bool = True) -> None:
+def defer_startup_notice(message: str, *, log: bool = True, home: Path | None = None) -> None:
     """Hand *message* to the active home's next turn someone sees (:func:`claim_kept_notices`), once.
     For boot-path work that runs before any agent exists. *log* False: the caller already logged it."""
-    from hermes_constants import get_hermes_home
     if log:
         logger.warning(message)
-    _queue_notice(Path(get_hermes_home()), message)
+    if home is None:
+        from hermes_constants import get_hermes_home
+        home = Path(get_hermes_home())
+    _queue_notice(Path(home), message)
 
 
 def _notice_file(home: Path) -> Path:

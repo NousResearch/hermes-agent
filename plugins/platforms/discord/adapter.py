@@ -685,6 +685,8 @@ class VoiceReceiver:
 
         # SSRC -> user_id mapping (populated from SPEAKING events)
         self._ssrc_to_user: dict[int, int] = {}
+        # SSRC -> the speaker every packet in its buffer named on arrival (0 = none or they differ)
+        self._capture_speaker: dict[int, int] = {}
         self._lock = threading.Lock()
         self._buffers: dict[int, bytearray] = defaultdict(bytearray)
         self._last_packet_time: dict[int, float] = {}
@@ -812,6 +814,7 @@ class VoiceReceiver:
             self._last_packet_time.clear()
             self._decoders.clear()
             self._ssrc_to_user.clear()
+            self._capture_speaker.clear()
         logger.info(
             "VoiceReceiver stopped (frames ok=%d, decrypt_failed=%d, "
             "dave_unmapped_dropped=%d)",
@@ -946,6 +949,10 @@ class VoiceReceiver:
                 "RTP packet: ssrc=%d, seq=%d, user=%s, hdr=%d, ext_data=%d",
                 ssrc, seq, known_user, header_size, ext_data_len,
             )
+        # Speaker decided once on arrival, before any decrypt/decode (the roster may change
+        # meanwhile). SPEAKING may never be resent after a rejoin, hence the sole-speaker fallback.
+        with self._lock:
+            user_id = packet_speaker(self, ssrc)
         header = bytes(data[:header_size])
         payload_with_nonce = data[header_size:]
         # --- NaCl transport decrypt (aead_xchacha20_poly1305_rtpsize) ---
@@ -999,13 +1006,6 @@ class VoiceReceiver:
                 return
         # --- DAVE E2EE decrypt ---
         if dave_session:
-            with self._lock:
-                user_id = self._ssrc_to_user.get(ssrc, 0)
-                if not user_id:
-                    # Rejoin race: SPEAKING may never be resent for a user who
-                    # was already talking — try the sole-member inference
-                    # before giving up on this frame.
-                    user_id = self._infer_user_for_ssrc(ssrc)
             if user_id:
                 try:
                     import davey
@@ -1049,6 +1049,7 @@ class VoiceReceiver:
             pcm = self._decoders[ssrc].decode(decrypted)
             self._decode_ok += 1
             with self._lock:
+                note_packet_speaker(self, ssrc, user_id)
                 self._buffers[ssrc].extend(pcm)
                 self._last_packet_time[ssrc] = time.monotonic()
         except Exception as e:
@@ -1058,28 +1059,6 @@ class VoiceReceiver:
             return
 
     # --- Silence detection ---
-
-    def _infer_user_for_ssrc(self, ssrc: int) -> int:
-        """Infer user_id for an unmapped SSRC: after a bot rejoin Discord may not resend
-        SPEAKING, so if exactly one allowed user is in the channel, map the SSRC to them."""
-        try:
-            channel = self._vc.channel
-            if not channel:
-                return 0
-            bot_id = self._vc.user.id if self._vc.user else 0
-            allowed = self._allowed_user_ids
-            candidates = [
-                m.id for m in channel.members
-                if m.id != bot_id and (not allowed or str(m.id) in allowed)
-            ]
-            if len(candidates) == 1:
-                uid = candidates[0]
-                self._ssrc_to_user[ssrc] = uid
-                logger.info("Auto-mapped ssrc=%d -> user=%d (sole allowed member)", ssrc, uid)
-                return uid
-        except Exception:
-            pass
-        return 0
 
     def check_silence(self) -> list:
         """Return list of (user_id, pcm_bytes) for completed utterances."""
@@ -1095,10 +1074,9 @@ class VoiceReceiver:
                 # 48kHz, 16-bit, stereo = 192000 bytes/sec
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
                 if silence_duration >= self.SILENCE_THRESHOLD and buf_duration >= self.MIN_SPEECH_DURATION:
-                    user_id = ssrc_user_map.get(ssrc, 0)
-                    if not user_id:
-                        # SSRC unmapped (SPEAKING missing after rejoin) — infer from channel.
-                        user_id = self._infer_user_for_ssrc(ssrc)
+                    captured = self._capture_speaker.pop(ssrc, 0)
+                    # SPEAKING mapping, else the speaker every packet in the buffer named.
+                    user_id = ssrc_user_map.get(ssrc) or captured
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                     self._buffers[ssrc] = bytearray()
@@ -1107,6 +1085,7 @@ class VoiceReceiver:
                     # Stale buffer with no valid user — discard
                     self._buffers.pop(ssrc, None)
                     self._last_packet_time.pop(ssrc, None)
+                    self._capture_speaker.pop(ssrc, None)
         return completed
 
     def flush_pending(self) -> list:
@@ -1118,13 +1097,12 @@ class VoiceReceiver:
                 # 48kHz, 16-bit, stereo = 192000 bytes/sec
                 buf_duration = len(buf) / (self.SAMPLE_RATE * self.CHANNELS * 2)
                 if buf_duration >= self.MIN_SPEECH_DURATION:
-                    user_id = ssrc_user_map.get(ssrc, 0)
-                    if not user_id:
-                        user_id = self._infer_user_for_ssrc(ssrc)
+                    user_id = ssrc_user_map.get(ssrc) or self._capture_speaker.get(ssrc, 0)
                     if user_id:
                         completed.append((user_id, bytes(buf)))
                 self._buffers.pop(ssrc, None)
                 self._last_packet_time.pop(ssrc, None)
+                self._capture_speaker.pop(ssrc, None)
         return completed
 
     def discard_pending(self) -> None:
@@ -1132,6 +1110,7 @@ class VoiceReceiver:
         with self._lock:
             self._buffers.clear()
             self._last_packet_time.clear()
+            self._capture_speaker.clear()
 
     # --- PCM -> WAV conversion (for Whisper STT) ---
 
@@ -1169,7 +1148,7 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw in {"true", "1", "yes", "on"}
 
 
-from plugins.platforms.discord.adapter_media import DiscordMediaMixin
+from plugins.platforms.discord.adapter_media import DiscordMediaMixin, files_not_the_senders
 from plugins.platforms.discord.standalone_rest import (
     ERROR_BODY_LIMIT_BYTES as _DISCORD_STANDALONE_ERROR_BODY_LIMIT_BYTES, api_url as _rest_url,
     multipart as _multipart, post_paced as _post_paced, read_bytes_limited as _standalone_read_response_bytes_limited)
@@ -1180,6 +1159,7 @@ from plugins.platforms.discord.adapter_live_gates import DiscordLiveGatesMixin
 from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMixin, app_command_scopes
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
+from plugins.platforms.discord.voice.speaker import note_packet_speaker, packet_speaker
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
@@ -1681,7 +1661,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             ):
                 self._warn_if_fail_closed_default()
                 return False, False
-            role_authorized = bool(getattr(self, "_allowed_role_ids", set()))
+            role_authorized = self._role_grants(str(message.author.id), message.author, guild=msg_guild, is_dm=is_dm)
         raw_self_mention = self._self_is_explicitly_mentioned(message)
         if not isinstance(message.channel, discord.DMChannel) and (
             message.mentions or raw_self_mention
@@ -3903,27 +3883,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # "*" is the open-mode wildcard (mirrors other DISCORD_* lists; ``claw migrate`` emits it).
         if has_users and ("*" in allowed_users or user_id in allowed_users):
             return True
-        if not has_roles:
-            return False
-        # DM path: roles need explicit opt-in via ``discord.dm_role_auth_guild`` (else cross-guild leakage).
-        if is_dm or guild is None:
-            dm_guild_id = _read_dm_role_auth_guild()
-            if dm_guild_id is None:
-                return False
-            if self._client is None:
-                return False
-            dm_guild = self._client.get_guild(dm_guild_id)
-            if dm_guild is None:
-                return False
-            return self._guild_member_has_role(dm_guild, user_id, allowed_roles)
-        # Guild path: scoped to THIS guild. 1) Prefer the passed Member (correct guild by construction).
-        direct_roles = getattr(author, "roles", None) if author is not None else None
-        author_guild = getattr(author, "guild", None)
-        if direct_roles and (author_guild is None or author_guild.id == guild.id):
-            if any(getattr(r, "id", None) in allowed_roles for r in direct_roles):
-                return True
-        # 2) Fallback: resolve Member in this guild only — NEVER scan other mutual guilds.
-        return self._guild_member_has_role(guild, user_id, allowed_roles)
+        return self._role_grants(user_id, author, guild=guild, is_dm=is_dm)
 
     @staticmethod
     def _guild_member_has_role(guild, user_id: str, allowed_roles: set) -> bool:
@@ -5767,10 +5727,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             print(f"[Discord] Failed to cache {kind} attachment: {e}", flush=True)
             return att.url
 
-    async def _collect_attachment_media(self, all_attachments: list) -> tuple:
+    async def _collect_attachment_media(self, all_attachments: list, files_only: tuple | list = ()) -> tuple:
         """Cache every attachment and return ``(media_urls, media_types, media_text_inlined,
         pending_text_injection)``; ``media_text_inlined[i]`` is True only when attachment ``i``'s
-        text was injected."""
+        text was injected. ``files_only`` attachments are cached but never injected."""
         media_urls = []
         media_types = []
         media_text_inlined: list = []
@@ -5828,7 +5788,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     # types rely on ``gateway/run.py`` emitting a (sandbox-translated) path note.
                     MAX_TEXT_INJECT_BYTES = 100 * 1024
                     _is_text = ext in _TEXT_INJECT_EXTENSIONS or (content_type or "").startswith("text/")
-                    if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES:
+                    if _is_text and len(raw_bytes) <= MAX_TEXT_INJECT_BYTES and not any(att is f for f in files_only):
                         try:
                             text_content = raw_bytes.decode("utf-8")
                             display_name = att.filename or f"document{ext or '.txt'}"
@@ -5989,11 +5949,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        referenced_attachments = []
         reference = getattr(message, "reference", None)
         resolved_reference = getattr(reference, "resolved", None) if reference else None
-        if resolved_reference is not None:
-            referenced_attachments = list(getattr(resolved_reference, "attachments", []) or [])
+        referenced_attachments = list(getattr(resolved_reference, "attachments", None) or [])
+        others_files = files_not_the_senders(message, resolved_reference, snapshot_attachments, referenced_attachments)
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):
             msg_type = MessageType.COMMAND
@@ -6036,7 +5995,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             ) if auto_threaded_channel is not None else None,
         )
         media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments)
+            all_attachments, others_files)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch

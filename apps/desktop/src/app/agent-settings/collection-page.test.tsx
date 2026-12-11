@@ -1,6 +1,6 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $pluginDecisions, $pluginRecords, dropPlugin, publishPlugin } from '@/contrib/plugins-store'
@@ -16,6 +16,7 @@ import {
 import { $confirmRequest, settleConfirm } from '@/store/confirm'
 
 import { bulkDelta, type CollectionItem, MemoryCollection, PluginsCollection, SwitchCollection } from './collection-page'
+import { AgentSettingsEditor } from './settings-editor'
 
 const { request } = vi.hoisted(() => ({
   request: vi.fn(async (_method: string, _params?: Record<string, unknown>): Promise<unknown> => ({ plugins: [] }))
@@ -455,5 +456,73 @@ describe('PluginsCollection', () => {
     await waitFor(() => expect(discoverRuntimePlugins).toHaveBeenCalledTimes(1))
     expect(manageCall('list')).toBeUndefined()
     expect($agentPlugins.get().map(row => row.key)).toEqual(['exa'])
+  })
+
+  it('opens an agent plugin settings form via ?agent=<key> without stacking CapabilitiesView above it (HADESK-622)', async () => {
+    let currentSearch = ''
+    function LocationProbe() {
+      currentSearch = useLocation().search
+
+      return null
+    }
+
+    const configurable: AgentPluginRow = {
+      description: 'Writes review summaries',
+      key: 'review-notes',
+      name: 'Review Notes',
+      settings_schema: [
+        {
+          description: '',
+          key: 'destination',
+          label: 'Destination',
+          required: false,
+          type: 'string',
+          value: '#reviews'
+        }
+      ],
+      source: 'user',
+      status: 'enabled',
+      version: '1.0.0'
+    }
+
+    await loadWorkbot([configurable])
+
+    const listView = render(
+      <MemoryRouter initialEntries={['/settings?agentProfile=workbot&connection=homelab&panel=capabilities&tab=plugins']}>
+        <LocationProbe />
+        <PluginsCollection owner={owner} />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Settings: Review Notes' }))
+
+    const params = new URLSearchParams(currentSearch)
+    expect(params.get('tab')).toBe('plugins')
+    expect(params.get('agent')).toBe('review-notes')
+    expect(params.get('plugin')).toBeNull()
+    expect(params.get('agentProfile')).toBe('workbot')
+    expect(params.get('connection')).toBe('homelab')
+    listView.unmount()
+
+    // Navigating to that exact URL renders the plugin's schema form directly, with no CapabilitiesView above it.
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const { container } = render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter initialEntries={[`/settings${currentSearch}`]}>
+          <AgentSettingsEditor
+            chrome={false}
+            onClose={vi.fn()}
+            onConfigSaved={vi.fn()}
+            onMainModelChanged={vi.fn()}
+            onProfileRenamed={vi.fn()}
+            owner={owner}
+          />
+        </MemoryRouter>
+      </QueryClientProvider>
+    )
+
+    const input = await screen.findByLabelText('Destination')
+    expect((input as HTMLInputElement).value).toBe('#reviews')
+    expect(container.querySelector('.agent-settings-capabilities')).toBeNull()
   })
 })

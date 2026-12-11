@@ -88,8 +88,9 @@ def _bootstrap(authority, ref, row, policy, scope, text=None):
     from gateway.run import _float_env
     request['activity_frames_v1'] = {'interval': activity_interval(_float_env("HERMES_AGENT_TIMEOUT", 1800))}
     config = _worker_config(authority, policy)
-    hydrated = replace(policy, config_json=json.dumps(config), request_json=json.dumps(request),
-                       terminal_json=json.dumps(terminal), credential_ref=None, config_secret_ref=None)
+    hydrated = replace(policy, toolsets=policy.current_toolsets(config), config_json=json.dumps(config),
+                       request_json=json.dumps(request), terminal_json=json.dumps(terminal),
+                       credential_ref=None, config_secret_ref=None)
     return {'version': 1, 'home': authority.profile_id, 'scope': scope,
             'policy': asdict(hydrated), 'api_key': route_launch_key(authority, policy, config),
             'text': row['payload']['text'] if text is None else text, 'route': live.route,
@@ -451,9 +452,9 @@ def _worker_env(authority, policy=None):
     terminal = json.loads(policy.terminal_json) if bypass else None
     # Only the process owner's ordinary policy receives its frozen launch
     # overlay; routed profiles and frozen recovery policies own their settings.
-    from agent.secret_scope import _is_process_home
+    from hermes_cli.profile_env import is_process_home
     from tui_gateway.launch_profile_policy import launch_terminal_env
-    overlay = launch_terminal_env() if not bypass and _is_process_home(home) else None
+    overlay = launch_terminal_env() if not bypass and is_process_home(home) else None
     # Bind the owner atomically before even the first HOME projection. Recovery uses
     # its frozen policy, never the ignored user YAML or a caller's refusal.
     with bind_state(scope_for_profile(home), secrets=build_profile_secret_scope(home),

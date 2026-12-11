@@ -43,12 +43,3 @@ def observed_media_note(cached) -> str:
     never carries the file inline: the note says so and how to open the cached file on demand."""
     how = _OBSERVED_MEDIA_TOOL.get(cached.kind, "your file tools on this path")
     return f"{cached.context_note()} (not attached inline; to look at it use {how})"
-
-
-def shared_sender_suffix(event: MessageEvent) -> str:
-    """Batch-key suffix naming the sender: two members addressing the bot inside one batch window
-    are two requests with two actors, never one merged turn under the first sender. Observed-group
-    commands keep ``source.user_id`` yet share the group session, so the sender-less check alone
-    let their long-command chunks merge across members."""
-    actor = getattr(event, "user_id", None) or event.source.user_id
-    return f":from:{actor}" if actor else ""

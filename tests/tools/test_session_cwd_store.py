@@ -16,6 +16,10 @@ import tools.terminal_tool as tt
 def _clean_store(monkeypatch):
     monkeypatch.setattr(tt, "_session_cwd", {})
     monkeypatch.setattr(tt, "_task_env_overrides", {})
+    # register_task_env_overrides also writes the cwd into a cached live env; a real one an
+    # earlier file in a pooled worker left under "default" would keep "/proj/two" for later reads.
+    monkeypatch.setattr(tt, "_active_environments", {})
+    monkeypatch.setattr(tt, "_container_aliases", {})
 
 
 class TestRecordSemantics:

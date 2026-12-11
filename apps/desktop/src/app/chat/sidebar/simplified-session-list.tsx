@@ -15,10 +15,12 @@ import {
 
 import { $apiRequestScope } from '@/api/client'
 import { sessionDotLabel } from '@/app/chat/session-status-dot'
+import { PlatformSourceGlyph } from '@/app/messaging/platform-icon'
 import { openSession, type OpenSessionNavigate } from '@/app/open-session'
 import { useStableNavigate } from '@/app/stable-navigate'
 import { formatMessageTimestamp } from '@/components/assistant-ui/thread/timestamp'
 import { queryVisible } from '@/components/pane-shell/pane-visibility'
+import { ActionsContextMenu, ActionsMenu, type MenuKit, renderActionItem } from '@/components/ui/actions-menu'
 import { Button } from '@/components/ui/button'
 import { RowButton } from '@/components/ui/row-button'
 import {
@@ -35,6 +37,7 @@ import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
+import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
 import { useStoreSelector, useStoresSelector } from '@/lib/use-session-slice'
 import { recordIaAction } from '@/store/ia-metrics'
@@ -49,6 +52,7 @@ import { canOpenSessionOwner } from '@/store/session-owner-open'
 import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles, runtimeSessionOwner } from '@/store/session-states'
 import { $sessionSubagentSummaryById } from '@/store/session-subagent-summary'
+import { recordMessagingSourceTooltipShown } from '@/store/sidebar-messaging'
 
 import { PIN_DROP_SELECTOR, startSessionDrag, UNPIN_DROP_SELECTOR } from '../session-drag'
 
@@ -80,7 +84,7 @@ import {
   subagentPopoverIdFor
 } from './portal/portal-subagent-popover'
 import { PortalTypeLabel } from './portal/portal-type-label'
-import { NEW_SESSION_DRAFT_ID } from './provisional-chats'
+import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
 import { SessionRowSlot } from './session-row-slots'
@@ -341,10 +345,11 @@ function SessionRowMark({ row, state }: { row: SessionInfo; state: SessionDotSta
   return <PortalRowMark color={color} slot="session-status" state={state} />
 }
 
-/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged, live
- *  status. Kept out of `SessionRow` so the accessible-name format stays one contract and the row
- *  carries no branch for it. */
+/** The row's spoken name: title, its parent when it is a branch, worktree branch when tagged,
+ *  messaging platform origin, and live status. Kept out of `SessionRow` so the accessible-name
+ *  format stays one contract and the row carries no branch for it. */
 function sessionRowAccessibleName(
+  row: SessionInfo,
   title: string,
   branchParent: SessionInfo | null | undefined,
   branchTag: PortalWorktreeTag | undefined,
@@ -352,10 +357,14 @@ function sessionRowAccessibleName(
   t: Translations,
   branchCopy: PortalBranchCopy
 ): string {
+  const messagingSource = messagingSessionSource(row.source)
+  const messagingPlatform = messagingSource ? (sessionSourceLabel(messagingSource) ?? messagingSource) : undefined
+
   return [
     title,
     branchParent ? branchCopy.branchOf(sessionTitle(branchParent)) : undefined,
     branchTag ? t.sidebar.row.branchTag(branchTag.branchLabel) : undefined,
+    messagingPlatform,
     stateLabel
   ]
     .filter(Boolean)
@@ -397,6 +406,33 @@ interface SessionRowTrailingMetaProps {
   agentLabel?: (row: SessionInfo) => null | string
 }
 
+function SessionSourceBadge({ source }: { source: string }) {
+  const platformLabel = sessionSourceLabel(source) ?? source
+  const wasOpenRef = useRef(false)
+  const handleOpenChange = useCallback((open: boolean) => {
+    if (open && !wasOpenRef.current) {
+      recordMessagingSourceTooltipShown()
+    }
+
+    wasOpenRef.current = open
+  }, [])
+
+  return (
+    <Tip label={platformLabel} onOpenChange={handleOpenChange} placement="row" side="top">
+      <PlatformSourceGlyph
+        aria-label={platformLabel}
+        className="portal-session-source-badge"
+        data-messaging-source={source}
+        data-slot="session-source-badge"
+        platformId={source}
+        platformName={platformLabel}
+        role="img"
+        tabIndex={0}
+      />
+    </Tip>
+  )
+}
+
 function SessionRowTrailingMeta({
   activeSubagents,
   agentLabel,
@@ -413,6 +449,7 @@ function SessionRowTrailingMeta({
   const live = hasLiveTurn(dotState)
   const segments = buildRowStatusSegments(dotState, activeSubagents, mode, age, t.sidebar.row)
   const profile = showAgent && !live ? agentLabel?.(row) || defaultAgentDisplayName(row.profile || 'default') : null
+  const messagingSource = messagingSessionSource(row.source)
   const label = (
     <PortalTypeLabel
       align="end"
@@ -438,6 +475,7 @@ function SessionRowTrailingMeta({
         </>
       )}
       {!showAgent && pinned && <span aria-label={t.sidebar.pinned} className="sr-only" role="img" />}
+      {messagingSource && <SessionSourceBadge source={messagingSource} />}
       {live ? (
         label
       ) : (
@@ -586,7 +624,7 @@ function StoredSessionRow({
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
   const [branchTipOpen, setBranchTipOpen] = useState(false)
-  const rowAccessibleName = sessionRowAccessibleName(title, branchParent, branchTag, stateLabel, t, branchCopy)
+  const rowAccessibleName = sessionRowAccessibleName(row, title, branchParent, branchTag, stateLabel, t, branchCopy)
 
   // The row element can be replaced while this row stays mounted (a twin drops its context-menu
   // wrapper), so the release follows the element, not the component.
@@ -606,9 +644,9 @@ function StoredSessionRow({
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
-  // and its menus stand down (see the twin guard below). A provisional new-chat row only fronts its
-  // own draft tab: it has no stored chat to drag, pin, label or delete until the first send
-  // promotes it.
+  // and its menus stand down (see the twin guard below). A provisional new-chat row renders
+  // `ProvisionalSessionRow` instead: it has no stored chat to drag, pin or label until the first
+  // send promotes it, so its menus offer Delete alone.
   const carryable = !ambiguous && Boolean(row.id)
   const menu = useRowMenuPlacement()
 
@@ -815,41 +853,85 @@ function StoredSessionRow({
 }
 
 /** A new chat that has not been sent yet: a real, selectable row under its agent,
- *  but no stored conversation to rename, pin, label or delete. The muted ink
- *  comes from `data-provisional` (portal-sidebar.css), and activating it fronts
- *  the draft tab that owns the unsent prompt (HADESK-587). */
+ *  but no stored conversation to rename, pin, label, branch or export. The muted
+ *  ink comes from `data-provisional` (portal-sidebar.css), and activating it
+ *  fronts the draft tab that owns the unsent prompt (HADESK-587).
+ *
+ *  Its right-click and ⋯ menus carry Delete alone, so a right-click lands on the
+ *  row's own menu instead of falling through to the app menu, and an unsent
+ *  draft can be cleared out of the list. `deleteProvisionalChat` keeps the
+ *  sessionless main draft off every backend. No confirm: an unsent draft has no
+ *  history to lose. A draft tab whose first send has not listed a real row yet
+ *  does have history, so `deleteProvisionalChat` asks the usual confirm there. */
 function ProvisionalSessionRow({
+  onDeleteSession,
   onResumeSession,
   row,
   selected
 }: {
+  onDeleteSession: (id: string, row?: SessionInfo) => void
   onResumeSession: (id: string, row?: SessionInfo) => void
   row: SessionInfo
   selected: boolean
 }) {
+  const { t } = useI18n()
   const title = sessionTitle(row)
+  const menu = useRowMenuPlacement()
+
+  const items = (kit: MenuKit) =>
+    renderActionItem(kit, {
+      className: 'text-destructive focus:text-destructive',
+      icon: 'trash',
+      label: t.common.delete,
+      onSelect: () => deleteProvisionalChat(row, onDeleteSession),
+      variant: 'destructive'
+    })
 
   return (
-    <div
-      aria-current={selected ? 'page' : undefined}
-      className="portal-session-row"
-      data-provisional="true"
-      data-session-key={sessionRowKey(row)}
-      onClick={() => onResumeSession(row.id, row)}
-    >
-      <SessionRowMark row={row} state="idle" />
-      <span className="contents" data-slot="session-row-leading">
-        <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
-      </span>
-      <RowButton aria-current={selected ? 'page' : undefined} aria-label={title} className="portal-session-open">
-        <span className="portal-session-title" data-slot="session-title">
-          {title}
-        </span>
-      </RowButton>
-      <span className="contents" data-slot="session-row-trailing">
-        <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
-      </span>
-    </div>
+    <ActionsContextMenu ariaLabel={t.sidebar.row.sessionActions} items={items}>
+      <div className="portal-session-item" data-actions="" data-session-key={sessionRowKey(row)}>
+        <div
+          aria-current={selected ? 'page' : undefined}
+          className="portal-session-row"
+          data-provisional="true"
+          onClick={() => onResumeSession(row.id, row)}
+        >
+          <SessionRowMark row={row} state="idle" />
+          <span className="contents" data-slot="session-row-leading">
+            <SessionRowSlot area={SESSION_ROW_AREAS.leading} sessionId={sessionPinId(row)} />
+          </span>
+          <RowButton aria-current={selected ? 'page' : undefined} aria-label={title} className="portal-session-open">
+            <span className="portal-session-title" data-slot="session-title">
+              {title}
+            </span>
+          </RowButton>
+          <span className="contents" data-slot="session-row-trailing">
+            <SessionRowSlot area={SESSION_ROW_AREAS.trailing} sessionId={sessionPinId(row)} />
+          </span>
+        </div>
+        <Tooltip>
+          <ActionsMenu
+            {...menu.placement}
+            ariaLabel={t.sidebar.row.sessionActions}
+            items={items}
+            onOpenChange={menu.onOpenChange}
+          >
+            <TooltipTrigger asChild>
+              <Button
+                aria-label={`${t.sidebar.row.sessionActions}: ${title}`}
+                className="portal-row-action"
+                ref={menu.triggerRef}
+                size="icon-xs"
+                variant="ghost"
+              >
+                <MoreHorizontal aria-hidden />
+              </Button>
+            </TooltipTrigger>
+          </ActionsMenu>
+          <TooltipContent>{t.sidebar.row.sessionActions}</TooltipContent>
+        </Tooltip>
+      </div>
+    </ActionsContextMenu>
   )
 }
 
@@ -857,7 +939,12 @@ function ProvisionalSessionRow({
  *  provisional row stays a light, history-free placeholder. */
 function SessionRow(props: SessionRowProps) {
   return props.row.provisional ? (
-    <ProvisionalSessionRow onResumeSession={props.onResumeSession} row={props.row} selected={props.selected} />
+    <ProvisionalSessionRow
+      onDeleteSession={props.onDeleteSession}
+      onResumeSession={props.onResumeSession}
+      row={props.row}
+      selected={props.selected}
+    />
   ) : (
     <StoredSessionRow {...props} />
   )

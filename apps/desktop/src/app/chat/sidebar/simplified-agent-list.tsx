@@ -10,12 +10,13 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { Plus } from '@/lib/icons'
-import { $hiddenSidebarAgents, $portalAgentsSectionOpen, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
+import { $hiddenSidebarAgents, $sidebarAgentScroll } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $activeConnectionId, selectConnection } from '@/store/connections'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { recordIaAction } from '@/store/ia-metrics'
 import { notifyError } from '@/store/notifications'
+import { machineOrderKey } from '@/store/portal-agent-order'
 import { $activeGatewayProfile, ensureGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
 import { setSettingsScope } from '@/store/settings-scope'
@@ -35,6 +36,7 @@ const NewAgentDialog = lazy(() => import('@/app/agent-settings/new-agent-dialog'
 interface SimplifiedAgentListProps {
   query: string
   filtering?: boolean
+  hideMessaging?: boolean
   revealSession?: { key: string } | null
   agents: ReturnType<typeof useSimplifiedAgents>
   allSessions: SessionInfo[]
@@ -265,7 +267,6 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   const { t } = useI18n()
   const { openAgent, pending } = useOpenAgent(props.agents.owner)
   const scroll = useAgentScroll(props)
-  const open = useStore($portalAgentsSectionOpen)
   const hidden = useStore($hiddenSidebarAgents)
   // The New agent dialog's owner: an agent of the machine whose "+" opened it.
   const [creating, setCreating] = useState<AgentSettingsOwner | null>(null)
@@ -276,24 +277,25 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
   // The badge counts what the section lists: hidden agents live in their own row below it.
   const listed = props.agents.agents.filter(agent => !hidden.includes(agentKey(agent))).length
   // Each machine's row offers New agent; the header stands in while no machine row is on screen.
-  // An empty or fully hidden list still needs that entry, or hiding would strand the user.
+  // An empty or fully hidden list still needs that entry, or hiding would strand the user. A saved
+  // machine the roster lists no agent for still has a row of its own.
+  const emptyMachine =
+    !query &&
+    offers.some(
+      offer =>
+        !props.agents.agents.some(
+          agent => machineOrderKey(agent.connectionId) === machineOrderKey(offer.connectionId)
+        )
+    )
+  // A status/archive filter keeps each non-hidden agent's machine row (with its empty-filter hint),
+  // so only a search needs a match to draw one.
   const rowsShown =
-    open &&
-    (query
-      ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query))
-      : props.filtering
-        ? props.agents.agents.some(
-            agent =>
-              !hidden.includes(agentKey(agent)) &&
-              (props.agents.sessionsByAgent.get(agentKey(agent))?.length ?? 0) > 0
-          )
-        : listed > 0)
+    emptyMachine || (query ? props.agents.agents.some(agent => agentMatches(props.agents, agent, query)) : listed > 0)
 
   return (
     <section
       aria-label={t.simplifiedAgents.agents}
       className="portal-section"
-      data-open={open}
       // Every non-pinned chat list of the redesigned sidebar lives here, so the section is the
       // classic sections' own unpin target (sessions-section.tsx): a chat carried out of Pinned
       // and let go on it is unpinned by the pinned list's own drag (HADESK-58, HADESK-167).
@@ -309,11 +311,8 @@ export function SimplifiedAgentList(props: SimplifiedAgentListProps) {
         }
         count={listed}
         label={t.simplifiedAgents.agents}
-        onToggle={() => $portalAgentsSectionOpen.set(!open)}
-        open={open}
       />
-      {/* Hidden, not unmounted: the scroller owns restored position and reveal listeners. */}
-      <div className="portal-section-body" hidden={!open}>
+      <div className="portal-section-body">
         <RevealRowContext.Provider value={props.revealSession ?? null}>
           <PortalAgentGroups
             {...props}

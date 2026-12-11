@@ -35,9 +35,17 @@ import { ESCAPE_PRIORITY, pushEscapeLayer } from '@/lib/escape-layers'
 import { guardGuestPointers } from '@/lib/guest-pointer-guard'
 import { reorderCommitHaptic, reorderStepHaptic } from '@/lib/reorder'
 
-import type { DropPosition } from '../model'
-import { $dropHint, $treeDragging, type DropHint, mergeTreeZones, moveTreePanes, reorderTreePanes } from '../store'
-import { clearTabSelection } from '../tab-selection'
+import { type DropPosition, findGroupOfPane } from '../model'
+import {
+  $dropHint,
+  $layoutTree,
+  $treeDragging,
+  type DropHint,
+  mergeTreeZones,
+  moveTreePanes,
+  reorderTreePanes
+} from '../store'
+import { clearTabSelection, selectionFor } from '../tab-selection'
 import { type EngineZone, HighlightedZones, primaryZone, type ZoneRect } from '../zones-engine'
 
 const DRAG_THRESHOLD_PX = 4
@@ -165,6 +173,22 @@ const sameHint = (a: DropHint | null, b: DropHint | null) =>
 // ---------------------------------------------------------------------------
 // The generic drag session (machinery) — resolvers plug in below / elsewhere.
 // ---------------------------------------------------------------------------
+
+/** The panes a tab press moves: the selection when the pressed tab rides it,
+ *  else the pressed tab alone. Shared with the zone overlay so "what moves"
+ *  reads identically on both sides of the drag. */
+export function movingPanes(groupId: string, panes: readonly string[], paneId: string): string[] {
+  return selectionFor(groupId, panes, paneId) ?? [paneId]
+}
+
+/** Whether a zone can receive `moving`. A zone holding ONLY the moving block
+ *  cannot: nothing would remain to stack into or split around, and the move ops
+ *  (model.ts `movePane`/`movePanes`) return the tree unchanged for exactly that
+ *  drop. Both the resolver (never target it) and the overlay (never paint it)
+ *  ask this one question, so a lit zone and a committed drop cannot disagree. */
+export function zoneAcceptsDrop(zonePanes: readonly string[], moving: readonly string[]): boolean {
+  return zonePanes.length === 0 || !zonePanes.every(id => moving.includes(id))
+}
 
 export interface DragSessionSpec {
   /** Movement crossed the drag threshold: snapshot geometry, set the drag
@@ -439,6 +463,20 @@ export function startPaneDrag(
   // the pressed tab. Order is strip order (selectionFor guarantees it).
   const moving: readonly string[] = selection && selection.length > 1 ? selection : [paneId]
 
+  // A zone that holds ONLY the dragged block cannot receive it: nothing would
+  // remain there to stack into or split around (`movePane`/`movePanes` return
+  // the tree unchanged for exactly that drop). The zone therefore leaves the
+  // drag's target set entirely, so the FancyZones seam capture can never name
+  // it — the overlay used to hide it while the resolver still published it,
+  // which made a drop near the frame edge lose the neighbouring zone's sheet
+  // (and light the ineligible zone instead).
+  const sourceGroup = (() => {
+    const tree = $layoutTree.get()
+
+    return tree ? findGroupOfPane(tree, paneId) : null
+  })()
+  const drainedSourceId = sourceGroup && !zoneAcceptsDrop(sourceGroup.panes, moving) ? sourceGroup.id : null
+
   const highlighted = new HighlightedZones()
   let zones: EngineZone[] = []
   let strips: StripSnapshot[] = []
@@ -462,8 +500,10 @@ export function startPaneDrag(
   const enterZoneMode = () => {
     mode = 'zone'
     // The layout never restructures mid-drag, so zone/strip rects are stable.
-    zones = snapshotZones()
-    strips = snapshotStrips()
+    // The drained source zone (nothing left to receive the block) is no target:
+    // neither its body nor its tab strip can be a destination.
+    zones = snapshotZones().filter(zone => zone.id !== drainedSourceId)
+    strips = snapshotStrips().filter(strip => strip.groupId !== drainedSourceId)
     $treeDragging.set(paneId)
     markSource()
   }
@@ -541,7 +581,18 @@ export function startPaneDrag(
       // shared edge) collapses to the primary zone — otherwise a drop near a
       // seam silently merges zones the user never asked to merge.
       if (!shift && groupIds.length > 1) {
-        const collapsed = primaryZone(zones, groupIds, point)
+        // A zone the pointer is INSIDE outranks one it is merely NEAR: the 20px
+        // radius is there to resolve a boundary, not to let a neighbouring
+        // panel hijack a drop made well within this one. (The session resolver
+        // hit-tests containment outright, the same way.) With no strict hit the
+        // proximity set stands — a drop in the canvas gap / titlebar band still
+        // lands on the zone it is nearest.
+        const inside = groupIds.filter(id => {
+          const rect = zones.find(zone => zone.id === id)?.rect
+
+          return rect !== undefined && rectContains(rect, x, y)
+        })
+        const collapsed = primaryZone(zones, inside.length > 0 ? inside : groupIds, point)
         groupIds = collapsed ? [collapsed] : []
       }
 

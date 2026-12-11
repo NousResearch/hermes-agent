@@ -619,3 +619,62 @@ def test_compaction_commit_after_a_resume_leaves_the_resumed_route_and_usage(tmp
         assert (entry.session_id, entry.last_prompt_tokens) == ("newer", 43_210)
     finally:
         reopened.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger, expect_touch", [("cache_expiry", False), ("idle", False), (None, True)])
+async def test_run_manual_compression_skips_session_store_activity_bump_for_background_triggers(
+    trigger, expect_touch,
+):
+    """Regression for #166359: background cache_expiry / idle compaction must pass
+    ``touch_activity=False`` to ``SessionStore.update_session`` so ``entry.updated_at`` is not bumped."""
+    from agent.conversation_compression_manual import CompressRequest
+
+    history = _make_history()
+    compressed = [history[0], {"role": "assistant", "content": "compressed summary"}, history[-1]]
+    runner = _make_runner(history)
+    entry = runner.session_store.get_or_create_session.return_value
+    agent_instance = MagicMock()
+    agent_instance.session_id = entry.session_id
+    agent_instance._cached_system_prompt = ""
+    agent_instance.tools = None
+    agent_instance._active_session_turn_lease_holder = None
+    agent_instance._last_compaction_in_place = True
+    agent_instance._compression_skipped_due_to_lock = False
+    agent_instance.context_compressor.has_content_to_compress.return_value = True
+    agent_instance._compress_context.return_value = (compressed, "")
+
+    with (
+        patch("gateway.run._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}),
+        patch("gateway.run._resolve_gateway_model", return_value="test-model"),
+        patch("run_agent.AIAgent", return_value=agent_instance),
+        patch("agent.model_metadata.estimate_request_tokens_rough", side_effect=lambda m, **_: 100 if m == history else 60),
+    ):
+        await runner._run_manual_compression(_make_source(), entry, history, CompressRequest(), trigger=trigger)
+
+    runner.session_store.update_session.assert_called_once()
+    assert runner.session_store.update_session.call_args.kwargs.get("touch_activity", True) is expect_touch
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("trigger", ["cache_expiry", "idle", None])
+async def test_codex_app_server_dispatch_forwards_compaction_trigger(trigger):
+    """#166359: the Codex app-server branch must forward ``trigger`` so background compaction
+    stays off durable recency, while manual /compress (no trigger) keeps its semantics."""
+    from agent.conversation_compression_manual import CompressRequest
+
+    history = _make_history()
+    runner = _make_runner(history)
+    entry = runner.session_store.get_or_create_session.return_value
+    agent = MagicMock()
+    agent.context_compressor.compression_count = 0
+    agent._compress_context.side_effect = lambda *a, **kw: setattr(agent.context_compressor, "compression_count", 1)
+    runner._resolve_session_agent_runtime = lambda **kw: ("test-model", {"api_mode": "codex_app_server"})
+    runner._cached_agent_for = lambda *a, **kw: agent
+
+    await runner._run_manual_compression(_make_source(), entry, history, CompressRequest(), trigger=trigger)
+
+    agent._compress_context.assert_called_once()
+    assert agent._compress_context.call_args.kwargs["trigger"] == trigger
+    assert agent._compress_context.call_args.kwargs["force"] is True
+

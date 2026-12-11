@@ -667,7 +667,7 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
     id: row.key ?? row.name,
     name: row.name,
     removable: removableAgentPlugin(row),
-    settings: Boolean(row.settings_schema?.length),
+    settings: Boolean(row.key && row.settings_schema?.length),
     // Catalog installs record the reviewed SHA as `pinned_sha`, so every catalog row carries one.
     // `update_available` is the real signal that the catalog pin moved past the installed SHA.
     update: row.update_available ? p.updateToPin(updateTargetLabel(row)) : undefined
@@ -685,8 +685,8 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
   function openSettings(item: CollectionItem) {
     const row = rowFor(item)
 
-    if (row) {
-      void navigate(agentPluginSettingsHref(owner, row.key ?? row.name))
+    if (row?.key) {
+      void navigate(agentPluginSettingsHref(owner, row.key))
     }
   }
 

@@ -112,6 +112,7 @@ def safe_dump(
     yaml.width = width
     yaml.sort_base_mapping_type_on_output = sort_keys
     yaml.indent(mapping=2, sequence=4, offset=2)
+    yaml.representer.add_multi_representer(dict, lambda dumper, d: dumper.represent_dict(dict(d)))
     if stream is not None:
         yaml.dump(data, stream)
         return None

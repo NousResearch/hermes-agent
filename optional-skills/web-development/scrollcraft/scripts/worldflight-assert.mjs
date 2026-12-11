@@ -3,7 +3,7 @@
  * Worldflight rig assertions. Not a contact sheet: these are the mechanical
  * claims the mode makes, checked one at a time.
  *
- *   node lab/worldflight-assert.mjs --url http://localhost:4520
+ *   node lab/worldflight-assert.mjs --url http://127.0.0.1:4520
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -12,7 +12,7 @@ const { chromium } = createRequire(path.join(process.cwd(), "package.json"))("pl
 
 const argv = process.argv.slice(2);
 const arg = (n, d) => { const i = argv.indexOf(n); return i > -1 && argv[i + 1] ? argv[i + 1] : d; };
-const URL = arg("--url", "http://localhost:4520");
+const URL = arg("--url", "http://127.0.0.1:4520");
 
 const CHROME = [
   process.env.SCROLLCRAFT_CHROME,

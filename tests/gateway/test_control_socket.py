@@ -378,18 +378,47 @@ def test_home_refusing_sockets_listens_on_private_fallback_both_clients_reach(sh
     assert not (home / "gateway.sock.path").exists()
 
 
-def test_bind_refused_for_other_reasons_still_fails(short_home: Path, monkeypatch):
-    # A live sibling (EADDRINUSE) must keep failing loudly — no silent fallback
-    # that would let two gateways for one home both look healthy.
+@pytest.mark.parametrize("live", [True, False])
+def test_unstatable_socket_in_home_is_replaced_only_when_stale(short_home: Path, monkeypatch, live):
+    """Docker Desktop bind mount (#167097): a socket left by a killed container cannot be stat'ed,
+    yet bind() hits EADDRINUSE and unlink() removes it. A live sibling must keep failing loudly."""
+    import os
+
     home = short_home.resolve()  # match the server's resolved home (macOS /tmp -> /private/tmp)
-    attempts = _refusing_start_unix_server(monkeypatch, refuse_under=home, err=errno.EADDRINUSE)
+    path = str(home / "gateway.sock")
+    left = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    left.bind(path)
+    if live:
+        left.listen()
+    else:
+        left.close()
+    hidden = [True]
+    for name in ("lstat", "stat"):
+        def unstatable(p, *a, _real=getattr(os, name), **k):
+            if hidden[0] and os.fspath(p) == path:
+                raise FileNotFoundError(errno.ENOENT, "No such file or directory", path)
+            return _real(p, *a, **k)
+        monkeypatch.setattr(os, name, unstatable)
+
+    def unlink(p, *a, _real=os.unlink, **k):
+        hidden[0] = hidden[0] and os.fspath(p) != path
+        return _real(p, *a, **k)
+    monkeypatch.setattr(os, "unlink", unlink)
 
     async def scenario():
-        server = GatewayControlServer(home)
-        return await server.start()
+        server = GatewayControlServer(home, verb_handlers={"identify": lambda: {"pid": 13}})
+        if not await server.start():
+            return None
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, lambda: identify_gateway(home))
+        finally:
+            await server.stop()
 
-    assert _run(scenario()) is False
-    assert attempts == [str(home / "gateway.sock")]
+    try:
+        assert _run(scenario()) == (None if live else {"pid": 13})
+        assert hidden[0] is live  # the live listener's socket is never unlinked
+    finally:
+        left.close()
     assert not (home / "gateway.sock.path").exists()
 
 

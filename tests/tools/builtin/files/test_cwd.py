@@ -143,12 +143,18 @@ def test_workspace_path_resolution_session_cwd_and_warnings(tmp_path, monkeypatc
 
 
 def test_container_paths_use_posix_and_never_follow_host_symlinks(tmp_path, monkeypatch):
+    from terminal_backends.workspace_paths import _path_resolution_warning
+
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     monkeypatch.setenv("TERMINAL_CWD", "/workspace/app")
 
     # Host symlink at /workspace-like path is never dereferenced for container backend.
     assert str(_resolve_path_for_task("/workspace/app/../lib/x.py", "tdoc")) == "/workspace/lib/x.py"
     assert str(_resolve_path_for_task("sub/file.py", "tdoc")) == "/workspace/app/sub/file.py"
+
+    # An absolute POSIX path outside the workspace is still absolute on Windows.
+    outside = _resolve_path_for_task("/outside/file.py", "tdoc")
+    assert _path_resolution_warning("/outside/file.py", outside, "tdoc") is None
 
 
 @pytest.mark.platforms("posix")

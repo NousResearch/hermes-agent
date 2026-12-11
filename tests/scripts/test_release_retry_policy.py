@@ -234,6 +234,16 @@ def test_failed_step_that_logged_nothing_gets_no_transient_evidence_from_other_s
     assert in_step.retryable and in_step.failures[0].kind is retry_policy.FailureKind.TRANSIENT_LOG
 
 
+def test_an_advisory_failure_alone_is_no_root_failure():
+    from scripts.releases import retry_policy
+
+    advisory = _failed_job("Purge CDN77 for the files this release updated", job_id=5)
+    decision = retry_policy.classify_attempt(
+        [advisory], read_log=lambda _id: (_ for _ in ()).throw(AssertionError("advisory job should not read logs")),
+    )
+    assert decision.retryable and decision.failures == ()
+
+
 def test_mixed_flaky_and_deterministic_failures_burn_immediately_while_advisory_jobs_do_not():
     from scripts.releases import retry_policy
 

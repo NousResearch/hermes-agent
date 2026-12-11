@@ -86,6 +86,14 @@ class WebSearchProvider(ProviderBase):
         the dispatcher awaits coroutine functions)."""
         return False
 
+    def resolve_search_options(self, options: dict[str, str]) -> dict[str, str]:
+        """Validate explicit search options for this route and return accepted search kwargs."""
+        fields = ", ".join(options)
+        raise ValueError(
+            f"{self.display_name} does not support {fields}. "
+            f"Omit {fields} or select a supported backend in `hermes tools`."
+        )
+
     def search(self, query: str, limit: int = 5) -> dict[str, Any]:
         """Execute a web search. Callers gate on :meth:`supports_search`."""
         raise NotImplementedError(

@@ -10,6 +10,11 @@
         "minimum": 1,
         "type": "integer"
       },
+      "objective": {
+        "description": "Exa Paid only. Goal for this search turn, including which sources or facts to prioritize.",
+        "maxLength": 4096,
+        "type": "string"
+      },
       "query": {
         "description": "The search query to look up on the web. You may include backend-supported operators such as site:example.com, filetype:pdf, intitle:word, -term, or \"exact phrase\".",
         "type": "string"

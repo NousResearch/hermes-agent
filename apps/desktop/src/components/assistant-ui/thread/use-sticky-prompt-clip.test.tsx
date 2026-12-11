@@ -215,15 +215,16 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
     })
   )
 
-  // Pinned 48px below the viewport's top, 44px tall, with the reply running under it.
+  // Pinned 48px below the viewport's top, 44px tall, with the reply running under it: it ends at 92,
+  // and the edge is published a whole px above that.
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('91')
 
   // The next turn pushes it up: no still edge to soften, and the last position is kept to fade from.
   promptRect.mockReturnValue(rect(120, 44))
   scroll()
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('91')
 
   // Back at rest, but its reply starts below it: nothing is covered, so nothing to soften.
   promptRect.mockReturnValue(rect(148, 44))
@@ -238,6 +239,88 @@ it('publishes the edge of a prompt at rest, and withdraws it while the prompt is
   unmount()
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(false)
   expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('')
+})
+
+it('publishes the edge a whole px above the clip line when the prompt ends between pixels', () => {
+  const viewport = window.document.createElement('div')
+  const content = window.document.createElement('div')
+  const edge = window.document.createElement('div')
+  viewport.append(content)
+  const viewportRect = vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue(rect(0, 600))
+
+  const group = window.document.createElement('div')
+  group.dataset.slot = 'aui_message-group'
+  const prompt = window.document.createElement('div')
+  prompt.dataset.slot = 'aui_user-message-root'
+  prompt.style.top = '48px'
+  const reply = window.document.createElement('div')
+  group.append(prompt, reply)
+  content.append(group)
+  vi.spyOn(group, 'getBoundingClientRect').mockReturnValue(rect(0, 2000))
+  const promptRect = vi.spyOn(prompt, 'getBoundingClientRect').mockReturnValue(rect(48, 44))
+  vi.spyOn(reply, 'getBoundingClientRect').mockReturnValue(rect(-100, 2000))
+
+  let frame: FrameRequestCallback | undefined
+  let scrolled: (() => void) | undefined
+  vi.spyOn(viewport, 'addEventListener').mockImplementation((type, listener) => {
+    if (type === 'scroll') {
+      scrolled = listener as () => void
+    }
+  })
+
+  const Observer = class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  }
+
+  vi.stubGlobal('IntersectionObserver', Observer)
+  vi.stubGlobal('ResizeObserver', Observer)
+  vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+    frame = callback
+
+    return 1
+  })
+  vi.stubGlobal('cancelAnimationFrame', () => {
+    frame = undefined
+  })
+
+  const scroll = () =>
+    act(() => {
+      scrolled?.()
+      const run = frame
+      frame = undefined
+      run?.(0)
+    })
+
+  renderHook(() =>
+    useStickyPromptClip({
+      contentRef: { current: content },
+      edgeRef: { current: edge },
+      paneVisible: true,
+      rows: 'rows',
+      scrollRef: { current: viewport }
+    })
+  )
+
+  // The reply is clipped at the prompt's exact end, while the strip's paint snaps to device pixels. A
+  // strip rounded onto or past the clip line leaves the row of the reply under it uncovered (Windows
+  // display scaling, Webapp UI scale); one whole px above the line, it covers that row at any scale.
+  for (const scale of [1, 1.25, 1.5]) {
+    window.document.documentElement.style.setProperty('--browser-ui-scale', String(scale))
+    viewportRect.mockReturnValue(rect(0, 600 * scale))
+
+    for (const clipLine of [92, 92.25, 92.5, 92.6, 92.99]) {
+      promptRect.mockReturnValue(rect(48 * scale, (clipLine - 48) * scale))
+      scroll()
+      const published = Number(edge.style.getPropertyValue('--sticky-prompt-edge'))
+
+      expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
+      expect(Number.isInteger(published)).toBe(true)
+      expect(clipLine - published).toBeGreaterThanOrEqual(1)
+      expect(clipLine - published).toBeLessThan(2)
+    }
+  }
 })
 
 it('stands down while prompts are unpinned and drops the clips and edge it wrote', () => {
@@ -365,7 +448,7 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   )
 
   expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('1000')
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('70')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('69')
 
   window.document.documentElement.style.setProperty('--browser-ui-scale', '1')
   promptRect.mockReturnValue(rect(10, 60))
@@ -378,7 +461,7 @@ it('writes unitless CSS-px numbers under browser UI scale and re-measures when U
   })
 
   expect(reply.style.getPropertyValue('--sticky-prompt-clip')).toBe('500')
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('70')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('69')
 
   unmount()
   expect(unsubscribe).toHaveBeenCalledTimes(1)
@@ -469,7 +552,7 @@ it('clips earlier turns above the sticky prompt without activating the edge fade
   reply2Rect.mockReturnValue(rect(160, 200))
   scroll()
   expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
-  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('92')
+  expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('91')
 })
 
 it('suppresses the edge fade when the unobscured transcript space above the docked composer is tight', () => {
@@ -554,7 +637,7 @@ it('suppresses the edge fade when the unobscured transcript space above the dock
     surface.style.setProperty('--composer-measured-height', '120px')
     scroll()
     expect(edge.hasAttribute('data-sticky-prompt-edge')).toBe(true)
-    expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('152')
+    expect(edge.style.getPropertyValue('--sticky-prompt-edge')).toBe('151')
 
     // Under 1.5x browser UI scale, 180 rendered px between edge and dock is only 120 CSS px -> suppressed.
     window.document.documentElement.style.setProperty('--browser-ui-scale', '1.5')

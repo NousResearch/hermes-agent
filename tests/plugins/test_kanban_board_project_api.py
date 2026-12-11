@@ -136,7 +136,7 @@ def other_agent_project(kanban_home, tmp_path):
 def test_board_scoped_to_another_agents_project_keeps_it_for_tasks(client, other_agent_project):
     """The picker offers every agent's projects; a board bound to one resolves it in THAT agent,
     so a task added while the default agent is active keeps the project link."""
-    listed = client.get("/api/plugins/kanban/projects/all").json()["projects"]
+    listed = client.get("/api/plugins/kanban/projects?all_agents=1").json()["projects"]
     assert {"id": other_agent_project["id"], "name": "Grant proposal", "profile": "research"} in listed
 
     r = client.post("/api/plugins/kanban/boards", json={

@@ -185,7 +185,7 @@ export interface BoardImportResult {
   warnings: string[]
 }
 
-/** A project in some agent's store (`GET /projects/all`): boards are shared by every agent. */
+/** A project in some agent's store (`GET /projects?all_agents=1`): boards are shared by every agent. */
 export interface KanbanAgentProject {
   id: string
   name: string

@@ -335,6 +335,16 @@ def list_profile_projects(profile: str) -> list[Project]:
     return [_profile_project(r) for r in rows]
 
 
+def list_agent_projects() -> list[tuple[str, Project]]:
+    """``(agent, project)`` for every agent's live projects, ``default`` first."""
+    return [(name, p) for name in profiles.list_profile_names() for p in list_profile_projects(name)]
+
+
+def canonical_agent(name: str) -> str:
+    """The canonical agent (profile) name a project owner is stored under; ValueError if invalid."""
+    return profiles.normalize_profile_name(name)
+
+
 def get_profile_project(profile: str, id_or_slug: str) -> Optional[Project]:
     """Agent ``profile``'s live project by id, then slug (id, slug, name, primary path only)."""
     ref = str(id_or_slug or "").strip()

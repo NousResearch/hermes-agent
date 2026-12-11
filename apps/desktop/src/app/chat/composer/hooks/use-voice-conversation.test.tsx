@@ -209,7 +209,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     }
   })
 
-  it('interrupts the in-flight turn when speech trips mid-generation', async () => {
+  it('a mid-generation trip cuts playback, and the words decide the turn: no aside seam means interrupt', async () => {
     const { hook, onInterrupt } = renderConversation()
 
     await act(async () => {
@@ -222,9 +222,15 @@ describe('useVoiceConversation full-duplex barge-in', () => {
       monitorCalls.at(-1)?.onSpeech(false)
     })
 
-    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    // A side question must not cost the running task: nothing is interrupted before the words are known.
+    expect(onInterrupt).not.toHaveBeenCalled()
     expect(markVoicePlaybackInterrupted).toHaveBeenCalled()
     expect(stopVoicePlayback).toHaveBeenCalled()
+
+    await act(async () => {
+      monitorCalls.at(-1)?.onUtterance?.(new Blob(['x'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onInterrupt).toHaveBeenCalledTimes(1))
   })
 
   it('submits the captured interruption once the interrupt settles (busy clears)', async () => {

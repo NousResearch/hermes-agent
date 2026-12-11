@@ -13,7 +13,7 @@ import {
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { isLiveEngineMode, type LiveEngineMode } from '@/lib/voice-live'
-import type { VoiceToolActivity } from '@/lib/voice-progress'
+import { voiceAsideNote, type VoiceToolActivity } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -54,6 +54,8 @@ interface UseComposerVoiceArgs {
   onInterrupt?: () => Promise<void> | void
   /** Redirect the running turn (`session.redirect`): a live voice's steer_hermes. */
   onSteer?: ChatBarProps['onSteer']
+  /** A note to the running turn with no user bubble (`session.steer`): chained Voice Chat's mid-task words. */
+  onSteerHidden?: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
@@ -84,6 +86,7 @@ export function useComposerVoice({
   maxRecordingSeconds,
   onInterrupt,
   onSteer,
+  onSteerHidden,
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
@@ -248,6 +251,8 @@ export function useComposerVoice({
     // the same seam as the Stop button — so the interjection becomes the next
     // turn instead of waiting behind a reply the user already rejected.
     onInterrupt,
+    // Words said while the turn runs join it as a note (it answers them briefly and keeps working).
+    onAside: onSteerHidden ? text => onSteerHidden(voiceAsideNote(text)) : undefined,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off
     // switch — the enabled=false prop + effect below drive conversation.end()

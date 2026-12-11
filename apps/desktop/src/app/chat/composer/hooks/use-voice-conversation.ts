@@ -17,7 +17,7 @@ import {
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
 import { clearVoiceSpeechFailure } from '@/lib/voice-speech-failure'
-import { isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { isVoiceStopCommand, isVoiceTaskCancel } from '@/lib/voice-stop-word'
 import { createVoiceTurnClock, type VoiceTurnClock } from '@/lib/voice-timing'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
@@ -43,6 +43,9 @@ interface VoiceConversationOptions {
    *  Fired when the user speaks while the model is still generating. */
   onInterrupt?: () => Promise<void> | void
   onStopWord?: () => void
+  /** Hand words said while a turn runs to that turn (a side question, "how's it going?") instead of
+   *  interrupting it; false when the turn refused them. */
+  onAside?: (text: string) => Promise<boolean> | boolean
   onSubmit: (text: string) => Promise<void> | void
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
   pendingResponse: () => PendingVoiceResponse | null
@@ -141,6 +144,7 @@ export function useVoiceConversation({
   onFatalError,
   onInterrupt,
   onStopWord,
+  onAside,
   onSubmit,
   onTranscribeAudio,
   pendingResponse,
@@ -208,6 +212,10 @@ export function useVoiceConversation({
   // created it and would otherwise hold that stale submit forever. Read the
   // latest callback at call time, mirroring `onInterruptRef` (#123357).
   const onSubmitRef = useRef(onSubmit)
+  const onAsideRef = useRef(onAside)
+  onAsideRef.current = onAside
+  // The barge capture tripped while the turn was still running: its words go to that turn.
+  const bargedMidTurnRef = useRef(false)
   // Per-turn latency marks (lib/voice-timing.ts): the listen take's timing
   // becomes the current turn when the take closes and stays open through the
   // spoken reply.
@@ -815,8 +823,24 @@ export function useVoiceConversation({
           return
         }
 
-        // A spoken stop command while barging: the turn/playback was already
-        // cut at trip time. It ends the conversation only if nothing follows.
+        const midTurn = bargedMidTurnRef.current && busyRef.current
+        bargedMidTurnRef.current = false
+        let interrupted = false
+
+        const interruptTurn = () => {
+          if (midTurn && !interrupted) {
+            interrupted = true
+            void onInterruptRef.current?.()
+          }
+        }
+
+        // A stop command said mid-task stops the task even when it also ends the chat.
+        if (isVoiceStopCommand(transcript)) {
+          interruptTurn()
+        }
+
+        // A spoken stop command while barging: playback was already cut at trip
+        // time. It ends the conversation only if nothing follows.
         if (consumeStopPhrase(transcript)) {
           return
         }
@@ -832,6 +856,25 @@ export function useVoiceConversation({
 
           return
         }
+
+        // Words said while the task runs go INTO it ("what's twelve squared?", "how's it going?"):
+        // the turn answers briefly and keeps working. Only a cancel or a refused aside interrupts.
+        if (midTurn && !isVoiceTaskCancel(transcript)) {
+          const accepted = await Promise.resolve(onAsideRef.current?.(transcript) ?? false).catch(() => false)
+
+          if (!live()) {
+            return
+          }
+
+          if (accepted) {
+            takeVoicePlaybackInterrupted()
+            setStatus('thinking')
+
+            return
+          }
+        }
+
+        interruptTurn()
 
         // A generation-phase barge interrupted the in-flight turn; the submit
         // path refuses while `busy`, so wait for the interrupt to settle.
@@ -957,11 +1000,9 @@ export function useVoiceConversation({
           stopBargePcmRef.current = mic.onPcm(take.pushPcm)
         }
 
-        if (busyRef.current) {
-          // Mid-generation: stop the in-flight turn so the captured utterance
-          // becomes the next one instead of queueing behind a stale reply.
-          void onInterruptRef.current?.()
-        }
+        // Mid-generation: the transcript decides (submitCapturedUtterance): an aside joins the
+        // running turn, a cancel interrupts it.
+        bargedMidTurnRef.current = busyRef.current
       },
       onUtterance: audio => {
         const take = bargeTakeRef.current

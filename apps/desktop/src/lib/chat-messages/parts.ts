@@ -1,4 +1,5 @@
 import { mediaDisplayLabel, mediaMarkdownHref } from '@/lib/media'
+import { stripRuntimeStatusLines } from '@/lib/speech-text'
 
 import type { ChatMessage, ChatMessagePart } from './types'
 
@@ -387,7 +388,8 @@ export function collectUnspokenTurnSpeech(
     }
 
     pending = Boolean(message.pending)
-    const text = chatMessageText(message).trim()
+    // An interrupted turn's "Operation interrupted: …" line is runtime state: never spoken.
+    const text = stripRuntimeStatusLines(chatMessageText(message)).trim()
 
     if (!text) {
       continue

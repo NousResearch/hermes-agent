@@ -60,6 +60,16 @@ function activityDetail(args: Record<string, unknown> | undefined): string {
   return ''
 }
 
+/** What the running turn is told when the user speaks to chained Voice Chat mid-task: answer
+ *  briefly, keep working. */
+export function voiceAsideNote(transcript: string): string {
+  return (
+    `[The user just said this out loud while you work on the task: "${transcript.replace(/\s+/g, ' ').trim()}". ` +
+    'It will be heard, not read: answer it in one short spoken sentence at the start of your next ' +
+    'reply text (a status question gets your progress so far), then continue the task. Do not restart it.]'
+  )
+}
+
 /** The quiet status note a live voice answers status questions from. */
 export function voiceProgressNote(activity: VoiceToolActivity): string {
   return `Hermes is ${progressRow(activity.name)[1]}${activityDetail(activity.args)}. Not done yet.`

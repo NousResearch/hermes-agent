@@ -357,10 +357,19 @@ export class IncrementalSpeechSentenceBuffer {
   }
 }
 
+// The agent loop's own status lines ("Operation interrupted: waiting for model response (3s).")
+// land in the reply bubble when a turn is interrupted. They are runtime state, not speech.
+const RUNTIME_STATUS_LINE_RE = /^[ \t]*Operation interrupted\b[^\n]*(?:\n|$)/gim
+
+/** The text without the agent runtime's status lines. */
+export function stripRuntimeStatusLines(text: string): string {
+  return text.replace(RUNTIME_STATUS_LINE_RE, '')
+}
+
 export function sanitizeTextForSpeech(text: string): string {
   // Tables first: their right-align marker is a trailing colon (":-"), and
   // closing colons before the table detector runs would mangle it.
-  const withoutTables = summarizeMarkdownTables(String(text))
+  const withoutTables = summarizeMarkdownTables(stripRuntimeStatusLines(String(text)))
 
   // Close line-final colons BEFORE newlines are flattened: "the regex list:"
   // followed by a code block keeps its colon if this runs after the flatten,

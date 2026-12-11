@@ -1522,6 +1522,16 @@ describe('collectUnspokenTurnSpeech', () => {
     parts: [{ type: 'text', text }]
   })
 
+  it('never hands the runtime\'s "Operation interrupted" status line to speech', () => {
+    const messages = [
+      user('u1', 'find the top Hacker News stories'),
+      assistant('a1', 'Operation interrupted: waiting for model response (4s).'),
+      assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({ id: 'a2', pending: false, text: 'The top story is about Rust.' })
+  })
+
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {
     const messages = [
       user('u1', 'what time is it?'),

@@ -297,6 +297,42 @@ describe('connection switch', () => {
     expect(wakeListenerConnectionId()).toBe('conn-b')
   })
 
+  it("an old connection's mic failing late leaves the replacement listener alone", async () => {
+    // getUserMedia was still pending when the switch landed; the new connection armed and opened
+    // its own mic; then the old request failed. Its cleanup must not stop or unhome the new ear.
+    let failOldMic: (error: Error) => void = () => undefined
+    vi.mocked(startClientWakeCapture).mockImplementationOnce(
+      () => new Promise((_resolve, reject) => (failOldMic = reject))
+    )
+    const socket = () => ({
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => (handler('open'), () => undefined),
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true, stopped: true }
+      )
+    })
+    const outgoing = socket()
+    const incoming = socket()
+    sockets.connectionId = 'conn-a'
+    sockets.onScreen = outgoing
+    await armWakeWord()
+    releaseWakeForConnectionSwitch()
+
+    sockets.connectionId = 'conn-b'
+    sockets.onScreen = incoming
+    await armWakeWord()
+    await flush()
+    failOldMic(new Error('Requested device not found'))
+    await flush()
+    await flush()
+
+    expect(incoming.request.mock.calls.map(([method]) => method)).toEqual(['wake.status', 'wake.start'])
+    expect($wakeWord.get()).toMatchObject({ listening: true, notice: '' })
+    expect(wakeListenerConnectionId()).toBe('conn-b')
+  })
+
   it('drops an arm still dialing its route when the switch begins', async () => {
     // A late retain would restore the outgoing socket as home, and the next arm would reuse it.
     let finishDial: (release: () => void) => void = () => undefined

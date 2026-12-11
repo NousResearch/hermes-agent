@@ -174,6 +174,18 @@ def _unique_routes(claims: Iterable[WakeAgent], profile_order: list[str]) -> Wak
     return WakeRoutes(routes, tuple(taken))
 
 
+def _own_agent() -> WakeAgent:
+    """The agent this process (the listener) runs as, read from its real home."""
+    from hermes_constants import get_hermes_home
+    name = active_profile_name()
+    return read_wake_agent(name, get_hermes_home()) or WakeAgent(name, _default_phrase(name), False, False)
+
+
+def own_wake_phrase() -> str:
+    """The phrase the listener's own agent answers to: what its wake switch tells the user to say."""
+    return _own_agent().phrase
+
+
 def wake_phrase_routes(cfg: dict[str, Any]) -> WakeRoutes:
     """What the listener spots and which agent each phrase wakes. The listener answers to its own
     agent's phrase. With profile routing on, every other wake-enabled agent answers to its own
@@ -185,8 +197,7 @@ def wake_phrase_routes(cfg: dict[str, Any]) -> WakeRoutes:
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
     own_home = get_hermes_home()
-    own_name = active_profile_name()
-    own = read_wake_agent(own_name, own_home) or WakeAgent(own_name, _default_phrase(own_name), False, False)
+    own = _own_agent()
     homes = _profile_homes()
     order = [name for name, _ in homes]
     if not bool(cfg.get("profile_routing", True)):

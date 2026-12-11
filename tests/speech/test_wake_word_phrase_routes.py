@@ -169,3 +169,14 @@ def test_configured_phrase_wins_and_routing_off_listens_for_one_phrase(armed_by)
 
     assert enrolled_profile_phrases() == {"default": "hey jarvis", "work": "hey work"}
     assert wake_phrase_routes({"profile_routing": False}).routes == {"hey jarvis": "default"}
+
+
+def test_the_sherpa_listener_advertises_the_phrase_it_spots(armed_by):
+    # work saves no phrase: sherpa listens for "hey work", so the switch must not say "Hey Hermes".
+    from speech.wake_word.listener import wake_phrase
+
+    _enable_wake("work")
+    armed_by("work")
+
+    assert wake_phrase({"provider": "sherpa", "phrase": "hey hermes"}) == "hey work"
+    assert wake_phrase({"provider": "openwakeword", "phrase": "hey hermes"}) == "hey hermes"

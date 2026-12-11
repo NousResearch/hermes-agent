@@ -141,8 +141,13 @@ def _confirmation_frames(cfg: dict[str, Any]) -> int:
 
 
 def wake_phrase(cfg: Optional[dict[str, Any]] = None) -> str:
-    """Human-facing wake phrase label (purely cosmetic; engine keys detection)."""
+    """Human-facing wake phrase label. The open-vocabulary sherpa engine spots the agent's own
+    phrase (``hey <name>`` by default, not the merged config's "hey hermes"), so that is what it
+    advertises; the fixed-model engines keep the configured label."""
     cfg = cfg if cfg is not None else load_wake_word_config()
+    if str(_get(cfg, "provider")).strip().lower() == "sherpa":
+        from speech.wake_word.phrases import own_wake_phrase
+        return own_wake_phrase()
     return str(_get(cfg, "phrase")) or "hey hermes"
 
 

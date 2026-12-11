@@ -68,6 +68,9 @@ export function stopClientCapture(): void {
 async function maybeStartClientCapture(result: WakeStartResponse | null | undefined): Promise<void> {
   stopClientCapture()
   const epoch = captureEpoch
+  // The home this capture feeds: a failure must stop THAT backend's ear and release only it, not
+  // a replacement armed (e.g. after a connection switch) while the mic request was pending.
+  const owner = home
 
   if (!result?.started) {
     return
@@ -79,6 +82,24 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     return
   }
 
+  const failed = (message: string) => {
+    if (epoch !== captureEpoch) {
+      return // a newer start or stop owns the mic and the switch now
+    }
+
+    stopClientCapture()
+    $wakeWord.set({ ...$wakeWord.get(), listening: false, notice: message, pending: false })
+
+    // Best-effort: release the server lease this capture held.
+    void (owner?.request ?? wakeRequester)('wake.stop', {})
+      .catch(() => undefined)
+      .finally(() => {
+        if (home === owner) {
+          leaveWakeHome()
+        }
+      })
+  }
+
   try {
     const capture = await startClientWakeCapture({
       frameLength: result.frame_length,
@@ -87,21 +108,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
       // graph, sustained silence, refused feeds — #119089). A "listening" ear
       // that can never fire is worse than an honest off state, so mirror the
       // start-failure path: drop the capture, show the reason, release the lease.
-      onError: error => {
-        stopClientCapture()
-        const failed = $wakeWord.get()
-        $wakeWord.set({
-          ...failed,
-          listening: false,
-          notice: error.message,
-          pending: false
-        })
-
-        // Best-effort: release server lease if client mic failed.
-        void wakeRequester('wake.stop', {})
-          .catch(() => undefined)
-          .finally(leaveWakeHome)
-      }
+      onError: error => failed(error.message)
     })
 
     if (epoch === captureEpoch) {
@@ -110,22 +117,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
       capture.stop()
     }
   } catch (error) {
-    const current = $wakeWord.get()
-    $wakeWord.set({
-      ...current,
-      listening: false,
-      notice: error instanceof Error ? error.message : 'Failed to open the client microphone for wake word',
-      pending: false
-    })
-
-    // Best-effort: release server lease if client mic failed.
-    try {
-      await wakeRequester('wake.stop', {})
-    } catch {
-      // ignore
-    }
-
-    leaveWakeHome()
+    failed(error instanceof Error ? error.message : 'Failed to open the client microphone for wake word')
   }
 }
 

@@ -218,7 +218,7 @@ def _catalog_skills(cat: _Catalog, skills: dict[str, dict], module_loader) -> st
         cat.pairs.append([k, str(info.get("description", "Skill"))])
         name = str(info.get("name") or k.lstrip("/"))
         skills[k] = {"usage": usage(name), "origin": origin_of(name)}
-    collision_note = getattr(sc, "skill_command_collision_note", None)
+    collision_note = getattr(module_loader("agent.skill_utils"), "skill_command_collision_note", None)
     if collision_note is None:
         return ""
     names = sorted(s["name"] for s in module_loader("tools.skills_tool").find_all_skills())

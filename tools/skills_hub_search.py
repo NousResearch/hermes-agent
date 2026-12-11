@@ -14,6 +14,7 @@ import json
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from tools import skills_hub_http
 from tools.skills_hub_clawhub import ClawHubSource
 from tools.skills_hub_github import GitHubAuth, GitHubSource, _filter_results_by_provider, _provider_filter_of
 from tools.skills_hub_models import SkillMeta, SkillSource, TRUST_RANK, _dedupe_by_trust, hub
@@ -75,7 +76,9 @@ def _fetch_hermes_index(url: str) -> Optional[dict]:
         if remaining <= 0:
             return None
         try:
-            resp = hub()._skills_hub_http_get(url, timeout=remaining, headers={"Accept-Encoding": accept_encoding})
+            resp = skills_hub_http._skills_hub_http_get(
+                url, timeout=remaining, headers={"Accept-Encoding": accept_encoding},
+            )
             if resp.status_code != 200:
                 logger.debug("Hermes index fetch from %s returned %d", url, resp.status_code)
                 return None

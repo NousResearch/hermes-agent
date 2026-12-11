@@ -13,8 +13,8 @@ from tools.skills_hub_search import HERMES_INDEX_TTL, _load_hermes_index
 
 @pytest.fixture
 def allow_public_skill_fetches(monkeypatch):
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
 
 
 @pytest.mark.usefixtures("allow_public_skill_fetches")
@@ -49,7 +49,7 @@ class TestLoadHermesIndex:
             resp.json.return_value = {"skills": [{"name": "x"}]}
             return resp
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         data = _load_hermes_index()
         assert data == {"skills": [{"name": "x"}]}
@@ -73,7 +73,7 @@ class TestLoadHermesIndex:
         def fake_get(url, *args, **kwargs):
             raise httpx.DecodingError("brotli boom")
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         data = _load_hermes_index()
         assert data == {"skills": [{"name": "stale"}]}
@@ -103,7 +103,7 @@ class TestLoadHermesIndex:
                 resp.json.return_value = {"skills": [{"name": "from-docs"}]}
             return resp
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         assert _load_hermes_index() == {"skills": [{"name": "from-docs"}]}
         assert asked == ["hermes-assets.nousresearch.com", "hermes-agent.nousresearch.com"]
@@ -120,7 +120,7 @@ class TestLoadHermesIndex:
             waits.append(timeout)
             raise httpx.ReadTimeout("stalled")
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         assert _load_hermes_index() == {"skills": [{"name": "stale"}]}
         assert len(waits) == 2 and sum(waits) <= 15.0

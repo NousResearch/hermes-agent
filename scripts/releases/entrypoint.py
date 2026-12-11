@@ -114,13 +114,15 @@ def _outstanding_attempt(repo: Path, remote: str) -> tuple[str, int, str] | None
     return outstanding[0] if outstanding else None
 
 
-RUN_FIELDS = "databaseId,url,headBranch,headSha,displayTitle,status"
+RUN_FIELDS = "databaseId,url,headBranch,headSha,displayTitle,status,event,createdAt"
 
 
 def _is_claim_run(row: dict, claim_tag: str, commit: str) -> bool:
+    # `gh run list --workflow` lists only the controller workflow's runs and has no path field.
     return stable.is_claim_run(
         title=row.get("displayTitle"), head_branch=row.get("headBranch"),
-        head_sha=row.get("headSha"), claim_tag=claim_tag, commit=commit)
+        head_sha=row.get("headSha"), event=row.get("event"), path=stable.CONTROLLER_PATH,
+        created_at=row.get("createdAt"), claim_tag=claim_tag, commit=commit)
 
 
 def _attempt_run(execute, repository: str, ref: str, commit: str) -> dict | None:
@@ -373,7 +375,9 @@ def _dispatched_run(raw: str, tag: str) -> str:
     except json.JSONDecodeError:
         return ""
     matched = [row for row in rows if isinstance(row, dict) and row.get("url")
-               and row.get("displayTitle") == stable.claim_run_title(tag)]
+               and row.get("displayTitle") == stable.claim_run_title(tag)
+               and stable.is_controller_dispatch(event=row.get("event"), path=stable.CONTROLLER_PATH,
+                                                 head_branch=row.get("headBranch"))]
     if len(matched) != 1:
         return ""
     return str(matched[0]["url"])

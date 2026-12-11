@@ -271,7 +271,11 @@ def _discover_run(tags, releases=(), workflow_runs=(), jobs=()):
         if argv[:4] == ["gh", "api", "--paginate", "--slurp"]:
             if "/releases?" in argv[-1]:
                 return json.dumps([list(releases)])
-            return json.dumps([{"workflow_runs": list(workflow_runs)}])
+            # The fields GitHub lists on every dispatched controller run (a row without a
+            # run-name on the claim tag is a run from before the controller moved).
+            return json.dumps([{"workflow_runs": [
+                {"event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                 "created_at": "2026-10-01T00:00:00Z", **row} for row in workflow_runs]}])
         raise AssertionError(argv)
 
     return run
@@ -444,7 +448,9 @@ def _sequencer_fixture(*versions, manifest_digest, docker_digest="sha256:" + "b"
         else:
             workflow_runs.append({"id": 100 + index, "run_attempt": 1, "status": "completed",
                                   "conclusion": "success", "head_branch": claim_tag,
-                                  "head_sha": commit})
+                                  "head_sha": commit, "event": "workflow_dispatch",
+                                  "path": ".github/workflows/stable-release.yml",
+                                  "created_at": "2026-10-01T00:00:00Z"})
         releases.append({
             "id": index, "tag_name": claim_tag if drafts_on_claim_tag or not final_tags else tag,
             "draft": True, "prerelease": False, "published_at": None,

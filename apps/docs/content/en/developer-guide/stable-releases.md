@@ -462,7 +462,12 @@ reused job that skipped as passed. The new run has the same run-name
 newest run, so publication waits for the retry. That one rule covers every
 decision: the claim's state, its one infrastructure rerun, its auto-waived test
 legs and the failure report `publish` prints all come from the newest run's
-latest attempt (`sequencer.newest_run`), never from an older run. Manual waivers
+latest attempt (`sequencer.newest_run`), never from an older run. Only runs the
+default-branch controller made count (`stable.is_claim_run`: a `workflow_dispatch`
+of `stable-release.yml` on `main`, or, before the controller moved on
+2026-10-14, a run on the claim tag at the claim commit), so only reviewed code
+can feed a release run: a lookalike dispatched from another branch never
+decides a claim and is never reused by a retry. Manual waivers
 name their run, so a retry starts with none. A reused job skipped in the retry,
 so it is never red there and never auto-waived; the report lists it as reused.
 A job auto-waived in an earlier run is not "passed", so `--from failed` runs it

@@ -99,11 +99,14 @@ def test_job_names_come_from_the_checked_in_workflow():
 
 
 def test_claim_runs_take_only_completed_runs_of_the_claim_up_to_the_chosen_one():
-    path = ".github/workflows/stable-release.yml"
-    rows = [{"id": 3, "display_title": f"Stable release {CLAIM}", "status": "completed", "path": path},
-            {"id": 2, "display_title": f"Stable release {CLAIM}", "status": "in_progress", "path": path},
-            {"id": 1, "display_title": f"Stable release {CLAIM}", "status": "completed", "path": path},
-            {"id": 4, "display_title": "Stable release rc.1-v1.0.2", "status": "completed", "path": path}]
+    controller = {"path": ".github/workflows/stable-release.yml", "event": "workflow_dispatch", "head_branch": "main"}
+    rows = [{"id": 3, "display_title": f"Stable release {CLAIM}", "status": "completed", **controller},
+            {"id": 2, "display_title": f"Stable release {CLAIM}", "status": "in_progress", **controller},
+            {"id": 1, "display_title": f"Stable release {CLAIM}", "status": "completed", **controller},
+            {"id": 4, "display_title": "Stable release rc.1-v1.0.2", "status": "completed", **controller},
+            # A lookalike dispatched from another branch (its own workflow, any job green) is never reused.
+            {"id": 5, "display_title": f"Stable release {CLAIM}", "status": "completed",
+             **controller, "head_branch": "feature"}]
     found = resume.claim_runs(rows, title=f"Stable release {CLAIM}", upto=None)
     assert [row["id"] for row in found] == [3, 1]
     assert [row["id"] for row in resume.claim_runs(rows, title=f"Stable release {CLAIM}", upto=1)] == [1]
@@ -351,10 +354,68 @@ def test_a_retry_run_alone_decides_the_claims_state_and_its_auto_waivers():
     assert state([retry, first])["state"] == "green"
 
 
+def test_a_branch_dispatched_lookalike_run_never_decides_the_claim():
+    """A run of stable-release.yml dispatched from another branch runs that branch's workflow:
+    it can take the claim's run-name and pass every job. It is ignored, so a claim whose real
+    run burned stays burned however new the lookalike is."""
+    from scripts.releases import entrypoint
+    from scripts.releases.sequencer import discover
+    from tests.scripts.test_release_sequencer import _claim_message, _discover_run
+
+    claim = "rc.1-v0.22.1"
+    tags = {claim: ("1" * 40, COMMIT, _claim_message("0.22.1", 1, COMMIT))}
+    draft = {"id": 9, "tag_name": claim, "draft": True, "prerelease": False}
+    controller = {"event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                  "display_title": stable.claim_run_title(claim), "head_sha": OTHER,
+                  "created_at": "2026-12-01T00:00:00Z", "run_attempt": 1, "status": "completed"}
+    real = {**controller, "id": 100, "head_branch": "main", "conclusion": "failure",
+            "html_url": "https://example/runs/100"}
+    lookalike = {**controller, "id": 200, "head_branch": "lookalike", "conclusion": "success",
+                 "html_url": "https://example/runs/200"}
+    listings = {100: {BUILD: "failure", "Stable release is green": "skipped"},
+                200: {BUILD: "success", "Stable release is green": "success"}}
+    base = _discover_run(tags, releases=[draft], workflow_runs=[real, lookalike])
+
+    def run(argv):
+        if argv[:3] == ["gh", "api", "--paginate"] and "/jobs?filter=latest" in argv[3]:
+            run_id = int(argv[3].split("/actions/runs/")[1].split("/")[0])
+            return "".join(json.dumps({"name": name, "conclusion": result, "id": None,
+                                       "steps": [{"name": "Sign", "conclusion": result}]}) + "\n"
+                           for name, result in listings[run_id].items())
+        return base(argv)
+    (record,) = discover("example/hermes-agent", run, read_log=lambda job_id: "")
+    assert (record["state"], record["run_url"]) == ("burned", "https://example/runs/100")
+    rows = [{"databaseId": row["id"], "url": row["html_url"], "headBranch": row["head_branch"],
+             "headSha": OTHER, "displayTitle": row["display_title"], "status": "completed",
+             "event": "workflow_dispatch", "createdAt": row["created_at"]} for row in (real, lookalike)]
+    found = entrypoint._attempt_run(lambda argv: json.dumps(rows), "example/hermes-agent", claim, COMMIT)
+    assert found["databaseId"] == 100
+
+
+def test_retry_admission_reads_only_controller_runs_in_job_pages_github_serves():
+    from scripts.releases import waiver
+
+    controller = {"event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                  "head_branch": "main", "status": "completed", "display_title": stable.claim_run_title(CLAIM)}
+    rows = [{**controller, "id": 100}, {**controller, "id": 200, "head_branch": "lookalike"}]
+    read = []
+
+    def run(argv):
+        endpoint = argv[-1]
+        if "/actions/workflows/" in endpoint:
+            return json.dumps([{"workflow_runs": rows}])
+        read.append(endpoint)
+        return json.dumps([{"jobs": [{"name": "Full CI pipeline / Run tests (1/6)", "conclusion": "success"}]}])
+    earlier, newest = resume.earlier_results({"GITHUB_REPOSITORY": "example/hermes-agent"}, CLAIM, run)
+    assert newest == 100 and earlier["ci"] == "success"
+    # 100-job pages of a real release run answer HTTP 502 (waiver.JOBS_PAGE_SIZE).
+    assert read == [f"repos/example/hermes-agent/actions/runs/100/jobs?filter=latest&per_page={waiver.JOBS_PAGE_SIZE}"]
+
+
 def test_publish_reads_the_newest_run_of_the_claim():
     from scripts.releases import entrypoint
 
-    rows = [{"databaseId": run_id, "url": f"https://example/runs/{run_id}", "headBranch": "main",
+    rows = [{"databaseId": run_id, "url": f"https://example/runs/{run_id}", "headBranch": "main", "event": "workflow_dispatch",
              "headSha": OTHER, "displayTitle": stable.claim_run_title(CLAIM), "status": "completed"}
             for run_id in (100, 300, 200)]
     found = entrypoint._attempt_run(lambda argv: json.dumps(rows), "example/hermes-agent", CLAIM, COMMIT)

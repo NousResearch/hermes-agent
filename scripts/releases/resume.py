@@ -41,6 +41,8 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 
+from scripts.releases import waiver
+
 STAGES = ("build", "bundle", "smoke", "acceptance", "gates")
 FAILED = "failed"
 # Every job a retry can take from an earlier run, and the stage it belongs to. Jobs not named
@@ -240,12 +242,20 @@ def claim_results(runs: Iterable[Iterable[Mapping]], names: Mapping[str, str]) -
     return results
 
 
+def _controller_run(row: Mapping, title: str) -> bool:
+    """A run of the claim (by its run-name) the default-branch controller made: only reviewed
+    code feeds a retry, so a lookalike dispatched from another branch is never reused."""
+    from scripts.releases import stable
+
+    return row.get("display_title") == title and stable.is_controller_dispatch(
+        event=row.get("event"), path=row.get("path"), head_branch=row.get("head_branch"))
+
+
 def claim_runs(rows: Iterable[Mapping], *, title: str, upto: int | None) -> list[dict]:
-    """Completed runs of the claim (by its run-name), newest first, none newer than ``upto``."""
+    """Completed controller runs of the claim, newest first, none newer than ``upto``."""
     found = [dict(row) for row in rows
-             if row.get("display_title") == title and isinstance(row.get("id"), int)
+             if _controller_run(row, title) and isinstance(row.get("id"), int)
              and row.get("status") == "completed"
-             and str(row.get("path", "")).endswith(".github/workflows/stable-release.yml")
              and (upto is None or row["id"] <= upto)]
     return sorted(found, key=lambda row: row["id"], reverse=True)
 
@@ -359,7 +369,8 @@ def earlier_results(env: Mapping, claim_tag: str, run) -> tuple[dict[str, str], 
         raise ValueError(f"run {upto} is not a completed Stable Release run of {claim_tag}")
     listings = []
     for row in found:
-        jobs = _gh_pages(run, f"repos/{repository}/actions/runs/{row['id']}/jobs?filter=latest&per_page=100")
+        jobs = _gh_pages(run, f"repos/{repository}/actions/runs/{row['id']}/jobs?filter=latest"
+                              f"&per_page={waiver.JOBS_PAGE_SIZE}")
         listings.append([job for page in jobs for job in page.get("jobs", [])])
     from scripts.releases.workflow_jobs import ROOT, WORKFLOWS
 
@@ -536,7 +547,7 @@ def preview(inspect, repository: str, claim_tag: str, lanes, policy: str, *, sta
     env = {"GITHUB_REPOSITORY": repository, "RESUME_RUN": str(reuse_run) if reuse_run else ""}
     listed = json.loads(inspect(["gh", "api", f"repos/{repository}/actions/workflows/stable-release.yml/runs"
                                               "?event=workflow_dispatch&per_page=100"]) or "{}")
-    if any(row.get("display_title") == stable.claim_run_title(claim_tag) and row.get("status") != "completed"
+    if any(_controller_run(row, stable.claim_run_title(claim_tag)) and row.get("status") != "completed"
            for row in listed.get("workflow_runs", [])):
         raise ValueError(f"a {claim_tag} run is still in progress; wait for it or cancel it first")
     earlier, newest = earlier_results(env, claim_tag, run)

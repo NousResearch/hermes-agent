@@ -5,7 +5,7 @@ Usage:
     python fal_3d.py --list
     python fal_3d.py --model hunyuan-3.1-rapid --prompt "low-poly wooden treasure chest" -o chest.glb
     python fal_3d.py --model tripo-p2 --image ./mug.png --quad --faces 20000 -o mug.glb
-    python fal_3d.py --model meshy-7.1 --prompt "cartoon fox character" --pbr --seed 7 -o fox.glb
+    python fal_3d.py --model meshy-7.5 --prompt "cartoon fox character" --pbr -o fox.glb
     python fal_3d.py --model trellis-2 --image https://example.com/chair.jpg -o chair.glb
     python fal_3d.py --model tripo-p2 --prompt "ceramic owl" --no-texture --dry-run   # payload only, no call
 
@@ -62,7 +62,9 @@ def _tripo_h35(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any
     return payload
 
 
-def _meshy_71(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
+def _meshy_75(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
+    # 7.5 defaults should_remesh=false (keeps the full high-poly mesh); topology and target_polycount only apply
+    # in the remesh phase, so --quad / --faces turn it on. No seed key on either endpoint.
     payload: dict[str, Any] = {"image_url": image_url} if image_url else {"prompt": a.prompt}
     if image_url:
         payload["should_texture"] = not a.no_texture
@@ -74,13 +76,13 @@ def _meshy_71(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]
         payload["topology"] = "quad"
     if a.faces is not None:
         payload["target_polycount"] = a.faces
-    if a.seed is not None and not image_url:
-        payload["seed"] = a.seed
+    if a.quad or a.faces is not None:
+        payload["should_remesh"] = True
     return payload
 
 
 def _meshy_t25(a: argparse.Namespace, image_url: Optional[str]) -> dict[str, Any]:
-    # Same knobs as 7.1 minus topology: T2.5 "Smart Topology" output is triangle-only.
+    # Like 7.5 minus topology/remesh, plus a seed on text: T2.5 "Smart Topology" output is triangle-only.
     payload: dict[str, Any] = {"image_url": image_url} if image_url else {"prompt": a.prompt}
     if image_url:
         payload["should_texture"] = not a.no_texture
@@ -148,11 +150,11 @@ MODELS: dict[str, dict[str, Any]] = {
         "kind": "high-detail geometry, crisp edges",
         "notes": "Tripo H3.5 (Dec 2026). $0.30 untextured, $0.40 standard, $0.50 detailed, $0.60 extreme textures. --faces 1k-2M; no --quad. Prompt max 1024 chars, --negative-prompt max 255 (text only).",
     },
-    "meshy-7.1": {
-        "text": "meshy/v7.1/text-to-3d", "image": "meshy/v7.1/image-to-3d",
-        "build": _meshy_71, "faces": (100, 300_000), "seed": True,
+    "meshy-7.5": {
+        "text": "meshy/v7.5/text-to-3d", "image": "meshy/v7.5/image-to-3d",
+        "build": _meshy_75, "faces": (100, 300_000), "seed": False,
         "kind": "game-ready assets, optional rigging upstream",
-        "notes": "Meshy 7.1 (Sep 2026). $0.80 untextured (--no-texture), $1.20 textured; --pbr adds metallic/roughness/normal maps. Prompt max 600 chars. Also returns FBX/USDZ/OBJ URLs.",
+        "notes": "Meshy 7.5 (Dec 2026). $0.80 untextured (--no-texture), $1.20 textured; --pbr adds metallic/roughness/normal maps. Full high-poly mesh unless --quad/--faces (remesh). No seed. Prompt max 600 chars. Also returns FBX/USDZ/OBJ URLs.",
     },
     "meshy-t2.5": {
         "text": "meshy/t2.5/text-to-3d", "image": "meshy/t2.5/image-to-3d",
@@ -292,7 +294,7 @@ def main(argv: Optional[list] = None) -> int:
     p.add_argument("--image", help="reference image: local path (uploaded to fal) or URL (image-to-3D)")
     p.add_argument("--no-texture", action="store_true", help="geometry only, no textures (cheaper on tripo/meshy)")
     p.add_argument("--pbr", action="store_true", help="request PBR material maps (metallic/roughness/normal)")
-    p.add_argument("--quad", action="store_true", help="quad topology instead of triangles (tripo-p2, meshy-7.1; not tripo-h3.5 or meshy-t2.5)")
+    p.add_argument("--quad", action="store_true", help="quad topology instead of triangles (tripo-p2, meshy-7.5; not tripo-h3.5 or meshy-t2.5)")
     p.add_argument("--faces", type=int, help="target face / polygon count (clamped to the model's range)")
     p.add_argument("--texture-quality", choices=["fast", "standard", "detailed", "extreme"], help="tripo texture tier (tripo-h3.5 starts at standard)")
     p.add_argument("--seed", type=int, help="seed (models that declare one)")

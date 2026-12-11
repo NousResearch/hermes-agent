@@ -45,7 +45,7 @@ code instead).
 | `hunyuan-3.1-pro` | yes | yes | 40k–1.5M | dense high-poly mesh; $0.375; `--no-texture` gives a white geometry-only model |
 | `tripo-p2` | yes | yes | ≤ 25k | production PBR assets, `--quad` topology, `--texture-quality`, seedable, `--negative-prompt`; $1.00–1.30 |
 | `tripo-h3.5` | yes | yes | 1k–2M | sharpest geometry (crisp edges, fine parts), seedable, `--negative-prompt`; $0.30 untextured / $0.40 standard / $0.50 detailed / $0.60 extreme textures; no `--quad` |
-| `meshy-7.1` | yes | yes | 100–300k | game-ready assets, `--quad`, `--pbr`, seedable (text); $0.80 untextured / $1.20 textured; also returns FBX + USDZ |
+| `meshy-7.5` | yes | yes | 100–300k | game-ready assets, `--quad`, `--pbr`; full high-poly mesh unless `--quad`/`--faces` (those turn on remeshing); $0.80 untextured / $1.20 textured; also returns FBX + USDZ |
 | `meshy-t2.5` | yes | yes | 100–30k | cheapest textured game asset: $0.20 untextured / $0.60 textured, PBR included, seedable (text); triangles only (no `--quad`) |
 | `trellis-2` | no | yes | 5k–2M vertices | open Microsoft model, image only, GPU-time billing; good for a single clean product shot |
 
@@ -95,7 +95,7 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
    ```
    Cheap geometry for printing (no textures):
    ```bash
-   "$PY" "$SKILL_DIR/scripts/fal_3d.py" --model meshy-7.1 \
+   "$PY" "$SKILL_DIR/scripts/fal_3d.py" --model meshy-7.5 \
      --prompt "chess knight piece, smooth, solid base" --no-texture -o knight.glb
    ```
 5. The script prints JSON with `output`, `url`, `format`, `preview_url`, `seed` and
@@ -104,8 +104,8 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
    the user can judge without opening a viewer, and mention the seed when present.
 6. Iterate by changing one thing at a time (prompt wording, model, seed, `--faces`).
    Escalate cost only when the cheap tier fails: `hunyuan-3.1-rapid` (or `meshy-t2.5`
-   for a low-poly game asset with PBR) → `tripo-h3.5` (detailed hard-surface or many-part objects, seedable, $0.40) → `hunyuan-3.1-pro` → `tripo-p2` (`--quad`, `--faces` ≤ 25k) → `meshy-7.1` (when FBX/USDZ
-   downloads or higher polycounts are needed). `--quad` (tripo, meshy-7.1) gives cleaner
+   for a low-poly game asset with PBR) → `tripo-h3.5` (detailed hard-surface or many-part objects, seedable, $0.40) → `hunyuan-3.1-pro` → `tripo-p2` (`--quad`, `--faces` ≤ 25k) → `meshy-7.5` (when FBX/USDZ
+   downloads or higher polycounts are needed). `--quad` (tripo, meshy-7.5) gives cleaner
    topology for sculpting and rigging; triangles are fine for engines.
 
 ## Pitfalls
@@ -114,8 +114,8 @@ bills. Every endpoint is queue-based: the script blocks until the mesh is ready.
   40,000 (its floor); 999,999 on `tripo-p2` becomes 25,000. Models with no face knob
   (`hunyuan-3.1-rapid`) drop it and the script prints a `note: ... ignored` line on
   stderr. `--list` shows each range.
-- **`--seed` is only honoured where declared**: tripo-p2 / tripo-h3.5, meshy-7.1 / meshy-t2.5
-  text-to-3D, trellis-2. Hunyuan has no seed knob; Meshy image-to-3D has none either.
+- **`--seed` is only honoured where declared**: tripo-p2 / tripo-h3.5, meshy-t2.5
+  text-to-3D, trellis-2. Hunyuan and Meshy 7.5 have no seed knob; Meshy image-to-3D has none either.
 - **`--no-texture` maps per model**: tripo `texture=false, pbr=false`; meshy
   `mode=preview` / `should_texture=false`; hunyuan pro `generate_type=Geometry`;
   hunyuan rapid `enable_geometry=true`. Trellis always textures.

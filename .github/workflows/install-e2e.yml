@@ -403,7 +403,7 @@ jobs:
     # Its checkout runs setup-pm and saves the tools cache, so it waits for pick-releases'
     # commit check (seconds; the legs wait for generate-matrix after it anyway).
     needs: pick-releases
-    # Best effort, and green: every step is continue-on-error and the step budgets (20 min) fit
+    # Best effort, and green: every step is continue-on-error and the step budgets (28 min) fit
     # the job's, so a runner network blip leaves a warning, never a red job. A red here would
     # read as a planner red to the auto-waiver (the legs need it) and block a release whose only
     # other red is a flaky leg. The job-level continue-on-error stays as a backstop so even a
@@ -417,7 +417,7 @@ jobs:
           - { os: macos, runner: blacksmith-6vcpu-macos-latest, packages: ffmpeg, assets: 'Hermes-Setup.dmg' }
           - { os: windows, runner: blacksmith-4vcpu-windows-2025, packages: 'ffmpeg,ripgrep', assets: 'Hermes-Setup.exe AutoHotkey_2.0.19.zip' }
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
         id: checkout
@@ -473,9 +473,9 @@ jobs:
       # the upstream url, and the hash decides.
       - name: Fetch HEAD's default tool archives once for the macOS GUI legs
         id: pm-fetch
-        if: matrix.os == 'macos'
+        if: matrix.os == 'macos' && steps.checkout.outcome == 'success'
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 6
         shell: bash
         run: |
           set -euo pipefail
@@ -499,7 +499,10 @@ jobs:
                   sys.exit(f"{name}: no url served the pinned bytes")
           PY
       - name: Upload HEAD's default tool archives
+        id: pm-upload
         if: steps.pm-fetch.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: install-e2e-pm-fetch-${{ matrix.os }}
@@ -520,6 +523,7 @@ jobs:
       - name: Say what the legs fetch themselves
         if: >-
           steps.checkout.outcome != 'success' || steps.fetch.outcome == 'failure' || steps.upload.outcome == 'failure'
+          || steps.pm-fetch.outcome == 'failure' || steps.pm-upload.outcome == 'failure'
           || (steps.tools.outcome == 'failure' && steps.tools-retry.outcome != 'success')
         shell: bash
         run: echo "::warning title=Leg inputs::preparing the ${{ matrix.os }} leg inputs failed; each leg fetches its own, with bounded retries"

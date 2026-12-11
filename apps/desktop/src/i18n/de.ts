@@ -505,7 +505,8 @@ export const deOverrides = {
       restartHermes: 'Hermes neu starten',
       openKeys: 'Schlüssel öffnen',
       openGateways: 'Gateways öffnen',
-      openMaintenance: 'Wartung öffnen'
+      openMaintenance: 'Wartung öffnen',
+      undoArchive: 'Rückgängig'
     },
     voice: {
       configureSpeechToText: 'Richten Sie Speech-to-Text ein, um den Sprachmodus zu verwenden.',
@@ -650,6 +651,7 @@ export const deOverrides = {
       'session.focusSearch': 'Sessions durchsuchen',
       'session.togglePin': 'Aktuelle Session anheften / lösen',
       'session.archive': 'Aktuelle Session archivieren',
+      'session.undoArchive': 'Archivierung rückgängig machen',
       'workspace.newWorktree': 'Neues Worktree',
       'workspace.openFolder': 'Ordner als Projekt öffnen',
       'composer.focus': 'Composer fokussieren',

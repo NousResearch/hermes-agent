@@ -508,7 +508,8 @@ export const esOverrides = {
       restartHermes: 'Reiniciar Hermes',
       openKeys: 'Abrir Claves',
       openGateways: 'Abrir Gateways',
-      openMaintenance: 'Abrir Mantenimiento'
+      openMaintenance: 'Abrir Mantenimiento',
+      undoArchive: 'Deshacer'
     },
     voice: {
       configureSpeechToText: 'Configura voz a texto para usar el modo de voz.',
@@ -653,6 +654,7 @@ export const esOverrides = {
       'session.focusSearch': 'Buscar sesiones',
       'session.togglePin': 'Fijar / desfijar sesión actual',
       'session.archive': 'Archivar la sesión actual',
+      'session.undoArchive': 'Deshacer archivado',
       'workspace.newWorktree': 'Nuevo worktree',
       'workspace.openFolder': 'Abrir carpeta como proyecto',
       'composer.focus': 'Enfocar compositor',

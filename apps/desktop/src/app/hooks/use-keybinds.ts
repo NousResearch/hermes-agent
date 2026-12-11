@@ -186,6 +186,8 @@ export interface KeybindRuntimeDeps {
   toggleSelectedPin: () => void
   /** Archive the active session. */
   archiveSelectedSession: () => void
+  /** Restore the most recently archived session (⌘Z outside text fields). */
+  undoArchivedSession?: () => void
 }
 
 /** A handler returns `false` to decline the chord (see `passthrough`); any other
@@ -449,6 +451,7 @@ export function useKeybinds(deps: KeybindRuntimeDeps): void {
     'session.focusSearch': requestSessionSearchFocus,
     'session.togglePin': deps.toggleSelectedPin,
     'session.archive': deps.archiveSelectedSession,
+    'session.undoArchive': () => deps.undoArchivedSession?.(),
     'conversation.scrollPageUp': () => requestThreadPageScroll(-1, $focusedStoredSessionId.get()),
     'conversation.scrollPageDown': () => requestThreadPageScroll(1, $focusedStoredSessionId.get()),
     // openWorktreeDialog resolves the target. There is no test for a repo

@@ -136,6 +136,27 @@ def _steer_fates(agent) -> dict:
     return vars(agent).setdefault("_steer_ticket_fates", {})
 
 
+def peek_steer_fate(agent, ticket) -> Optional[str]:
+    """Read-only steer state for one ticket: ``"buffered"`` while the drain has not taken it, ``"consumed"``
+    once a drain handed the text to the turn, ``"dropped"`` when a hard cancel discarded it unread, ``None``
+    when the ticket was never submitted here or its fate was already settled (e.g. by ``withdraw_steer``).
+    Never mutates the agent: the async-delegation mid-turn delivery polls this to acknowledge or re-offer
+    its durable ledger row."""
+    if agent is None or ticket is None:
+        return None
+    try:
+        if any(t == ticket for t, _ in _steer_parts(agent)):
+            return "buffered"
+        fate = vars(agent).get("_steer_ticket_fates", {}).get(ticket)
+        if fate is True:
+            return "consumed"
+        if fate is False:
+            return "dropped"
+    except Exception:
+        return None
+    return None
+
+
 def requeue_drained_steer(agent, steer_text: str) -> None:
     """Put drained steer text back (nothing took it). When it is the last drain's text, its parts go back
     with their tickets, so a transfer in it reads unconsumed again."""

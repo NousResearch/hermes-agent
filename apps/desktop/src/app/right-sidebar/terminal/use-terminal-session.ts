@@ -8,6 +8,7 @@ import type { CSSProperties } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $previewTarget } from '@/store/preview'
 import { useTheme } from '@/themes/context'
 
@@ -18,6 +19,7 @@ import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
+import { terminalApiFor } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
 import {
@@ -30,10 +32,11 @@ import {
 import { createSnapshotPersister } from './snapshot-persister'
 import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
+import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
-import { redrawAllTerminals, registerWebglRefresh } from './terminals'
+import { $terminals, redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
 // ⌘/Ctrl+L is a global shortcut, so a text selection in the file preview pane
@@ -102,6 +105,7 @@ export function useTerminalSession({
   const termRef = useRef<Terminal | null>(null)
   const webglRef = useRef<WebglAddon | null>(null)
   const sessionIdRef = useRef<string | null>(null)
+  const terminalApiRef = useRef<Window['hermesDesktop']['terminal'] | undefined>(undefined)
   // Snapshot the revive buffer once: live snapshots feed updateTerminalReviveBuffer
   // and would otherwise re-arm replay on every store-driven re-render.
   const initialReviveBufferRef = useRef(reviveBuffer)
@@ -217,7 +221,10 @@ export function useTerminalSession({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
-    const terminalApi = window.hermesDesktop?.terminal
+    // The tab's machine picks the API: a URL or Cloud gateway's host terminal, else Electron's PTYs.
+    const tab = $terminals.get().find(entry => entry.id === id)
+    const terminalApi = terminalApiFor(terminalGatewayOf(tab) ?? defaultTerminalGateway(), $connectionsRegistry.get())
+    terminalApiRef.current = terminalApi
 
     if (!host || !terminalApi) {
       setStatus('closed')
@@ -824,7 +831,7 @@ export function useTerminalSession({
       }
 
       hasSessionActivityRef.current = true
-      void window.hermesDesktop?.terminal?.write(sessionId, `${command}\r`)
+      void terminalApiRef.current?.write(sessionId, `${command}\r`)
       $terminalInjection.set(null)
       termRef.current?.focus()
     })

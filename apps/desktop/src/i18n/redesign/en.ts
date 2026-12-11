@@ -836,7 +836,9 @@ export const enRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: 'Removed machine',
     terminalGatewayRemovedBody: "The machine this terminal ran on was removed, so it can't reopen. Close this tab.",
-    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab."
+    terminalGatewayNoShellBody: "This machine has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This machine's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal."
   },
   preview: {
     saveScopeChanged: 'Switch back to the original connection and agent to save this draft.',

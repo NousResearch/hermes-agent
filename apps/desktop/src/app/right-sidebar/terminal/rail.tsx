@@ -147,7 +147,7 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
               aria-selected={active}
               className={cn(
                 'relative flex h-7 items-center justify-center transition-colors',
-                horizontal ? 'max-w-40 gap-1.5 rounded-[3px] px-2.5 text-[0.8125rem]' : 'w-7 rounded-md',
+                horizontal ? 'max-w-56 gap-1.5 rounded-[3px] px-2.5 text-[0.8125rem]' : 'w-7 rounded-md',
                 active
                   ? 'bg-(--chrome-action-hover) text-foreground'
                   : 'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
@@ -163,8 +163,15 @@ function TerminalRailItem({ active, canCloseOthers, horizontal, index, term, tog
                 name={term.kind === 'agent' ? 'agent' : 'terminal'}
                 size="0.875rem"
               />
-              {horizontal && <span className="truncate">{term.title}</span>}
-              <TerminalHostBadge host={shown} />
+              {horizontal && (
+                <span className="truncate">
+                  {term.title}
+                  {/* The machine it runs on, by name: the pill has room the icon rail lacks. */}
+                  {hostLabel && <span className="text-(--ui-text-tertiary)"> · {hostLabel}</span>}
+                </span>
+              )}
+              {/* The icon rail's corner badge; the pill names the machine in its text instead. */}
+              {!horizontal && <TerminalHostBadge host={shown} />}
             </button>
           </Tip>
         </li>

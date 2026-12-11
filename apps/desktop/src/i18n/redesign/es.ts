@@ -789,7 +789,8 @@ export const esRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Se eliminó la máquina donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayNoShellBody:
-      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.'
+      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayTooOldBody: 'El Hermes de esta máquina es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.'
   },
   preview: {
     saveScopeChanged: 'Vuelve a la conexión y al agente originales para guardar este borrador.',

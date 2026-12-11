@@ -749,6 +749,8 @@ export const zhHantRedesign: RedesignOverlay = {
     terminalGatewayRemoved: '已移除的機器',
     terminalGatewayRemovedBody: '此終端機所在的機器已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此機器不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalGatewayTooOldBody:
+      '此機器上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
     addToChat: '新增至對話'
   },
   preview: {

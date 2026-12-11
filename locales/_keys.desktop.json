@@ -3015,6 +3015,7 @@
     "rightSidebar.terminalGatewayNoShellBody",
     "rightSidebar.terminalGatewayRemoved",
     "rightSidebar.terminalGatewayRemovedBody",
+    "rightSidebar.terminalGatewayTooOldBody",
     "rightSidebar.terminalHide",
     "rightSidebar.terminalNew",
     "rightSidebar.terminalNewOn",

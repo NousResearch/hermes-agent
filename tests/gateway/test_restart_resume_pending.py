@@ -35,6 +35,7 @@ import pytest
 from gateway.config import GatewayConfig, HomeChannel, Platform
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.shutdown_flush import record_durable_inbound_event, recover_durable_inbound_events
 from gateway.run import (
     _AGENT_PENDING_SENTINEL,
     _auto_continue_freshness_window,
@@ -930,6 +931,33 @@ async def test_post_drain_inbound_processes_instead_of_queueing(monkeypatch):
                         source=make_restart_source(chat_id="late-chat"))
     await runner._handle_message(late)
     assert runner._startup_restore_queue == []
+
+
+@pytest.mark.asyncio
+async def test_startup_replay_keeps_durable_input_across_second_restart(tmp_path, monkeypatch):
+    """Adapter admission is RAM-only; a crash before an outbound transfer replays the turn."""
+    from gateway import shutdown_flush
+
+    flush_dir = tmp_path / "pending_messages"
+    flush_dir.mkdir()
+    monkeypatch.setattr(shutdown_flush, "_get_flush_dir", lambda: flush_dir)
+    inbound = MessageEvent(
+        text="do not lose this", message_type=MessageType.TEXT,
+        source=make_restart_source(chat_id="second-restart"), message_id="queued-1",
+    )
+    assert record_durable_inbound_event("agent:main:telegram:dm:second-restart", inbound)
+
+    first_runner, first_adapter = make_restart_runner()
+    first_runner._startup_restore_queue = [inbound]
+    first_adapter.handle_message = AsyncMock()
+    await first_runner._drain_startup_restore_queue()
+    first_adapter.handle_message.assert_awaited_once_with(inbound)
+    assert [event.text for event in recover_durable_inbound_events()] == ["do not lose this"]
+
+    second_runner, _ = make_restart_runner()
+    second_runner._startup_restore_queue = []
+    assert second_runner._restore_durable_inbound_queue() == 1
+    assert [event.text for event in second_runner._startup_restore_queue] == ["do not lose this"]
 
 
 # ---------------------------------------------------------------------------

@@ -563,6 +563,8 @@ class GatewayTurnPersistenceMixin:
         from gateway.response_filters import persisted_user_metadata_for_event
         display_metadata = {**({"gateway_input_owner": prepared.persistence_owner} if prepared.persistence_owner else {}),
                             **persisted_user_metadata_for_event(event)}
+        if getattr(event, "ingress_provenance", None):
+            display_metadata["original_inputs"] = event.ingress_provenance
         if display_metadata:
             _user_entry["display_metadata"] = display_metadata
         if getattr(event, "message_id", None):
@@ -819,17 +821,25 @@ class GatewayTurnPersistenceMixin:
         if agent_result.get("already_sent") and not agent_result.get("failed"):
             # The queued-follow-up lane uploads this response's attachments itself; re-scanning here
             # would upload every file a second time.
-            _footer_captioned = False  # the footer rode the last photo's caption (#74547)
-            if response and adapter and not agent_result.get("media_already_delivered"):
-                # This media completes the user-visible reply: mark it notify-worthy like the
-                # non-streamed attachments (#144897) — in `important` mode it must still ring.
-                _footer_captioned = await self._deliver_media_from_response(
-                    response, event, adapter, footer_line="" if _intentional_silence else _footer_line,
-                    thread_metadata=_mark_notify_metadata(self._event_thread_metadata(event, source)))
-            # An uncertain streamed final is ledgered for marked resend (non-reasoning turns only:
-            # when show_reasoning is on, the answer is not streamed, so this turn is not already_sent).
-            if response and adapter and agent_result.get("delivery_uncertain"):
-                await self._ledger_uncertain_streamed_final(event, session_key, response, adapter)
+            _delivery_state = {}
+            if response and adapter:
+                from types import SimpleNamespace
+                # The notifications owner records stream uncertainty and dispatches attachments
+                # through the durable ledger. Keep the explicit notify flag on post-stream media.
+                await self._deliver_queued_first_response(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    response, source, adapter,
+                    metadata=_mark_notify_metadata(self._event_thread_metadata(event, source)),  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    event_message_id=self._reply_anchor_for_event(event),  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                    session_key=session_key, inbound_message_id=getattr(event, "message_id", None),
+                    inbound_event=event, text_already_delivered=True,
+                    deliver_media=not agent_result.get("media_already_delivered"),
+                    stream_consumer=SimpleNamespace(
+                        message_id=agent_result.get("delivery_message_id"),
+                        delivery_uncertain=agent_result.get("delivery_uncertain") is True),
+                    footer_line="" if _intentional_silence else _footer_line,
+                    delivery_state=_delivery_state,
+                )
+            _footer_captioned = bool(_delivery_state.get("footer_delivered"))
             # Streaming delivered the body, but the footer was held back (`not already_sent` gate).
             if _footer_line and adapter and not _intentional_silence and not _footer_captioned:
                 try:

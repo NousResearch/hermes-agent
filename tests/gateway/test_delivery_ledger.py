@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from gateway import delivery_ledger as dl
-from persistence.authority.coordination import OBLIGATION_RETENTION_SECONDS
+from persistence.authority.coordination import OBLIGATION_MAX_ROWS, OBLIGATION_RETENTION_SECONDS
 from tests.fixtures.storage_holder import raw_holder
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 from persistence_assembly import profile_scope
@@ -150,6 +150,63 @@ class TestObligationId:
         assert a != dl.compute_obligation_id("sk1", "msg2", "hello")
         assert a != dl.compute_obligation_id("sk1", "msg1", "other")
         assert len(a) == 24
+
+    def test_durable_inbound_identity_ignores_regenerated_wording(self):
+        """One queued user input has one outbound owner across a restart."""
+        first = dl.compute_obligation_id(
+            "sk1", "msg1", "first generated answer", stable_inbound_id="in-1"
+        )
+        replay = dl.compute_obligation_id(
+            "sk1", "msg1", "different regenerated answer", stable_inbound_id="in-1"
+        )
+        assert first == replay
+
+
+def test_preserved_inbound_transfer_never_overwrites_original_reply():
+    oid = dl.compute_obligation_id("sk1", "", "", stable_inbound_id="in-1")
+    assert dl.record_obligation(
+        obligation_id=oid,
+        session_key="sk1",
+        platform="telegram",
+        chat_id="1",
+        thread_id=None,
+        content="canonical reply",
+        preserve_existing=True,
+    )
+    dl.mark_delivered(oid)
+    assert not dl.record_obligation(
+        obligation_id=oid,
+        session_key="sk1",
+        platform="telegram",
+        chat_id="1",
+        thread_id=None,
+        content="regenerated reply must not replace the first",
+        preserve_existing=True,
+    )
+    row = _row(oid)
+    assert (row["content"], row["state"]) == ("canonical reply", "delivered")
+
+
+def test_batch_transfer_receipts_and_tombstone():
+    oid = dl.compute_obligation_id("scope", "", "", stable_inbound_id="batch")
+    payload = {"text_complete": False, "attachments": [{"complete": False}]}
+    assert dl.record_obligation(obligation_id=oid, session_key="scope", platform="telegram", chat_id="1",
+                                thread_id="2", content="answer", preserve_existing=True,
+                                inbound_ids=["a", "b"], output_payload=payload)
+    assert dl.inbound_transfer_state("scope", "a") == "pending"
+    with pytest.raises(ValueError):
+        dl.record_obligation(obligation_id="other", session_key="scope", platform="telegram", chat_id="1",
+                             thread_id="2", content="other", inbound_ids=["b"])
+    assert dl.obligation_state("other") is None
+    dl.mark_delivered(oid, ["text"])
+    assert dl.obligation_state(oid) == "pending"
+    dl.record_component_receipt(oid, 0, ["photo"])
+    assert dl.obligation_state(oid) == "delivered"
+    assert dl.resolve_reply_receipt("scope", "telegram", "1", "2", "photo")["inbound_ids"] == ["a", "b"]
+    assert dl.resolve_reply_receipt("scope", "telegram", "1", "wrong", "photo") is None
+    _execute("DELETE FROM delivery_obligations WHERE obligation_id=?", (oid,))
+    assert dl.inbound_transfer_state("scope", "a") == "transferred"
+
 
 
 class TestSweep:
@@ -377,6 +434,49 @@ class TestPrune:
         # Prune has no wrapper of its own: it runs inside the next record's write.
         _record(oid="ob-2", session_key="agent:main:slack:channel:C2")
         assert _row("ob-1") is None
+
+    def test_row_cap_preserves_unfinished_transfers(self):
+        for index in range(OBLIGATION_MAX_ROWS + 1):
+            obligation_id = f"pending-{index}"
+            inbound_id = f"inbound-{index}"
+            assert dl.record_obligation(
+                obligation_id=obligation_id,
+                session_key="scope",
+                platform="telegram",
+                chat_id="1",
+                thread_id="2",
+                content=f"answer {index}",
+                preserve_existing=True,
+                inbound_ids=[inbound_id],
+            )
+
+        assert dl.obligation_state("pending-0") == "pending"
+        assert dl.inbound_transfer_state("scope", "inbound-0") == "pending"
+        assert dl.obligation_state(f"pending-{OBLIGATION_MAX_ROWS}") == "pending"
+        with _holder()._read_ctx() as conn:
+            count = conn.execute("SELECT COUNT(*) FROM delivery_obligations").fetchone()[0]
+        assert count == OBLIGATION_MAX_ROWS + 1
+
+    def test_row_cap_prunes_settled_rows_before_pending_transfers(self):
+        for index in range(OBLIGATION_MAX_ROWS):
+            _record(oid=f"settled-{index}")
+        _execute("UPDATE delivery_obligations SET state='delivered'")
+
+        assert dl.record_obligation(
+            obligation_id="pending-over-cap",
+            session_key="scope",
+            platform="telegram",
+            chat_id="1",
+            thread_id="2",
+            content="answer",
+            preserve_existing=True,
+            inbound_ids=["inbound-over-cap"],
+        )
+
+        with _holder()._read_ctx() as conn:
+            counts = dict(conn.execute("SELECT state, COUNT(*) FROM delivery_obligations GROUP BY state"))
+        assert counts == {"delivered": OBLIGATION_MAX_ROWS - 1, "pending": 1}
+        assert dl.inbound_transfer_state("scope", "inbound-over-cap") == "pending"
 
 
 

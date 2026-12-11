@@ -3,14 +3,15 @@
  * quiet (a tool starts, or nothing is said for VOICE_ACK_DELAY_MS) before any
  * reply text exists, say one short localized line ("Checking that now.") so
  * the user hears the request was taken. At most once per turn, never once the
- * model has produced text of its own (its own "Checking Lisbon's weather now."
- * from the voice-turn note always wins).
+ * model has produced text of its own. The lines are pre-synthesized
+ * (lib/voice-ack-cache.ts), so the line sounds as the gate fires.
  */
 
 export type VoiceAckKind = 'code' | 'default' | 'web'
 
-/** How long a voice turn may stay silent before it is acknowledged. */
-export const VOICE_ACK_DELAY_MS = 1_200
+/** How long a voice turn may stay silent before it is acknowledged: with the endpoint hold
+ *  and STT before it, the line lands about 1.8 s after the user stops talking. */
+export const VOICE_ACK_DELAY_MS = 700
 
 const VOICE_ACK_POLL_MS = 100
 

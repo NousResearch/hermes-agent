@@ -5,6 +5,7 @@ import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
 import { syncSttLease, VOICE_INPUT_LEASE } from '@/lib/stt-lease'
 import { startThinkingSound, stopThinkingSound } from '@/lib/thinking-sound'
+import { cachedVoiceAck, warmVoiceAcks } from '@/lib/voice-ack-cache'
 import { audibleSpeechBetween } from '@/lib/voice-audible-speech'
 import { monitorSpeechDuringPlayback } from '@/lib/voice-barge-in'
 import {
@@ -217,14 +218,19 @@ export function useVoiceConversation({
   // Instant spoken acknowledgement before tool work / a slow first sentence
   // (lib/voice-acknowledgement.ts). Played through the normal playback layer,
   // so barge-in and the echo guard see it like reply audio.
+  // The lines are pre-synthesized at start() and played from memory (lib/voice-ack-cache.ts).
+  const ackCopy = () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb })
+  const ackLines = () => Object.values(ackCopy())
+
   const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
     activeTool: () => activeToolLabel?.() ?? null,
-    copy: () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb }),
+    copy: ackCopy,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
     speak: text =>
       playSpeechText(text, {
         ...ownerRef.current,
         onFirstAudio: () => timing.mark('ack_play'),
+        prerendered: () => cachedVoiceAck(text, ownerRef.current, ackLines()),
         source: 'voice-conversation'
       })
   })
@@ -1282,6 +1288,14 @@ export function useVoiceConversation({
     conversationRef.current = { owner, warmup: Promise.resolve() }
     stopPendingRef.current = false
     listener.probeStreaming(owner)
+
+    // Read-aloud off (#44263) never speaks an acknowledgement, so it renders none.
+    if ($autoSpeakReplies.get()) {
+      void warmVoiceAcks([voiceCopy.ackCode, voiceCopy.ackDefault, voiceCopy.ackWeb], ownerRef.current, {
+        fresh: true
+      })
+    }
+
     pendingStartRef.current = true
     await startListening()
   }, [
@@ -1291,6 +1305,9 @@ export function useVoiceConversation({
     onFatalError,
     onTranscribeAudio,
     startListening,
+    voiceCopy.ackCode,
+    voiceCopy.ackDefault,
+    voiceCopy.ackWeb,
     voiceCopy.configureSpeechToText,
     voiceCopy.unavailable
   ])

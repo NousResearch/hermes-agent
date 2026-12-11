@@ -47,6 +47,15 @@ describe('voice acknowledgement', () => {
     expect(speak).toHaveBeenCalledExactlyOnceWith('default')
   })
 
+  it('acknowledges a silent turn 700 ms after the submit, not before', async () => {
+    gate().arm()
+    await vi.advanceTimersByTimeAsync(699)
+    expect(speak).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(1)
+    expect(speak).toHaveBeenCalledExactlyOnceWith('default')
+  })
+
   it('never speaks once the model produced reply text, even when a tool starts after it', async () => {
     const ack = gate()
     ack.arm()

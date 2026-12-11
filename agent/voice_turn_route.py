@@ -73,9 +73,9 @@ VOICE_TURN_NOTE = (
     "would in conversation: one to three short sentences unless they ask for detail; no markdown, "
     "lists, tables or code blocks. Say each number once with one unit system, naturally (\"about 8 "
     "degrees, feels like 7\"), and never read out URLs or file paths. When the full answer is long, "
-    "give the gist and say the details are in the chat. Before your first tool call, say one short "
-    "sentence (eight words or fewer) of what you are about to do, then call the tool; finish with a "
-    "brief spoken answer, not a written report.]"
+    "give the gist and say the details are in the chat. Do not announce what you are about to do or "
+    "narrate your tool calls: the app has already acknowledged the request out loud, so start with "
+    "the answer, and keep it a brief spoken answer, not a written report.]"
 )
 
 

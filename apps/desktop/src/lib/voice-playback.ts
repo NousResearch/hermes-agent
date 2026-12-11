@@ -93,12 +93,68 @@ export interface VoicePlaybackOptions extends OwnerScope {
   turnKey?: string
   /** This playback's first audio is sounding (any rung): the voice turn's timing mark. */
   onFirstAudio?: () => void
+  /** Audio already synthesized for this text (lib/voice-ack-cache.ts); null → synthesize as usual. */
+  prerendered?: () => Promise<AudioBuffer | null>
 }
 
 /** Audio is playing again, so any earlier spoken-reply failure is over. */
 function firstAudible(options: VoicePlaybackOptions | undefined) {
   clearVoiceSpeechFailure()
   options?.onFirstAudio?.()
+}
+
+// One long-lived context for prerendered clips: a fresh context per clip costs a device
+// spin-up before the first sample, which is the delay the cache exists to remove.
+let clipCtx: AudioContext | null = null
+
+function clipContext(): AudioContext {
+  clipCtx ??= new AudioContext()
+
+  if (clipCtx.state === 'suspended') {
+    void clipCtx.resume().catch(() => undefined)
+  }
+
+  return clipCtx
+}
+
+/** Decode synthesized audio bytes (mp3, wav, ...) for later `prerendered` playback. */
+export function decodeSpeechAudio(bytes: ArrayBuffer): Promise<AudioBuffer> {
+  return clipContext().decodeAudioData(bytes)
+}
+
+/** Play an already-decoded clip; resolves when it ended or was stopped. */
+function playSpeechBuffer(buffer: AudioBuffer, speakableText: string, options: VoicePlaybackOptions): Promise<void> {
+  const context = clipContext()
+  const source = context.createBufferSource()
+  source.buffer = buffer
+  source.connect(context.destination)
+
+  return new Promise<void>(resolve => {
+    let endAudible = (): void => undefined
+
+    const finish = () => {
+      window.clearTimeout(stall)
+      source.onended = null
+      liveStops.delete(stop)
+      endAudible()
+      resolve()
+    }
+
+    const stop = () => {
+      source.stop()
+      finish()
+    }
+
+    // A context that never leaves `suspended` never fires `ended`.
+    const stall = window.setTimeout(finish, buffer.duration * 1_000 + PLAYBACK_STALL_MS)
+
+    liveStops.add(stop)
+    source.onended = finish
+    source.start()
+    endAudible = markSpeechAudible(speakableText)
+    setVoicePlaybackState(currentState('speaking', options))
+    firstAudible(options)
+  })
 }
 
 export function stopVoicePlayback() {
@@ -660,6 +716,29 @@ export async function playSpeechText(text: string, options: VoicePlaybackOptions
   }
 }
 
+/** The prerendered rung: whether the clip played through, or null when there is no clip. */
+async function playPrerendered(
+  speakableText: string,
+  options: VoicePlaybackOptions,
+  isCurrent: () => boolean
+): Promise<boolean | null> {
+  const clip = options.prerendered ? await options.prerendered().catch(() => null) : null
+
+  if (!clip || !isCurrent()) {
+    return null
+  }
+
+  await playSpeechBuffer(clip, speakableText, options)
+
+  if (!isCurrent()) {
+    return false
+  }
+
+  setVoicePlaybackState(currentState('idle'))
+
+  return true
+}
+
 async function startSpeechText(text: string, options: VoicePlaybackOptions): Promise<boolean> {
   const speakableText = sanitizeTextForSpeech(text)
 
@@ -673,8 +752,14 @@ async function startSpeechText(text: string, options: VoicePlaybackOptions): Pro
   setVoicePlaybackState(currentState('preparing', options))
 
   try {
-    // Ladder: client-direct synthesis (profile's own TTS, no gateway audio
-    // hop) → streaming WS relay → POST data-URL fallback.
+    // Ladder: prerendered clip → client-direct synthesis (profile's own TTS,
+    // no gateway audio hop) → streaming WS relay → POST data-URL fallback.
+    const prerendered = await playPrerendered(speakableText, options, isCurrent)
+
+    if (prerendered !== null) {
+      return prerendered
+    }
+
     const direct = options.syncOnly ? null : await directTtsConfig(options).catch(() => null)
 
     if (direct && isCurrent()) {

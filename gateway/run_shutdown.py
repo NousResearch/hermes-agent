@@ -1722,15 +1722,21 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         )
 
     async def _stop_begin_teardown(self, ctx: GatewayShutdownMixin._StopContext) -> None:
-        """Flag teardown, stop room worker/watchdog, notify sessions."""
+        """Flag teardown, notify sessions, then drain and stop room worker/watchdog."""
         logger.info("Stopping gateway%s...", " for restart" if self._restart_requested else "")
         ctx.started_at = time.monotonic()
         self._running = False
         self._clear_plugin_message_injector()
         self._draining = True
+        self._mark_api_runs_shutdown_requested()
+        # The goodbye goes out before any await a supervisor's stop deadline can cut short (#166920).
+        await self._notify_active_sessions_of_shutdown()
+        # Settle now, not only at exit: a process killed mid-drain (supervisor deadline) has already
+        # sent its goodbye, so it must spend its loop slot and owe the "online" before the drain starts.
+        settle_home_online_notice_debt(self)
+        logger.info("Shutdown phase: notify_active_sessions done at +%.2fs", ctx.elapsed())
         from gateway.run_runtime import drain_gateway_runtime
         await drain_gateway_runtime(self)
-        self._mark_api_runs_shutdown_requested()
         # getattr-guards: shutdown-path test doubles may lack the room worker / systemd watchdog.
         stop_room_worker = getattr(self, "_stop_hosted_room_worker", None)
         if callable(stop_room_worker):
@@ -1748,12 +1754,6 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         if callable(stop_watchdog):
             await stop_watchdog()
         await self._cancel_secondary_profile_reconnect_tasks()
-        # Notify all chats with active agents BEFORE draining — adapters are still connected here.
-        await self._notify_active_sessions_of_shutdown()
-        # Settle now, not only at exit: a process killed mid-drain (supervisor deadline) has already
-        # sent its goodbye, so it must spend its loop slot and owe the "online" before the drain starts.
-        settle_home_online_notice_debt(self)
-        logger.info("Shutdown phase: notify_active_sessions done at +%.2fs", ctx.elapsed())
 
     async def _stop_drain_active_work(self, timeout: float, ctx: GatewayShutdownMixin._StopContext) -> None:
         """Pre-mark resume_pending, drain agents/cron/API work into ``ctx``."""

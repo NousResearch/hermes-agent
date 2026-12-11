@@ -69,10 +69,13 @@ _REASONING_VERDICTS = ("_reasoning_disable_rejected", "_reasoning_floor_required
 
 
 VOICE_TURN_NOTE = (
-    "[Voice: the user is talking with you by voice and your reply is likely read aloud. Answer the "
-    "way you would in conversation: a few short sentences, no tables, code blocks or heavy markdown "
-    "unless asked. Before long tool work, say in one short sentence what you are about to do; finish "
-    "with a brief spoken answer, not a written report.]"
+    "[Voice: the user is talking with you by voice and your reply is read aloud. Talk the way you "
+    "would in conversation: one to three short sentences unless they ask for detail; no markdown, "
+    "lists, tables or code blocks. Say each number once with one unit system, naturally (\"about 8 "
+    "degrees, feels like 7\"), and never read out URLs or file paths. When the full answer is long, "
+    "give the gist and say the details are in the chat. Before your first tool call, say one short "
+    "sentence (eight words or fewer) of what you are about to do, then call the tool; finish with a "
+    "brief spoken answer, not a written report.]"
 )
 
 

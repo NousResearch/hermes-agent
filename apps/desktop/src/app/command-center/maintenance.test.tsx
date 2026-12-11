@@ -179,6 +179,34 @@ describe('MaintenancePanel debug share', () => {
     expect(screen.getByText('Reference ID: diag-123')).toBeTruthy()
     expect(screen.getByRole('button', { name: 'Copy ID' })).toBeTruthy()
   })
+
+  // An older backend only knows the public-paste `consent` field and refuses `nous_consent`
+  // with this exact 400: nothing was sent, and the user must update Hermes, not retry.
+  it('says the connected Hermes is too old when it refuses the private share', async () => {
+    vi.mocked(runDebugShare).mockRejectedValueOnce(
+      new Error('400: {"detail":"Debug share requires explicit consent (consent: true)"}')
+    )
+    render(<MaintenancePanel />)
+
+    await act(async () => void fireEvent.click(button('Debug share')))
+    await act(async () => settleConfirm(true))
+
+    expect(await screen.findByText(/too old for private debug sharing\. Update Hermes/)).toBeTruthy()
+    expect(screen.queryByText(/requires explicit consent/)).toBeNull()
+  })
+
+  it('keeps the current backend’s own refusal as it is', async () => {
+    vi.mocked(runDebugShare).mockRejectedValueOnce(
+      new Error('400: {"detail":"... requires explicit consent (nous_consent: true); update the app if it still sends consent: true"}')
+    )
+    render(<MaintenancePanel />)
+
+    await act(async () => void fireEvent.click(button('Debug share')))
+    await act(async () => settleConfirm(true))
+
+    expect(await screen.findByText(/nous_consent: true/)).toBeTruthy()
+    expect(screen.queryByText(/too old for private debug sharing/)).toBeNull()
+  })
 })
 
 describe('MaintenancePanel backup', () => {

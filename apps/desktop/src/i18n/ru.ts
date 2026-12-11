@@ -1901,6 +1901,8 @@ export const ruOverrides = {
       debugShareViewLink: 'Ссылка для сотрудников',
       debugShareReference: 'Идентификатор',
       debugShareFailed: 'Ошибка шаринга отладки',
+      debugShareBackendTooOld:
+        'Не отправлено: Hermes, к которому подключено приложение, слишком старый для закрытой отправки отладки. Обновите Hermes на той машине и повторите попытку.',
       copyLink: 'Скопировать ссылку',
       linkCopied: 'Ссылка скопирована',
       copyId: 'Скопировать ID',

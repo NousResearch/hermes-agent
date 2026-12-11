@@ -158,6 +158,8 @@ export const zhHantCommandCenter = {
       debugShareViewLink: '員工連結',
       debugShareReference: '參考 ID',
       debugShareFailed: '偵錯分享失敗',
+      debugShareBackendTooOld:
+        '未傳送：此應用程式連線的 Hermes 版本過舊，不支援私密偵錯分享。請在該機器上更新 Hermes 後再試一次。',
       copyLink: '複製連結',
       linkCopied: '連結已複製',
       copyId: '複製 ID',

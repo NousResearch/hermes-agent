@@ -10,6 +10,7 @@ import {
   getActionStatus,
   getCuratorStatus,
   getMemoryStatus,
+  isPreNousDebugShareRefusal,
   type MemoryStatusResponse,
   resetMemory,
   resolveOwnerNow,
@@ -185,8 +186,10 @@ export function MaintenancePanel() {
     try {
       setShare(await runDebugShare(owner))
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      notifyError(err, mm.debugShareFailed)
+      const tooOld = isPreNousDebugShareRefusal(err)
+      const message = tooOld ? mm.debugShareBackendTooOld : err instanceof Error ? err.message : String(err)
+      setError(message)
+      notifyError(tooOld ? new Error(message) : err, mm.debugShareFailed)
     } finally {
       setSharing(false)
     }

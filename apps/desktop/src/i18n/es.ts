@@ -2995,6 +2995,8 @@ export const esOverrides = {
       debugShareViewLink: 'Enlace para el equipo',
       debugShareReference: 'ID de referencia',
       debugShareFailed: 'No se pudieron compartir los datos de depuración',
+      debugShareBackendTooOld:
+        'No se envió: el Hermes al que está conectada esta app es demasiado antiguo para compartir datos de depuración en privado. Actualiza Hermes en esa máquina y vuelve a intentarlo.',
       copyLink: 'Copiar enlace',
       linkCopied: 'Enlace copiado',
       copyId: 'Copiar ID',

@@ -388,3 +388,12 @@ export function runDebugShare(owner: ResolvedOwner): Promise<DebugShareResponse>
     timeoutMs: 120_000
   })
 }
+
+// A backend from before the private debug share knows only the public-paste `consent` field, so it
+// refuses `nous_consent` with this 400. Nothing was uploaded; the fix is updating Hermes on that
+// machine, not retrying. The current backend's own refusal names `nous_consent` and is not this.
+export function isPreNousDebugShareRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\b400\b/.test(message) && message.includes('(consent: true)') && !message.includes('nous_consent')
+}

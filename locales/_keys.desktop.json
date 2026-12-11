@@ -863,6 +863,7 @@
     "commandCenter.maintenance.curatorNeverRan",
     "commandCenter.maintenance.curatorPaused",
     "commandCenter.maintenance.debugShare",
+    "commandCenter.maintenance.debugShareBackendTooOld",
     "commandCenter.maintenance.debugShareConfirm",
     "commandCenter.maintenance.debugShareConfirmDesc",
     "commandCenter.maintenance.debugShareDesc",

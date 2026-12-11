@@ -2346,6 +2346,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       debugShareViewLink: string
       debugShareReference: string
       debugShareFailed: string
+      debugShareBackendTooOld: string
       copyLink: string
       linkCopied: string
       copyId: string

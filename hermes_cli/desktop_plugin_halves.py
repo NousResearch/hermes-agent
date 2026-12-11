@@ -11,13 +11,12 @@ whenever the loader asks for the root, and on demand after an install.
 Both writers share the folder on a host that runs native Desktop too, so this keeps Electron's
 on-disk contract exactly: the marker's fields, the order (a copy follows its package, else first home wins), adoption of a byte-equal
 marker-less copy, a copy that is current only while it holds the whole half at the source's version
-(:func:`tree_digest` is the shared stamp), staged publication, and a prune that
+(file set and sizes, then bytes; no clock), staged publication, and a prune that
 only fires when the source is really gone.
 """
 
 from __future__ import annotations
 
-import hashlib
 import json
 import logging
 import os
@@ -26,7 +25,6 @@ import shutil
 import stat
 import tempfile
 import threading
-import time
 from pathlib import Path
 from typing import Literal, NamedTuple
 
@@ -228,9 +226,6 @@ def _desktop_entry(package_dir: Path, name: str) -> tuple[Path, os.stat_result] 
     return None
 
 
-#: Timestamp steps coarser than this (FAT's 2 s) are not trusted to tell two writes apart: a source file whose
-#: mtime falls this close to the last verification is compared byte for byte instead.
-RACY_WINDOW_MS = 2000
 _COMPARE_CHUNK = 1024 * 1024
 
 
@@ -239,11 +234,6 @@ class TreeEntry(NamedTuple):
 
     kind: Literal["file", "link"]
     size: int
-    mtime_ns: int
-    #: The later of the mtime and the ctime: a ``cp -p``, ``tar -x`` or ``touch -r`` can set any mtime, but
-    #: not the inode change time (on Windows Python reads the creation time there, which such a copy also
-    #: sets to now).
-    changed_ns: int
 
 
 def _tree_listing(folder: Path, skip: tuple[str, ...]) -> dict[str, TreeEntry] | None:
@@ -263,27 +253,18 @@ def _tree_listing(folder: Path, skip: tuple[str, ...]) -> dict[str, TreeEntry] |
                     if entry.name in skip or rel == PACKAGE_MARKER:
                         continue
                     if _is_link(Path(entry.path)):
-                        listing[rel] = TreeEntry("link", 0, 0, 0)
+                        listing[rel] = TreeEntry("link", 0)
                     elif entry.is_dir(follow_symlinks=False):
                         pending.append((Path(entry.path), rel + "/"))
                     else:
-                        st = entry.stat(follow_symlinks=False)
-                        total += st.st_size
+                        size = entry.stat(follow_symlinks=False).st_size
+                        total += size
                         if total > TREE_MAX_BYTES:
                             return None
-                        listing[rel] = TreeEntry("file", st.st_size, st.st_mtime_ns, max(st.st_mtime_ns, st.st_ctime_ns))
+                        listing[rel] = TreeEntry("file", size)
     except OSError:
         return None
     return listing
-
-
-def tree_digest(listing: dict[str, TreeEntry]) -> str:
-    """The marker's ``sourceTreeDigest``: SHA-256 over ``path NUL kind NUL size NUL mtime_ns LF`` per entry,
-    sorted by the path's UTF-8 bytes. Electron's ``treeDigest`` computes the same string, so a copy one writer
-    verified is not re-verified by the other on every pass."""
-    lines = (f"{rel}\0{entry.kind}\0{entry.size}\0{entry.mtime_ns}\n"
-             for rel, entry in sorted(listing.items(), key=lambda item: item[0].encode()))
-    return hashlib.sha256("".join(lines).encode()).hexdigest()
 
 
 def _same_bytes(a: Path, b: Path) -> bool:
@@ -300,54 +281,32 @@ def _same_bytes(a: Path, b: Path) -> bool:
         return False
 
 
-def _stamp_current(listing: dict[str, TreeEntry], existing: dict) -> bool:
-    """The source still has the exact listing this copy was last verified against (``sourceTreeDigest``),
-    and no file of it changed after, or within :data:`RACY_WINDOW_MS` before, that verification, where a
-    timestamp cannot tell two writes apart."""
-    verified_at = existing.get("sourceTreeVerifiedAtMs")
-    return (
-        existing.get("sourceTreeDigest") == tree_digest(listing)
-        and isinstance(verified_at, (int, float))
-        and not isinstance(verified_at, bool)
-        and all(entry.changed_ns / 1e6 < verified_at - RACY_WINDOW_MS for entry in listing.values())
-    )
-
-
-def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...], listing: dict[str, TreeEntry],
-                existing: dict) -> bool:
-    """True when the copy at *target* holds the whole half *listing* describes: the same files and sizes,
-    then the same bytes, whose read :func:`_stamp_current` lets a settled, already verified source skip."""
-    copy = _tree_listing(target, skip)
-    if copy is None or {rel: entry[:2] for rel, entry in listing.items()} != {rel: entry[:2] for rel, entry in copy.items()}:
+def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...]) -> bool:
+    """True when the copy at *target* holds the whole half at *source_dir*: the same files and sizes, then the
+    same bytes. No clock is consulted: a network share's clock behind the client, a host clock stepped back or
+    a timestamp-preserving rewrite can each make a timestamp lie."""
+    listing = _tree_listing(source_dir, skip)
+    if listing is None or listing != _tree_listing(target, skip):
         return False
     # Links are listed, not followed: their targets are the checkout's business, as the copy keeps them.
-    return _stamp_current(listing, existing) or all(
-        entry.kind != "file" or _same_bytes(source_dir / rel, target / rel) for rel, entry in listing.items()
-    )
+    return all(entry.kind != "file" or _same_bytes(source_dir / rel, target / rel) for rel, entry in listing.items())
 
 
-def _tree_stamp(listing: dict[str, TreeEntry] | None, verified_at_ms: float) -> dict:
-    return {"sourceTreeDigest": tree_digest(listing), "sourceTreeVerifiedAtMs": verified_at_ms} if listing else {}
-
-
-def _keep_current_copy(target: Path, existing: dict, marker: dict, listing: dict[str, TreeEntry] | None,
-                       skip: tuple[str, ...]) -> bool:
+def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[str, ...]) -> bool:
     """Whether the copy at *target* stays: the same source, link mode and version as *marker*, holding the
-    whole half, whatever the clock says. A timestamp alone misses a ``cp -p``, an archive extracted with its
-    own mtimes or a same-tick rewrite, and an update that changes only a stylesheet or chunk; a new version is
-    always a new copy, so the marker never names a version its files are not. A copy verified byte for byte
-    is stamped (and a corrupt ``sourceMtimeMs``, which older writers still read, repaired) best-effort, so the
-    next pass skips the read or retries the stamp instead of failing a healthy half (Electron's
+    whole half. A timestamp alone misses a ``cp -p``, an archive extracted with its own mtimes or a same-tick
+    rewrite, and an update that changes only a stylesheet or chunk; a new version is always a new copy, so the
+    marker never names a version its files are not. A corrupt ``sourceMtimeMs`` (older writers still read it)
+    is repaired best-effort, so the next pass retries it instead of failing a healthy half (Electron's
     ``keepCurrentCopy``)."""
     if (
         existing["source"] != marker["source"]
         or bool(existing.get("linked")) != bool(marker.get("linked"))
         or existing.get("version") != marker.get("version")
-        or listing is None
-        or not _copy_holds(Path(marker["source"]), target, skip, listing, existing)
+        or not _copy_holds(Path(marker["source"]), target, skip)
     ):
         return False
-    if existing["sourceMtimeMs"] == -1 or not _stamp_current(listing, existing):
+    if existing["sourceMtimeMs"] == -1:
         try:
             _write_marker(target, marker)
         except OSError as exc:
@@ -378,9 +337,6 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
         return None
     ignore = root_layout_ignore(source_dir, package_dir)
     skip = ROOT_LAYOUT_SKIP if ignore is not None else ()
-    # Taken before the listing, so a file written while this pass copies lands inside the racy window.
-    verified_at_ms = time.time_ns() / 1e6
-    listing = _tree_listing(source_dir, skip)
     marker = {
         "package": name,
         "source": str(source_dir),
@@ -388,7 +344,6 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
         **({"linked": True} if linked else {}),
         **_package_origin(package_dir),
         **_package_version(package_dir),
-        **_tree_stamp(listing, verified_at_ms),
     }
 
     if target.exists():
@@ -399,7 +354,7 @@ def materialize_desktop_half(package_dir: Path, app_root: Path, name: str) -> Pa
                 _write_marker(target, marker)
                 return target
             return None
-        if existing is not None and not target_is_link and _keep_current_copy(target, existing, marker, listing, skip):
+        if existing is not None and not target_is_link and _keep_current_copy(target, existing, marker, skip):
             return None
 
     if ignore is not None or not linked:

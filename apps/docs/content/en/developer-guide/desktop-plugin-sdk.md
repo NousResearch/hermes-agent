@@ -2377,9 +2377,8 @@ ln -s ~/src/my-plugin ~/.hermes/plugins/my-plugin
 A linked package's copy is marked `"linked": true`. The app watches the
 checkout's `desktop/plugin.js`; every save re-syncs the copy (by content, not
 mtime, so `git stash pop` counts) and hot-reloads the plugin. Catalog and Git
-installs compare the whole half the same way whenever a pass runs (a settled
-copy that was already verified is checked by its file listing instead of
-re-reading every file); only the live file watch stays linked-only.
+installs compare the whole half the same way whenever a pass runs; only the
+live file watch stays linked-only.
 
 `hermes plugins doctor <path-or-id>` warns when the copy differs from your
 source and names the copy it found:

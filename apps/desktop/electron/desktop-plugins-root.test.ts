@@ -10,9 +10,7 @@ import {
   migrateProfileScopedDesktopPlugins,
   PACKAGE_MARKER,
   reconcileDesktopHalvesReport,
-  reconcileUnifiedDesktopHalves,
-  treeDigest,
-  type TreeEntry
+  reconcileUnifiedDesktopHalves
 } from './desktop-plugins-root'
 
 const homes: string[] = []
@@ -186,13 +184,12 @@ describe('reconcileUnifiedDesktopHalves', () => {
     const source = path.join(home, 'plugins', 'media', 'desktop', 'plugin.js')
     write(source, 'v1')
     await reconcileUnifiedDesktopHalves(home, appRoot)
-    const copyInode = fs.statSync(path.join(appRoot, 'media', 'plugin.js')).ino
+    const markerBefore = fs.readFileSync(path.join(appRoot, 'media', PACKAGE_MARKER), 'utf8')
 
     const future = new Date(Date.now() + 3_600_000)
     fs.utimesSync(source, future, future)
-    // Verified by content, so only the marker's stamp moves; the copy itself stays.
     expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
-    expect(fs.statSync(path.join(appRoot, 'media', 'plugin.js')).ino).toBe(copyInode)
+    expect(fs.readFileSync(path.join(appRoot, 'media', PACKAGE_MARKER), 'utf8')).toBe(markerBefore)
   })
 
   it.each(['1.0.0', '1.1.0'])(
@@ -236,41 +233,26 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('v2')
   })
 
-  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
-    'keeps a settled, verified half current without reading its bytes',
-    async () => {
-      // The steady state costs a listing, not a read of every file.
-      const home = makeHome()
-      const appRoot = path.join(home, 'desktop-plugins')
-      const desktop = path.join(home, 'plugins', 'media', 'desktop')
-      write(path.join(desktop, 'plugin.js'), 'v1')
-      write(path.join(desktop, 'chunk.js'), 'export const v = 1')
-      await reconcileUnifiedDesktopHalves(home, appRoot)
-      // A later pass verified it (files written this instant are inside the racy window).
-      const markerFile = path.join(appRoot, 'media', PACKAGE_MARKER)
-      const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'))
-      fs.writeFileSync(markerFile, JSON.stringify({ ...marker, sourceTreeVerifiedAtMs: marker.sourceTreeVerifiedAtMs + 60_000 }))
-      const unreadable = path.join(appRoot, 'media', 'chunk.js')
-      fs.chmodSync(unreadable, 0)
+  it('installs a same-size rewrite that keeps its mtime, whatever the marker claims', async () => {
+    // No clock decides: a marker stamped as verified after the source's last change (a network share's
+    // clock behind the client, a host clock stepped back) must not hide a same-size, mtime-preserving rewrite.
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    const source = path.join(home, 'plugins', 'media', 'desktop', 'plugin.js')
+    write(source, "export default 'AAAA'")
+    // A whole-millisecond mtime, so `utimesSync` can put it back exactly.
+    const kept = new Date(Date.now() - 10_000)
+    fs.utimesSync(source, kept, kept)
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    const markerFile = path.join(appRoot, 'media', PACKAGE_MARKER)
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'))
+    fs.writeFileSync(markerFile, JSON.stringify({ ...marker, sourceTreeVerifiedAtMs: Date.now() + 60_000 }))
 
-      try {
-        expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
-      } finally {
-        fs.chmodSync(unreadable, 0o600)
-      }
-    }
-  )
+    write(source, "export default 'CCCC'")
+    fs.utimesSync(source, kept, kept)
 
-  it('stamps the same tree digest as the gateway', () => {
-    // tests/hermes_cli/test_desktop_plugin_halves_content.py pins the same vector.
-    const listing = new Map<string, TreeEntry>([
-      ['plugin.js', ['file', 2, 1_700_000_000_123_456_789n, 9n]],
-      ['assets/app.css', ['file', 15, 7n, 9n]],
-      ['assets/\u00e9.svg', ['file', 0, 0n, 9n]],
-      ['img', ['link', 0, 0n, 0n]]
-    ])
-
-    expect(treeDigest(listing)).toBe('d089cead2ab42e773fef0c64ed3c60499d774e0fcf79a7d9eda3c9ffbd1a4cd8')
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
+    expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe("export default 'CCCC'")
   })
 
   it('repairs an installed copy whose entry point went missing', async () => {

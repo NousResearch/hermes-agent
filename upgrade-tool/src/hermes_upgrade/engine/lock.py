@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from hermes_upgrade.engine.api import UpgradeError
-from hermes_upgrade.lib.fsx import mkdir, remove_tree
+from hermes_upgrade.lib.fsx import private_directory, remove_tree
 
 
 class LockHeldError(UpgradeError):
@@ -20,11 +20,10 @@ def installation_lock(root: Path, *, create: bool = True) -> Iterator[None]:
     p = root / '.upgrade' / 'lock'
     if p.parent.is_symlink() or p.is_symlink():
         raise UpgradeError('unsafe lock path')
+    private_directory(p.parent, create=create)
     if not create and not p.exists():
         yield
         return
-    if create:
-        mkdir(p.parent)
     with p.open('a+b' if create else 'rb') as f:
         try:
             if os.name == 'nt':
@@ -41,5 +40,9 @@ def installation_lock(root: Path, *, create: bool = True) -> Iterator[None]:
                 raise
             raise LockHeldError(str(p)) from exc
         if create:
-            remove_tree(p.parent / 'probe')
+            probe = p.parent / 'probe'
+            private_directory(probe, create=False)
+            for directory, _, _ in probe.walk():
+                private_directory(directory, create=False)
+            remove_tree(probe)
         yield

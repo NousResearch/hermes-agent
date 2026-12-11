@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from hermes_upgrade.engine.api import UpgradeError
-from hermes_upgrade.lib.fsx import fsync_dir, mkdir
+from hermes_upgrade.lib.fsx import fsync_dir, mkdir, private_directory
 
 
 class JournalCorruptError(UpgradeError):
@@ -89,7 +89,12 @@ class InstallationJournal(Journal):
         self.root = root
         super().__init__(root / '.upgrade' / 'journal.jsonl')
         for record in self.records:
-            record['data'] = translate(record['data'], self.decode)
+            data = translate(record['data'], self.decode)
+            record['data'] = data
+            for op in (data, *data.get('operations', ())):
+                for name in ('stage', 'backup'):
+                    if name in op:
+                        private_directory(Path(op[name]).parent, create=False)
 
     def encode(self, name: str) -> str:
         """Use a home/work anchor for local paths; retain external real locations verbatim."""

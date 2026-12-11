@@ -6,7 +6,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Collection, Sequence
 from contextlib import closing
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -19,6 +19,7 @@ from hermes_upgrade.engine.api import (
     HomeView,
     Migration,
     Owed,
+    ReadOnlyViewError,
     Reporter,
     Step,
     UpgradeError,
@@ -35,6 +36,7 @@ from hermes_upgrade.lib.fsx import (
     fsync_dir,
     fsync_file,
     mkdir,
+    private_directory,
     remove_tree,
     replace,
     sha256_file,
@@ -44,22 +46,32 @@ if TYPE_CHECKING:
     from hermes_upgrade.engine.recovery import History
 
 
-def stamp(path: Path, known: dict[Path, Image] | None = None) -> Image | None:
+def stamp(path: Path, known: dict[Path, Image] | None = None, *, modes: bool = True) -> Image | None:
     """Fingerprint an entry, reusing verified final file images inside directory fingerprints."""
     if known is not None and path in known:
         return known[path]
     if path.is_symlink():
         data = os.fsencode(path.readlink())
         return {'size': len(data), 'sha256': hashlib.sha256(data).hexdigest(), 'kind': 'link'}
+    image: Image
     if path.is_file():
-        return {'size': path.stat().st_size, 'sha256': sha256_file(path)}
-    if path.is_dir():
-        entries = [(p.name, stamp(p, known)) for p in sorted(path.iterdir())]
+        image = {'size': path.stat().st_size, 'sha256': sha256_file(path)}
+    elif path.is_dir():
+        entries = [(p.name, stamp(p, known, modes=modes)) for p in sorted(path.iterdir())]
         if any(v is None for _, v in entries):
             raise UpgradeError(f'unsupported or vanished directory entry in {path}')
-        return {'size': sum(v['size'] for _, v in entries if v), 'sha256': hashlib.sha256(canonical(entries))
-                .hexdigest(), 'kind': 'dir'}
-    return None
+        image = {'size': sum(v['size'] for _, v in entries if v),
+                 'sha256': hashlib.sha256(canonical(entries)).hexdigest(), 'kind': 'dir'}
+    else:
+        return None
+    if modes and os.name != 'nt':
+        image['mode'] = path.stat().st_mode & 0o7777
+    return image
+
+
+def matches(path: Path, expected: Image | None) -> bool:
+    # Old directory hashes recursively omitted modes too.
+    return stamp(path, modes=expected is not None and 'mode' in expected) == expected
 
 
 def crash_op(index: int) -> None:
@@ -89,11 +101,13 @@ def forward(op: Operation, index: int, *, replay: bool = True) -> None:
     """Idempotently complete a commit rename, including a REPLACE interrupted after its backup."""
     kind = op['kind']
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
+    private_directory(stage.parent, create=False)
+    private_directory(backup.parent, create=kind != 'CREATE')
     if kind in ('CREATE', 'REPLACE'):
         if 'image' not in op:
             raise UpgradeError(f'missing commit fingerprint: {path}')
         if present(stage):
-            if replay and stamp(stage) != op['image']:
+            if replay and not matches(stage, op['image']):
                 raise UpgradeError(f'staged content changed: {stage}')
             if kind == 'REPLACE' and not present(backup):
                 replace(path, backup)
@@ -103,7 +117,7 @@ def forward(op: Operation, index: int, *, replay: bool = True) -> None:
             replace(stage, path)
             if kind == 'CREATE':
                 crash_op(index)
-        elif stamp(path) != op['image']:
+        elif not matches(path, op['image']):
             raise UpgradeError(f'missing commit image: {path}')
     elif kind == 'MOVE':
         dst = destination(op)
@@ -127,20 +141,36 @@ def complete(journal: Journal, txn: str, ops: Sequence[Operation], done: Collect
     images: dict[Path, Image] = {}
     for i, op in enumerate(ops):
         path = Path(op['path'])
-        if 'image' in op:
-            images[path] = op['image']
+        if op['kind'] == 'MOVE':
+            dst = destination(op)
+            images = {dst / p.relative_to(path) if p.is_relative_to(path) else p: image
+                      for p, image in images.items()}
         else:
-            # A directory DELETE/MOVE can invalidate previously installed descendant images.
-            roots = (path, destination(op)) if op['kind'] == 'MOVE' else (path,)
-            images = {p: v for p, v in images.items() if not any(p.is_relative_to(r) for r in roots)}
+            if op['kind'] == 'DELETE':
+                images = {p: image for p, image in images.items() if not p.is_relative_to(path)}
+            if 'image' in op:
+                images[path] = op['image']
         if i not in done:
             forward(op, i, replay=replay)
             journal.append(txn, 'OP_DONE', {'index': i})
+    known: dict[Path, Image] = {}
+    for path, image in images.items():
+        if image.get('kind') == 'dir':
+            # Children may have been added after this directory's empty CREATE image.
+            if replay and (not path.is_dir() or path.is_symlink() or (
+                'mode' in image and path.stat().st_mode & 0o7777 != image['mode']
+            )):
+                raise UpgradeError(f'installed directory changed: {path}')
+        else:
+            if replay and not matches(path, image):
+                raise UpgradeError(f'installed commit image changed: {path}')
+            if os.name == 'nt' or 'mode' in image:
+                known[path] = image
     paths = {op['path'] for op in ops} | {op['dst'] for op in ops if 'dst' in op}
     paths.update(p for op in ops for p in op['parents'])
     changed = tuple(Path(q) for q in paths)
     paths.update(p for p in watched if any(q.is_relative_to(p) or Path(p).is_relative_to(q) for q in changed))
-    journal.append(txn, 'TXN_COMMITTED', {'written': {p: stamp(Path(p), images) for p in sorted(paths)}})
+    journal.append(txn, 'TXN_COMMITTED', {'written': {p: stamp(Path(p), known) for p in sorted(paths)}})
 
 
 class PreexistingStoreDamage(UpgradeError):
@@ -199,11 +229,17 @@ def _orphan_keys(db: sqlite3.Connection, table: str, parent: str, fk: int) -> se
 def _violations(db: sqlite3.Connection) -> set[tuple]:
     """Compare row identities, not SQLite's constraint ordinal (which may change on rebuild)."""
     result = set()
-    for table, rowid, parent, fk in set(db.execute('PRAGMA foreign_key_check')):
-        if rowid is None:
-            result.update((table, parent, key) for key in _orphan_keys(db, table, parent, fk))
-        else:
-            result.add((table, parent, rowid))
+    rows: dict[tuple[str, str, int], set] = {}
+    for table, rowid, parent, fk in db.execute('PRAGMA foreign_key_check'):
+        rows.setdefault((table, parent, fk), set()).add(rowid)
+    for (table, parent, fk), rowids in rows.items():
+        pairs = db.execute('SELECT "from", "to" FROM pragma_foreign_key_list(?) WHERE id=? ORDER BY seq',
+                           (table, fk)).fetchall()
+        columns = tuple(c for c, _ in pairs)
+        targets = tuple(p for _, p in pairs) if pairs[0][1] is not None else tuple(_primary_key(db, parent))
+        declaration = (table, columns, parent, targets)
+        keys = _orphan_keys(db, table, parent, fk) if None in rowids else rowids
+        result.update((declaration, key) for key in keys)
     return result
 
 
@@ -248,9 +284,17 @@ def verify(overlay: Overlay) -> None:
     """Compare stages with their actual pre-images and durably fingerprint before COMMIT_INTENT."""
     try:
         for p, original in overlay.stages.items():
+            if p.is_symlink() or (p not in overlay.directories and not p.is_file()):
+                raise VerificationError(f'invalid staged entry: {p.name}')
             if p in overlay.stores:
                 _verify_store(overlay, p)
-            if p not in overlay.verbatim:
+            if p in overlay.directories:
+                if p.is_symlink() or not p.is_dir() or any(p.iterdir()):
+                    raise VerificationError(f'not an empty staged directory: {p.name}')
+                fsync_dir(p)
+                fsync_dir(p.parent)
+                continue
+            if p not in overlay.verbatim and not overlay.text_verified(p):
                 _verify_document(p, original)
             fsync_file(p)
             fsync_dir(p.parent)
@@ -274,7 +318,7 @@ class Context:
     target: str
     evidence: Evidence
     report_progress: Callable[[int, int], None]
-    owed: list[Owed]
+    owed: list[Owed] | None
 
     def progress(self, done: int, total: int) -> None:
         """Forward substep progress without journaling it."""
@@ -287,6 +331,8 @@ class Context:
 
     def owe(self, kind: str, message: str) -> None:
         """Record an obligation only reported if this migration commits."""
+        if self.owed is None:
+            raise ReadOnlyViewError(self.home.id)
         self.owed.append(Owed(f'{self.source}__{self.target}', self.home.id, kind, message))
 
 
@@ -301,9 +347,17 @@ def cleanup_stage(work: Path, journal: Journal, txn: str) -> None:
             if r['type'] == 'COMMIT_INTENT':
                 bases.update(Path(op['base']) for op in r['data']['operations'])
     for base in bases:
+        private_directory(base / 'stage', create=False)
         remove_tree(base / 'stage')
         if base.is_dir() and not any(base.iterdir()):
             remove_tree(base)
+
+
+def later(evidence: Evidence, home: str, datum: str, target: str) -> bool:
+    if predicate := getattr(evidence, 'later_than', None):
+        return predicate(home, datum, target)
+    level = evidence.level(home, datum)
+    return level is not None and index_of(level) > index_of(target)
 
 
 def execute(installation: Installation, migration: Migration, units: Sequence[tuple[Step, int]],
@@ -321,13 +375,13 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
 
     def context(homes: Sequence[HomeView], n: int) -> Context:
         return Context(homes[n], homes, migration.source, migration.target, evidence,
-                       reporter.step_progress, owed)
+                       reporter.step_progress, None if homes is readers else owed)
 
     try:
         for i, (step, n) in enumerate(units, 1):
             reporter.step_started(i, total, step.title, views[n].id)
-            level = evidence.level(views[n].id, step.datum) if step.datum is not None else None
-            needed = (level is None or index_of(level) <= index_of(migration.target)) and step.needed(
+            skip = step.datum is not None and later(evidence, views[n].id, step.datum, migration.target)
+            needed = not skip and step.needed(
                 context(readers, n)
             )
             if needed:
@@ -338,10 +392,14 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
             journal.append(txn, 'STEP_DONE', dict(step=step.id, home=views[n].id, skipped=not needed))
             reporter.step_finished(i, total, skipped=not needed)
         for notice in migration.notices:
-            for view in readers if notice.scope == 'each-home' else readers[:1]:
-                if notice.applies(view):
-                    owed.append(Owed(f'{migration.source}__{migration.target}', view.id,
-                                     notice.kind, notice.message))
+            for n, view in enumerate(readers if notice.scope == 'each-home' else readers[:1]):
+                if notice.entries:
+                    entries = notice.entries(context(readers, n))
+                else:
+                    assert notice.applies is not None  # validated at registration
+                    entries = [(notice.kind, notice.message)] if notice.applies(view) else []
+                owed.extend(Owed(f'{migration.source}__{migration.target}', view.id, k, m)
+                            for k, m in entries)
         for view in (*readers, *views):
             view.close()
         overlay.close(checkpoint=True)
@@ -377,6 +435,7 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
         if op['kind'] == 'MOVE':
             op['keep_move'] = origin(Path(op['path']), previous) is not None
         previous.append(op)
-    journal.append(txn, 'COMMIT_INTENT', {'operations': overlay.ops})
+    owed = list(dict.fromkeys(owed))
+    journal.append(txn, 'COMMIT_INTENT', {'operations': overlay.ops, 'owed': [asdict(o) for o in owed]})
     complete(journal, txn, overlay.ops, set(), watched.written, replay=False)
     return owed

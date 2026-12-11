@@ -3,6 +3,7 @@
 import hashlib
 import os
 import shutil
+import stat
 import sys
 from pathlib import Path
 
@@ -37,6 +38,27 @@ def mkdir(path: Path) -> None:
         fsync_dir(path.parent)
 
 
+def private_directory(path: Path, *, create: bool = True) -> None:
+    """Check every engine-owned ancestor, but never impose modes on a user-data parent."""
+    owned = False
+    for part in (*reversed(path.parents), path):
+        owned |= part.name.casefold() == '.upgrade' or part.name.casefold().startswith('.hermes-upgrade-')
+        if not owned:
+            continue
+        try:
+            st = part.lstat()
+        except FileNotFoundError:
+            if not create:
+                return
+            part.mkdir(mode=0o700, exist_ok=True)
+            fsync_dir(part.parent)
+            st = part.lstat()
+        if not stat.S_ISDIR(st.st_mode) or (os.name != 'nt' and (
+            st.st_uid != os.geteuid() or st.st_mode & 0o077
+        )):
+            raise PermissionError(f'not a private upgrade directory: {part}')
+
+
 def sha256_file(path: Path) -> str:
     """Hash file bytes without loading the complete file into memory."""
     with path.open('rb') as f:
@@ -46,7 +68,11 @@ def sha256_file(path: Path) -> str:
 def copy_file(src: Path, dst: Path) -> None:
     """Create an independent, durable file copy preserving POSIX mode; never hard-link."""
     mkdir(dst.parent)
-    with src.open('rb') as a, dst.open('wb') as b:
+    mode = stat.S_IMODE(src.stat().st_mode)
+    with src.open('rb') as a, os.fdopen(os.open(dst, os.O_CREAT | os.O_EXCL | os.O_WRONLY |
+                                                getattr(os, 'O_BINARY', 0), mode), 'wb') as b:
+        if os.name != 'nt':
+            os.fchmod(b.fileno(), mode)
         cloned = False
         if sys.platform.startswith('linux'):
             import fcntl
@@ -60,7 +86,7 @@ def copy_file(src: Path, dst: Path) -> None:
             shutil.copyfileobj(a, b)
         b.flush()
         if os.name != 'nt':
-            dst.chmod(src.stat().st_mode & 0o7777)
+            os.fchmod(b.fileno(), mode)
         os.fsync(b.fileno())
     fsync_dir(dst.parent)
 

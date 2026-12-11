@@ -49,9 +49,10 @@ def test_level(tmp_path: Path, target: str, level: str | None, skip: bool) -> No
         (tmp_path / "profiles" / name).mkdir(parents=True)
 
     class Levels:
-        def level(self, home: str, datum: str) -> str | None:
+        def later_than(self, home: str, datum: str, release: str) -> bool:
             assert datum == "test"
-            return level if home == "profile:p" else None
+            assert release == target
+            return skip and home == "profile:p"
 
     def needed(c: StepContext) -> bool:
         if skip and c.home.id == "profile:p":

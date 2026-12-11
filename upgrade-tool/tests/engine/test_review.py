@@ -178,7 +178,8 @@ def test_probe_cleanup_and_pristine_status(tmp_path: Path, command: str) -> None
     i = discover(tmp_path)
     assert not status(i).committed and not list(tmp_path.iterdir())
     p = tmp_path / ".upgrade/probe/leaked/private"
-    p.parent.mkdir(parents=True)
+    for d in (p.parents[2], p.parents[1], p.parent):
+        d.mkdir(mode=0o700)
     p.touch()
     match command:
         case "recover":

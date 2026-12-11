@@ -1,7 +1,9 @@
 """Installation discovery and the read/write boundary presented to steps."""
 
 import codecs
+import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import closing
 from dataclasses import dataclass
@@ -10,8 +12,8 @@ from tempfile import mkdtemp
 from types import TracebackType
 from typing import TYPE_CHECKING, Self
 
-from hermes_upgrade.engine.api import ReadOnlyViewError
-from hermes_upgrade.lib.fsx import copy_file, mkdir, remove_tree
+from hermes_upgrade.engine.api import EntryInfo, ReadOnlyViewError
+from hermes_upgrade.lib.fsx import copy_file, private_directory, remove_tree
 
 if TYPE_CHECKING:
     from hermes_upgrade.engine.staging import Overlay
@@ -93,8 +95,9 @@ def reader(path: Path, probe: Path) -> sqlite3.Connection:
     """Recover a hot journal on a disposable writable copy; expose only a read-only connection."""
     directory = None
     if any(p.exists() and p.stat().st_size for p in (Path(f"{path}-wal"), Path(f"{path}-journal"))):
-        mkdir(probe)
+        private_directory(probe)
         directory = Path(mkdtemp(dir=probe))
+        private_directory(directory, create=False)
     try:
         if directory:
             for ext in ("", *SIDECARS):
@@ -145,8 +148,6 @@ class View:
 
     def _resolve(self, rel: str, *, follow_leaf: bool = True) -> Path:
         """Interpret each link relative to its virtual parent, including after a directory MOVE."""
-        if not self.overlay:
-            return self.home.resolve(rel)
         todo = list(relative(rel).parts)
         here = self.home.path
         hops = 0
@@ -158,7 +159,7 @@ class View:
             if reserved(name):
                 raise ValueError(f"reserved path: {rel!r}")
             child = here / name
-            q = self.overlay.lookup(child)
+            q = self.overlay.lookup(child) if self.overlay else child
             if q is None or not q.is_symlink() or (not todo and not follow_leaf):
                 here = child
                 continue
@@ -171,6 +172,44 @@ class View:
                 target = target.relative_to(here)
             todo[:0] = target.parts
         return here
+
+    def location(self, rel: str = "") -> str:
+        return str(self._resolve(rel))
+
+    def info(self, rel: str = "", *, follow_symlinks: bool = True) -> EntryInfo | None:
+        logical = self._resolve(rel, follow_leaf=follow_symlinks)
+        q = self.overlay.lookup(logical) if self.overlay else logical
+        try:
+            st = q.lstat() if q is not None else None
+        except (FileNotFoundError, NotADirectoryError):
+            st = None
+        if st is None or q is None:
+            if self.overlay and self.overlay.is_dir(logical):
+                return EntryInfo('dir', None, None, None, None, None, None, None, None, None, None, None)
+            return None
+        m = st.st_mode
+        kind = ('dir' if stat.S_ISDIR(m) else 'file' if stat.S_ISREG(m) else
+                'symlink' if stat.S_ISLNK(m) else 'other')
+        unix = os.name != 'nt'
+        return EntryInfo(kind, stat.S_IMODE(m) if unix else None, st.st_uid if unix else None,
+                         st.st_gid if unix else None, st.st_dev, st.st_ino or None, st.st_nlink or None,
+                         st.st_size, st.st_mtime_ns, st.st_ctime_ns if unix else None,
+                         os.readlink(q) if kind == 'symlink' else None,  # noqa: PTH115 -- literal link text
+                         st.st_uid == os.geteuid() if unix else None)
+
+    def mkdir(self, rel: str, *, mode: int = 0o700, exist_ok: bool = False) -> None:
+        overlay, target = self._write(rel, leaf=False)
+        if self.info(rel, follow_symlinks=False) is not None:
+            if exist_ok and self.is_dir(rel):
+                return
+            raise FileExistsError(rel)
+        overlay.stage(target, self.home, create=True, directory_mode=mode)
+
+    def copy_text(self, src: str, dst: str, *, encoding: str, newline: str) -> None:
+        overlay, target = self._write(dst)
+        if self.info(dst, follow_symlinks=False) is not None:
+            raise FileExistsError(dst)
+        overlay.copy_text(self._resolve(src), target, self.home, encoding, newline)
 
     def _read(self, rel: str) -> Path | None:
         """Return the physical read location, or None for an overlay tombstone."""

@@ -20,6 +20,7 @@ class RunResult:
     completed: int
     total: int
     owed: tuple[Owed, ...]
+    recovery: RecoveryOutcome | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,6 +28,7 @@ class RecoveryOutcome:
     source: str
     target: str
     outcome: Literal['rolled-back', 'completed']
+    owed: tuple[Owed, ...] | None  # None: legacy intent, historic obligations unknown.
 
 
 @dataclass(frozen=True, slots=True)
@@ -69,7 +71,7 @@ def _recover(installation: Installation, journal: Journal, rollback: bool,
     _summary(journal)
     if result:
         if reporter:
-            reporter.recovered(*result)
+            reporter.recovered(*result[:3])
         return RecoveryOutcome(*result)
     return None
 
@@ -80,11 +82,17 @@ def run(installation: Installation, migrations: Sequence[Migration], *, reporter
     calls reporter.migration_failed, then propagates the exception. Earlier commits remain in place.
     An I/O failure past COMMIT_INTENT is instead resolved by journal recovery.
     """
+    for migration in migrations:
+        for notice in migration.notices:
+            if (notice.applies is None) == (notice.entries is None):
+                raise ValueError(f'notice {notice.id}: expected exactly one of applies or entries')
     total = len(migrations)
     owed = []
     with installation_lock(installation.root):
         j = InstallationJournal(installation.root)
-        _recover(installation, j, False, reporter)
+        recovered = _recover(installation, j, False, reporter)
+        if recovered and recovered.owed:
+            owed.extend(recovered.owed)
         reporter.run_started(total, migrations[0].source if total else '',
                              migrations[-1].target if total else '')
         completed = 0
@@ -103,15 +111,19 @@ def run(installation: Installation, migrations: Sequence[Migration], *, reporter
                 completed += 1
                 reporter.migration_committed(i, total)
         finally:
+            owed = list(dict.fromkeys(owed))
             reporter.run_finished(completed, total, tuple(owed))
-    return RunResult(completed, total, tuple(owed))
+    return RunResult(completed, total, tuple(owed), recovered)
 
 
 def recover(installation: Installation, *, rollback: bool = False,
             reporter: Reporter) -> RecoveryOutcome | None:
-    """Finish the pending commit/undo, or abandon an incomplete migration when requested."""
+    """Return durable obligations; for a known completed intent, also emit run_finished(1, 1, owed)."""
     with installation_lock(installation.root):
-        return _recover(installation, InstallationJournal(installation.root), rollback, reporter)
+        result = _recover(installation, InstallationJournal(installation.root), rollback, reporter)
+        if result and result.outcome == 'completed' and result.owed is not None:
+            reporter.run_finished(1, 1, result.owed)
+        return result
 
 
 def rollback(installation: Installation, *, force: bool = False, reporter: Reporter) -> None:

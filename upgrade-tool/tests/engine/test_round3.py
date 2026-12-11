@@ -1,0 +1,409 @@
+import os
+import sqlite3
+import subprocess
+import sys
+from contextlib import closing
+from pathlib import Path
+
+import pytest
+from driver import Reporter
+from test_datum_verification import apply_to
+
+from hermes_upgrade.engine import recovery, txn
+from hermes_upgrade.engine.api import Migration, Notice, Owed, ReadOnlyViewError, VerificationError
+from hermes_upgrade.engine.home import discover, readonly_views
+from hermes_upgrade.engine.journal import InstallationJournal
+from hermes_upgrade.engine.recovery import ChangedPathError
+from hermes_upgrade.engine.runner import recover, rollback, run
+from hermes_upgrade.lib import fsx
+
+
+def test_entries_and_locations(tmp_path):
+    p = tmp_path / "old"
+    p.mkdir()
+    (p / "data").touch()
+    (p / "alias").symlink_to("data")
+    (tmp_path / "dangling").symlink_to("absent")
+    (tmp_path / "loop").symlink_to("loop")
+    (tmp_path / "hard").hardlink_to(p / "data")
+    (tmp_path / "equal").touch()
+    with readonly_views(discover(tmp_path)) as (h,):
+        assert h.info("hard").ino == h.info("old/alias").ino != h.info("equal").ino
+        assert h.info("dangling", follow_symlinks=False).link_target == "absent"
+        assert h.info("dangling") is None
+        with pytest.raises(ValueError, match="loop"):
+            h.location("loop")
+        for bad in ["../out", ".upgrade/lock"]:
+            with pytest.raises(ValueError):
+                h.location(bad)
+        assert h.location() == str(tmp_path)
+        with pytest.raises(ReadOnlyViewError):
+            h.mkdir("x")
+    assert not (tmp_path / ".upgrade").exists()
+
+    def apply(c):
+        h = c.home
+        original = h.info("old/data")
+        h.move("old", "new")
+        assert h.info("new/alias") == original
+        assert h.location("new/alias") == str(tmp_path / "new/data")
+        h.writable("new/alias")
+        assert h.info("new/data").ino != original.ino
+        assert h.location("new/alias") == str(tmp_path / "new/data")
+        h.create("implicit/file")
+        assert h.info("implicit").kind == "dir" and h.info("implicit").ino is None
+        h.remove("hard")
+        assert h.info("hard") is None
+
+    apply_to(tmp_path, apply)
+
+
+def test_directory_create(tmp_path):
+    def apply(c):
+        h = c.home
+        h.mkdir("parents/empty", mode=0o750)
+        h.mkdir("parents/empty", exist_ok=True)
+        with pytest.raises(FileExistsError):
+            h.mkdir("parents/empty")
+        assert h.is_dir("parents/empty") and list(h.iterdir("parents/empty")) == []
+        h.create("parents/empty/payload")
+        h.move("parents/empty", "moved")
+        assert list(h.iterdir("moved")) == ["moved/payload"]
+        h.remove("moved/payload")
+
+    apply_to(tmp_path, apply)
+    assert (tmp_path / "moved").is_dir()
+    (tmp_path / "moved/unexpected").touch()
+    with pytest.raises(ChangedPathError):
+        rollback(discover(tmp_path), reporter=Reporter())
+    (tmp_path / "moved/unexpected").unlink()
+    rollback(discover(tmp_path), reporter=Reporter())
+    assert not (tmp_path / "moved").exists() and not (tmp_path / "parents").exists()
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_text_copy(tmp_path, encoding, newline):
+    src = tmp_path / "src"
+    src.write_bytes("\ufeffbad\r\njson\rx".encode())
+
+    def copy(c):
+        c.home.copy_text("src", "dst.json", encoding=encoding, newline=newline)
+
+    apply_to(tmp_path, copy)
+    assert (tmp_path / "dst.json").read_bytes() == (
+        ("\ufeff" if encoding == "utf-8" else "") + newline.join(["bad", "json", "x"])
+    ).encode()
+    with pytest.raises(FileExistsError):
+        apply_to(tmp_path, copy)
+    rollback(discover(tmp_path), reporter=Reporter())
+    for name in ["src", "dst.json"]:
+
+        def edit(c, name=name):
+            copy(c)
+            c.home.writable(name).write_bytes(b"changed")
+
+        with pytest.raises(VerificationError):
+            apply_to(tmp_path, edit)
+    src.write_bytes(b"\xff")
+    with pytest.raises(UnicodeDecodeError):
+        apply_to(tmp_path, copy)
+
+
+def test_notice_rows(tmp_path):
+    def rows(c):
+        with pytest.raises(ReadOnlyViewError):
+            c.owe("ignored", "ignored")
+        yield "row", c.root.id
+        yield "row", c.root.id
+
+    result = run(
+        discover(tmp_path),
+        [Migration("a", "b", notices=(Notice("n", "root", entries=rows),))],
+        reporter=Reporter(),
+        evidence=None,
+    )
+    assert result.owed == (Owed("a__b", "root", "row", "root"),)
+    with pytest.raises(ValueError):
+        run(
+            discover(tmp_path),
+            [Migration("b", "c", notices=(Notice("invalid", "root"),))],
+            reporter=Reporter(),
+            evidence=None,
+        )
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_mode_only_drift(tmp_path):
+    p = tmp_path / ".env"
+    p.touch(mode=0o644)
+    apply_to(tmp_path, lambda c: c.home.writable(".env").chmod(0o600))
+    assert p.stat().st_mode & 0o777 == 0o600
+    p.chmod(0o644)
+    with pytest.raises(ChangedPathError):
+        rollback(discover(tmp_path), reporter=Reporter())
+
+
+def test_fk_same_row_same_parent(tmp_path):
+    with closing(sqlite3.connect(tmp_path / "db", autocommit=True)) as db:
+        db.executescript(
+            "create table p(id primary key); create table c(a references p,b references p(id));"
+            "insert into c values(1,null)"
+        )
+
+    def reorder(c):
+        c.home.store("db").executescript(
+            "alter table c rename to old; "
+            "create table c(a,b,foreign key(b) references p, foreign key(a) references p(id)); "
+            "insert into c select * from old; drop table old"
+        )
+
+    apply_to(tmp_path, reorder)
+    with pytest.raises(VerificationError):
+        apply_to(tmp_path, lambda c: c.home.store("db").execute("update c set b=2"))
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_insecure_workspace(tmp_path):
+    work = tmp_path / ".upgrade"
+    work.mkdir()
+    work.chmod(0o755)
+    with pytest.raises(PermissionError, match="private"):
+        apply_to(tmp_path, lambda c: c.home.create("file"))
+    assert not list(work.iterdir())
+
+
+def bundle(c):
+    c.home.writable(".env").chmod(0o600)
+    c.home.mkdir("implicit/empty", mode=0o750)
+    c.home.copy_text("src", "implicit/empty/bad.json", encoding="utf-8-sig", newline="\n")
+    c.owe("row", "first add 7")
+
+
+def seed(root):
+    (root / ".env").write_bytes(b"sensitive-data")
+    (root / ".env").chmod(0o644)
+    (root / "src").write_bytes(b"bad\r\n")
+
+
+def invoke_crash(root, command, cut, when):
+    result = subprocess.run(
+        [sys.executable, __file__, root, command, str(cut), when], capture_output=True, text=True, timeout=15
+    )
+    assert result.returncode == 70, result.stderr
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("undo", [False, True])
+@pytest.mark.parametrize("cut", range(4))
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_rename_boundaries(tmp_path, undo, cut, when):
+    seed(tmp_path)
+    installation = discover(tmp_path)
+    if undo:
+        apply_to(tmp_path, bundle)
+    invoke_crash(tmp_path, "undo" if undo else "commit", cut, when)
+    reporter = Reporter()
+    result = recover(installation, reporter=reporter)
+    if not undo:
+        assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o600
+        assert (tmp_path / "implicit/empty").stat().st_mode & 0o777 == 0o750
+        assert (tmp_path / "implicit/empty/bad.json").read_bytes() == b"bad\n"
+        assert result.owed == (Owed("0.22.0__0.22.2", "root", "row", "first add 7"),)
+        assert reporter.events[-1][1][-1] == result.owed
+        rollback(installation, reporter=Reporter())
+    else:
+        assert result.owed == ()
+    assert (tmp_path / ".env").stat().st_mode & 0o777 == 0o644
+    assert not (tmp_path / "implicit").exists()
+    assert b"sensitive-data" not in (tmp_path / ".upgrade/journal.jsonl").read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_replay_rejects_staged_chmod(tmp_path):
+    seed(tmp_path)
+    invoke_crash(tmp_path, "commit", 0, "before")
+    op = InstallationJournal(tmp_path).records[-1]["data"]["operations"][0]
+    Path(op["stage"]).chmod(0o644)
+    with pytest.raises(txn.UpgradeError, match="staged content changed"):
+        recover(discover(tmp_path), reporter=Reporter())
+
+
+@pytest.mark.parametrize("abandon", [False, True])
+def test_owed_on_resume(tmp_path, abandon):
+    seed(tmp_path)
+    invoke_crash(tmp_path, "commit", 0, "after")
+    inst = discover(tmp_path)
+    reporter = Reporter()
+    if abandon:
+        assert recover(inst, rollback=True, reporter=reporter).owed == ()
+    result = run(inst, (), evidence=None, reporter=reporter)
+    assert result.owed == (() if abandon else (Owed("0.22.0__0.22.2", "root", "row", "first add 7"),))
+    assert reporter.events[-1][1][-1] == result.owed
+    assert run(inst, (), evidence=None, reporter=Reporter()).owed == ()
+
+
+def test_legacy_intent(tmp_path):
+    j = InstallationJournal(tmp_path)
+    j.append("old", "TXN_BEGIN", {"source": "a", "target": "b"})
+    j.append("old", "COMMIT_INTENT", {"operations": []})
+    assert recover(discover(tmp_path), reporter=Reporter()).owed is None
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+def test_copy_is_private_on_open(tmp_path, monkeypatch):
+    src = tmp_path / "secret"
+    src.touch(mode=0o600)
+    src.write_bytes(b"private")
+    dst = tmp_path / "copy"
+    seen = []
+    real = os.open
+
+    def opening(path, flags, *args, **kwargs):
+        fd = real(path, flags, *args, **kwargs)
+        if path == dst:
+            seen.append(os.fstat(fd).st_mode & 0o777)
+        return fd
+
+    monkeypatch.setattr(os, "open", opening)
+    old = os.umask(0)
+    try:
+        fsx.copy_file(src, dst)
+    finally:
+        os.umask(old)
+    assert seen == [0o600] and dst.read_bytes() == src.read_bytes()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permission bits")
+@pytest.mark.parametrize("slot", ["stage", "backup", "probe", "external"])
+def test_workspace_ancestors(tmp_path, slot):
+    root = tmp_path / "home"
+    root.mkdir()
+    if slot in ("stage", "backup", "external"):
+        seed(root)
+        if slot == "external":
+            (root / ".env").rename(tmp_path / "external")
+            (root / ".env").symlink_to(tmp_path / "external")
+        invoke_crash(root, "commit", 0, "after")
+        op = InstallationJournal(root).records[-1]["data"]["operations"][0]
+        broad = Path(op["base"] if slot == "external" else op[slot]).parent
+        if slot == "external":
+            broad = Path(op["base"])
+    else:
+        broad = root / ".upgrade/probe"
+        broad.parent.mkdir(mode=0o700)
+        broad.mkdir(mode=0o700)
+    broad.chmod(0o755)
+    with pytest.raises(PermissionError, match="private"):
+        recover(discover(root), reporter=Reporter())
+    assert broad.stat().st_mode & 0o777 == 0o755
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX symlinks and permissions")
+def test_readonly_location_and_denials(tmp_path):
+    root = tmp_path / "old"
+    home = root / "profiles/p"
+    home.mkdir(parents=True)
+    (root / "current").symlink_to("profiles/p")
+    (home / "outside").symlink_to(tmp_path / "external")
+    renamed = tmp_path / "new"
+    root.rename(renamed)
+    with readonly_views(discover(renamed)) as (h, profile):
+        assert h.location("current") == profile.location() == str(renamed / "profiles/p")
+        assert profile.location("outside/absent") == str(tmp_path / "external/absent")
+        info = profile.info()
+        assert info.uid == os.geteuid() and info.owned_by_effective_user is True
+        if os.geteuid() != 0:
+            inaccessible = renamed / "profiles/p"
+            inaccessible.chmod(0)
+            try:
+                with pytest.raises(PermissionError):
+                    profile.info("absent")
+            finally:
+                inaccessible.chmod(0o700)
+    assert not (renamed / ".upgrade").exists()
+
+
+def test_mkdir_collisions(tmp_path):
+    (tmp_path / "file").touch()
+    (tmp_path / "link").symlink_to("absent")
+
+    def apply(c):
+        for name in ("file", "link"):
+            with pytest.raises(FileExistsError):
+                c.home.mkdir(name, exist_ok=True)
+        with pytest.raises(NotADirectoryError):
+            c.home.mkdir("file/child")
+        c.home.mkdir("only")
+
+    apply_to(tmp_path, apply)
+    assert list((tmp_path / "only").iterdir()) == [] and not (tmp_path / "absent").exists()
+
+
+def test_text_verification_rederives_bytes(tmp_path):
+    (tmp_path / "src").write_bytes(b"bad\r")
+
+    def tamper(c):
+        c.home.copy_text("src", "dst.json", encoding="utf-8", newline="\n")
+        # Simulate stage damage, not a lawful request for a writable destination.
+        next((tmp_path / ".upgrade").glob("txn-*/stage/**/dst.json")).write_bytes(b"{}")
+
+    with pytest.raises(VerificationError, match="text transfer differs"):
+        apply_to(tmp_path, tamper)
+    assert not (tmp_path / "dst.json").exists()
+
+
+def test_notice_after_level_skip_and_preintent_abandon(tmp_path):
+    (tmp_path / "profiles/p").mkdir(parents=True)
+
+    def rows(c):
+        assert c.evidence.later_than(c.home.id, "db", c.target)
+        if c.home is not c.root and c.root.info("profiles/p") is not None:
+            yield "owner", "ambiguous row 7"
+
+    class Evidence:
+        def later_than(self, home, datum, target):
+            return True
+
+    step = txn.Step("s", "s", "each-home", lambda c: pytest.fail("not needed"), lambda c: None, datum="db")
+    migration = Migration("a", "b", (step,), notices=(Notice("n", "each-home", entries=rows),))
+    got = run(discover(tmp_path), [migration], reporter=Reporter(), evidence=Evidence())
+    assert got.owed == (Owed("a__b", "profile:p", "owner", "ambiguous row 7"),)
+    j = InstallationJournal(tmp_path)
+    j.append("aborted", "TXN_BEGIN", {"source": "b", "target": "c"})
+    assert recover(discover(tmp_path), reporter=Reporter()).owed == ()
+
+
+def test_legacy_directory_image(tmp_path):
+    p = tmp_path / "tree"
+    p.mkdir()
+    child = p / "file"
+    child.write_bytes(b"payload")
+    old = txn.stamp(p, modes=False)
+    assert txn.matches(p, old)
+    child.chmod(0o600)
+    assert txn.matches(p, old)
+    child.write_bytes(b"changed")
+    assert not txn.matches(p, old)
+
+
+if __name__ == "__main__":
+    root, command, cut, when = sys.argv[1:]
+    module = txn if command == "commit" else recovery
+    rename = module.replace
+    calls = 0
+
+    def interrupt(a, b):
+        global calls
+        if calls == int(cut) and when == "before":
+            os._exit(70)
+        rename(a, b)
+        if calls == int(cut) and when == "after":
+            os._exit(70)
+        calls += 1
+
+    module.replace = interrupt
+    if command == "commit":
+        apply_to(Path(root), bundle)
+    else:
+        rollback(discover(Path(root)), reporter=Reporter())

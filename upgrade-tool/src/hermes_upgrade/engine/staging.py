@@ -1,5 +1,7 @@
 """Ordered virtual filesystem edits. No migration writes an original."""
 
+import hashlib
+import os
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -9,7 +11,7 @@ from typing import Literal, NotRequired, TypedDict
 from hermes_upgrade.engine.api import UpgradeError, VerificationError
 from hermes_upgrade.engine.home import SIDECARS, Home, Installation
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.lib.fsx import copy_file, existing_parent, mkdir, same_filesystem
+from hermes_upgrade.lib.fsx import copy_file, existing_parent, private_directory, same_filesystem
 
 type Kind = Literal['REPLACE', 'CREATE', 'MOVE', 'DELETE']
 
@@ -18,6 +20,7 @@ class Image(TypedDict):
     size: int
     sha256: str
     kind: NotRequired[str]
+    mode: NotRequired[int]
 
 
 class Operation(TypedDict):
@@ -60,6 +63,12 @@ def origin(p: Path, ops: Sequence[Operation]) -> Path | None:
     return p
 
 
+def transform(raw: bytes, encoding: str, newline: str) -> bytes:
+    if encoding not in ('utf-8', 'utf-8-sig') or newline not in ('\n', '\r\n'):
+        raise ValueError('unsupported text transfer')
+    return raw.decode(encoding).replace('\r\n', '\n').replace('\r', '\n').replace('\n', newline).encode()
+
+
 class Overlay:
     def __init__(self, installation: Installation, journal: Journal, txn: str) -> None:
         self.work = installation.root / '.upgrade'
@@ -68,7 +77,10 @@ class Overlay:
         self.ops: list[Operation] = []
         # Physical pre-images, including files reached through an earlier overlay MOVE.
         self.stages: dict[Path, Path | None] = {}
+        self.directories: set[Path] = set()
         self.verbatim: set[Path] = set()
+        self.text_copies: dict[Path, tuple[Path, bytes, str, str]] = {}
+        self.replacements: dict[Path, Path] = {}
         self.stores: set[Path] = set()
         self.connections: dict[Path, sqlite3.Connection] = {}
 
@@ -120,7 +132,7 @@ class Overlay:
             if op['kind'] == 'MOVE' and p.is_relative_to(b := destination(op)):
                 p = a / p.relative_to(b)
             elif p.is_relative_to(a):
-                return False
+                return op['kind'] in ('CREATE', 'REPLACE') and (Path(op['stage']) / p.relative_to(a)).is_dir()
         return p.is_dir()
 
     def _exists(self, p: Path) -> bool:
@@ -141,6 +153,8 @@ class Overlay:
         slot = Path(label) / str(len(self.ops)) / rel
         op = Operation(kind=kind, path=str(p), home=home.id, rel=rel.as_posix(), base=str(base),
                        stage=str(base / 'stage' / slot), backup=str(base / 'backup' / slot), parents=[])
+        for slot_name in ('stage', 'backup'):
+            private_directory(Path(op[slot_name]).parent, create=False)
         if dst is not None:
             op['dst'] = str(dst)
         if kind in ('CREATE', 'MOVE'):
@@ -154,7 +168,7 @@ class Overlay:
         return op
 
     def stage(self, p: Path, home: Home, *, create: bool, store: bool = False,
-              copy_from: Path | None = None) -> Path:
+              copy_from: Path | None = None, directory_mode: int | None = None) -> Path:
         """Copy on first write; aliases of a real file return the same staged path."""
         q = self.lookup(p)
         exists = self._exists(p)
@@ -163,17 +177,28 @@ class Overlay:
         if not create and not exists:
             raise FileNotFoundError(p)
         if q is not None and q in self.stages:
+            if q.is_dir():
+                raise IsADirectoryError(p)
+            self.text_copies.pop(q, None)
             self.verbatim.discard(q)  # A further writable handle no longer promises a verbatim copy.
             return q
         op = self._op('REPLACE' if exists else 'CREATE', p, home)
         s = Path(op['stage'])
         kind = 'store' if store else 'copy' if exists else 'create'
+        if directory_mode is not None:
+            kind = 'directory'
+            self.directories.add(s)
         self.journal.append(self.txn, 'STAGED', dict(path=str(p), base=op['base'], stage=str(s), kind=kind))
-        mkdir(s.parent)
+        private_directory(s.parent)
         if exists:
             if q is None or not q.is_file():
                 raise IsADirectoryError(p)
             copy_file(q, s)
+            self.replacements[q] = s
+        elif directory_mode is not None:
+            s.mkdir(mode=directory_mode)
+            if os.name != 'nt':
+                s.chmod(directory_mode)
         elif copy_from is not None:
             copy_file(copy_from, s)
             self.verbatim.add(s)
@@ -191,6 +216,29 @@ class Overlay:
         if source is None or not source.is_file():
             raise FileNotFoundError(src)
         self.stage(dst, home, create=True, copy_from=source)
+
+    def copy_text(self, src: Path, dst: Path, home: Home, encoding: str, newline: str) -> None:
+        source = self.lookup(src)
+        if source is None:
+            raise FileNotFoundError(src)
+        raw = source.read_bytes()
+        data = transform(raw, encoding, newline)
+        stage = self.stage(dst, home, create=True)
+        stage.write_bytes(data)
+        self.text_copies[stage] = (source, hashlib.sha256(raw).digest(), encoding, newline)
+
+    def text_verified(self, stage: Path) -> bool:
+        if stage not in self.text_copies:
+            return False
+        source, digest, encoding, newline = self.text_copies[stage]
+        # A later edit (including through a moved alias) lives in its own stage.
+        source = self.replacements.get(source, source)
+        raw = source.read_bytes()
+        if hashlib.sha256(raw).digest() != digest:
+            return False
+        if stage.read_bytes() != transform(raw, encoding, newline):
+            raise VerificationError(f'text transfer differs from source: {stage.name}')
+        return True
 
     def remove(self, p: Path, home: Home) -> None:
         """Hide an entry now; preserve the original until commit."""

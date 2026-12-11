@@ -6,12 +6,12 @@ from pathlib import Path
 from typing import Literal, TypedDict
 from uuid import uuid4
 
-from hermes_upgrade.engine.api import UpgradeError
+from hermes_upgrade.engine.api import Owed, UpgradeError
 from hermes_upgrade.engine.home import Installation
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.engine.staging import Image, Operation, destination, origin
-from hermes_upgrade.engine.txn import cleanup_stage, complete, present, stamp
-from hermes_upgrade.lib.fsx import fsync_dir, remove_tree, replace
+from hermes_upgrade.engine.txn import cleanup_stage, complete, matches, present, stamp
+from hermes_upgrade.lib.fsx import fsync_dir, private_directory, remove_tree, replace
 
 type Outcome = Literal['rolled-back', 'completed']
 
@@ -40,6 +40,7 @@ class History:
     def __init__(self, journal: Journal) -> None:
         self.begin: dict[str, Begin] = {}
         self.intents: dict[str, list[Operation]] = {}
+        self.owed: dict[str, tuple[Owed, ...] | None] = {}
         self.done: dict[str, set[int]] = {}
         self.active: list[str] = []
         self.written: dict[str, Image | None] = {}
@@ -54,6 +55,7 @@ class History:
                     self.pending = t
                 case 'COMMIT_INTENT':
                     self.intents[t] = d['operations']
+                    self.owed[t] = tuple(Owed(**o) for o in d['owed']) if 'owed' in d else None
                 case 'OP_DONE':
                     self.done.setdefault(t, set()).add(d['index'])
                 case 'TXN_COMMITTED':
@@ -105,6 +107,8 @@ def maintain(installation: Installation, journal: Journal) -> None:
 def inverse(op: Operation) -> None:
     """Idempotently undo an applied or half-applied operation; consume retained pre-images last."""
     path, backup, stage = Path(op['path']), Path(op['backup']), Path(op['stage'])
+    private_directory(backup.parent, create=False)
+    private_directory(stage.parent)
     kind = op['kind']
     targets = [path, destination(op)] if kind == 'MOVE' else [path]
     for target in targets:
@@ -128,6 +132,8 @@ def inverse(op: Operation) -> None:
             replace(path, stage)
         replace(backup, path)
     elif (kind == 'CREATE' or op.get('pruned')) and present(path) and not present(stage):
+        if op.get('image', {}).get('kind') == 'dir' and any(path.iterdir()):
+            raise ChangedPathError(f'unexpected entries in created directory: {path}')
         replace(path, stage)
     for name in op['parents']:
         directory = Path(name)
@@ -172,14 +178,14 @@ def start_undo(journal: Journal, ops: Sequence[Operation], partial: str | None, 
 
 
 def recover_locked(installation: Installation, journal: Journal,
-                   rollback: bool) -> tuple[str, str, Outcome] | None:
+                   rollback: bool) -> tuple[str, str, Outcome, tuple[Owed, ...] | None] | None:
     """Restore the appropriate side of the commit point under the installation lock."""
     h = History(journal)
-    result: tuple[str, str, Outcome] | None = None
+    result = None
     if h.undo:
         _, plan = h.undo
         finish_undo(journal, h)
-        result = plan['source'], plan['target'], 'rolled-back'
+        result = plan['source'], plan['target'], 'rolled-back', ()
     elif h.pending:
         txn = h.pending
         source, target = h.begin[txn]['source'], h.begin[txn]['target']
@@ -194,7 +200,7 @@ def recover_locked(installation: Installation, journal: Journal,
         else:
             complete(journal, txn, h.intents[txn], h.done.get(txn, ()), h.written)
             outcome = 'completed'
-        result = source, target, outcome
+        result = source, target, outcome, h.owed[txn] if outcome == 'completed' else ()
     maintain(installation, journal)
     return result
 
@@ -206,7 +212,7 @@ def rollback_locked(journal: Journal, force: bool) -> None:
         return
     if not force:
         for p, expected in h.written.items():
-            if stamp(Path(p)) != expected:
+            if not matches(Path(p), expected):
                 raise ChangedPathError(f'path changed since upgrade: {p}')
     start_undo(journal, h.baseline_ops(), None, h.begin[h.active[0]]['source'],
                h.begin[h.active[-1]]['target'], force=force)

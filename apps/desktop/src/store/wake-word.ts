@@ -59,7 +59,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
   try {
     clientCapture = await startClientWakeCapture({
       frameLength: result.frame_length,
-      request: gatewayRequester,
+      request: wakeRequester,
       // The continuous PCM chain can die after arming (dead track, stalled
       // graph, sustained silence, refused feeds — #119089). A "listening" ear
       // that can never fire is worse than an honest off state, so mirror the
@@ -75,7 +75,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
         })
 
         // Best-effort: release server lease if client mic failed.
-        void gatewayRequester('wake.stop', {}).catch(() => undefined)
+        void wakeRequester('wake.stop', {}).catch(() => undefined)
       }
     })
   } catch (error) {
@@ -89,7 +89,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
 
     // Best-effort: release server lease if client mic failed.
     try {
-      await gatewayRequester('wake.stop', {})
+      await wakeRequester('wake.stop', {})
     } catch {
       // ignore
     }
@@ -167,6 +167,13 @@ const gatewayRequester: WakeRequester = async <T>(method: string, params: Record
     : gateway.request<T>(method, params)
 }
 
+/** Every wake RPC of one arm rides ONE socket. The backend leases the listener to the transport
+ *  that called `wake.start` and refuses `wake.feed`/`stop`/`resume` from any other (`not_owner`).
+ *  A window with a named agent on screen holds two sockets to that agent, so the boot arm (the
+ *  chat controller's requester) and a feed over `$gateway` landed on different ones: a deaf ear
+ *  that no toggle could re-arm ("another surface owns the listener"). */
+let wakeRequester: WakeRequester = gatewayRequester
+
 // Friendly text for the gateway's wake refusal codes (mirrors the TUI's
 // START_REASON_TEXT). Unknown codes fall through raw so new server-side
 // codes stay visible instead of silently disappearing.
@@ -188,6 +195,12 @@ const noticeFrom = (result: { hint?: string; reason?: string | null } | null | u
   const reason = result?.reason?.trim()
 
   return reason ? (REASON_TEXT[reason] ?? reason) : ''
+}
+
+/** Why a wake word that config has on is not listening (mic refused or missing, engine
+ *  unavailable, another surface owns the mic); '' while it listens, arms, or is simply off. */
+export function wakeWordProblem(state: WakeWordState): string {
+  return state.enabled && !state.listening && !state.pending ? state.notice : ''
 }
 
 /** Sync the atom from a `wake.status` payload (mount / gateway-ready). */
@@ -266,6 +279,8 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  * hidden default.
  */
 export async function armWakeWord(request: WakeRequester = gatewayRequester): Promise<void> {
+  wakeRequester = request
+
   try {
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
@@ -303,7 +318,8 @@ export async function armWakeWord(request: WakeRequester = gatewayRequester): Pr
 }
 
 /** The composer button's click handler: stop when listening, start otherwise. */
-export async function toggleWakeWord(request: WakeRequester = gatewayRequester): Promise<void> {
+export async function toggleWakeWord(request: WakeRequester = wakeRequester): Promise<void> {
+  wakeRequester = request
   const state = $wakeWord.get()
 
   if (state.pending) {
@@ -344,6 +360,11 @@ export async function toggleWakeWord(request: WakeRequester = gatewayRequester):
   }
 }
 
+/** Free the mic for a voice conversation, on the socket that holds the listener's lease. */
+export async function pauseWakeWord(): Promise<void> {
+  await wakeRequester('wake.pause', {})
+}
+
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 /**
@@ -356,7 +377,9 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  * of spaced retries to ride out mic-release latency. Never passes `persist` —
  * this is a passive path and must not flip config.
  */
-export async function resumeWakeAfterVoice(request: WakeRequester = gatewayRequester): Promise<void> {
+export async function resumeWakeAfterVoice(request: WakeRequester = wakeRequester): Promise<void> {
+  wakeRequester = request
+
   try {
     await request('wake.resume', {})
   } catch {
@@ -421,5 +444,6 @@ export async function resumeWakeAfterVoice(request: WakeRequester = gatewayReque
 /** Test-only reset. */
 export function resetWakeWordState(): void {
   stopClientCapture()
+  wakeRequester = gatewayRequester
   $wakeWord.set(INITIAL_WAKE_WORD_STATE)
 }

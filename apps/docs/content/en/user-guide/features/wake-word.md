@@ -247,7 +247,9 @@ agent can set its own phrase — "hey \<agent\>" for every agent you run.
 
 With the sherpa engine, ONE listener can wake ANY agent. Every agent
 whose config has `wake_word.enabled: true` is enrolled automatically; its
-phrase defaults to `hey <profile name>` when unset. Say an agent's phrase
+phrase defaults to `hey <profile name>` when unset (`hey hermes` for the
+default agent). The phrases route the same whichever agent is on screen
+when the listener arms. Say an agent's phrase
 and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 

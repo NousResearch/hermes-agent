@@ -197,10 +197,16 @@ def _active_profile_name() -> str:
     return "default"
 
 
+def _profile_wake_phrase(name: str, wake_cfg: dict[str, Any]) -> str:
+    """An agent's wake phrase: its configured ``wake_word.phrase``, else ``"hey hermes"`` for the default
+    agent (the one Desktop shows as Hermes) and ``"hey <name>"`` for a named agent."""
+    return str(wake_cfg.get("phrase") or ("hey hermes" if name == "default" else f"hey {name}")).strip()
+
+
 def enrolled_profile_phrases() -> dict[str, str]:
     """Map ``profile name -> wake phrase`` for every wake-enabled profile, reading each profile's own
-    ``config.yaml`` raw (``load_config()`` targets only the ACTIVE profile). Phrase defaults to
-    ``"hey <profile>"``; the sherpa engine listens for all and routes to the match. Unreadable → skipped."""
+    ``config.yaml`` raw (``load_config()`` targets only the ACTIVE profile, and its merged defaults would
+    give every agent "hey hermes"). The sherpa engine listens for all and routes to the match. Unreadable → skipped."""
     phrases: dict[str, str] = {}
     with suppress(Exception):
         from hermes_cli.config import read_user_config_raw
@@ -210,10 +216,26 @@ def enrolled_profile_phrases() -> dict[str, str]:
             with suppress(Exception):
                 wc = read_user_config_raw(Path(get_profile_dir(name)) / "config.yaml").get("wake_word") or {}
                 if isinstance(wc, dict) and wc.get("enabled"):
-                    phrase = str(wc.get("phrase") or f"hey {name}").strip()
+                    phrase = _profile_wake_phrase(name, wc)
                     if phrase:
                         phrases[name] = phrase
     return phrases
+
+
+def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
+    """``phrase -> profile`` the listener spots (sherpa). With profile routing every wake-enabled agent
+    answers to its own phrase, wherever the listener was armed: Desktop arms one listener under whichever
+    agent is on screen, and "hey hermes" must still reach Hermes. The listener's configured phrase stays
+    its own agent's only where no enrolled agent claims it."""
+    own = _active_profile_name()
+    phrase = str(_get(cfg, "phrase") or "hey hermes").strip()
+    if not bool(cfg.get("profile_routing", True)):
+        return {phrase: own}
+    routes: dict[str, str] = {}
+    for prof, p in enrolled_profile_phrases().items():
+        routes.setdefault(p, prof)
+    routes.setdefault(phrase, own)
+    return routes
 
 
 # ── Audio capture (lazy — never import sounddevice at module load) ──

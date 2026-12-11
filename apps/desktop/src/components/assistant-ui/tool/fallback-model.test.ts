@@ -53,16 +53,20 @@ describe('buildToolView image handling', () => {
 
   it('refuses UNC and remote-host file:// image paths in tool results', () => {
     expect(
-      buildToolView(part({ result: { screenshot_path: '\\\\attacker.example\\share\\shot.png' }, toolName: 'browser_exec' }), '')
-        .imageUrl
+      buildToolView(
+        part({ result: { screenshot_path: '\\\\attacker.example\\share\\shot.png' }, toolName: 'browser_exec' }),
+        ''
+      ).imageUrl
     ).toBe('')
     expect(
-      buildToolView(part({ result: { screenshot_path: 'file://attacker.example/share/shot.png' }, toolName: 'browser_exec' }), '')
-        .imageUrl
+      buildToolView(
+        part({ result: { screenshot_path: 'file://attacker.example/share/shot.png' }, toolName: 'browser_exec' }),
+        ''
+      ).imageUrl
     ).toBe('')
-    expect(
-      buildToolView(part({ result: { image_path: '/\\attacker.example\\share\\shot.png' } }), '').imageUrl
-    ).toBe('')
+    expect(buildToolView(part({ result: { image_path: '/\\attacker.example\\share\\shot.png' } }), '').imageUrl).toBe(
+      ''
+    )
   })
 })
 
@@ -133,7 +137,10 @@ describe('buildToolView error confidence', () => {
         },
         'notice'
       ],
-      [{ toolName: 'skill_manage', result: { success: false, error: "batch aborted, ROLLBACK FAILED for 'demo'" } }, 'error'],
+      [
+        { toolName: 'skill_manage', result: { success: false, error: "batch aborted, ROLLBACK FAILED for 'demo'" } },
+        'error'
+      ],
       [{ result: { success: false, result: { output: { error: { message: 'Connection refused' } } } } }, 'error']
     ]
 

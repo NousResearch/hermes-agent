@@ -147,6 +147,12 @@ jobs:
       HERMES_E2E_WORKROOT: ${{ github.workspace }}\..\hermes-desktop-gui-e2e
 
     steps:
+      # The leg's own timers (--budget) must fire before the job timeout, and setup runs on the
+      # job's clock first: the leg gets what is left, less 3 min for the evidence upload.
+      - name: Start the leg's job clock
+        shell: bash
+        run: echo "LEG_JOB_DEADLINE=$(( $(date +%s) + ${{ inputs.timeout-minutes }} * 60 - 180 ))" >> "$GITHUB_ENV"
+
       # Full history: the driver bare-clones this checkout as the repo the
       # installer/updater talk to, and both OLD and HEAD must be reachable
       # in that clone. A shallow checkout cannot serve either need.
@@ -275,7 +281,7 @@ jobs:
             $ahkZipUrl = ([System.Uri](Join-Path $shared 'AutoHotkey_2.0.19.zip')).AbsoluteUri
           }
           $shortcuts = @([Environment]::GetFolderPath('Programs'), [Environment]::GetFolderPath('Desktop')) | ForEach-Object { Join-Path $_ 'Hermes.lnk' }
-          python tests\install\e2e-assets\leg_retry.py --pass-timeout 1500 --budget 2400 --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
+          python tests\install\e2e-assets\leg_retry.py --pass-timeout 1500 --budget 2400 --job-deadline $env:LEG_JOB_DEADLINE --archive "$work=$work-attempt-1" --gateway-home (Join-Path $work 'hermes-home') `
             --absent $shortcuts[0] --absent $shortcuts[1] --user-env Path `
             --phase stage --phase install --phase update --phase verify-stamp -- `
             powershell -NoProfile -ExecutionPolicy Bypass -File tests\install\windows-e2e.ps1 -Phase '{phase}' -InstallMethod $env:INSTALL_METHOD -Route $env:UPDATE_METHOD -InstallRef $env:INSTALL_REF -UpdateRef $env:UPDATE_REF -SetupExeUrl $setupExeUrl -AhkZipUrl $ahkZipUrl

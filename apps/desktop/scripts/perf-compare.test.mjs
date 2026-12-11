@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { compareRuns, isHotPerfPath, matchHotPerfPaths, renderMarkdownReport } from './perf/compare.mjs'
+import { compareRuns, isHotPerfPath, matchHotPerfPaths, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
 
 describe('desktop perf same-VM comparator', () => {
   it('flags the #165125 multitab regression (13.3ms / 1 slow -> 39.9ms / 133 slow)', () => {
@@ -111,5 +111,35 @@ describe('desktop perf same-VM comparator', () => {
     ])
     expect(isHotPerfPath('apps/desktop/src/app/settings/settings-home.tsx')).toBe(false)
     expect(isHotPerfPath('apps/desktop/src/app/settings/global-overviews.css')).toBe(true)
+  })
+
+  it('handles boolean flags placed before positional paths without consuming them', () => {
+    const parsed = parseCliArgs(['--markdown', '--fail-on-regression', 'base.json', 'head.json', '--base-label', 'abc'])
+
+    expect(parsed.flags.markdown).toBe(true)
+    expect(parsed.flags['fail-on-regression']).toBe(true)
+    expect(parsed.flags['base-label']).toBe('abc')
+    expect(parsed.positional).toEqual(['base.json', 'head.json'])
+  })
+
+  it('warns on empty overlap and skips non-finite metric values', () => {
+    const empty = compareRuns(
+      { results: [{ metrics: { frame_p95_ms: 12 }, name: 'stream' }] },
+      { results: [{ metrics: { frame_p95_ms: 14 }, name: 'multitab' }] }
+    )
+
+    expect(empty.scenarios).toEqual([])
+    expect(empty.unmatched).toEqual(['stream', 'multitab'])
+    const emptyMd = renderMarkdownReport(empty)
+    expect(emptyMd).toContain('No Matching Scenarios')
+    expect(emptyMd).not.toContain('No Regressions')
+    expect(emptyMd).toContain('`stream`')
+
+    const nonFinite = compareRuns(
+      { results: [{ metrics: { a: Number.NaN, b: Number.POSITIVE_INFINITY, c: 10 }, name: 'keystroke' }] },
+      { results: [{ metrics: { a: 5, b: 5, c: 11 }, name: 'keystroke' }] }
+    )
+
+    expect(nonFinite.scenarios[0].rows.map(r => r.metric)).toEqual(['c'])
   })
 })

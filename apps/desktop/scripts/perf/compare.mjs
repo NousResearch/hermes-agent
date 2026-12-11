@@ -9,6 +9,7 @@
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
 
 import { isMain } from '../utils.mjs'
 
@@ -82,13 +83,22 @@ function classifyMetricDelta(metric, base, head) {
  */
 export function compareRuns(baseReport, headReport) {
   const baseByName = new Map((baseReport?.results ?? []).map(r => [r.name, r]))
+  const headNames = new Set((headReport?.results ?? []).map(r => r.name))
   const scenarios = []
+  const unmatched = []
   let regressed = false
+
+  for (const baseEntry of baseReport?.results ?? []) {
+    if (!headNames.has(baseEntry.name)) {
+      unmatched.push(baseEntry.name)
+    }
+  }
 
   for (const headEntry of headReport?.results ?? []) {
     const baseEntry = baseByName.get(headEntry.name)
 
     if (!baseEntry) {
+      unmatched.push(headEntry.name)
       continue
     }
 
@@ -98,7 +108,7 @@ export function compareRuns(baseReport, headReport) {
     for (const [metric, headVal] of Object.entries(headEntry.metrics ?? {})) {
       const baseVal = baseEntry.metrics?.[metric]
 
-      if (typeof headVal !== 'number' || typeof baseVal !== 'number') {
+      if (!Number.isFinite(headVal) || !Number.isFinite(baseVal)) {
         continue
       }
 
@@ -118,7 +128,7 @@ export function compareRuns(baseReport, headReport) {
     scenarios.push({ name: headEntry.name, regressed: scenarioRegressed, rows })
   }
 
-  return { regressed, scenarios }
+  return { regressed, scenarios, unmatched }
 }
 
 export function renderMarkdownReport(comparison, options = {}) {
@@ -126,30 +136,40 @@ export function renderMarkdownReport(comparison, options = {}) {
   const headLabel = options.headLabel ?? 'head'
   const runUrl = options.runUrl ?? ''
   const marker = '<!-- desktop-perf-report -->'
-  const headline = comparison.regressed
-    ? '### ⚠️ Desktop Perf Check — Regression Detected'
-    : '### ✅ Desktop Perf Check — No Regressions'
+  const emptyComparison = comparison.scenarios.length === 0
+  const headline = emptyComparison
+    ? '### ⚠️ Desktop Perf Check — No Matching Scenarios'
+    : comparison.regressed
+      ? '### ⚠️ Desktop Perf Check — Regression Detected'
+      : '### ✅ Desktop Perf Check — No Regressions'
 
   const lines = [
     marker,
     headline,
     '',
-    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, median of runs). Advisory only — does not block merge.`,
-    '',
-    '| Scenario | Metric | Base | Head | Delta | Status |',
-    '|---|---|---:|---:|---:|---|'
+    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, median of runs). Advisory only — does not block merge.`
   ]
 
-  for (const scenario of comparison.scenarios) {
-    for (const row of scenario.rows) {
-      const sign = row.delta > 0 ? '+' : ''
-      const pct = row.deltaPct === null ? '' : ` (${row.deltaPct > 0 ? '+' : ''}${row.deltaPct}%)`
-      const badge =
-        row.status === 'REGRESSED' ? '⚠️ **REGRESSED**' : row.status === 'improved' ? '🟢 improved' : 'ok'
-      lines.push(
-        `| \`${scenario.name}\` | \`${row.metric}\` | ${row.base} | ${row.head} | ${sign}${row.delta}${pct} | ${badge} |`
-      )
+  if (emptyComparison) {
+    lines.push('', 'No overlapping scenarios were found between base and head reports.')
+  } else {
+    lines.push('', '| Scenario | Metric | Base | Head | Delta | Status |', '|---|---|---:|---:|---:|---|')
+
+    for (const scenario of comparison.scenarios) {
+      for (const row of scenario.rows) {
+        const sign = row.delta > 0 ? '+' : ''
+        const pct = row.deltaPct === null ? '' : ` (${row.deltaPct > 0 ? '+' : ''}${row.deltaPct}%)`
+        const badge =
+          row.status === 'REGRESSED' ? '⚠️ **REGRESSED**' : row.status === 'improved' ? '🟢 improved' : 'ok'
+        lines.push(
+          `| \`${scenario.name}\` | \`${row.metric}\` | ${row.base} | ${row.head} | ${sign}${row.delta}${pct} | ${badge} |`
+        )
+      }
     }
+  }
+
+  if (comparison.unmatched?.length) {
+    lines.push('', `Unmatched scenarios skipped: ${comparison.unmatched.map(name => `\`${name}\``).join(', ')}`)
   }
 
   if (runUrl) {
@@ -159,31 +179,22 @@ export function renderMarkdownReport(comparison, options = {}) {
   return `${lines.join('\n')}\n`
 }
 
-function parseCliArgs(argv) {
-  const positional = []
-  const flags = {}
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i]
-
-    if (arg.startsWith('--')) {
-      const [key, inlineVal] = arg.slice(2).split(/=(.*)/s)
-      const next = argv[i + 1]
-
-      if (inlineVal !== undefined) {
-        flags[key] = inlineVal
-      } else if (next === undefined || next.startsWith('--')) {
-        flags[key] = true
-      } else {
-        flags[key] = next
-        i += 1
-      }
-    } else {
-      positional.push(arg)
+export function parseCliArgs(argv) {
+  const { positionals, values } = parseArgs({
+    allowPositionals: true,
+    args: argv,
+    options: {
+      'base-label': { type: 'string' },
+      'detect-hot': { default: false, type: 'boolean' },
+      'fail-on-regression': { default: false, type: 'boolean' },
+      'head-label': { type: 'string' },
+      markdown: { default: false, type: 'boolean' },
+      out: { type: 'string' },
+      'run-url': { type: 'string' }
     }
-  }
+  })
 
-  return { flags, positional }
+  return { flags: values, positional: positionals }
 }
 
 function runCli() {
@@ -207,16 +218,21 @@ function runCli() {
   const headReport = JSON.parse(readFileSync(resolve(headPath), 'utf8'))
   const comparison = compareRuns(baseReport, headReport)
   const markdown = renderMarkdownReport(comparison, {
-    baseLabel: typeof flags['base-label'] === 'string' ? flags['base-label'] : 'base',
-    headLabel: typeof flags['head-label'] === 'string' ? flags['head-label'] : 'head',
-    runUrl: typeof flags['run-url'] === 'string' ? flags['run-url'] : ''
+    baseLabel: flags['base-label'] ?? 'base',
+    headLabel: flags['head-label'] ?? 'head',
+    runUrl: flags['run-url'] ?? ''
   })
 
-  if (typeof flags.out === 'string') {
+  if (flags.out) {
     writeFileSync(resolve(flags.out), flags.markdown ? markdown : `${JSON.stringify(comparison, null, 2)}\n`)
   }
 
   console.log(flags.markdown ? markdown : JSON.stringify(comparison, null, 2))
+
+  if (comparison.scenarios.length === 0) {
+    console.error('no overlapping scenarios between base and head reports')
+    process.exit(2)
+  }
 
   if (flags['fail-on-regression'] && comparison.regressed) {
     process.exit(1)

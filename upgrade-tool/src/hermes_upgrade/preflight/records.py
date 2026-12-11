@@ -9,15 +9,13 @@ import json
 import math
 import os
 import re
-import sqlite3
 import time
-from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from hermes_upgrade.engine.home import Installation
-from hermes_upgrade.preflight import process
+from hermes_upgrade.preflight import ledger, process
 
 
 def _number(value: object) -> float:
@@ -105,16 +103,8 @@ def _update(path: Path, text: str) -> bool:
     return _owner(pid, ct=ct, before=started, tolerance=2)
 
 
-def _executions(path: Path) -> bool:
-    for suffix in ("-wal", "-journal"):
-        sidecar = Path(str(path.resolve(strict=True)) + suffix)
-        try:
-            size = sidecar.stat().st_size
-        except FileNotFoundError:
-            continue
-        if size:
-            raise ValueError("execution ledger has uncheckpointed data")
-    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as conn:
+def _executions(path: Path, installation: Installation) -> bool:
+    with ledger.reader(path, installation) as conn:
         conn.execute("PRAGMA trusted_schema=OFF")
         if path.name == "state.db":
             schema = conn.execute("SELECT type FROM sqlite_master WHERE name='gateway_heartbeats'").fetchone()
@@ -166,7 +156,7 @@ def active(path: Path, installation: Installation) -> bool:
             return False
         raise ValueError(f"control endpoint {target} may still be serving")
     if name in {"executions.db", "state.db"}:
-        return _executions(path)
+        return _executions(path, installation)
     if name == "dashboard_clients.heartbeat":
         from ruamel.yaml import YAMLError
 

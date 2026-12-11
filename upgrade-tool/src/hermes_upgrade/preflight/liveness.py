@@ -25,7 +25,7 @@ from fnmatch import fnmatchcase
 from pathlib import Path
 
 from hermes_upgrade.engine.home import Installation
-from hermes_upgrade.preflight import locks, records
+from hermes_upgrade.preflight import locks, records, stores
 from hermes_upgrade.preflight.problem import Problem
 
 _RECORDS = (
@@ -33,7 +33,6 @@ _RECORDS = (
     "gateway_state.json",
     "runtime/active_sessions.json",
     "processes.json",
-    "state.db",
     "state/gateway.lifecycle.json",
     "state/gateway.heartbeat",
     "state/dashboard_clients.heartbeat",
@@ -186,7 +185,12 @@ def check(installation: Installation) -> list[Problem]:
                 candidates.add((path, False))
     except OSError as exc:
         results.append(_unknown(directory, exc))
+    ledgers = {home.path / rel for home in installation.homes for rel in ('state.db', 'cron/executions.db')}
     for path, lock in sorted(candidates):
-        if problem := _inspect(path, lock, installation):
+        if path not in ledgers and (problem := _inspect(path, lock, installation)):
+            results.append(problem)
+    for path, problems in stores.scan(installation):
+        results.extend(problems)
+        if not problems and path in ledgers and (problem := _inspect(path, False, installation)):
             results.append(problem)
     return results

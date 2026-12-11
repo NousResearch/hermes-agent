@@ -510,7 +510,7 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/read_extract.py",
+    "path": "tools/builtin/files/extract.py",
     "symbol": "_pdf_page_texts",
     "kind": "bare_which"
   },
@@ -611,7 +611,7 @@
   },
   {
     "path": "tools/file_operations_lint.py",
-    "symbol": "LintMixin._run_managed_node_linter",
+    "symbol": "Linter._run_managed_node_linter",
     "kind": "bare_which"
   },
   {

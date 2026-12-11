@@ -35,6 +35,14 @@ Two things are deliberately NOT failed on:
   ``logs/`` is (never walked here): a gateway serving every profile appends to a
   profile's ``agent.log`` whenever it logs for that profile, inside the verified
   window or not, so it is advisory.
+* Rotated ``backups/config/config.yaml.good.<YYYYMMDD-HHMMSS>`` snapshots under
+  a profile: ``hermes_cli.config_backups.backup_config`` keeps only the newest
+  ``DEFAULT_KEEP`` copies per reason, so legitimate config saves and migrations
+  during an upgrade prune older ``.good.*`` copies. Such a deletion is tolerated
+  only when the same directory retains at least ``DEFAULT_KEEP`` strictly newer
+  non-empty regular ``.good.*`` copies including a newly added one; losing all
+  backups, pruning below the cap, modifying a backup, or deleting any other file
+  under ``backups/`` still fails.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
@@ -56,6 +64,7 @@ import ast
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
@@ -68,6 +77,9 @@ SKILLS_ROOT = "skills"
 SKILL_ARCHIVE = ".archive"
 CACHE_DIR = "cache"
 LOGS_DIR = "logs"
+BACKUPS_DIR = "backups"
+CONFIG_BACKUPS_SUBDIR = "config"
+_GOOD_CONFIG_BACKUP_RE = re.compile(r"^config\.yaml\.good\.(\d{8}-\d{6})$")
 # hermes_cli.backup._KEPT_CACHE_SUBDIRS: durable artifacts nothing can rebuild.
 KEPT_PROFILE_CACHE_SUBDIRS = frozenset({
     "images", "audio", "videos", "documents", "screenshots", "citations", "generated"})
@@ -89,6 +101,7 @@ ADVISORY_ROOTS = (SKILLS_ROOT,)
 # var cannot drift out of this set; unreadable source retires nothing, which
 # keeps every .env change fatal.
 MIGRATION_SOURCE = Path(__file__).resolve().parents[3] / "hermes_cli" / "config_migrations.py"
+CONFIG_BACKUPS_SOURCE = Path(__file__).resolve().parents[3] / "hermes_cli" / "config_backups.py"
 EMPTY_VALUE_DIGEST = hashlib.sha256(b"").hexdigest()[:12]
 # state.db tables whose row counts stand in for "the user's data is still here".
 # Counting rows rather than hashing bytes: a live SQLite file changes for
@@ -292,6 +305,95 @@ def retired_env_clear(rel: str, pair: dict, retired: frozenset[str] | None = Non
     if any(after_keys.get(key) != EMPTY_VALUE_DIGEST for key in diff["keys_changed"]):
         return []
     return diff["keys_changed"]
+
+
+def _const_positive_int(node: ast.AST | None) -> int | None:
+    if isinstance(node, ast.Constant) and type(node.value) is int and node.value >= 1:
+        return node.value
+    return None
+
+
+def config_backup_keep(source: Path | None = None) -> int | None:
+    """Retention cap (``DEFAULT_KEEP``) from ``hermes_cli/config_backups.py``.
+
+    Unreadable or unparseable source returns ``None``, keeping every deleted
+    config backup fatal.
+    """
+    path = CONFIG_BACKUPS_SOURCE if source is None else source
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    except (OSError, SyntaxError, UnicodeError):
+        return None
+    keep: int | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "DEFAULT_KEEP" for t in targets):
+            keep = _const_positive_int(node.value)
+    return keep
+
+
+def _good_config_backup(rel: str) -> tuple[str, str] | None:
+    parts = rel.split("/")
+    is_profile_backup = (
+        len(parts) == 5
+        and parts[0] == PROFILES_DIR
+        and bool(parts[1])
+        and parts[2] == BACKUPS_DIR
+        and parts[3] == CONFIG_BACKUPS_SUBDIR
+    )
+    is_root_backup = (
+        len(parts) == 3
+        and parts[0] == BACKUPS_DIR
+        and parts[1] == CONFIG_BACKUPS_SUBDIR
+    )
+    if not (is_profile_backup or is_root_backup):
+        return None
+    match = _GOOD_CONFIG_BACKUP_RE.match(parts[-1])
+    if match is None:
+        return None
+    return "/".join(parts[:-1]), match.group(1)
+
+
+def _rotated_config_backups(
+    deleted: list[str],
+    before: dict[str, dict],
+    after: dict[str, dict],
+    added: list[str],
+    *,
+    keep: int | None = None,
+) -> set[str]:
+    cap = config_backup_keep() if keep is None else keep
+    if cap is None or cap < 1:
+        return set()
+    added_set = set(added)
+    after_by_dir: dict[str, list[tuple[str, str]]] = {}
+    for rel, record in after.items():
+        if record.get("kind") != "file" or record.get("size", 0) <= 0:
+            continue
+        parsed = _good_config_backup(rel)
+        if parsed is not None:
+            after_by_dir.setdefault(parsed[0], []).append((rel, parsed[1]))
+    rotated: set[str] = set()
+    for rel in deleted:
+        if before.get(rel, {}).get("kind") != "file":
+            continue
+        parsed = _good_config_backup(rel)
+        if parsed is None:
+            continue
+        backup_dir, stamp = parsed
+        surviving = after_by_dir.get(backup_dir, ())
+        if len(surviving) < cap:
+            continue
+        if not all(after_stamp > stamp for _, after_stamp in surviving):
+            continue
+        if any(after_rel in added_set for after_rel, _ in surviving):
+            rotated.add(rel)
+    return rotated
 
 
 def _env_line_summary(path: str) -> dict:
@@ -529,8 +631,14 @@ def verify_home(home: str, snap: dict) -> dict:
 
     failing_modified = {k: v for k, v in judged["modified"].items()
                         if not _modification_allowed(k)}
-    failing_deleted = sorted(k for k in judged["deleted"] if not _volatile_sidecar(k))
-    tolerated_deleted = sorted(k for k in judged["deleted"] if _volatile_sidecar(k))
+    rotated_backups = _rotated_config_backups(
+        judged["deleted"], snap["entries"], fresh["entries"], judged["added"])
+    failing_deleted = sorted(
+        k for k in judged["deleted"]
+        if not _volatile_sidecar(k) and k not in rotated_backups)
+    tolerated_deleted = sorted(
+        k for k in judged["deleted"]
+        if _volatile_sidecar(k) or k in rotated_backups)
     shrank = sorted(k for k, v in judged["modified"].items()
                     if _rows_shrank(k, v["before"], v["after"]))
     tolerated_modified = sorted(set(judged["modified"]) - set(failing_modified))
@@ -565,6 +673,7 @@ def verify_home(home: str, snap: dict) -> dict:
         },
         "deleted": failing_deleted,
         "tolerated_deleted": tolerated_deleted,
+        "rotated_config_backups": sorted(rotated_backups),
         "modified": failing_modified,
         "added": judged["added"],
         "tolerated_modified": tolerated_modified,
@@ -609,8 +718,10 @@ def _render(report: dict) -> str:
         if rel in report.get("retired_env_cleared", {}):
             continue
         lines.append(f"  tolerated (config rewrite) {rel}")
+    rotated_backups = set(report.get("rotated_config_backups", []))
     for rel in report.get("tolerated_deleted", []):
-        lines.append(f"  tolerated (sidecar or lock) {rel}")
+        reason = "config backup rotation" if rel in rotated_backups else "sidecar or lock"
+        lines.append(f"  tolerated ({reason}) {rel}")
     advisory = report["advisory"]
     for label, key in (("advisory deleted", "deleted"), ("advisory modified", "modified")):
         for rel in advisory[key]:

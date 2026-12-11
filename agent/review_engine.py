@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +181,69 @@ def start_review(parent_agent, messages: list[dict[str, Any]], user_prompt: str 
     return result
 
 
+_REVIEW_TEXT_CAP = 4000
+
+
+def _stop_note(entry: dict[str, Any], has_text: bool) -> str:
+    """Why this reviewer ended before finishing, or ``""`` when it completed.
+
+    Read from the child's ``status`` as well as ``error``/``truncated``: an interrupt
+    with no partial text carries only ``status="interrupted"`` and the loop's
+    "Operation interrupted." placeholder as its summary.
+    """
+    status = str(entry.get("status") or "")
+    if entry.get("error"):
+        reason = str(entry["error"])
+    elif status not in ("", "completed"):
+        reason = f"reviewer ended with status {status!r}"
+    elif entry.get("truncated"):
+        return "⚠ Reviewer hit its iteration budget; this review may be incomplete."
+    else:
+        return ""
+    return f"⚠ Review stopped early: {reason}" if has_text else f"Error: {reason}"
+
+
+def _extract_review_text(result: dict[str, Any], cap: int = _REVIEW_TEXT_CAP) -> str:
+    """Unwrap a ``delegate_task`` result to human-readable text of at most ``cap`` chars.
+
+    ``results`` is a list of ``{task_index, status, summary, ...}`` entries.
+    ``json.dumps`` on it leaks the transport envelope (``[{"task_index": ...}]``)
+    and leaves every newline as a literal ``\\n`` escape, so chat surfaces that
+    render markdown receive one unreadable line: fenced code, headings and lists
+    never render. Prefer the ``summary`` text, which is already markdown prose.
+    The cap trims the review text, never the stop reason appended after it.
+    """
+    res = result.get("results", result)
+    if res is None:
+        res = result
+    if isinstance(res, list):
+        texts: list[str] = []
+        notes: list[str] = []
+        for entry in res:
+            if not isinstance(entry, dict):
+                continue
+            summary = entry.get("summary")
+            has_text = bool(isinstance(summary, str) and summary.strip())
+            if has_text:
+                texts.append(summary.strip())
+            if note := _stop_note(entry, has_text):
+                notes.append(note)
+        tail = "\n\n".join(notes)[: cap // 2]
+        body = "\n\n".join(texts)
+        budget = cap - (len(tail) + 2 if tail else 0)
+        if len(body) > budget:
+            body = body[: budget - 1].rstrip() + "…"
+        return "\n\n".join(p for p in (body, tail) if p) or "(no reviewer output)"
+    if isinstance(res, dict):
+        summary = res.get("summary")
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip()[:cap]
+        return json.dumps(res, ensure_ascii=False)[:cap]
+    if isinstance(res, str):
+        return res[:cap]
+    return json.dumps(res, ensure_ascii=False)[:cap]
+
+
 def format_dispatch_note(result: dict[str, Any], user_prompt: str = "") -> str:
     """Human-facing one-liner for a successful dispatch. Shared by surfaces."""
     if result.get("status") == "dispatched":
@@ -188,8 +251,10 @@ def format_dispatch_note(result: dict[str, Any], user_prompt: str = "") -> str:
     model = str(result.get("review_model") or "").strip()
     model_note = f" on {model}" if model else ""
     focus_note = f" (focus: {user_prompt.strip()})" if user_prompt.strip() else ""
+    entries = result.get("results")
+    stopped = isinstance(entries, list) and any(isinstance(e, dict) and _stop_note(e, True) for e in entries)
     # Synchronous fallback (channels that cannot route async completions).
     return (
-        f"⚖ Review completed synchronously{model_note}{focus_note} — "
-        f"results:\n{json.dumps(result.get('results', result), ensure_ascii=False)[:4000]}"
+        f"⚖ Review {'stopped early' if stopped else 'completed'} synchronously{model_note}{focus_note} — "
+        f"results:\n{_extract_review_text(result)}"
     )

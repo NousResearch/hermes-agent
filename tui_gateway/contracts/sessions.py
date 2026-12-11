@@ -496,6 +496,7 @@ class SessionHistoryParams(SessionParams):
 class SessionHistoryResult(Result):
     count: int
     messages: list[TranscriptMessage]
+    fork_after_row_id: int | None = None
 
 
 method("session.history", params=SessionHistoryParams, result=SessionHistoryResult,

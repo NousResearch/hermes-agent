@@ -5,11 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { useComposerVoice } from './use-composer-voice'
 
 const mocks = vi.hoisted(() => ({
+  cancelDictation: vi.fn(),
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
+  endConversation: vi.fn(async () => undefined),
   onSubmit: vi.fn(async () => true),
   resetBrowseState: vi.fn(),
-  triggerHaptic: vi.fn()
+  triggerHaptic: vi.fn(),
+  voiceStatus: 'idle' as 'idle' | 'recording' | 'transcribing'
 }))
 
 vi.mock('@nanostores/react', () => ({
@@ -63,6 +66,7 @@ vi.mock('@/lib/wake-indicator', () => ({
 
 vi.mock('@/store/composer', () => ({
   $voiceConversationStartRequest: { get: () => null },
+  isFreshDraftScope: (key: string | null | undefined) => typeof key === 'string' && key.startsWith('__new__'),
   takeVoiceConversationStart: vi.fn(() => false)
 }))
 
@@ -108,7 +112,7 @@ vi.mock('./use-voice-conversation', () => ({
     mocks.conversationSubmits.push(onSubmit)
 
     return {
-      end: vi.fn(async () => undefined),
+      end: mocks.endConversation,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
       muted: false,
       start: vi.fn(async () => undefined),
@@ -121,13 +125,14 @@ vi.mock('./use-voice-conversation', () => ({
 
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
+    cancel: mocks.cancelDictation,
     dictate: vi.fn(),
     voiceActivityState: {
       elapsedSeconds: 0,
       levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
-      status: 'idle'
+      status: mocks.voiceStatus
     },
-    voiceStatus: 'idle'
+    voiceStatus: mocks.voiceStatus
   })
 }))
 
@@ -136,6 +141,7 @@ describe('useComposerVoice voice submission', () => {
     cleanup()
     vi.clearAllMocks()
     mocks.conversationSubmits.length = 0
+    mocks.voiceStatus = 'idle'
   })
 
   it('uses live busy state when a retained voice callback submits after barge-in', async () => {
@@ -151,6 +157,7 @@ describe('useComposerVoice voice submission', () => {
           onSubmit: mocks.onSubmit,
           onTranscribeAudio: vi.fn(async () => ''),
           sessionId: 'session-1',
+          sessionKey: 'session-1',
           target: 'tile:test'
         }),
       { initialProps: { busy: true } }
@@ -171,5 +178,68 @@ describe('useComposerVoice voice submission', () => {
 
     expect(mocks.onSubmit).toHaveBeenCalledTimes(1)
     expect(mocks.clearDraft).toHaveBeenCalledTimes(1)
+  })
+
+  it('cancels active dictation and ends a voice conversation when the chat switches', async () => {
+    mocks.voiceStatus = 'recording'
+
+    const hook = renderHook(
+      ({ handoff, sessionKey }: { handoff: boolean; sessionKey: string }) =>
+        useComposerVoice({
+          busy: false,
+          clearDraft: mocks.clearDraft,
+          disabled: false,
+          focusInput: vi.fn(),
+          insertText: vi.fn(),
+          maxRecordingSeconds: 60,
+          onSubmit: mocks.onSubmit,
+          onTranscribeAudio: vi.fn(async () => ''),
+          sessionId: sessionKey,
+          sessionHandoff: handoff,
+          sessionKey,
+          target: 'tile:test'
+        }),
+      { initialProps: { handoff: false, sessionKey: 'session-a' } }
+    )
+
+    act(() => hook.result.current.startConversation())
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+
+    hook.rerender({ handoff: false, sessionKey: 'session-b' })
+    await act(async () => {})
+
+    // ChatBar stays mounted across the switch (HADESK-620); the recording must
+    // not settle its transcript into the newly visible chat.
+    expect(mocks.cancelDictation).toHaveBeenCalledTimes(1)
+    expect(mocks.endConversation).toHaveBeenCalledTimes(1)
+    expect(hook.result.current.voiceConversationActive).toBe(false)
+  })
+
+  it('keeps voice running through a fresh-draft → created-session handoff', () => {
+    mocks.voiceStatus = 'recording'
+
+    const hook = renderHook(
+      ({ handoff, sessionKey }: { handoff: boolean; sessionKey: string }) =>
+        useComposerVoice({
+          busy: false,
+          clearDraft: mocks.clearDraft,
+          disabled: false,
+          focusInput: vi.fn(),
+          insertText: vi.fn(),
+          maxRecordingSeconds: 60,
+          onSubmit: mocks.onSubmit,
+          onTranscribeAudio: vi.fn(async () => ''),
+          sessionId: sessionKey,
+          sessionHandoff: handoff,
+          sessionKey,
+          target: 'tile:test'
+        }),
+      { initialProps: { handoff: false, sessionKey: '__new__:draft' } }
+    )
+
+    hook.rerender({ handoff: true, sessionKey: 'stored-created' })
+
+    expect(mocks.cancelDictation).not.toHaveBeenCalled()
+    expect(mocks.endConversation).not.toHaveBeenCalled()
   })
 })

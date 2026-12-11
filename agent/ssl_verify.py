@@ -166,6 +166,19 @@ def _stdlib_ssl_context_class() -> type[ssl.SSLContext]:
     return _original_SSLContext
 
 
+def _build_fresh_context(ca_path: str | None, union: bool = False) -> ssl.SSLContext:
+    """Create a fresh (uncached) TLS client context following the same trust rules as ``_shared_context``."""
+    if ca_path is not None and not union:
+        ctx = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
+    else:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        if not _installed:
+            ctx.load_default_certs()
+    if ca_path is not None:
+        ctx.load_verify_locations(cafile=ca_path)
+    return ctx
+
+
 def _shared_context(ca_path: str | None, union: bool = False) -> ssl.SSLContext:
     """A stable context identity lets clients reuse the existing transport pool.
 
@@ -175,16 +188,7 @@ def _shared_context(ca_path: str | None, union: bool = False) -> ssl.SSLContext:
     with _CA_CONTEXTS_LOCK:
         ctx = _CA_CONTEXTS.get((ca_path, union))
         if ctx is None:
-            if ca_path is not None and not union:
-                # PROTOCOL_TLS_CLIENT sets hostname checking and CERT_REQUIRED;
-                # assigning the original class's properties after injection recurses.
-                ctx = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
-            else:
-                ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-                if not _installed:
-                    ctx.load_default_certs()
-            if ca_path is not None:
-                ctx.load_verify_locations(cafile=ca_path)
+            ctx = _build_fresh_context(ca_path, union=union)
             _CA_CONTEXTS[(ca_path, union)] = ctx
         return ctx
 
@@ -420,3 +424,62 @@ def resolve_httpx_verify(
     if os.environ.get("SSL_CERT_FILE") or os.environ.get("SSL_CERT_DIR"):
         return platform_ssl_context()
     return _default_verify()
+
+
+def build_client_ssl_context(
+    *,
+    ssl_verify: Any = True,
+    client_cert: Any = None,
+    base_url: str = "",
+) -> bool | ssl.SSLContext:
+    """Build an httpx ``verify=`` value that supports optional mTLS ``client_cert``.
+
+    When ``client_cert`` is omitted, delegates straight to ``resolve_httpx_verify`` so
+    normal callers share cached contexts and platform trust rules. When ``client_cert``
+    is provided, constructs a fresh uncached ``SSLContext`` (never mutating shared pool
+    contexts) and loads the client certificate chain onto it.
+    """
+    if isinstance(ssl_verify, (ssl.SSLContext, _stdlib_ssl_context_class())):
+        if client_cert is None:
+            return ssl_verify
+        raise ValueError("Cannot attach client_cert to an already-constructed SSLContext")
+
+    ca_bundle = ssl_verify if isinstance(ssl_verify, str) and not _coerce_insecure(ssl_verify) else None
+    if ca_bundle:
+        ca_path = Path(ca_bundle).expanduser()
+        if not ca_path.is_file():
+            raise FileNotFoundError(f"ssl_verify CA bundle path does not exist: {ca_bundle}")
+        ca_bundle = str(ca_path.resolve())
+
+    if client_cert is None:
+        return resolve_httpx_verify(
+            ca_bundle=ca_bundle,
+            ssl_verify=False if _coerce_insecure(ssl_verify) else None,
+            base_url=base_url,
+        )
+
+    install_truststore()
+    if _coerce_insecure(ssl_verify):
+        logger.warning(
+            "TLS certificate verification DISABLED (ssl_verify: false) for %s — "
+            "this is intended for local development only and is unsafe on any "
+            "network you do not fully control.",
+            base_url or "a custom client endpoint",
+        )
+        ctx = _stdlib_ssl_context_class()(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    elif ca_bundle:
+        ctx = _build_fresh_context(ca_bundle, union=False)
+    else:
+        ca_env = os.environ.get("SSL_CERT_FILE", "").strip()
+        if ca_env and Path(ca_env).is_file():
+            ctx = _build_fresh_context(str(Path(ca_env).resolve()), union=True)
+        else:
+            ctx = _build_fresh_context(None)
+
+    if isinstance(client_cert, tuple):
+        ctx.load_cert_chain(*client_cert)
+    else:
+        ctx.load_cert_chain(client_cert)
+    return ctx

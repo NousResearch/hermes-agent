@@ -60,4 +60,10 @@ def build_mcp_parser(subparsers, *, cmd_mcp: Callable) -> None:
     mcp_logout_p.add_argument("name", nargs="?", help="Server name to sign out (omit with --all)")
     mcp_logout_p.add_argument("--all", action="store_true", help="Clear stored tokens for every server")
 
+    mcp_enable_p = mcp_sub.add_parser("enable", help="Enable a configured or plugin MCP server")
+    mcp_enable_p.add_argument("name", help="Server name to enable")
+
+    mcp_disable_p = mcp_sub.add_parser("disable", help="Disable a configured or plugin MCP server")
+    mcp_disable_p.add_argument("name", help="Server name to disable")
+
     mcp_parser.set_defaults(func=cmd_mcp)

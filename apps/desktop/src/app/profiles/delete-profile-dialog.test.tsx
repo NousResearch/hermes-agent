@@ -5,7 +5,7 @@ import type { HermesConnection } from '@/global'
 import type * as HermesApi from '@/hermes'
 import { deleteProfile } from '@/hermes'
 import type * as GatewayStore from '@/store/gateway'
-import { retireLocalProfileGateways } from '@/store/gateway'
+import { activeGatewayConnectionId, retireLocalProfileGateways } from '@/store/gateway'
 import { $activeGatewayProfile } from '@/store/profile'
 import { setConnection } from '@/store/session'
 import { $sessionTiles, openSessionTile } from '@/store/session-states'
@@ -13,10 +13,15 @@ import { $sessionTiles, openSessionTile } from '@/store/session-states'
 import { DeleteProfileDialog } from './delete-profile-dialog'
 
 vi.mock('@/hermes', async importOriginal => ({ ...(await importOriginal<typeof HermesApi>()), deleteProfile: vi.fn() }))
-vi.mock('@/store/gateway', async importOriginal => ({
-  ...(await importOriginal<typeof GatewayStore>()),
-  retireLocalProfileGateways: vi.fn()
-}))
+vi.mock('@/store/gateway', async importOriginal => {
+  const original = await importOriginal<typeof GatewayStore>()
+
+  return {
+    ...original,
+    activeGatewayConnectionId: vi.fn(original.activeGatewayConnectionId),
+    retireLocalProfileGateways: vi.fn()
+  }
+})
 vi.mock('@/components/ui/confirm-dialog', () => ({
   ConfirmDialog: ({ onConfirm }: { onConfirm: () => Promise<void> }) => (
     <button onClick={() => void onConfirm()}>Delete</button>
@@ -47,6 +52,29 @@ it('drops a Bot tile that targets the deleted profile under another name when th
   expect(deleteProfile).toHaveBeenCalledWith('doomed')
   // Left behind, it restores on relaunch and dials the deleted profile's backend back to life.
   expect($sessionTiles.get()).toEqual([])
+})
+
+// HADESK-57: an unscoped delete goes to this window's gateway. While that is a remote machine, a
+// same-named profile on this device keeps its gateways running.
+it('retires no local gateway for an unscoped delete while a remote machine is active', async () => {
+  setConnection({
+    baseUrl: 'https://remote.example',
+    connectionId: 'remote',
+    mode: 'remote',
+    profile: 'doomed'
+  } as HermesConnection)
+  $activeGatewayProfile.set('doomed')
+  vi.mocked(activeGatewayConnectionId).mockReturnValueOnce('remote')
+
+  try {
+    await confirmDelete(<DeleteProfileDialog onClose={() => {}} open profile={{ name: 'doomed', path: '/agent' }} />)
+    expect(deleteProfile).toHaveBeenCalledWith('doomed')
+    expect(retireLocalProfileGateways).not.toHaveBeenCalled()
+    // The window was on the deleted agent, so it still moves to the default one.
+    expect($activeGatewayProfile.get()).toBe('default')
+  } finally {
+    setConnection(local('default'))
+  }
 })
 
 it('treats any scope as another gateway: nothing local retired and the window keeps its agent', async () => {

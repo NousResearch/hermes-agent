@@ -53,7 +53,7 @@ def parse_switch(text: str) -> str:
             continue
         if any(isinstance(t, ast.Name) and t.id == "ENFORCEMENT" for t in targets):
             found = node.value.value if isinstance(node.value, ast.Constant) else None
-    return found if found in _MODES else "blocking"
+    return found if isinstance(found, str) and found in _MODES else "blocking"
 
 
 def enforcement(repo: Path, rev: str) -> str:

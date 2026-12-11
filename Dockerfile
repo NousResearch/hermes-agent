@@ -175,8 +175,11 @@ RUN set -eu; \
 # updated.
 COPY --chmod=0755 docker/tini-shim.sh /usr/bin/tini
 
-# Non-root user for runtime; UID can be overridden via HERMES_UID at runtime
-RUN useradd -u 10000 -m -d /opt/data hermes
+# Non-root user for runtime; UID can be overridden via HERMES_UID at runtime.
+# stage2-hook.sh reads the build UID from /etc/hermes/build-uid: a restarted
+# container keeps its remapped /etc/passwd, which no longer shows it.
+RUN useradd -u 10000 -m -d /opt/data hermes && \
+    mkdir -p /etc/hermes && id -u hermes > /etc/hermes/build-uid
 
 
 WORKDIR /opt/hermes
@@ -477,7 +480,7 @@ COPY docker/s6-rc.d/ /etc/s6-overlay/s6-rc.d/
 # slots from $HERMES_HOME/profiles/<name>/ after a container restart
 # (the /run/hermes-service/ scandir is tmpfs and wiped on restart). Phase 4.
 RUN mkdir -p /etc/cont-init.d && \
-    printf '#!/command/with-contenv sh\nexec /opt/hermes/docker/stage2-hook.sh\n' \
+    printf '#!/command/with-contenv /bin/sh\nexec /opt/hermes/docker/stage2-hook.sh\n' \
         > /etc/cont-init.d/01-hermes-setup && \
     chmod +x /etc/cont-init.d/01-hermes-setup
 COPY --chmod=0755 docker/cont-init.d/015-supervise-perms /etc/cont-init.d/015-supervise-perms
@@ -539,7 +542,15 @@ COPY --chmod=0755 docker/entrypoint-dispatch.sh /opt/hermes/docker/entrypoint-di
 # shim wins PATH resolution. The shim's last act is to exec the venv
 # binary by absolute path, so this PATH ordering is transparent to
 # every other consumer.
-ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:/opt/data/.local/bin:${PATH}"
+#
+# Only root-owned directories go here: this PATH is also the PATH of
+# PID 1, of every with-contenv script and of root `docker exec`, and
+# root boot scripts additionally pin a system-only PATH. The hermes
+# user's ~/.local/bin (profile wrappers, pip --user, uv tool) is added
+# right after the venv bin, where this PATH used to list it, only after
+# the switch to the hermes user: login shells (profile.d below), the
+# dropped CMD, the dashboard and the supervised gateways.
+ENV PATH="/opt/hermes/bin:/opt/hermes/.venv/bin:${PATH}"
 # Login shells re-read /etc/profile, which resets PATH; this re-adds the dirs above.
 COPY --chmod=0644 docker/profile-hermes-path.sh /etc/profile.d/hermes.sh
 # PM's atomic writer creates private facts for source installs. In the

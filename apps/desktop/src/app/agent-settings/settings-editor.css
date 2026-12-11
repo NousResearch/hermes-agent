@@ -1,10 +1,10 @@
 .agent-settings-editor {
   display: grid;
-  /* The Settings tab's own two columns, inside the tab: its section list, then the page. The
-     agents list stays the page's sidebar on every tab. */
-  grid-template-columns: 184px minmax(0, 1fr);
+  /* The Settings tab's own two columns, inside the tab: its section list, then the page.
+     48px column gap gives the 24px card bleed a clean 24px separation from the sub-nav. */
+  grid-template-columns: 11.5rem minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  gap: 32px;
+  gap: 3rem;
   width: 100%;
   margin-inline: 0;
   height: 100%;
@@ -12,19 +12,25 @@
   container-type: inline-size;
 }
 
+/* Pages the new agent header already names (Chat apps, Workspace, Runtime & limits, plugin settings,
+   config fields) have no section list: one full-width column, never a 184px empty track. */
+.agent-settings-editor[data-chrome='page'] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .agent-settings-navigation {
   display: grid;
   align-content: start;
-  gap: 24px;
+  gap: 1.5rem;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding-bottom: 32px;
+  padding-bottom: 2rem;
 }
 .agent-settings-nav-group {
   display: grid;
   align-content: start;
-  gap: 2px;
+  gap: 0.125rem;
 }
 /* Sub-nav (895:9593): 10px uppercase group labels, 32px items with 13px +1% labels at .8. */
 .agent-settings-nav-group h2 {
@@ -40,7 +46,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: 0.5rem;
   width: 100%;
   min-height: 2rem;
   padding: 0.375rem 0.625rem;
@@ -76,9 +82,10 @@
   align-content: start;
   min-width: 0;
   min-height: 0;
-  overflow-y: auto;
+  /* Outer .agent-page-scroll owns scrolling; visible overflow prevents clipping the 24px card bleed. */
+  overflow: visible;
   padding-bottom: var(--portal-page-end-space);
-  gap: 32px;
+  gap: 2rem;
 }
 .agent-settings-body > header h2 {
   font-family: var(--portal-font-display);
@@ -88,7 +95,7 @@
   line-height: 1.1;
 }
 .agent-settings-body > header p {
-  margin-top: 6px;
+  margin-top: 0.375rem;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
@@ -104,52 +111,31 @@
   overflow: visible;
   padding: 0;
 }
-.agent-settings-card {
-  border: 1px solid var(--ui-stroke-tertiary);
-  border-radius: var(--portal-radius-card);
-  background: var(--ui-bg-card);
-}
 .agent-settings-card > [class~='@container'] {
-  padding-inline: 16px;
+  padding-inline: 0;
 }
-.agent-settings-main-model > .grid,
-.agent-settings-body [data-slot='settings-content'] > div > .grid {
-  padding: 12px 16px;
-  border: 1px solid var(--ui-stroke-tertiary);
-  border-radius: var(--portal-radius-card);
-  background: var(--ui-bg-card);
-}
-.agent-settings-main-model h3 {
-  margin-bottom: 8px;
-  font-size: var(--portal-type-section-size);
-  font-weight: var(--portal-weight-medium);
-}
-/* Titled settings groups (895:9666) and their 64px rows with a text column plus controls. */
-.agent-settings-group {
+.agent-settings-main-model {
   display: grid;
   gap: 0.75rem;
 }
-.agent-settings-group > h3 {
-  font-size: var(--portal-type-section-size);
-  font-weight: var(--portal-weight-medium);
-  line-height: 1.1;
-}
+/* Titled settings groups (HADESK-379): inherit PageSection & PageCard geometry; rows pad 12px block only. */
 .agent-settings-group [data-slot='settings-row'] {
-  padding-inline: 1rem;
+  padding-inline: 0;
 }
 .agent-settings-group [data-slot='settings-row'] + [data-slot='settings-row'] {
   border-top: 1px solid var(--portal-stroke-divider);
 }
 .agent-settings-group [data-slot='settings-row'] > div {
-  min-height: 4rem;
+  min-height: 0;
   column-gap: 1.25rem;
+  padding-block: var(--portal-settings-row-pad);
 }
 .agent-settings-group [data-slot='settings-row'] > div > div:first-child > div:first-child {
   font-size: var(--portal-type-body-size);
   font-weight: var(--portal-weight-medium);
 }
 .agent-settings-group [data-slot='settings-row'] > div > div:first-child > div:nth-child(2) {
-  margin-top: 2px;
+  margin-top: 0.125rem;
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
 }
@@ -169,11 +155,11 @@
 .agent-settings-subpages {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 0.5rem;
 }
 .agent-settings-instructions-section {
   display: grid;
-  gap: 12px;
+  gap: 0.75rem;
 }
 .agent-settings-instructions-section > header h3 {
   font-size: var(--portal-type-section-size);
@@ -181,7 +167,7 @@
   line-height: 1.15;
 }
 .agent-settings-instructions-section > header p {
-  margin-top: 2px;
+  margin-top: 0.125rem;
   color: var(--ui-text-tertiary);
   font-size: var(--portal-type-ui-size);
   line-height: 1.4;
@@ -191,8 +177,10 @@
   font-size: var(--portal-type-ui-size);
   line-height: 1.5;
 }
+/* The editor's code text sits on the card's one text edge: page-section.css already applies
+   `--portal-settings-inset` to .cm-content, so the scroller adds block padding only. */
 :root[data-shell='portal'] .agent-settings-instructions .cm-scroller {
-  padding: 8px;
+  padding-block: 0.5rem;
 }
 :root[data-shell='portal'] .agent-settings-instructions .cm-line {
   padding: 0;
@@ -202,7 +190,7 @@
   margin-inline-end: auto;
   overflow: hidden;
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-micro-size);
   font-weight: var(--portal-weight-display);
   line-height: 1.35;
@@ -212,20 +200,20 @@
 .agent-settings-instructions {
   display: grid;
   grid-template-rows: minmax(0, 1fr) auto;
-  height: 322px;
+  height: 20.125rem;
   min-width: 0;
-  overflow: hidden;
-  border: 1px solid var(--ui-stroke-tertiary);
-  border-radius: var(--portal-radius-card);
+  border: 0;
+  border-radius: var(--portal-radius-settings-card);
   background: var(--ui-bg-card);
 }
 .agent-settings-instructions-footer {
   display: flex;
-  min-height: 56px;
+  min-height: 3.5rem;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
-  padding: 9px 12px;
+  gap: 0.75rem;
+  padding-block: 0.5rem;
+  padding-inline: 0;
   border-top: 1px solid var(--portal-stroke-divider);
 }
 .agent-settings-body > .agent-settings-capabilities,
@@ -267,7 +255,7 @@
   .agent-settings-editor {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: auto minmax(0, 1fr);
-    gap: 16px;
+    gap: 1rem;
   }
   /* A capped grid hid its last groups (Runtime) below a fold with no scroll cue: like app
      Settings at this width, one "Section ⌄" menu lists every section instead. */
@@ -283,7 +271,7 @@
 .agent-color-swatches {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 0.5rem;
 }
 .agent-color-swatches > button {
   width: 1.5rem;
@@ -303,7 +291,7 @@
 /* The redesign's picker (895:9675): 16px dots on 32px centres; the current one inside a 24px
    1.5px near-white ring. The dot is the button's own colour, so the ring can share the box. */
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] {
-  gap: 8px;
+  gap: 0.5rem;
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button {
@@ -314,19 +302,53 @@
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button[aria-pressed='true'] {
-  box-shadow: inset 0 0 0 1.5px var(--ui-text-primary);
+  box-shadow: inset 0 0 0 1.5px var(--portal-text-primary);
 }
 
 :root[data-shell='portal'] .agent-color-swatches[data-variant='portal'] > button:disabled {
   cursor: not-allowed;
 }
 
+/* Artwork holds the 36px preview plus up to three action buttons (~440px): stay stacked and
+   start-aligned until the row can hold both columns cleanly, then lift the 16rem control cap
+   so the preview and buttons stay on one aligned row (HADESK-394). */
 .agent-avatar-setting-actions {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-end;
-  gap: 0.75rem;
+  justify-content: flex-start;
+  gap: 0.5rem 0.75rem;
+}
+
+@container (min-width: 28rem) {
+  .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(0, 1fr);
+    align-items: start;
+  }
+  .agent-avatar-setting
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    max-width: none;
+    justify-self: stretch;
+  }
+}
+
+@container (min-width: 42rem) {
+  .agent-avatar-setting [data-slot='settings-row']:not([data-wide]) > div {
+    grid-template-columns: minmax(12rem, 1fr) minmax(0, auto);
+    align-items: center;
+  }
+  .agent-avatar-setting
+    [data-slot='settings-row']:not([data-wide])
+    > div
+    > div:last-child:not(:first-child) {
+    max-width: none;
+    justify-self: end;
+  }
+  .agent-avatar-setting-actions {
+    justify-content: flex-end;
+  }
 }
 
 .agent-avatar-picker-panel {
@@ -338,7 +360,7 @@
   min-width: 0;
   align-items: center;
   justify-content: flex-end;
-  gap: 12px;
+  gap: 0.75rem;
 }
 
 /* A set-only switch that is on: it looks on, and only its cursor says it does not toggle back. */

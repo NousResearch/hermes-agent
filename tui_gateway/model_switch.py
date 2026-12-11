@@ -155,6 +155,7 @@ def _restart_completed_failed_agent_build(sid: str, session: dict, failed_ready:
                 resume_overrides.pop("provider_override", None)
             session["resume_runtime_overrides"] = resume_overrides
         session["agent_error"] = None
+        session["agent_error_surface"] = None
         session["agent_ready"] = threading.Event()
         session.pop("agent_build_started", None)
         session.pop("_agent_build_thread", None)
@@ -238,9 +239,10 @@ def _expensive_model_confirm(result, current_base_url: str, current_api_key, age
     try:
         from hermes_cli.model_selection_guards import (
             combined_selection_warning, selection_context_for_agent)
+        from hermes_cli.runtime_provider_missing_key import switch_probe_key
         warning = combined_selection_warning(
             result.new_model, provider=result.target_provider, base_url=result.base_url or current_base_url,
-            api_key=result.api_key or current_api_key, model_info=result.model_info,
+            api_key=switch_probe_key(result, current_api_key, current_base_url), model_info=result.model_info,
             selection_context=selection_context_for_agent(agent))
     except Exception:
         warning = None
@@ -451,7 +453,12 @@ def _sync_bot_capabilities(sid: str, session: dict) -> None:
     except Exception:
         return
     try:
-        tokens = _set_session_context(sid, cwd=_session_cwd(session))
+        from gateway.session_context import get_session_env
+        # Turn preparation already owns this scope when the session key is bound. clear_session_vars()
+        # is deliberately non-nestable, so opening and clearing another scope would erase the outer
+        # routing context from the remainder of the first post-capability-change turn.
+        tokens = [] if get_session_env("HERMES_SESSION_KEY", "") == session["session_key"] else (
+            _set_session_context(session["session_key"], cwd=_session_cwd(session), ui_session_id=sid))
         try:
             new_agent = _rebuild_session_agent(sid, session, session_id=session["session_key"],
                                                platform_override=_session_source(session))

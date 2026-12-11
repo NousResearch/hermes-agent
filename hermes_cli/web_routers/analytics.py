@@ -208,7 +208,7 @@ def _merge_aux_into_rows(raw_rows: list[dict[str, Any]], aux_rows: list[dict[str
     }
     for aux in aux_rows:
         key = (aux.get("model") or "unknown", aux.get("billing_provider") or "")
-        target = index.get(key)
+        target: dict[str, Any] | None = index.get(key)
         if target is None:
             target = {
                 "model": key[0],

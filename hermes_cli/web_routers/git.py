@@ -7,17 +7,22 @@ wrappers (git/gh can block).
 """
 
 import asyncio
+import os
 import shutil
 import time
+import weakref
 from functools import partial
 from pathlib import Path
 from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request
 
+from hermes_cli import github_pr_preview as _github_pr_preview
 from hermes_cli import web_git as _web_git
 from hermes_cli._subprocess_compat import bounded_probe_run
+from hermes_cli.web_routers._common import config_scoped_to_thread
 from hermes_cli.web_deps import late
+from hermes_cli.web_routers.files import _is_local_sensitive_path
 from hermes_cli.web_server_files import _fs_path, _hosted_fs_path_allowed, _hosted_fs_read_guard
 from hermes_cli.web_models import (
     GitBranchSwitchBody,
@@ -106,6 +111,47 @@ async def gh_auth_status_route(refresh: bool = False):
     return payload
 
 
+# PR previews share the default executor with every other dashboard route, and a visible message
+# can hold dozens of PR links. At most this many lookups hold a worker thread at once, so a slow
+# or unreachable GitHub never starves the rest of the dashboard.
+GITHUB_PR_MAX_CONCURRENT = 4
+# One semaphore per event loop: an asyncio primitive is bound to the loop that first waits on it.
+_github_pr_slots: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def _github_pr_semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    slots = _github_pr_slots.get(loop)
+    if slots is None:
+        slots = asyncio.Semaphore(GITHUB_PR_MAX_CONCURRENT)
+        _github_pr_slots[loop] = slots
+    return slots
+
+
+@router.get("/api/git/github-pr")
+async def github_pr_preview_route(
+    owner: str = "", repo: str = "", number: str = "", profile: Optional[str] = None
+):
+    """Live state + hover-card metadata for a GitHub pull-request link in chat.
+
+    Public and private repositories (the requesting profile's ``GH_TOKEN``/``GITHUB_TOKEN`` or the
+    ``gh`` login), resolved inside that profile's home + secret scope; cached and coalesced per
+    profile in ``hermes_cli.github_pr_preview``. 400 on a malformed reference, 404 when
+    the PR does not exist or the credentials cannot see it, 429 when GitHub rate-limits or the
+    preview budget is spent (with no earlier preview to answer from), 502 when GitHub cannot answer.
+    """
+    try:
+        _github_pr_preview.validate_pr_ref(owner, repo, number)
+        async with _github_pr_semaphore():
+            return await config_scoped_to_thread(
+                profile, lambda: _github_pr_preview.get_pr_preview(owner, repo, number)
+            )
+    except _github_pr_preview.PrPreviewError as exc:
+        raise HTTPException(status_code=exc.status, detail=exc.detail)
+
+
 @router.get("/api/git/worktrees")
 async def git_worktrees_route(path: str):
     return {"worktrees": await _git_op(_web_git.worktree_list, _git_path(path))}
@@ -126,23 +172,41 @@ async def git_review_list_route(path: str, scope: str = "uncommitted", base: Opt
     return await _git_op(_web_git.review_list, _git_path(path), scope, base)
 
 
+def _within(target: Path, root: Path) -> bool:
+    return Path(os.path.normcase(target)).is_relative_to(os.path.normcase(root))
+
+
+def _diff_target(file: str, cwd: str, request: Request) -> str:
+    """A diff reads the file, so it follows the /api/fs read policy for credential paths and
+    stays inside the repository holding ``cwd`` (``cwd`` itself off a repo). ``_fs_path``
+    resolves symlinks, so an in-repo link to a file outside the repository is refused too, and a
+    credential store relocated into the repository (``~/.ssh -> <repo>/keys``) is refused by where
+    it resolves, not only by name."""
+    target = _fs_path(file, cwd=cwd)
+    _hosted_fs_read_guard(target, request)
+    if _is_local_sensitive_path(target):
+        raise HTTPException(status_code=403, detail="Access to sensitive files is not allowed")
+    root = Path(_web_git.repo_root(cwd) or cwd).resolve()
+    if not _within(target, root):
+        raise HTTPException(status_code=403, detail="Path is outside the repository")
+    return str(target)
+
+
 @router.get("/api/git/review/diff")
 async def git_review_diff_route(
     path: str, file: str, request: Request,
     scope: str = "uncommitted", base: Optional[str] = None, staged: bool = False
 ):
     cwd = _git_path(path)
-    target = _fs_path(file, cwd=cwd)
-    _hosted_fs_read_guard(target, request)
-    return {"diff": await _git_op(_web_git.review_diff, cwd, str(target), scope, base, staged)}
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+    return {"diff": await _git_op(_web_git.review_diff, cwd, target, scope, base, staged)}
 
 
 @router.get("/api/git/file-diff")
 async def git_file_diff_route(path: str, file: str, request: Request):
     cwd = _git_path(path)
-    target = _fs_path(file, cwd=cwd)
-    _hosted_fs_read_guard(target, request)
-    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, str(target))}
+    target = await asyncio.to_thread(_diff_target, file, cwd, request)
+    return {"diff": await _git_op(_web_git.file_diff_vs_head, cwd, target)}
 
 
 @router.get("/api/git/review/commit-context")

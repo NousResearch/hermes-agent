@@ -370,7 +370,7 @@ class CLIStatusBarMixin:
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
                     anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):]
+                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
                     if delta and delta[0].get("role") == "assistant":
                         delta = delta[1:]
                     snapshot["context_estimated"] = bool(delta)

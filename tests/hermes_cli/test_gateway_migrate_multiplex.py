@@ -1107,3 +1107,144 @@ def test_standalone_profile_is_listed_left_alone_and_not_a_fold_target(fleet):
     assert payload["standalone_by_config"] == list(plan.standalone_by_config)
     assert "ops" not in [p["profile"] for p in payload["profiles"]]
     assert any("ops" in line for line in gm.format_plan(plan, dry_run=True))
+
+
+def test_a_unit_account_without_a_group_entry_still_gets_a_dry_run_plan(fleet, tmp_path, monkeypatch, capsys):
+    """The principal check needs only the uid: a stopped unit's ``User=`` whose primary gid has no group
+    entry is identified by its passwd entry, and ``--dry-run`` shows the plan."""
+    import grp
+    import pwd
+
+    from hermes_cli import gateway as gw
+    unit_dir = tmp_path / "system"; unit_dir.mkdir()
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", unit_dir)
+    by_name = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31415, 31415, "", str(tmp_path), "/bin/false")) if n == "grpless-svc" else by_name(n))
+    by_gid = grp.getgrgid
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == 31415 else by_gid(g))
+    for name in ("default", "coder"):
+        with gm._home_env(fleet.root if name == "default" else fleet.root / "profiles" / name):
+            gw.get_systemd_unit_path(system=True).write_text("[Service]\nUser=grpless-svc\n", encoding="utf-8")
+    fleet.services.update({"default": ("systemd", True), "coder": ("systemd", True)})
+    fleet.pids.clear()  # stopped: identity comes from User=
+
+    plan = gm.build_migration_plan()
+    gm.cmd_migrate(SimpleNamespace(multiplex=True, dry_run=True, yes=True))
+
+    assert plan.default.uid == 31415 and "Migration plan (dry run" in capsys.readouterr().out
+
+
+def test_a_default_unit_whose_account_has_no_group_entry_is_refused_before_any_secondary_is_touched(
+        fleet, tmp_path, monkeypatch, capsys):
+    """No recorded User=, so the default unit would be generated for SUDO_USER, whose primary gid has no
+    group entry: ``Group=`` cannot be rendered, so the migration refuses before stopping or uninstalling
+    a secondary. The dry run still shows the plan."""
+    import grp
+    import pwd
+
+    from hermes_cli import gateway as gw
+    fleet.services.update({"coder": ("systemd", True), "ops": ("systemd", True)})
+    monkeypatch.setattr(gm, "_systemd_service_user", lambda home, services: None)
+    monkeypatch.setattr(gm, "_preflight_apply", _real_preflight)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)  # we are "root"
+    monkeypatch.setenv("SUDO_USER", "grpless-svc")
+    by_name, by_gid = pwd.getpwnam, grp.getgrgid
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31415, 31415, "", str(tmp_path), "/bin/false")) if n == "grpless-svc" else by_name(n))
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == 31415 else by_gid(g))
+
+    gm.cmd_migrate(SimpleNamespace(multiplex=True, dry_run=True, yes=True))
+    assert "Migration plan (dry run" in capsys.readouterr().out and fleet.ops == []
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is False
+    out = capsys.readouterr().out
+    assert "before changing anything" in out and "Unknown group: the primary group of grpless-svc" in out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()
+
+
+@pytest.mark.parametrize("unit", ["continued", "no-user"])
+def test_a_secondary_unit_whose_user_cannot_be_read_is_refused_before_any_removal(fleet, tmp_path, monkeypatch,
+                                                                                  capsys, unit):
+    """No default unit, so the multiplexer's unit is installed for the secondaries' ``User=``. A ``User=``
+    the parser cannot read (a continued line) is an unknown account, not "none recorded": the migration
+    refuses before removing a unit instead of installing the replacement as SUDO_USER. A unit with no
+    ``User=`` still means the installing account, as before."""
+    import getpass
+
+    from hermes_cli import gateway as gw
+    unit_dir = tmp_path / "system"; unit_dir.mkdir()
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", unit_dir)
+    service = {"continued": "[Service]\nUser=svc\\\n    account\nExecStart=/bin/true\n",
+               "no-user": "[Service]\nExecStart=/bin/true\n"}[unit]
+    for name in ("coder", "ops"):
+        with gm._home_env(fleet.root / "profiles" / name):
+            gw.get_systemd_unit_path(system=True).write_text(service, encoding="utf-8")
+    fleet.services.update({"coder": ("systemd", True), "ops": ("systemd", True)})
+    monkeypatch.setattr(gm, "_preflight_apply", _real_preflight)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)  # we are "root"
+    monkeypatch.setenv("SUDO_USER", getpass.getuser())
+
+    plan = gm.build_migration_plan()
+    blocker = gm._preflight_apply(plan, plan.target_service_kind(), plan.target_run_as_user())
+
+    if unit == "no-user":
+        assert plan.target_run_as_user() is None and blocker is None
+        return
+    assert blocker and "User= cannot be read" in blocker
+    assert gm.apply_migration(plan, served_wait=0.1) is False
+    assert "before changing anything" in capsys.readouterr().out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()
+
+
+
+@pytest.mark.parametrize("which", ["default-user-service", "user-target", "rollback", "resume"])
+def test_an_unreadable_secondary_user_blocks_only_a_new_system_unit_for_it(fleet, monkeypatch, tmp_path, capsys,
+                                                                           which):
+    """Secondaries' system units whose ``User=`` cannot be read (continued lines) leave the account unknown.
+    That matters only when a NEW system unit needs it: an installed default user service, or an elected
+    user-scope target, migrates as before. A manifest recording the unknown account never hands it to the
+    installer: rollback and resume refuse that install with the ``--run-as-user`` repair and fall back to a
+    detached gateway, as for any install they cannot drive."""
+    import pwd
+
+    from hermes_cli import gateway as gw
+    units = tmp_path / "units"; units.mkdir()
+    monkeypatch.setattr(gw, "_SYSTEM_UNIT_DIR", units)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)
+    name = pwd.getpwuid(os.getuid()).pw_name
+    monkeypatch.setenv("SUDO_USER", name)
+    fleet.pids.clear()
+    fleet.services.update(coder=("systemd", True), ops=("systemd", True))
+    monkeypatch.setattr(gm, "_preflight_apply", _real_preflight)
+    if which == "user-target":
+        fleet.services["coder"] = ("systemd", False)
+    if which == "default-user-service":
+        fleet.services["default"] = ("systemd", False)
+    for sub in ("coder", "ops"):
+        with gm._home_env(fleet.root / "profiles" / sub):
+            gw.get_systemd_unit_path(system=True).write_text(
+                f"[Service]\nUser={name}\\\n\nExecStart=/usr/bin/true\n", encoding="utf-8")
+    plan = gm.build_migration_plan()
+    installs, recorded = [], gm._service_op
+
+    def service_op(kind, system, verb, home, **kw):
+        if verb == "install" and system:
+            installs.append(kw.get("run_as_user"))
+        return recorded(kind, system, verb, home, **kw)
+    monkeypatch.setattr(gm, "_service_op", service_op)
+    monkeypatch.setattr(gm, "_spawn_detached_gateway", lambda home: True)
+    if which in ("rollback", "resume"):
+        gm._write_manifest(fleet.root, {"version": 1, "flag_was": False, "default": plan.default.to_dict(),
+                                        "secondaries": [p.to_dict() for p in plan.standalone_secondaries]})
+        plan = gm.build_migration_plan()
+        assert plan.manifest is not None
+
+    result = gm.rollback_migration(fleet.root) if which == "rollback" else gm.apply_migration(plan, served_wait=0.1)
+
+    assert gm.UNKNOWN_ACCOUNT not in installs, installs
+    if which in ("rollback", "resume"):
+        out = capsys.readouterr().out
+        assert "--run-as-user <account>" in out and "falling back to a detached gateway" in out
+    else:
+        assert result, fleet.ops

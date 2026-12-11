@@ -109,7 +109,8 @@ def connector_describe(
             return ConnectorLeg()
         client = client_factory() if client_factory else _default_client_factory(call)
         response = client.schemas(request_slugs) or {}
-        schemas = response.get("schemas") if isinstance(response.get("schemas"), dict) else {}
+        raw_schemas = response.get("schemas")
+        schemas: dict[str, Any] = raw_schemas if isinstance(raw_schemas, dict) else {}
         tools: dict[str, Any] = {}
         for composed, candidates in wanted.items():
             schema = next(
@@ -228,7 +229,7 @@ def run_remote(
 
 
 
-def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[str]) -> list[dict[str, Any]]:
+def _execute_with_files(client: Any, planned: Sequence[Any], task_id: Optional[str]) -> list[Optional[dict[str, Any]]]:
     """Execute ``planned`` with every file input staged first and every returned file saved.
 
     A call whose file input is refused or fails to stage gets that error as its result and is never

@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+from collections.abc import Iterable
 from pathlib import Path
 
 _BACKEND = "persistence.sqlite"
@@ -89,12 +90,37 @@ def backend_import_lines(source: str, *, tree: ast.Module | None = None) -> list
     return sorted(set(lines))
 
 
-def find_backend_imports(root: Path, *, read_text=None, parse_ast=None) -> list[tuple[str, int]]:
+def _scan_backend_import_file(
+    rel: str, path: Path, *, read_text=None, parse_ast=None
+) -> list[tuple[str, int]]:
+    try:
+        source = read_text(path) if read_text is not None else path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError):
+        return []
+    if source is None or "sqlite" not in source:
+        return []
+    tree = parse_ast(path) if parse_ast is not None else None
+    return [(rel, line) for line in backend_import_lines(source, tree=tree)]
+
+
+def find_backend_imports(
+    root: Path, *, paths: Iterable[str] | None = None, read_text=None, parse_ast=None
+) -> list[tuple[str, int]]:
     """``(path, line)`` of every backend import outside the storage layer, allowed files excepted."""
     root = root.resolve()
     if not root.is_dir():
         raise ValueError(f"repository root is not a directory: {root}")
     offenders = []
+    if paths is not None:
+        for raw in sorted({p.replace("\\", "/") for p in paths}):
+            if not raw.endswith(".py") or raw.startswith(_OWNERS) or raw in _ALLOWED:
+                continue
+            if _SKIP_DIRS.intersection(Path(raw).parts[:-1]):
+                continue
+            path = root / raw
+            if path.is_file():
+                offenders.extend(_scan_backend_import_file(raw, path, read_text=read_text, parse_ast=parse_ast))
+        return offenders
     for directory, dirnames, filenames in os.walk(root, followlinks=False):
         dirnames[:] = sorted(name for name in dirnames if name not in _SKIP_DIRS)
         for name in sorted(filenames):
@@ -104,14 +130,7 @@ def find_backend_imports(root: Path, *, read_text=None, parse_ast=None) -> list[
             rel = path.relative_to(root).as_posix()
             if rel.startswith(_OWNERS) or rel in _ALLOWED:
                 continue
-            try:
-                source = read_text(path) if read_text is not None else path.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeDecodeError):
-                continue
-            if source is None or "sqlite" not in source:
-                continue
-            tree = parse_ast(path) if parse_ast is not None else None
-            offenders.extend((rel, line) for line in backend_import_lines(source, tree=tree))
+            offenders.extend(_scan_backend_import_file(rel, path, read_text=read_text, parse_ast=parse_ast))
     return offenders
 
 
@@ -158,19 +177,42 @@ def find_backend_home_reads(root: Path, *, read_text=None, parse_ast=None) -> tu
     return offenders, listed
 
 
-def run_check(root: Path, *, read_text=None, parse_ast=None) -> tuple[int, str]:
-    offenders = find_backend_imports(root, read_text=read_text, parse_ast=parse_ast)
-    home_reads, listed = find_backend_home_reads(root, read_text=read_text, parse_ast=parse_ast)
+def run_check(
+    root: Path, *, paths: Iterable[str] | None = None, read_text=None, parse_ast=None
+) -> tuple[int, str]:
+    offenders = find_backend_imports(root, paths=paths, read_text=read_text, parse_ast=parse_ast)
     lines: list[str] = []
-    for rel in sorted(_ALLOWED):
-        if not (root / rel).exists():
-            lines.append(f"note: {rel} is gone; drop its entry from _ALLOWED in scripts/ci/check_backend_imports.py")
-    if (root / _BACKEND_DIR).is_dir():
-        for rel, name in sorted(set(_HOME_READS) - listed):
-            lines.append(
-                f"note: {rel} no longer reads {name}; drop its entry from _HOME_READS in "
-                "scripts/ci/check_backend_imports.py"
-            )
+    if paths is None:
+        home_reads, listed = find_backend_home_reads(root, read_text=read_text, parse_ast=parse_ast)
+        for rel in sorted(_ALLOWED):
+            if not (root / rel).exists():
+                lines.append(
+                    f"note: {rel} is gone; drop its entry from _ALLOWED in scripts/ci/check_backend_imports.py"
+                )
+        if (root / _BACKEND_DIR).is_dir():
+            for rel, name in sorted(set(_HOME_READS) - listed):
+                lines.append(
+                    f"note: {rel} no longer reads {name}; drop its entry from _HOME_READS in "
+                    "scripts/ci/check_backend_imports.py"
+                )
+    else:
+        home_reads = []
+        for raw in sorted({p.replace("\\", "/") for p in paths}):
+            if not raw.startswith(_BACKEND_DIR + "/") or not raw.endswith(".py"):
+                continue
+            path = root / raw
+            if not path.is_file():
+                continue
+            try:
+                source = read_text(path) if read_text is not None else path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeDecodeError):
+                continue
+            if source is None:
+                continue
+            tree = parse_ast(path) if parse_ast is not None else None
+            for line, name in home_read_lines(source, tree=tree):
+                if (raw, name) not in _HOME_READS:
+                    home_reads.append((raw, line, name))
     if offenders:
         lines.append(f"::error::{_BACKEND} is imported outside the storage layer")
         lines.extend(f"  {rel}:{line}" for rel, line in offenders)

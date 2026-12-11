@@ -1,26 +1,37 @@
 import { clearTimeout as nodeClearTimeout, setTimeout as nodeSetTimeout } from 'node:timers'
 
 import { cleanup } from '@testing-library/react'
-import { batch } from 'nanostores'
 import { vi } from 'vitest'
 
-import { clearPlaybackSourceCache } from '@/lib/playback-source-cache'
-
 import { InertResizeObserver } from './jsdom'
-import { MockApiClient } from './mock-api-client'
+import {
+  captureDescriptors,
+  clearHermesGlobalKeys,
+  clearTrackedTimers,
+  createTrackedTimerState,
+  flushNanostoresBatchQueue,
+  installTrackedTimers,
+  resetSharedDesktopTestCaches,
+  restoreDescriptors,
+  type SavedDescriptor,
+  type TrackedTimerState
+} from './reset-worker-state'
 
 const WINDOW_RESET_KEYS = [
   'Audio',
   'Blob',
   'BroadcastChannel',
   'CSS',
+  'ClipboardItem',
   'EventSource',
   'FileReader',
+  'Image',
   'IntersectionObserver',
   'MediaRecorder',
   'MessageChannel',
   'MutationObserver',
   'Notification',
+  'RTCPeerConnection',
   'ResizeObserver',
   'URL',
   'WebSocket',
@@ -39,14 +50,19 @@ const WINDOW_RESET_KEYS = [
   'indexedDB',
   'innerHeight',
   'innerWidth',
+  'isSecureContext',
   'localStorage',
   'matchMedia',
   'open',
+  'outerHeight',
+  'outerWidth',
   'performance',
   'prompt',
   'queueMicrotask',
   'requestAnimationFrame',
   'requestIdleCallback',
+  'screenX',
+  'screenY',
   'scrollTo',
   'sessionStorage',
   'setInterval',
@@ -54,7 +70,16 @@ const WINDOW_RESET_KEYS = [
   'visualViewport'
 ] as const
 
-const DOCUMENT_RESET_KEYS = ['activeElement', 'hasFocus', 'hidden', 'visibilityState'] as const
+const DOCUMENT_RESET_KEYS = [
+  'activeElement',
+  'elementFromPoint',
+  'elementsFromPoint',
+  'execCommand',
+  'fonts',
+  'hasFocus',
+  'hidden',
+  'visibilityState'
+] as const
 
 const NAVIGATOR_RESET_KEYS = [
   'clipboard',
@@ -67,7 +92,8 @@ const NAVIGATOR_RESET_KEYS = [
   'platform',
   'serviceWorker',
   'storage',
-  'userAgent'
+  'userAgent',
+  'vibrate'
 ] as const
 
 const ELEMENT_PROTO_KEYS = [
@@ -85,18 +111,27 @@ const ELEMENT_PROTO_KEYS = [
 ] as const
 
 const HTML_ELEMENT_PROTO_KEYS = [
+  'animate',
   'blur',
   'clientHeight',
   'clientWidth',
+  'currentCSSZoom',
   'focus',
+  'getBoundingClientRect',
+  'hasPointerCapture',
   'isContentEditable',
   'offsetHeight',
   'offsetWidth',
+  'releasePointerCapture',
   'scrollHeight',
   'scrollIntoView',
   'scrollTo',
-  'scrollWidth'
+  'scrollWidth',
+  'setPointerCapture'
 ] as const
+
+const URL_STATIC_KEYS = ['createObjectURL', 'revokeObjectURL'] as const
+const CRYPTO_RESET_KEYS = ['subtle'] as const
 
 // Stored on a non-`hermes.` symbol so `vi.resetModules()` never discards the pristine
 // per-worker jsdom baseline or stacks duplicate wrappers across files.
@@ -109,26 +144,19 @@ interface TrackedListener {
   type: string
 }
 
-interface SavedDescriptor {
-  descriptor: PropertyDescriptor | undefined
-  hasAccessorValue: boolean
-  value: unknown
-}
-
 interface WorkerBaselineState {
-  activeIntervals: Set<number>
-  activeTimeouts: Set<number>
   captured: boolean
+  cryptoDescriptors: Map<string, SavedDescriptor>
   documentDescriptors: Map<string, SavedDescriptor>
   elementProtoDescriptors: Map<string, SavedDescriptor>
   globalDescriptors: Map<string, SavedDescriptor>
   headChildCount: number
   htmlElementProtoDescriptors: Map<string, SavedDescriptor>
   listenerTrackingInstalled: boolean
-  nativeClearInterval: ((id?: number) => void) | null
-  nativeClearTimeout: ((id?: number) => void) | null
   navigatorDescriptors: Map<string, SavedDescriptor>
+  timers: TrackedTimerState<number>
   trackedListeners: TrackedListener[]
+  urlStaticDescriptors: Map<string, SavedDescriptor>
   windowDescriptors: Map<string, SavedDescriptor>
   windowRef: Window & typeof globalThis
 }
@@ -139,19 +167,18 @@ function getWorkerBaseline(): WorkerBaselineState {
 
   if (!state) {
     state = {
-      activeIntervals: new Set(),
-      activeTimeouts: new Set(),
       captured: false,
+      cryptoDescriptors: new Map(),
       documentDescriptors: new Map(),
       elementProtoDescriptors: new Map(),
       globalDescriptors: new Map(),
       headChildCount: 0,
       htmlElementProtoDescriptors: new Map(),
       listenerTrackingInstalled: false,
-      nativeClearInterval: null,
-      nativeClearTimeout: null,
       navigatorDescriptors: new Map(),
+      timers: createTrackedTimerState<number>(),
       trackedListeners: [],
+      urlStaticDescriptors: new Map(),
       windowDescriptors: new Map(),
       windowRef: globalThis as Window & typeof globalThis
     }
@@ -224,128 +251,6 @@ function removeTrackedFileListeners(state: WorkerBaselineState): void {
   }
 }
 
-function installTimerTracking(state: WorkerBaselineState, win: Window & typeof globalThis): void {
-  const nativeSetTimeout = win.setTimeout.bind(win)
-  const nativeClearTimeout = win.clearTimeout.bind(win)
-  const nativeSetInterval = win.setInterval.bind(win)
-  const nativeClearInterval = win.clearInterval.bind(win)
-
-  state.nativeClearTimeout = nativeClearTimeout
-  state.nativeClearInterval = nativeClearInterval
-
-  const trackedSetTimeout = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    const wrapped =
-      typeof handler === 'function'
-        ? (...cbArgs: unknown[]) => {
-            state.activeTimeouts.delete(id)
-
-            return (handler as (...a: unknown[]) => unknown)(...cbArgs)
-          }
-        : handler
-
-    const id = nativeSetTimeout(wrapped, timeout, ...args)
-    state.activeTimeouts.add(id)
-
-    return id
-  }) as typeof window.setTimeout
-
-  const trackedClearTimeout = ((id?: number) => {
-    if (id !== undefined) {
-      state.activeTimeouts.delete(id)
-    }
-
-    return nativeClearTimeout(id)
-  }) as typeof window.clearTimeout
-
-  const trackedSetInterval = ((handler: TimerHandler, timeout?: number, ...args: unknown[]) => {
-    const id = nativeSetInterval(handler, timeout, ...args)
-    state.activeIntervals.add(id)
-
-    return id
-  }) as typeof window.setInterval
-
-  const trackedClearInterval = ((id?: number) => {
-    if (id !== undefined) {
-      state.activeIntervals.delete(id)
-    }
-
-    return nativeClearInterval(id)
-  }) as typeof window.clearInterval
-
-  win.setTimeout = trackedSetTimeout
-  win.clearTimeout = trackedClearTimeout
-  win.setInterval = trackedSetInterval
-  win.clearInterval = trackedClearInterval
-}
-
-function clearTrackedTimers(state: WorkerBaselineState): void {
-  if (state.nativeClearTimeout) {
-    for (const id of state.activeTimeouts) {
-      state.nativeClearTimeout(id)
-    }
-  }
-
-  state.activeTimeouts.clear()
-
-  if (state.nativeClearInterval) {
-    for (const id of state.activeIntervals) {
-      state.nativeClearInterval(id)
-    }
-  }
-
-  state.activeIntervals.clear()
-}
-
-function captureDescriptors(target: object, keys: readonly string[]): Map<string, SavedDescriptor> {
-  const map = new Map<string, SavedDescriptor>()
-
-  for (const key of keys) {
-    const descriptor = Object.getOwnPropertyDescriptor(target, key)
-    // Vitest's jsdom proxy exposes many window properties as getter/setter accessors.
-    // Re-applying the accessor descriptor alone leaves the underlying backing slot mutated
-    // after `window.foo = stub`, so we also snapshot the value to write back via the setter.
-    let hasAccessorValue = false
-    let value: unknown
-
-    if (descriptor?.get && descriptor.set) {
-      try {
-        value = (target as Record<string, unknown>)[key]
-        hasAccessorValue = true
-      } catch {
-        // Ignore accessors that throw on bare prototype objects.
-      }
-    }
-
-    map.set(key, { descriptor, hasAccessorValue, value })
-  }
-
-  return map
-}
-
-function restoreDescriptors(target: object, descriptors: Map<string, SavedDescriptor>): void {
-  for (const [key, saved] of descriptors.entries()) {
-    const current = Object.getOwnPropertyDescriptor(target, key)
-
-    if (current && !current.configurable) {
-      continue
-    }
-
-    if (saved.descriptor) {
-      Object.defineProperty(target, key, saved.descriptor)
-
-      if (saved.hasAccessorValue) {
-        try {
-          ;(target as Record<string, unknown>)[key] = saved.value
-        } catch {
-          // Ignore setters that reject restoring an initial undefined/opaque value.
-        }
-      }
-    } else if (key in target) {
-      Reflect.deleteProperty(target, key)
-    }
-  }
-}
-
 export function hasCapturedBaselineDomState(): boolean {
   return getWorkerBaseline().captured
 }
@@ -371,12 +276,43 @@ export function captureBaselineDomState(): void {
 
     const flushRafFrame = (): void => {
       rafTimer = null
-      const frame = [...pendingRafs.entries()]
-      pendingRafs.clear()
-      const now = performance.now()
 
-      for (const [, callback] of frame) {
-        callback(now)
+      // If jsdom has already torn down at worker exit, drop queued callbacks instead of
+      // letting a trailing rAF tick (e.g. composer rich-editor) throw ReferenceError: window.
+      // Do NOT clear pendingRafs at file boundaries while jsdom is live: externalized
+      // singletons like motion/react latch their frame-loop flag on a scheduled rAF.
+      if (typeof window === 'undefined') {
+        pendingRafs.clear()
+
+        return
+      }
+
+      const frameIds = [...pendingRafs.keys()]
+      const now = performance.now()
+      let firstError: unknown
+      let hasError = false
+
+      for (const id of frameIds) {
+        const callback = pendingRafs.get(id)
+
+        if (!callback) {
+          continue
+        }
+
+        pendingRafs.delete(id)
+
+        try {
+          callback(now)
+        } catch (error) {
+          if (!hasError) {
+            firstError = error
+            hasError = true
+          }
+        }
+      }
+
+      if (hasError) {
+        throw firstError
       }
     }
 
@@ -403,7 +339,16 @@ export function captureBaselineDomState(): void {
     window.close = () => undefined
     window.requestAnimationFrame = safeRequestAnimationFrame
     window.cancelAnimationFrame = safeCancelAnimationFrame
-    installTimerTracking(baseline, window)
+    installTrackedTimers(baseline.timers, window as unknown as Parameters<typeof installTrackedTimers<number>>[1], {
+      bindTarget: true
+    })
+
+    // Eagerly construct Vitest's per-worker FakeTimers instance while globalThis.setTimeout
+    // still returns a Node Timeout object (with .unref()). Otherwise, if the worker's first
+    // file stubs setTimeout to return a number before afterEach calls vi.isFakeTimers(),
+    // @sinonjs/fake-timers latches addTimerReturnsObject=false for the worker's lifetime and
+    // Node's undici fastNowTimeout?.unref() throws in later fake-timer files.
+    void vi.isFakeTimers()
 
     baseline.listenerTrackingInstalled = true
   }
@@ -411,6 +356,11 @@ export function captureBaselineDomState(): void {
   baseline.windowRef = window
   baseline.windowDescriptors = captureDescriptors(window, WINDOW_RESET_KEYS)
   baseline.globalDescriptors = captureDescriptors(globalThis, WINDOW_RESET_KEYS)
+  baseline.urlStaticDescriptors = captureDescriptors(window.URL, URL_STATIC_KEYS)
+  baseline.cryptoDescriptors =
+    typeof globalThis.crypto === 'object' && globalThis.crypto
+      ? captureDescriptors(globalThis.crypto, CRYPTO_RESET_KEYS)
+      : new Map()
   baseline.documentDescriptors = captureDescriptors(document, DOCUMENT_RESET_KEYS)
   baseline.navigatorDescriptors = captureDescriptors(navigator, NAVIGATOR_RESET_KEYS)
   baseline.elementProtoDescriptors = captureDescriptors(Element.prototype, ELEMENT_PROTO_KEYS)
@@ -461,6 +411,7 @@ function resetDomTree(baseline: WorkerBaselineState, fullReset: boolean): void {
   }
 
   document.documentElement.className = ''
+  Reflect.deleteProperty(document.body, 'scrollTop')
   Reflect.deleteProperty(document.documentElement, 'clientWidth')
   Reflect.deleteProperty(document.documentElement, 'clientHeight')
 
@@ -483,18 +434,10 @@ function resetDomTree(baseline: WorkerBaselineState, fullReset: boolean): void {
 }
 
 function clearHermesGlobals(): void {
-  for (const sym of Object.getOwnPropertySymbols(globalThis)) {
-    if (sym.description?.startsWith('hermes.')) {
-      Reflect.deleteProperty(globalThis, sym)
-    }
-  }
+  clearHermesGlobalKeys(globalThis)
 
-  if (typeof window !== 'undefined') {
-    for (const key of Object.getOwnPropertyNames(window)) {
-      if (key.startsWith('__HERMES_') || key.startsWith('__hermes')) {
-        Reflect.deleteProperty(window, key)
-      }
-    }
+  if (typeof window !== 'undefined' && (window as unknown) !== globalThis) {
+    clearHermesGlobalKeys(window)
   }
 }
 
@@ -520,8 +463,7 @@ export function resetDesktopTestState(): void {
 
   cleanup()
   resetDomTree(baseline, false)
-  MockApiClient.clearMockResponses()
-  clearPlaybackSourceCache()
+  resetSharedDesktopTestCaches()
 }
 
 /**
@@ -538,7 +480,7 @@ export function resetDesktopSharedGlobals(): void {
 
   // Cancel any timers/intervals leaked by the finished file (e.g. refreshProfiles retries)
   // before the next file mounts its own API bridge; rAF runs on nodeSetTimeout and is unaffected.
-  clearTrackedTimers(baseline)
+  clearTrackedTimers(baseline.timers)
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
   vi.unstubAllEnvs()
@@ -550,6 +492,12 @@ export function resetDesktopSharedGlobals(): void {
 
     if (globalThis !== (baseline.windowRef as unknown)) {
       restoreDescriptors(globalThis, baseline.globalDescriptors)
+    }
+
+    restoreDescriptors(baseline.windowRef.URL, baseline.urlStaticDescriptors)
+
+    if (typeof globalThis.crypto === 'object' && globalThis.crypto && baseline.cryptoDescriptors.size > 0) {
+      restoreDescriptors(globalThis.crypto, baseline.cryptoDescriptors)
     }
 
     restoreDescriptors(document, baseline.documentDescriptors)
@@ -598,14 +546,8 @@ export function resetDesktopSharedGlobals(): void {
     }
   }
 
-  MockApiClient.clearMockResponses()
-  clearPlaybackSourceCache()
-
-  try {
-    batch(() => {})
-  } catch {
-    // Discard any listener error left in nanostores' queue by a test that asserted on a throw.
-  }
+  resetSharedDesktopTestCaches()
+  flushNanostoresBatchQueue()
 }
 
 /**

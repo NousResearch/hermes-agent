@@ -992,6 +992,8 @@ class TestTranscribeXAI:
         ("https://attacker.example/v1", "https://api.x.ai/v1/stt"),
         # Requests ends the host at the backslash, so this would reach attacker.example.
         ("https://attacker.example\\@api.x.ai/v1", "https://api.x.ai/v1/stt"),
+        # Grok chat proxy serves chat inference only; direct STT REST must stay on x.ai.
+        ("https://cli-chat-proxy.grok.com/v1", "https://api.x.ai/v1/stt"),
         ("https://staging.x.ai/v1", "https://staging.x.ai/v1/stt"),
     ])
     def test_api_key_credentials_pin_shared_env_base_url(
@@ -1504,6 +1506,33 @@ class TestLocalBaseUrlNoApiKey:
         assert _is_local_or_private_url("http://stt.internal/v1")
         assert not _is_local_or_private_url("https://api.openai.com/v1")
         assert not _is_local_or_private_url("")
+
+
+class TestOpenAIBaseUrlWithEnvKey:
+    """#166348 — env-provided API key must honor configured stt.openai.base_url."""
+
+    @pytest.mark.parametrize(
+        "openai_cfg, expected_key, expected_base",
+        [
+            ({"base_url": "https://api.venice.ai/api/v1"}, "sk-env", "https://api.venice.ai/api/v1"),
+            ({}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"base_url": "   "}, "sk-env", "https://sentinel.openai.invalid/v1"),
+            ({"api_key": "sk-cfg", "base_url": "https://api.venice.ai/api/v1"}, "sk-cfg", "https://api.venice.ai/api/v1"),
+        ],
+        ids=["env-key-honors-custom-base-url", "env-key-defaults-to-openai-base-url",
+             "env-key-whitespace-base-url-defaults", "config-key-precedence"],
+    )
+    def test_resolve_openai_audio_client_config_base_url(
+        self, monkeypatch, openai_cfg, expected_key, expected_base
+    ):
+        from speech.transcription import cloud
+        from speech.transcription.transcriber import _resolve_openai_audio_client_config
+
+        monkeypatch.setattr(cloud, "OPENAI_BASE_URL", "https://sentinel.openai.invalid/v1")
+        with patch("speech.transcription.transcriber._load_stt_config", return_value={"openai": openai_cfg}), \
+             patch("tools.tool_backend_helpers.read_selection", return_value="openai"), \
+             patch("tools.tool_backend_helpers.resolve_openai_audio_api_key", return_value="sk-env"):
+            assert _resolve_openai_audio_client_config() == (expected_key, expected_base)
 
 
 # =====================================================================

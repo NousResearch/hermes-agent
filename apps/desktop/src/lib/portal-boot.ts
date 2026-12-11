@@ -5,15 +5,17 @@ import { installShellSheetAttribute } from '../app/shell/shell-sheet'
 import { installPortalAccentAttribute } from '../store/portal-accent'
 import { installPortalDensityAttribute } from '../store/portal-density'
 import { installPortalReadingWidthAttribute } from '../store/portal-reading-width'
+import { installPortalSidebarStyleAttribute } from '../store/portal-sidebar-style'
 import { $portalShell } from '../store/shell-variant'
 
 /** Everything the redesign mirrors onto the document before its first paint: accent, density,
- *  reading width, artwork, UI scale, sheets and browser chrome. */
+ *  reading width, sidebar style, artwork, UI scale, sheets and browser chrome. */
 const PORTAL_BOOT_INSTALLERS = [
   // The redesign's accent ("Make it yours"), on <html> before the first paint like the shell.
   installPortalAccentAttribute,
   installPortalDensityAttribute,
   installPortalReadingWidthAttribute,
+  installPortalSidebarStyleAttribute,
   // The launch's artwork (redesign only), on <html> before the first paint so no other art flashes.
   installArtworkAttributes,
   // The web app's own UI scale: the redesign lays out for the room it leaves, as under browser zoom.

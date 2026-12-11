@@ -246,7 +246,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
     # Docker drops its container id, so the old object can't poll the job). Teardown then
     # settles them as lost so their pollers stop. A backend whose processes outlive cleanup()
     # and stay reachable through the same object (SSH reconnects) sets False so the poller keeps
-    # collecting the real result. Plugin contract: website/docs/developer-guide/terminal-environment-plugin.md.
+    # collecting the real result. Plugin contract: apps/docs/content/en/developer-guide/terminal-environment-plugin.md.
     cleanup_stops_processes: bool = True
 
     # Local and Docker override this because they resolve allowlisted values
@@ -881,7 +881,7 @@ class BaseEnvironment(LongLivedProcessMixin, ABC):
             askpass_supported=self._sudo_askpass_supported,
         )
         note_sudo_password_sent(self, prepared[1])  # once per non-local backend class
-        return prepared
+        return (prepared[0] or command, prepared[1])
 
     _sudo_askpass_supported = sudo_askpass_supported_once
     _SUDO_PROBE_TIMEOUT_S = 3

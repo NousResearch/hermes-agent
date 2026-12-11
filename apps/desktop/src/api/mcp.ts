@@ -50,6 +50,20 @@ export interface McpServerToolsFilterPayload {
   include?: string[]
 }
 
+/** Persist enabled/disabled state for both config and plugin MCP servers. */
+export function saveMcpServerEnabled(
+  name: string,
+  enabled: boolean,
+  profile?: ProfileScope
+): Promise<{ enabled: boolean; name: string; ok: boolean }> {
+  return window.hermesDesktop.api<{ enabled: boolean; name: string; ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/enabled`,
+    method: 'PUT',
+    body: { enabled }
+  })
+}
+
 /** Persist per-server include/exclude tool filters for both config and plugin MCP servers. */
 export function saveMcpServerTools(
   name: string,

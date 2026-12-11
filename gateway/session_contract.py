@@ -7,6 +7,8 @@ JsonObject = Mapping[str, object]
 
 # Authenticated local WebSocket family, separate from the legacy Desktop API contract.
 CANONICAL_GATEWAY_PROTOCOL = 'hermes-gateway-v1'
+# Refusal tags for requests that require an active ``session.resume`` subscription on this connection.
+SUBSCRIPTION_REQUIRED = {'field': 'subscription', 'detail': 'resume required'}
 
 
 @dataclass(frozen=True)
@@ -87,7 +89,7 @@ class SubscriptionSnapshot:
     history: tuple[JsonObject, ...]
     pending: tuple[PendingAdmission, ...]
     prompts: tuple[JsonObject, ...]
-    # The physical transcript a history-less attach resolved under the stream lock (``history=False``).
+    # The physical transcript a history-less attach read with the rest of its snapshot (``history=False``).
     transcript_target: str | None = None
 
 

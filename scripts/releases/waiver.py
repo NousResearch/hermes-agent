@@ -79,6 +79,9 @@ GATES = frozenset({"All release acceptance checks pass", "All artifact publicati
                    "Stable release is green"})
 # The final gate job: its success says every required job passed or was waived.
 COMPLETE = "Stable release is green"
+# A release run lists ~300-700 jobs. GitHub answered 100-job pages of one such run with
+# HTTP 502 on every read while 50-job pages of the same listing came back whole.
+JOBS_PAGE_SIZE = 50
 # A timed-out job ends `cancelled`; a reusable-workflow caller reports either result.
 FAILED = frozenset({"failure", "timed_out", "cancelled"})
 _PASSED = frozenset({"success", "skipped", "neutral"})
@@ -278,7 +281,7 @@ def apply(needs: dict, waivers: list[dict], run_id: int,
 
 def latest_jobs(repository: str, run_id: int | str, run) -> dict[str, str | None]:
     """``{job name: conclusion}`` for every job of the run's latest attempt."""
-    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100",
+    rows = run(["gh", "api", "--paginate", f"repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page={JOBS_PAGE_SIZE}",
                 "--jq", ".jobs[] | [.name, .conclusion] | @json"])
     return {name: result for name, result in map(json.loads, (rows or "").splitlines())}
 

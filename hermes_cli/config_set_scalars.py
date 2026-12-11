@@ -32,6 +32,20 @@ _SCALAR_WORDS = {
     'null': None, 'none': None, '~': None}
 
 
+# String-valued settings whose documented values still include the legacy YAML booleans
+# (``updates.pre_update_backup``: true -> full, false -> off). ``config set`` writes ``true``/``false``
+# there as booleans, not as the quoted strings the YAML writer would otherwise emit (#137183).
+_LEGACY_BOOLEAN_CONFIG_KEYS = frozenset({"updates.pre_update_backup"})
+
+
+def _legacy_boolean_word(key: str, value: str) -> Optional[bool]:
+    """``True``/``False`` for a literal ``true``/``false`` on a :data:`_LEGACY_BOOLEAN_CONFIG_KEYS`
+    key, else None. Only those two words: mode names (``off``, ``quick``), the other YAML 1.1
+    boolean spellings (``on``, ``yes``, ``no``) and ``null`` stay the strings they were."""
+    word = value.strip().lower() if key in _LEGACY_BOOLEAN_CONFIG_KEYS else None
+    return {"true": True, "false": False}.get(word) if word else None
+
+
 def _quoted_bool(stripped: str) -> Optional[bool]:
     """The bool a quoted boolean word spells (``'"true"'`` -> True), else None. Shell-quoted
     YAML scalars (``hermes config set gateway.strict '"true"'``) arrive with the quotes as literal

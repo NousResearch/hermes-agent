@@ -22,7 +22,7 @@
 # oxlint configs and JS plugins execute arbitrary code at lint time.
 oxlint.config.*                 @NousResearch/hermes-agent-core
 /apps/desktop/oxlint-plugins/   @NousResearch/hermes-agent-core
-/.prettierrc                    @NousResearch/hermes-agent-core
+/.oxfmtrc.json                  @NousResearch/hermes-agent-core
 
 # Files that execute at pip-install or interpreter startup.
 /setup.py                       @NousResearch/hermes-agent-core

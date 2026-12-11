@@ -1,7 +1,7 @@
 """Cloud STT providers.
 
 OpenAI-SDK-shaped backends (groq, openai, deepinfra), Mistral Voxtral, REST multipart
-backends (xAI, ElevenLabs), and OpenAI audio credential resolution (config > keyless
+backends (xAI, ElevenLabs), Gemini Transcribe (Interactions API, inline audio), and OpenAI audio credential resolution (config > keyless
 local server > env > managed Nous gateway). Facade-owned state and helpers
 (``_HAS_OPENAI``, ``_resolve_provider_key``, ``_resolve_stt_language``, ``_load_stt_config``)
 are read lazily from ``speech.transcription.transcriber``.
@@ -9,6 +9,7 @@ are read lazily from ``speech.transcription.transcriber``.
 
 from __future__ import annotations
 
+import base64
 import json
 import logging
 import re
@@ -22,7 +23,7 @@ from utils import is_truthy_value
 from speech.elevenlabs_error import elevenlabs_error_detail
 from speech.transcription.audio import _transcode_audio_for_stt
 from speech.transcription.settings import (
-    DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL,
+    DEFAULT_GROQ_STT_MODEL, DEFAULT_STT_MODEL, ELEVENLABS_STT_BASE_URL, GEMINI_STT_BASE_URL,
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
     XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
@@ -406,6 +407,58 @@ def _transcribe_deepinfra(
             "or check connectivity to api.deepinfra.com so the live catalog can be fetched.")
     return _transcribe_openai(file_path, resolved_model, api_key=api_key, base_url=base_url,
                               provider_label="deepinfra", language=language, prompt=prompt)
+
+
+# Gemini Transcribe takes the container's own MIME type; extensions Hermes accepts map onto it.
+_GEMINI_AUDIO_MIME = {".mp3": "audio/mp3", ".mpga": "audio/mpeg", ".mpeg": "audio/mpeg", ".wav": "audio/wav",
+                      ".m4a": "audio/m4a", ".mp4": "audio/m4a", ".aac": "audio/aac", ".flac": "audio/flac",
+                      ".ogg": "audio/ogg", ".oga": "audio/ogg", ".opus": "audio/opus", ".webm": "audio/webm",
+                      ".aiff": "audio/aiff", ".aif": "audio/aiff"}
+
+
+def _gemini_transcript_text(body: dict[str, Any]) -> str:
+    """Join the ``model_output`` text parts of an Interactions API response."""
+    return "".join(part.get("text") or "" for step in body.get("steps") or [] if step.get("type") == "model_output"
+                   for part in step.get("content") or [] if part.get("type") == "text").strip()
+
+
+def _transcribe_gemini(
+    file_path: str, model_name: str, *, language: Optional[str] = None, prompt: Optional[str] = None
+) -> dict[str, Any]:
+    """Transcribe with Gemini Transcribe 1 (``POST /interactions``, inline base64 audio); ``GEMINI_API_KEY``
+    or ``GOOGLE_API_KEY``. ``stt.gemini.mode: smart`` drops fillers and applies spoken self-corrections."""
+    import requests  # health: allow PLC0415 -- same lazy HTTP import as _post_audio_multipart
+    from speech.transcription.transcriber import (  # health: allow PLC0415 -- transcriber imports this module (facade state)
+        _load_stt_config, _resolve_provider_key, _resolve_stt_language)
+    if prompt:
+        _log_prompt_unsupported("STT provider 'gemini'")
+    api_key = _resolve_provider_key("GEMINI_API_KEY", "gemini") or _resolve_provider_key("GOOGLE_API_KEY", "gemini")
+    if not api_key:
+        return _error_result("GEMINI_API_KEY not set. Get one at https://aistudio.google.com/app/apikey")
+    stt_config = _load_stt_config()
+    gemini_config = _get_stt_section(stt_config, "gemini")
+    base_url = str(gemini_config.get("base_url") or GEMINI_STT_BASE_URL).strip().rstrip("/")
+    # Language: hook override > stt.gemini.language > stt.language; empty = automatic detection.
+    language = language or _resolve_stt_language("gemini", stt_config)
+    transcription_config: dict[str, Any] = {"language_codes": [language]} if language else {}
+    if str(gemini_config.get("mode") or "").strip().lower() == "smart":
+        transcription_config["mode"] = "smart"
+
+    def _post() -> Any:
+        with open(file_path, "rb") as audio_file:
+            data = base64.b64encode(audio_file.read()).decode("ascii")
+        mime_type = _GEMINI_AUDIO_MIME.get(Path(file_path).suffix.lower(), "audio/mpeg")
+        payload: dict[str, Any] = {"model": model_name, "input": [{"type": "audio", "data": data, "mime_type": mime_type}]}
+        if transcription_config:
+            payload["generation_config"] = {"transcription_config": transcription_config}
+        return requests.post(f"{base_url}/interactions", data=json.dumps(payload), timeout=300,
+                             headers={"Content-Type": "application/json", "x-goog-api-key": api_key})
+
+    def _log(transcript_text: str, _body: dict[str, Any]) -> None:
+        logger.info("Transcribed %s via Gemini (%s, %d chars)", Path(file_path).name, model_name, len(transcript_text))
+
+    return _rest_provider(file_path, "gemini", "Gemini STT", _post, lambda body: (body.get("error") or {}).get("message", ""),
+                          _gemini_transcript_text, _log)
 
 
 # ---- OpenAI audio credential resolution -----------------------------------

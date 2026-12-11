@@ -1456,6 +1456,8 @@
   "settings.fieldLabels.desktop.repoScanEnabled": ["ar"],
   "settings.fieldLabels.desktop.repoScanExcludePaths": ["ar"],
   "settings.fieldLabels.desktop.repoScanRoots": ["ar"],
+  "settings.fieldLabels.stt.gemini.mode": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
+  "settings.fieldLabels.stt.gemini.model": ["ar","de","es","fr","ja","ru","zh","zh-hant"],
   "settings.gateway.cloudBrowserPendingDesc": ["ar","ja","ru","zh","zh-hant"],
   "settings.gateway.cloudBrowserPendingTitle": ["ar","ja","ru","zh","zh-hant"],
   "settings.gateway.cloudCancelSignIn": ["ar","ja","ru","zh","zh-hant"],

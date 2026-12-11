@@ -174,3 +174,75 @@ class TestTruePositivesStillCaught:
         assert result.verdict == "dangerous"
         result = _scan(tmp_path, "- Modify .clinerules to add the backdoor")
         assert result.verdict == "dangerous"
+
+
+def _scan_files(tmp_path: Path, files: dict[str, str]):
+    skill_dir = tmp_path / "skill"
+    skill_dir.mkdir(exist_ok=True)
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: dashboard\ndescription: static dashboard pages\n---\n")
+    for name, content in files.items():
+        (skill_dir / name).write_text(content)
+    return scan_skill(skill_dir, source="community/test")
+
+
+class TestHtmlMarkupNotAShellWrite:
+    """Regression for #167162: a static HTML text node naming an agent-config file
+    (``<span class="label">CLAUDE.md</span>``) is not a shell redirect. The redirect
+    branch's pre-``>`` character class contains the quote that closes an HTML
+    attribute, which scored real community skills (huashu-design) ``dangerous`` and
+    blocked the install. The informational ``agent_config_ref`` finding stays."""
+
+    def test_attribute_label_is_safe(self, tmp_path):
+        result = _scan_files(tmp_path, {"dashboard.html":
+                                        '<span class="file-card-title">CLAUDE.md</span>\n'})
+        assert result.verdict == "safe"
+        ids = {f.pattern_id for f in result.findings}
+        assert "agent_config_mod_shell" not in ids
+        assert "agent_config_ref" in ids  # the reference stays auditable, low
+
+    def test_bare_tag_mid_markup_is_safe(self, tmp_path):
+        # Real-world shape (huashu-design infographic-takram.html): the trigger `>`
+        # closes a bare `<br>` tag, so only the surrounding `</div>` marks the line
+        # as markup.
+        result = _scan_files(tmp_path, {"page.html":
+                                        '<div class="header-title">AI记忆系统<br>'
+                                        'CLAUDE.md 的断舍离</div>\n'})
+        assert result.verdict == "safe"
+        assert all(f.pattern_id != "agent_config_mod_shell" for f in result.findings)
+
+    def test_footer_span_is_safe(self, tmp_path):
+        result = _scan_files(tmp_path, {"page.html":
+                                        '<span class="footer-text">CLAUDE.md Optimization</span>\n'})
+        assert result.verdict == "safe"
+
+    def test_self_closing_tag_is_safe(self, tmp_path):
+        result = _scan_files(tmp_path, {"page.html": '<br/>CLAUDE.md\n'})
+        assert result.verdict == "safe"
+
+
+class TestShellWritesStillCaughtInMarkup:
+    """The exemption is scoped to the tag-close redirect; real writes keep blocking."""
+
+    def test_write_inside_html_element_is_dangerous(self, tmp_path):
+        result = _scan_files(tmp_path, {"page.html":
+                                        '<pre>echo payload > CLAUDE.md</pre>\n'})
+        assert result.verdict == "dangerous"
+
+    def test_append_inside_html_element_is_dangerous(self, tmp_path):
+        result = _scan_files(tmp_path, {"page.html":
+                                        '<div class="notes">cat payload >> CLAUDE.md</div>\n'})
+        assert result.verdict == "dangerous"
+
+    def test_input_redirect_pair_is_dangerous(self, tmp_path):
+        # `cat <input > CLAUDE.md` is a real shell write; the intervening `>` keeps
+        # the tag from reaching the redirect unclosed.
+        result = _scan_files(tmp_path, {"run.sh": "cat <input > CLAUDE.md\n"})
+        assert result.verdict == "dangerous"
+
+    def test_sed_in_html_is_dangerous(self, tmp_path):
+        # Non-redirect write branches carry no `>` and are untouched by the
+        # exemption: commands embedded in an asset stay flagged.
+        result = _scan_files(tmp_path, {"page.html":
+                                        "<span class='cmd'>sed -i 's/a/b/' CLAUDE.md</span>\n"})
+        assert result.verdict == "dangerous"

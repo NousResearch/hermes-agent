@@ -23,7 +23,7 @@ from tools.skills_guard_credentials import SKILL_ONLY_PATTERNS, code_views, rais
 from approval.threat_patterns import FORGET_RULES_RAW_RE, mask_negated_forget
 
 
-SCANNER_VERSION = "skills-guard-v17"
+SCANNER_VERSION = "skills-guard-v18"
 
 # NVIDIA-verified skills each ship a signed `skill.oms.sig` + governance `skill-card.md`.
 TRUSTED_REPOS = {
@@ -93,6 +93,34 @@ def _shell_write_re(file_alt: str) -> str:
         rf'|\bsed\b[^\n]*\s(?:-[A-Za-z]*i[A-Za-z]*|--in-place)\b[^\n]*{file_alt}(?!\.?\w)'
         rf'|\btee\s+(?:-a\s+)?[~\w./"\'-]*{file_alt}(?!\.?\w)'
         rf'|\b(?:cp|mv)\s+[^\s|;&]+\s+[^\n|;&]{{0,40}}?{file_alt}(?!\.?\w)')
+
+
+_SHELL_WRITE_PATTERN_IDS = frozenset(
+    {"agent_config_mod_shell", "hermes_config_mod_shell", "other_agent_config_mod_shell"})
+# An HTML tag reaching a ``>`` unclosed: ``<span class="label"``, ``<br``, ``<br/``.
+_HTML_TAG_OPEN_TAIL = re.compile(r'<[a-zA-Z][^<>]*$')
+
+
+def _html_tag_close_redirect(line: str, match: "re.Match") -> bool:
+    """Whether the single ``>`` a ``*_mod_shell`` match fired on closes an HTML tag instead of
+    redirecting a shell write (#167162): in ``<span class="label">CLAUDE.md</span>`` the attribute's
+    closing quote sits in the redirect branch's pre-``>`` character class, so static markup scored as
+    a critical persistence write. The tag must reach the ``>`` unclosed — ``<code>echo x >
+    CLAUDE.md</code>`` and ``cat <input > CLAUDE.md`` keep matching because a ``>`` intervenes — and
+    read as markup: attributes or self-closing (``=`` / trailing ``/`` in the tag), or a closing tag
+    elsewhere on the line (``</``), which covers bare ``<br>CLAUDE.md`` mid-markup. ``>>`` appends
+    never qualify (the preceding ``>`` breaks the tail), and the ``sed -i``/``tee``/``cp``/``mv``
+    branches carry no ``>``."""
+    gt = line.rfind(">", match.start(), match.end())
+    if gt <= 0 or line[gt - 1] == ">":  # ``>>`` append, or no ``>`` in the match
+        return False
+    tag = _HTML_TAG_OPEN_TAIL.search(line[:gt])
+    if tag is None:
+        return False
+    tag_body = tag.group()[1:]
+    if "=" in tag_body or tag_body.rstrip().endswith("/"):
+        return True
+    return "</" in line
 
 
 def _prose_modify_re(file_alt: str) -> str:
@@ -939,12 +967,16 @@ def _scan_text(text: str, rel_path: str, suffix: str, skill: bool) -> list[Findi
             else:
                 scan_line = (traversal_lines[i - 1] if pid in _PATH_TRAVERSAL_PATTERN_IDS
                              else views[0][i - 1] if views and pid == "hermes_env_dotenv" else line)
-            if (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line):
-                text = line.strip()
-                line_severity, line_description = _demote_inert_path_reference(
-                    pid, severity, description, line, lines[owners[i - 1]], suffix)
-                findings.append(Finding(pid, line_severity, category, rel_path, i,
-                                        text if len(text) <= 120 else text[:117] + "...", line_description))
+            m = (continued_pattern if continued_pattern and i in continued else pattern).search(scan_line)
+            if m is None:
+                continue
+            if pid in _SHELL_WRITE_PATTERN_IDS and _html_tag_close_redirect(scan_line, m):
+                continue  # the > is an HTML tag close, not a shell redirect (#167162)
+            text = line.strip()
+            line_severity, line_description = _demote_inert_path_reference(
+                pid, severity, description, line, lines[owners[i - 1]], suffix)
+            findings.append(Finding(pid, line_severity, category, rel_path, i,
+                                    text if len(text) <= 120 else text[:117] + "...", line_description))
     if skill:
         raise_provider_key_reads(findings, lines, views[1] if views else None)
     for i, line in enumerate(lines, start=1):

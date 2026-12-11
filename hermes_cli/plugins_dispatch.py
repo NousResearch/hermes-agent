@@ -40,7 +40,6 @@ logger = logging.getLogger("hermes_cli.plugins")
 # a daemon thread that may still mutate shared state — safer for value-returning observers than for
 # gates/flushes.
 _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
-    "http_attempt_start", "http_attempt_headers", "http_attempt_end", "auxiliary_stream_end",
     "post_tool_call", "transform_terminal_output", "transform_tool_result", "transform_llm_output",
     "pre_llm_call", "post_llm_call", "pre_api_request", "post_api_request", "api_request_error",
     "pre_auxiliary_call", "post_auxiliary_call", "pre_verify", "on_session_start", "on_session_end",
@@ -50,16 +49,20 @@ _HOOK_TIMEOUT_BOUNDED_HOOKS: set[str] = {
     "pre_command",
     # Fires inside the compression commit window (lease held): a hung plugin must not wedge the session.
     "post_compaction",
+    "http_attempt_start", "http_attempt_headers", "http_attempt_end", "auxiliary_stream_end",
 }
 # Hooks whose calls are told apart by another payload field: one session's commands are one
 # sequence, so a still-running callback skips that session's next command, not another session's.
 _HOOK_CALL_IDENTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pre_command": ("session_key",), "post_compaction": ("session_id",),
+}
+
+_HOOK_CALL_IDENTITY_FIELDS.update({
     "http_attempt_start": ("http_attempt_id",),
     "http_attempt_headers": ("http_attempt_id",),
     "http_attempt_end": ("http_attempt_id",),
     "auxiliary_stream_end": ("auxiliary_stream_id",),
-}
+})
 
 # Policy hooks: timeout / still-running must fail closed (block the tool).
 _HOOK_TIMEOUT_FAIL_CLOSED_HOOKS: set[str] = {"pre_tool_call"}

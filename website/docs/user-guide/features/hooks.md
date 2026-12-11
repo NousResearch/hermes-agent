@@ -1872,8 +1872,9 @@ For streams returned through `run_with_aux_hooks` / `arun_with_aux_hooks`, the
 existing post hook remains a handoff observation. Subscribing to
 `auxiliary_stream_end` adds one terminal event when that stream is exhausted,
 explicitly closed or raises during consumption. It carries the auxiliary
-identity and `started_at`, `stream_outcome` (`consumed`, `closed_early` or
-`consumer_error`), timing, exception class, and any available `status_code`.
+identity, a distinct `auxiliary_stream_id`, and `started_at`. The terminal fields
+include `stream_outcome` (`consumed`, `closed_early` or `consumer_error`), timing,
+exception class, and any available `status_code`.
 `usage` is the last normalized usage exposed by supported Chat Completions or
 Responses chunks, or `None`; whitelisted numeric counters are additionally
 available in `raw_provider_usage`, together with optional provider response/request

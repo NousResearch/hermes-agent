@@ -155,7 +155,7 @@ class _AuxCallHooks:
             self.base, ended_at=ended_at, api_duration=max(0.0, ended_at - self.started_at),
             error=None if error is None else f"{type(error).__name__}: {error}"[:2000],
             error_type=None if error is None else type(error).__name__,
-            status_code=getattr(error, "status_code", None),
+            status_code=_field(error, "status_code"),
         )
         from agent.usage_observer import response_fields
         payload.update(response_fields(response))

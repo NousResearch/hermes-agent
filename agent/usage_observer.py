@@ -13,7 +13,7 @@ import uuid
 import httpx
 
 logger = logging.getLogger(__name__)
-_CONTEXT = contextvars.ContextVar('hermes_usage_observation', default={})
+_CONTEXT = contextvars.ContextVar('hermes_usage_observation', default=None)
 IDENTITY = ('session_id', 'task_id', 'turn_id', 'api_request_id', 'platform',
             'provider', 'model', 'api_mode', 'aux_task')
 COUNTERS = ('prompt_tokens', 'completion_tokens', 'total_tokens', 'input_tokens',
@@ -99,7 +99,7 @@ def request_scope(metadata):
 class _Attempt:
     def __init__(self, request):
         self.context = contextvars.copy_context()
-        self.base = dict(_CONTEXT.get())
+        self.base = dict(_CONTEXT.get() or {})
         endpoint = str(request.url.copy_with(path='', query=None, fragment=None))
         self.base.update(http_attempt_id=uuid.uuid4().hex,
                          endpoint_sha256=hashlib.sha256(endpoint.encode()).hexdigest(),

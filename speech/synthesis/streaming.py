@@ -20,6 +20,8 @@ from typing import Any, Callable, Dict, Iterator, List, Optional
 from agent.think_scrubber import THINK_TAG_NAMES
 from tools.tool_backend_helpers import resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
+from speech.synthesis.openai_compatible import (
+    DEFAULT_OPENAI_MODEL, DEFAULT_OPENAI_VOICE, _openai_extra_body, openai_tts_instructions)
 from speech.synthesis.plugins import _plugin_pcm_streaming_provider, _plugin_voice_kwargs
 from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE
 
@@ -301,8 +303,6 @@ class OpenAIStreamer(StreamingTTSProvider):
         client = OpenAI(
             api_key=(self.section.get("api_key") or resolve_openai_audio_api_key()),
             base_url=(self.section.get("base_url") or get_env_value("OPENAI_BASE_URL") or None))
-        from speech.synthesis.openai_compatible import (
-            DEFAULT_OPENAI_MODEL, DEFAULT_OPENAI_VOICE, _openai_extra_body, openai_tts_instructions)
         model = self.section.get("model", DEFAULT_OPENAI_MODEL)
         extra: dict = {"extra_body": body} if (body := _openai_extra_body(self.section)) else {}
         if instructions := openai_tts_instructions(self.section, model):

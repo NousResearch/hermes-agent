@@ -599,11 +599,7 @@ export function useVoiceLiveConversation({
       return undefined
     }
 
-    const tick = () => {
-      if (sessionRef.current !== session || delegationRef.current !== delegationId) {
-        return
-      }
-
+    const trackBusy = () => {
       if (busyRef.current) {
         // Still the superseded turn: the new request has not started running yet.
         if (!awaitingFreshTurnRef.current) {
@@ -615,7 +611,9 @@ export function useVoiceLiveConversation({
         awaitingFreshTurnRef.current = false
         idleSinceRef.current ??= Date.now()
       }
+    }
 
+    const sendProgressNote = () => {
       const progress = latest.current.turnProgress?.() ?? null
       const latestNote = progress && voiceProgressNote(progress)
 
@@ -630,22 +628,69 @@ export function useVoiceLiveConversation({
         sentNoteRef.current = note
         session.think(delegationId, note)
       }
+    }
 
-      const response = latest.current.pendingResponse()
-      const now = Date.now()
-      const prompt = latest.current.voicePrompts?.pending() ?? null
+    /** Before any reply: ask a blocking card aloud once, or say a progress line on a long silence. */
+    const speakWhileWaiting = (now: number, hasReply: boolean) => {
+      const prompts = latest.current.voicePrompts
+      const prompt = prompts?.pending() ?? null
 
-      // The turn is blocked on a card: ask it out loud once, when nobody is talking.
       if (prompt && prompt.key !== askedPromptRef.current && floor.free(now)) {
         askedPromptRef.current = prompt.key
-        session.speak(delegationId, latest.current.voicePrompts?.speech(prompt) ?? prompt.question)
+        session.speak(delegationId, prompts?.speech(prompt) ?? prompt.question)
       }
 
-      // A long task with nobody talking: one short spoken progress line, then at most one per interval.
-      if (!response && !prompt && ledger.empty && floor.progressDue(now, lastProgressAtRef.current)) {
+      if (!hasReply && !prompt && ledger.empty && floor.progressDue(now, lastProgressAtRef.current)) {
         lastProgressAtRef.current = now
         session.progress(delegationId, progressNoteRef.current)
       }
+    }
+
+    /** Hand the reply's unsaid sentences over when the floor allows; true once the turn is settled. */
+    const driveReply = (response: PendingVoiceResponse, now: number, idleSettled: boolean): boolean => {
+      turnObservedRef.current = true
+
+      const final = !response.pending && !busyRef.current
+      // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
+      const capped = capSpokenReply(response.text)
+      const unsaid = ledger.unsaid(
+        replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
+      )
+      // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
+      // newer delegation (submit clears the ledger and consumes this reply) drops them.
+      const mayRelease = resultFlowingRef.current ? !floor.userTalking(now) : floor.free(now)
+
+      if (unsaid.length > 0 && mayRelease) {
+        session.speak(delegationId, unsaid.join(' '))
+        ledger.mark(unsaid)
+        resultFlowingRef.current = true
+      }
+
+      // Settled only once the turn has stayed over AND every sentence has been handed over.
+      if (!final || !idleSettled || (unsaid.length > 0 && !mayRelease) || (capped.cut && !mayRelease)) {
+        return false
+      }
+
+      if (capped.cut) {
+        session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
+      }
+
+      latest.current.consumePendingResponse()
+
+      return true
+    }
+
+    const tick = () => {
+      if (sessionRef.current !== session || delegationRef.current !== delegationId) {
+        return
+      }
+
+      trackBusy()
+      sendProgressNote()
+
+      const response = latest.current.pendingResponse()
+      const now = Date.now()
+      speakWhileWaiting(now, Boolean(response))
 
       // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
       // re-homes the draft onto its real session, and a steer seals the partial answer and restarts
@@ -653,50 +698,17 @@ export function useVoiceLiveConversation({
       const idleSettled = idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current
 
       if (response) {
-        turnObservedRef.current = true
-
-        const final = !response.pending && !busyRef.current
-        // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
-        const capped = capSpokenReply(response.text)
-        const unsaid = ledger.unsaid(
-          replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
-        )
-        // Never over the user or the voice's own answer: unsaid sentences wait here for quiet, and a
-        // newer delegation (submit clears the ledger and consumes this reply) drops them.
-        const mayRelease = resultFlowingRef.current ? !floor.userTalking(now) : floor.free(now)
-
-        if (unsaid.length > 0 && mayRelease) {
-          session.speak(delegationId, unsaid.join(' '))
-          ledger.mark(unsaid)
-          resultFlowingRef.current = true
+        if (driveReply(response, now, idleSettled)) {
+          setDelegation(null)
+          refreshStatus()
         }
-
-        // Settled only once the turn has stayed over AND every sentence has been handed over.
-        if (!final || !idleSettled || (unsaid.length > 0 && !mayRelease)) {
-          return
-        }
-
-        if (capped.cut) {
-          if (!mayRelease) {
-            return
-          }
-
-          session.wrapUp(delegationId, sanitizeTextForSpeech(response.text), capped.remainingItems)
-        }
-
-        latest.current.consumePendingResponse()
-        setDelegation(null)
-        refreshStatus()
 
         return
       }
 
       // The submit ack lags: give the turn time to be seen running before
       // reading "idle and no reply" as a finished turn.
-      if (
-        idleSettled &&
-        (turnObservedRef.current || Date.now() - submittedAtRef.current > SUBMIT_SETTLE_GRACE_MS)
-      ) {
+      if (idleSettled && (turnObservedRef.current || now - submittedAtRef.current > SUBMIT_SETTLE_GRACE_MS)) {
         // Turn settled without a speakable reply (tool-only, error, interrupted).
         if (ledger.empty) {
           session.think(delegationId, 'Hermes finished that request without a spoken result.')

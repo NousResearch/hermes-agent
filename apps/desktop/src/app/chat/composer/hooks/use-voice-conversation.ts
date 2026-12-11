@@ -141,6 +141,15 @@ const STOP_FOLLOW_UP_MS = 1_500
 /** Idle listening take with no speech before it re-arms. */
 const IDLE_LISTEN_MS = 12_000
 
+/** Wait until the turn stops being busy, or the timeout passes. */
+async function whileBusy(busy: { current: boolean }, timeoutMs: number): Promise<void> {
+  const deadline = Date.now() + timeoutMs
+
+  while (busy.current && Date.now() < deadline) {
+    await new Promise(resolve => window.setTimeout(resolve, 100))
+  }
+}
+
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
 
@@ -815,6 +824,23 @@ export function useVoiceConversation({
     async (audio: Blob | null, take: ListenTake | null) => {
       const echoSource = bargeEchoTextRef.current
       const conversation = conversationRef.current
+
+      /** Words that belong to the running turn: the answer to the card just asked aloud, or (mid-turn)
+       *  an aside the turn takes ("what's twelve squared?"). Only a cancel or a refused aside falls
+       *  through to interrupt. True when the turn took them. */
+      const intoRunningTurn = async (transcript: string, midTurn: boolean, live: () => boolean) => {
+        if (await answerAskedPrompt(transcript)) {
+          return live()
+        }
+
+        if (!midTurn || isVoiceTaskCancel(transcript)) {
+          return false
+        }
+
+        const accepted = await Promise.resolve(onAsideRef.current?.(transcript) ?? false).catch(() => false)
+
+        return accepted && live()
+      }
       const live = () => conversation !== null && conversationRef.current === conversation
 
       bargeEchoTextRef.current = ''
@@ -892,49 +918,29 @@ export function useVoiceConversation({
         // phase trigger. A transcript matching what was being spoken is
         // Hermes hearing itself — treat it as silence: no submit, and clear
         // the interruption latch so a later real turn isn't annotated.
-        if (echoSource && isTtsEcho(transcript, echoSource)) {
+        if (isTtsEcho(transcript, echoSource)) {
           takeVoicePlaybackInterrupted()
           resumeListening()
 
           return
         }
 
-        // The turn is blocked on the card that was just asked aloud: these words answer it.
-        if (await answerAskedPrompt(transcript)) {
-          if (live()) {
-            takeVoicePlaybackInterrupted()
-            setStatus('thinking')
-          }
+        if (await intoRunningTurn(transcript, midTurn, live)) {
+          takeVoicePlaybackInterrupted()
+          setStatus('thinking')
 
           return
         }
 
-        // Words said while the task runs go INTO it ("what's twelve squared?", "how's it going?"):
-        // the turn answers briefly and keeps working. Only a cancel or a refused aside interrupts.
-        if (midTurn && !isVoiceTaskCancel(transcript)) {
-          const accepted = await Promise.resolve(onAsideRef.current?.(transcript) ?? false).catch(() => false)
-
-          if (!live()) {
-            return
-          }
-
-          if (accepted) {
-            takeVoicePlaybackInterrupted()
-            setStatus('thinking')
-
-            return
-          }
+        if (!live()) {
+          return
         }
 
         interruptTurn()
 
         // A generation-phase barge interrupted the in-flight turn; the submit
         // path refuses while `busy`, so wait for the interrupt to settle.
-        const deadline = Date.now() + INTERRUPT_SETTLE_TIMEOUT_MS
-
-        while (busyRef.current && Date.now() < deadline) {
-          await new Promise(resolve => window.setTimeout(resolve, 100))
-        }
+        await whileBusy(busyRef, INTERRUPT_SETTLE_TIMEOUT_MS)
 
         if (!live()) {
           return

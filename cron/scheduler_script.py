@@ -561,6 +561,87 @@ def _run_job_script(
         return False, f"Script execution failed: {exc}"
 
 
+def _run_job_script_in_backend(script_path: str, workdir: Optional[str] = None,
+                               cancel_event: Optional[_CancelEventLike] = None) -> tuple[bool, str]:
+    """Run a script in the configured terminal backend, without host fallback."""
+    import json
+    import shlex
+    import uuid
+    from tools.context import host_feature_refusal
+    from tools.terminal_tool import terminal_tool
+    from terminal_backends.process_registry import process_registry
+    from agent.redact import redact_sensitive_text
+
+    if refusal := host_feature_refusal("cron_scripts", "A cron script"):
+        return False, refusal
+    path = Path(script_path)
+    if not path.is_absolute() or ".." in path.parts or "\x00" in script_path:
+        return False, "Backend script path must be an absolute path without traversal."
+    interpreter = "bash" if path.suffix.lower() in {".sh", ".bash"} else "python3"
+    session_id = None
+    def cleanup_message(reason: str) -> str:
+        try:
+            cleanup = process_registry.kill_process(session_id, source="cron " + reason)
+            status = cleanup.get("status", "unknown")
+        except Exception:
+            status = "error"
+        status = status if status in {"killed", "already_exited", "error", "not_found"} else "unknown"
+        if status in {"killed", "already_exited"}:
+            return f"{reason}; cleanup requested (status: {status})."
+        handle = redact_sensitive_text(str(session_id), force=True)
+        return f"{reason}; cleanup unconfirmed (status: {status}); process session: {handle}."
+    try:
+        probe = json.loads(terminal_tool(command=f"test -f {shlex.quote(str(path))}",
+                                         workdir=workdir or str(path.parent), timeout=30))
+        if probe.get("exit_code") != 0:
+            return False, "Script not found or inaccessible in terminal backend."
+        marker = "__HERMES_CRON_STDERR_" + uuid.uuid4().hex + "__"
+        command = (
+            'err_file=$(mktemp) || exit 1; '
+            'trap \'rm -f "$err_file"\' EXIT; '
+            f'rc=0; {interpreter} {shlex.quote(str(path))} 2>"$err_file" || rc=$?; '
+            f'if [ -s "$err_file" ]; then printf "\\n%s\\n" {shlex.quote(marker)}; cat "$err_file"; fi; exit "$rc"'
+        )
+        command = f"bash -c {shlex.quote(command)}"
+        result = json.loads(terminal_tool(command=command, background=True,
+                                          workdir=workdir or str(path.parent)))
+        session_id = result.get("session_id")
+        if not session_id:
+            return False, "Backend did not return a process session."
+        deadline = time.monotonic() + _get_script_timeout()
+        while True:
+            if (cancel_event is not None and cancel_event.is_set()) or time.monotonic() >= deadline:
+                return False, cleanup_message("Script timed out or was cancelled")
+            state = process_registry.poll(session_id)
+            if state.get("status") == "exited":
+                log = process_registry.read_log(session_id, offset=0, limit=100_000)
+                session = process_registry.get(session_id)
+                if session is None:
+                    return False, "Backend output unavailable; completeness could not be verified."
+                with session._lock:
+                    truncated = session.total_output_chars > len(session.output_buffer)
+                if truncated or log.get("total_lines", 0) > 100_000:
+                    return False, "Backend script output was truncated; result is incomplete."
+                output, separator, stderr = str(log.get("output", "")).rpartition("\n" + marker + "\n")
+                if not separator:
+                    output, stderr = str(log.get("output", "")), ""
+                output = redact_sensitive_text(output, force=True).strip()
+                stderr = redact_sensitive_text(stderr, force=True).strip()
+                code = state.get("exit_code")
+                if code == 0:
+                    if stderr:
+                        logger.warning("Backend cron script stderr: %s", stderr)
+                    return True, output
+                return False, f"Script exited with code {code}: {output}\n{stderr}".strip()
+            if state.get("status") in {"not_found", "error"}:
+                return False, cleanup_message("Backend process status unavailable")
+            time.sleep(0.1)
+    except Exception:
+        if session_id:
+            return False, cleanup_message("Backend execution failed")
+        return False, "Backend execution failed; launch or cleanup could not be confirmed."
+
+
 def _start_heartbeat_thread(loop_fn, name: str, fail_log) -> Optional[threading.Thread]:
     """Start ``loop_fn`` on a daemon thread inside a copy of the current context (multiplexed
     profile ContextVars). On failure calls ``fail_log(exc)`` and returns None."""
@@ -583,6 +664,13 @@ def _run_job_script_with_claim_heartbeat(
     Recurring/unclaimed runs have no durable claim → no thread. The owner is captured from the
     dispatched job, never re-read, so a stale runner cannot extend a replacement owner's claim."""
     def run() -> tuple[bool, str]:
+        target = job.get("target") or "scheduler"
+        if target == "backend":
+            if job.get("interpreter"):
+                return False, "Explicit interpreter overrides are not supported for backend scripts."
+            return _run_job_script_in_backend(script_path, workdir=workdir, cancel_event=cancel_event)
+        if target != "scheduler":
+            return False, "Unsupported script target."
         return _run_job_script(script_path, workdir=workdir, cancel_event=cancel_event,
                                interpreter=job.get("interpreter"))
 

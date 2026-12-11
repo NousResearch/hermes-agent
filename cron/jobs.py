@@ -1665,6 +1665,16 @@ def _activate_job_record(job: dict[str, Any]) -> None:
     job.pop(SKIP_MISSED_ON_RESUME, None)
 
 
+def _normalize_backend_workdir(workdir: Optional[str]) -> Optional[str]:
+    from pathlib import PurePosixPath
+    if not workdir:
+        return None
+    candidate = PurePosixPath(workdir)
+    if not candidate.is_absolute() or ".." in candidate.parts or "\x00" in workdir:
+        raise ValueError("Backend workdir must be absolute without traversal.")
+    return workdir
+
+
 def _normalize_workdir(workdir: Optional[str]) -> Optional[str]:
     """Workdir -> absolute path, or None when empty. ``~`` expands; relative paths are rejected
     (cron runs detached from any cwd); must be an existing dir now but is deliberately NOT
@@ -1808,6 +1818,7 @@ def create_job(
     timezone: Optional[str] = None,
     grace_minutes: Optional[int] = None,
     wrap_response: Optional[bool] = None,
+    target: Optional[str] = None,
 ) -> dict[str, Any]:
     """Create a new cron job and return the stored record.
 
@@ -1821,6 +1832,8 @@ def create_job(
     (a venv can be rebuilt or moved after creation). timezone: IANA key pinning the schedule's
     wall clock (None/'' = inherit the profile zone). grace_minutes: catch-up window override
     (0 = never catch up). wrap_response: None inherits cron.wrap_response, a bool overrides it."""
+    if target not in (None, "scheduler", "backend"):
+        raise ValueError("target must be 'scheduler' or 'backend'.")
     if not isinstance(paused, bool):
         raise ValueError("paused must be a boolean.")
     if paused_reason is not None and not isinstance(paused_reason, str):
@@ -1840,7 +1853,19 @@ def create_job(
     now = _hermes_now().isoformat()
 
     raw = locals()
-    f = {key: norm(raw[key]) for key, norm in _CREATE_FIELD_NORMALIZERS.items()}
+    effective_target = target or "scheduler"
+    if effective_target == "backend" and monitor_script:
+        raise ValueError("monitor_script is scheduler-local and cannot be combined with a backend target.")
+    if effective_target == "backend" and script:
+        _normalize_backend_workdir(script)
+    if effective_target == "backend" and script and interpreter:
+        raise ValueError("Explicit interpreter overrides are not supported for backend scripts.")
+    f = {key: norm(raw[key]) for key, norm in _CREATE_FIELD_NORMALIZERS.items()
+         if key != "workdir"}
+    if effective_target == "backend":
+        f["workdir"] = _normalize_backend_workdir(workdir)
+    else:
+        f["workdir"] = _normalize_workdir(workdir)
     normalized_skills = _normalize_skill_list(skill, skills)
     normalized_attach = attach_to_session if isinstance(attach_to_session, bool) else None
     normalized_reasoning_effort = _normalize_reasoning_effort(reasoning_effort)
@@ -1876,6 +1901,7 @@ def create_job(
         "provider": f["provider"],
         "base_url": f["base_url"],
         "script": f["script"],
+        "target": effective_target,
         "no_agent": f["no_agent"],
         "monitor_script": f["monitor_script"],
         "monitor_url": f["monitor_url"],
@@ -2012,7 +2038,10 @@ def _normalize_job_updates(job: dict[str, Any], updates: dict[str, Any]) -> None
     accepts the stored dict or a bare value (coerced, completed counter preserved)."""
     for key, norm in _UPDATE_FIELD_NORMALIZERS.items():
         if key in updates:
-            updates[key] = norm(updates[key])
+            if key == "workdir" and (updates.get("target", job.get("target")) or "scheduler") == "backend":
+                updates[key] = _normalize_backend_workdir(updates[key])
+            else:
+                updates[key] = norm(updates[key])
     if "repeat" in updates:
         _rp = updates["repeat"]
         completed = (job.get("repeat") or {}).get("completed", 0)
@@ -2102,6 +2131,14 @@ def update_job(job_id: str, updates: dict[str, Any]) -> Optional[dict[str, Any]]
         _normalize_job_updates(job, updates)
         _apply_pin_update(job, updates)
         updated = _apply_skill_fields({**job, **updates})
+        if updated.get("target") not in (None, "backend", "scheduler"):
+            raise ValueError("target must be 'scheduler' or 'backend'.")
+        if updated.get("target") == "backend" and updated.get("script"):
+            _normalize_backend_workdir(updated["script"])
+        if updated.get("target") == "backend" and updated.get("monitor_script"):
+            raise ValueError("monitor_script is scheduler-local and cannot be combined with a backend target.")
+        if updated.get("target") == "backend" and updated.get("script") and updated.get("interpreter"):
+            raise ValueError("Explicit interpreter overrides are not supported for backend scripts.")
         _reject_terminal_activation(job, updated, job_id)
         # Re-check on the MERGED record; scoped to changed fields so legacy records keep loading.
         if {"monitor_script", "monitor_url", "no_agent", "script"}.intersection(updates):

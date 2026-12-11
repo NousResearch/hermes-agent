@@ -172,3 +172,19 @@ def test_refresh_never_regenerates_an_unknown_account_as_the_sudo_caller(service
     home_tests._cli(verb, "--system", *(("--yes",) if verb == "restart" else ()))
 
     assert unit.read_text() == before
+
+
+def test_the_planned_stop_note_for_an_unknown_account_names_no_command(service_account, monkeypatch, capsys):
+    """Current modules: systemd gives no complete account answer (``DynamicUser=`` not a clean no), so the
+    adopted home's account is unknown. The planned-stop note asks for the account instead of printing a
+    reinstall that would pass the placeholder as ``--run-as-user``."""
+    home_tests._install(False)
+    service_account.manager.dynamic = "yes"
+    monkeypatch.delenv("HERMES_HOME")  # sudo clears it: the unit's home is adopted
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: 4242)
+
+    home_tests._cli("stop", "--system")
+
+    out = capsys.readouterr().out
+    assert "Not writing the planned-stop marker" in out and "--run-as-user <account>" in out
+    assert "manual equivalent; `" not in out and owner.UNKNOWN_ACCOUNT not in out.split("--run-as-user")[1]

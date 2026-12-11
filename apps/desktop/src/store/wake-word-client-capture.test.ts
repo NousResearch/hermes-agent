@@ -41,13 +41,16 @@ import { retainGatewayForAgent } from '@/store/gateway'
 import {
   $wakeWord,
   applyWakeStartResult,
+  applyWakeStatus,
   armWakeWord,
   pauseWakeWord,
   releaseWakeForConnectionSwitch,
   resetWakeWordState,
   stopClientCapture,
   toggleWakeWord,
-  wakeListenerConnectionId
+  wakeListenerConnectionId,
+  wakeWordProblem,
+  wakeWordUnheard
 } from './wake-word'
 
 const flush = () => new Promise<void>(resolve => setTimeout(resolve, 0))
@@ -73,6 +76,42 @@ describe('client capture failure surfacing (issue #119089)', () => {
       listening: false,
       notice: 'client wake capture hears only silence'
     })
+  })
+})
+
+describe('the off reason wins over the unheard list', () => {
+  const taken = [{ phrase: 'hey work', profile: 'work', reason: 'taken_by', taken_by: 'x' }]
+
+  it('a mic denial after a start that carried unheard phrases shows the denial', async () => {
+    vi.mocked(startClientWakeCapture).mockImplementationOnce(async () => {
+      throw new Error('Permission denied')
+    })
+
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true, unheard: taken })
+    await flush()
+
+    const state = $wakeWord.get()
+    expect(state.listening).toBe(false)
+    expect(wakeWordUnheard(state)).toEqual([])
+    expect(wakeWordProblem(state)).toBe('Permission denied')
+  })
+
+  it('an owned status after an unheard start shows its own reason', () => {
+    applyWakeStartResult({ capture: 'local', phrase: 'hey hermes', started: true, unheard: taken })
+    applyWakeStatus({ available: true, enabled: true, listening: false, reason: 'owned' } as never)
+
+    const state = $wakeWord.get()
+    expect(wakeWordUnheard(state)).toEqual([])
+    expect(wakeWordProblem(state)).toBe('another surface owns the listener')
+  })
+
+  it('the no-phrase refusal keeps its list through a plain status, and never shows a raw code', () => {
+    applyWakeStartResult({ reason: 'unheard', started: false, unheard: taken })
+    applyWakeStatus({ available: true, enabled: true, listening: false, phrase: 'hey hermes' })
+
+    const state = $wakeWord.get()
+    expect(wakeWordUnheard(state)).toEqual(taken)
+    expect(wakeWordProblem(state)).toBe('no wake phrase can be heard')
   })
 })
 

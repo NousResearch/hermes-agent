@@ -88,7 +88,7 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     }
 
     stopClientCapture()
-    $wakeWord.set({ ...$wakeWord.get(), listening: false, notice: message, pending: false })
+    $wakeWord.set({ ...$wakeWord.get(), listening: false, notice: message, pending: false, unheard: [] })
 
     // Best-effort: release the server lease this capture held.
     void (owner?.request ?? wakeRequester)('wake.stop', {})
@@ -333,8 +333,8 @@ const REASON_TEXT: Record<string, string> = {
   disabled_for_surface: 'scoped to another surface (config wake_word.surface)',
   not_owner: 'another surface owns the listener',
   owned: 'another surface owns the listener',
-  // No phrase can be heard: the switch names each one from `unheard` instead.
-  unheard: '',
+  // No phrase can be heard; the switch names each one from `unheard` over this.
+  unheard: 'no wake phrase can be heard',
   unavailable: 'unavailable'
 }
 
@@ -360,7 +360,14 @@ export function wakeWordProblem(state: WakeWordState): string {
 /** Agents' phrases the ear will not answer to: while it listens, or when it refused to arm
  *  because it could hear none of them (`reason: 'unheard'`). */
 export function wakeWordUnheard(state: WakeWordState): WakeUnheardPhrase[] {
-  return state.unheard
+  // Off for any other reason (mic denied, another surface, stopped): that reason wins.
+  return state.listening || state.notice === REASON_TEXT.unheard ? state.unheard : []
+}
+
+/** A not-listening status keeps the "no phrase can be heard" refusal (and its list) unless it
+ *  brings a reason of its own. */
+function offNotice(status: WakeStatusResponse | null | undefined, current: WakeWordState): string {
+  return noticeFrom(status) || (current.notice === REASON_TEXT.unheard ? current.notice : '')
 }
 
 /** Sync the atom from a `wake.status` payload (mount / gateway-ready). */
@@ -370,15 +377,16 @@ export function applyWakeStatus(status: WakeStatusResponse | null | undefined): 
   // "Armed but deaf" keeps its input-device hint visible in the tooltip even
   // though the toggle shows listening.
   const silent = Boolean(status?.audio_silent)
+  const notice = listening && !silent ? '' : offNotice(status, current)
 
   $wakeWord.set({
     ...current,
     available: Boolean(status?.available),
     enabled: Boolean(status?.enabled),
     listening,
-    notice: listening && !silent ? '' : noticeFrom(status),
+    notice,
     phrase: status?.phrase?.trim() || current.phrase,
-    unheard: listening ? (status?.unheard ?? []) : current.unheard
+    unheard: listening ? (status?.unheard ?? []) : wakeWordUnheard({ ...current, listening, notice })
   })
 }
 

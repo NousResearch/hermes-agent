@@ -285,9 +285,10 @@ jobs:
           if [ "$PERF_MODE" = "compare" ]; then
             BASE_WT="${RUNNER_TEMP}/base-wt"
             git worktree add --detach "$BASE_WT" "$BASE_SHA"
-            # Offline install from the warm pnpm store guarantees exact merge-base dependencies
-            # and workspace links (e.g. `@hermes/shared` pointing to `$BASE_WT/apps/shared`).
-            (cd "$BASE_WT" && pnpm install --frozen-lockfile --offline)
+            # Install exact merge-base dependencies and workspace links (e.g. `@hermes/shared`
+            # pointing to `$BASE_WT/apps/shared`), preferring the warm pnpm store while allowing
+            # downloads if a PR changed dependencies vs `BASE_SHA`.
+            (cd "$BASE_WT" && pnpm install --frozen-lockfile --prefer-offline)
 
             echo "::group::Benchmark merge-base (${BASE_SHA:0:8})"
             run_suite "$BASE_WT" "$OUT_DIR/base.json"

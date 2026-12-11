@@ -943,6 +943,26 @@ describe('useDesktopIntegrations', () => {
       }
     })
 
+    it("does not hold a ?profile= window's own restore for another agent's unlisted chat", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default')
+
+      try {
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        // No timers advanced: the restore must not wait on the other agent's owner.
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
     it('remembers which of two same-id chats was opened last', () => {
       const twins = [
         session({ connection_id: 'local', id: 'twin', profile: 'default' }),

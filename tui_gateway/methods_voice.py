@@ -412,6 +412,13 @@ def _(rid, params: dict) -> dict:
     return _ok(rid, {"pong": True})
 
 
+def _undo_wake_persist(persisted: bool) -> None:
+    """A gesture whose listener could not start after all must not leave ``wake_word.enabled``
+    flipped on (the same rule as refusing an un-armable setup before persisting)."""
+    if persisted:
+        _persist_wake_enabled(False)
+
+
 @method("wake.start")
 def _(rid, params: dict) -> dict:
     """Arm the wake-word listener for the calling surface ("tui" | "gui"); ``{started: False,
@@ -461,8 +468,10 @@ def _(rid, params: dict) -> dict:
     except WakeWordInUse:
         return refused("owned", owner_surface=existing_surface or None)
     except NoHearablePhrase as e:  # the engine logged each phrase it dropped
+        _undo_wake_persist(enabled_persisted)
         return refused("unheard", unheard=[entry.wire() for entry in e.unheard])
     except Exception as e:
+        _undo_wake_persist(enabled_persisted)
         logger.warning("wake.start(%s): failed to start listener: %s", surface, e)
         return _err(rid, 5026, str(e))
     with _wake_lock:

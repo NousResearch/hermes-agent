@@ -80,3 +80,39 @@ def test_a_listener_that_can_hear_no_phrase_refuses_with_the_list(monkeypatch):
 
     assert started == {"started": False, "reason": "unheard",
                        "unheard": [{"phrase": "hey josé", "profile": "default", "reason": "cannot_spell"}]}
+
+
+def test_a_gesture_that_can_hear_no_phrase_leaves_wake_off_in_config(monkeypatch):
+    # The click flips wake_word.enabled on before the engine builds; when it then hears nothing,
+    # config must end where it started, as for every other un-armable setup.
+    config = {"enabled": False, "phrase": "hey worker", "surface": "auto", "capture": "client",
+              "start_new_session": True}
+    persisted: list[bool] = []
+
+    def persist(enabled: bool) -> bool:
+        persisted.append(enabled)
+        config["enabled"] = enabled
+        return True
+
+    monkeypatch.setattr(server, "_persist_wake_enabled", persist)
+    monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: dict(config))
+    monkeypatch.setattr(wake_word, "check_wake_word_requirements", lambda _cfg: {
+        "available": True, "phrase": "hey worker", "provider": "sherpa", "hint": "", "capture": "client"})
+
+    def deaf(_cfg):
+        raise NoHearablePhrase((UnheardPhrase("hey josé", "default", "cannot_spell"),))
+
+    monkeypatch.setattr(wake_word, "_build_engine", deaf)
+    transport = types.SimpleNamespace(_closed=False, write=lambda _obj: True, close=lambda: None)
+    server._wake_owner_transport, server._wake_owner_surface = None, ""
+    token = bind_transport(transport)
+    try:
+        started = server.handle_request({"id": "click", "method": "wake.start",
+                                         "params": {"surface": "gui", "persist": True}})["result"]
+    finally:
+        reset_transport(token)
+        server._wake_owner_transport, server._wake_owner_surface = None, ""
+
+    assert started["started"] is False and started["reason"] == "unheard"
+    assert config["enabled"] is False
+    assert persisted == [True, False]

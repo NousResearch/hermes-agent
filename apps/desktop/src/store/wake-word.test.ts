@@ -40,7 +40,7 @@ describe('phrases the armed ear cannot hear', () => {
     applyWakeStartResult({ reason: 'unheard', started: false, unheard: jose })
     applyWakeStatus({ available: true, enabled: true, listening: false, phrase: 'hey hermes' })
 
-    expect($wakeWord.get()).toMatchObject({ listening: false, notice: '' })
+    expect($wakeWord.get()).toMatchObject({ listening: false, notice: 'no wake phrase can be heard' })
     expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
   })
 

@@ -222,7 +222,7 @@ describe('simplified composer (HADESK-378)', () => {
       ...WAKE,
       enabled: true,
       listening: false,
-      notice: '',
+      notice: 'no wake phrase can be heard', // what applyWakeStartResult sets for reason 'unheard'
       unheard: [
         { phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' },
         { phrase: 'hey team', profile: 'b', reason: 'taken_by', taken_by: 'a' }

@@ -28,6 +28,7 @@ import { ModelPill } from './model-pill'
 import { sendButtonDisabled } from './paused-reply'
 import { ReasoningPill } from './reasoning-pill'
 import { StartVoiceButton } from './start-voice-button'
+import { useTouchSendTap } from './touch-send-tap'
 import type { ChatBarState, VoiceStatus } from './types'
 import { VoiceFan } from './voice-fan'
 import { VoiceMenu } from './voice-menu'
@@ -232,12 +233,15 @@ function ComposerPrimaryAction({
   sendWhileDisabled
 }: ComposerPrimaryActionProps) {
   const { t } = useI18n()
+  const showStop = busy && !hasComposerPayload
+  const touchSend = useTouchSendTap(() =>
+    recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')
+  )
 
   if (!redesigned && !busy && !hasComposerPayload) {
     return <StartVoiceButton disabled={disabled} label={t.composer.startVoice} onStart={onStartConversation} />
   }
 
-  const showStop = busy && !hasComposerPayload
   const label = showStop ? t.composer.stop : sendLabel
 
   return (
@@ -246,8 +250,20 @@ function ComposerPrimaryAction({
         aria-label={label}
         className={redesigned ? 'composer-send-label' : PRIMARY_ICON_BTN}
         disabled={sendButtonDisabled(disabled, canSubmit, sendWhileDisabled)}
-        onClick={() => recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')}
+        onClick={event => {
+          if (touchSend.swallowTrailingClick(event)) {
+            return
+          }
+
+          recordAction(showStop ? 'composer.cancel' : 'composer.send', 'click')
+        }}
         onMouseDown={keepEditorFocus}
+        onPointerCancel={touchSend.onPointerCancel}
+        onPointerDown={event => {
+          keepEditorFocus(event)
+          touchSend.onPointerDown(event)
+        }}
+        onPointerUp={touchSend.onPointerUp}
         size={redesigned ? 'sm' : undefined}
         type="submit"
         variant={redesigned ? 'ghost' : undefined}

@@ -1,0 +1,30 @@
+name: sengi
+title: Sengi
+repo: https://github.com/vmalyi/sengi-plugin
+sha: d574ea47bd0570e8bd72b0b3bab2725005aeb1a8
+version: "1.0.0"
+description: >-
+  Candidate sourcing for recruiters through Sengi's hosted MCP server: paste a role brief and get a
+  ranked long list that shows the evidence for each must-have. Portable Agent Plugins v1 package
+  (plugin.json + mcp.json), configuration only: the hosted MCP server (remote streamable-http at
+  https://mcp.sengi.ai/mcp, OAuth 2.1 with PKCE, a client ID metadata document or dynamic client
+  registration, so no keys in config); no code, no skills, no executables, no stored credentials.
+  Disclosure: every tool call goes to mcp.sengi.ai, and the role briefs and search settings you enter
+  are sent to Sengi, which stores them and the search results under your Sengi workspace. Searches
+  spend prepaid Sengi credits (free credits to start); Sengi shows an estimate and asks for
+  confirmation before a search runs. Sengi never contacts a candidate and never decides who gets
+  hired. The package marks its server untrusted, so Hermes asks before any call that is not
+  annotated read-only and refuses those calls in unattended runs. The tool set is served by the
+  remote server at runtime and is not covered by the pinned sha.
+maintainer: Sengi
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/vmalyi/sengi-plugin#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

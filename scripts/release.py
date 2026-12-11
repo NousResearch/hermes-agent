@@ -843,18 +843,26 @@ def main():
     retry_cmd.add_argument("--test-path", action="append", metavar="PATH",
                            help="With --test-ref: replace only this path under tests/ (repeatable)")
     retry_cmd.add_argument("--remote", type=str)
+    overlay_cmd = subcommands.add_parser(
+        "test-overlay",
+        help="Push COMMIT with tests/ from REF as a retest-* tag, for install-e2e.yml's tested-commit input")
+    overlay_cmd.add_argument("--commit", required=True, help="The candidate commit the legs test")
+    overlay_cmd.add_argument("--test-ref", required=True, metavar="REF", help="Branch, tag or commit with the fixed tests")
+    overlay_cmd.add_argument("--test-path", action="append", metavar="PATH",
+                             help="Replace only this path under tests/ (repeatable)")
+    overlay_cmd.add_argument("--remote", type=str)
     from scripts.releases.channel_build import add_arguments, validate_arguments, cmd_channel
 
     add_arguments(parser)
     args = parser.parse_args()
 
     from scripts.releases.entrypoint import (
-        cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_retry, cmd_waive,
+        cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_retry, cmd_test_overlay, cmd_waive,
     )
 
     stable_commands = {"release": cmd_release, "publish": cmd_publish, "abandon": cmd_abandon,
                        "changelog": cmd_changelog, "waive": cmd_waive, "retry": cmd_retry,
-                       "resume": cmd_retry}
+                       "resume": cmd_retry, "test-overlay": cmd_test_overlay}
     if args.command:
         if not args.require_green:
             parser.error("stable releases always require green; --no-require-green is for --canary")

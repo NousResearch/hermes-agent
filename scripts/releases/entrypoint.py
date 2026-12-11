@@ -873,6 +873,38 @@ def _retry_claim(args, repo: Path, remote: str) -> tuple[str, str, frozenset, st
     return claim_tag, commit, frozenset(metadata["lanes"]), "stable"
 
 
+def _push_overlay(repo: Path, remote: str, commit: str, label: str, test_ref: str,
+                  paths) -> tuple[str, str]:
+    """Make ``commit`` with tests from ``test_ref`` and push it as tag ``retest-<label>-<k>``."""
+    from scripts.releases import resume
+
+    with tempfile.TemporaryDirectory() as directory:
+        overlay = resume.make_overlay(repo, commit, test_ref, paths, index_file=str(Path(directory) / "index"))
+    existing = [line.split("\t")[-1].removeprefix("refs/tags/") for line in
+                _git(repo, "ls-remote", "--tags", remote, f"refs/tags/retest-{label}-*").splitlines()]
+    ref = resume.retest_ref(label, existing)
+    _git(repo, "tag", ref, overlay)
+    _git(repo, "push", remote, f"refs/tags/{ref}")
+    return overlay, ref
+
+
+def cmd_test_overlay(args) -> None:
+    """The ``test-overlay`` subcommand: a candidate with fixed tests, for a hand-dispatched install-e2e.
+
+    The same overlay ``retry --test-ref`` feeds a stable retry; install-e2e.yml's
+    ``tested-commit`` input takes it and refuses anything but tests/ changes on ``--commit``.
+    """
+    repo, remote, repository = _command_repository(args)
+    try:
+        commit = _git(repo, "rev-parse", "--verify", f"{args.commit}^{{commit}}")
+        overlay, ref = _push_overlay(repo, remote, commit, commit[:12], args.test_ref, args.test_path or ())
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise ReleaseRefused(str(error)) from error
+    print(f"Test overlay {overlay} ({ref}): {commit[:12]} with tests from {args.test_ref}.")
+    print(f"Rerun legs: gh workflow run install-e2e.yml --ref main --repo {repository} "
+          f"-f commit={commit} -f tested-commit={overlay} -f route=<leg name fragment>")
+
+
 def cmd_retry(args) -> None:
     """The ``retry`` subcommand: a new run of the same claim at main's CI code (scripts/releases/resume.py)."""
     from scripts.releases import resume
@@ -886,16 +918,9 @@ def cmd_retry(args) -> None:
         claim_tag, commit, lanes, policy = _retry_claim(args, repo, remote)
         chosen, newest = resume.preview(inspect, repository, claim_tag, lanes, policy, start=args.start,
                                         reuse_run=args.reuse_run, rerun=args.rerun or ())
-        overlay = ""
+        overlay = ref = ""
         if args.test_ref:
-            with tempfile.TemporaryDirectory() as directory:
-                overlay = resume.make_overlay(repo, commit, args.test_ref, args.test_path or (),
-                                              index_file=str(Path(directory) / "index"))
-            existing = [line.split("\t")[-1].removeprefix("refs/tags/") for line in
-                        _git(repo, "ls-remote", "--tags", remote, f"refs/tags/retest-{claim_tag}-*").splitlines()]
-            ref = resume.retest_ref(claim_tag, existing)
-            _git(repo, "tag", ref, overlay)
-            _git(repo, "push", remote, f"refs/tags/{ref}")
+            overlay, ref = _push_overlay(repo, remote, commit, claim_tag, args.test_ref, args.test_path or ())
     except ValueError as error:
         raise ReleaseRefused(str(error)) from error
     print(f"Retrying {claim_tag} ({commit[:12]}) from {args.start}, reusing run {newest} and earlier runs.")

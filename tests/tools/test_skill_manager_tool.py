@@ -1323,6 +1323,40 @@ def _create_curator_skill(name: str, content: str):
     return result
 
 
+def test_background_writes_preserve_or_remove_legacy_state_without_adding_more(tmp_path, monkeypatch):
+    from tools.skill_manager_guards import mark_background_review_skill_read
+
+    name = "legacy-reporting"
+    base = _skill_content(name)
+    score = "\nScore:\n82.1\n"
+    legacy = base + score + "\nPast changes in PR #1234, PR #1235, PR #1236, and PR #1237.\n"
+    with _curator_pass(tmp_path, monkeypatch=monkeypatch) as skills_root:
+        _create_curator_skill(name, base)
+        skill_md = skills_root / name / "SKILL.md"
+        skill_md.write_text(legacy, encoding="utf-8")
+        mark_background_review_skill_read(skill_md)
+
+        for content, finding in (
+            (legacy.replace("82.1", "82.9"), "score-snapshot"),
+            (legacy + score, "score-snapshot"),
+            (legacy.replace("PR #1234", "PR #1238"), "incident-log-shape"),
+        ):
+            rejected = json.loads(skill_manage("patch", name, content=content))
+            assert not rejected["success"], rejected
+            assert finding in rejected["error"]
+            assert skill_md.read_text(encoding="utf-8") == legacy
+
+        example = "\n```text\nScore: 82.9\n```\n"
+        assert json.loads(skill_manage("patch", name, content=legacy + example))["success"]
+        assert json.loads(skill_manage("patch", name, content=base + example))["success"]
+        assert skill_md.read_text(encoding="utf-8") == base + example
+
+        with patch("tools.skill_provenance.is_background_review", return_value=False):
+            manual = json.loads(skill_manage("patch", name, content=legacy))
+        assert manual["success"]
+        assert skill_md.read_text(encoding="utf-8") == legacy
+
+
 class TestCuratorConsolidationDeleteGuard:
     """The curator's LLM consolidation pass must fail CLOSED on unverified
     deletes — it may only archive a skill it absorbed into an umbrella.

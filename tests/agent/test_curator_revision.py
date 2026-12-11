@@ -145,6 +145,46 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     assert disposition["status"] == "retired" and disposition["replacement_ids"] == ["R5"]
 
 
+def test_curator_rejects_new_state_in_an_already_flagged_body(tmp_path, monkeypatch):
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setattr(curator, "_load_config", dict)
+    skill = tmp_path / "skills" / "reporting" / "SKILL.md"
+    skill.parent.mkdir(parents=True)
+    body = f"{_TRIGGER}\n\n{_OLD_RULE}\n\nScore: 82.1"
+    original = _PREFIX + body + "\n"
+    skill.write_text(original, encoding="utf-8")
+    (skill.parent / "evals.json").write_text(json.dumps({"cases": _CASES}), encoding="utf-8")
+    skill_usage.mark_agent_created("reporting")
+
+    def model(prompt, *, read_only):
+        assert read_only
+        instruction, raw = prompt.split("\n\n", 1)
+        data = json.loads(raw)
+        if instruction.startswith("Validate evidence"):
+            return _reply({"rules": [
+                {"id": rule_id, "prior_rules": ["R3"], "observations": []}
+                for rule_id in data["proposed_rules"]
+            ]})
+        if instruction.startswith("Check the proposed skill"):
+            return _reply({"checked_files": list(data["proposed"]), "conflicts": []})
+        if instruction.startswith("Run simulated skill regression"):
+            return _reply({"answers": {"local": True, "near-miss": False, "counts": "A"}})
+        return _reply({
+            "body": body.replace("82.1", "82.9"),
+            "references": {},
+            "dispositions": [
+                {"id": "R1", "action": "kept", "target": 1, "reason": "Preserve scope."},
+                {"id": "R2", "action": "kept", "target": 2, "reason": "Preserve the existing procedure."},
+                {"id": "R3", "action": "superseded", "target": 3, "reason": "Update the score."},
+            ],
+        })
+
+    monkeypatch.setattr(curator, "_run_llm_review", model)
+    curator.run_curator_review(synchronous=True, consolidate=False)
+    assert skill.read_text(encoding="utf-8") == original
+    assert "revision adds project state (score-snapshot)" in curator.load_state()["last_run_summary"]
+
+
 def test_curator_preserves_provisional_evidence_and_protects_user_rules(tmp_path, monkeypatch):
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     monkeypatch.setattr(curator, "_load_config", dict)

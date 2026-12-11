@@ -22,7 +22,7 @@ from agent.skill_utils import get_disabled_skill_names, parse_frontmatter
 from approval import write_approval as approval
 from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 from tools import skill_usage
-from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS, lint_content
+from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS, introduced_state_rules, lint_content
 from utils import atomic_json_write
 
 CAPTURE_PROMPT = (
@@ -436,10 +436,6 @@ def _validate_revision(payload: dict, candidate: Candidate, inputs: ReviewInputs
         return None
     prefix = candidate.content[:-len(candidate.body)].rstrip("\r\n")
     content = f"{prefix}\n\n{body.strip()}\n"
-    old_rules = {finding.rule for finding in lint_content(candidate.content)}
-    findings = {finding.rule for finding in lint_content(content)}
-    if findings.intersection(_STATE_RULES) - old_rules:
-        return None
     plan = parse_dispositions(rows, book)
     if plan is None:
         return None
@@ -731,9 +727,12 @@ def _review_proposal(candidate: Candidate, inputs: ReviewInputs, review: Callabl
     draft = _validate_revision(payload, candidate, inputs, book)
     if draft is None:
         return ReviewOutcome("invalid revision or incomplete dispositions", candidate.content)
+    revised_body = parse_frontmatter(draft.content)[1]
+    if state_rules := introduced_state_rules(candidate.body, revised_body):
+        return ReviewOutcome(f"revision adds project state ({', '.join(state_rules)})", candidate.content)
     if candidate.demotion_rules and not _valid_demotion(candidate, book, draft):
         return ReviewOutcome("invalid optional rule move", candidate.content)
-    if parse_frontmatter(draft.content)[1].strip() == candidate.body.strip() and not draft.references:
+    if revised_body.strip() == candidate.body.strip() and not draft.references:
         return ReviewOutcome("no change", candidate.content)
     if _read(candidate.path, _MAX_SKILL_CHARS) != candidate.content:
         return ReviewOutcome("skill changed while the revision was being reviewed", candidate.content)

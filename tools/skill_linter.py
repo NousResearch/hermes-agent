@@ -12,7 +12,10 @@ from __future__ import annotations
 
 import importlib
 import re
+from bisect import bisect_right
+from collections import Counter
 from dataclasses import dataclass
+from itertools import accumulate
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional
 
@@ -56,6 +59,7 @@ _EXPECTED_SECTIONS = ("When to Use", "When to use")
 # incident-log-shape: at least this many PR/issue refs AND this density (per 1k chars of prose).
 _INCIDENT_REF_MIN = 4
 _INCIDENT_REF_PER_KCHAR = 0.5  # the 100k incident-log SKILL.md this targets sat at ~0.7
+_INCIDENT_REF = re.compile(r"(?<![\w/])#\d{3,6}\b|\b(?:PR|issue)\s*#?\d{3,6}\b")
 # references-sprawl: a skill carrying more reference files than this is hoarding per-session notes.
 # Calibration: a deliberately curated large workflow skill sits near 50 topical files; the hoarding
 # shape this catches was 443 one-per-session files.
@@ -78,6 +82,7 @@ _STATE_PATTERNS = (
     ("session-narrative", r"\b(?:I|we)\s+(?:tried|ran|found|fixed|observed|discovered|stopped|decided)\b",
      "Write the reusable instruction and move session history out of the skill."),
 )
+_STATE_CHECKS = tuple((rule, re.compile(pattern, re.IGNORECASE), hint) for rule, pattern, hint in _STATE_PATTERNS)
 
 ERROR = "error"
 WARNING = "warning"
@@ -102,6 +107,33 @@ def _warn(rule: str, message: str) -> LintFinding:
 def _strip_code_blocks(body: str) -> str:
     """Remove fenced code blocks so prose-only checks don't fire on examples."""
     return re.sub(r"```.*?```", "", body, flags=re.DOTALL)
+
+
+def _incident_log_references(prose: str) -> int:
+    count = len(_INCIDENT_REF.findall(prose))
+    return count if count >= _INCIDENT_REF_MIN and count * 1000 >= len(prose) * _INCIDENT_REF_PER_KCHAR else 0
+
+
+def _state_line_counts(prose: str, patterns: list[tuple[str, re.Pattern[str]]]) -> Counter[tuple[str, str]]:
+    lines = prose.splitlines(keepends=True)
+    offsets = list(accumulate(map(len, lines)))
+    # Match across the prose so a value on the following line still counts. Dedupe
+    # spans before normalizing text so multiple matches on one long line cost one slice.
+    spans = {
+        (rule, bisect_right(offsets, match.start()), bisect_right(offsets, match.end() - 1))
+        for rule, pattern in patterns for match in pattern.finditer(prose)
+    }
+    return Counter((rule, " ".join("".join(lines[first:last + 1]).split())) for rule, first, last in spans)
+
+
+def introduced_state_rules(before_body: str, after_body: str) -> tuple[str, ...]:
+    """Find new snapshot-shaped prose, allowing legacy lines that survive unchanged."""
+    before, after = _strip_code_blocks(before_body), _strip_code_blocks(after_body)
+    patterns = [(rule, pattern) for rule, pattern, _ in _STATE_CHECKS]
+    if _incident_log_references(after):
+        patterns.append(("incident-log-shape", _INCIDENT_REF))
+    added = _state_line_counts(after, patterns) - _state_line_counts(before, patterns)
+    return tuple(sorted({rule for rule, _ in added}))
 
 
 def _check_frontmatter(frontmatter: dict[str, Any], skill_dir: Optional[Path]) -> Iterator[LintFinding]:
@@ -158,8 +190,8 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
                     f"linked from the body.")
     # Only backtick-wrapped mentions in PROSE (not fenced code): bare words are too noisy.
     prose = _strip_code_blocks(body)
-    for rule, pattern, hint in _STATE_PATTERNS:
-        if re.search(pattern, prose, re.IGNORECASE):
+    for rule, pattern, hint in _STATE_CHECKS:
+        if pattern.search(prose):
             yield _warn(rule, hint)
     for util, tool in _SHELL_UTIL_TO_TOOL.items():
         if re.search(rf"`{re.escape(util)}`", prose):
@@ -170,8 +202,7 @@ def _check_body(body: str, skill_dir: Optional[Path]) -> Iterator[LintFinding]:
                     "trigger conditions near the top.")
     # Incident-log shape: a skill body dense in PR/issue numbers is narrating history instead of
     # stating rules. Threshold is per 1k chars so a long body with one citation is fine.
-    refs = len(re.findall(r"(?<![\w/])#\d{3,6}\b|\b(?:PR|issue)\s*#?\d{3,6}\b", prose))
-    if refs >= _INCIDENT_REF_MIN and refs / max(len(prose), 1) * 1000 >= _INCIDENT_REF_PER_KCHAR:
+    if refs := _incident_log_references(prose):
         yield _warn("incident-log-shape", f"{refs} PR/issue references in prose; write the generalizable "
                     "rule + why and drop the incident numbers — the rule must stand without the story.")
     if skill_dir is None:

@@ -42,6 +42,7 @@ from tools.skill_manager_batch import (
 from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
+from tools.skill_linter import introduced_state_rules
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
@@ -223,6 +224,15 @@ def _body_budget_error(content: str, before: Optional[str]) -> Optional[str]:
         f"SKILL.md body is {len(body):,} characters (limit: {BODY_BUDGET_CHARS:,}). "
         "Remove obsolete material or move topical detail to a supporting reference. "
         "An existing oversized body must get smaller with each body edit.")
+
+
+def _background_state_error(before: str, after: str) -> Optional[str]:
+    if not (_is_background_review() or _replaying_background_write.get()):
+        return None
+    rules = introduced_state_rules(_parse_frontmatter(before)[1], _parse_frontmatter(after)[1])
+    if rules:
+        return f"Background skill write adds project state ({', '.join(rules)}). Store it in a dated project record."
+    return None
 
 
 _AUTHORITY_WORDING = re.compile(
@@ -489,7 +499,8 @@ def _guarded_write(name: str, skill_dir: Path, target: Path, action: str, label:
     skill_md = skill_dir / "SKILL.md"
     if target == skill_md or target.resolve() == skill_md.resolve():
         if err := (_validate_frontmatter(content) or _description_budget_error(content, before=original)
-                   or _body_budget_error(content, before=original)):
+                   or _body_budget_error(content, before=original)
+                   or _background_state_error(original or "", content)):
             return _err(err)
     if guard := _authority_edit_guard(original or "", content):
         return guard

@@ -2852,6 +2852,9 @@ voice:
   beep_volume: 0.3              # Beep amplitude (0.0-1.0); raise it on quiet systems / headphones
   silence_threshold: 200        # RMS threshold for speech detection
   silence_duration: 3.0         # Seconds of silence before auto-stop
+  streaming_stt: "auto"         # Desktop Voice Chat live STT: auto | on (also dictation) | off
+  endpoint_ms: 600              # Desktop Voice Chat end-of-turn hold for a finished-sounding turn
+  endpoint_max_ms: 1400         # ...and for one that trails off
 ```
 
 Use `/voice on` in the CLI to enable microphone mode, `record_key` to start/stop recording, and `/voice tts` to toggle spoken replies. See [Voice Mode](./features/voice-mode.md) for end-to-end setup and platform-specific behavior.

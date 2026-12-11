@@ -200,6 +200,28 @@ def test_xai_config_model_reaches_client(voice_home, monkeypatch):
     assert _resolve()["stt"]["model"] == "grok-voice-transcribe-1.0"
 
 
+def test_voice_chat_streams_stt_without_the_dictation_opt_in(voice_home, monkeypatch):
+    """voice.streaming_stt (default auto) gives Voice Chat live STT when the provider has a wire,
+    while dictation keeps following stt.streaming; off and a wire-less provider never stream."""
+    monkeypatch.setenv("XAI_API_KEY", "xai_key1")
+    voice_home({"stt": {"provider": "xai"}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (False, True)
+
+    voice_home({"stt": {"provider": "xai"}, "voice": {"streaming_stt": "on"}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (True, True)
+
+    # A bare YAML `off` arrives as False.
+    voice_home({"stt": {"provider": "xai", "streaming": True}, "voice": {"streaming_stt": False}})
+    stt = _resolve()["stt"]
+    assert (stt["streaming"], stt["streaming_conversation"]) == (True, False)
+
+    monkeypatch.setenv("GROQ_API_KEY", "gsk_test")
+    voice_home({"stt": {"provider": "groq"}})
+    assert _resolve()["stt"]["streaming_conversation"] is False
+
+
 def test_direct_stt_carries_the_gateway_transcription_timeout(voice_home, monkeypatch):
     """The Desktop's direct request must honour ``stt.openai.timeout`` (default 60 s) like the gateway."""
     voice_home({"stt": {"provider": "xai"}})

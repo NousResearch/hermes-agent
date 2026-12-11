@@ -32,6 +32,16 @@ VOICE_DEFAULTS = {
     "barge_in_grace_seconds": 0.5,
     # Speech trigger = quiet-room floor x this (floor calibrated BEFORE playback).
     "barge_in_threshold_multiplier": 3.0,
+    # Desktop Voice Chat live STT (/api/audio/transcribe-stream while the user speaks):
+    #   auto — Voice Chat streams whenever the STT provider has a live wire (openai, xai,
+    #          elevenlabs, streaming plugins); dictation follows stt.streaming
+    #   on   — Voice Chat AND dictation stream; off — Voice Chat transcribes the recorded clip
+    "streaming_stt": "auto",
+    # Desktop Voice Chat end-of-turn hold (ms) while streaming STT: endpoint_ms once the live
+    # transcript reads as finished (sentence punctuation, a question or command), up to
+    # endpoint_max_ms while it trails off ("and", "um", "the"). A changed silence_duration wins.
+    "endpoint_ms": 600,
+    "endpoint_max_ms": 1400,
     # Saying EXACTLY one of these (case-insensitive, punctuation ignored) ends the voice chat
     # instead of going to the agent. [] disables.
     "stop_phrases": ["stop"],

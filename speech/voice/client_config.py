@@ -251,9 +251,11 @@ def resolve_client_voice_config(client_direct: bool = True) -> dict[str, Any]:
                 out[key] = _relay("resolution error")
     # Live dictation always goes through the host's /api/audio/transcribe-stream socket (keys stay
     # server-side), independent of client_direct; the verdict above remains the blob fallback.
+    # `streaming_conversation` is the same wire for Voice Chat, gated by voice.streaming_stt.
     from speech.transcription.streaming import streaming_available
     try:
         out["stt"]["streaming"] = streaming_available()
+        out["stt"]["streaming_conversation"] = streaming_available(purpose="conversation")
     except Exception:
         logger.debug("live STT capability probe failed", exc_info=True)
     return out

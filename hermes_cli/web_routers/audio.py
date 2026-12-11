@@ -546,6 +546,8 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
     await ws.accept(subprotocol=getattr(ws, "_hermes_ws_subprotocol", None))
 
     profile = (ws.query_params.get("profile") or "").strip() or None
+    # Voice Chat asks with ?purpose=conversation, which voice.streaming_stt gates instead of stt.streaming.
+    purpose = "conversation" if ws.query_params.get("purpose") == "conversation" else "dictation"
     grant = getattr(ws, "_hermes_native_grant", None)
     loop = asyncio.get_running_loop()
     partials: asyncio.Queue = asyncio.Queue()
@@ -553,7 +555,8 @@ async def transcribe_stream_ws(ws: WebSocket) -> None:
     def _open():
         from speech.transcription.streaming import open_streaming_session
         with grant_home_scope(grant), _config_profile_scope(profile):
-            return open_streaming_session(on_partial=lambda text: loop.call_soon_threadsafe(partials.put_nowait, text))
+            return open_streaming_session(on_partial=lambda text: loop.call_soon_threadsafe(partials.put_nowait, text),
+                                          purpose=purpose)
 
     session = None
     with contextlib.suppress(Exception):

@@ -1,5 +1,6 @@
 """Skill sync keeps user edits and tells the updater's user how to inspect them."""
 
+import json
 import shutil
 from pathlib import Path
 
@@ -153,6 +154,18 @@ def test_unreadable_hub_lock_skips_the_notice(tmp_path, monkeypatch, lock):
     result = skills_sync.sync_skills(quiet=True)
     assert result["retired_kept"] == []
     assert "dropped" not in result["cleaned"]
+    assert _profile_skill_sync_status(result) == "up to date"
+
+
+@pytest.mark.parametrize("path", [["cat/dropped"], 123, {"p": "cat/dropped"}], ids=["list", "int", "dict"])
+def test_hub_lock_with_a_non_string_install_path_skips_the_notice(tmp_path, monkeypatch, path):
+    """A wrong-type install_path is malformed ownership data: skip the notice, don't coerce it."""
+    home, source, _ = _retired_fixture(tmp_path, monkeypatch, "dropped", "dropped")
+    shutil.rmtree(source.parent)
+    _write_hub_lock(home, monkeypatch, json.dumps({"installed": {"dropped": {"install_path": path}}}).encode())
+
+    result = skills_sync.sync_skills(quiet=True)
+    assert result["retired_kept"] == []
     assert _profile_skill_sync_status(result) == "up to date"
 
 

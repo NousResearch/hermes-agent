@@ -232,9 +232,7 @@ export function ComposerProjectPill({
         </DropdownMenuItem>
         {activeProject && !activeProject.isAuto && (
           <>
-            <DropdownMenuItem
-              onSelect={() => openProjectRename({ id: activeProject.id, name: activeProject.label })}
-            >
+            <DropdownMenuItem onSelect={() => openProjectRename({ id: activeProject.id, name: activeProject.label })}>
               <Pencil className="size-3.5 shrink-0 opacity-70" />
               <span>{t.sidebar.projects.menuRename}</span>
             </DropdownMenuItem>

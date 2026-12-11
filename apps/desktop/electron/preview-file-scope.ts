@@ -81,7 +81,10 @@ function isSharedFolder(root: string): boolean {
     homes.push(home, ...profiles)
   }
 
-  return folders.map(realFolder).includes(root) || homes.map(realFolder).some(home => home !== null && pathIsWithin(root, home, process.platform))
+  return (
+    folders.map(realFolder).includes(root) ||
+    homes.map(realFolder).some(home => home !== null && pathIsWithin(root, home, process.platform))
+  )
 }
 
 // These folders come from the app, not from a page: resolve them as they are on disk, without the

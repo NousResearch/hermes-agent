@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
 
-type RequestHandler = (webContents: unknown, permission: string, callback: (granted: boolean) => void, details: unknown) => void
+type RequestHandler = (
+  webContents: unknown,
+  permission: string,
+  callback: (granted: boolean) => void,
+  details: unknown
+) => void
 type CheckHandler = (webContents: unknown, permission: string, origin: string, details: unknown) => boolean
 
 const h = vi.hoisted(() => ({

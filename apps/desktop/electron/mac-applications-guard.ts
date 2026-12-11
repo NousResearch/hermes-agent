@@ -60,10 +60,7 @@ export interface MacApplicationsGuardDeps {
   isPackaged: boolean
   installStamp: Readonly<
     Partial<
-      Pick<
-        InstallStamp,
-        'payload' | 'distribution' | 'source' | 'updateMechanism' | 'tag' | 'channelBuild' | 'runtime'
-      >
+      Pick<InstallStamp, 'payload' | 'distribution' | 'source' | 'updateMechanism' | 'tag' | 'channelBuild' | 'runtime'>
     >
   > | null
   platform?: NodeJS.Platform
@@ -425,10 +422,7 @@ export function detectMacInstalledBundleDelta(
   return { destination, exists: true, existingVersion, comparison }
 }
 
-function detectStableUpgrade(
-  deps: MacApplicationsGuardDeps,
-  bundlePath: string
-): StableMacUpgradeContext | null {
+function detectStableUpgrade(deps: MacApplicationsGuardDeps, bundlePath: string): StableMacUpgradeContext | null {
   if (!isStableBundledStamp(deps.installStamp)) {
     return null
   }

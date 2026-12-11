@@ -25,7 +25,15 @@ const DAY1 = DAY2 - 86_400_000
 const registry: DesktopConnectionsRegistry = {
   connections: [
     { id: 'local', kind: 'local', label: 'This Mac', tokenPreview: null, tokenSet: false },
-    { host: 'homelab.example.com', id: 'c-ssh', kind: 'ssh', label: 'Homelab', tokenPreview: null, tokenSet: false, user: 'alice' },
+    {
+      host: 'homelab.example.com',
+      id: 'c-ssh',
+      kind: 'ssh',
+      label: 'Homelab',
+      tokenPreview: null,
+      tokenSet: false,
+      user: 'alice'
+    },
     {
       authMode: 'token',
       headerNames: ['CF-Access-Client-Id'],
@@ -37,7 +45,16 @@ const registry: DesktopConnectionsRegistry = {
       tokenSet: true,
       url: 'https://agent.example.com'
     },
-    { autoDiscovered: true, authMode: 'oauth', id: 'c-cloud', installId: 'same-box', kind: 'cloud', label: 'Cloud 1', tokenPreview: null, tokenSet: false }
+    {
+      autoDiscovered: true,
+      authMode: 'oauth',
+      id: 'c-cloud',
+      installId: 'same-box',
+      kind: 'cloud',
+      label: 'Cloud 1',
+      tokenPreview: null,
+      tokenSet: false
+    }
   ],
   launchMode: 'last-used',
   primary: 'c-ssh',

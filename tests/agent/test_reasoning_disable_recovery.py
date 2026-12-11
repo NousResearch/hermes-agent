@@ -140,18 +140,18 @@ def _wire_reasoning_config(agent):
         return _build_api_kwargs_for_mode(agent, [], [])["reasoning_config"]
 
 
-def _recover(agent, message):
+def _recover(agent, message, retry=None, expect_retry=True):
     from agent.turn_recovery import recover_after_classification
 
     err = _FakeApiError(400, message)
     classified = classify_api_error(err, provider="custom", model=agent.model)
     assert classified.reason == FailoverReason.reasoning_mandatory
-    retry = TurnRetryState()
+    retry = retry if retry is not None else TurnRetryState()
     with patch("hermes_cli.models_reasoning_caps.refresh_reasoning_caps_async", lambda provider: None):
         retry_now, _ = recover_after_classification(
             agent, err, classified, retry, status_code=400, error_context={}, messages=[], api_messages=[],
         )
-    assert retry_now is True
+    assert retry_now is expect_retry
     return agent
 
 
@@ -232,3 +232,16 @@ def test_structured_supported_list_retries_at_the_nearest_listed_level():
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}
     agent.reasoning_config = {"enabled": True, "effort": "medium"}  # a later pick the server lacks
     assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "low"}
+
+def test_refused_listed_level_drops_reasoning_once():
+    """A server that lists a level and then refuses it too: the retry at that learned level 400s, so
+    the next one omits the reasoning fields (route default) and the turn answers; nothing after."""
+    agent = _WireAgent({"enabled": True, "effort": "max"})
+    retry = TurnRetryState()
+    _wire_reasoning_config(agent)
+    _recover(agent, _VLLM_TEMPLATE_400, retry)
+    assert _wire_reasoning_config(agent) == {"enabled": True, "effort": "xhigh"}  # refused as well
+    _recover(agent, _VLLM_TEMPLATE_400, retry)
+    assert _wire_reasoning_config(agent) is None
+    _recover(agent, _VLLM_TEMPLATE_400, retry, expect_retry=False)  # one drop per route visit
+

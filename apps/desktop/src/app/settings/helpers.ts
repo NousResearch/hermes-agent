@@ -468,14 +468,16 @@ export function enumOptionsFor(
   return current && !opts.includes(current) ? [...opts, current] : opts
 }
 
-// Names an older backend's `context.engine` schema offered that no engine answers to.
+// What an older backend's `context.engine` schema offered (it never listed the compressor): names no engine answers to.
 const PLACEHOLDER_ENGINE_OPTIONS = new Set(['default', 'custom'])
 
 /** The `context.engine` select: the built-in compressor first, then the engines the backend discovered,
- * then the current value. An older backend sends only placeholder names, which leaves Built-in plus the
- * current engine. */
+ * then the current value. A current backend lists `compressor` itself and its engines are taken as they
+ * come (one may be named `custom`); an older one sends only the placeholders, which leaves Built-in plus
+ * the current engine. */
 function contextEngineOptions(schemaOptions: readonly unknown[] | undefined, value: unknown): string[] {
-  const discovered = (schemaOptions ?? []).map(String).filter(name => !PLACEHOLDER_ENGINE_OPTIONS.has(name))
+  const names = (schemaOptions ?? []).map(String)
+  const discovered = names.includes('compressor') ? names : names.filter(name => !PLACEHOLDER_ENGINE_OPTIONS.has(name))
   const current = asText(value)
 
   return [...new Set(['compressor', ...discovered, ...(current ? [current] : [])])]

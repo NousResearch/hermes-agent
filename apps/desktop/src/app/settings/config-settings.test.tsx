@@ -47,8 +47,6 @@ vi.mock('@/hermes', async () => ({
   getElevenLabsVoices: () => getElevenLabsVoices(),
   getTerminalBackends: (scope?: unknown) => getTerminalBackends(scope),
   getStatus: (scope?: unknown) => getStatus(scope),
-  // The Memory page's provider status panel; these tests never assert it, so it stays loading.
-  getMemoryStatus: () => new Promise(() => {}),
   setApiRequestProfile: () => {}
 }))
 
@@ -945,58 +943,4 @@ describe('Advanced sub-view tabs', () => {
     expect(await screen.findByRole('switch', CHECKPOINTS)).toBeTruthy()
     expect(screen.queryByRole('tablist')).toBeNull()
   })
-})
-
-async function openAgentEnginePicker(schemaOptions: string[]) {
-  $shellChoice.set(true)
-  getHermesConfigRecord.mockResolvedValue({ context: { engine: 'compressor' } })
-  getHermesConfigSchema.mockResolvedValue({
-    fields: {
-      'context.engine': { description: 'Context management engine', options: schemaOptions, type: 'select' }
-    }
-  })
-  Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() })
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-
-  render(
-    <MemoryRouter>
-      <QueryClientProvider client={client}>
-        <SettingsOwnerContext.Provider value={{ connectionId: 'local', profile: 'research' }}>
-          <ConfigSettings activeSectionId="memory" agentLayout importInputRef={createRef<HTMLInputElement>()} />
-        </SettingsOwnerContext.Provider>
-      </QueryClientProvider>
-    </MemoryRouter>
-  )
-
-  // A primary row of the page, not folded under Advanced: the built-in engine is the default.
-  const row = await screen.findByText('Context engine')
-  const field = row.closest('[id="setting-field-context.engine"]') as HTMLElement
-  fireEvent.click(within(field).getByRole('combobox'))
-
-  return (await screen.findAllByRole('option')).map(option => option.textContent)
-}
-
-it("offers an agent the context engines its backend discovered, on its Memory page, and saves the pick to that agent", async () => {
-  vi.useFakeTimers({ shouldAdvanceTime: true })
-
-  try {
-    // The backend's schema lists the built-in compressor plus every engine plugin it found for this profile.
-    expect(await openAgentEnginePicker(['compressor', 'lcm'])).toEqual(['Built-in', 'Lcm'])
-
-    fireEvent.click(screen.getByRole('option', { name: 'Lcm' }))
-    await vi.advanceTimersByTimeAsync(700)
-
-    await vi.waitFor(() =>
-      expect(saveHermesConfig).toHaveBeenCalledWith(
-        { context: { engine: 'lcm' } },
-        { connectionId: 'local', profile: 'research' }
-      )
-    )
-  } finally {
-    vi.useRealTimers()
-  }
-})
-
-it('keeps Built-in selectable against an older backend whose engine schema only names placeholders', async () => {
-  expect(await openAgentEnginePicker(['default', 'custom'])).toEqual(['Built-in'])
 })

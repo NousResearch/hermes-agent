@@ -49,7 +49,7 @@ export function PortalVoiceOptionsMenu({ autoSpeak, disabled, onToggleAutoSpeak,
   // refused, engine unavailable) reads off and says why, as the classic ear does.
   const wakeOn = wake.listening
   const unheard = useWakeUnheardNotice()
-  const wakeProblem = wakeWordProblem(wake) || unheard
+  const wakeProblem = unheard || wakeWordProblem(wake)
 
   return (
     <DropdownMenu

@@ -10,26 +10,31 @@ export function titleCasePhrase(phrase: string): string {
   return phrase.replace(/(^|\s)(\p{L})/gu, (_, space: string, letter: string) => space + letter.toUpperCase())
 }
 
-/** What the wake switch says when the ear listens but cannot hear some agent's phrase, e.g.
- *  "The wake model can't recognise 'Hey José' (Hermes); …" — '' when every phrase is heard. */
+/** What the wake switch says about phrases the ear will not answer to, e.g. "The wake model can't
+ *  recognise 'Hey José' (Hermes); …" or "'Hey Team' is also set for b; it opens a" — '' when every
+ *  phrase is heard. */
 export function useWakeUnheardNotice(): string {
   const { t } = useI18n()
   const unheard = wakeWordUnheard(useStore($wakeWord))
+  const c = t.composer
+  const quoted = (phrase: string) => `'${titleCasePhrase(phrase)}'`
 
-  if (!unheard.length) {
-    return ''
-  }
+  const unspelled = unheard
+    .filter(entry => entry.reason !== 'taken_by')
+    .map(({ phrase, profile }) => `${quoted(phrase)} (${defaultAgentDisplayName(profile)})`)
 
-  const phrases = unheard
-    .map(({ phrase, profile }) => `'${titleCasePhrase(phrase)}' (${defaultAgentDisplayName(profile)})`)
-    .join(', ')
+  const taken = unheard
+    .filter(entry => entry.reason === 'taken_by' && entry.taken_by)
+    .map(({ phrase, profile, taken_by }) =>
+      c.wakeWordPhraseTaken(quoted(phrase), defaultAgentDisplayName(profile), defaultAgentDisplayName(taken_by ?? ''))
+    )
 
-  return t.composer.wakeWordUnspellable(phrases)
+  return [...(unspelled.length ? [c.wakeWordUnspellable(unspelled.join(', '))] : []), ...taken].join(' · ')
 }
 
-/** A wake switch's notice: why it is not listening, else which agent phrase it cannot hear. */
+/** A wake switch's notice: which agent phrases it will not answer to, else why it is not listening. */
 export function useWakeNotice(notice: string): string {
   const unheard = useWakeUnheardNotice()
 
-  return notice || unheard
+  return unheard || notice
 }

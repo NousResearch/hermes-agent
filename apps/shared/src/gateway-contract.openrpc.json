@@ -52882,7 +52882,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard``);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -52996,11 +52996,11 @@
             "default": null,
             "title": "Frame Length"
           },
-          "unspellable": {
+          "unheard": {
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/WakeUnspellablePhrase"
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
                 },
                 "type": "array"
               },
@@ -53009,7 +53009,7 @@
               }
             ],
             "default": null,
-            "title": "Unspellable"
+            "title": "Unheard"
           }
         },
         "required": [
@@ -53132,11 +53132,11 @@
             "title": "Frame Length",
             "type": "integer"
           },
-          "unspellable": {
+          "unheard": {
             "anyOf": [
               {
                 "items": {
-                  "$ref": "#/components/schemas/WakeUnspellablePhrase"
+                  "$ref": "#/components/schemas/WakeUnheardPhrase"
                 },
                 "type": "array"
               },
@@ -53145,7 +53145,7 @@
               }
             ],
             "default": null,
-            "title": "Unspellable"
+            "title": "Unheard"
           }
         },
         "required": [
@@ -53229,9 +53229,9 @@
         "title": "WakeStopResult",
         "type": "object"
       },
-      "WakeUnspellablePhrase": {
+      "WakeUnheardPhrase": {
         "additionalProperties": false,
-        "description": "``speech/wake_word/listener.py::unspellable_phrases`` \u2014 an agent's wake phrase the armed\nengine's keyword model cannot spell, so it is never heard.",
+        "description": "``speech/wake_word/phrases.py::UnheardPhrase`` \u2014 an agent's wake phrase the listener will\nnot answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or\n``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword).",
         "properties": {
           "phrase": {
             "title": "Phrase",
@@ -53240,13 +53240,30 @@
           "profile": {
             "title": "Profile",
             "type": "string"
+          },
+          "reason": {
+            "title": "Reason",
+            "type": "string"
+          },
+          "taken_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Taken By"
           }
         },
         "required": [
           "phrase",
-          "profile"
+          "profile",
+          "reason"
         ],
-        "title": "WakeUnspellablePhrase",
+        "title": "WakeUnheardPhrase",
         "type": "object"
       },
       "WorkerExecution": {

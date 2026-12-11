@@ -48,9 +48,9 @@ class _Engine:
     #: (matched phrase, profile name) of the most recent fire. Multi-phrase engines
     #: (sherpa) set this for profile routing; single-phrase engines leave it None.
     last_match: Optional[tuple[str, str]] = None
-    #: ``(phrase, profile)`` pairs this engine was asked to spot but cannot (sherpa: the keyword
-    #: model has no pieces for them), so they are never heard; wake.status/start report them.
-    unspellable: tuple[tuple[str, str], ...] = ()
+    #: Agents' phrases this listener will not answer to (``phrases.UnheardPhrase``: the model
+    #: cannot spell it, or another agent's claim took the keyword); wake.status/start report them.
+    unheard: tuple[Any, ...] = ()
 
     def __init__(self, cfg: dict[str, Any]):
         _ensure_dep(self.feature, cfg)
@@ -197,34 +197,36 @@ class _SherpaKwsEngine(_Engine):
         # wake-enabled profile's phrase, so ONE listener can wake any profile. Tokenized one
         # phrase at a time: text2token silently skips a text the model cannot spell, so a batch
         # paired by position handed every later phrase the next one's tokens (the wrong agent).
-        from speech.wake_word.phrases import wake_display_key, wake_phrase_routes
+        from speech.wake_word.phrases import NoHearablePhrase, UnheardPhrase, wake_display_key, wake_phrase_routes
         self._display_to_profile: dict[str, str] = {}
-        unspellable: list[tuple[str, str]] = []
+        routes = wake_phrase_routes(cfg)
+        unheard: list[UnheardPhrase] = list(routes.taken)
         kw = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", prefix="hermes-kws-", delete=False,
                                          encoding="utf-8")
-        spelled: set[str] = set()
-        for phrase, profile in wake_phrase_routes(cfg).items():
+        spelled: dict[str, str] = {}  # token sequence -> the agent whose phrase spells it
+        for phrase, profile in routes.routes.items():
             toks = text2token([phrase.upper()], tokens=str(d / "tokens.txt"), tokens_type="bpe",
                               bpe_model=str(d / "bpe.model"))
             seq = " ".join(toks[0]) if toks and toks[0] else ""
-            if not seq:
-                unspellable.append((phrase, profile))
             if not seq or seq in spelled:
+                lost = (UnheardPhrase(phrase, profile, "taken_by", spelled[seq]) if seq
+                        else UnheardPhrase(phrase, profile, "cannot_spell"))
                 logger.warning("wake word: dropping phrase %r for agent %r: %s", phrase, profile,
-                               "another phrase already spells the same keyword" if seq
+                               f"{lost.taken_by!r} already has the same keyword" if seq
                                else "the keyword model cannot spell it")
+                unheard.append(lost)
                 continue
-            spelled.add(seq)
+            spelled[seq] = profile
             # sherpa keyword entries reject spaces in the @display-name; map display → profile.
             display = wake_display_key(phrase)
             self._display_to_profile[display] = profile
             kw.write(f"{seq} @{display}\n")
         kw.close()
         self._keywords_file = kw.name
-        self.unspellable = tuple(unspellable)
+        self.unheard = tuple(unheard)
         if not spelled:
             os.unlink(kw.name)
-            raise RuntimeError("sherpa KWS: no wake phrase the keyword model can spell")
+            raise NoHearablePhrase(unheard)
 
         # Shared 0..1 sensitivity → sherpa keywords_threshold. 0.5 lands on sherpa's
         # recommended 0.25; a stricter 0.35 missed ~12% of true positives in live TTS

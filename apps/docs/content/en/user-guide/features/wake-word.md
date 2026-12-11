@@ -257,12 +257,18 @@ arms, and they match regardless of case, spacing or compatibility forms
 ("Hey  Hermes" and fullwidth "Ｈey Hermes" are "hey hermes"). Each agent's
 phrase and on/off setting are read from its loaded config, so `${VAR}`
 values (from that agent's `.env`) and managed settings apply. If two
-agents claim the same phrase, the other agents come first in profile order,
-then the default agent, then the listener's own agent. A phrase the keyword
-model cannot spell (for example one with accented letters or non-Latin
-script) is skipped. The gateway log names the phrase and agent, and so does
-the desktop app's wake word switch while it listens (`wake.status` and
-`wake.start` list them under `unspellable`). Say an agent's phrase
+agents claim the same phrase, a phrase an agent set itself beats a default
+one (`hey <name>`, or the default agent's `hey hermes`); between two set
+phrases, or two defaults, the first agent in profile order wins, with the
+default agent first. Which agent armed the listener never matters. A phrase
+the keyword model cannot spell (for example one with accented letters or
+non-Latin script) is skipped too. The gateway log names every phrase that
+is not heard, and so does the desktop app's wake word switch: "'Hey Team'
+is also set for b; it opens a", or "The wake model can't recognise 'Hey
+José' (Hermes)". If no phrase can be heard at all, the listener does not
+start and the switch lists why. `wake.status` and `wake.start` return these
+under `unheard`, each with a `reason` of `cannot_spell` or `taken_by` (plus
+the agent that keeps the phrase). Say an agent's phrase
 and the desktop app live-switches to that agent, opens a fresh session
 there, and starts hands-free voice:
 

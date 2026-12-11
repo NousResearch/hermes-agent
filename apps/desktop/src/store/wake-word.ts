@@ -27,13 +27,16 @@ export interface WakeWordState {
   pending: boolean
   /** Human-facing wake phrase, e.g. "hey hermes". */
   phrase: string
-  /** Agents' phrases the armed keyword model cannot spell: never heard, so the switch says so. */
-  unspellable: WakeUnspellablePhrase[]
+  /** Agents' phrases the listener will not answer to, and why: the switch says so. */
+  unheard: WakeUnheardPhrase[]
 }
 
-export interface WakeUnspellablePhrase {
+/** `cannot_spell`: the keyword model has no pieces for it. `taken_by`: another agent keeps it. */
+export interface WakeUnheardPhrase {
   phrase: string
   profile: string
+  reason: 'cannot_spell' | 'taken_by' | string
+  taken_by?: null | string
 }
 
 const INITIAL_WAKE_WORD_STATE: WakeWordState = {
@@ -43,7 +46,7 @@ const INITIAL_WAKE_WORD_STATE: WakeWordState = {
   notice: '',
   pending: false,
   phrase: '',
-  unspellable: []
+  unheard: []
 }
 
 export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
@@ -145,7 +148,7 @@ export interface WakeStatusResponse {
   phrase?: string
   provider?: string
   sample_rate?: number
-  unspellable?: WakeUnspellablePhrase[] | null
+  unheard?: WakeUnheardPhrase[] | null
 }
 
 export interface WakeStartResponse {
@@ -159,7 +162,7 @@ export interface WakeStartResponse {
   reason?: string
   sample_rate?: number
   started?: boolean
-  unspellable?: WakeUnspellablePhrase[] | null
+  unheard?: WakeUnheardPhrase[] | null
 }
 
 export interface WakeStopResponse {
@@ -338,6 +341,8 @@ const REASON_TEXT: Record<string, string> = {
   disabled_for_surface: 'scoped to another surface (config wake_word.surface)',
   not_owner: 'another surface owns the listener',
   owned: 'another surface owns the listener',
+  // No phrase can be heard: the switch names each one from `unheard` instead.
+  unheard: '',
   unavailable: 'unavailable'
 }
 
@@ -360,9 +365,10 @@ export function wakeWordProblem(state: WakeWordState): string {
   return state.listening || state.pending || state.notice === REASON_TEXT.disabled ? '' : state.notice
 }
 
-/** Agents whose phrase the listening ear cannot hear (the keyword model cannot spell it). */
-export function wakeWordUnheard(state: WakeWordState): WakeUnspellablePhrase[] {
-  return state.listening ? state.unspellable : []
+/** Agents' phrases the ear will not answer to: while it listens, or when it refused to arm
+ *  because it could hear none of them (`reason: 'unheard'`). */
+export function wakeWordUnheard(state: WakeWordState): WakeUnheardPhrase[] {
+  return state.unheard
 }
 
 /** Sync the atom from a `wake.status` payload (mount / gateway-ready). */
@@ -380,7 +386,7 @@ export function applyWakeStatus(status: WakeStatusResponse | null | undefined): 
     listening,
     notice: listening && !silent ? '' : noticeFrom(status),
     phrase: status?.phrase?.trim() || current.phrase,
-    unspellable: listening ? (status?.unspellable ?? []) : []
+    unheard: listening ? (status?.unheard ?? []) : current.unheard
   })
 }
 
@@ -398,7 +404,7 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
       notice: '',
       pending: false,
       phrase: result.phrase?.trim() || current.phrase,
-      unspellable: result.unspellable ?? []
+      unheard: result.unheard ?? []
     })
     void maybeStartClientCapture(result)
 
@@ -418,7 +424,7 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
     listening: false,
     notice: noticeFrom(result),
     pending: false,
-    unspellable: []
+    unheard: result?.unheard ?? []
   })
 }
 
@@ -435,7 +441,7 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
     listening: false,
     notice: result?.stopped ? '' : noticeFrom(result),
     pending: false,
-    unspellable: []
+    unheard: []
   })
 }
 

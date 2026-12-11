@@ -20,7 +20,6 @@ from hermes_cli.platforms import PLATFORMS as _PLATFORMS_REGISTRY
 from hermes_cli.toolset_scope import (
     _TOOLSET_PLATFORM_RESTRICTIONS, toolset_allowed_for_platform as _toolset_allowed_for_platform)
 from hermes_cli.toolset_validation import parse_platform_toolsets_value
-from plugins.context_engine import BUILTIN_ENGINE, configured_engine
 from tools.registry import registry as tool_registry
 
 logger = logging.getLogger(__name__)
@@ -955,6 +954,9 @@ def _enabled_plugin_toolsets(config: dict, platform: str, toolset_names: list[st
 
 def _context_engine_active(config: dict) -> bool:
     """A plugin engine is selected (the built-in compressor, unset or legacy ``default`` adds no tools)."""
+    # Late: the CLI's startup path (e.g. `hermes update --help`) imports this module and needs no plugin package.
+    from plugins.context_engine import BUILTIN_ENGINE, configured_engine
+
     return configured_engine(config) != BUILTIN_ENGINE
 
 

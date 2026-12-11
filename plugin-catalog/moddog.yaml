@@ -1,0 +1,33 @@
+name: moddog
+repo: https://github.com/NateHag/moddog-connectors
+sha: d49998a05e9044293eb85fc7fd8b77189c061948
+subdir: hermes
+version: "1.0.0"
+description: "Read-only access to your Discord server's ModDog moderation queue, identity-free audit log, rules, analytics, campaigns, events, polls, contests, giveaways, Auto FAQ, and bot security audits. Uses your per-server ModDog Pro API key (MODDOG_API_KEY) against https://app.moddogbot.com/api/v1/* (or an optional MODDOG_BASE_URL override)."
+maintainer: NateHag
+tier: community
+category: tools
+docs_url: https://moddogbot.com/api-mcp.html
+capabilities:
+  provides_tools:
+    - moddog_get_server_info
+    - moddog_list_flags
+    - moddog_list_audit_log
+    - moddog_get_enforcement_status
+    - moddog_list_member_strikes
+    - moddog_list_rules
+    - moddog_get_server_status
+    - moddog_get_moderation_stats
+    - moddog_get_community_analytics
+    - moddog_list_campaigns
+    - moddog_list_recommendations
+    - moddog_list_events
+    - moddog_list_polls
+    - moddog_list_contests
+    - moddog_list_giveaways
+    - moddog_list_faq
+    - moddog_get_bot_audit
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - MODDOG_API_KEY

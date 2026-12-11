@@ -33,7 +33,7 @@ import { SCAFFOLD_LABEL_CLASS, SCAFFOLD_META_CLASS, ScaffoldRow } from '@/compon
 import { useI18n } from '@/i18n'
 import { mcpTargets, toolLabels } from '@/lib/connector-tools'
 import { generatedImageFromResult } from '@/lib/generated-images'
-import { separateGluedReasoningBlocks } from '@/lib/reasoning-blocks'
+import { hasReadableReasoning, reasoningDisplayText } from '@/lib/reasoning-blocks'
 import { isTodoToolName } from '@/lib/todos'
 import { type CardToolName, isCardTool, isCardToolName } from '@/lib/tool-render-class'
 import { useEnterAnimation } from '@/lib/use-enter-animation'
@@ -422,16 +422,17 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
         .some(p => p?.type === 'reasoning' && p.status?.type !== 'complete')
   )
 
-  // A reasoning group with no actual text is pure noise — drop the whole
+  // A reasoning group with no readable text is pure noise — drop the whole
   // "Thinking" disclosure rather than leave an empty header eating a row. This
   // applies live too: encrypted/spinner-coerced reasoning (Opus reasoning max)
   // never carries visible text, and the bottom-of-thread loader already signals
   // "thinking", so an empty header is never wanted. Real reasoning surfaces the
-  // instant its first token lands.
+  // instant its first token lands. Readable is what the body renders: a part
+  // holding only `<think>` tags or zero-width characters would expand to nothing.
   const hasContent = useAuiState(s =>
     s.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .some(p => p?.type === 'reasoning' && typeof p.text === 'string' && p.text.trim().length > 0)
+      .some(p => p?.type === 'reasoning' && typeof p.text === 'string' && hasReadableReasoning(p.text))
   )
 
   const timestamp = useAuiState(s =>
@@ -454,7 +455,7 @@ const ReasoningAccordionGroup: FC<{ children?: ReactNode; endIndex: number; star
   const snippet = useAuiState(s => {
     const text = s.message.parts
       .slice(Math.max(0, startIndex), endIndex + 1)
-      .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? part.text : ''))
+      .map(part => (part.type === 'reasoning' && typeof part.text === 'string' ? reasoningDisplayText(part.text) : ''))
       .join('\n')
 
     return reasoningSnippet(text, pending)
@@ -496,7 +497,7 @@ export function reasoningSnippet(text: string, live: boolean): string {
         .replace(/[*_`]+/g, '')
         .trim()
     )
-    .filter(Boolean)
+    .filter(hasReadableReasoning)
 
   const line = (live ? lines.at(-1) : lines[0]) ?? ''
 
@@ -526,7 +527,7 @@ const ReasoningTextPart: ReasoningMessagePartComponent = () => {
       containerProps={{ 'data-slot': 'aui_reasoning-text' } as ComponentProps<'div'>}
       isRunning={status.type === 'running' || messageRunning}
       scratchpad
-      text={separateGluedReasoningBlocks(text.trimStart())}
+      text={reasoningDisplayText(text)}
       textDirection={textDirection}
     />
   )

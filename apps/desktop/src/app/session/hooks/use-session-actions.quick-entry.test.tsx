@@ -4,6 +4,13 @@ import type { MutableRefObject } from 'react'
 import { useEffect } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import {
+  __resetTrackedDesktopChatSessionsForTests,
+  dispatchNativeNotification,
+  setNativeNotifyEnabled,
+  setNativeNotifyKind
+} from '@/store/native-notifications'
+import { __resetNativeNotifyBaselineForTests } from '@/store/notify-baseline'
 import { $newChatProfile, $newChatRoute } from '@/store/profile'
 import { $projectScope, ALL_PROJECTS } from '@/store/project-scope'
 import { $projectTree } from '@/store/projects'
@@ -154,5 +161,36 @@ describe('Quick Entry gateway compatibility', () => {
       ['prompt.submit', { session_id: 'runtime-quick', text: 'quick entry text' }]
     ])
     expect(pinnedOwnerCount()).toBe(0)
+  })
+
+  it('tracks the created Quick Entry runtime so unfocused turnDone alerts before navigation binds it', async () => {
+    __resetTrackedDesktopChatSessionsForTests()
+    __resetNativeNotifyBaselineForTests()
+    setNativeNotifyEnabled(true)
+    setNativeNotifyKind('turnDone', true)
+    const notify = vi.fn(async () => true)
+    window.hermesDesktop = { notify, notifySupported: () => Promise.resolve(true) } as never
+    vi.spyOn(globalThis.document, 'hasFocus').mockReturnValue(false)
+
+    try {
+      const requestGateway = vi.fn(async (method: string) =>
+        method === 'session.create' ? ({ session_id: 'runtime-qe-new', stored_session_id: 'stored-qe-new' } as never) : ({} as never)
+      )
+
+      let submit: SubmitTextToNewSession | null = null
+      render(<QuickEntryHarness onReady={value => (submit = value)} requestGateway={requestGateway} />)
+
+      await act(async () => {
+        await submit!('fast quick entry turn')
+      })
+
+      // Even before navigation binds the new chat into $activeSessionId, completion alerts on PC.
+      expect(dispatchNativeNotification({ kind: 'turnDone', sessionId: 'runtime-qe-new', title: 'done' })).toBe(true)
+      expect(notify).toHaveBeenCalledTimes(1)
+    } finally {
+      __resetTrackedDesktopChatSessionsForTests()
+      delete (window as { hermesDesktop?: unknown }).hermesDesktop
+      vi.restoreAllMocks()
+    }
   })
 })

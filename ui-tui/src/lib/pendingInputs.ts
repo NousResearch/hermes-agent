@@ -2,7 +2,6 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
-  mkdirSync,
   openSync,
   readdirSync,
   readFileSync,
@@ -11,11 +10,13 @@ import {
   writeFileSync
 } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import type { SubmissionDestination } from '../app/submissionDestination.js'
 import type { QueueItem } from '../hooks/useQueue.js'
 import { t } from '../i18n/runtime.js'
+
+import { mkdirUnderHome } from './profileHome.js'
 
 const directory = (home?: string) =>
   join(home ?? process.env.HERMES_HOME ?? join(homedir(), '.hermes'), 'tui-pending-inputs')
@@ -23,6 +24,19 @@ const directory = (home?: string) =>
 const recordName = /^[0-9a-f-]{36}\.json$/
 const successors = new Map<string, SubmissionDestination>()
 export let pendingInputRevision = 0
+// Ids (unique submissionIds) of queued items not yet on disk: memory holds their only copy, so a
+// rebuild from disk keeps them. A save's rename or a remove hands the id back to the disk.
+const unsaved = new Set<string>()
+
+export function markPendingInputUnsaved(submissionId?: string): void {
+  if (submissionId) {
+    unsaved.add(submissionId)
+  }
+}
+
+export function isPendingInputUnsaved(submissionId?: string): boolean {
+  return Boolean(submissionId && unsaved.has(submissionId))
+}
 
 export const pendingDestinationKey = (destination: SubmissionDestination) =>
   JSON.stringify([destination.profileHome, destination.profile, destination.sid])
@@ -91,7 +105,7 @@ export function savePendingInput(item: QueueItem): void {
   }
 
   const dir = directory(item.destination?.profileHome)
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
+  mkdirUnderHome(dir, dirname(dir), 0o700)
   const path = join(dir, `${item.submissionId}.json`)
   const temporary = `${path}.${process.pid}.tmp`
   const ownerDestination = pendingInputOwner(item.ownerDestination ?? item.destination)
@@ -117,22 +131,29 @@ export function savePendingInput(item: QueueItem): void {
     { mode: 0o600, flush: true }
   )
   renameSync(temporary, path)
+  // The rename published the record; a directory sync error below still escapes to the caller.
+  unsaved.delete(submissionId)
   syncDirectory(dir)
 }
 
-export function removePendingInput(item: QueueItem): void {
+export function removePendingInput(item: QueueItem, retainInMemory = false): void {
   if (!item.submissionId) {
     return
   }
 
   const dir = directory(item.destination?.profileHome)
-
-  if (!existsSync(dir)) {
-    return
+  const present = existsSync(dir)
+  if (present) {
+    rmSync(join(dir, `${item.submissionId}.json`), { force: true })
   }
-
-  rmSync(join(dir, `${item.submissionId}.json`), { force: true })
-  syncDirectory(dir)
+  if (retainInMemory) {
+    unsaved.add(item.submissionId)
+  } else {
+    unsaved.delete(item.submissionId)
+  }
+  if (present) {
+    syncDirectory(dir)
+  }
 }
 
 export function loadPendingInputs(destination: SubmissionDestination, durableResume = false): QueueItem[] {

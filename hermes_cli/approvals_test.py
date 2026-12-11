@@ -49,6 +49,15 @@ def _docker_host_access(env_type: str) -> bool:
     })
 
 
+def _user_deny_detail(pattern: str, even: str) -> str:
+    """Why a user-deny verdict fired: a matching rule, or rules that could not be read at all."""
+    from approval import floors
+    if pattern == floors._POLICY_UNVERIFIED_DESCRIPTION:
+        return (f"the approvals.deny rules could not be read (config.yaml is unreadable, has a formatting error, or its "
+                f"approvals section is malformed): every command is blocked {even} until it is fixed (`hermes config check`)")
+    return f"matches a user-defined approvals.deny rule in config.yaml (blocked {even})"
+
+
 def evaluate_command(command: str, env_type: str = "local") -> dict:
     """Return the dry-run verdict for *command* on *env_type*.
 
@@ -83,8 +92,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
         if deny_pattern is not None:
             return result(
                 "user-deny", rule=deny_pattern,
-                detail="matches a user-defined approvals.deny rule in config.yaml "
-                       "(blocked even in an isolated container, under --yolo / mode=off)",
+                detail=_user_deny_detail(deny_pattern, "even in an isolated container, under --yolo / mode=off"),
             )
         return result(
             "allow",
@@ -110,9 +118,7 @@ def evaluate_command(command: str, env_type: str = "local") -> dict:
     deny_pattern = approval_floors._match_user_deny_rule(command)
     if deny_pattern is not None:
         return result(
-            "user-deny", rule=deny_pattern,
-            detail="matches a user-defined approvals.deny rule in "
-                   "config.yaml (blocked even under --yolo / mode=off)",
+            "user-deny", rule=deny_pattern, detail=_user_deny_detail(deny_pattern, "even under --yolo / mode=off"),
         )
 
     # 5. Yolo / approvals.mode=off bypass. A command the hardline scan could not finish is

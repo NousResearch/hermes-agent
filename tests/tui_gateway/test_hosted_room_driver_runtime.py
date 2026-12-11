@@ -1959,7 +1959,8 @@ def test_authority_loss_stops_terminal_commit(db: Path, store):
     runtime.start()
     assert rpc.submitted.wait(1.0)
     hosted_rooms.claim_authority(
-        db,
+        store,
+        placement="profile",
         room_id=ROOM_ID,
         expected_gateway_id="gateway-a",
         expected_epoch=1,

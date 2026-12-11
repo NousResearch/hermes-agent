@@ -38,6 +38,26 @@ function botChatAriaProps(ariaLabel: string | undefined, nameId: string, subtitl
   }
 }
 
+/** The card's second line at rest: the bare count where slim and rows ask for it (the whole line
+ *  stays what a screen reader hears), else the roster's description or the fallback on a card. */
+function restingSubtitle(
+  appearance: 'card' | 'hidden',
+  count: string | undefined,
+  description: string | undefined,
+  fallbackSummary: ReactNode
+): ReactNode {
+  if (count !== undefined) {
+    return (
+      <>
+        <span aria-hidden>{count}</span>
+        {fallbackSummary && <span className="sr-only">{fallbackSummary}</span>}
+      </>
+    )
+  }
+
+  return appearance === 'card' ? description || fallbackSummary : undefined
+}
+
 interface SimplifiedBotChatRowProps {
   agent: SimplifiedAgent
   appearance?: 'card' | 'hidden'
@@ -45,6 +65,9 @@ interface SimplifiedBotChatRowProps {
   summary?: ReactNode
   /** The card's second line when the roster has no description for the agent. */
   fallbackSummary?: ReactNode
+  /** Slim and rows (store/portal-sidebar-style.ts): the bare chat count shown in place of the second
+   *  line ('' when there are none); `fallbackSummary` stays what a screen reader hears. */
+  count?: string
   onOpen?: () => void
 }
 
@@ -54,6 +77,7 @@ export function SimplifiedBotChatRow({
   ariaLabel,
   summary,
   fallbackSummary,
+  count,
   onOpen
 }: SimplifiedBotChatRowProps) {
   const opened = useStore($openBotChat)
@@ -80,7 +104,7 @@ export function SimplifiedBotChatRow({
   )
 
   const key = botRosterKey(bot)
-  const subtitle = summary || (appearance === 'card' ? bot.description || fallbackSummary : undefined)
+  const subtitle = summary || restingSubtitle(appearance, count, bot.description, fallbackSummary)
   const loading = pending?.key === key
 
   const tile = tiles.find(item => item.storedSessionId === focused)

@@ -81,6 +81,12 @@
     margin-inline-end: 0;
   }
 
+  /* Secondary / watch windows omit the global nav rail (`SimplifiedNavigationSurface`), so keep
+     top clearance for inset macOS traffic lights when widened past the compact breakpoint. */
+  :root[data-shell='portal'] [data-contrib-shell]:not(:has([data-slot='global-nav'])) [data-slot='layout-cover'] {
+    margin-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
+  }
+
   /* Self-drawn - □ × (Windows/Linux/WSLg): seat the cluster inside the rounded workspace
      card's top-right corner, spanning the 48px chat bar. The card draws a 1px stroke inside its
      6px inset, so the cluster starts ON the stroke's inner edge on both axes and clears the 14px
@@ -227,7 +233,7 @@
   width: var(--portal-chrome-glyph);
   height: var(--portal-chrome-glyph);
 }
-:root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open']):not(:disabled) {
+:root[data-shell='portal'] .portal-chrome-button:is(:hover, [data-state='open'], [aria-expanded='true']):not(:disabled) {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-secondary);
 }
@@ -530,6 +536,32 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 
 :root[data-shell='portal'] [data-slot='global-nav'] .portal-nav-row-count {
   opacity: var(--nav-count-opacity);
+}
+
+/* The rail's width SNAPS in one layout pass (simplified-global-nav.tsx): only opacity and
+   transform travel, so folding or unfolding never relayouts the workspace, transcript or
+   terminal frame by frame. A live drag keeps its per-frame widths, so the fades are gated off
+   while the pointer owns the edge. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-shell='portal']
+    [data-slot='global-nav']:not([data-dragging='true'])
+    :is(.portal-nav-row-label, .portal-nav-brand) {
+    transition:
+      opacity var(--portal-motion-fast) var(--portal-ease),
+      transform var(--portal-motion-base) var(--portal-ease);
+  }
+
+  :root[data-shell='portal']
+    [data-slot='global-nav']:not([data-dragging='true'])
+    :is(.portal-nav-row-count, .portal-nav-search-btn) {
+    transition: opacity var(--portal-motion-fast) var(--portal-ease);
+  }
+}
+
+:root[data-shell='portal'][data-renderer-animations-paused]
+  [data-slot='global-nav']
+  :is(.portal-nav-row-label, .portal-nav-brand, .portal-nav-row-count, .portal-nav-search-btn) {
+  transition: none;
 }
 
 /* The Routines dot rides the icon box's top-right corner at every width (HADESK-326 §3). */
@@ -1054,7 +1086,8 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] {
   position: relative;
   block-size: 2rem;
-  padding-inline: 0.5rem;
+  /* 12px a side (HADESK-604): the approved Figma row — 8px read as too tight. */
+  padding-inline: 0.75rem;
   border: 0;
   border-radius: var(--portal-radius-control);
   background-color: transparent;
@@ -1068,10 +1101,37 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding-inline: 0;
 }
 
+/* ONE horizontal inset a side: the tab's own 12px. PaneTabLabel carries a generic `px-2` (8px) that
+   would double it to 20px, crushing an 80px chat tab on hover and pushing a plain label's text past
+   the tab's padding — and past the close lane the hover mask reserves (HADESK-604). */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] [data-slot='pane-tab-label'] {
+  padding-inline: 0;
+}
+
+/* A label that FOLLOWS a leading tool icon (side panel tabs) keeps its 8px lead: that padding is its
+   gap to the icon — paired with the icon span's -4px end margin — not a tab inset. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']
+  [data-slot='pane-tab-label']:not(:first-child) {
+  padding-inline-start: 0.5rem;
+}
+
+/* The leading tool icon keeps its 16px inset from the tab's edge (12px padding + 4px) so the wider
+   padding leaves the icon lane — and the × the side-panel strip swaps over it — where it was. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']
+  > .pane-tab-content
+  > span:first-child:not(:last-child) {
+  margin-left: 0.25rem;
+}
+
 :root[data-shell='portal'] [data-tree-group] > [data-panel-header] [data-zone-tabstrip] [role='tab'] {
   block-size: 2rem;
 }
-/* 1x16 vertical divider only between two adjacent inactive tabs (Figma 2366:20737). */
+/* 1x14 vertical divider only between two adjacent inactive tabs (Figma 2366:20737; HADESK-604).
+   Never drawn on either side of the active tab — its fill marks the boundary. */
 :root[data-shell='portal']
   [data-zone-tabstrip]
   [role='tab']:not([data-active='true'])
@@ -1081,10 +1141,35 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   inset-inline-start: -0.1875rem;
   top: 50%;
   inline-size: 1px;
-  block-size: 1rem;
+  block-size: 0.875rem;
   transform: translateY(-50%);
   background-color: var(--portal-stroke-control);
   pointer-events: none;
+}
+
+/* A clipped session title feathers its trailing 14px instead of cutting the last glyph in half
+   (HADESK-604). The fade rides the label's own text span — never the tab — so the close button
+   (a sibling over the strip) keeps full opacity, and PaneTabLabel marks only an overflowing span
+   with `data-truncated`, so a title that fits stays fully opaque. It applies whether or not the tab
+   can close: a pinned/lone tab cuts exactly like a closeable one instead of falling back to an
+   ellipsis under the gradient. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']
+  [data-slot='pane-tab-label']
+  > span[data-truncated='true'] {
+  mask-image: linear-gradient(to right, var(--portal-raw-black) calc(100% - 0.875rem), transparent);
+  /* A clipped label cuts; an ellipsis would sit dimmed under the fade. */
+  text-overflow: clip;
+}
+
+/* RTL trails on the other edge. */
+:root[data-shell='portal']
+  [data-zone-tabstrip]
+  [role='tab']
+  [data-slot='pane-tab-label']
+  > span[data-truncated='true']:dir(rtl) {
+  mask-image: linear-gradient(to left, var(--portal-raw-black) calc(100% - 0.875rem), transparent);
 }
 
 :root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] :is(span, button) {

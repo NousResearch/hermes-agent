@@ -458,6 +458,56 @@ async def _track_inflight_rpc(server: Any, server_name: str, op: str, *, retry_s
             reasons.pop(task, None)
 
 
+# Same cap as the MCP Python SDK's own driver (mcp.client._input_required.DEFAULT_INPUT_REQUIRED_MAX_ROUNDS).
+_MAX_INPUT_REQUIRED_ROUNDS = 10
+
+
+async def _answer_input_requests(session, server_name: str, tool_name: str, requests: dict, rounds: int):
+    """Responses for one ``InputRequiredResult``, or None for a state-only round (after a short, growing
+    pause, as the SDK driver does). One request at a time: the elicitation handler holds a single caller
+    context per server. An ``ErrorData`` answer (input this client refuses or does not support) cannot
+    be sent back as an input response, so the call stops there."""
+    from mcp.client.session import ClientRequestContext  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+    from mcp.types import ErrorData  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+
+    if not requests:
+        await asyncio.sleep(0.05 * min(rounds, 5))
+        return None
+    logger.debug("MCP server '%s' requested input for '%s' (round %d): %s",
+                 server_name, tool_name, rounds, sorted(requests))
+    responses = {}
+    for key, request in requests.items():
+        ctx = ClientRequestContext(session=session, request_id=key, meta=getattr(request.params, "meta", None))
+        answer = await session.dispatch_input_request(ctx, request)
+        if isinstance(answer, ErrorData):
+            raise RuntimeError(f"MCP server '{server_name}' requested input for '{tool_name}' that this "
+                               f"client does not provide ({answer.message}); the server returned no result")
+        responses[key] = answer
+    return responses
+
+
+async def _call_tool_answering_input(session, server_name: str, tool_name: str, args: dict, extra: dict):
+    """``session.call_tool`` that completes SEP-2322 ``InputRequiredResult`` round-trips (MCP 2026-07-28,
+    e.g. a server asking the user to approve the call). Embedded requests run through the session's own sampling/
+    elicitation/roots callbacks (``dispatch_input_request``, the table the handshake-era server->client path
+    uses), so the user gets the same form, and ``elicitation.enabled: false`` and unattended declines hold.
+    The call is re-sent with identical arguments plus the answers and the server's opaque ``request_state``,
+    echoed unchanged and never kept past this call: a reconnect replays the call from scratch. Answers go
+    only to the server, never to the log or the model."""
+    responses, state, rounds = None, None, 0
+    while True:
+        result = await session.call_tool(tool_name, arguments=args, input_responses=responses,
+                                         request_state=state, allow_input_required=True, **extra)
+        if getattr(result, "result_type", None) != "input_required":
+            return result
+        if rounds == _MAX_INPUT_REQUIRED_ROUNDS:
+            raise RuntimeError(f"MCP server '{server_name}' still required input for '{tool_name}' after "
+                               f"{rounds} answered rounds; stopped without a result")
+        rounds += 1
+        responses = await _answer_input_requests(session, server_name, tool_name, result.input_requests or {}, rounds)
+        state = result.request_state
+
+
 async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str, args: dict, progress_callback=None):
     """``session.call_tool`` that fails fast when the stdio child is/gets dead: pre-call (a dead
     child must not hold the slot for the full timeout) and mid-call (race against
@@ -473,10 +523,10 @@ async def _call_tool_racing_stdio_death(server, server_name: str, tool_name: str
     # A progress callback makes the SDK send ``_meta.progressToken``, the spec's opt-in for
     # ``notifications/progress``; without one the server must stay silent.
     extra = {"progress_callback": progress_callback} if progress_callback is not None else {}
-    _call_coro = server.session.call_tool(tool_name, arguments=args, **extra)
+    _call_coro = _call_tool_answering_input(server.session, server_name, tool_name, args, extra)
     _watch_children = getattr(server, "_watch_stdio_children", None)
-    if not (inspect.iscoroutinefunction(_watch_children) and asyncio.iscoroutine(_call_coro)):
-        return await _call_coro if asyncio.iscoroutine(_call_coro) else _call_coro
+    if not inspect.iscoroutinefunction(_watch_children):
+        return await _call_coro
     rpc_task = asyncio.ensure_future(_call_coro)
     watch_task = asyncio.ensure_future(_watch_children())
     try:

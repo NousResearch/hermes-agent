@@ -3,11 +3,11 @@ import { useLocation, useNavigate } from 'react-router'
 
 import { hudTargetSessionId } from '@/app/hud/handoff'
 import { $workspaceIsPage, appViewForPath, isOverlayView, SETTINGS_ROUTE } from '@/app/routes'
-import { $sidebarRevealSurface } from '@/app/shell/band-tools'
 import { $openSheet, toggleShellSheet } from '@/app/shell/shell-sheet'
 import { useSidebarEdges } from '@/app/shell/titlebar-controls'
 import { TitlebarIcon } from '@/app/shell/titlebar-icon'
 import { toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
+import { $narrowOverlayPaneIds } from '@/components/pane-shell/narrow-overlay-state'
 import { tabStripVisibleForZone } from '@/components/pane-shell/tree/renderer/strip-visibility'
 import { paneChrome } from '@/components/pane-shell/tree/renderer/track-model'
 import type { ZoneHeaderHook } from '@/components/pane-shell/tree/renderer/zone-header-provider'
@@ -32,6 +32,7 @@ import { useI18n } from '@/i18n'
 import { SIMPLE_CHAT_CHIP_HOST_SLOT, simpleChatChipHostId } from '@/lib/simple-chat-chip-host'
 import { canUseHud, toggleHud } from '@/store/hud'
 import { $showsAdvancedChrome } from '@/store/interface-mode'
+import { $sidebarOpen, CHAT_SIDEBAR_PANE_ID, toggleSidebarOpen } from '@/store/layout'
 import { OVERVIEW_PANE_ID } from '@/store/overview-pane'
 import { usePortalShell } from '@/store/shell-variant'
 import { $tabStripDefault } from '@/store/tabstrip-prefs'
@@ -75,7 +76,8 @@ function shouldShowCompactWorkspacePageNav(opts: {
 }
 
 /** Zone header resolver for Portal (Figma 00 · Global / J / M):
- *  - Simple (Default) mode chat column: NO top chat bar or tabs — only the floating 32px right-sidebar toggle.
+ *  - Simple (Default) mode chat column: NO top chat bar — only the floating 32px right-sidebar toggle;
+ *    a stacked column keeps its tab strip so every chat is reachable.
  *  - Simple (Default) mode side panel: NO tab row when Overview is alone; tab row appears once a second tab opens.
  *  - Engineer (Advanced) mode chat column: 48px chat bar with tabs (no `+` button), +N overflow, side-panel toggle, and View menu.
  *  - Engineer (Advanced) mode side panel: tab row with pinned Overview leftmost + `+` ("Open in this panel"). */
@@ -162,6 +164,22 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
 
   if (zoneKind === 'conversation') {
     if (!advanced) {
+      // One chat keeps the lone floating toggle: no top bar, no tabs. Stacked chats (session tabs
+      // and Group Chat tabs share this column) use one unified 48px bar with the tab strip and
+      // Simple's two toggles (no double-stacked headers, no Engineer View menu).
+      const stacked = options.shown.length > 1
+
+      if (stacked) {
+        return {
+          conversationBar: true,
+          conversationHeader: <PortalSimpleStackedTools paneId={options.active} />,
+          headerLeading: compact ? <PortalCompactNavToggle paneId={options.active} /> : null,
+          hideNewTab: true,
+          stripless: true,
+          stripVisible: true
+        }
+      }
+
       return {
         conversationBar: false,
         conversationHeader: <PortalSimpleFloatingToggle groupId={node.id} paneId={options.active} />,
@@ -235,15 +253,14 @@ export const usePortalZoneHeader: ZoneHeaderHook = (node, options) => {
   }
 }
 
-/** Default (Simple) mode floating 32px right-sidebar toggle at top-right of the chat column (Figma M0/J1/N1).
- *  Below wide the rail is already a sheet, so the top strip also carries the left/nav toggle: otherwise a
- *  narrow window loses every way back to the chat list (HADESK-318). Wide keeps the lone right toggle. */
+/** Simple mode's floating header strip: the chat list's own show/hide control (always present, so
+ *  the list can be folded and restored without the rail), the agent chip host, and the 32px
+ *  right-sidebar toggle at the trailing edge (Figma M0/J1/N1). Below wide the chat list is a sheet;
+ *  the same control is that sheet's one button (HADESK-318, HADESK-602). */
 function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; paneId: string }) {
   const { pathname } = useLocation()
   const { t } = useI18n()
-  const { left, right } = useSidebarEdges()
-  const narrow = useStore($narrowViewport)
-  const compact = useStore($widthClass) === 'compact'
+  const { right } = useSidebarEdges()
   const page = useStore($workspaceIsPage)
 
   if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
@@ -251,7 +268,6 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   }
 
   const label = right.open ? t.titlebar.hideRightSidebar : t.titlebar.showRightSidebar
-  const navLabel = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
 
   return (
     <div className="portal-simple-panel-toggle-wrap" data-slot="portal-simple-panel-toggle" data-window-drag="">
@@ -260,23 +276,7 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
         data-slot={SIMPLE_CHAT_CHIP_HOST_SLOT}
         id={simpleChatChipHostId(groupId)}
       />
-      {narrow ? (
-        <Tip label={navLabel} placement="toolbar">
-          <button
-            aria-expanded={left.expanded}
-            aria-label={navLabel}
-            aria-pressed={left.open}
-            className="portal-simple-panel-toggle portal-simple-panel-toggle-left [-webkit-app-region:no-drag]"
-            data-active={left.open || undefined}
-            data-slot="portal-simple-nav-toggle"
-            onClick={() => left.toggle()}
-            onPointerDown={event => event.stopPropagation()}
-            type="button"
-          >
-            <TitlebarIcon name={compact ? 'menu' : left.open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
-          </button>
-        </Tip>
-      ) : null}
+      <PortalChatsToggle variant="simple" />
       <Tip label={label} placement="toolbar">
         <button
           aria-expanded={right.expanded}
@@ -295,9 +295,27 @@ function PortalSimpleFloatingToggle({ groupId, paneId }: { groupId: string; pane
   )
 }
 
+/** Trailing controls for stacked Simple chat tabs inside the single 48px header bar: chats toggle
+ *  and right side-panel toggle (no Engineer View menu). */
+function PortalSimpleStackedTools({ paneId }: { paneId: string }) {
+  const { pathname } = useLocation()
+  const page = useStore($workspaceIsPage)
+
+  if (isOverlayView(appViewForPath(pathname)) || (paneId === 'workspace' && page)) {
+    return null
+  }
+
+  return (
+    <div className="portal-chat-bar-tools" data-slot="portal-simple-stacked-tools">
+      <PortalChatsToggle />
+      <PortalSidePanelToggle />
+    </div>
+  )
+}
+
 /** Chrome stays outside the chat host, so mode/theme changes cannot discard its draft.
- *  Engineer mode 48px chat bar trailing controls (Figma J1–J3 / M3): sidebar reveal (when folded),
- *  right side-panel toggle, and compact ⌄ View menu (bottom status bar stays intact). */
+ *  Engineer mode 48px chat bar trailing controls (Figma J1–J3 / M3): the chats toggle (always, open
+ *  or folded), right side-panel toggle, and compact ⌄ View menu (bottom status bar stays intact). */
 export function PortalConversationHeader({ paneId }: { paneId: string }) {
   const { pathname } = useLocation()
   const page = useStore($workspaceIsPage)
@@ -308,7 +326,7 @@ export function PortalConversationHeader({ paneId }: { paneId: string }) {
 
   return (
     <div className="portal-chat-bar-tools" data-slot="portal-chat-bar-tools">
-      <PortalSidebarToggle />
+      <PortalChatsToggle />
       <PortalSidePanelToggle />
       <PortalViewMenu />
     </div>
@@ -327,13 +345,13 @@ function PortalCompactNavToggle({ paneId }: { paneId: string }) {
     return null
   }
 
-  const label = left.open ? t.titlebar.hideSidebar : t.simplifiedAgents.showChats
+  const label = left.open ? t.simplifiedAgents.hideChats : t.simplifiedAgents.showChats
 
   return (
     <div className="portal-chat-bar-leading" data-slot="portal-chat-bar-leading">
       <Tip label={label} placement="toolbar">
         <Button
-          aria-expanded={left.expanded}
+          aria-expanded={Boolean(left.open)}
           aria-label={label}
           className="portal-chrome-button"
           data-slot="portal-compact-nav-toggle"
@@ -378,36 +396,70 @@ function PortalCompactPageNavToggle() {
   )
 }
 
-/** The bar's way back to a folded chat sidebar (the band's positional toggle, moved here), and the
- *  chat sidebar's sheet menu below wide. Hidden while that sidebar is open at desktop width, and
- *  replaced by the leading compact menu toggle below 640px. */
-export function PortalSidebarToggle() {
+/** The conversation header's own chats control (HADESK-602): Hide chats while the list is on
+ *  screen, Show chats while it is folded, so the active Chats destination is a shortcut instead of
+ *  the only entry point. Wide windows dock the list; below wide it is the layout's sessions sheet,
+ *  which this button drives as that sheet's one control. Compact keeps its leading menu button
+ *  instead of a second header control. */
+export function PortalChatsToggle({ variant = 'chrome' }: { variant?: 'chrome' | 'simple' }) {
   const { t } = useI18n()
-  const { left } = useSidebarEdges()
-  const reveal = useStore($sidebarRevealSurface)
+  const sidebarOpen = useStore($sidebarOpen)
   const narrow = useStore($narrowViewport)
+  const overlayPanes = useStore($narrowOverlayPaneIds)
   const compact = useStore($widthClass) === 'compact'
+  const { left } = useSidebarEdges()
+  const open = narrow ? overlayPanes.has(CHAT_SIDEBAR_PANE_ID) : sidebarOpen
+  const label = open ? t.simplifiedAgents.hideChats : t.simplifiedAgents.showChats
 
-  if (compact || (!narrow && reveal !== 'band')) {
+  if (variant === 'chrome' && compact) {
     return null
   }
 
-  const label = left.open ? t.titlebar.hideSidebar : t.titlebar.showSidebar
+  const toggle = () => {
+    if (narrow) {
+      left.toggle()
+    } else {
+      toggleSidebarOpen()
+    }
+  }
+
+  const icon = (
+    <TitlebarIcon name={compact ? 'menu' : open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+  )
+
+  if (variant === 'simple') {
+    return (
+      <Tip label={label} placement="toolbar">
+        <button
+          aria-expanded={open}
+          aria-label={label}
+          className="portal-simple-panel-toggle portal-simple-panel-toggle-left [-webkit-app-region:no-drag]"
+          data-active={open || undefined}
+          data-slot="portal-simple-chats-toggle"
+          onClick={toggle}
+          onPointerDown={event => event.stopPropagation()}
+          type="button"
+        >
+          {icon}
+        </button>
+      </Tip>
+    )
+  }
 
   return (
     <Tip label={label} placement="toolbar">
       <Button
-        aria-expanded={left.expanded}
+        aria-expanded={open}
         aria-label={label}
         className="portal-chrome-button"
-        data-slot="portal-sidebar-toggle"
-        onClick={() => left.toggle()}
+        data-slot="portal-chats-toggle"
+        onClick={toggle}
         onPointerDown={event => event.stopPropagation()}
         size="icon-titlebar"
         type="button"
         variant="ghost"
       >
-        <TitlebarIcon name={left.open ? 'layout-sidebar-left' : 'layout-sidebar-left-off'} />
+        {icon}
       </Button>
     </Tip>
   )

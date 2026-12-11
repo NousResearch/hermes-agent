@@ -270,7 +270,7 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
             if current is not None:
                 entry.yolo = current.yolo
             entry.origin = source
-            store._entries[route] = entry
+            _publish_local_route_locked(store, entry)
         adapter.policies[chat_id] = policy
         if live is None:
             authority.sessions[sid] = LiveSession(source, route)
@@ -293,14 +293,22 @@ def publish_local_session(authority, sid, prepared, *, route_proof=None):
                 # A route the loaded store cannot see (an older release's scope, a pruned row) is the
                 # receipt's to rebuild, as on a cold restore: refusing wedges every claim until a restart.
                 entry.origin = source
-                store._entries[route] = entry
+                _publish_local_route_locked(store, entry)
             elif (current.session_id not in receipt.get('lineage', [sid])
                     and not (_stray_route_target(authority, receipt, current.session_id)
                              if route_proof is None else route_proof[1])):
                 raise AuthorityRefusal('admission_conflict')
             else:
                 current.session_id = target
+                _publish_local_route_locked(store, current)
     return SessionRef(authority.profile_id, sid)
+
+
+def _publish_local_route_locked(store, entry):
+    """Publish a local route through the store's persistence fence (``store._lock`` held): a turn-marker
+    or prompt-pin write still running for the previous route then writes this one back instead of
+    overwriting it."""
+    store._publish_route_locked(entry, json.dumps(entry.to_dict()))
 
 
 def _route_already_restored(store, route, target, lineage):
@@ -488,7 +496,7 @@ def reset_local_session(store, old_entry, session_id, now, display_name):
     epoch = (epochs.get(handle.scope.hermes_home_key, store._local_authority_epoch) if handle is not None
              else store._local_authority_epoch)
     handle.bindings.reset_target(epoch=epoch, parent_session_id=old_entry.session_id, entry=entry.to_dict())
-    store._entries[old_entry.session_key] = entry
+    _publish_local_route_locked(store, entry)
     return entry
 
 

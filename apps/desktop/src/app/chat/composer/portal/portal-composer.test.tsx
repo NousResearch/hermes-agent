@@ -190,6 +190,7 @@ describe('simplified composer (HADESK-378)', () => {
         <PortalComposerBelowCard
           conversation={{ levelStore: atom(0.4), muted: false, status: 'listening' }}
           conversationActive
+          disabled={false}
           guidedChat={false}
           portal
         />

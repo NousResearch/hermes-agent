@@ -37,7 +37,12 @@ from tools.mcp.auth import (
     release_refresh_fence,
     remove_oauth_tokens,
 )
-from tools.mcp.auth.flows import _is_valid_cimd_url, _make_callback_handler, _parse_redirect_query, _pick_cimd_port
+from tools.mcp.auth.flows import (
+    _is_valid_cimd_url,
+    _make_callback_handler,
+    _parse_redirect_query,
+    _pick_cimd_port,
+)
 from tools.mcp.manager import register_mcp_servers
 from tools.mcp.runtime import shutdown_mcp_servers
 from tools.registry import registry
@@ -135,7 +140,7 @@ def test_unreadable_discovery_cache_falls_back_to_discovery_for_a_valid_grant(he
     asyncio.run(storage.set_tokens(OAuthToken(access_token="at-1", token_type="Bearer", expires_in=3600)))
     storage.save_oauth_metadata(OAuthMetadata.model_validate({
         "issuer": "https://as.example", "authorization_endpoint": "https://as.example/authorize",
-        "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]}))
+        "token_endpoint": "https://as.example/token", "response_types_supported": ["code"]}), server=None)
     meta_path, real_read = storage._meta_path(), storage_mod.read_store_text
 
     def _read(path):

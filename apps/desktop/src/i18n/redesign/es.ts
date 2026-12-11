@@ -3,10 +3,13 @@ import type { RedesignOverlay } from './types'
 // Spanish wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const esRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: 'Cuando termina una rutina, su resultado llega aquí.',
+    emptyDesc:
+      'Esta bandeja de entrada muestra los resultados que las rutinas de este agente envían aquí. Consulta la configuración de entrega y las ejecuciones recientes de una rutina en Rutinas.',
     newResultsTitle: (count: number) => `${count} resultados nuevos de rutinas`
   },
   sharedMetrics: {
+    collectedReliability:
+      'Estado de la app: fallos, velocidad de inicio y de respuesta, actualizaciones, conexiones de mensajería, cuántas máquinas de cada tipo conectas, cómo inician sesión y arrancan, y si la conexión funciona',
     sending:
       'Si compartes, Hermes envía las estadísticas a Nous una vez al día con un ID aleatorio para este agente. Salvo un aviso único de que Hermes se instaló, las estadísticas de antes de aceptar nunca se envían. Puedes cambiarlo cuando quieras en Configuración.',
     sendDesc:
@@ -210,8 +213,9 @@ export const esRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'Canal de actualizaciones de la máquina',
         heldBody: (v: string) =>
-          `Esta versión es más reciente que la versión estable ${v}, y tus chats ya usan un entorno de ejecución de Hermes que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión estable más reciente.`
+          `Esta versión es más reciente que la versión ${v}, y tus chats ya usan un entorno de ejecución de Hermes que ${v} no puede abrir. Hermes se queda en esta versión hasta que salga una versión más reciente.`
       }
     },
     connections: {
@@ -274,10 +278,6 @@ export const esRedesign: RedesignOverlay = {
       remoteTitle: 'Máquina remota',
       remoteAuthHint:
         'Las máquinas alojadas usan OAuth o usuario y contraseña; las autoalojadas pueden usar un token de sesión.',
-      cloudSavedTitle: 'Máquinas de Cloud guardadas',
-      cloudSavedDesc:
-        'Usa una máquina guardada sin cambiar la predeterminada. Inicia sesión abajo para añadir instancias. Gestiona los nombres y el inicio de sesión en la lista de conexiones guardadas.',
-      cloudUseSaved: 'Usar máquina',
       probing: 'Comprobando cómo se autentica esta máquina…',
       authSignedInPassword:
         'Esta máquina usa usuario y contraseña. Ya iniciaste sesión; la sesión se actualiza automáticamente.',
@@ -732,7 +732,8 @@ export const esRedesign: RedesignOverlay = {
     attachUrlDesc: 'El agente obtendrá la página y la incluirá como contexto para este turno.',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su chat no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',
-    browseAllSessions: 'Ver todos los chats…'
+    browseAllSessions: 'Ver todos los chats…',
+    sessionControls: 'Controles del chat'
   },
   updates: {
     bundleOutOfSyncDesc:
@@ -788,7 +789,9 @@ export const esRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'Se eliminó la máquina donde se ejecutaba esta terminal, así que no puede reabrirse. Cierra esta pestaña.',
     terminalGatewayNoShellBody:
-      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.'
+      'Esta máquina no ofrece acceso a shell, así que esta terminal no puede reabrirse. Cierra esta pestaña.',
+    terminalGatewayTooOldBody: 'El Hermes de esta máquina es demasiado antiguo para terminales remotas. Actualiza Hermes allí y abre una terminal nueva.',
+    terminalGatewayUnresolvedBody: 'Desktop no pudo cargar sus máquinas guardadas, así que esta terminal aún no puede abrirse. Se abrirá en cuanto se carguen.'
   },
   preview: {
     saveScopeChanged: 'Vuelve a la conexión y al agente originales para guardar este borrador.',

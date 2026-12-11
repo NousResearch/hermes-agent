@@ -33,6 +33,14 @@
   padding-bottom: var(--portal-composer-dock-floor);
 }
 
+/* The simplified composer (HADESK-378) sits closer to the floor: its 54px card
+   is the dock's only content, so a compact 12px floor anchors it near the window
+   bottom without leaving the old 30px of dead space under it. */
+:root[data-shell='portal']
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]):has([data-portal-composer]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+}
+
 :root[data-shell='portal'] [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
   content: '';
   position: absolute;
@@ -49,10 +57,11 @@
 }
 
 /* Figma centres the composer in the stage above a 30px bottom pad. A short
-   pane or a software keyboard needs the ordinary bottom dock instead. */
+   pane, a software keyboard, or a `chat.empty` plugin rendering its own empty
+   screen needs the ordinary bottom dock so the composer never floats on top of it. */
 @container chat-stage (min-height: 34rem) {
   :root[data-shell='portal']
-    [data-chat-landing='true']
+    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
     top: calc(50% - 0.9375rem);
     bottom: auto;
@@ -61,10 +70,18 @@
   }
 
   :root[data-shell='portal']
-    [data-chat-landing='true']
+    [data-chat-landing='true']:where(:not(:has([data-chat-empty-host]:not(:empty))))
     [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out])::before {
     content: none;
   }
+}
+
+/* When a `chat.empty` plugin owns the empty stage, suppress core's landing
+   greeting above the composer so the two never double-stack. */
+:root[data-shell='portal']
+  [data-chat-landing='true']:has([data-chat-empty-host]:not(:empty))
+  .discovery-landing-greeting {
+  display: none;
 }
 
 /* Profile switch / sync notice over the stage: a flat 6px plate in body type. */
@@ -78,8 +95,19 @@
 }
 
 /* The chat's top chrome: the zone's own header row is the 48px chat bar (tree-group), carrying the
-   tab strip + "+" on the left and this trailing cluster on the right in both Simple and Engineer
-   modes. It is in flow, at the top of the chat column, never above the window. */
+   leading compact nav button (below 640px), the tab strip on the left and this trailing cluster on
+   the right. It is in flow, at the top of the chat column, never above the window. */
+:root[data-shell='portal'] [data-slot='portal-chat-bar-leading'] {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  align-self: stretch;
+  background-color: transparent;
+  -webkit-app-region: no-drag;
+}
+
 :root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] {
   position: relative;
   z-index: 1;
@@ -95,7 +123,7 @@
   -webkit-app-region: no-drag;
 }
 
-:root[data-shell='portal'] [data-slot='portal-chat-bar-tools'] .portal-chrome-button {
+:root[data-shell='portal'] :is([data-slot='portal-chat-bar-leading'], [data-slot='portal-chat-bar-tools']) .portal-chrome-button {
   inline-size: 1.75rem;
   block-size: 1.75rem;
 }
@@ -110,7 +138,7 @@
   padding: 0.1875rem 0.4375rem;
   border-radius: var(--portal-radius-control);
   color: var(--ui-text-tertiary);
-  font-family: var(--portal-font-mono);
+  font-family: var(--portal-font-signal);
   font-size: var(--portal-type-caption-size);
   font-weight: var(--portal-weight-display);
   letter-spacing: var(--portal-tracking-caption);
@@ -128,7 +156,7 @@
   font-size: var(--portal-type-ui-size);
 }
 
-:root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open']) {
+:root[data-shell='portal'] .portal-chat-view:is(:hover, [data-state='open'], [aria-expanded='true']) {
   background-color: var(--portal-surface-chrome-hover);
   color: var(--ui-text-primary);
 }
@@ -140,4 +168,10 @@
     --portal-composer-dock-floor: var(--portal-space-compact);
     --portal-composer-dock-fade: var(--portal-space-tight);
   }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-slot='composer-dock'][data-redesigned-composer]:not([data-popped-out]) {
+  --portal-composer-dock-floor: var(--portal-space-compact);
+  --portal-composer-dock-fade: var(--portal-space-tight);
 }

@@ -126,6 +126,34 @@ it('clears the native caption buttons in the redesign page (Windows/Linux)', () 
   expect(surface.style.getPropertyValue('--window-controls-right')).toBe('144px')
 })
 
+it('reserves the renderer-drawn cluster in rem so a page scales with the app font', () => {
+  $shellChoice.set(true)
+  $connection.set({
+    customWindowControls: true,
+    isFullscreen: false,
+    nativeOverlayWidth: 144,
+    windowButtonPosition: null
+  } as HermesConnection)
+  const { container } = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const surface = container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  // Same 144 CSS px at the default 16px root, but the string scales with the DOM cluster.
+  expect(surface.style.getPropertyValue('--window-controls-right')).toBe('calc(3 * 2.875rem + 0.375rem + 1px)')
+
+  // Fullscreen hides the cluster; a page takes the whole width again.
+  $connection.set({
+    customWindowControls: true,
+    isFullscreen: true,
+    nativeOverlayWidth: 0,
+    windowButtonPosition: null
+  } as HermesConnection)
+  const fullscreen = render(<OverlayView onClose={() => undefined}>Settings</OverlayView>)
+  const fullscreenSurface = fullscreen.container.querySelector<HTMLElement>('[data-overlay-surface]')!
+
+  expect(fullscreenSurface.style.getPropertyValue('--window-controls-right')).toBe('0px')
+  fullscreen.unmount()
+})
+
 it('reserves nothing where the platform paints no native caption buttons (macOS lights sit at the start, web has no titlebar)', () => {
   $shellChoice.set(true)
   withNativeControls(0)
@@ -134,4 +162,19 @@ it('reserves nothing where the platform paints no native caption buttons (macOS 
 
   // max(--portal-space-tight, 0px) leaves the close exactly where it is today.
   expect(surface.style.getPropertyValue('--window-controls-right')).toBe('0px')
+})
+
+it('marks the classic titlebar as drag chrome and carves its floating badge out', () => {
+  $shellChoice.set(false)
+  const { container } = render(
+    <OverlayView edgeBadge={<button type="button">Search settings</button>} onClose={() => undefined}>
+      Settings
+    </OverlayView>
+  )
+  const band = container.querySelector<HTMLElement>('[data-window-drag]')
+  const badge = screen.getByRole('button', { name: 'Search settings' }).parentElement!
+
+  expect(band).not.toBeNull()
+  expect(badge.className).toContain('[-webkit-app-region:no-drag]')
+  expect(band!.contains(badge)).toBe(false)
 })

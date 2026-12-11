@@ -30,16 +30,17 @@ def _inputs(
     archive: str | None = None,
     salt: str = "",
 ) -> tuple[dict[str, str], dict[str, bytes]]:
-    from hermes_cli.update_channel import release_version
+    from hermes_cli.update_channel import artifact_version, release_version
 
     version = release_version(tag)
     assert version
+    file_version = artifact_version(version)
     archive_tag = archive or tag
     feeds: dict[str, str] = {}
     bytes_by_key: dict[str, bytes] = {}
     for index, arch in enumerate(linux.ARCHES):
         appimage_arch = linux.APPIMAGE_ARCH[arch]
-        name = f"HermesBundled-{version}-linux-{appimage_arch}.AppImage"
+        name = f"HermesBundled-{file_version}-linux-{appimage_arch}.AppImage"
         data = f"appimage-{arch}-{version}-{salt}".encode()
         bytes_by_key[f"releases/tag/{archive_tag}/{name}"] = data
         entry = {
@@ -80,7 +81,7 @@ def _seed_artifacts(server, bytes_by_key: dict[str, bytes]) -> None:
         server.store[key] = (payload, '"artifact"')
 
 
-def test_plan_linux_feeds_preserves_literal_plus_and_metadata():
+def test_plan_linux_feeds_keeps_semver_plus_version_and_underscore_filename():
     tag = "canary.20261128T064458Z-v0.23.5"
     feeds, _ = _inputs(tag)
     plans = linux.plan_linux_feeds(feeds, tag)
@@ -91,13 +92,28 @@ def test_plan_linux_feeds_preserves_literal_plus_and_metadata():
         assert r2.cache_control_for(plans[arch]["key"]) == "no-store"
         parsed = linux.parse_linux_feed(plans[arch]["text"])
         assert parsed["version"] == "0.23.5+canary.20261128T064458Z"
-        assert "+canary.20261128T064458Z" in parsed["files"][0]["url"]
+        assert "_canary.20261128T064458Z" in parsed["files"][0]["url"]
+        assert "+" not in parsed["files"][0]["url"]
         assert parsed["files"][0]["blockMapSize"] > 0
         assert parsed["releaseNotes"] == "line one\nline two"
         # AppImage embeds its blockmap, so references include only the .AppImage object.
         refs = linux.linux_feed_references(plans[arch]["text"])
         assert refs == [plans[arch]["artifact_key"]]
         assert all(not ref.endswith(".blockmap") for ref in refs)
+
+    # A canary input feed whose filename still contains '+' must be rejected.
+    legacy_feeds = {
+        arch: text.replace("0.23.5_canary.", "0.23.5+canary.")
+        for arch, text in feeds.items()
+    }
+    with pytest.raises(ValueError, match="!= expected"):
+        linux.plan_linux_feeds(legacy_feeds, tag)
+
+    # Already-published live feeds referencing legacy '+' AppImage keys still parse for prune protection.
+    live_legacy = plans["x64"]["text"].replace("0.23.5_canary.", "0.23.5+canary.")
+    assert linux.linux_feed_references(live_legacy) == [
+        f"releases/tag/{tag}/HermesBundled-0.23.5+canary.20261128T064458Z-linux-x86_64.AppImage"
+    ]
 
 
 def _corrupt_feed_doc(doc: dict, kind: str) -> None:
@@ -530,12 +546,13 @@ def test_publish_from_env_fetches_receipt_verified_feeds_and_publishes_both_arch
         "releases/linux/canary/canary-linux.yml",
         "releases/linux/canary/canary-linux-arm64.yml",
     ]
-    # Both published feeds exist with literal '+' preserved, no-store cache-control, and post-PUT GET readback ran.
+    # Both published feeds exist with SemVer '+' version and '_' filename, no-store cache-control, and post-PUT GET readback ran.
     for key in out["written"]:
         body, _etag = r2_server.store[key]
         parsed = linux.parse_linux_feed(body.decode("utf-8"))
         assert parsed["version"] == "0.23.5+canary.20261129T064100Z"
-        assert "+canary.20261129T064100Z" in parsed["files"][0]["url"]
+        assert "_canary.20261129T064100Z" in parsed["files"][0]["url"]
+        assert "+" not in parsed["files"][0]["url"]
     put_headers = [{k.lower(): v for k, v in headers.items()} for method, _, headers in r2_server.requests if method == "PUT"]
     assert len(put_headers) == 2
     assert all(h.get("cache-control") == "no-store" for h in put_headers)

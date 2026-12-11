@@ -214,7 +214,7 @@ describe('avatar asset sync fires only on a real change', () => {
     await saveBotMeta('ops', { image: 'data:image/png;base64,CCCC', pet: 'pet-cat', title: 'Ops' })
 
     const configure = calls.find(call => call.method === 'profiles.configure')
-    const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>>)['hermes-bots']
+    const uiMeta = (configure?.params.ui_meta as Record<string, Record<string, unknown>> | undefined)?.['hermes-bots']
 
     expect(uiMeta).toEqual({ title: 'Ops' })
   })

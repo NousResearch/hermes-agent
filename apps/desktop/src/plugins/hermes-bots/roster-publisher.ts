@@ -4,6 +4,7 @@ import { QueryObserver } from '@tanstack/react-query'
 import { $botMeta, rosterQueryOptions } from './data'
 import { sortRosterBots } from './roster-pane-derivation'
 import { publishRosterSnapshot } from './roster-pane-lifecycle'
+import { adoptBotSectionsFromMeta } from './user-sections'
 
 type RosterSnapshot = Awaited<ReturnType<ReturnType<typeof rosterQueryOptions>['queryFn']>>
 
@@ -32,6 +33,11 @@ export function startRosterPublisher(): () => void {
     const { roster } = sortRosterBots(live, allMeta)
 
     publishRosterSnapshot({ data, roster, allMeta, activeSourceRoster: roster.filter(bot => !bot.remoteSource) })
+    // Sections filed on another desktop are rebuilt into this desktop's own list from the ids and
+    // names the members' ui_meta already carries. Read-only: a background publish never writes a
+    // bot (the pane's name backfill is the pane's, while it is open), so it cannot replay a stale
+    // decision over a newer one made on another desktop. Only the user's own filing writes.
+    adoptBotSectionsFromMeta(roster, allMeta)
   }
 
   const stopResults = observer.subscribe(result => publish(result.data))

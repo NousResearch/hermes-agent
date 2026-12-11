@@ -3,6 +3,7 @@ per-turn agent config, first-use build, resume preload + recap. ``cli.py`` helpe
 imported lazily inside each method (import cycle)."""
 
 from __future__ import annotations
+from typing import Any
 
 import sys
 
@@ -176,7 +177,8 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
     screen, retitle the window or restyle the panel. Pure-reasoning assistant rows with no
     visible output are skipped, as are tool-call-only rows when ``resume_skip_tool_only``.
     """
-    from session_rules.turns import project_compaction_message_for_display, withheld_prompt_text
+    from session_rules.turns import (
+        STEER_DISPLAY_KIND, project_compaction_message_for_display, steer_display_text, withheld_prompt_text)
     from utils.text import sanitize_display_text as _sanitize_display_text
     max_user_len = int(disp.get("resume_max_user_chars", 300))
     max_asst_len = int(disp.get("resume_max_assistant_chars", 200))
@@ -202,7 +204,9 @@ def _collect_resume_entries(display_history, disp: dict, clean_assistant):
             if (shown := project_compaction_message_for_display(msg)) is None:
                 continue
             content = shown.get("content")
-            text = _sanitize_display_text(withheld_prompt_text(msg) or _user_display_text(content))
+            # A mid-turn steer shows the user's words, not the model-facing marker.
+            steer = steer_display_text(msg) if display_kind == STEER_DISPLAY_KIND else None
+            text = _sanitize_display_text(withheld_prompt_text(msg) or steer or _user_display_text(content))
             if len(text) > max_user_len:
                 text = text[:max_user_len] + "..."
             entries.append(("user", text))
@@ -748,10 +752,13 @@ class CLIAgentSetupMixin:
             # extraction into this mixin a ``global`` here would bind *this module's* namespace, leaving
             # ``cli._active_agent_ref`` None forever — so memory shutdown never ran on /exit (#49287).
             import cli as _cli
-            _cli._active_agent_ref = self.agent
+            _cli_mod: Any = _cli
+            _cli_mod._active_agent_ref = self.agent
             self.agent.control_update_callback = self._mark_automation_stale
             from hermes_cli.gateway_tools_notify import paint_viewer_turn
             self.agent.viewer_turn_callback = lambda event: paint_viewer_turn(self, event)
+            # Direct, like the cache repaint timer: -q and partial hosts have no app to repaint.
+            self.agent.usage_update_callback = lambda: (app := getattr(self, "_app", None)) and app.invalidate()
             # Seed the agent's once-per-lifecycle auto_load cache with the bytes the preload
             # thread rendered, so the shared prompt path never re-reads config or skill files.
             _auto_result = getattr(self, "_auto_load_skills_result", None)

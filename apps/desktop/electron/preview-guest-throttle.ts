@@ -1,5 +1,7 @@
 import type { Session, WebContents } from 'electron'
 
+import { installPreviewGuestPermissionPolicy } from './preview-guest-permissions'
+
 /**
  * The launch/default preview jar. A tab owned by the default profile (or an
  * empty profile) rides this partition so an upgrade never signs the existing
@@ -89,7 +91,9 @@ export function applyPreviewGuestAttachPrefs(
   // Remember the resolved preview jar so the activity gate recognizes this
   // guest's own (possibly non-default) session later.
   if (resolveSession && partition) {
-    previewGuestSessions.add(resolveSession(partition))
+    const session = resolveSession(partition)
+    installPreviewGuestPermissionPolicy(session)
+    previewGuestSessions.add(session)
   }
 }
 

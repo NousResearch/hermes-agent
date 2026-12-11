@@ -3,10 +3,12 @@ import type { RedesignOverlay } from './types'
 // Simplified Chinese wording for the redesigned shell: only the keys whose text differs from the base catalog.
 export const zhRedesign: RedesignOverlay = {
   inbox: {
-    emptyDesc: '例行任务完成后，结果会出现在这里。',
+    emptyDesc: '此收件箱显示此智能体的例行任务发送到这里的结果。可在“例行任务”中查看例行任务的投递设置和最近运行。',
     newResultsTitle: (count: number) => `${count} 条新的例行任务结果`
   },
   sharedMetrics: {
+    collectedReliability:
+      '应用状况：崩溃、启动与回复速度、更新、消息平台连接、各类型连接的机器数量、它们的登录与启动方式以及连接是否成功',
     collectedMilestones: '设置：完成了哪些步骤、提供商连接，以及技能、插件和例行任务的数量',
     collectedUsage: '智能体质量：未成功的编辑、出错的工具调用、卡住的循环、每个任务的成本',
     sending:
@@ -216,8 +218,9 @@ export const zhRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: '机器更新渠道',
         heldBody: (v: string) =>
-          `此版本比稳定版 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的稳定版发布前，Hermes 将保持当前版本。`
+          `此版本比版本 ${v} 更新，且你的对话已在使用 ${v} 无法打开的 Hermes 运行时。在更新的版本发布前，Hermes 将保持当前版本。`
       }
     },
     connections: {
@@ -275,9 +278,6 @@ export const zhRedesign: RedesignOverlay = {
       sshDesc: '通过 SSH 连接到一台机器。',
       remoteTitle: '远程机器',
       remoteAuthHint: '托管机器使用 OAuth 或用户名密码；自托管机器也可能使用会话 token。',
-      cloudSavedTitle: '已保存的云机器',
-      cloudSavedDesc: '使用已保存的机器，不更改默认机器。在下方登录以添加实例。在已保存的连接列表中管理名称和登录。',
-      cloudUseSaved: '使用机器',
       probing: '正在检查此机器的认证方式…',
       probeError: '暂时无法访问此机器。请检查 URL；机器响应后会显示认证方式。',
       authSignedInPassword: '此机器使用用户名和密码。你已登录，会话会自动刷新。',
@@ -734,7 +734,8 @@ export const zhRedesign: RedesignOverlay = {
     voiceEngineChangeFailed: '无法更改语音对话引擎',
     attachUrlDesc: '智能体将抓取该页面并作为本回合的上下文。',
     queueDroppedBody: '该后台队列条目因对话多次尝试后仍无法恢复而被丢弃。队列中的其他内容不受影响。',
-    browseAllSessions: '浏览所有对话…'
+    browseAllSessions: '浏览所有对话…',
+    sessionControls: '对话控制'
   },
   statusStack: {
     agents: '智能体',
@@ -800,7 +801,9 @@ export const zhRedesign: RedesignOverlay = {
   rightSidebar: {
     terminalGatewayRemoved: '已移除的机器',
     terminalGatewayRemovedBody: '此终端所在的机器已被移除，无法重新打开。请关闭此标签页。',
-    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。'
+    terminalGatewayNoShellBody: '此机器不提供 Shell 访问，此终端无法重新打开。请关闭此标签页。',
+    terminalGatewayTooOldBody: '此机器上的 Hermes 版本太旧，不支持远程终端。请在那里更新 Hermes，然后打开新终端。',
+    terminalGatewayUnresolvedBody: 'Desktop 未能加载已保存的机器，此终端暂时无法打开。加载完成后会自动打开。'
   },
   preview: {
     saveScopeChanged: '请切换回原来的连接和智能体以保存此草稿。',

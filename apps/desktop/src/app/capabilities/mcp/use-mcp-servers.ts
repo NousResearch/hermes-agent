@@ -6,11 +6,12 @@ import {
   type McpTestResult,
   type ProfileScope,
   profileScopeKey,
+  saveMcpServerEnabled,
   saveMcpServers,
   saveMcpServerTools
 } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { completeMcpDesktopOAuth } from '@/lib/mcp-dashboard-oauth'
+import { completeMcpOAuth } from '@/lib/mcp-oauth-host'
 import { probeCache, probeKey } from '@/lib/mcp-probe-cache'
 import { announceMcpReload, reloadMcp } from '@/lib/mcp-reload'
 import { getServers, type McpServerEntry, type McpServers } from '@/lib/mcp-servers'
@@ -136,7 +137,7 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
     fleet.setProbe(serverName, 'probing')
 
     try {
-      const flow = await completeMcpDesktopOAuth({
+      const flow = await completeMcpOAuth({
         serverName,
         profile,
         cancelled: () => profileEpoch.current !== epoch
@@ -281,8 +282,27 @@ export function useMcpServers({ gateway, pluginServers, profile }: UseMcpServers
   }
 
   const setServerEnabled = async (serverName: string, enabled: boolean) => {
-    if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
-      void fleet.runProbe(serverName)
+    if (serverName in servers) {
+      if ((await writeEntry(serverName, entry => withEnabled(entry, enabled))) && enabled) {
+        void fleet.runProbe(serverName)
+      }
+
+      return
+    }
+
+    if (profilePending) {
+      return
+    }
+
+    try {
+      await saveMcpServerEnabled(serverName, enabled, profile ?? undefined)
+      void queryClient.invalidateQueries({ queryKey: pluginServersQueryKey(profile ?? null) })
+      void silentReload()
+      if (enabled) {
+        void fleet.runProbe(serverName)
+      }
+    } catch (err) {
+      notifyError(err, m.saveFailed)
     }
   }
 

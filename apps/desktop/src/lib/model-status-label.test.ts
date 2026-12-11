@@ -15,31 +15,28 @@ describe('model-status-label', () => {
     expect(displayModelName('claude-fable-5-1')).toBe('Fable 5.1')
   })
 
-  it('keeps the route prefix only under display.full_model_names', () => {
-    // Default: the short pretty name, the way the desktop has always named models.
+  it('shows exact IDs in full mode without changing the default friendly names', () => {
     expect(modelDisplayParts('group/claude-max')).toEqual({ name: 'Max', tag: '' })
     expect(displayModelName('group/auto-gpt-5', { full: false })).toBe('Auto Gpt 5')
-    expect(displayModelName('group/auto-gpt-5', { full: true })).toBe('Group Auto GPT 5')
 
-    // display.full_model_names: every `/`-separated segment survives.
-    expect(modelDisplayParts('group/claude-max', { full: true })).toEqual({ name: 'Group Claude Max', tag: '' })
-    expect(displayModelName('group/claude-max', { full: true })).toBe('Group Claude Max')
-    expect(displayModelName('anthropic/claude-opus-4.8', { full: true })).toBe('Anthropic Claude Opus 4.8')
-    expect(displayModelName('openai/gpt-5.5', { full: true })).toBe('OpenAI GPT-5.5')
-    // Trailing variant/quant/context tags still split off in full mode.
-    expect(modelDisplayParts('group/claude-max-fast', { full: true })).toEqual({
-      name: 'Group Claude Max',
-      tag: 'Fast'
-    })
-    expect(modelDisplayParts('local/Qwen3.6-27B-Q4_K_XL', { full: true })).toEqual({
-      name: 'Local Qwen3.6 27B',
-      tag: 'Q4'
-    })
-    expect(modelDisplayParts('group/claude-sonnet-5[1m]', { full: true })).toEqual({
-      name: 'Group Claude Sonnet 5',
-      tag: '1M'
-    })
-    expect(formatModelPillLabel('group/claude-max', { full: true })).toBe('Group Claude Max')
+    // These IDs previously collided after punctuation, case or date normalization.
+    const ids = [
+      'lab-east/claude-max',
+      'lab/east/claude-max',
+      'group/claude-max-20251101',
+      'group/claude-max-20251201',
+      'ZHIPU/GLM-5.2',
+      'glm-5.2',
+      'group/claude-max-fast',
+      'local/Qwen3.6-27B-Q4_K_XL',
+      'group/claude-sonnet-5[1m]'
+    ]
+
+    for (const id of ids) {
+      expect(modelDisplayParts(id, { full: true })).toEqual({ name: id, tag: '' })
+      expect(displayModelName(id, { full: true })).toBe(id)
+      expect(formatModelPillLabel(id, { full: true })).toBe(id)
+    }
   })
 
   it('renders the Anthropic 1M-context route suffix as a tag, never raw brackets', () => {

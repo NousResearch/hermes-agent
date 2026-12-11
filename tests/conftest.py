@@ -51,8 +51,9 @@ sys.meta_path.insert(0, _CompatFinder(_COMPAT_MOVES, strict=True))
 # CI checkout resolves to; tests of version resolution call _reset_version_info_cache().
 from hermes_cli import version_info as _version_info
 
-_version_info._cached_version_info = _version_info.VersionInfo(
+_SEEDED_VERSION_INFO = _version_info.VersionInfo(
     "unknown", "git.0000000", None, "0" * 40, "main", "git")
+_version_info._cached_version_info = _SEEDED_VERSION_INFO
 
 
 # ── Sandbox HERMES_HOME before ANY test module is imported ──────────────────
@@ -132,9 +133,11 @@ from hermes_constants import SCRATCH_DIR_MARKER_ENV, SCRATCH_TMP_ENV_VARS
 import hermes_constants
 
 # The hourly scratch prune runs in a detached child process. An import-time boot hook during
-# collection must not start one: mark this process's once-per-process prune done. Tests that
-# reload hermes_constants reset that flag, so the per-test fixture below stubs the spawn itself.
-hermes_constants._scratch_pruned_once = True
+# collection must not start one: mark every scratch root as pruned by this process. Tests that
+# reload hermes_constants reset that gate, so the per-test fixture below stubs the spawn itself.
+from tests._fixtures.pooled_state_reset import EVERY_SCRATCH_ROOT_PRUNED
+
+hermes_constants._scratch_pruned_roots = EVERY_SCRATCH_ROOT_PRUNED
 
 _HERMES_EXPORTED_TMP = os.environ.get(SCRATCH_DIR_MARKER_ENV, "")
 if _HERMES_EXPORTED_TMP:
@@ -206,6 +209,12 @@ from tests._fixtures.child_lazy_install_fence import install as _install_child_l
 
 _install_child_lazy_install_fence()
 
+# Storage I/O under an in-memory-only lock (the session stream lock, the routing index lock) fails the
+# test that does it, unless its critical section is known debt (persistence/core/io_guard_allowlist.txt).
+from persistence.core.io_guard import set_mode as _set_io_guard_mode
+
+_set_io_guard_mode("raise")
+
 #: HERMES_HOME as it stood when conftest was imported - i.e. before any test
 #: module could import code that configures logging. Recorded so the guard in
 #: tests/test_log_isolation.py can assert the sandbox existed AT THAT MOMENT.
@@ -264,14 +273,51 @@ if not HOST_LOCK_DIR_AT_CONFTEST_IMPORT:
 # conftest (that is the repo root), and pytest fails a run that loads a
 # non-root conftest carrying ``pytest_plugins`` after startup (e.g. ``pytest .``).
 # Fixtures imported here register exactly as if they were defined here.
-from tests._fixtures.env_filter import _HERMES_BEHAVIORAL_VARS, _looks_like_credential
+from tests._fixtures.env_filter import _BRIDGED_ENV_PREFIXES, _HERMES_BEHAVIORAL_VARS, _looks_like_credential
 from tests._fixtures.live_system_guard import (
     _GATEWAY_LOOKALIKE_MARK,
     _LIVE_SYSTEM_GUARD_BYPASS_MARK,
     _live_system_guard,
 )
+from tests._fixtures.fake_clock import fake_clock  # fixture registers here
+from tests._fixtures.fake_llm import _module_fake_llm, fake_llm  # fixture registers here
+from tests._fixtures.hermes_home import hermes_home  # fixture registers here
 from tests._fixtures.model_peer import model_peer  # fixture registers here
 from tests._fixtures.platform_gating import _platforms_gate_reason, _reject_contradictory_platform_marks
+from tests._fixtures.pooled_hooks import (
+    flush_pooled_report,
+    maybe_shuffle_items,
+    record_collected_items,
+    record_collectreport,
+    record_logreport,
+)
+from tests._fixtures.pooled_state_reset import (
+    capture_initial_singletons_before_test,
+    install_importorskip_stub_guard,
+    register_seeded_version_info,
+    reset_test_state_after_teardown,
+)
+
+register_seeded_version_info(_SEEDED_VERSION_INFO)
+install_importorskip_stub_guard()
+
+
+@pytest.hookimpl(hookwrapper=True, trylast=True)
+def pytest_runtest_teardown(item, nextitem):
+    yield
+    reset_test_state_after_teardown(item, nextitem)
+
+
+def pytest_runtest_logreport(report):
+    record_logreport(report)
+
+
+def pytest_collectreport(report):
+    record_collectreport(report)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    flush_pooled_report()
 
 
 @pytest.fixture(autouse=True)
@@ -283,10 +329,11 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     datetime/locale-sensitive tests are deterministic.
     """
     # 1. Blank every credential-shaped env var that's currently set.
-    # Bridge ownership markers too: an earlier test's real config load leaves them in os.environ, and
-    # a later test's setenv of the same value would then read as the bridge's own leftover.
+    # Bridge ownership markers and bridged config families too (env_filter._BRIDGED_ENV_PREFIXES):
+    # an earlier test's real config load leaves them in os.environ, and a later test's setenv of
+    # the same value would then read as the bridge's own leftover.
     for name in list(os.environ.keys()):
-        if _looks_like_credential(name) or name.startswith("HERMES_BRIDGED_"):
+        if _looks_like_credential(name) or name.startswith(_BRIDGED_ENV_PREFIXES):
             monkeypatch.delenv(name, raising=False)
 
     # 2. Blank behavioral HERMES_* vars that could change test semantics.
@@ -441,6 +488,19 @@ def _hermetic_environment(tmp_path, tmp_path_factory, monkeypatch):
     monkeypatch.delenv("GMI_BASE_URL", raising=False)
 
 
+@pytest.fixture(autouse=True)
+def _standalone_serve_keeps_legacy_sessions(request, monkeypatch):
+    """``dashboard.sessions`` defaults to ``gateway``: a standalone app's lifespan (``with
+    TestClient(web_server.app)``) would start the session relay's keeper, which ensures (spawns) a real
+    gateway for the test home. Unit tests keep ``legacy``; tests of the switch itself use the
+    ``real_sessions_mode`` marker, and relay tests patch ``sessions_mode`` themselves."""
+    if request.node.get_closest_marker("real_sessions_mode"):
+        return
+    from hermes_cli import web_server_session_relay
+
+    monkeypatch.setattr(web_server_session_relay, "sessions_mode", lambda load=None: web_server_session_relay.LEGACY)
+
+
 # Backward-compat alias — old tests reference this fixture name. Keep it
 # as a no-op wrapper so imports don't break.
 @pytest.fixture(autouse=True)
@@ -453,8 +513,21 @@ def _isolate_hermes_home(_hermetic_environment):
 def _reset_foreground_exit_fence():
     """A test that drives a hard-exit path raises the one-way foreground-spawn fence; lower it after."""
     yield
-    if (base := sys.modules.get("terminal_backends.environment")) is not None:
-        base._exit_fenced = False
+    if (fg := sys.modules.get("terminal_backends.environment_foreground")) is not None:
+        fg._exit_fenced = False
+
+
+@pytest.fixture(autouse=True)
+def _drop_leaked_skills_hub_path_pins():
+    """Unpin ``tools.skills_hub`` path names (``SKILLS_DIR``, ``LOCK_FILE``, ...) before each test.
+
+    They resolve live via module ``__getattr__``; ``monkeypatch.setattr`` "restores" the value it
+    read as a real attribute, pinning every later test in a pooled process to that test's home.
+    Runs at setup because monkeypatch undoes after any autouse teardown here.
+    """
+    if (hub := sys.modules.get("tools.skills_hub")) is not None:
+        for name in hub._DYNAMIC_PATH_RESOLVERS:
+            hub.__dict__.pop(name, None)
 
 
 @pytest.fixture(autouse=True)
@@ -724,7 +797,8 @@ def scratch_prune_spawns(monkeypatch):
     import hermes_constants_scratch_detach
 
     spawned: list = []
-    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune", spawned.append)
+    monkeypatch.setattr(hermes_constants_scratch_detach, "spawn_prune",
+                        lambda scratch, **_who_collects: spawned.append(scratch))
     return spawned
 
 
@@ -828,7 +902,7 @@ def _teardown_tui_server_sessions(mod) -> None:
 def _reset_tui_gateway_server_state():
     mod = sys.modules.get(_TUI_SERVER_MODULE)
     snapshot = None
-    if mod is not None:
+    if mod is not None and hasattr(mod, "_methods") and hasattr(mod, "_cfg_cache"):
         snapshot = {
             "methods": dict(mod._methods),
             "cfg": (mod._cfg_cache, mod._cfg_sig, mod._cfg_path),
@@ -845,7 +919,7 @@ def _reset_tui_gateway_server_state():
     # This finalizer can run before the test's own monkeypatch undo, so a
     # global may still be replaced with a non-dict test double — skip those
     # (monkeypatch restores the real, pre-test object afterwards anyway).
-    sessions = mod._sessions
+    sessions = getattr(mod, "_sessions", None)
     if isinstance(sessions, dict):
         _teardown_tui_server_sessions(mod)
     for name in (
@@ -862,24 +936,27 @@ def _reset_tui_gateway_server_state():
     # later test's session claim a stale event, or spend the cap and refuse its
     # own park.
     park = sys.modules.get("tui_gateway.notification_park")
-    if park is not None:
+    if park is not None and callable(getattr(park, "clear", None)):
         park.clear()
 
     if snapshot is not None:
-        mod._methods.clear()
-        mod._methods.update(snapshot["methods"])
-        mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
-        mod._db, mod._db_error = snapshot["db"]
-        mod._real_stdout = snapshot["real_stdout"]
+        methods = getattr(mod, "_methods", None)
+        if isinstance(methods, dict):
+            methods.clear()
+            methods.update(snapshot["methods"])
+        if hasattr(mod, "_cfg_cache"):
+            mod._cfg_cache, mod._cfg_sig, mod._cfg_path = snapshot["cfg"]
+        if hasattr(mod, "_db"):
+            mod._db, mod._db_error = snapshot["db"]
+        if hasattr(mod, "_real_stdout"):
+            mod._real_stdout = snapshot["real_stdout"]
     else:
         # First imported during this test — reset to import-time defaults
         # for the globals we could not snapshot (``_methods`` is left to
         # the importing file's fixture, see block comment above).
-        mod._cfg_cache = None
-        mod._cfg_sig = None
-        mod._cfg_path = None
-        mod._db = None
-        mod._db_error = None
+        for attr in ("_cfg_cache", "_cfg_sig", "_cfg_path", "_db", "_db_error"):
+            if hasattr(mod, attr):
+                setattr(mod, attr, None)
 
     # A leaked context-local Hermes home override redirects every later
     # ``get_hermes_home()`` call (active-session registry, config paths)
@@ -1161,7 +1238,9 @@ def _processes_with_hermes_home_under(roots) -> list[int]:
             continue
         try:
             home = proc.environ().get("HERMES_HOME")
-        except (psutil.Error, OSError):
+        # SystemError: psutil's macOS C extension can fail sysctl(KERN_PROCARGS2) without raising
+        # its own AccessDenied ("proc_environ returned a result with an exception set").
+        except (psutil.Error, OSError, SystemError):
             continue
         if not home:
             continue
@@ -1255,6 +1334,15 @@ def pytest_configure(config):
     """Register markers used by hermetic conftest."""
     _relocate_basetemp_outside_operator_home(config)
     _stop_in_process_servers_fast()
+    _leaked_pythonpath = _drop_hermes_exported_pythonpath()
+    if _leaked_pythonpath:
+        config.issue_config_time_warning(
+            UserWarning(
+                "dropped Hermes-owned PYTHONPATH entries so this run tests the checkout: "
+                + os.pathsep.join(_leaked_pythonpath)
+            ),
+            stacklevel=1,
+        )
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "
@@ -1266,6 +1354,9 @@ def pytest_configure(config):
     )
     config.addinivalue_line(
         "markers", "real_release_channels: keep the real R2 channel reader (no local source-branch stub)."
+    )
+    config.addinivalue_line(
+        "markers", "real_sessions_mode: keep the real dashboard.sessions reader (no legacy stub)."
     )
     config.addinivalue_line(
         "markers",
@@ -1380,6 +1471,7 @@ def pytest_runtest_call(item):
 
 
 def pytest_runtest_setup(item):
+    capture_initial_singletons_before_test()
     if item.get_closest_marker("require_symlinks"):
         if not _check_symlink_support():
             pytest.skip(
@@ -1411,6 +1503,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason=reason))
 
     if _wal_is_usable():
+        maybe_shuffle_items(items)
+        record_collected_items(items)
         return
 
     reason = (
@@ -1421,6 +1515,8 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if item.get_closest_marker(_REQUIRES_WAL_MARK) is not None:
             item.add_marker(skip_marker)
+    maybe_shuffle_items(items)
+    record_collected_items(items)
 
 
 @pytest.fixture(autouse=True)
@@ -1677,6 +1773,54 @@ def _capture_real_hermes_root() -> list[Path]:
 
 
 _REAL_HERMES_ROOT_CANDIDATES = _capture_real_hermes_root()
+
+
+def _hermes_exported_pythonpath(entries: list[str], roots: list[Path]) -> list[str]:
+    """The PYTHONPATH *entries* that resolve inside one of the guarded Hermes *roots*.
+
+    A Hermes-hosted shell exports its own install on PYTHONPATH — the exec kernel hands children
+    ``<install>/hermes-agent`` plus the runtime venv's ``site-packages``, because that interpreter has no
+    editable install — and a pytest started from such a shell inherits them. Every child of a test then
+    searches the production install, and the first read under the guarded home dies with ``TEST BUG: file
+    I/O against the REAL hermes home``, an environment leak that reads as a product bug. Both spellings are
+    resolved, so a short (8.3) form of the same directory is recognised; this checkout is never one of them,
+    because the default install checks the repo out under the home. Nor is a root itself: it holds no package,
+    and ``scripts/run_tests.sh`` puts ``~/.hermes`` there for ``PYTEST_PLUGINS=pytest_live_guard``, which every
+    child pytest of a test inherits and must still import.
+    """
+    owned = {os.path.normcase(os.path.realpath(str(root))) for root in roots}
+    checkout = os.path.normcase(os.path.realpath(str(PROJECT_ROOT)))
+    leaked = []
+    for entry in entries:
+        if not entry:
+            continue
+        form = os.path.normcase(os.path.realpath(entry))
+        if form == checkout:
+            continue
+        if any(form.startswith(root + os.sep) for root in owned):
+            leaked.append(entry)
+    return leaked
+
+
+def _drop_hermes_exported_pythonpath() -> list[str]:
+    """Drop Hermes' own PYTHONPATH entries, keeping a developer's untouched: in ``os.environ`` so tests'
+    children inherit a clean search path, and in ``sys.path`` so this process does not import, and so read,
+    from the guarded home. Returns what went, for the startup warning."""
+    entries = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    leaked = _hermes_exported_pythonpath(entries, _REAL_HERMES_ROOT_CANDIDATES)
+    if not leaked:
+        return []
+    kept = [entry for entry in entries if entry and entry not in leaked]
+    if kept:
+        os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        os.environ.pop("PYTHONPATH", None)
+    owned = {os.path.normcase(os.path.realpath(entry)) for entry in leaked}
+    sys.path[:] = [entry for entry in sys.path
+                   if os.path.normcase(os.path.realpath(entry)) not in owned]
+    return leaked
+
+
 # Captured before any test can patch sys.platform, HOME or XDG_*: a test that runs the real
 # GUI uninstall or update swap would otherwise delete the developer's own Hermes app. Only the
 # ones present (none on CI runners, so the guard costs nothing there), each literal and resolved.

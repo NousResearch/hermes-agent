@@ -60,6 +60,7 @@ import { fileURLToPath } from 'node:url';
  *   OS that ships the desktop app. Both then update through the app's
  *   own Update button.
  * @typedef {'linux' | 'windows' | 'macos'} Os
+ * @typedef {'linux' | 'windows' | 'macos' | 'macos_gui'} MatrixKey
  *
  * @typedef {{method: InstallMethod, versions?: InstallerVersion[]}} InstallEntry
  * @typedef {{method: UpdateMethod, versions?: InstallerVersion[]}} UpdateEntry
@@ -228,25 +229,62 @@ export function generateEnvironments(spec) {
 }
 
 /**
- * Split the combinations into one matrix per OS.
- *
- * The starts (startsFor: each sampled tag -> HEAD, plus HEAD -> NEXT) are
- * the OUTER axis: for each start, for each combination, one dispatch that
- * installs `from` and updates to `to`. No capability filtering happens here -- every
- * declared combination is dispatched, and the OS's run workflow natively
- * skips what its driver cannot run yet. Entry names carry everything (os,
- * method pair, tag transition) because slash-joined leg names are all the
- * graph renders.
+ * Which runner matrix executes this leg, or null if the leg is pre-desktop or
+ * has no implemented driver arm yet (skipping it before dispatch avoids grey
+ * ghost jobs in GitHub Actions).
+ * @param {Os} os
+ * @param {string} install
+ * @param {string} update
+ * @param {boolean} desktop
+ * @returns {MatrixKey | null}
+ */
+export function matrixKeyFor(os, install, update, desktop) {
+  if (os === 'linux') {
+    const installOk = install === 'installer-script' || (install === 'installer-script+desktop' && desktop);
+    const updateOk = update === 'hermes-update' || update === 'installer-script'
+      || ((update === 'installer-script+desktop' || update === 'hermes-desktop-app-update') && desktop);
+    return installOk && updateOk ? 'linux' : null;
+  }
+  if (os === 'windows') {
+    const installOk = install === 'installer-script'
+      || ((install === 'installer-script+desktop' || install === 'desktop-installer@latest') && desktop);
+    const updateOk = update === 'hermes-update' || update === 'installer-script'
+      || ((update === 'installer-script+desktop' || update === 'hermes-desktop-app-update'
+        || update === 'desktop-installer@latest') && desktop)
+      || (update === 'open-app-update' && desktop
+        && (install === 'desktop-installer@latest' || install === 'installer-script+desktop'));
+    return installOk && updateOk ? 'windows' : null;
+  }
+  if (install === 'desktop-installer@latest') {
+    const guiUpdateOk = ['open-app-update', 'hermes-desktop-app-update', 'hermes-update',
+      'installer-script', 'installer-script+desktop'].includes(update);
+    return desktop && guiUpdateOk ? 'macos_gui' : null;
+  }
+  const macInstallOk = install === 'installer-script' || (install === 'installer-script+desktop' && desktop);
+  const macUpdateOk = update === 'hermes-update' || update === 'installer-script'
+    || ((update === 'installer-script+desktop' || update === 'hermes-desktop-app-update') && desktop);
+  return macInstallOk && macUpdateOk ? 'macos' : null;
+}
+
+/**
+ * Split runnable combinations into one matrix per OS/driver arm.
  *
  * @param {{os: Os, install: string, update: string}[]} envs
  * @param {TagAnnotation[]} tags
- * @returns {Record<Os, {include: MatrixEntry[]}>}
+ * @returns {Record<MatrixKey, {include: MatrixEntry[]}>}
  */
 export function buildMatrices(envs, tags) {
-  /** @type {Record<Os, {include: MatrixEntry[]}>} */
-  const byOs = { linux: { include: [] }, windows: { include: [] }, macos: { include: [] } };
+  /** @type {Record<MatrixKey, {include: MatrixEntry[]}>} */
+  const byMatrix = {
+    linux: { include: [] },
+    windows: { include: [] },
+    macos: { include: [] },
+    macos_gui: { include: [] },
+  };
   for (const env of envs) {
     for (const start of startsFor(tags)) {
+      const key = matrixKeyFor(env.os, env.install, env.update, start.desktop);
+      if (!key) continue;
       const name = `${env.os}: ${env.install} -> ${env.update} (${start.from} -> ${start.to})`;
       /** @type {MatrixEntry} */
       const entry = {
@@ -256,25 +294,22 @@ export function buildMatrices(envs, tags) {
         update_method: env.update,
         install_ref: start.from,
         update_ref: start.to,
-        // Every OS declares desktop-surface methods (both app-update
-        // variants at minimum), so every leg carries the annotation and
-        // its run workflow can natively skip pre-desktop tags.
         tag_has_desktop: start.desktop,
       };
-      byOs[env.os].include.push(entry);
+      byMatrix[key].include.push(entry);
     }
   }
-  return byOs;
+  return byMatrix;
 }
 
-/** Source-leg presets: the OS matrices each named route runs. */
-const ROUTE_OSES = /** @type {Record<string, Os[]>} */ ({
-  all: ['linux', 'windows', 'macos'],
+/** Source-leg presets: the runner matrices each named route runs. */
+const ROUTE_MATRICES = /** @type {Record<string, MatrixKey[]>} */ ({
+  all: ['linux', 'windows', 'macos', 'macos_gui'],
   both: ['linux'],
   update: ['linux'],
   installer: ['linux'],
   'windows-desktop': ['windows'],
-  'macos-desktop': ['macos'],
+  'macos-desktop': ['macos', 'macos_gui'],
   // Bundled legs come from bundle-plan.mjs, not this matrix.
   bundled: [],
   'windows-bundled': [],
@@ -287,7 +322,7 @@ const ROUTE_OSES = /** @type {Record<string, Os[]>} */ ({
  * updating to the PR (the jump every user makes next) and the PR updating to a synthetic
  * NEXT (the updater the PR itself ships). One leg per {os, start} worth its runner:
  * linux both starts, windows the PR's own updater, macos the release jump.
- * @type {{os: Os, to: UpdateTarget}[]}
+ * @type {{os: MatrixKey, to: UpdateTarget}[]}
  */
 const PR_SUBSET = [
   { os: 'linux', to: 'HEAD' },
@@ -296,10 +331,10 @@ const PR_SUBSET = [
   { os: 'macos', to: 'HEAD' },
 ];
 
-/** @param {Os} os @param {MatrixEntry} entry */
-function inPrSubset(os, entry) {
+/** @param {MatrixKey} key @param {MatrixEntry} entry */
+function inPrSubset(key, entry) {
   return entry.install_method === 'installer-script' && entry.update_method === 'hermes-update' &&
-    PR_SUBSET.some((leg) => leg.os === os && leg.to === entry.update_ref);
+    PR_SUBSET.some((leg) => leg.os === key && leg.to === entry.update_ref);
 }
 
 /**
@@ -308,24 +343,29 @@ function inPrSubset(os, entry) {
  * a pasted job name ("<leg> / e2e") runs just those legs. A route that selects nothing
  * throws rather than yielding a green empty run.
  *
- * @param {Record<Os, {include: MatrixEntry[]}>} matrices
+ * @param {Record<MatrixKey, {include: MatrixEntry[]}>} matrices
  * @param {string} route
- * @returns {Record<Os, {include: MatrixEntry[]}>}
+ * @returns {Record<MatrixKey, {include: MatrixEntry[]}>}
  */
 export function selectRoute(matrices, route) {
-  const oses = ROUTE_OSES[route];
-  /** @type {(os: Os, entry: MatrixEntry) => boolean} */
+  const keys = ROUTE_MATRICES[route];
+  /** @type {(key: MatrixKey, entry: MatrixEntry) => boolean} */
   const keep = route === 'pr'
     ? inPrSubset
-    : oses
-      ? (os) => oses.includes(os)
-      : (_os, entry) => entry.name.includes(route) || route.startsWith(`${entry.name} /`);
-  /** @type {Record<Os, {include: MatrixEntry[]}>} */
-  const picked = { linux: { include: [] }, windows: { include: [] }, macos: { include: [] } };
-  for (const os of /** @type {Os[]} */ (Object.keys(picked))) {
-    picked[os].include = matrices[os].include.filter((entry) => keep(os, entry));
+    : keys
+      ? (key) => keys.includes(key)
+      : (_key, entry) => entry.name.includes(route) || route.startsWith(`${entry.name} /`);
+  /** @type {Record<MatrixKey, {include: MatrixEntry[]}>} */
+  const picked = {
+    linux: { include: [] },
+    windows: { include: [] },
+    macos: { include: [] },
+    macos_gui: { include: [] },
+  };
+  for (const key of /** @type {MatrixKey[]} */ (Object.keys(picked))) {
+    picked[key].include = matrices[key].include.filter((entry) => keep(key, entry));
   }
-  if (!oses && Object.values(picked).every((m) => m.include.length === 0)) {
+  if (!keys && Object.values(picked).every((m) => m.include.length === 0)) {
     throw new Error(`route ${JSON.stringify(route)} is not a preset and matches no leg name`);
   }
   return picked;
@@ -372,6 +412,9 @@ export function renderMarkdownPlan(envs, tags) {
         (methodNeedsDesktop(env.install) || methodNeedsDesktop(env.update))
       ) {
         return 'pre-desktop';
+      }
+      if (!matrixKeyFor(env.os, env.install, env.update, start.desktop)) {
+        return 'TODO';
       }
       return '⏳ 	';
     });
@@ -442,6 +485,24 @@ export function renderMarkdownResults(jobs, tagAnnotations = [], artifactById = 
   const rows = new Map();
   /** @type {string[]} */
   const tags = [];
+  if (tagAnnotations.length > 0) {
+    const starts = startsFor(tagAnnotations);
+    for (const start of starts) {
+      const label = startLabel(start.from, start.to);
+      if (!tags.includes(label)) tags.push(label);
+    }
+    for (const env of generateEnvironments(SPEC)) {
+      for (const start of starts) {
+        if (matrixKeyFor(env.os, env.install, env.update, start.desktop)) continue;
+        const combo = `${env.os}: ${env.install} -> ${env.update}`;
+        if (!rows.has(combo)) rows.set(combo, new Map());
+        /** @type {Map<string, string>} */ (rows.get(combo)).set(
+          startLabel(start.from, start.to),
+          skipLabel(env.install, env.update, start.from),
+        );
+      }
+    }
+  }
   for (const job of jobs) {
     const m = job.name.match(LEG);
     if (!m) continue;

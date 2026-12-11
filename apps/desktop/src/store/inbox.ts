@@ -21,7 +21,13 @@ import { translateNow } from '@/i18n'
 import { isMissingRpcMethod } from '@/lib/gateway-rpc'
 import { $activeConnectionId } from '@/store/connections'
 import { requestGatewayForAgent } from '@/store/gateway'
-import { $changeEventsAvailable, $sessionsChangeTick } from '@/store/live-sync'
+import { recordIaAction } from '@/store/ia-metrics'
+import {
+  $changeEventsAvailable,
+  $sessionsChangeTick,
+  sessionsChangeNoticeForTick,
+  sessionsNoticeMatchesOwner
+} from '@/store/live-sync'
 import { dispatchNativeNotification } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
@@ -167,6 +173,11 @@ function commit(response: InboxListResponse): void {
   if (state.settled) {
     const settled = state.settled
 
+    // The first routine result to land in an Inbox that had none (one alerting window counts it).
+    if (announces && settled.size === 0 && finished.length > 0) {
+      recordIaAction('ia.first_result.proactive', 'state')
+    }
+
     announce(finished.filter(item => item.unread && !settled.has(item.session_id)))
   }
 
@@ -300,7 +311,14 @@ export function watchInbox({ announce: raiseAlerts = true }: { announce?: boolea
     }
   }
 
-  const onTick = () => {
+  const onTick = (tick: number) => {
+    const scope = currentScope()
+    const notice = sessionsChangeNoticeForTick(tick)
+
+    if (!sessionsNoticeMatchesOwner(notice, scope.connectionId, scope.profile)) {
+      return
+    }
+
     if (tickTimer === null) {
       tickTimer = setTimeout(() => {
         tickTimer = null

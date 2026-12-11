@@ -4,6 +4,7 @@ Import-safe, stdlib-only — importable from anywhere without circular-import ri
 """
 
 import contextlib
+import contextvars
 import errno
 import os
 import re
@@ -12,6 +13,7 @@ import stat
 import sys
 from collections.abc import Callable, Mapping, MutableMapping
 from pathlib import Path
+from typing import Any
 
 _profile_fallback_warned: bool = False
 
@@ -110,6 +112,25 @@ def account_default_hermes_home() -> Path:
     return _get_platform_default_hermes_home() if same else _platform_default_hermes_home(os.environ, lambda: account)
 
 
+def _apply_pardir(spelled: str) -> str:
+    """*spelled* with its ``..`` applied as the OS applies them. POSIX resolves a ``..`` after the
+    symlink before it, so a ``..`` that follows a symlink climbs the link's target (that prefix comes
+    back realpath'd), and any other ``..`` drops the component before it, which keeps the spelling
+    of a symlinked root or ``profiles/`` dir. Windows collapses ``..`` lexically first, as
+    ``normpath`` does."""
+    if os.name == "nt":
+        return os.path.normpath(spelled)
+    if "\0" in spelled:
+        raise ValueError("embedded null byte")
+    path = os.sep
+    for part in (spelled if os.path.isabs(spelled) else os.path.join(os.getcwd(), spelled)).split(os.sep):
+        if part == os.pardir:
+            path = os.path.dirname(os.path.realpath(path) if os.path.islink(path) else path)
+        elif part and part != os.curdir:
+            path = os.path.join(path, part)
+    return path
+
+
 def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     """The root that holds *env_path*: the native home, a custom root, or *env_path* itself."""
     if env_path is None:
@@ -117,8 +138,28 @@ def _hermes_root_of(native_home: Path, env_path: Path | None) -> Path:
     try:
         env_path.resolve().relative_to(native_home.resolve())  # under ~/.hermes (normal or profile mode)
     except ValueError:  # Docker/custom root: <root>/profiles/<name> -> <root>, else HERMES_HOME itself
-        return env_path.parent.parent if env_path.parent.name == "profiles" else env_path
+        return profile_layout_root(env_path)
     return native_home
+
+
+def profile_layout_root(env_path: Path) -> Path:
+    """Strip a named-profile suffix without rewriting an unrelated home or a plain root alias."""
+    home = _profile_layout_home(env_path)
+    return home.parent.parent if home.parent.name == "profiles" else env_path
+
+
+def profile_layout_name(env_path: Path) -> str | None:
+    """The ``<name>`` of the ``profiles/<name>`` suffix :func:`profile_layout_root` strips, or None:
+    ``<root>/profiles/x/../w`` and ``<root>/profiles/w/sub/..`` are both ``w``."""
+    home = _profile_layout_home(env_path)
+    return home.name if home.parent.name == "profiles" else None
+
+
+def _profile_layout_home(env_path: Path) -> Path:
+    """*env_path* with its ``..`` applied as the OS applies them; unchanged without ``..``."""
+    if os.pardir in env_path.parts and "\0" not in str(env_path):
+        return Path(_apply_pardir(str(env_path)))
+    return env_path
 
 
 _ENV_REFERENCE = re.compile(r"%([^%]+)%|\$\{([^}]+)\}|\$([A-Za-z0-9_-]+)")
@@ -277,7 +318,7 @@ def pin_process_hermes_home(path: str | Path | None) -> None:
     ``os.environ["HERMES_HOME"]`` for legacy readers (Hermes WebUI) otherwise makes every turn's own
     profile look like the launch profile: ``agent.secret_scope.serves_routed_profile()`` turns
     False and that turn's MCP connections fall back to bare, cross-profile names; the sibling
-    launch-home checks (``secret_scope._is_process_home``, ``terminal_backends.local._is_routed_home``,
+    launch-home checks (``profile_env.is_process_home``, ``terminal_backends.local._is_routed_home``,
     ``hermes_cli.env_loader._process_hermes_home``) misjudge the same way. ``None`` clears the pin.
 
     Process-global on purpose: it names the process's own identity, not a per-task value. It is NOT
@@ -362,7 +403,9 @@ def named_profile_home(path: str | Path) -> Path | None:
     Requires ``<name>`` not to start with ``.`` and the ``profiles`` parent to be a real Hermes home;
     a default home whose path merely contains a ``profiles`` segment is not a named profile.
     """
-    current = Path(path)
+    current = path if isinstance(path, Path) else Path(path)  # the caller's own: mkdir reads its parts next
+    if os.pardir in current.parts and "\0" not in str(current):  # x/../w is w: the walk reads parents as text
+        current = Path(_apply_pardir(str(current)))
     for candidate in (current, *current.parents):
         if (candidate.parent.name == "profiles" and not candidate.name.startswith(".")
                 and _is_hermes_profiles_root(candidate.parent)):
@@ -382,6 +425,8 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
         return None
     current = Path(path).expanduser()
     try:
+        if os.pardir in current.parts:  # x/../w is w, never x: the walk below reads parents lexically
+            current = Path(_apply_pardir(str(current)))
         default_root = get_default_hermes_root()
         for candidate in (current, current.resolve(strict=False)):
             if candidate == default_root or candidate == default_root.resolve(strict=False):
@@ -400,6 +445,11 @@ def profile_name_for_home(path: str | Path | None) -> str | None:
 
 def profile_tombstone_path(profile_home: Path) -> Path:
     return profile_home.parent / _DELETED_PROFILES_DIR / profile_home.name
+
+
+def archived_tombstone_name(parts: tuple[str, ...]) -> str | None:
+    """The profile name a backup member's normalized *parts* record as deleted or renamed, else None."""
+    return parts[2] if len(parts) == 3 and parts[:2] == ("profiles", _DELETED_PROFILES_DIR) else None
 
 
 def named_profile_is_deleted(profile_home: str | Path) -> bool:
@@ -480,6 +530,77 @@ def clear_named_profile_deleted(profile_home: str | Path) -> None:
     profile_tombstone_path(Path(profile_home)).unlink(missing_ok=True)
 
 
+_RESTORING = contextvars.ContextVar("_RESTORING", default=False)
+
+
+@contextlib.contextmanager
+def restoring_profile_homes():
+    """A backup restore in this context writes into retired homes as it did before the guard below: the
+    guard does not refuse it and clears no record (which records the restore extracts is up to the
+    restore). Other threads and processes are still guarded."""
+    token = _RESTORING.set(True)
+    try:
+        yield
+    finally:
+        _RESTORING.reset(token)
+
+
+def _refuse_retired_profile_home(event: str, args: tuple) -> None:
+    """Audit hook: an ``os.mkdir`` in this process does not create a missing named profile home of this
+    process's root whose delete or rename left its record in ``profiles/.deleted/``. ``Path.mkdir``,
+    ``os.makedirs``, ``shutil.copytree`` and ``make_user_dir`` all end in ``os.mkdir``, so a writer still
+    bound to the old home gets ``FileNotFoundError`` for an absolute or cwd-relative path, within the
+    limits below. Best effort, not a security boundary: when this root cannot be read it allows the
+    mkdir. Create, import and distribution install clear the record when they bring a name back, as
+    before this guard. A backup restore runs with the guard off
+    (:func:`restoring_profile_homes`), as before it. Only this process's own root is guarded. Not
+    covered: a ``dir_fd``-relative mkdir, a path through a symlink to ``profiles/`` under another name, a
+    process that never imports this module, and a delete that lands between this check and the mkdir.
+    A home one of those makes keeps its record: list and serve skip
+    it, and create replaces it after a delete when it holds no identity files, else (and always after a
+    rename) names it as an unfinished delete.
+
+    Installed at import, the one side effect besides tool registration that AGENTS.md allows: it guards
+    every process that imports this module, where an explicit install per entry point would leave each
+    entry point that misses it unguarded."""
+    if event != "os.mkdir" or _RESTORING.get():
+        return
+    try:
+        path = os.fsdecode(args[0])
+    except TypeError:
+        return
+    if os.path.isabs(path):
+        if "profiles" not in path:  # fast path: most mkdirs are nowhere near a profiles dir
+            return
+    elif args[2] != -1:  # relative to a dir_fd; no Hermes creator uses one
+        return
+    raw, path = path, os.path.normpath(os.path.abspath(path))
+    if os.name != "nt" and os.pardir in raw.split(os.sep):  # Windows collapses it first, as normpath did
+        path = _apply_pardir(raw)
+    parent, name = os.path.split(path)
+    if os.path.basename(parent) != "profiles" or name.startswith(".") or not name:
+        return
+    home = Path(path)  # an existing home is left to EEXIST: an unfinished delete keeps its home and record
+    if (not os.path.lexists(path) and os.path.lexists(profile_tombstone_path(home))
+            and named_profile_home(home) == home and _is_this_hermes_root(os.path.dirname(parent))):
+        raise FileNotFoundError(errno.ENOENT, f"Profile '{name}' was deleted or renamed; create it again with "
+                                f"`hermes profile create {name}`", path)
+
+
+def _is_this_hermes_root(root: str) -> bool:
+    """*root* is this process's Hermes root, through any symlink: a ``profiles/.deleted`` tree elsewhere
+    (a user's own project, another install) is not this guard's to refuse."""
+    try:
+        return os.path.samefile(root, get_default_hermes_root())
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+if not getattr(sys, "_hermes_retired_profile_guard", False):  # once per process: tests reload this module
+    sys.addaudithook(_refuse_retired_profile_home)
+    sys._hermes_retired_profile_guard = True  # ty: ignore[missing-attribute] -- a per-process marker that survives reloads
+
+
 def assert_named_profile_home_live(path: str | Path) -> Path | None:
     """Refuse missing or tombstoned named profile homes; return the named home owning *path*
     (``None`` for a default or custom home), so a caller acting on it never classifies twice."""
@@ -497,7 +618,8 @@ def mkdir_under_hermes_home(path: str | Path) -> Path:
 
     A named home is never created, even when a delete or rename lands after the liveness check:
     a descendant then raises ``FileNotFoundError``, and the home as *path* is left missing for the
-    caller's write to fail. Default and custom homes keep ``parents=True``.
+    caller's write to fail. Default and custom homes keep ``parents=True``; a *path* spelled through
+    ``..`` is created as :func:`_mkdir_through_pardir` walks it, so the ``..`` cannot reach another profile.
     """
     target = Path(path)
     home = assert_named_profile_home_live(target)
@@ -505,7 +627,9 @@ def mkdir_under_hermes_home(path: str | Path) -> Path:
     # closure that creates home dirs, and a missing copy fails loudly instead of silently skipping the
     # elevated grant (tests/pm/test_bootstrap_import_closure.py).
     from hermes_dir_acl import make_user_dir, repair_user_dir
-    if home is None:
+    if os.pardir in target.parts:  # with or without a named home: parents=True would make a missing one
+        _mkdir_through_pardir(home, target)
+    elif home is None:
         make_user_dir(target, parents=True, exist_ok=True)
     elif target != home:
         _mkdir_below_home(home, target)
@@ -530,6 +654,37 @@ def _mkdir_below_home(home: Path, path: Path) -> None:
             raise
         _mkdir_below_home(home, path.parent)
         if path.name != "..":  # ``missing/..`` is the dir this walk just reached, already handled
+            make_user_dir(path, exist_ok=True)
+
+
+def _mkdir_through_pardir(home: Path | None, path: Path) -> None:
+    """:func:`_mkdir_below_home` for a *path* spelled through ``..``.
+
+    A directory not plainly below *home* (spelled through ``..``, or reached by climbing one) is judged
+    where mkdir puts it: never inside a missing or retired named profile, and a named home itself is
+    only found, never made, so ``profiles/w/../gone/sub`` and ``profiles/gone/../w/sub`` never create
+    ``gone``. Once the climb is plainly below *home*, the rest is :func:`_mkdir_below_home`'s."""
+    from hermes_dir_acl import make_user_dir, repair_user_dir
+    if home is not None and os.pardir not in path.parts and home in path.parents:
+        _mkdir_below_home(home, path)
+        return
+    if path.name != os.pardir:
+        landed = Path(_apply_pardir(str(path))) if os.pardir in path.parts else path
+        if assert_named_profile_home_live(path) == landed:
+            if os.path.isdir(path):  # found, not made: repaired as the direct spelling repairs it
+                repair_user_dir(path)
+                return
+            if os.path.exists(path):
+                raise FileExistsError(errno.EEXIST, os.strerror(errno.EEXIST), str(path))
+            raise FileNotFoundError(errno.ENOENT, "the way to this named profile home is a missing directory",
+                                    str(path))
+    try:
+        make_user_dir(path, exist_ok=True)
+    except FileNotFoundError:
+        if path.parent in (home, path):  # path: a root that is missing (an unmounted drive) has no parent
+            raise
+        _mkdir_through_pardir(home, path.parent)
+        if path.name != os.pardir:  # ``missing/..`` is the dir this walk just reached, already handled
             make_user_dir(path, exist_ok=True)
 
 
@@ -892,13 +1047,19 @@ SCRATCH_DIR_MARKER_ENV = "HERMES_SCRATCH_DIR"
 SCRATCH_MAX_IDLE_HOURS = 24
 _SCRATCH_PRUNE_STAMP = ".last_prune"
 _SCRATCH_PRUNE_INTERVAL_SECONDS = 3600
-_scratch_pruned_once = False
+_scratch_pruned_roots: set[Path] = set()
 
 # AF_UNIX socket paths cap at 104 bytes (macOS) / 108 (Linux). Chrome appends
 # ``com.google.Chrome.XXXXXX/SingletonSocket`` (~45) and the code kernel
 # ``hermes_rpc_<32 hex>.sock`` (~49) to the temp root, so a root longer than this budget
 # makes the bind fail (Chrome: "Socket path too long" at startup).
 SOCKET_TMPDIR_MAX_LEN = 50
+
+# EX_CONFIG (sysexits.h): a permanent refusal. systemd parks it (RestartPreventExitStatus), the s6
+# finish script maps it to 125, and the Windows task's wscript parent maps it to 0. launchd does not
+# park a launcher that exits with it: its exit mapping runs only after the launcher has booted.
+# Here, not in gateway.restart, so a launcher whose dependencies cannot load can still use it.
+GATEWAY_FATAL_CONFIG_EXIT_CODE = 78
 
 
 def socket_safe_tmpdir() -> str:
@@ -931,7 +1092,7 @@ def socket_safe_tmpdir() -> str:
 # ``skipped_protected``) and ``onepassword.apply_onepassword_secrets``; refused by the ``.env``
 # writers (``validate_env_var_name_for_write``) and never mirrored by ``_publish_env_value``.
 LAUNCH_ONLY_ENV_KEYS = frozenset({"HERMES_MANAGED_DIR", "HERMES_HOME", "GATEWAY_STATUS_REPORT_URL",
-                                  "HERMES_INSTALL_STATE_DIR"})
+                                  "HERMES_INSTALL_STATE_DIR", "HERMES_POOL_CLAIM_SECRET"})
 
 
 def is_launch_only_env_key(name: str) -> bool:
@@ -1100,8 +1261,10 @@ def get_scratch_dir(home: str | Path | None = None, *, prune: bool = True) -> Pa
 
     Every Hermes process and child gets ``TMPDIR``/``TMP``/``TEMP`` pointed here at boot (see
     :func:`export_scratch_tmp_env`), so ``tempfile`` defaults land here without call sites
-    knowing. Entries idle for ``SCRATCH_MAX_IDLE_HOURS`` are pruned at most once per process
-    and once per hour across processes (stamp file), so a fan-out of children stays cheap.
+    knowing. Each scratch root's idle entries (idle for ``SCRATCH_MAX_IDLE_HOURS``) are pruned at
+    most once per hour across processes (stamp file), and a process asks at most once per root
+    it has handed a pass off for, so a fan-out of children stays cheap. A process that outlives
+    the hour (the gateway) re-asks :func:`prune_scratch_dir_if_due` for every root it serves.
     The pass itself runs in a detached child process (``hermes_constants_scratch_detach``): the
     directory is created and permissioned before this returns, no caller (the boot hook
     included) waits on the idle scan or the ``rmtree`` of a multi-GB entry, and the pass still
@@ -1138,23 +1301,45 @@ def prune_scratch_dir(scratch: Path | None = None, max_idle_hours: float = SCRAT
     return prune_idle_entries(root, max_idle_hours, frozenset({_SCRATCH_PRUNE_STAMP}), log_file)
 
 
-def _prune_scratch_dir_once(scratch: Path) -> None:
-    global _scratch_pruned_once
-    if _scratch_pruned_once:
-        return
-    _scratch_pruned_once = True
+def prune_scratch_dir_if_due(scratch: Path, *, running_service: bool = False) -> bool:
+    """Start the detached idle prune of *scratch* when its hourly stamp has lapsed; True when a
+    pass was handed off.
+
+    The one place that decides "is this root due, stamp it, start the pass". The boot hook and
+    every :func:`get_scratch_dir` caller reach it through the once-per-root gate below; a process
+    that outlives the hour (gateway housekeeping) calls it for each root it serves. The caller
+    names the root: nothing here resolves a home, so it is safe on a thread that carries no
+    profile scope. A stamp that cannot be read is due; one that cannot be written starts nothing.
+
+    *running_service* says who collects the pass when it ends (``spawn_prune``): a caller that
+    stays up as itself passes True and keeps the pass as its child; the default is a process that
+    is still booting and may replace itself, whose pass is handed to init.
+    """
     import time
     stamp = scratch / _SCRATCH_PRUNE_STAMP
     try:
         if time.time() - stamp.stat().st_mtime < _SCRATCH_PRUNE_INTERVAL_SECONDS:
-            return
+            return False
     except OSError:
         pass
+    started = False
     with contextlib.suppress(Exception):
         stamp.touch()
         from hermes_constants_scratch_detach import spawn_prune
 
-        spawn_prune(scratch)
+        spawn_prune(scratch, running_service=running_service)
+        started = True
+    return started
+
+
+def _prune_scratch_dir_once(scratch: Path) -> None:
+    # Per resolved root, never per process: a CLI that boots on the default home and then
+    # re-homes to ``--profile``, or a gateway serving many homes, owes each root its own pass.
+    # A root is recorded only once a pass was handed off, so a first call that lands inside
+    # the stamped hour (a restart minutes after a prune) does not spend the root's chance.
+    root = scratch.resolve()
+    if root not in _scratch_pruned_roots and prune_scratch_dir_if_due(scratch):
+        _scratch_pruned_roots.add(root)
 
 
 def scratch_dir_usage_bytes(scratch: Path | None = None) -> int:
@@ -1198,11 +1383,25 @@ def apply_scratch_tmp_env(env: MutableMapping[str, str]) -> bool:
 def export_scratch_tmp_env() -> bool:
     """Boot hook: apply :func:`apply_scratch_tmp_env` to this process and reset ``tempfile``'s
     cached default so ``tempfile.gettempdir()`` follows. Call again after anything that
-    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden."""
+    re-homes the process (``--profile`` resolution); a user-set temp var is never overridden,
+    and a scratch dir the home already has is offered its hourly prune either way (POSIX only)."""
     changed = apply_scratch_tmp_env(os.environ)
     if changed:
         import tempfile
         tempfile.tempdir = None
+    elif sys.platform != "win32":
+        # A temp var the user or the OS already set is left alone (macOS exports TMPDIR to every
+        # process), so the scratch dir was never asked for above, and nothing else on the boot
+        # path asks for it. Hermes still works in it (the system prompt names it), so an existing
+        # one gets its prune here; a home without one is not touched.
+        # Not on Windows, where every process lands in this branch (the OS always sets TEMP): a
+        # pass holds a file in the home while it runs, and Windows then refuses to rename or
+        # delete that home. A helper booted for a profile (plugin host, profile hook) is often
+        # followed at once by exactly that. Sessions and the gateway still prune there.
+        with contextlib.suppress(RuntimeError, OSError):
+            scratch = get_process_hermes_home() / "cache" / "scratch"
+            if scratch.is_dir():
+                _prune_scratch_dir_once(scratch)
     return changed
 
 
@@ -1440,7 +1639,8 @@ def apply_ipv4_preference(force: bool = False) -> None:
                 return _original_getaddrinfo(host, port, family, type, proto, flags)
         return _original_getaddrinfo(host, port, family, type, proto, flags)
     _ipv4_getaddrinfo._hermes_ipv4_patched = True  # type: ignore[attr-defined]
-    socket.getaddrinfo = _ipv4_getaddrinfo  # type: ignore[assignment]
+    socket_mod: Any = socket
+    socket_mod.getaddrinfo = _ipv4_getaddrinfo
 
 
 PARTIAL_STREAM_STUB_ID = "partial-stream-stub"

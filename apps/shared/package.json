@@ -41,10 +41,10 @@
   },
   "types": "./src/index.ts",
   "scripts": {
-    "lint": "eslint --cache --cache-strategy content --cache-location .cache/checks/eslintcache src/",
-    "lint:fix": "eslint src/ --fix",
+    "lint": "oxlint --deny-warnings src/",
+    "lint:fix": "oxlint --fix src/",
     "fix": "pnpm run lint:fix",
-    "typecheck": "tsc -p . --noEmit --incremental --tsBuildInfoFile .cache/checks/src.tsbuildinfo && tsc -p tsconfig.node.json --noEmit --incremental --tsBuildInfoFile .cache/checks/node.tsbuildinfo",
+    "typecheck": "node ../../scripts/build/run-tsrs.mjs -p . --noEmit && node ../../scripts/build/run-tsrs.mjs -p tsconfig.node.json --noEmit",
     "check": "pnpm run typecheck && pnpm run test && pnpm run lint",
     "test": "vitest run"
   },

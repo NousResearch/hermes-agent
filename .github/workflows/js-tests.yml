@@ -8,6 +8,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      base_sha:
+        description: Pre-push base SHA for diff-scoped lint checks on multi-commit pushes. Empty keeps HEAD^1.
+        type: string
+        default: ''
 
 jobs:
   check:
@@ -36,6 +40,8 @@ jobs:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
+          # Parent commit (HEAD^1) lets diff-scoped oxlint warning checks compare PR/push diffs.
+          fetch-depth: 2
       - name: Set up the locked JS build toolchain
         id: node
         uses: ./.github/actions/setup-pm
@@ -131,41 +137,21 @@ jobs:
         if: matrix.shard == 2
         run: just test-whatsapp-bridge
 
-      # The lint and typecheck scripts keep eslint --cache and tsc --incremental
-      # state in each package's .cache/checks. Both key every entry on file
-      # content (eslint --cache-strategy content, tsc's buildinfo hashes each
-      # input and its compiler options); eslint also keys on its resolved
-      # config, but a plugin there is only its name@version, never its code.
-      # So the cache key carries what decides results without being a checked
-      # file: the lockfile (a lint plugin, TypeScript or @types bump) and every
-      # eslint config, which holds apps/desktop's in-repo rule. A rule kept in
-      # its own file must join LINT_CONFIG below, and every rule must read only
-      # the file it lints: eslint's cache doesn't track what a typed
-      # (parserOptions.project) or import-resolving rule reads in other files,
-      # so enabling one means dropping --cache from that package's lint script.
-      # Restores never cross either hash, so a change to one starts cold. Main
-      # saves, every run restores; each shard caches its own packages.
-      - name: Key the lint and typecheck caches
-        id: check-cache-key
+      - name: Fetch push base commit for diff-scoped lint checks
+        id: lint-base
         env:
-          SHARD: ${{ matrix.shard }}
-          LOCKFILE: ${{ hashFiles('pnpm-lock.yaml') }}
-          LINT_CONFIG: ${{ hashFiles('eslint.config.shared.mjs', 'apps/*/eslint.config.*', 'tests-js/eslint.config.*', 'ui-tui/eslint.config.*', 'ui-tui/packages/*/eslint.config.*', 'web/eslint.config.*') }}
-          # tsc reuses a file's diagnostics while the set of files it imports is unchanged, so an exports
-          # or paths edit that swaps two targets it already imports keeps a stale pass: key on what resolves.
-          RESOLUTION: ${{ hashFiles('package.json', 'apps/*/package.json', 'apps/*/tsconfig*.json', 'tests-js/package.json', 'tests-js/tsconfig*.json', 'ui-tui/package.json', 'ui-tui/tsconfig*.json', 'ui-tui/packages/*/package.json', 'ui-tui/packages/*/tsconfig*.json', 'web/package.json', 'web/tsconfig*.json') }}
-        run: echo "prefix=js-check-caches-${RUNNER_OS}-shard${SHARD}-${LOCKFILE}-${LINT_CONFIG}-${RESOLUTION}" >> "$GITHUB_OUTPUT"
-      - name: Restore lint and typecheck caches
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/*/.cache/checks
-            tests-js/.cache/checks
-            ui-tui/.cache/checks
-            web/.cache/checks
-          key: ${{ steps.check-cache-key.outputs.prefix }}-${{ github.sha }}
-          restore-keys: |
-            ${{ steps.check-cache-key.outputs.prefix }}-
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+              echo "base=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Could not fetch push base commit ${BASE_SHA}; falling back to HEAD^1"
+              echo "base=" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "base=" >> "$GITHUB_OUTPUT"
+          fi
 
       # Every check runs at the same time. The step fails only after all of
       # them finish. There are two reasons this is not ``pnpm -r run check``.
@@ -185,17 +171,9 @@ jobs:
       # shard. An empty list (or an empty shard) is an error and not an empty
       # run, because an empty run reports green after it checks nothing.
       - name: Run all workspace checks
+        env:
+          OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
         run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
-      - name: Save lint and typecheck caches (main only)
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            apps/*/.cache/checks
-            tests-js/.cache/checks
-            ui-tui/.cache/checks
-            web/.cache/checks
-          key: ${{ steps.check-cache-key.outputs.prefix }}-${{ github.sha }}
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

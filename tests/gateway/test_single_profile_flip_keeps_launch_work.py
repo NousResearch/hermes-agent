@@ -2,6 +2,8 @@
 the DEFAULT profile's own work running: keys injected only into the process env (docker -e, systemd
 Environment=, op run) have no .env line, so every launch-home scope binds the launch secret scope
 (env frozen at activation + .env), and the launch profile's live MCP connections stay resolvable."""
+from tools.mcp.models import get_runtime_store as _get_mcp_runtime_store
+_mcp_store = _get_mcp_runtime_store()
 import asyncio
 import types
 
@@ -103,12 +105,12 @@ async def test_default_turn_after_the_flip_keeps_env_injected_credentials(standa
 
 @pytest.mark.asyncio
 async def test_default_profiles_mcp_connections_survive_the_flip(standalone_host):
-    from tools.mcp import client as core
+    from tools.mcp import connection as core
     from tools.mcp.handlers import _make_check_fn
-    from tools.mcp.state import _server_key
+    from tools.mcp.models import _server_key
     runner, home = standalone_host
     key = _server_key("github")                      # single-profile discovery keys by bare name
-    core._servers[key] = types.SimpleNamespace(session=object(), _is_recycled_stdio=lambda: False)
+    _mcp_store.servers[key] = types.SimpleNamespace(session=object(), _is_recycled_stdio=lambda: False)
     try:
         check = _make_check_fn("github")
         assert check()
@@ -119,9 +121,9 @@ async def test_default_profiles_mcp_connections_survive_the_flip(standalone_host
             assert check(), "default profile's live MCP server vanished after the flip"
     finally:
         for stale in (key, (hermes_constants.hermes_home_key(home), key)):
-            core._servers.pop(stale, None)
-            core._server_scope_keys.pop(stale, None)
-            core._server_tool_scopes.pop(stale, None)
+            _mcp_store.servers.pop(stale, None)
+            _mcp_store.scope_keys.pop(stale, None)
+            _mcp_store.tool_scopes.pop(stale, None)
 
 
 def test_default_cron_fire_and_kanban_tick_after_the_flip_keep_env_injected_credentials(standalone_host):
@@ -256,10 +258,10 @@ async def test_native_named_profile_turn_never_reads_the_launch_env(tmp_path, mo
 async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standalone_host):
     """After the switch the default profile's live server reads connected, a config prune and
     /reload-mcp (both select by owner) stop it, and its tools leave the registry."""
-    from tools.mcp import client as core
-    from tools.mcp.discovery import _adopt_server, get_mcp_status
+    from tools.mcp import connection as core
+    from tools.mcp.manager import _adopt_server, get_mcp_status
     from tools.mcp.runtime import shutdown_mcp_servers
-    from tools.mcp.registration import _register_server_tools
+    from tools.mcp.handlers import _register_server_tools
     from tools.registry import registry
     from gateway.run import _profile_runtime_scope
     from hermes_constants import hermes_home_key
@@ -281,7 +283,7 @@ async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standal
         _mkprofile(home, "daily-news-bot")
         await runner.reconcile_served_profiles(reason="control-socket")
         with _profile_runtime_scope(home):
-            from tools.mcp.client import _mcp_registry_scope
+            from tools.mcp.models import _mcp_registry_scope
             scope = _mcp_registry_scope()
             assert get_mcp_status({"github": cfg})[0]["status"] == "connected"
             assert registry.get_entry("mcp__github__t") is not None
@@ -292,17 +294,17 @@ async def test_default_profiles_mcp_server_is_still_owned_after_the_flip(standal
             finally:
                 loop._stop_mcp_loop()
             srv_tools = list(srv._registered_tool_names)
-            from tools.mcp.registration import _deregister_mcp_tool_all_scopes
+            from tools.mcp.handlers import _deregister_mcp_tool_all_scopes
             for name in srv_tools:                  # the task's own _deregister_tools on shutdown
                 _deregister_mcp_tool_all_scopes(srv, name)
         assert closed == ["github"], "the reload skipped the default profile's server"
-        assert (hermes_home_key(home), "github") not in core._servers
+        assert (hermes_home_key(home), "github") not in _mcp_store.servers
         assert registry.get_entry("mcp__github__t", scope=hermes_home_key(home)) is None
         assert "mcp__github__t" not in registry._tools
     finally:
-        for key in [k for k in core._servers if (k[1] if isinstance(k, tuple) else k) == "github"]:
-            core._servers.pop(key, None)
-            core._server_scope_keys.pop(key, None)
-            core._server_tool_scopes.pop(key, None)
+        for key in [k for k in _mcp_store.servers if (k[1] if isinstance(k, tuple) else k) == "github"]:
+            _mcp_store.servers.pop(key, None)
+            _mcp_store.scope_keys.pop(key, None)
+            _mcp_store.tool_scopes.pop(key, None)
         for slot in (None, hermes_home_key(home)):
             registry.deregister("mcp__github__t", scope=slot)

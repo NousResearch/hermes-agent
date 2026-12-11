@@ -39,20 +39,26 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
-it('matches the prettified route prefix only while full model names are enabled', async () => {
+it('shows distinct raw IDs when enabled and keeps matching raw routes in either mode', async () => {
+  const [first, second] = ['lab-east/claude-max', 'lab/east/claude-max']
   getGlobalModelOptions.mockResolvedValue({
-    providers: [{ models: ['group/claude-max'], name: 'Custom', slug: 'custom' }]
+    providers: [{ models: [first, second], name: 'Custom', slug: 'custom' }]
   })
   renderMenu()
-  await screen.findByText('Max')
-
-  fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), {
-    target: { value: 'Group Claude Max' }
-  })
-  expect(screen.queryByText('Max', { exact: true })).toBeNull()
+  expect(await screen.findAllByText('Max', { exact: true })).toHaveLength(2)
 
   act(() => setFullModelNamesFromConfig(true))
-  expect(await screen.findByText('Group Claude Max', { selector: 'mark' })).toBeTruthy()
+  expect(screen.getByText(first, { exact: true })).toBeTruthy()
+  expect(screen.getByText(second, { exact: true })).toBeTruthy()
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), {
+    target: { value: first }
+  })
+  expect(await screen.findByText(first, { selector: 'mark' })).toBeTruthy()
+  expect(screen.queryByText(second, { exact: true })).toBeNull()
+
+  act(() => setFullModelNamesFromConfig(false))
+  expect(screen.getAllByText('Max', { exact: true })).toHaveLength(1)
 })
 
 function renderMenu() {

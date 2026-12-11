@@ -20,13 +20,13 @@ import { type ReactElement, useMemo, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
 import { catalogProviderMatches, modelOptionsQueryKey, requestModelOptions } from '@/lib/model-options'
-import { currentPickerSelection, displayModelName } from '@/lib/model-status-label'
+import { currentPickerSelection } from '@/lib/model-status-label'
 import { accountResetMs, formatReset, modelResetMs } from '@/lib/provider-limit'
 import { foldIncludes, normalize } from '@/lib/text'
 import { formatPercentUsed, formatResetsIn } from '@/lib/usage-percent'
 import { cn } from '@/lib/utils'
 import { $customModels, addCustomModel, customModelCandidate, withCustomModels } from '@/store/custom-models'
-import { $localModelsEnabled } from '@/store/local-models-flag'
+import { $localModelsEnabled, localModelsSelectable } from '@/store/local-models-flag'
 import {
   type LocalModelsOwner,
   runningModelDownloads,
@@ -34,7 +34,6 @@ import {
   useLocalModelsStatus,
   useLocalRuntimeJobs
 } from '@/store/local-runtime-jobs'
-import { $fullModelNames } from '@/store/model-name-display'
 import type { LocalModelLoadProgress, LocalRuntimeJob } from '@/types/hermes'
 
 import type { HermesGateway } from '../hermes'
@@ -89,7 +88,6 @@ export function ModelPickerDialog({
 }: ModelPickerDialogProps): ReactElement {
   const { t } = useI18n()
   const copy = t.modelPicker
-  const fullModelNames = useStore($fullModelNames)
   // Own the search term so we can filter manually. cmdk's built-in
   // shouldFilter reorders items by its fuzzy-match score (≈alphabetical with
   // an empty query), which destroys the backend's curated order. We disable
@@ -112,8 +110,9 @@ export function ModelPickerDialog({
   // over the router's SSE stream). Polled only while the picker is open —
   // 2s idle cadence is enough for a bar under a ~40s load. Errors read as
   // "nothing loading" (remote-only installs have no local-models routes).
-  // Every local-models read here sits behind the --local launch flag (strict:
-  // the llamacpp provider group hides even with staged models on disk).
+  // Local-runtime management (status polling, download rows) stays behind the
+  // --local launch flag; browser-hosted model selection is governed by
+  // localModelsSelectable() in ModelResults below.
   const localModelsEnabled = $localModelsEnabled.get()
 
   const owner: LocalModelsOwner = useLocalModelsOwner(profile, ownerConnectionId)
@@ -157,9 +156,6 @@ export function ModelPickerDialog({
     { model: currentModel, provider: currentProvider },
     modelOptions.data
   )
-
-  const activeModel = optionsModel || currentModel
-  const activeModelLabel = activeModel && fullModelNames ? displayModelName(activeModel, { full: true }) : activeModel
 
   const loading = modelOptions.isPending && !modelOptions.data
 
@@ -208,7 +204,7 @@ export function ModelPickerDialog({
         <DialogHeader className="border-b border-border px-4 py-3">
           <DialogTitle>{copy.title}</DialogTitle>
           <DialogDescription className="font-mono text-xs leading-relaxed">
-            {copy.current} {activeModelLabel || copy.unknown}
+            {copy.current} {optionsModel || currentModel || copy.unknown}
             {optionsProvider || currentProvider ? ` · ${optionsProvider || currentProvider}` : ''}
           </DialogDescription>
         </DialogHeader>
@@ -224,11 +220,10 @@ export function ModelPickerDialog({
           <CommandList className="max-h-96">
             {!loading && !error && <CommandEmpty>{copy.noModels}</CommandEmpty>}
             <ModelResults
-              currentModel={activeModel}
+              currentModel={optionsModel || currentModel}
               currentProvider={optionsProvider || currentProvider}
               downloads={downloads}
               error={error}
-              fullModelNames={fullModelNames}
               loading={loading}
               loadingModels={loadingModels}
               offerCustom={slugEntry}
@@ -261,7 +256,6 @@ function ModelResults({
   owner,
   loading,
   error,
-  fullModelNames,
   providers,
   currentModel,
   currentProvider,
@@ -275,7 +269,6 @@ function ModelResults({
   owner: LocalModelsOwner
   loading: boolean
   error: string | null
-  fullModelNames: boolean
   providers: readonly ModelOptionProvider[]
   currentModel: string
   currentProvider: string
@@ -318,20 +311,18 @@ function ModelResults({
       return [...models]
     }
 
-    const searchText = fullModelNames
-      ? (model: string) => `${modelSearchText(model)} ${displayModelName(model, { full: true })}`
-      : modelSearchText
-
-    return fuzzyRank(models, q, searchText).map(r => r.item)
+    return fuzzyRank(models, q, modelSearchText).map(r => r.item)
   }
 
   // Only configured providers (those with curated models) are selectable
   // here. Switching to a NOT-yet-configured provider goes through the
   // "Add provider" footer button, which opens the full onboarding selector.
-  // The local provider sits behind the --local launch flag (strict: staged
-  // models on disk don't show without it). Module-level read — a launch flag
-  // can't change mid-session.
-  const localModelsShown = $localModelsEnabled.get()
+  // On native Desktop the local provider sits behind the --local launch flag
+  // (strict: staged models on disk don't show without it). The Webapp has no
+  // such flag, so it lists whatever Local provider the backend advertises
+  // (management stays gated on $localModelsEnabled). A launch flag can't change
+  // mid-session.
+  const localModelsShown = localModelsSelectable()
 
   const configured = providers.filter(
     p => (p.models ?? []).length > 0 && (localModelsShown || p.slug !== LOCAL_PROVIDER_SLUG)
@@ -409,11 +400,7 @@ function ModelResults({
               value={`${provider.slug}:${model}`}
             >
               <span className={cn('min-w-0 flex-1 truncate', dimmed && !isCurrent && 'text-muted-foreground')}>
-                <HighlightMatches
-                  foldSeparators
-                  query={search}
-                  text={fullModelNames ? displayModelName(model, { full: true }) : model}
-                />
+                <HighlightMatches foldSeparators query={search} text={model} />
               </span>
               {loadProgress && (
                 <span className="flex shrink-0 items-center gap-1.5" title={copy.loadingIntoMemory}>
@@ -601,12 +588,7 @@ function AsciiBar({
   }
 
   // Green / yellow / red: how much of the allowance is used.
-  const color =
-    style === 'red'
-      ? 'text-red-600 dark:text-red-400'
-      : style === 'yellow'
-        ? 'text-amber-600 dark:text-amber-400'
-        : 'text-emerald-600 dark:text-emerald-400'
+  const color = style === 'red' ? 'text-ds-danger' : style === 'yellow' ? 'text-ds-warning' : 'text-ds-success'
 
   return (
     <span className="inline-flex items-center gap-1 font-mono" title={percentLabel}>
@@ -697,11 +679,11 @@ export function UsageMultiplierChip({
         isCurrent
           ? 'bg-primary-foreground/20 text-primary-foreground'
           : chip.kind === 'free'
-            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            ? 'bg-ds-success/15 text-ds-success'
             : tone === 'high'
-              ? 'bg-red-500/15 text-red-600 dark:text-red-400'
+              ? 'bg-ds-danger/15 text-ds-danger'
               : tone === 'mid'
-                ? 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+                ? 'bg-ds-warning/15 text-ds-warning'
                 : 'bg-muted text-muted-foreground'
       )}
       data-usage-tone={tone ?? undefined}
@@ -754,9 +736,7 @@ export function PlanLimitLine({ className, provider }: { className?: string; pro
 
   return (
     <div className={cn('text-[0.62rem] leading-snug', className)}>
-      <span className={limit.then === 'wait' ? 'text-amber-700 dark:text-amber-400' : 'text-muted-foreground'}>
-        {head}
-      </span>
+      <span className={limit.then === 'wait' ? 'text-ds-warning' : 'text-muted-foreground'}>{head}</span>
       {then ? (
         <span className={limit.then === 'credits' ? 'text-foreground' : 'text-muted-foreground'}> · {then}</span>
       ) : null}
@@ -823,7 +803,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
           <span
             className={cn(
               'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-              isCurrent ? 'bg-primary-foreground/20' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+              isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
             )}
           >
             -{price.discount_percent}%
@@ -832,7 +812,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         <span
           className={cn(
             'shrink-0 rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold uppercase tracking-wide',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-success/15 text-ds-success'
           )}
         >
           {copy.free}
@@ -855,7 +835,7 @@ function ModelPrice({ price, isCurrent }: { price?: ModelPricing; isCurrent: boo
         <span
           className={cn(
             'rounded-sm px-1 py-0.5 text-[0.62rem] font-semibold',
-            isCurrent ? 'bg-primary-foreground/20' : 'bg-amber-500/15 text-amber-700 dark:text-amber-400'
+            isCurrent ? 'bg-primary-foreground/20' : 'bg-ds-warning/15 text-ds-warning'
           )}
         >
           -{price.discount_percent}%
@@ -906,7 +886,7 @@ function ProviderHeading({ provider }: { provider: ModelOptionProvider }) {
         {planName}
       </span>
     ) : provider.free_tier === true || provider.free_tier_row === true ? (
-      <span className="rounded-sm bg-emerald-500/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-emerald-600 dark:text-emerald-400">
+      <span className="rounded-sm bg-ds-success/15 px-1 py-0.5 text-[0.6rem] font-semibold uppercase tracking-wide text-ds-success">
         {copy.freeTier}
       </span>
     ) : provider.free_tier === false ? (

@@ -8,6 +8,8 @@ export const enBackupTransfer: BackupTransferTranslations = {
   backupTitle: 'Back up this agent',
   backupHelp:
     'One file with everything: every profile, settings, memory, skills, schedules, chat history and keys. Keep it private.',
+  unavailableHere:
+    'Not available for this agent: its settings live in remote configuration instead of a settings file on its machine, and backup and transfer copy that file.',
   backup: 'Back up',
   backupRunning: 'Backing up…',
   backupSaved: 'Saved.',
@@ -47,6 +49,8 @@ export const enBackupTransfer: BackupTransferTranslations = {
   doneHelp: agent => `${agent} is now this agent.`,
   botsOff: (bots, agent) =>
     `${bots} came over switched off on ${agent}. When you're ready, switch them over on the Messaging page: off here, on there.`,
+  routinesPaused: (count, agent) =>
+    `${count} ${count === 1 ? 'scheduled job' : 'scheduled jobs'} came over paused on ${agent}, so each still runs only here. When you're ready, move them on the Scheduled jobs page: pause here, resume there.`,
   gatewayDown: agent =>
     `The files arrived, but ${agent} did not start again, so its bots and scheduled jobs are not running. Restart it from the Hermes Cloud portal, or run \`hermes gateway start\` on it.`,
   undo: 'Undo',

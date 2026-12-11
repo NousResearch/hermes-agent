@@ -6,6 +6,9 @@ import type { App, Dialog, MessageBoxOptions } from 'electron'
 
 import type { InstallStamp } from './install-stamp'
 import { ephemeralMacBundleLocation, type MacEphemeralBundleLocation, resolveMacAppBundle } from './mac-bundle-location'
+import { isAutomatedDesktopLaunch, isStableBundledStamp } from './stable-bundle-guard'
+
+export { isAutomatedDesktopLaunch }
 
 export const MAC_APPLICATIONS_GUARD_FILENAME = 'mac-applications-guard.json'
 
@@ -17,7 +20,7 @@ export interface MacApplicationsGuardPreference {
 }
 
 export type MacApplicationsGuardResult =
-  | { action: 'relaunching'; location: MacUnsafeBundleLocation }
+  | { action: 'relaunching'; location: MacUnsafeBundleLocation; upgraded?: boolean }
   | {
       action: 'continue'
       reason:
@@ -37,18 +40,32 @@ export type MacApplicationsGuardResult =
         | 'not-mac-bundle'
         | 'not-macos'
         | 'not-packaged'
+        | 'upgrade-stop-failed'
         | 'user-declined'
       location?: MacUnsafeBundleLocation
       remembered?: boolean
       error?: string
     }
 
+export interface MacInstalledStopResult {
+  stopped: boolean
+  busy?: boolean
+  error?: string
+}
+
 export interface MacApplicationsGuardDeps {
   app: Pick<App, 'getPath' | 'getVersion' | 'isInApplicationsFolder' | 'moveToApplicationsFolder'>
   dialog: Pick<Dialog, 'showMessageBox'>
   appName: string
   isPackaged: boolean
-  installStamp: Readonly<Pick<InstallStamp, 'payload' | 'updateMechanism'>> | null
+  installStamp: Readonly<
+    Partial<
+      Pick<
+        InstallStamp,
+        'payload' | 'distribution' | 'source' | 'updateMechanism' | 'tag' | 'channelBuild' | 'runtime'
+      >
+    >
+  > | null
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   argv?: readonly string[]
@@ -57,6 +74,10 @@ export interface MacApplicationsGuardDeps {
   exists?: (file: string) => boolean
   writable?: (file: string) => boolean
   readBundleVersion?: (bundlePath: string) => string | null
+  /** Optional hook to gracefully quit an older running copy in /Applications before in-place Stable upgrade. */
+  stopInstalledApp?: (destinationBundlePath: string) => Promise<MacInstalledStopResult>
+  /** Optional hook invoked after a successful replace (e.g. refreshing ~/.local/bin CLI links). */
+  afterReplace?: (destinationBundlePath: string) => Promise<void> | void
   log: (message: string) => void
 }
 
@@ -93,31 +114,8 @@ export function macGuardAllowsWindows(result: MacApplicationsGuardResult | null)
   return result?.action === 'continue'
 }
 
-function isTruthyEnv(value: string | undefined): boolean {
-  const normalized = String(value ?? '')
-    .trim()
-    .toLowerCase()
-
-  return (
-    normalized !== '' && normalized !== '0' && normalized !== 'false' && normalized !== 'no' && normalized !== 'off'
-  )
-}
-
-export function isAutomatedDesktopLaunch(env: NodeJS.ProcessEnv, argv: readonly string[]): boolean {
-  if (
-    isTruthyEnv(env.CI) ||
-    isTruthyEnv(env.GITHUB_ACTIONS) ||
-    isTruthyEnv(env.HERMES_DESKTOP_SKIP_QUIT_CONFIRM) ||
-    Boolean(env.HERMES_DESKTOP_USER_DATA_DIR?.trim())
-  ) {
-    return true
-  }
-
-  return argv.some(arg => arg === '--remote-debugging-port' || arg.startsWith('--remote-debugging-port='))
-}
-
 export function isMacBundleArtifact(
-  stamp: Readonly<Pick<InstallStamp, 'payload' | 'updateMechanism'>> | null | undefined
+  stamp: Readonly<Partial<Pick<InstallStamp, 'payload' | 'updateMechanism'>>> | null | undefined
 ): boolean {
   return stamp?.payload === 'bundled' || stamp?.payload === 'light' || stamp?.updateMechanism === 'electron-updater'
 }
@@ -390,11 +388,91 @@ function installedCopyBlockingMove(
   return comparison === null || comparison < 0 ? { existingVersion, newer: comparison !== null } : null
 }
 
+interface StableMacUpgradeContext {
+  destination: string
+  runningVersion: string
+  existingVersion: string
+}
+
+/**
+ * Inspect whether a Stable bundled macOS app is running from outside /Applications while
+ * an older copy exists at `/Applications/<bundle>`. Returns null when not an upgrade.
+ */
+export function detectMacInstalledBundleDelta(
+  bundlePath: string,
+  runningVersion: string,
+  opts?: {
+    exists?: (file: string) => boolean
+    readBundleVersion?: (targetBundle: string) => string | null
+  }
+): {
+  destination: string
+  exists: boolean
+  existingVersion: string | null
+  comparison: -1 | 0 | 1 | null
+} {
+  const exists = opts?.exists ?? fs.existsSync
+  const readBundleVersion = opts?.readBundleVersion ?? (target => readBundleShortVersion(target))
+  const destination = applicationsDestination(bundlePath)
+
+  if (!exists(destination)) {
+    return { destination, exists: false, existingVersion: null, comparison: null }
+  }
+
+  const existingVersion = readBundleVersion(destination)
+  const comparison = existingVersion ? compareBundleVersions(runningVersion, existingVersion) : null
+
+  return { destination, exists: true, existingVersion, comparison }
+}
+
+function detectStableUpgrade(
+  deps: MacApplicationsGuardDeps,
+  bundlePath: string
+): StableMacUpgradeContext | null {
+  if (!isStableBundledStamp(deps.installStamp)) {
+    return null
+  }
+
+  const readBundleVersion = deps.readBundleVersion ?? (target => readBundleShortVersion(target))
+  const runningVersion = readBundleVersion(bundlePath) ?? deps.app.getVersion()
+  const delta = detectMacInstalledBundleDelta(bundlePath, runningVersion, {
+    exists: deps.exists,
+    readBundleVersion
+  })
+
+  if (delta.exists && delta.existingVersion && delta.comparison === 1) {
+    return {
+      destination: delta.destination,
+      runningVersion,
+      existingVersion: delta.existingVersion
+    }
+  }
+
+  return null
+}
+
 function buildMovePromptOptions(
   appName: string,
   location: MacUnsafeBundleLocation,
-  inAppUpdates: boolean
+  inAppUpdates: boolean,
+  upgrade: StableMacUpgradeContext | null
 ): MessageBoxOptions {
+  if (upgrade) {
+    return {
+      type: 'question',
+      title: `Update ${appName}`,
+      message: `Update installed ${appName} from ${upgrade.existingVersion} to ${upgrade.runningVersion}?`,
+      detail:
+        `${appName} ${upgrade.existingVersion} is installed in Applications. ` +
+        `Updating replaces the app in Applications with version ${upgrade.runningVersion} and keeps all your ` +
+        'settings, sessions, skills, and memories intact.',
+      buttons: ['Update installed app', 'Keep running here'],
+      defaultId: 0,
+      cancelId: 1,
+      noLink: true
+    }
+  }
+
   return {
     type: 'warning',
     title: `Move ${appName} to Applications`,
@@ -475,17 +553,83 @@ async function sendMoveToFinder(
   return { action: 'continue', reason: 'admin-required', location }
 }
 
+async function stopRunningAppForUpgrade(
+  deps: Pick<MacApplicationsGuardDeps, 'appName' | 'dialog' | 'log' | 'stopInstalledApp'>,
+  destination: string,
+  location: MacUnsafeBundleLocation
+): Promise<MacApplicationsGuardResult | null> {
+  if (!deps.stopInstalledApp) {
+    return null
+  }
+
+  const stopResult = await deps.stopInstalledApp(destination)
+
+  if (stopResult.stopped) {
+    return null
+  }
+
+  const detail = stopResult.busy
+    ? `The installed ${deps.appName} is currently busy with an active task. Finish or stop it, then try updating again.`
+    : `Could not stop the running ${deps.appName} in Applications${stopResult.error ? ` (${stopResult.error})` : ''}. Quit it manually, then try updating again.`
+
+  deps.log(`[install] Stable upgrade paused because installed app could not stop: ${stopResult.error ?? 'busy'}`)
+  await deps.dialog.showMessageBox({
+    type: 'info',
+    title: `Could not update ${deps.appName}`,
+    message: `${deps.appName} in Applications is still running`,
+    detail,
+    buttons: ['Continue'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true
+  })
+
+  return {
+    action: 'continue',
+    reason: stopResult.busy ? 'conflict-running' : 'upgrade-stop-failed',
+    location,
+    ...(stopResult.error ? { error: stopResult.error } : {})
+  }
+}
+
+async function runAfterReplaceHook(
+  deps: Pick<MacApplicationsGuardDeps, 'afterReplace' | 'log'>,
+  destination: string
+): Promise<void> {
+  if (!deps.afterReplace) {
+    return
+  }
+
+  try {
+    await deps.afterReplace(destination)
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+
+    deps.log(`[install] post-replace hook failed (continuing relaunch): ${message}`)
+  }
+}
+
 async function attemptMoveToApplications(
   deps: Pick<
     MacApplicationsGuardDeps,
-    'app' | 'appName' | 'dialog' | 'exists' | 'log' | 'readBundleVersion' | 'writable'
+    | 'app'
+    | 'appName'
+    | 'dialog'
+    | 'exists'
+    | 'log'
+    | 'readBundleVersion'
+    | 'writable'
+    | 'stopInstalledApp'
+    | 'afterReplace'
   >,
   bundlePath: string,
-  location: MacUnsafeBundleLocation
+  location: MacUnsafeBundleLocation,
+  upgrade: StableMacUpgradeContext | null
 ): Promise<MacApplicationsGuardResult> {
   const readBundleVersion = deps.readBundleVersion ?? (target => readBundleShortVersion(target))
   const exists = deps.exists ?? fs.existsSync
   const runningVersion = readBundleVersion(bundlePath) ?? deps.app.getVersion()
+  const destination = applicationsDestination(bundlePath)
 
   const checkInstalled = () => installedCopyBlockingMove(bundlePath, runningVersion, readBundleVersion, exists)
 
@@ -498,6 +642,14 @@ async function attemptMoveToApplications(
 
   if (moveNeedsAdmin(bundlePath, exists, deps.writable ?? isWritable)) {
     return await sendMoveToFinder(deps, location)
+  }
+
+  if (upgrade) {
+    const stopBlocked = await stopRunningAppForUpgrade(deps, destination, location)
+
+    if (stopBlocked) {
+      return stopBlocked
+    }
   }
 
   let conflict: 'exists' | 'existsAndRunning' | null = null
@@ -524,9 +676,14 @@ async function attemptMoveToApplications(
   }
 
   if (moved) {
-    deps.log(`[install] relocated ${deps.appName} into /Applications from ${location}; relaunching`)
+    await runAfterReplaceHook(deps, destination)
+    deps.log(
+      upgrade
+        ? `[install] upgraded ${deps.appName} in /Applications from ${upgrade.existingVersion} to ${upgrade.runningVersion}; relaunching`
+        : `[install] relocated ${deps.appName} into /Applications from ${location}; relaunching`
+    )
 
-    return { action: 'relaunching', location }
+    return upgrade ? { action: 'relaunching', location, upgraded: true } : { action: 'relaunching', location }
   }
 
   if (blocked) {
@@ -644,9 +801,24 @@ function precheckMacApplicationsGuard(deps: MacApplicationsGuardDeps): MacGuardP
   const userDataDir = deps.app.getPath('userData')
 
   if (readMacApplicationsGuardPreference(userDataDir)?.dismissed) {
-    deps.log(`[install] /Applications move prompt suppressed by saved preference (${location}: ${bundlePath})`)
+    const stableDelta =
+      isStableBundledStamp(deps.installStamp) &&
+      (() => {
+        const readBundleVersion = deps.readBundleVersion ?? (target => readBundleShortVersion(target))
+        const runningVersion = readBundleVersion(bundlePath) ?? deps.app.getVersion()
+        const delta = detectMacInstalledBundleDelta(bundlePath, runningVersion, {
+          exists: deps.exists,
+          readBundleVersion
+        })
 
-    return { prompt: false, result: { action: 'continue', reason: 'dismissed', location } }
+        return delta.exists && delta.comparison !== 0
+      })()
+
+    if (!stableDelta) {
+      deps.log(`[install] /Applications move prompt suppressed by saved preference (${location}: ${bundlePath})`)
+
+      return { prompt: false, result: { action: 'continue', reason: 'dismissed', location } }
+    }
   }
 
   return { prompt: true, bundlePath, location, userDataDir }
@@ -691,15 +863,42 @@ export async function guardMacApplicationsLaunch(deps: MacApplicationsGuardDeps)
 
     detectedLocation = check.location
 
+    const stableBundle = isStableBundledStamp(deps.installStamp)
+    const upgrade = detectStableUpgrade(deps, check.bundlePath)
+
+    // For Stable bundled downloads, surface a downgrade or unreadable /Applications conflict up front
+    // instead of offering "Move to Applications?" only to refuse right afterward.
+    if (stableBundle && !upgrade) {
+      const readBundleVersion = deps.readBundleVersion ?? (target => readBundleShortVersion(target))
+      const exists = deps.exists ?? fs.existsSync
+      const runningVersion = readBundleVersion(check.bundlePath) ?? deps.app.getVersion()
+      const blocked = installedCopyBlockingMove(check.bundlePath, runningVersion, readBundleVersion, exists)
+
+      if (blocked) {
+        return await reportInstalledCopyConflict(deps, check.location, runningVersion, blocked)
+      }
+    }
+
     const { response, checkboxChecked } = await deps.dialog.showMessageBox(
-      buildMovePromptOptions(deps.appName, check.location, deps.installStamp?.updateMechanism === 'electron-updater')
+      buildMovePromptOptions(
+        deps.appName,
+        check.location,
+        deps.installStamp?.updateMechanism === 'electron-updater',
+        upgrade
+      )
     )
 
     if (response !== 0) {
-      return recordDeclinedMove(deps, check.bundlePath, check.location, check.userDataDir, Boolean(checkboxChecked))
+      return recordDeclinedMove(
+        deps,
+        check.bundlePath,
+        check.location,
+        check.userDataDir,
+        upgrade ? false : Boolean(checkboxChecked)
+      )
     }
 
-    return await attemptMoveToApplications(deps, check.bundlePath, check.location)
+    return await attemptMoveToApplications(deps, check.bundlePath, check.location, upgrade)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
 

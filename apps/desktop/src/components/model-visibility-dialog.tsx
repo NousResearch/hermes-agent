@@ -130,8 +130,7 @@ export function ModelVisibilityDialog({
 
   const matches = (provider: ModelOptionProvider, model: string) =>
     !q ||
-    foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model)}`, q) ||
-    (fullModelNames && foldIncludes(displayModelName(model, { full: true }), q))
+    foldIncludes(`${model} ${provider.name} ${provider.slug} ${displayModelName(model)}`, q)
 
   // Typing an id no provider lists offers to add it — same gesture as the
   // pickers, minus the switch — and the new row lands visible. Only once the

@@ -1,16 +1,7 @@
 /**
- * `display.full_model_names` — show a model's whole id, route prefix included.
- *
- * Off by default, so the desktop keeps its pretty short names: `group/claude-max`
- * reads as "Max". On, the id is prettified segment by segment, so a custom route
- * group's own namespace stays visible everywhere the desktop names a model
- * (catalog rows, composer pill, session cards, delegate rows):
- *
- *   group/claude-max              → Group Claude Max
- *   anthropic/claude-opus-4.8     → Anthropic Claude Opus 4.8
- *
- * Display-only: reading or toggling it never mutates model context, so it is
- * prompt-cache safe.
+ * `display.full_model_names` shows the exact ID, including route, case and
+ * suffixes. Off by default, so `group/claude-max` still reads as "Max".
+ * Display-only: toggling it never changes the selected model.
  */
 
 import { atom } from 'nanostores'

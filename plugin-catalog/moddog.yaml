@@ -1,6 +1,6 @@
 name: moddog
 repo: https://github.com/NateHag/moddog-connectors
-sha: d49998a05e9044293eb85fc7fd8b77189c061948
+sha: ab24ed5599784d333ca21502a06deefda244bd68
 subdir: hermes
 version: "1.0.0"
 description: "Read-only access to your Discord server's ModDog moderation queue, identity-free audit log, rules, analytics, campaigns, events, polls, contests, giveaways, Auto FAQ, and bot security audits. Uses your per-server ModDog Pro API key (MODDOG_API_KEY) against https://app.moddogbot.com/api/v1/* (or an optional MODDOG_BASE_URL override)."

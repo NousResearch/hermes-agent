@@ -1319,12 +1319,16 @@ def _run_review_in_thread(
         with thread_scoped_silence(), bind_turn_secret_capture(_bg_review_skip_secret):
             _run_review_fork(agent, messages_snapshot, prompt, task_cfg, review_run, st, review_memory, explicit)
         if st.capture_skills and (review_run is None or not review_run.cancel_requested.is_set()):
+            # health: allow PLC0415 -- only load curator state code for skill captures
+            from agent.curator_metrics import record_rule_application
             from agent.curator_revision import record_observation
 
             with suppress(OSError):
                 record_observation(st.final_response, source_session,
                                    ((m.get("role"), _msg_text(m)) for m in messages_snapshot[-32:]
                                     if isinstance(m, dict)))
+            with suppress(OSError, ValueError):
+                record_rule_application(st.final_response, source_session, messages_snapshot)
         # A buggy/legacy tool response shape must NOT take down the whole review (the outer
         # except would discard every action the fork DID complete), so coerce to an empty list.
         try:

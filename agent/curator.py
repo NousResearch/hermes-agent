@@ -763,6 +763,13 @@ def _write_run_report(
         "llm_final": llm_meta.get("final", ""), "llm_summary": llm_meta.get("summary", ""),
         "llm_error": llm_meta.get("error"), "tool_calls": llm_meta.get("tool_calls", []),
     }
+    try:
+        # health: allow PLC0415 -- only load curator measurement code when writing a report
+        from agent.curator_metrics import measure_skills
+
+        payload["curation_metrics"] = measure_skills(after_report)
+    except Exception:
+        logger.debug("Curator metrics unavailable", exc_info=True)
     _write_file(run_dir / "run.json", "run.json", payload)
     _write_file(run_dir / "REPORT.md", "REPORT.md", lambda: _render_report_markdown(payload))
     if jobs_updated > 0:  # only when a job was touched, to keep no-op run dirs uncluttered
@@ -845,6 +852,11 @@ def _render_report_markdown(p: dict[str, Any]) -> str:
         for entry in items[:show]:
             lines += render(entry)
         lines += ([f"- … and {len(items) - show} more ({hint})"] if show is not None and len(items) > show else []) + [""]
+    if metrics := p.get("curation_metrics"):
+        # health: allow PLC0415 -- keep report-only measurements out of curator startup
+        from agent.curator_metrics import render_metrics
+
+        lines += render_metrics(metrics)
     final = (p.get("llm_final") or "").strip()
     if final:
         lines += ["## LLM final summary\n", final, ""]

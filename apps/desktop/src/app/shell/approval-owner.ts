@@ -105,7 +105,8 @@ export function useApprovalOwnerSync(owner: ApprovalOwner, enabled: boolean, rou
         return
       }
 
-      let dropped = false
+      // A socket that was down for that read (the read failed) re-reads on its first open.
+      let dropped = gateway.connectionState !== 'open'
 
       unwatch = gateway.onState(state => {
         if (state !== 'open') {

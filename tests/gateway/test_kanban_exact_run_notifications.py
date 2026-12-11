@@ -79,24 +79,46 @@ def snapshot(conn, tid):
             [dict(row) for row in conn.execute("SELECT * FROM task_events WHERE task_id=?", (tid,))])
 
 
+def _prepare_finalizer_state(board, monkeypatch, state, tid, rid):
+    def _done():
+        assert kb.complete_task(board, tid, summary="Retained result", expected_run_id=rid)
+
+    def _review():
+        assert kb.request_review(board, tid, summary="Review result", expected_run_id=rid)
+
+    def _blocked():
+        assert kb.block_task(board, tid, reason="Needs decision", kind="needs_input", expected_run_id=rid)
+
+    def _triage():
+        _blocked()
+        with kb.write_txn(board):
+            board.execute("UPDATE tasks SET status='triage' WHERE id=?", (tid,))
+
+    def _successor():
+        finalizer(monkeypatch, tid, rid)
+        assert kb.claim_task(board, tid, claimer="test:successor")
+
+    def _exhausted():
+        with kb.write_txn(board):
+            board.execute("UPDATE tasks SET max_retries=1 WHERE id=?", (tid,))
+
+    handlers = {
+        "done": _done,
+        "review": _review,
+        "blocked": _blocked,
+        "triage": _triage,
+        "successor": _successor,
+        "exhausted": _exhausted,
+    }
+    handler = handlers.get(state)
+    if handler is not None:
+        handler()
+
+
 @pytest.mark.parametrize("state", ["done", "review", "blocked", "triage", "successor", "active", "missing", "malformed", "exhausted"])
 def test_finalizer_only_spends_current_active_run(board, monkeypatch, state):
     tid, rid = claim(board)
-    if state == "done":
-        assert kb.complete_task(board, tid, summary="Retained result", expected_run_id=rid)
-    elif state == "review":
-        assert kb.request_review(board, tid, summary="Review result", expected_run_id=rid)
-    elif state in {"blocked", "triage"}:
-        assert kb.block_task(board, tid, reason="Needs decision", kind="needs_input", expected_run_id=rid)
-        if state == "triage":
-            with kb.write_txn(board):
-                board.execute("UPDATE tasks SET status='triage' WHERE id=?", (tid,))
-    elif state == "successor":
-        finalizer(monkeypatch, tid, rid)
-        assert kb.claim_task(board, tid, claimer="test:successor")
-    elif state == "exhausted":
-        with kb.write_txn(board):
-            board.execute("UPDATE tasks SET max_retries=1 WHERE id=?", (tid,))
+    _prepare_finalizer_state(board, monkeypatch, state, tid, rid)
     subscribe(board, tid)  # existing handoff already consumed by origin
     before = snapshot(board, tid)
     identity = {"missing": "", "malformed": "not-a-run"}.get(state, rid)
@@ -116,7 +138,7 @@ def test_finalizer_only_spends_current_active_run(board, monkeypatch, state):
         asyncio.run(deliver(r, collect(r)))
         assert len(adapter.sent) == len(adapter.wakes) == 1
         if state == "active":
-            event = [e for e in kb.list_events(board, tid) if e.kind == "timed_out"][0]
+            event = next(e for e in kb.list_events(board, tid) if e.kind == "timed_out")
             with kb.write_txn(board):
                 kb._append_event(board, tid, "timed_out", event.payload, run_id=rid)
             before_duplicate = snapshot(board, tid)
@@ -175,6 +197,31 @@ def test_obsolete_events_are_silent_but_new_approval_survives(board, monkeypatch
             assert "Approval B" in adapter.sent[0] and "Approval A" not in adapter.sent[0]
     else:
         assert adapter.sent == adapter.wakes == []
+
+
+def test_post_collect_unblock_and_claim_suppresses_stale_blocked_envelope(board):
+    """Post-collect blocked -> unblocked -> claimed/running suppresses stale blocked pings."""
+    tid, rid = claim(board)
+    subscribe(board, tid)
+    assert kb.block_task(board, tid, reason="Bridge guard", expected_run_id=rid)
+
+    adapter = Transport()
+    r = runner(adapter)
+    ds = collect(r)
+    assert len(ds) == 1
+    assert [ev.kind for ev in ds[0]["events"]] == ["blocked"]
+
+    assert kb.unblock_task(board, tid)
+    successor = kb.claim_task(board, tid, claimer="test:next")
+    assert successor is not None
+    assert successor.status == "running"
+    assert successor.current_run_id is not None
+
+    before = snapshot(board, tid)
+    asyncio.run(deliver(r, ds))
+    asyncio.run(deliver(r, collect(r)))
+    assert snapshot(board, tid) == before
+    assert adapter.sent == adapter.wakes == []
 
 
 def test_refresh_delivery_failure_rewinds_claimed_cursor(board, monkeypatch):

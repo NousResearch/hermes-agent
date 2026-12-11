@@ -23,7 +23,7 @@ async def summary_flow(tmp_path, monkeypatch, summary):
         claimed = kb.claim_task(conn, tid, claimer="test:builder")
         kbn.add_notify_sub(conn, task_id=tid, platform="telegram", chat_id="42", delivery_mode="notify+wake")
         assert kb.complete_task(conn, tid, summary=summary, expected_run_id=claimed.current_run_id)
-        event = [e for e in kb.list_events(conn, tid) if e.kind == "completed"][0]
+        event = next(e for e in kb.list_events(conn, tid) if e.kind == "completed")
         assert event.payload["summary"] == summary
     finally:
         conn.close()

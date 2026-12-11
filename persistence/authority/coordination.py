@@ -124,7 +124,7 @@ OBLIGATION_MAX_ATTEMPTS = 3
 OBLIGATION_STALE_AFTER_SECONDS = 24 * 60 * 60
 #: Delivered and abandoned obligations older than this are pruned.
 OBLIGATION_RETENTION_SECONDS = 7 * 24 * 60 * 60
-#: Rows the obligation prune keeps.
+#: Target row count for pruning settled obligations. Unfinished rows are never pruned for this cap.
 OBLIGATION_MAX_ROWS = 500
 #: The marker a claimed reconnect replay carries.
 OBLIGATION_RECONNECTED_MARKER = ("♻️ Recovered reply — the messaging platform reconnected after the original "
@@ -635,9 +635,24 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     # ── delivery obligations (gateway/delivery_ledger.py) ──
 
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None, owner: OwnerStamp, routing_metadata: Optional[str] = None) -> None:
-        """Insert or replace a ``pending`` row with 0 attempts, stamped to ``owner`` (``adapter_profile`` stripped, ``'default'`` when unset), then the retention prune in the same write."""
+    def record_delivery_obligation(
+        self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
+        thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
+        owner: OwnerStamp, routing_metadata: Optional[str] = None, preserve_existing: bool = False,
+        inbound_ids: Optional[list[str]] = None, output_payload: Optional[dict[str, Any]] = None,
+    ) -> bool:
+        """Atomically record a pending output and transfer its inbound members.
+
+        Returns whether a row was written. With ``preserve_existing``, an existing output retains
+        its content and delivery state. The retention prune runs within the same write.
+        """
         ...
+
+    def obligation_state(self, obligation_id: str) -> Optional[str]: ...
+    def inbound_transfer_state(self, session_key: str, inbound_id: str) -> Optional[str]: ...
+    def output_payload(self, obligation_id: str) -> Optional[dict[str, Any]]: ...
+    def record_component_receipt(self, obligation_id: str, component: Optional[int] = None, message_ids: Optional[list[str]] = None) -> None: ...
+    def resolve_reply_receipt(self, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], message_id: str) -> Optional[dict[str, Any]]: ...
 
     def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str, thread_id: Optional[str], content: str, since: float, adapter_profile: Optional[str] = None) -> None:
         """Insert-or-ignore an unowned ``attempting`` row unless a row with this session key and content was created at or after ``since``."""
@@ -647,8 +662,8 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """State ``attempting``, ``updated_at`` now, error cleared."""
         ...
 
-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
-        """State ``delivered``, ``updated_at`` now, error cleared."""
+    def mark_obligation_delivered(self, *, obligation_id: str, message_ids: Optional[list[str]] = None) -> None:
+        """Record the text receipt and settle the obligation once all components are complete."""
         ...
 
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:

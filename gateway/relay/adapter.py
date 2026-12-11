@@ -40,6 +40,7 @@ from gateway.relay.egress import (
 )
 from gateway.relay.inbound_admission import admit_relay_delivery, mark_configured_bot
 from gateway.relay.media import RelayMediaClient
+from gateway.relay.obligation_replay import RELAY_OBLIGATION_REPLAY
 from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC, datetime
 
@@ -1293,19 +1294,16 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
     ) -> SendResult:
         send_metadata = dict(metadata or {})
         explicit_platform = send_metadata.pop("_relay_logical_platform", None)
-        # Consumer-declared interim send (commentary, tail flush): NOT the turn-final,
-        # so it must never trigger seal-interception (sealing the live stream with
-        # interim text orphans the true final into a plain duplicate).
-        # Gateway-internal marker; strip before the wire.
+        replay = send_metadata.pop(RELAY_OBLIGATION_REPLAY, False)
         _interim = bool(send_metadata.pop("_interim_send", False))
-        # Seal-interception is checked BEFORE the explicit-platform branch: an open
-        # stream absorbs the turn-final whichever door it arrives through.
-        seal = await self._absorb_into_open_draft(chat_id, content, send_metadata, _interim)
-        if seal is not None:
-            return seal
+        # A live turn-final seals its stream even through the explicit-platform door.
+        if not replay:
+            seal = await self._absorb_into_open_draft(chat_id, content, send_metadata, _interim)
+            if seal is not None:
+                return seal
         if explicit_platform:
             return await self.send_for_platform(
-                explicit_platform, chat_id, content, reply_to=reply_to, metadata=send_metadata or None
+                explicit_platform, chat_id, content, reply_to=reply_to, metadata=send_metadata or None, replay=replay,
             )
         if self._transport is None:
             return SendResult(success=False, error="no transport")
@@ -1647,8 +1645,8 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
         _MediaNotDelivered keeps a failed local attachment distinct from that fallback.
         """
         media_metadata = dict(metadata or {})
-        # Cron knows the destination even before the inbound chat cache is warm.
         platform = media_metadata.pop("_relay_logical_platform", None)
+        replay = media_metadata.pop(RELAY_OBLIGATION_REPLAY, False)
         if platform and not self.fronts_platform(platform):
             return SendResult(success=False, error=f"relay does not front platform {platform}")
         if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op("send_media"):
@@ -1662,7 +1660,12 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             if not uploaded:
                 return _MediaNotDelivered(f"relay media upload failed: {why}")
             source_url = uploaded
-        effective_reply_to = self._prepare_slack_egress(chat_id, reply_to, media_metadata)
+        if replay:
+            self._stamp_slack_unfurl(platform, media_metadata)
+            effective_reply_to = reply_to
+        else:
+            effective_reply_to = self._prepare_slack_egress(chat_id, reply_to, media_metadata)
+            media_metadata = self._with_scope(chat_id, media_metadata, platform)
         action: dict[str, Any] = {
             "op": "send_media",
             "chat_id": chat_id,
@@ -1670,7 +1673,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             "source_url": source_url,
             "content": caption or "",
             "reply_to": effective_reply_to,
-            "metadata": self._with_scope(chat_id, media_metadata, platform),
+            "metadata": media_metadata,
         }
         if filename:
             action["filename"] = filename
@@ -1683,10 +1686,7 @@ class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePl
             logger.warning("relay send_media to %s unconfirmed (ack lost): %s", chat_id, result.get("error"))
             return SendResult(success=True, raw_response={"ambiguous": True, "error": result.get("error")})
         if not result.get("success"):
-            # An AUTHORIZATION refusal, surfaced by _gated_op. Returning None
-            # would hand the caller back to its fallback — a DIFFERENT op
-            # against the SAME destination the connector just refused. Report
-            # a failed lane instead, carrying the decline verbatim.
+            # Preserve authorization refusals so fallback cannot bypass the connector's decision.
             return SendResult(
                 success=False, error=decline_error(result), raw_response=result
             )

@@ -37,6 +37,7 @@ from session_rules.recovery import DANGLING_NOTICES
 from gateway.config import GatewayConfig, HomeChannel, Platform
 from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.shutdown_flush import record_durable_inbound_event, recover_durable_inbound_events
 from gateway.run import (
     _AGENT_PENDING_SENTINEL,
     _auto_continue_freshness_window,
@@ -910,6 +911,97 @@ async def test_post_drain_inbound_processes_instead_of_queueing(monkeypatch):
                         source=make_restart_source(chat_id="late-chat"))
     await runner._handle_message(late)
     assert runner._startup_restore_queue == []
+
+
+@pytest.mark.asyncio
+async def test_startup_replay_keeps_durable_input_across_second_restart(tmp_path, monkeypatch):
+    """Adapter admission is RAM-only; a crash before an outbound transfer replays the turn."""
+    from gateway import shutdown_flush
+
+    flush_dir = tmp_path / "pending_messages"
+    flush_dir.mkdir()
+    monkeypatch.setattr(shutdown_flush, "_get_inbound_dir", lambda: flush_dir)
+    inbound = MessageEvent(
+        text="do not lose this", message_type=MessageType.TEXT,
+        source=make_restart_source(chat_id="second-restart"), message_id="queued-1",
+    )
+    assert record_durable_inbound_event("agent:main:telegram:dm:second-restart", inbound)
+
+    first_runner, first_adapter = make_restart_runner()
+    assert first_runner._restore_durable_inbound_queue() == 1
+    first_adapter.handle_message = AsyncMock()
+    await first_runner._drain_startup_restore_queue()
+    first_adapter.handle_message.assert_awaited_once()
+    replayed = first_adapter.handle_message.await_args.args[0]
+    assert (replayed.text, replayed.message_id) == (inbound.text, inbound.message_id)
+    assert [event.text for event in recover_durable_inbound_events()] == ["do not lose this"]
+
+    second_runner, _ = make_restart_runner()
+    second_runner._queue_startup_restore_event(
+        MessageEvent(text="arrived this boot", message_type=MessageType.TEXT, source=inbound.source),
+    )
+    assert second_runner._restore_durable_inbound_queue() == 1
+    assert [event.text for event in second_runner._startup_restore_queue] == ["do not lose this", "arrived this boot"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("boundary", ["same-turn", "queued-followup", "newer-turn"])
+async def test_accepted_stream_does_not_recover_its_active_turn(tmp_path, monkeypatch, boundary):
+    from gateway import shutdown_flush
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+    from gateway.turn_context import TurnContext
+
+    class Crash(BaseException):
+        """The platform accepted the frame and the process exited before recording the final."""
+
+    flush_dir = tmp_path / "pending_messages"
+    flush_dir.mkdir()
+    monkeypatch.setattr(shutdown_flush, "_get_inbound_dir", lambda: flush_dir)
+    source = make_restart_source()
+    inbound = MessageEvent(text="request", source=source, message_id="queued")
+    runner, adapter = make_restart_runner()
+    runner.session_store = _make_store(tmp_path / "sessions")
+    runner._reply_is_private = lambda _event: False
+    session_key = runner.session_store.get_or_create_session(source).session_key
+    assert record_durable_inbound_event(session_key, inbound)
+    owner = MessageEvent(text="opener", source=source) if boundary == "queued-followup" else inbound
+    assert await runner._mark_durable_active_turn(owner, session_key)
+    turn = runner._session_state(session_key).turn
+    turn.event = owner
+    if owner is not inbound:
+        turn.follow_up_event = inbound
+
+    transport = AsyncMock(side_effect=Crash)
+    adapter.send = transport
+    job = TurnRunner(runner, TurnContext(
+        source=source, session_key=session_key, inbound_event=inbound,
+        _interrupt_depth=int(owner is not inbound),
+    ))
+    consumer = GatewayStreamConsumer(
+        adapter=adapter, chat_id=source.chat_id,
+        config=StreamConsumerConfig(edit_interval=0.0, buffer_threshold=1, cursor=""),
+        on_before_first_effect=job._mark_output_started,
+    )
+    consumer.on_delta("visible partial reply")
+    consumer.finish()
+    with pytest.raises(Crash):
+        await consumer.run()
+    transport.assert_awaited_once()
+
+    if boundary == "newer-turn":
+        assert runner.session_store.mark_turn_active(session_key)
+    runner.session_store.close_all_db_handles()
+    restarted, _ = make_restart_runner()
+    restarted.session_store = _make_store(tmp_path / "sessions")
+    new_turn = boundary == "newer-turn"
+    assert await restarted._recover_unclean_sessions() == (int(new_turn), 0)
+    recovered = restarted.session_store.lookup_by_session_key(session_key)
+    assert recovered.active_turn_token is None
+    assert recovered.resume_pending is new_turn
+    assert restarted._restore_durable_inbound_queue() == 0
+    assert len(list(flush_dir.glob("indeterminate-inbound-*.json"))) == 1
+    restarted.session_store.close_all_db_handles()
 
 
 # ---------------------------------------------------------------------------

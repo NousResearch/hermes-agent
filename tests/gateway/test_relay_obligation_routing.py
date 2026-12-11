@@ -53,8 +53,8 @@ class RoutedConnector(StubConnector):
         return await super().send_outbound(action, platform=platform)
 
 
-def relay(connector_type=RoutedConnector):
-    descriptor = make_desc(platform="slack")
+def relay(connector_type=RoutedConnector, **descriptor_options):
+    descriptor = make_desc(platform="slack", **descriptor_options)
     connector = connector_type(descriptor)
     adapter = RelayAdapter(
         PlatformConfig(), descriptor, cast(RelayTransport, connector)
@@ -200,6 +200,51 @@ async def test_replay_does_not_borrow_live_cache_identity(routing):
     assert adapter._open_draft_by_chat == {"C1:new-turn": 123}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text_complete", [False, True])
+async def test_component_replay_uses_saved_relay_route_and_receipts(tmp_path, text_complete):
+    document = tmp_path / "artifact.txt"
+    document.write_text("deliverable", encoding="utf-8")
+    routing = {"scope_id": ROUTING["scope_id"]}
+    session_key = "agent:main:slack:channel:C1"
+    dl.record_obligation(
+        obligation_id="components", session_key=session_key, platform="slack",
+        chat_id="C1", thread_id="171.001", content="answer", routing_metadata=routing,
+        output_payload={
+            "version": 1, "text_complete": text_complete,
+            "metadata": {"thread_id": "171.001", "user_id": "stale-user"},
+            "reply_to": "171.001", "session_key": session_key,
+            "attachments": [{"media_files": [[str(document), False]], "force_document": True}],
+        },
+    )
+    if text_complete:
+        dl.mark_delivered("components", ["text-already-landed"])
+    _orphan("components")
+    adapter, connector = relay(supported_ops=("send", "send_media"))
+    connector.expected_routing = routing
+    adapter._dm_user_by_chat["C1"] = "another-user"
+    adapter._profile_by_chat["C1"] = "another-profile"
+    adapter._platform_by_chat["C1"] = "telegram"
+    adapter._open_draft_by_chat["C1:new-turn"] = 123
+    adapter._media_client = SimpleNamespace(
+        upload_with_error=AsyncMock(return_value=("https://media.invalid/artifact.txt", None)),
+    )
+    runner = replay_runner(adapter)
+
+    assert await runner._redeliver_pending_obligations() == 1
+    assert [action["op"] for action in connector.sent] == (
+        ["send_media"] if text_complete else ["send", "send_media"]
+    )
+    assert set(connector.sent_platforms) == {"slack"}
+    assert all(action["metadata"] == {**routing, "thread_id": "171.001"} for action in connector.sent)
+    assert adapter._open_draft_by_chat == {"C1:new-turn": 123}
+    text_receipt = "text-already-landed" if text_complete else "m1"
+    for message_id in (text_receipt, "md1"):
+        receipt = dl.resolve_reply_receipt(session_key, "slack", "C1", "171.001", message_id)
+        assert receipt == {"obligation_id": "components", "delivery_state": "delivered", "inbound_ids": []}
+    assert await runner._redeliver_pending_obligations() == 0
+
+
 def test_ledger_snapshot_excludes_unrelated_metadata():
     _record(
         routing_metadata={
@@ -327,11 +372,11 @@ async def test_a_failed_delivery_record_is_retried_without_sending_the_reply_aga
     runner = replay_runner(adapter)
     record, writes = dl.mark_delivered, []
 
-    def busy_once(obligation_id):
-        writes.append(obligation_id)
+    def busy_once(obligation_id, message_ids):
+        writes.append((obligation_id, message_ids))
         if len(writes) == 1:
             raise sqlite3.OperationalError("database is locked")
-        return record(obligation_id)
+        return record(obligation_id, message_ids)
 
     monkeypatch.setattr(dl, "mark_delivered", busy_once)
     monkeypatch.setattr("gateway.relay.obligation_replay.SETTLE_RETRY_DELAYS", (0.001, 0.001), raising=False)
@@ -339,7 +384,7 @@ async def test_a_failed_delivery_record_is_retried_without_sending_the_reply_aga
     assert await runner._redeliver_pending_obligations() == 1
 
     assert _row("ob-1")["state"] == "delivered"
-    assert len(writes) == 2
+    assert writes == [("ob-1", ["m1"]), ("ob-1", ["m1"])]
     assert [frame["op"] for frame in connector.sent] == ["send"]
 
 

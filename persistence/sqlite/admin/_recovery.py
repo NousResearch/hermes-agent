@@ -38,6 +38,8 @@ _TOPIC_TABLES = ("telegram_dm_topic_mode", "telegram_dm_topic_bindings")
 # don't silently vanish from a "complete" salvage. Register new lazy tables HERE, not as ``if table ==``.
 _AUXILIARY_TABLE_SCHEMAS: dict[str, Callable[[sqlite3.Connection], None]] = {
     "delivery_obligations": _ensure_obligations_table,
+    "delivery_input_links": _ensure_obligations_table,
+    "delivery_receipts": _ensure_obligations_table,
 }
 _AUXILIARY_TABLES = tuple(_AUXILIARY_TABLE_SCHEMAS)
 # Salvage is a transcript output, not a runnable clone of accepted work. Copying

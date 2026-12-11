@@ -20,12 +20,11 @@ from pathlib import Path
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.delivery import looks_like_telegram_private_chat_id, prime_revived_egress
-from gateway.inbound_reply_context import record_replayed_cron, recording_cron_delivery
+from gateway.durable_transfer import redeliver_durable_obligation
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.relay.obligation_replay import (
-    record_delivered, relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending,
-    resolve_obligation_adapter, send_relay_obligation,
+    relay_fronted_platforms, relay_obligation_adapter, relay_refused_before_sending, resolve_obligation_adapter,
 )
 from gateway.session import SessionSource, build_session_key
 from gateway.telegram_identity import conversation_key
@@ -171,6 +170,20 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
                 _claim_ts is None or _pre_state.turn.started_ts == _claim_ts
             ):
                 self._release_running_agent_state(session_key)
+
+    def _restore_durable_inbound_queue(self) -> int:
+        """Queue persisted inbound obligations without acknowledging their durable ownership."""
+        try:
+            from gateway.shutdown_flush import recover_durable_inbound_events
+            events = recover_durable_inbound_events(runner=self)
+        except Exception:
+            logger.exception("Could not restore durable inbound queue")
+            return 0
+        if events:
+            # These inputs were accepted before any live input queued during this boot.
+            self._startup_restore_queue = [*events, *(getattr(self, "_startup_restore_queue", None) or [])]
+            logger.info("Restored %d durable inbound message(s) into startup queue", len(events))
+        return len(events)
 
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
         queue = getattr(self, "_startup_restore_queue", None)
@@ -495,25 +508,19 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
-            metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
             if row.get("held_since"):
                 row["last_error"] = None  # dispatched: a cancelled send may have landed, so it is not held again
             try:
-                relay = getattr(adapter, "platform", None) is Platform.RELAY and row["platform"] != "relay"
-                send = (send_relay_obligation(self, adapter, row, content, metadata) if relay else
-                        adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata))
-                if (row.get("session_key") or "").startswith("cron:"):
-                    send = recording_cron_delivery(send, partial(record_replayed_cron, row))
-                result = await send
-                if relay and result is None:
-                    continue  # deferred before sending; the claim's attempt was refunded
+                result = await redeliver_durable_obligation(self, adapter, row, content)
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None
+            else:
+                if result is None or result is False:
+                    continue  # deferred before sending or settled by component replay
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 error = str(getattr(result, "error", "") or "send failed")
                 if result is not None and getattr(result, "success", False):
-                    await record_delivered(row["obligation_id"])
                     redelivered += 1
                     logger.info(
                         "Redelivered recovered final response to %s:%s (obligation %s, attempt %d)",
@@ -715,8 +722,13 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
         the old 120 s recency sweep re-answered every recently active chat. Returns (resumed,
         ledgered)."""
         from gateway.session_lifecycle import crash_turn_max_age
+        from gateway.shutdown_flush import durable_output_started_turns
         resumed = ledgered = 0
         max_age = crash_turn_max_age()
+        # A streamed durable turn may have reached a chat without a final ledger row.
+        # Retire its exact marker before either crash-left replies or auto-resume can act.
+        for key, token in await asyncio.to_thread(durable_output_started_turns):
+            await self.async_session_store.clear_turn_active(key, token)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         with _log_suppressed(logging.WARNING, "Crash-left reply recovery on startup failed: %s"):
             ledgered = await self._ledger_crash_left_replies(max_age)
         with _log_suppressed(logging.WARNING, "Crash-left strike counting on startup failed: %s"):
@@ -1564,6 +1576,7 @@ class GatewayStartupMixin(GatewayStartupWarmupMixin):
             recover_gateway_pending(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
+        self._restore_durable_inbound_queue()
         self._schedule_resume_pending_sessions()
         await self._finish_startup_restore()
         from gateway.run_runtime import recover_gateway_native_sessions

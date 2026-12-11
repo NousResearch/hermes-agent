@@ -130,6 +130,28 @@ class TestReinjectPrunedSkillMarkers:
         full = SUMMARY_PREFIX + "\n\n" + body
         assert ContextCompressor.classify_summary_content(full) == "standalone"
 
+    def test_existing_heading_merges_without_duplicate(self):
+        """The summarizer echoes the '## Pruned Skills' section of the PREVIOUS summary and
+        may drop markers from it. Missing markers must merge into the existing section
+        instead of appending a second heading — observed 2026-12-11: 9/161 stored summaries
+        carried the heading twice (summarizer-formatted section + code-appended section)."""
+        marker_alpha = _skill_pruned_marker("alpha")
+        summary = f"## Goal\nwork\n\n## Pruned Skills\n\n{marker_alpha}\n"
+        out = _reinject_pruned_skill_markers(summary, ["alpha", "beta"])
+        assert out.count("## Pruned Skills") == 1
+        assert out.count(marker_alpha) == 1
+        assert out.count(_skill_pruned_marker("beta")) == 1
+        # the merged marker stays inside the section, ahead of the surviving one
+        assert out.index(_skill_pruned_marker("beta")) < out.index(marker_alpha)
+
+    def test_existing_heading_as_last_line_still_gets_marker(self):
+        """Heading present but the final line (no trailing newline): the merged marker still
+        lands below it and the heading is not duplicated."""
+        summary = "## Goal\nwork\n\n## Pruned Skills"
+        out = _reinject_pruned_skill_markers(summary, ["pdf"])
+        assert out.count("## Pruned Skills") == 1
+        assert _skill_pruned_marker("pdf") in out
+
 class TestProtectedSkillPrune:
     """Phase-1 prune must not demote a just-loaded skill (#32106)."""
 

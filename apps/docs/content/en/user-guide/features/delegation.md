@@ -300,16 +300,28 @@ delegation:
 
 Resolution order: `delegation.base_url` (direct endpoint) takes precedence unless `delegation.provider` is a native-SDK provider (`bedrock`, `vertex`, `google`, `google-genai`), then `delegation.provider` (full credential bundle resolved via the runtime provider system), and when neither is set children inherit the parent's provider and credentials; `delegation.model` applies in all cases, and when it is empty children inherit the parent's model, except that a `delegation.provider` with its own default model supplies that one. Setting `delegation.provider` alongside `delegation.base_url` keeps the explicit endpoint but carries that provider's request overrides into the child. An explicit `delegation.request_overrides` dict is honored on every branch and merges over those runtime-derived values (see [Configuration](#configuration) below).
 
-The `delegation.*` pin is the default for every child. To use a different model for particular subagents, ask for it (next section).
+The `delegation.*` pin is the starting route for every child on the default backend. Whether a task can override it depends on the policy below.
 
-### Per-task model on request
+### Per-task model routing
+
+Set `delegation.task_model_override` in `config.yaml` to control who can change a task's model, provider or reasoning level:
+
+| Mode | Behavior |
+|---|---|
+| `on_request` (default) | Prefer the configured route. The agent is instructed to override it only when you or an active workflow asks for a different route or asks the agent to choose one. |
+| `agent` | Still prefer the configured route, but let the agent pick a different model, provider or reasoning level when the task benefits from it, even without a specific routing request. |
+| `locked` | Hide the override fields and reject tasks that submit overrides, even when requested by the user or workflow. Tasks without overrides still use their normal route. |
+
+Existing `true` and `false` values still work as `on_request` and `locked` respectively. An unrecognized mode locks overrides. Start a new session after changing the mode so the model gets the matching tool description. `on_request` is model guidance, not a runtime authorization check: the tool receives the chosen fields, not proof of who requested them. Use `locked` when you need enforcement.
+
+To pin new `delegate_task` children to a single configured route, use the `default` backend with `locked`, set `delegation.model`, `delegation.provider` and (optionally) `delegation.reasoning_effort`, and omit the fallback chain or set `delegation.fallback_providers: []`. This policy does not disable named routes from a strategy plugin or change the route of a child already running.
 
 Tell the agent which model, provider or reasoning level a subagent should use and it sets them on that task:
 
 > "Use Haiku 5.5 with light reasoning for the subagents."
 > "Run the review subagent on gpt-6-luna via openai-codex, minimal reasoning."
 
-`delegate_task` tasks take three optional fields for this. The agent is told to set them only when you ask:
+When overrides are allowed, `delegate_task` takes three optional fields. Omitted fields fall back to the task's existing route:
 
 | Field | Accepts |
 |---|---|
@@ -320,8 +332,6 @@ Tell the agent which model, provider or reasoning level a subagent should use an
 Resolution uses the `/model` engine against the task's route (the `delegation.*` pin, else the parent's), with that provider's own credentials. An override applies to that task only and works on any `delegation.backend` except routes that run as another Hermes profile, where the profile's config decides the model. A model that cannot be resolved, or an unknown reasoning level, refuses that task alone with the reason; its siblings still run.
 
 What each subagent runs on is shown wherever subagents are listed: the live dock above the composer (`claude-haiku-5-5 · low`), the Ctrl+T monitor and `/agents` (`claude-haiku-5-5 · anthropic · low`), the TUI agents overlay, and the completion block the agent receives (`model=…` per task). Each result entry carries `route` with the requested values and the actual `provider`, `model` and `reasoning_effort`.
-
-Set `delegation.task_model_override: false` to turn this off. The fields are then left out of the tool schema and a task that still sends them is refused.
 
 For a fixed menu of models the agent picks from on its own, use a delegation strategy plugin (below). The [kanban board](kanban.md#per-task-model-override) also has a per-task model override.
 

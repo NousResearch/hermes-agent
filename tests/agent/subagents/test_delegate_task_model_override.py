@@ -8,6 +8,8 @@ import json
 import threading
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from hermes_cli.model_switch import ModelSwitchResult
 
 
@@ -77,9 +79,10 @@ def test_model_and_light_effort_reach_the_child_and_the_sibling_keeps_the_defaul
     assert plain["model"] == "claude-sonnet-5-5" and plain["reasoning_config"] == {"enabled": True, "effort": "medium"}
 
 
-def test_provider_override_builds_the_child_on_that_providers_endpoint():
+@pytest.mark.parametrize("policy", ["on_request", "agent"])
+def test_provider_override_builds_the_child_on_that_providers_endpoint(policy):
     _, (child,), _, switch = _spawn([{"goal": "check the api docs", "model": "gpt-5.4-mini",
-                                      "provider": "openrouter"}])
+                                      "provider": "openrouter"}], cfg={"task_model_override": policy})
     assert child["provider"] == "openrouter" and child["model"] == "openai/gpt-5.4-mini"
     assert child["base_url"] == "https://openrouter.ai/api/v1" and child["api_key"] == "or-key"
     assert child["api_mode"] == "chat_completions"
@@ -123,14 +126,41 @@ def test_disabled_by_config_refuses_and_drops_the_schema_fields():
     assert not {"model", "provider", "reasoning_effort"} & props.keys()
 
 
-def test_schema_offers_the_fields_and_says_to_use_them_only_on_request():
-    with patch("agent.subagents.config._load_config", return_value={}):
-        from tools.delegate_task_tool import _build_dynamic_schema_overrides
-        schema = _build_dynamic_schema_overrides()
+@pytest.mark.parametrize(("setting", "guidance"), [
+    ("", "user or active workflow"),
+    ("  task_model_override: on_request\n", "user or active workflow"),
+    ("  task_model_override: true\n", "user or active workflow"),
+    ("  task_model_override: agent\n", "choose a route for a task"),
+    ("  task_model_override: locked\n", None),
+    ("  task_model_override: false\n", None),
+    ("  task_model_override: typo\n", None),
+])
+def test_configured_policy_shapes_the_tool_and_preserves_the_default_route(setting, guidance):
+    from agent.subagents.config import _load_config
+    from agent.subagents.routes import resolve_task_routes
+    from hermes_constants import get_hermes_home
+    from tools.delegate_task_tool import _build_dynamic_schema_overrides
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "delegation:\n  model: claude-haiku-5-5\n  reasoning_effort: low\n" + setting, encoding="utf-8",
+    )
+    schema = _build_dynamic_schema_overrides()
     props = schema["parameters"]["properties"]["tasks"]["items"]["properties"]
-    assert {"model", "provider", "reasoning_effort"} <= props.keys()
-    assert "ONLY when the user" in props["model"]["description"]
-    assert "never pick one unasked" in schema["description"]
+    fields = {"model", "provider", "reasoning_effort"}
+    (plain, override), err = resolve_task_routes([
+        {"goal": "summarise the changelog"},
+        {"goal": "review the release notes", "reasoning_effort": "high"},
+    ], _load_config(), _parent())
+    assert err is None and plain.error is None
+    assert plain.creds["model"] == "claude-haiku-5-5" and plain.reasoning_effort == "low"
+    if guidance is None:
+        assert not fields & props.keys()
+        assert override.error is not None and "task_model_override" in override.error
+    else:
+        assert fields <= props.keys()
+        assert guidance in schema["description"]
+        assert override.error is None
+        assert override.creds["model"] == "claude-haiku-5-5" and override.reasoning_effort == "high"
 
 
 def test_overridden_route_reports_what_was_requested_and_rides_the_resume_request():

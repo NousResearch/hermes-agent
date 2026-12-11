@@ -1,13 +1,13 @@
 """Per-task model override for ``delegate_task``: ``tasks[i].model`` / ``provider`` / ``reasoning_effort``.
 
-When the user asks for a specific subagent model ("use Haiku 5.5 light for the subagents"), the parent model sets
-these fields on the task. They are resolved by the same engine ``/model`` uses (``hermes_cli.model_switch.
+When a per-task override is permitted, the parent model sets these fields on the task.
+They are resolved by the same engine ``/model`` uses (``hermes_cli.model_switch.
 switch_model``): aliases (``haiku``, ``sonnet``), ``vendor/model`` slugs, ``--provider`` style pins, the provider's
 own credentials and model validation. The result replaces the task's route credentials, so the override applies
 on top of whatever the active delegation backend (``delegation.*`` config, a plugin backend) chose.
 
-Disabled with ``delegation.task_model_override: false`` (the schema then omits the fields and a task carrying them
-is refused).
+``delegation.task_model_override`` controls whether the parent follows routing instructions (``on_request``),
+may choose a route itself (``agent``), or cannot override the configured route (``locked``).
 """
 
 from __future__ import annotations
@@ -15,9 +15,11 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import replace
+from enum import StrEnum
 from typing import Any, Mapping, Optional
 
 from agent.delegation_provider import DelegationRouteError
+from utils import TRUTHY_STRINGS
 
 logger = logging.getLogger("agent.subagents.spawn")  # log-record parity with the origin module
 
@@ -35,13 +37,26 @@ _EFFORT_SYNONYMS = {
 }
 
 
-def task_model_override_enabled(config: Optional[Mapping[str, Any]] = None) -> bool:
-    """``delegation.task_model_override`` (default True)."""
-    from utils import is_truthy_value
-    if config is None:
-        from agent.subagents.config import _load_config
-        config = _load_config()
-    return is_truthy_value(config.get("task_model_override", True), default=True)
+class TaskModelPolicy(StrEnum):
+    ON_REQUEST = "on_request"
+    AGENT = "agent"
+    LOCKED = "locked"
+
+
+def task_model_policy(config: Mapping[str, Any]) -> TaskModelPolicy:
+    """Read the policy, honoring legacy booleans and locking on unknown values."""
+    raw = config.get("task_model_override")
+    if raw is None or raw is True or (type(raw) is int and raw == 1):
+        return TaskModelPolicy.ON_REQUEST
+    if isinstance(raw, str):
+        word = raw.strip().lower()
+        if word in TRUTHY_STRINGS:
+            return TaskModelPolicy.ON_REQUEST
+        try:
+            return TaskModelPolicy(word)
+        except ValueError:
+            return TaskModelPolicy.LOCKED
+    return TaskModelPolicy.LOCKED
 
 
 def normalize_effort(raw: Any) -> Optional[str]:
@@ -198,16 +213,16 @@ def _resolve_creds(request: Mapping[str, str], route: Any, parent_agent: Any) ->
 
 
 def apply_task_model_override(route: Any, task: Mapping[str, Any], parent_agent: Any, index: int,
-                              cache: dict[str, Any], config: Optional[Mapping[str, Any]] = None) -> Any:
+                              cache: dict[str, Any], config: Mapping[str, Any]) -> Any:
     """``route`` with the task's ``model`` / ``provider`` / ``reasoning_effort`` applied (unchanged when the task
     sets none). A refusal comes back as a route with ``error`` set, so only this task is refused."""
     request = task_override_request(task)
     if not request or getattr(route, "error", None):
         return route
     try:
-        if not task_model_override_enabled(config):
+        if task_model_policy(config) is TaskModelPolicy.LOCKED:
             raise DelegationRouteError(
-                "per-task model/provider/reasoning_effort is disabled (delegation.task_model_override: false). "
+                "per-task model/provider/reasoning_effort is locked by delegation.task_model_override. "
                 "Resend the task without them.")
         effort = normalize_effort(request.get("reasoning_effort")) if "reasoning_effort" in request else None
         creds = route.creds

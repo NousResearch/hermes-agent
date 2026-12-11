@@ -18,6 +18,15 @@ def test_the_engine_select_lists_the_built_in_compressor_then_each_discovered_en
     assert _schema_with_dynamic_provider_options()["context.engine"]["options"] == ["compressor", "probe-engine"]
 
 
+def test_a_user_engine_turned_off_in_plugins_disabled_is_not_offered():
+    # load_context_engine refuses a parked user engine even when context.engine names it.
+    _install_user_engine("probe-engine")
+    _install_user_engine("parked-engine")
+    save_config({"plugins": {"disabled": ["parked-engine"]}})
+
+    assert _schema_with_dynamic_provider_options()["context.engine"]["options"] == ["compressor", "probe-engine"]
+
+
 def test_an_engine_whose_plugin_is_gone_still_shows_as_the_current_choice():
     save_config({"context": {"engine": "removed-engine"}})
 

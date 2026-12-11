@@ -94,10 +94,10 @@ jobs:
         with:
           python-version: "3.13"
 
+      # The action bounds a stalled download (2 min per cache segment) and discards a torn
+      # extraction itself; a step timeout would kill it before that cleanup.
       - name: Restore native dependency candidates
         id: native-cache
-        timeout-minutes: 12
-        continue-on-error: true
         uses: ./.github/actions/desktop-build-cache
         with:
           phase: restore
@@ -114,10 +114,7 @@ jobs:
           PAYLOAD_WORK: ${{ runner.temp }}/payload-job
           PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs
           PYTHONUTF8: '1'
-          CACHE_RESTORE_OUTCOME: ${{ steps.native-cache.outcome }}
         run: |
-          # A restore killed by its timeout may have left torn files: prepare cold.
-          if [ "$CACHE_RESTORE_OUTCOME" = failure ]; then rm -rf "$PAYLOAD_CACHE"; fi
           if [ "$RUNNER_OS" = Windows ]; then bootstrap=python; else bootstrap=python3; fi
           "$bootstrap" -S -B scripts/bundles/native_build.py --prepare-only \
             --source "$GITHUB_WORKSPACE" --work "$PAYLOAD_WORK" --cache "$PAYLOAD_CACHE" \

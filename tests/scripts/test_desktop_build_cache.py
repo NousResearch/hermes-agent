@@ -438,6 +438,13 @@ def test_prepare_save_skips_exact_hit_that_built_nothing_and_prunes_stale_runtim
     (cache / "pnpm/store/index").mkdir(parents=True)
     (cache / "pnpm/store/index/meta.json").write_text("{}", encoding="utf-8")
     os.utime(built / "obstore-0.11.1-cp314-cp314-win_arm64.whl", (1, 1))
+    # The checkout's editable build is rebuilt by every preparation, and unpacked sources and
+    # build scratch sit beside wheels: none of them is a compiled dependency.
+    editable = runtime / active / "sdists-v10/editable/0f1e2d/hermes_agent-1.0.0-py3-none-any.whl"
+    editable.parent.mkdir(parents=True)
+    editable.write_bytes(b"this build's editable wheel")
+    (built / "src").mkdir()
+    (built / "src/setup.py").write_text("scratch", encoding="utf-8")
     unchanged = prepare_save(cache, work, input_prefix=prefix)
     assert unchanged == {"needs_save": False, "pruned": 0, "reason": "exact-input-hit-built-nothing"}
 

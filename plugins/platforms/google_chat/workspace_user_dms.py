@@ -21,6 +21,8 @@ import logging
 import re
 from typing import Any, Optional
 
+from gateway.platforms.helpers import hash_for_log
+
 from .workspace_events import SubscriptionKeeper, catch_up, state_path
 
 logger = logging.getLogger("gateway.platforms.google_chat")
@@ -107,11 +109,13 @@ class DirectMessages:
         return None
 
     async def _run(self) -> None:
+        wake = self._wake
+        assert wake is not None, "start() sets the wake event before the task runs"
         last_err: Optional[str] = None
         while not self._adapter._shutting_down:
-            self._wake.clear()
+            wake.clear()
             with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(self._wake.wait(), timeout=self.INTERVAL)
+                await asyncio.wait_for(wake.wait(), timeout=self.INTERVAL)
             err = await self._pass(last_err)
             if last_err is not None and err is None:
                 logger.info("[GoogleChat] answer_dms: DM discovery recovered")
@@ -140,6 +144,8 @@ class DirectMessages:
 
     def _drop(self, space: str) -> None:
         from . import adapter as gc
+        if self.keeper is None:  # upkeep makes it before any DM is known
+            return
         try:
             self.keeper.drop(space)
         except gc.HttpError as exc:  # it expires on its own; nothing is admitted from that space meanwhile
@@ -152,13 +158,14 @@ class DirectMessages:
             return
         self._reported[space] = state
         if info["joined"]:
-            logger.info("[GoogleChat] answer_dms: answering %s in %s as %s", info["email"], space,
-                        self._user.settings.email)
+            logger.info("[GoogleChat] answer_dms: answering %s in %s as %s", hash_for_log(info["email"]), space,
+                        hash_for_log(self._user.settings.email))
         else:
             logger.warning("[GoogleChat] answer_dms: the DM %s from %s is still an invitation to %s, and the API "
                            "cannot accept it: sign in as that user and open it once, or turn on automatic "
                            "acceptance of invitations between users (Admin console: Google Chat → Chat "
-                           "invitations); rechecking every %ds", space, info["email"], self._user.settings.email,
+                           "invitations); rechecking every %ds", space, hash_for_log(info["email"]),
+                           hash_for_log(self._user.settings.email),
                            int(self.INTERVAL))
 
     def _member_id(self, chat: Any, space: str, email: str) -> Optional[str]:
@@ -221,12 +228,12 @@ class DirectMessages:
         space = {**(m.get("space") or {}), "name": space_name, "spaceType": "DIRECT_MESSAGE"}
         msg = {**m, "space": space, "argumentText": text,
                "sender": {**sender, "email": email, "displayName": sender.get("displayName") or email}}
-        logger.info("[GoogleChat] answer_dms: admitted %s from %s (%d chars)", name, email, len(text))
+        logger.info("[GoogleChat] answer_dms: admitted %s from %s (%d chars)", name, sender_id, len(text))
         return msg, {"space": space, "message": msg}
 
     def refused(self, chat_id: str) -> None:
         """A send as the user was refused (403): left the DM? Recheck soon."""
         logger.warning("[GoogleChat] answer_dms: sending as %s was refused in %s (403); rechecking the DM",
-                       self._user.settings.email, chat_id)
+                       hash_for_log(self._user.settings.email), chat_id)
         self.wake()
 

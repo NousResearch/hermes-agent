@@ -1229,8 +1229,8 @@ class GoogleChatAdapter(BasePlatformAdapter):
                         last_result = await self._create_message(chat_id, body)
                 except HttpError as exc:
                     status = _http_status(exc)
-                    if status == 403 and self._owned_by_workspace_user(chat_id):
-                        self._workspace_user.dms.refused(chat_id)  # one DM, not the whole adapter
+                    if status == 403 and (dm_user := self._dm_user(chat_id)) is not None:
+                        dm_user.dms.refused(chat_id)  # one DM, not the whole adapter
                         return SendResult(success=False, error=_redact_sensitive(str(exc)))
                     if status == 403:
                         self._set_fatal_error(
@@ -1263,7 +1263,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
             self.resume_typing_for_chat(chat_id)
 
     async def send_card(self, chat_id: str, card: dict[str, Any], metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        if self._owned_by_workspace_user(chat_id):  # users cannot post cards
+        if self._dm_user(chat_id) is not None:  # users cannot post cards
             from .workspace_user_dms import card_text
             return await self.send(chat_id, card_text(card), metadata=metadata)
         body: dict[str, Any] = {"cardsV2": [card]}
@@ -1284,7 +1284,7 @@ class GoogleChatAdapter(BasePlatformAdapter):
         self, chat_id: str, question: str, choices: Optional[list], clarify_id: str, session_key: str,
         metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
-        if not choices or self._owned_by_workspace_user(chat_id):  # a user DM gets the numbered text form
+        if not choices or self._dm_user(chat_id) is not None:  # a user DM gets the numbered text form
             return await super().send_clarify(chat_id, question, choices, clarify_id, session_key, metadata)
 
         def _button(text: str, choice: str) -> dict[str, Any]:
@@ -1399,15 +1399,16 @@ class GoogleChatAdapter(BasePlatformAdapter):
         client is not thread-safe across ``asyncio.to_thread`` workers."""
         return AuthorizedHttp(self._credentials, http=httplib2.Http(timeout=30))
 
-    def _owned_by_workspace_user(self, name: Optional[str]) -> bool:
-        """True in a person-to-person DM the Workspace user answers as itself (``answer_dms``)."""
-        return self._workspace_user is not None and self._workspace_user.owns(name)
+    def _dm_user(self, name: Optional[str]) -> Optional[WorkspaceUser]:
+        """The Workspace user in a person-to-person DM it answers as itself (``answer_dms``), else None."""
+        user = self._workspace_user
+        return user if user is not None and user.owns(name) else None
 
     def _chat_for(self, name: Optional[str]) -> tuple[Any, Callable[[], Any]]:
         """(Chat client, per-call http factory) for a space / message / attachment ``name``: the
         delegated Workspace user in its DMs (an app cannot join those), the app everywhere else."""
-        if self._owned_by_workspace_user(name):
-            return self._workspace_user.chat(), self._workspace_user.http
+        if (user := self._dm_user(name)) is not None:
+            return user.chat(), user.http
         return self._chat_api, self._new_authed_http
 
     def _chat_call(self, name: Optional[str], build: Callable[[Any], Any]) -> Any:
@@ -1677,9 +1678,9 @@ class GoogleChatAdapter(BasePlatformAdapter):
             return SendResult(success=False, error=f"file not found: {path}")
         filename = override_filename or os.path.basename(path) or "upload.bin"
         mime = mime_hint or "application/octet-stream"
-        if self._owned_by_workspace_user(chat_id):  # the user uploads as itself: no /setup-files needed
-            chat_api, identity = await asyncio.to_thread(self._workspace_user.chat), "__workspace_user__"
-            exec_kwargs: dict[str, Any] = {"http": self._workspace_user.http()}
+        if (user := self._dm_user(chat_id)) is not None:  # the user uploads as itself: no /setup-files needed
+            chat_api, identity = await asyncio.to_thread(user.chat), "__workspace_user__"
+            exec_kwargs: dict[str, Any] = {"http": user.http()}
         else:
             chat_api, identity = await self._acquire_user_chat_api(self._last_sender_by_chat.get(chat_id))
             exec_kwargs = {}

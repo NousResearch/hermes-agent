@@ -1,0 +1,187 @@
+Round 3 research matrix — partial specification coverage; no repository refresh.
+<golden>/lineages3
+
+33 seeded plus 33 empty-root lineages. All 1,122 stages individually unpacked and re-dumped with the release interpreter. Both independent standalone repository dump paths matched all 1,122 archives without invoking the importer. 63 same-input replay outputs independently unpacked and re-dumped. Hash/lineage checks passed. No final instability. 219 SQLite table declaration fingerprints.
+{'stages': 1122, 'replays': 63, 'lineages': 66, 'fresh_lineages': 33, 'distinct_pairs': 32, 'transitions': 1056, 'canonical_pass_histogram': {'2': 1078, '3': 44}, 'last_publication_epoch': 1797027238.3623693, 'validation_seconds': 1.9}
+{'rich': {'stages': 561, 'tar': 1394913280, 'snapshots': 253630128}, 'fresh': {'stages': 561, 'tar': 316702720, 'snapshots': 38890128}, 'replay': {'stages': 63, 'tar': 141096960, 'snapshots': 25347977}}
+Last artifact published 1491.0 s after original kickoff; final corrected sweep including retry/replays: 1030.5 s. Stage pass histogram: {'2': 1078, '3': 44}. Full-set/chain verification: `VERIFIED.json`; source commits, locks and interpreters: `ENVIRONMENTS.md`.
+
+Seeds: config comments, BOM/CRLF, loose backup, retired config defaults and MoA, legacy dotenv/Relay, SOUL, single user skill/sync manifest, checkpoint legacy directory, fake extension-only model move, achievements, custom credential pool, fake MCP files, pairing, session/message/refusal lineage, Telegram routes/mirror, intent, ledger, boards, rooms, projects schema, local metric, response bodies, verification, cron history/notes, contradictory markers, missing route origin and recent UI preferences/connection/token records. Duplicate YAML is a separate rejected trial. Inputs, limits and commands: ../builder/ROUND3.md.
+
+Pass counts: exercised / planned, failed counted separately. No floor target; floor plan derived from 0.20.1.
+0.20.0: 26/36; 0 failed
+0.20.1: 27/37; 0 failed
+0.20.2: 27/38; 0 failed
+0.20.3: 27/39; 0 failed
+0.20.4: 31/43; 0 failed
+0.20.5: 31/43; 0 failed
+0.20.6: 32/46; 0 failed
+0.21.0: 38/53; 0 failed
+0.21.1: 38/56; 0 failed
+0.21.2: 40/60; 0 failed
+0.21.3: 40/61; 0 failed
+0.21.4: 42/64; 1 failed
+0.21.5: 44/67; 0 failed
+0.21.6: 43/70; 0 failed
+0.21.7: 43/69; 0 failed
+0.22.0: 43/69; 0 failed
+0.22.2: 43/69; 0 failed
+0.22.1: 45/72; 0 failed
+0.22.3: 45/72; 0 failed
+0.22.4: 45/72; 0 failed
+0.22.5: 45/71; 0 failed
+0.22.6: 45/72; 0 failed
+0.22.7: 45/72; 0 failed
+0.23.0: 45/72; 0 failed
+0.23.1: 46/73; 0 failed
+0.23.2: 47/76; 0 failed
+0.23.3: 47/76; 0 failed
+0.23.4: 47/76; 0 failed
+0.23.5: 47/76; 0 failed
+0.23.6: 47/76; 0 failed
+1.0.0: 47/77; 0 failed
+1.0.1: 47/78; 0 failed
+1.0.2: 47/78; 0 failed
+
+Incomplete or skipped at one or more releases:
+bind-refresh-issuer-open: no verified OAuth metadata transport
+boot-record: no desktop bootstrap
+capture-client-evidence-open: feature absent on empty input; frozen base lacks mcp SDK
+checkpoint-open: legacy archive only; no git initialization
+custom-pool-key: no historical alias
+desktop-lift: requires Electron userData and keychain
+gateway-intent: read only; no runtime owner
+holographic-open: memory plugin not enabled
+jobs-desktop: no desktop action
+jobs-redact: no run event
+left-core: local pending check, no plugin installation
+mail-drain: no pending deliveries
+metrics-compact: no export consent
+metrics-latch: no daily event
+model-files: local runtime disabled; root only; only adoption, no runtime provisioning
+multiplex-default: blocker check only; no coordinator decision persisted
+native-adoption: no native actor
+normalize-client-method-open: feature absent on empty input; frozen base lacks mcp SDK
+notify-identity: no notification subscription edit
+plugin-defaults: live plugin catalogue and installer prohibited
+plugin-receipts: metadata read only, no live catalog install
+project-roots: empty verified map; no repository pairs
+protected-model: no update snapshot
+proxy-mode: read probe only; absent proxy directory
+reset-reopen: no reset request
+resume-import: no legacy resume file
+retain-open: requires plugin client
+returning-user: lookup only; no onboarding
+room-adopt: no legacy membership
+room-handoff: no gateway ownership epoch
+room-open: hosted feature not configured
+setup-adopt: lookup only; no setup profile
+skills-stock: manifest inspection only; no bundled stock deployment
+slack-adoption: no Slack workspace
+state-open: 11 failure(s); 74 completed calls including retries
+suggestions-save: read only; no suggestion edit
+vault-key: no encrypted vault
+welcome-guest: no guest grant
+
+Predecessor evidence; includes existing-schema openers and first creations. Not all inputs or controls proven.
+79/205 witnessed; 126 unverified.
+
+- specific legacy predicate not verified in predecessor: admissions-compact-api-payload, config-first-stamp, fts-retire-cjk, gateway-displace-superseded-bot-title, gateway-release-handed-off-receipts, kanban-scheduled-deadlines, local-adopt-untracked-compression, mcp-capture-client-evidence, models-create-root, response-admission-settlement, response-replay-settlement, rooms-policy-replay, routing-restore-captured-owner, routing-strip-retired-mirror, sessions-compression-source
+- legacy envelope not retained on settled source: auth-normalize-envelope, auth-normalize-nous-url, auth-normalize-suppression
+- no sealed installation or completed plugin bootstrap: bootstrap-record-result
+- archive already settled on S, no initialized git store: checkpoints-archive-legacy, checkpoints-refresh-excludes
+- no pre-floor legacy shape verified after source release settlement: config-mcp-disable-suspicious, config-model-canonicalize, config-turns-canonicalize, delivery-create-base, dotenv-normalize-lines, dotenv-repair-encoding, dotenv-seed-profile, fts-finish-cjk-rebuild, fts-finish-rebuild, fts-narrow-update-triggers, fts-reconcile-cjk, fts-reconcile-search-schema, fts-stamp-layout, gateway-create-directory, gateway-seed-container-intent, home-create-skeleton, kanban-copy-failure-count, kanban-copy-failure-error, kanban-event-kind-rename, kanban-notify-delivery-mode, kanban-rebuild-drifted-ids, kanban-synthesize-running-run, messages-null-active, routing-heal-ended-peer, routing-heal-primary-key, routing-import-mirror, routing-normalize-entry, sessions-duplicate-titles, skills-create-index, soul-replace-stock, state-fresh-version, state-journal-mode, state-title-unique, state-usage-primary-key, state-version-advance, telegram-topics-v2
+- no update snapshot: config-model-snapshot-restore
+- floor config stamp already 33; predecessor rung cannot remain due after S settlement: config-rung-12, config-rung-13, config-rung-14, config-rung-15, config-rung-16, config-rung-17, config-rung-21, config-rung-23, config-rung-25, config-rung-29, config-rung-31, config-rung-32, config-rung-33
+- no platform credentials for retired integrations: config-rung-55
+- no pending deliveries: cron-mail-disposition, cron-mail-settle-suppression
+- Electron userData/keychain not present: desktop-lift-profile-plugins
+- only root legacy run state, no selected slots: gateway-persist-run-intent
+- memory plugin not enabled: holographic-schema
+- API writer emits current jobs envelope: jobs-container, jobs-repeat-completed
+- API writer already emits complete scheduled jobs: jobs-expression-reanchor, jobs-honor-pause, jobs-invalid-run-times, jobs-legacy-id, jobs-missing-next-slot, jobs-offset-reanchor, jobs-schedule-object
+- no desktop routines: jobs-pause-legacy-bot-routines
+- no matching retained secret: jobs-scrub-retained-errors
+- no identity update: kanban-notify-identity-fill
+- no verified installed plugin or old scope: left-core-preserve-scope, left-core-record-existing-install
+- no native actor: local-adopt-legacy-session
+- no verified OAuth metadata or SDK: mcp-bind-refresh-issuer
+- no initial secret+missing method, SDK not in frozen base: mcp-normalize-client-method
+- no daily event: metrics-daily-latch-keys
+- no export consent or prepared package: metrics-exported-body-compaction
+- no opt-out notice: multiplex-consume-notice
+- no coordinator decision: multiplex-persist-default
+- no guest grant: nous-grandfather-welcome-guest
+- no matching grant/legacy pool witness verified: oauth-consolidate-forks, pool-normalize-auth-type, pool-normalize-priorities, pool-prune-borrowed-grants, pool-reconcile-seeds, pool-seed-custom, pool-strip-borrowed-secrets
+- approved pair, not split directories: pairing-merge-directories
+- no legacy package receipt: plugins-nest-catalog-record
+- network catalogue/install excluded: plugins-record-settled-defaults
+- no matching provider alias: pool-merge-custom-key
+- no proxy identity directory: proxy-directory-mode
+- requires plugin client: retaindb-queue-schema
+- no legacy membership: rooms-adopt-legacy-authority
+- no gateway ownership epoch: rooms-handoff-standalone
+- no live workspace or Slack identity: routing-adopt-slack-peer
+- no ACP workspace: sessions-acp-cwd
+- no running worker workspace: sessions-kanban-worker-source
+- no verified Git roots: sessions-project-root
+- no reset child: sessions-reset-child-marker
+- no legacy resume file: sessions-stranded-lineage
+- no setup profile: setup-adopt-named-profile
+- no onboarding state: setup-latch-returning-user
+- user skill only, no installed bundled provenance: skills-clean-bundled-provenance
+- legacy manifest already consumed by S: skills-import-sync-state
+- no legacy suggestions: suggestions-list-envelope
+- no vault file key: vault-file-key-mode
+
+Stubs and pilot warning:
+ no platform clients, outbound send, plugin installation, consent, model, jobs dispatch or GUI. Channel discovery uses an inert Telegram adapter (session fallback); scoped channel clock 2026-01-01 prevents an otherwise unconditional timestamp rewrite. No adapters on fresh. Session DB health heartbeat suppressed, not gateway intent. Plugin catalogue fetch returns unavailable. Relay validation disabled. 1.0.1+ startup uses the real recovery mixin with plugin/relay registration, provisioning, rewiring, hook discovery, checkpoint PID recovery and stuck-loop actions disabled. Socket audit rejects nonloopback Python connects/sendto/resolution.
+
+Pilot warning: prior to the explicit catalogue stub, isolated development trials invoked default_entries() with a live catalogue fallback. This was an incorrect network-capable call; bubblewrap network was unshared. These trials are excluded. Earlier unstable trials rewrote gateway_state.json with PID and timestamps; details under pilots/unstable. A duplicate-key 0.21.5 diagonal is retained separately under negative-duplicate because real 0.21.6 refuses the YAML.
+
+
+0.21.4: eleven incoming fresh histories: hermes_state_schema.py:373 RELEASE SAVEPOINT fts_align_empty; :375 ROLLBACK TO SAVEPOINT fts_align_empty; sqlite3.OperationalError: no such savepoint: fts_align_empty. A real reopen against the partially committed DB succeeded and was then checked to convergence. These are recovered failures. Negative 0.21.5 duplicate fixture: 0.21.6 hermes_cli/config_version_stamp.py:45 InvalidUserConfigError via ruamel DuplicateKeyError. All canonical and pilot traceback tails (including rejected metric, verification, live-WAL and transient heartbeat trials) in DRIVER.md.
+Canonical socket audit refusals: 0. Bwrap probe intentionally blocks TCP. No dependency installs. No actual external connectivity was available in run mode.
+
+Volatility: original UUID/UID/import-clock fields and good-copy timestamps plus:
+Only differing JSON paths, UUIDs and backup count changes are listed here. A backup multiplicity difference cannot be masked by renaming. See v2026.9.14:hermes_cli/config_backups.py:60–61 for the one-second existing-destination guard. The skill manifest file-signature positions 2 and 3 are inode and ctime_ns after extraction, not prompt content (v2026.9.21:utils.py:47, v1.0.2:utils/files.py). Auth save time is set at v0.23.2:hermes_cli/auth.py:790. Initial identity is randomly generated, v2026.8.18:hermes_cli/web_server.py:3359–3368. The fixed offline channel clock is not evidence that real time is stable.
+
+- `.skills_prompt_snapshot.json` `["manifest"]["fixture/SKILL.md"][2]`: 0.20.0→0.21.4, 0.20.0→0.21.5, 0.20.0→0.21.6, 0.20.0→0.21.7, 0.20.0→0.22.0, 0.20.0→0.22.1, 0.20.0→0.22.2, 0.20.0→0.22.3, 0.20.0→0.22.4, 0.20.0→0.22.5, 0.20.0→0.22.6, 0.20.0→0.22.7, 0.20.0→0.23.0, 0.20.0→0.23.1, 0.20.0→0.23.2, 0.20.0→0.23.3, 0.20.0→0.23.4, 0.20.0→0.23.5, 0.20.0→0.23.6, 0.20.0→1.0.0, 0.20.0→1.0.1, 0.20.0→1.0.2, 0.21.3→0.21.4, 0.21.4→0.21.5, 0.21.5→0.21.6, 0.21.6→0.21.7, 0.21.7→0.22.0, 0.22.0→0.22.2, 0.22.1→0.22.3, 0.22.2→0.22.1, 0.22.3→0.22.4, 0.22.4→0.22.5, 0.22.5→0.22.6, 0.22.6→0.22.7, 0.22.7→0.23.0, 0.23.0→0.23.1, 0.23.1→0.23.2, 0.23.2→0.23.3, 0.23.3→0.23.4, 0.23.4→0.23.5, 0.23.5→0.23.6, 0.23.6→1.0.0, 1.0.0→1.0.1, 1.0.1→1.0.2
+- `.skills_prompt_snapshot.json` `["manifest"]["fixture/SKILL.md"][3]`: 0.20.0→0.21.4, 0.20.0→0.21.5, 0.20.0→0.21.6, 0.20.0→0.21.7, 0.20.0→0.22.0, 0.20.0→0.22.1, 0.20.0→0.22.2, 0.20.0→0.22.3, 0.20.0→0.22.4, 0.20.0→0.22.5, 0.20.0→0.22.6, 0.20.0→0.22.7, 0.20.0→0.23.0, 0.20.0→0.23.1, 0.20.0→0.23.2, 0.20.0→0.23.3, 0.20.0→0.23.4, 0.20.0→0.23.5, 0.20.0→0.23.6, 0.20.0→1.0.0, 0.20.0→1.0.1, 0.20.0→1.0.2, 0.21.3→0.21.4, 0.21.4→0.21.5, 0.21.5→0.21.6, 0.21.6→0.21.7, 0.21.7→0.22.0, 0.22.0→0.22.2, 0.22.1→0.22.3, 0.22.2→0.22.1, 0.22.3→0.22.4, 0.22.4→0.22.5, 0.22.5→0.22.6, 0.22.6→0.22.7, 0.22.7→0.23.0, 0.23.0→0.23.1, 0.23.1→0.23.2, 0.23.2→0.23.3, 0.23.3→0.23.4, 0.23.4→0.23.5, 0.23.5→0.23.6, 0.23.6→1.0.0, 1.0.0→1.0.1, 1.0.1→1.0.2
+- `auth.json` `["updated_at"]`: 0.20.0→0.23.2, 0.23.1→0.23.2
+- `backups/config/config.yaml.good.` `copy count [3, 2]`: 0.20.0→0.21.3
+- `install_id` `UUID hex`: 0.20.0→0.20.4, 0.20.3→0.20.4
+- `profiles/fixture/.skills_prompt_snapshot.json` `["manifest"]["fixture/SKILL.md"][2]`: 0.20.0→0.21.4, 0.20.0→0.21.5, 0.20.0→0.21.6, 0.20.0→0.21.7, 0.20.0→0.22.0, 0.20.0→0.22.1, 0.20.0→0.22.2, 0.20.0→0.22.3, 0.20.0→0.22.4, 0.20.0→0.22.5, 0.20.0→0.22.6, 0.20.0→0.22.7, 0.20.0→0.23.0, 0.20.0→0.23.1, 0.20.0→0.23.2, 0.20.0→0.23.3, 0.20.0→0.23.4, 0.20.0→0.23.5, 0.20.0→0.23.6, 0.20.0→1.0.0, 0.20.0→1.0.1, 0.20.0→1.0.2, 0.21.3→0.21.4, 0.21.4→0.21.5, 0.21.5→0.21.6, 0.21.6→0.21.7, 0.21.7→0.22.0, 0.22.0→0.22.2, 0.22.1→0.22.3, 0.22.2→0.22.1, 0.22.3→0.22.4, 0.22.4→0.22.5, 0.22.5→0.22.6, 0.22.6→0.22.7, 0.22.7→0.23.0, 0.23.0→0.23.1, 0.23.1→0.23.2, 0.23.2→0.23.3, 0.23.3→0.23.4, 0.23.4→0.23.5, 0.23.5→0.23.6, 0.23.6→1.0.0, 1.0.0→1.0.1, 1.0.1→1.0.2
+- `profiles/fixture/.skills_prompt_snapshot.json` `["manifest"]["fixture/SKILL.md"][3]`: 0.20.0→0.21.4, 0.20.0→0.21.5, 0.20.0→0.21.6, 0.20.0→0.21.7, 0.20.0→0.22.0, 0.20.0→0.22.1, 0.20.0→0.22.2, 0.20.0→0.22.3, 0.20.0→0.22.4, 0.20.0→0.22.5, 0.20.0→0.22.6, 0.20.0→0.22.7, 0.20.0→0.23.0, 0.20.0→0.23.1, 0.20.0→0.23.2, 0.20.0→0.23.3, 0.20.0→0.23.4, 0.20.0→0.23.5, 0.20.0→0.23.6, 0.20.0→1.0.0, 0.20.0→1.0.1, 0.20.0→1.0.2, 0.21.3→0.21.4, 0.21.4→0.21.5, 0.21.5→0.21.6, 0.21.6→0.21.7, 0.21.7→0.22.0, 0.22.0→0.22.2, 0.22.1→0.22.3, 0.22.2→0.22.1, 0.22.3→0.22.4, 0.22.4→0.22.5, 0.22.5→0.22.6, 0.22.6→0.22.7, 0.22.7→0.23.0, 0.23.0→0.23.1, 0.23.1→0.23.2, 0.23.2→0.23.3, 0.23.3→0.23.4, 0.23.4→0.23.5, 0.23.5→0.23.6, 0.23.6→1.0.0, 1.0.0→1.0.1, 1.0.1→1.0.2
+- `profiles/fixture/auth.json` `["updated_at"]`: 0.20.0→0.23.2, 0.23.1→0.23.2
+- `profiles/fixture/backups/config/config.yaml.good.` `copy count [3, 2]`: 0.20.0→0.21.3, 0.21.2→0.21.3
+
+These are changes in operation signatures, not necessarily different conversions. Both runs vary generated IDs. Old timeline comparison:
+
+- 0.21.3 → 0.21.4: no longer sensitive: profiles/fixture/state.db::messages_fts_config, profiles/fixture/state.db::messages_fts_data, profiles/fixture/state.db::messages_fts_docsize, profiles/fixture/state.db::messages_fts_idx, state.db::messages_fts_config, state.db::messages_fts_data, state.db::messages_fts_docsize, state.db::messages_fts_idx
+- 0.22.2 → 0.22.1: all previously lineage-sensitive signatures still sensitive
+- 0.22.5 → 0.22.6: all previously lineage-sensitive signatures still sensitive
+- 0.23.0 → 0.23.1: all previously lineage-sensitive signatures still sensitive
+- 0.23.2 → 0.23.3: all previously lineage-sensitive signatures still sensitive
+- 0.23.5 → 0.23.6: all previously lineage-sensitive signatures still sensitive
+- 0.23.6 → 1.0.0: all previously lineage-sensitive signatures still sensitive
+
+FTS comparison: Round 2 reported physical SQLite shadow rootpage movements on older histories. The new homes create additional schema (including delivery obligations and gateway routes) before alignment; the old shadow-page movement is not reproduced. This is a layout observation, not proof of the page allocator cause. Storage versions and rebuild-lock cohorts below still differ. The new display-read pass repairs display_order before 0.23.1, so that column no longer changes during refusal repair; the active/compacted repair remains. Skill file signatures include extraction metadata and can make a pair appear changed without any semantic conversion.
+
+New sensitive pairs: 0.20.1 → 0.20.2, 0.20.2 → 0.20.3, 0.20.3 → 0.20.4, 0.20.4 → 0.20.5, 0.20.5 → 0.20.6, 0.20.6 → 0.21.0, 0.21.0 → 0.21.1, 0.21.1 → 0.21.2, 0.21.2 → 0.21.3, 0.21.4 → 0.21.5, 0.21.5 → 0.21.6, 0.23.1 → 0.23.2
+
+Selected state changes for the old history-sensitive cases:
+
+- 0.21.3 → 0.21.4: FTS 1, rebuild lock False → FTS 3, rebuild lock True [0.20.0, 0.20.1, 0.20.2, 0.20.3, 0.20.4, 0.20.5]
+- 0.21.3 → 0.21.4: FTS 1, rebuild lock True → FTS 3, rebuild lock True [0.20.6, 0.21.0]
+- 0.21.3 → 0.21.4: FTS 2, rebuild lock True → FTS 3, rebuild lock True [0.21.1, 0.21.2, 0.21.3]
+- 0.22.2 → 0.22.1: room policy none, 0 projected events → room policy none, 0 projected events [0.20.0, 0.20.1, 0.20.2, 0.20.3, 0.20.4, 0.20.5, 0.20.6]
+- 0.22.2 → 0.22.1: room policy 1, 1 projected events → room policy 4, 1 projected events [0.21.0, 0.21.1, 0.21.2, 0.21.3, 0.21.4, 0.21.5, 0.21.6, 0.21.7, 0.22.0, 0.22.2]
+- 0.23.0 → 0.23.1: room policy none, 0 projected events → room policy none, 0 projected events, message changes: active, compacted, display_identity, display_kind, display_metadata [0.20.0, 0.20.1, 0.20.2, 0.20.3, 0.20.4, 0.20.5, 0.20.6]
+- 0.23.0 → 0.23.1: room policy 4, 1 projected events → room policy 5, 1 projected events, message changes: active, compacted, display_identity, display_kind, display_metadata [0.21.0, 0.21.1, 0.21.2, 0.21.3, 0.21.4, 0.21.5]
+- 0.23.0 → 0.23.1: room policy 4, 1 projected events → room policy 5, 1 projected events, message changes: active, compacted, display_kind, display_metadata [0.21.6, 0.21.7, 0.22.0, 0.22.2, 0.22.1, 0.22.3, 0.22.4, 0.22.5, 0.22.6, 0.22.7]
+- 0.23.0 → 0.23.1: room policy 4, 3 projected events → room policy 5, 1 projected events, message changes: active, compacted, display_kind, display_metadata [0.23.0]
+
+Last-known-good rotation depends on existing backup count, authored YAML, intermediate saves and clock collisions. The new driver opens cron transactions (including incidents) rather than treating empty connector files as initialized schemas. Additional display reads, ledger sweeps, route loads, room child schemas and user data change the baselines. Raw diffs take precedence over interpretation.
+
+The repository accepts only release keys: import_stages.py enumerates the 561 release-only sources; test_integrity.py requires list(stages)==list(RELEASES); harness.py uses RELEASES.index(seed). Existing masks cover only selected DB cells and backup names, not JSON paths, UUID file bodies or backup counts. No builder code or data was written to the checkout; no git changes, no import, no ruff/pytest runs. Fresh creation checks in SUMMARY.md are a subset, not full startup equivalence.

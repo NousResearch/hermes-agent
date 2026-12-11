@@ -6,7 +6,7 @@ from itertools import pairwise
 
 import pytest
 from dump import compare_modes
-from harness import assert_matches, compare, pairs, stage
+from harness import assert_matches, compare, expected, lineages, pairs, stage, witnesses
 
 from hermes_upgrade import RELEASES
 
@@ -16,8 +16,21 @@ SEED = "0.20.0"
 def test_pairs_follow_data_order():
     assert pairs(RELEASES[0]) == []
     for i, (before, after) in enumerate(pairwise(RELEASES), 1):
-        assert pairs(after) == [(seed, before, after) for seed in RELEASES[:i]]
-    assert pairs("0.22.1")[-1] == ("0.22.2", "0.22.2", "0.22.1")
+        rich = [(seed, before, after) for seed in RELEASES[:i]]
+        fresh = [("fresh-" + seed, before, after) for seed in RELEASES[:i]]
+        assert pairs(after) == rich + fresh
+        assert [p.kind for p in pairs(after)] == ["rich"] * i + ["fresh"] * i
+    assert pairs("0.22.1", "rich")[-1] == ("0.22.2", "0.22.2", "0.22.1")
+    assert [r.seed for r in lineages("fresh")] == list(RELEASES)
+    assert lineages() == lineages("rich") + lineages("fresh")
+
+
+def test_witness_and_rejected_input(tmp_path):
+    assert witnesses("config-backups-permissions") == [("0.23.1", "0.23.1", "0.23.2")]
+    assert not witnesses("config-first-stamp")
+    assert expected("negative-duplicate", "0.21.5") != expected("0.21.5", "0.21.5")
+    with pytest.raises(ValueError, match="no stage"):
+        stage("negative-duplicate", "0.21.6", tmp_path)
 
 
 def test_whole_tree_and_pair(tmp_path):

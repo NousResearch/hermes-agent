@@ -10,7 +10,23 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from archives import DATA, unpack
-from dump import canonical, snapshot
+from dump import canonical, stage_snapshot
+
+
+def coverage(lineages: Path, releases: list[str]) -> dict:
+    """The YES list alone lacks the predecessor addresses in the report."""
+    result = {}
+    for row in (lineages / "COVERAGE.md").read_text(encoding="utf-8").splitlines():
+        if "|YES|" not in row:
+            continue
+        _, routine, target, _, evidence = row.split("|", 4)
+        name, before = evidence.split()[0].split("/")
+        if name not in releases or releases[releases.index(before) + 1] != target:
+            raise ValueError(f"unexpected witness: {row}")
+        result.setdefault(routine, []).append([name, before, target])
+    if set(result) != set(json.loads((lineages / "coverage.json").read_bytes())["yes"]):
+        raise ValueError("coverage report disagrees with witness list")
+    return result
 
 
 def convert(source: Path) -> tuple[bytes, dict]:
@@ -19,7 +35,7 @@ def convert(source: Path) -> tuple[bytes, dict]:
     if lzma.decompress(compressed) != tar:
         raise ValueError(f"compression mismatch: {source}")
     with TemporaryDirectory() as dest:
-        dump = canonical(snapshot(unpack(tar, Path(dest))))
+        dump = canonical(stage_snapshot(unpack(tar, Path(dest)), tar))
     if dump != (source / "snapshot.json").read_bytes():
         raise ValueError(f"snapshot mismatch: {source}")
     return compressed, {
@@ -41,15 +57,34 @@ def rebuild(lineages: Path, *, overwrite: bool) -> None:
         or not all(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", r) for r in releases)
     ):
         raise ValueError(f"bad release order: {header}")
-    sources = [lineages / seed / target for i, seed in enumerate(releases) for target in releases[i:]]
-    stages = {seed: {} for seed in releases}
-    files = {}
+    records = [
+        {"name": prefix + seed, "seed": seed, "kind": kind}
+        for kind, prefix in (("rich", ""), ("fresh", "fresh-"))
+        for seed in releases
+    ]
+    sources = [
+        lineages / record["name"] / target
+        for record in records
+        for target in releases[releases.index(record["seed"]) :]
+    ]
+    stages = {record["name"]: {} for record in records}
+    files = {DATA / "coverage.json": (json.dumps(coverage(lineages, releases), indent=2) + "\n").encode()}
     with ProcessPoolExecutor(max_workers=4) as pool:
         for source, (compressed, info) in zip(sources, pool.map(convert, sources), strict=True):
-            seed, target = source.parent.name, source.name
-            stages[seed][target] = info
-            files[DATA / seed / f"{target}.tar.xz"] = compressed
-    manifest = {"releases": releases, "stages": stages}
+            name, target = source.parent.name, source.name
+            stages[name][target] = info
+            files[DATA / name / f"{target}.tar.xz"] = compressed
+    manifest = {"releases": releases, "lineages": records, "stages": stages}
+    negative = lineages / "negative-duplicate" / "0.21.5" / "0.21.5"
+    if negative.exists():
+        compressed, info = convert(negative)
+        files[DATA / "negative-duplicate" / "0.21.5.tar.xz"] = compressed
+        manifest["negative-duplicate"] = {
+            "seed": "0.21.5",
+            "rejected_by": "0.21.6",
+            "error": "InvalidUserConfigError",
+            **info,
+        }
     files[DATA / "manifest.json"] = (json.dumps(manifest, indent=2) + "\n").encode()
     # Validate everything before changing anything, including a conflicting manifest.
     for path, content in files.items():

@@ -302,6 +302,62 @@ export function mediaTagValues(text: string): string[] {
     })
 }
 
+export interface MediaCardTag {
+  card: string
+  path: string
+}
+
+/** Canonical card and source path for each raw MEDIA tag in a text part. */
+export function mediaCardTagsFromText(text: string): MediaCardTag[] {
+  return mediaTagValues(text).flatMap(value => {
+    const card = mediaLink(value)
+    const path = unquoteMediaPath(value)
+
+    return card && isPlausibleMediaPath(path) ? [{ card, path }] : []
+  })
+}
+
+/** Sentence punctuation that delivery leaves after removing one MEDIA tag. */
+function mediaTagProseRemainder(value: string): string {
+  const normalized = mediaTagValues(`MEDIA:${value}`)[0]
+
+  if (normalized === undefined) {
+    return ''
+  }
+
+  const rendered = mediaLink(value)
+  const card = mediaLink(normalized)
+  const punctuation = rendered && card && rendered.startsWith(card) ? rendered.slice(card.length) : ''
+
+  return punctuation.startsWith('.') ? punctuation.slice(1) : punctuation
+}
+
+/** Attachment-free reply text, derived from raw tags and delivery punctuation rules. */
+export function stripMediaTagsPreservingBoundaries(text: string): string {
+  const marker = '￼'
+
+  const stripped = text
+    .replace(MEDIA_LINE_RE, (match, lead: string, value: string, trailer: string) =>
+      mediaLink(value) ? `${lead}${marker}${mediaTagProseRemainder(value)}${trailer}` : match
+    )
+    .replace(MEDIA_TAG_RE, (match, value: string) =>
+      mediaLink(value) ? `${marker}${mediaTagProseRemainder(value)}` : match
+    )
+
+  if (stripped === text) {
+    return text
+  }
+
+  return stripped
+    .replace(/\n*(?:￼\n*)+/g, match => ((match.match(/\n/g)?.length ?? 0) > 2 ? '\n\n' : match))
+    .replace(/￼/g, '')
+}
+
+/** Attachment-free reply text, derived from raw tags and delivery punctuation rules. */
+export function stripMediaTagsForComparison(text: string): string {
+  return stripMediaTagsPreservingBoundaries(text).trim()
+}
+
 /** A reply part with its MEDIA tags rendered; the raw text rides along as `mediaSource`,
  *  as on a streamed part, so a later delta or a live row adopting it re-renders from the source. */
 export function assistantTextPart(text: string, timestamp?: number): ChatMessagePart {

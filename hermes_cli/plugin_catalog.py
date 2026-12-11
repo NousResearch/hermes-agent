@@ -19,6 +19,7 @@ import copy
 import dataclasses
 import json
 import logging
+import os
 import re
 import threading
 import time
@@ -176,7 +177,10 @@ class PluginCatalogEntry:
 
 
 def get_catalog_dir() -> Path:
-    """The ``plugin-catalog/`` directory shipped with this checkout."""
+    """The ``plugin-catalog/`` shipped with this install: the package manager's copy, else the checkout's."""
+    # health: allow HX002 -- package-manager resource pointer the Nix wrapper sets, like HERMES_BUNDLED_LOCALES
+    if bundled := os.environ.get("HERMES_BUNDLED_PLUGIN_CATALOG"):
+        return Path(bundled)
     return Path(project_root_str()) / "plugin-catalog"
 
 

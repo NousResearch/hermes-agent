@@ -222,6 +222,7 @@ let
         optional-skills = toString bundledOptionalSkills;
         plugins = toString bundledPlugins;
         locales = toString bundledLocales;
+        plugin-catalog = toString (lib.cleanSource ../plugin-catalog);
       };
       frontends = {
         tui = "${hermesTui}/lib/hermes-tui";

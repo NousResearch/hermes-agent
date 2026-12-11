@@ -220,8 +220,9 @@ const ERROR_SUMMARIES: ErrorSummaryRule[] = [
   },
   {
     category: 'api_key_rejected',
-    // Both paths name the provider by its label ("ElevenLabs Scribe STT error (HTTP 401): ...").
-    test: msg => /ElevenLabs[\w ]* STT error \(HTTP 401\)/i.test(msg),
+    // Both paths name the provider by its label ("ElevenLabs Scribe STT error (HTTP 401): ...");
+    // older backends still say "ElevenLabs STT API error (HTTP 401)".
+    test: msg => /ElevenLabs[\w ]* STT (?:API )?error \(HTTP 401\)/i.test(msg),
     summarize: () => translateNow('notifications.errors.elevenLabsRejectedKey'),
     action: () => RECOVERY_ACTIONS.openKeys('ELEVENLABS_API_KEY')
   },

@@ -399,8 +399,12 @@ async def get_toolset_config(name: str, profile: Optional[str] = None):
                         # A credential the runtime also accepts instead of the row's sign-in (XAI_API_KEY).
                         row["alt_env_vars"] = _env_rows(prov["alt_env_vars"])
                     if row["managed_nous_feature"] and row["status"] == "needs_auth":
-                        # Signing in cannot fix a plan that does not include the feature.
-                        row["auth_detail"] = "not_entitled" if features.nous_auth_present else "signed_out"
+                        # Signing in cannot fix a plan that does not include the feature, but only a
+                        # lookup that succeeded proves the plan: a refused token or an outage
+                        # (source "error") keeps the sign-in.
+                        account = features.account_info
+                        plan_known = bool(account and account.logged_in and account.source != "error")
+                        row["auth_detail"] = "not_entitled" if plan_known else "signed_out"
                     if name == "web" and prov.get("web_backend"):
                         # web is two capabilities (search/extract); surface each
                         # row's backend key + capabilities for per-capability selection.

@@ -121,14 +121,20 @@ def test_stt_rows_tell_an_unentitled_nous_plan_from_signed_out_and_offer_xai_its
     import hermes_cli.nous_subscription as subscription
 
     monkeypatch.delenv("XAI_API_KEY", raising=False)
-    signed_in_unentitled = SimpleNamespace(nous_auth_present=True, account_info=None)
-    monkeypatch.setattr(subscription, "get_nous_subscription_features", lambda *a, **k: signed_in_unentitled)
 
-    rows = {row["name"]: row for row in client.get("/api/tools/toolsets/stt/config").json()["providers"]}
+    def rows_for(source: str) -> dict:
+        account = SimpleNamespace(logged_in=True, source=source, tool_gateway_entitled_for=lambda _category: False)
+        features = SimpleNamespace(nous_auth_present=True, account_info=account)
+        monkeypatch.setattr(subscription, "get_nous_subscription_features", lambda *a, **k: features)
+        return {row["name"]: row for row in client.get("/api/tools/toolsets/stt/config").json()["providers"]}
+
+    rows = rows_for("account")
     assert rows["Nous Subscription"]["status"] == "needs_auth"
     assert rows["Nous Subscription"]["auth_detail"] == "not_entitled"
     assert [env["key"] for env in rows["xAI"]["alt_env_vars"]] == ["XAI_API_KEY"]
     assert rows["xAI"]["env_vars"] == []
+    # A failed lookup (refused token, outage) proves nothing about the plan: sign-in stays.
+    assert rows_for("error")["Nous Subscription"]["auth_detail"] == "signed_out"
 
 
 def test_plugin_stt_readiness_runs_in_the_target_profiles_secret_scope(client, homes, monkeypatch):

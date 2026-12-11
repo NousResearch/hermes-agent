@@ -1,5 +1,6 @@
 """Tests for agent.title_generator — auto-generated session titles."""
 
+import json
 import unicodedata
 from unittest.mock import MagicMock, patch
 
@@ -18,9 +19,10 @@ from agent.title_generator import (
     _title_language,
 )
 from persistence.conversation.sessions import MAX_TITLE_LENGTH, TitleSource
+from tests.fakes.fake_llm_provider import Error, Raw, Text
 from tests.fixtures.storage_read import session_row
 from tests.fixtures.storage_seed import seed_session
-from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from tests.gateway.fixtures.storage_handles import storage_handle
 
 
 class TestGenerateTitle:
@@ -99,22 +101,17 @@ class TestGenerateTitle:
         # No preview => an ordinary manual attachment ref is never read for titling.
         assert build_title_input("Summarize @file:notes.txt", None) == "Summarize @file:notes.txt"
 
+    def test_title_language_reads_config(self, hermes_home):
+        hermes_home.write_config({"auxiliary": {"title_generation": {"language": "  French "}}})
+        assert _title_language() == "French"
 
+        hermes_home.write_config({}, merge=False)
+        assert _title_language() == ""
 
-
-    def test_title_language_reads_config(self):
-        cfg = {"auxiliary": {"title_generation": {"language": "  French "}}}
-
-        with patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg):
-            assert _title_language() == "French"
-        with patch("hermes_cli.config.load_config", return_value={}), patch("hermes_cli.config.load_config_readonly", return_value={}):
-            assert _title_language() == ""
-        with patch("hermes_cli.config.load_config", side_effect=RuntimeError("bad config")), \
-         patch("hermes_cli.config.load_config_readonly", side_effect=RuntimeError("bad config")):
+        with patch("hermes_cli.config.load_config_readonly", side_effect=RuntimeError("bad config")):
             assert _title_language() == ""
 
-
-    def test_generate_title_disables_reasoning(self):
+    def test_generate_title_disables_reasoning(self, fake_llm):
         """The titling pass must explicitly disable thinking (#91927).
 
         With the aux default reasoning_effort "" (provider default), Gemini
@@ -123,29 +120,17 @@ class TestGenerateTitle:
         ("```json") as the title. Enforce the module's documented
         thinking-disabled contract at the call site.
         """
-        captured_kwargs = {}
+        fake_llm.push_aux(Text('{"title": "Reasoning Off"}'))
+        assert generate_title("question") == "Reasoning Off"
 
-        def mock_call_llm(**kwargs):
-            captured_kwargs.update(kwargs)
-            resp = MagicMock()
-            resp.choices = [MagicMock()]
-            resp.choices[0].message.content = '{"title": "Reasoning Off"}'
-            return resp
+        # CustomProfile projects reasoning_config={"enabled": False} to top-level reasoning_effort="none".
+        assert fake_llm.aux_requests()[0].get("reasoning_effort") == "none"
 
-        with patch("agent.title_generator.call_llm", side_effect=mock_call_llm):
-            assert generate_title("question") == "Reasoning Off"
-
-        assert captured_kwargs.get("reasoning_config") == {"enabled": False}
-
-    def test_output_cap_spent_on_thinking_is_logged(self, caplog):
+    def test_output_cap_spent_on_thinking_is_logged(self, caplog, fake_llm):
         """An empty reply cut at the cap (thinking spent it all) keeps the derived title, but says so."""
-        resp = MagicMock()
-        resp.choices = [MagicMock(finish_reason="length")]
-        resp.choices[0].message.content = ""
-        resp.choices[0].message.reasoning_content = None
-        resp.choices[0].message.reasoning = None
+        fake_llm.push_aux(Text("", finish_reason="length"))
 
-        with patch("agent.title_generator.call_llm", return_value=resp), caplog.at_level("WARNING", "agent.title_generator"):
+        with caplog.at_level("WARNING", "agent.title_generator"):
             assert generate_title("rebase PR 158676 and track it in Linear") is None
 
         assert any("finish_reason=length" in r.getMessage() for r in caplog.records)
@@ -159,14 +144,10 @@ class TestGenerateTitle:
             ('{"title": "Rebase PR 158676"}', "length", False),  # a usable title despite the cap
         ],
     )
-    def test_capped_reply_without_a_usable_title_is_logged(self, caplog, content, finish_reason, logged):
-        resp = MagicMock()
-        resp.choices = [MagicMock(finish_reason=finish_reason)]
-        resp.choices[0].message.content = content
-        resp.choices[0].message.reasoning_content = None
-        resp.choices[0].message.reasoning = None
+    def test_capped_reply_without_a_usable_title_is_logged(self, caplog, fake_llm, content, finish_reason, logged):
+        fake_llm.push_aux(Text(content, finish_reason=finish_reason))
 
-        with patch("agent.title_generator.call_llm", return_value=resp), caplog.at_level("WARNING", "agent.title_generator"):
+        with caplog.at_level("WARNING", "agent.title_generator"):
             generate_title("rebase PR 158676 and track it in Linear")
 
         assert any("finish_reason=length" in r.getMessage() for r in caplog.records) is logged
@@ -190,77 +171,70 @@ class TestGenerateTitle:
             ("Fix ``` rendering in chat", "Fix ``` rendering in chat"),
         ],
     )
-    def test_truncated_structured_output_never_becomes_the_title(self, content, expected):
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = content
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("login is broken") == expected
+    def test_truncated_structured_output_never_becomes_the_title(self, fake_llm, content, expected):
+        fake_llm.push_aux(Text(content))
+        assert generate_title("login is broken") == expected
 
-    def test_json_in_reasoning_content_is_used_but_reasoning_prose_is_not(self):
+    def test_json_in_reasoning_content_is_used_but_reasoning_prose_is_not(self, fake_llm):
         """#82291: glm-5/minimax under json_schema return content='' with the JSON in reasoning_content /
         reasoning. That payload titles the session; chain-of-thought prose never does."""
-        def response(content, **reasoning):
-            resp = MagicMock(spec=["choices"])
-            resp.choices = [MagicMock(spec=["message"])]
-            resp.choices[0].message = MagicMock(spec=["content", *reasoning])
-            resp.choices[0].message.content = content
-            for k, v in reasoning.items():
-                setattr(resp.choices[0].message, k, v)
-            return resp
-
+        reasoning_field_payload = {
+            "id": "chatcmpl-fake",
+            "object": "chat.completion",
+            "created": 0,
+            "model": "fake-model",
+            "choices": [{
+                "index": 0,
+                "message": {
+                    "role": "assistant",
+                    "content": None,
+                    "reasoning": '{"title": "Check FFmpeg on this machine"}',
+                },
+                "finish_reason": "stop",
+            }],
+        }
         cases = [
-            (response("", reasoning_content='{"title": "Check FFmpeg on this machine"}'), "Check FFmpeg on this machine"),
-            (response(None, reasoning='{"title": "Check FFmpeg on this machine"}'), "Check FFmpeg on this machine"),
-            (response("", reasoning_content="The user wants ffmpeg checked. A short title would be"), None),
+            (Text("", reasoning='{"title": "Check FFmpeg on this machine"}'), "Check FFmpeg on this machine"),
+            (Raw(body=json.dumps(reasoning_field_payload)), "Check FFmpeg on this machine"),
+            (Text("", reasoning="The user wants ffmpeg checked. A short title would be"), None),
         ]
         for resp, expected in cases:
-            with patch("agent.title_generator.call_llm", return_value=resp):
-                assert generate_title("check ffmpeg") == expected
+            fake_llm.push_aux(resp)
+            assert generate_title("check ffmpeg") == expected
 
-    def test_strips_think_blocks(self):
+    def test_strips_think_blocks(self, fake_llm):
         """Reasoning-model output wrapped in <think>...</think> must not
         leak into the session title."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = (
-            "<think>The user wants a title. I'll summarize the topic "
-            "concisely.</think>Debugging Python Import Errors"
+        fake_llm.push_aux(
+            Text(
+                "<think>The user wants a title. I'll summarize the topic "
+                "concisely.</think>Debugging Python Import Errors"
+            )
         )
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            title = generate_title("help me fix this import")
-            assert title == "Debugging Python Import Errors"
-            assert "<think>" not in title
-            assert "summarize" not in title
+        title = generate_title("help me fix this import")
+        assert title == "Debugging Python Import Errors"
+        assert "<think>" not in title
+        assert "summarize" not in title
 
-    def test_strips_unterminated_think_block(self):
+    def test_strips_unterminated_think_block(self, fake_llm):
         """An unterminated <think> block (no close tag) must still be
         stripped so the leaked reasoning doesn't become the title."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = (
-            "<think>Let me reason about a good title for this session"
-        )
+        fake_llm.push_aux(Text("<think>Let me reason about a good title for this session"))
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            title = generate_title("hello")
-            # Everything from the unterminated open tag onward is stripped,
-            # leaving nothing → None.
-            assert title is None
+        title = generate_title("hello")
+        # Everything from the unterminated open tag onward is stripped,
+        # leaving nothing → None.
+        assert title is None
 
+    def test_truncates_long_titles(self, fake_llm):
+        fake_llm.push_aux(Text("A" * 100))
 
-    def test_truncates_long_titles(self):
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "A" * 100
+        title = generate_title("question")
+        assert len(title) == 80
+        assert title.endswith("...")
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            title = generate_title("question")
-            assert len(title) == 80
-            assert title.endswith("...")
-
-    def test_rejects_answer_shaped_output(self):
+    def test_rejects_answer_shaped_output(self, fake_llm):
         """A model that ignores the titling task and answers the user's
         message returns a full sentence; without a word bound the whole
         reply (truncated mid-sentence) became the session title.
@@ -270,23 +244,15 @@ class TestGenerateTitle:
             "something I recognize from this conversation, and I don't see "
             "any prior discussion or code about it here"
         )
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = answer
+        fake_llm.push_aux(Text(answer))
+        assert generate_title("how does the registration system work?") is None
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("how does the registration system work?", "...") is None
-
-    def test_rejects_many_short_words(self):
+    def test_rejects_many_short_words(self, fake_llm):
         """13 short words stays under the 80-char cap but is not a title."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = (
-            "one two three four five six seven eight nine ten eleven twelve thirteen"
+        fake_llm.push_aux(
+            Text("one two three four five six seven eight nine ten eleven twelve thirteen")
         )
-
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("question", "answer") is None
+        assert generate_title("question") is None
 
     @pytest.mark.parametrize("answer", [
         # The four persisted titles from the report: Chinese replies of 32-80 characters that
@@ -300,40 +266,28 @@ class TestGenerateTitle:
         "まず、どのリポジトリの話か教えてもらえますか。この会話にはコードが含まれていないので、確認が必要です。",
         "네, 그렇게 하시면 됩니다. 다만 지금 대화에는 저장소나 코드가 없어서 먼저 확인이 필요합니다.",
     ])
-    def test_rejects_answer_shaped_output_in_cjk(self, answer):
+    def test_rejects_answer_shaped_output_in_cjk(self, fake_llm, answer):
         """CJK replies slip past the word guard (no spaces between words), so the
         answer-shaped guard needs a character budget per script. Regression for
         the 0.22.2 behaviour where a 76-char Chinese answer became the title."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = answer
+        fake_llm.push_aux(Text(answer))
+        assert generate_title("how do I rename a session?") is None
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("how do I rename a session?") is None
-
-    def test_rejects_cjk_answer_hidden_past_the_length_cap(self):
+    def test_rejects_cjk_answer_hidden_past_the_length_cap(self, fake_llm):
         """A long URL prefix pushes most of a Chinese answer past _clean_title's 80-char cut; the
         guard measures the reply before that cut, so the shortened fragment is still rejected."""
         answer = "https://example.com/" + "a" * 40 + " 这个链接我没法访问，也无法判断它对你当前的任务是否有用。"
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = answer
+        fake_llm.push_aux(Text(answer))
+        assert generate_title("这个对你有用吗") is None
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("这个对你有用吗") is None
-
-    def test_rejects_canonically_equivalent_hangul_replies(self):
+    def test_rejects_canonically_equivalent_hangul_replies(self, fake_llm):
         """NFC and NFD forms of the same long Korean reply must both be rejected (#139667)."""
         for form in ("NFC", "NFD"):
             reply = unicodedata.normalize(
                 form, "로그인 페이지가 열리지 않아서 캐시를 지우고 다시 시도하겠습니다.",
             )
-            mock_response = MagicMock()
-            mock_response.choices = [MagicMock()]
-            mock_response.choices[0].message.content = reply
-
-            with patch("agent.title_generator.call_llm", return_value=mock_response):
-                assert generate_title("로그인 문제를 해결하고 싶어요") is None, form
+            fake_llm.push_aux(Text(reply))
+            assert generate_title("로그인 문제를 해결하고 싶어요") is None, form
 
     @pytest.mark.parametrize("title", [
         "クラウドストレージの同期エラーを解決する方法",  # 22 CJK characters
@@ -341,14 +295,10 @@ class TestGenerateTitle:
         "使用Python和FastAPI构建高性能异步微服务架构的最佳实践指南",  # 22
         "Node.js、Deno、Bunのパフォーマンス比較とベンチマーク結果",  # list commas, a dotted name
     ])
-    def test_accepts_a_long_cjk_title_without_sentence_punctuation(self, title):
+    def test_accepts_a_long_cjk_title_without_sentence_punctuation(self, fake_llm, title):
         """Length alone does not make a CJK answer: these are titles, so they stay."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = title
-
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("question") == title
+        fake_llm.push_aux(Text(title))
+        assert generate_title("question") == title
 
     @pytest.mark.parametrize("reply", [
         "クラウドストレージの同期エラーを解決する方法を説明します。",  # ideographic full stop
@@ -356,114 +306,72 @@ class TestGenerateTitle:
         "クラウドストレージの同期エラーを解決する方法はありますか?",  # ASCII question mark
         "这个问题需要先确认登录页本身能不能打开然后再看缓存和配置文件是否被修改过以及代理设置",  # 41, no punctuation
     ])
-    def test_rejects_a_cjk_sentence_or_an_overlong_run(self, reply):
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = reply
+    def test_rejects_a_cjk_sentence_or_an_overlong_run(self, fake_llm, reply):
+        fake_llm.push_aux(Text(reply))
+        assert generate_title("question") is None
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("question") is None
-
-    def test_decomposed_hangul_cannot_bypass_the_budget(self):
+    def test_decomposed_hangul_cannot_bypass_the_budget(self, fake_llm):
         """NFD Hangul is conjoining jamo, outside the syllable block: counted only after normalization."""
         reply = unicodedata.normalize("NFD", "로그인페이지가열리지않아서캐시를지우고다시시도하겠습니다.")
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = reply
+        fake_llm.push_aux(Text(reply))
+        assert generate_title("로그인 문제") is None
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("로그인 문제") is None
-
-    def test_accepts_a_short_cjk_title(self):
+    def test_accepts_a_short_cjk_title(self, fake_llm):
         """A real CJK title (13 characters) stays under the character budget."""
         title = "修复会话标题被中文回复覆盖"
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = title
+        fake_llm.push_aux(Text(title))
+        assert generate_title("会话标题怎么变成回复了？") == title
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("会话标题怎么变成回复了？") == title
-
-    def test_accepts_normal_title(self):
+    def test_accepts_normal_title(self, fake_llm):
         """A normal 3-7 word title is unaffected by the answer-shape guard."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "Investigate the title resolver bug"
-
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("question", "answer") == "Investigate the title resolver bug"
+        fake_llm.push_aux(Text("Investigate the title resolver bug"))
+        assert generate_title("question") == "Investigate the title resolver bug"
 
     @pytest.mark.parametrize("echo", [
         wrap.format(example)
         for example in sorted(_EXAMPLE_ECHO_REJECT)
         for wrap in ("{}", '"{}"', "({})", "[{}]")
     ])
-    def test_rejects_prompt_example_echo(self, echo):
+    def test_rejects_prompt_example_echo(self, fake_llm, echo):
         """A model that parrots one of the prompt's own example titles back
         must be rejected — a canned example says nothing about the session.
         Port of QwenLM/qwen-code#9709 (their #9706 bug class)."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = echo
+        fake_llm.push_aux(Text(echo))
+        assert generate_title("help me with something unrelated") is None
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("help me with something unrelated") is None
-
-    def test_friendly_greeting_example_is_allowed(self):
+    def test_friendly_greeting_example_is_allowed(self, fake_llm):
         """'Friendly greeting' is prescribed output for bare greetings, not an
         echo failure — it must pass the guard."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "Friendly greeting"
+        fake_llm.push_aux(Text("Friendly greeting"))
+        assert generate_title("hey there!") == "Friendly greeting"
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("hey there!") == "Friendly greeting"
-
-    def test_topical_title_resembling_example_passes(self):
+    def test_topical_title_resembling_example_passes(self, fake_llm):
         """The guard is exact-match only: a genuinely topical title that merely
         resembles an example must not be rejected."""
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "Fix login button on desktop"
+        fake_llm.push_aux(Text("Fix login button on desktop"))
+        assert generate_title("the login button is broken on desktop") == (
+            "Fix login button on desktop"
+        )
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response):
-            assert generate_title("the login button is broken on desktop") == (
-                "Fix login button on desktop"
-            )
-
-
-
-    def test_invokes_failure_callback_on_exception(self):
+    def test_invokes_failure_callback_on_exception(self, fake_llm):
         """failure_callback must fire so the user sees a warning (issue #15775)."""
         captured = []
 
         def _cb(task, exc):
             captured.append((task, exc))
 
-        exc = RuntimeError("openrouter 402: credits exhausted")
-        with patch("agent.title_generator.call_llm", side_effect=exc):
-            result = generate_title("question", "answer", failure_callback=_cb)
+        fake_llm.push_aux(Error(402, "openrouter 402: credits exhausted"))
+        result = generate_title("question", failure_callback=_cb)
 
         assert result is None
         assert len(captured) == 1
         assert captured[0][0] == "title generation"
-        assert captured[0][1] is exc
-
-
-
-
-
-
-
-
-
+        assert isinstance(captured[0][1], Exception)
+        assert "402" in str(captured[0][1]) and "credits exhausted" in str(captured[0][1])
 
 
 class TestAutoTitleSession:
     """Tests for auto_title_session() — the sync worker function."""
-
-
-
 
     def test_does_not_overwrite_title_set_immediately_before_conditional_write(
         self, tmp_path
@@ -491,18 +399,18 @@ class TestAutoTitleSession:
         assert db.sessions.get_title("sess-1") == "Manual Title"
         assert seen == []
 
-    def test_invokes_title_callback_after_setting_title(self):
+    def test_invokes_title_callback_after_setting_title(self, fake_llm):
         db = MagicMock()
         db.get_session_title_source.return_value = None
         db.set_auto_title.return_value = True
         seen = []
-        with patch("agent.title_generator.generate_title", return_value="Readable Session"):
-            auto_title_session(
-                db,
-                "sess-1",
-                "hello",
-                title_callback=lambda title, source: seen.append((title, source)),
-            )
+        fake_llm.push_aux(Text('{"title": "Readable Session"}'))
+        auto_title_session(
+            db,
+            "sess-1",
+            "hello",
+            title_callback=lambda title, source: seen.append((title, source)),
+        )
         db.set_auto_title.assert_called_once_with(
             "sess-1", "Readable Session", source="llm"
         )
@@ -510,7 +418,7 @@ class TestAutoTitleSession:
         # remote call per title can take this and skip the derived one.
         assert seen == [("Readable Session", "llm")]
 
-    def test_upgrades_a_derived_title_but_not_an_llm_one(self, tmp_path):
+    def test_upgrades_a_derived_title_but_not_an_llm_one(self, tmp_path, fake_llm):
         """The instant title is provisional; a model title is final.
 
         This is the "session renames itself" guard: re-running the titler on a
@@ -520,15 +428,16 @@ class TestAutoTitleSession:
         seed_session(db, "sess-1", "cli")
         db.sessions.set_auto_title("sess-1", "fix the flaky auth test", source=TitleSource.DERIVED)
 
-        with patch("agent.title_generator.generate_title", return_value="Fix flaky auth test"):
-            auto_title_session(db, "sess-1", "fix the flaky auth test", persistence=db)
+        fake_llm.push_aux(
+            Text('{"title": "Fix flaky auth test"}'),
+            Text('{"title": "Totally Different"}'),
+        )
+        auto_title_session(db, "sess-1", "fix the flaky auth test", persistence=db)
         assert db.sessions.get_title("sess-1") == "Fix flaky auth test"
 
-        with patch("agent.title_generator.generate_title", return_value="Totally Different"):
-            auto_title_session(db, "sess-1", "fix the flaky auth test", persistence=db)
+        auto_title_session(db, "sess-1", "fix the flaky auth test", persistence=db)
         assert db.sessions.get_title("sess-1") == "Fix flaky auth test"
-
-
+        assert len(fake_llm.aux_requests()) == 1
 
     def test_body_exception_routed_to_failure_callback(self):
         db = MagicMock()
@@ -547,11 +456,8 @@ class TestAutoTitleSession:
         assert seen == [("title generation", boom)]
 
 
-
 class TestMaybeAutoTitle:
     """Tests for maybe_auto_title() — the fire-and-forget entry point."""
-
-
 
     @pytest.mark.parametrize(
         "main_runtime, title_cfg, deferred",
@@ -565,17 +471,20 @@ class TestMaybeAutoTitle:
             ({"provider": "openrouter", "base_url": "https://openrouter.ai/api/v1"}, {}, False),
         ],
     )
-    def test_title_call_waits_for_the_turn_when_it_shares_a_self_hosted_endpoint(self, main_runtime, title_cfg, deferred):
+    def test_title_call_waits_for_the_turn_when_it_shares_a_self_hosted_endpoint(
+        self, hermes_home, main_runtime, title_cfg, deferred
+    ):
         """#117296: a self-hosted server serving the main turn and the concurrent json_schema title request
         can decode the title into the main reply. The upgrade must not go on the wire until the caller starts
         it after the turn; every other route keeps the turn-start timing."""
         import threading
         from agent import title_generator as tg
+
+        hermes_home.write_config({"auxiliary": {"title_generation": title_cfg}})
         db = MagicMock()
         db.get_session_title.return_value = None
         started = threading.Event()
-        with patch.object(tg, "_title_config", return_value=title_cfg), \
-                patch.object(tg, "auto_title_session", side_effect=lambda *a, **k: started.set()):
+        with patch.object(tg, "auto_title_session", side_effect=lambda *a, **k: started.set()):
             upgrade = maybe_auto_title(db, "sess-1", "hello", [{"role": "user", "content": "hello"}], main_runtime=main_runtime)
             assert isinstance(upgrade, threading.Thread)
             if deferred:
@@ -606,17 +515,20 @@ class TestMaybeAutoTitle:
             ("lmstudio", {"provider": "openrouter"}, False),
         ],
     )
-    def test_title_pin_naming_the_same_self_hosted_route_still_waits_for_the_turn(self, main_provider, title_cfg, deferred):
+    def test_title_pin_naming_the_same_self_hosted_route_still_waits_for_the_turn(
+        self, hermes_home, main_provider, title_cfg, deferred
+    ):
         """#120558: a ``/model`` switch to a named custom provider runs the turn as ``custom:<name>``. A title pin
         spelled as that route (``custom:<name>``, the bare config name or its display name) is the same single-slot
         server, so the gate must still defer; only a differing pinned base_url or a hosted pin fires at turn start."""
         from agent import title_generator as tg
 
         main_runtime = {"provider": main_provider, "base_url": "http://127.0.0.1:8080/v1"}
-        keyed = {"providers": {"gptoss": {"name": "GPTOSS Local", "base_url": "http://127.0.0.1:8080/v1"}}}
-        with patch.object(tg, "_title_config", return_value=title_cfg), \
-                patch("hermes_cli.config.load_config_readonly", return_value=keyed):
-            assert tg.title_upgrade_must_wait_for_turn(main_runtime) is deferred
+        hermes_home.write_config({
+            "auxiliary": {"title_generation": title_cfg},
+            "providers": {"gptoss": {"name": "GPTOSS Local", "base_url": "http://127.0.0.1:8080/v1"}},
+        })
+        assert tg.title_upgrade_must_wait_for_turn(main_runtime) is deferred
 
     def test_kanban_worker_is_named_after_its_card_without_the_llm_thread(self, tmp_path, monkeypatch):
         """A worker's session takes the board card's title synchronously; no auxiliary model call (#111166)."""
@@ -694,47 +606,38 @@ class TestMaybeAutoTitle:
         assert db.sessions.get_title("sess-1") == "fix the flaky auth test in login"
         assert session_row(db, "sess-1")["title_source"] == "derived"
 
-    def test_model_upgrade_disabled_keeps_derived_title_and_spawns_no_thread(self, tmp_path):
+    def test_model_upgrade_disabled_keeps_derived_title_and_spawns_no_thread(
+        self, tmp_path, hermes_home, fake_llm
+    ):
         db = storage_handle(tmp_path)
         seed_session(db, "sess-1", "cli")
-        config = {
-            "auxiliary": {"title_generation": {
-                "enabled": True, "model_upgrade_enabled": False,
-            }}
-        }
-        with patch("hermes_cli.config.load_config_readonly", return_value=config), \
-             patch("agent.memory_provider.spawn_context_thread") as thread, \
-             patch("agent.title_generator.call_llm") as call_llm:
+        hermes_home.write_config({
+            "auxiliary": {"title_generation": {"enabled": True, "model_upgrade_enabled": False}},
+        })
+        with patch("agent.memory_provider.spawn_context_thread") as thread:
             maybe_auto_title(db, "sess-1", "repair startup memory routing", [], persistence=db)
         assert db.sessions.get_title("sess-1") == "repair startup memory routing"
         assert session_row(db, "sess-1")["title_source"] == "derived"
         thread.assert_not_called()
-        call_llm.assert_not_called()
+        assert fake_llm.aux_requests() == []
         # The toggle only silences the automatic upgrade: an explicit ``generate_title`` call
         # (``hermes sessions retitle-skills``) still asks the model.
-        resp = MagicMock()
-        resp.choices = [MagicMock()]
-        resp.choices[0].message.content = '{"title": "Repair startup memory routing"}'
-        with patch("hermes_cli.config.load_config_readonly", return_value=config), \
-             patch("agent.title_generator.call_llm", return_value=resp):
-            assert generate_title("repair startup memory routing") == "Repair startup memory routing"
+        fake_llm.push_aux(Text('{"title": "Repair startup memory routing"}'))
+        assert generate_title("repair startup memory routing") == "Repair startup memory routing"
 
-    def test_enabled_false_still_disables_derived_and_model_titles(self, tmp_path):
+    def test_enabled_false_still_disables_derived_and_model_titles(
+        self, tmp_path, hermes_home, fake_llm
+    ):
         db = storage_handle(tmp_path)
         seed_session(db, "sess-1", "cli")
-        config = {
-            "auxiliary": {"title_generation": {
-                "enabled": False, "model_upgrade_enabled": True,
-            }}
-        }
-        with patch("hermes_cli.config.load_config_readonly", return_value=config), \
-             patch("agent.memory_provider.spawn_context_thread") as thread, \
-             patch("agent.title_generator.call_llm") as call_llm:
+        hermes_home.write_config({
+            "auxiliary": {"title_generation": {"enabled": False, "model_upgrade_enabled": True}},
+        })
+        with patch("agent.memory_provider.spawn_context_thread") as thread:
             maybe_auto_title(db, "sess-1", "repair startup memory routing", [], persistence=db)
         assert db.sessions.get_title("sess-1") is None
         thread.assert_not_called()
-        call_llm.assert_not_called()
-
+        assert fake_llm.aux_requests() == []
 
     @pytest.mark.parametrize(
         "opener",
@@ -823,30 +726,21 @@ class TestMaybeAutoTitle:
         from agent.title_generator import _is_provisional_greeting_title
         assert _is_provisional_greeting_title(title) is provisional
 
-    def test_upgrades_a_provisional_greeting_on_a_substantive_second_turn(self, tmp_path):
+    def test_upgrades_a_provisional_greeting_on_a_substantive_second_turn(self, tmp_path, fake_llm):
         """A bare "hi" opener leaves only placeholders (instant slice / the model's greeting title);
         the next real request must still be allowed to name the session."""
         db = storage_handle(tmp_path)
         seed_session(db, "sess-1", "cli")
-        answers = iter(["Friendly greeting", "Debug scheduler failures"])
-
-        def stub_call_llm(**kwargs):
-            resp = MagicMock()
-            resp.choices[0].message.content = next(answers)
-            resp.choices[0].message.reasoning = None
-            return resp
+        fake_llm.push_aux(Text("Friendly greeting"), Text("Debug scheduler failures"))
 
         history = [{"role": "user", "content": "hi how are you"}]
-        with patch("agent.title_generator.call_llm", side_effect=stub_call_llm), \
-                patch("agent.title_generator._auto_title_enabled", return_value=True), \
-                patch("agent.title_generator._model_title_upgrade_enabled", return_value=True):
-            maybe_auto_title(db, "sess-1", "hi how are you", history, persistence=db)
-            wait_for_title_upgrades(10)
-            assert session_row(db, "sess-1")["title_source"] == "derived"
-            history += [{"role": "assistant", "content": "Well, thanks."},
-                        {"role": "user", "content": "help me debug the scheduler"}]
-            maybe_auto_title(db, "sess-1", "help me debug the scheduler", history, persistence=db)
-            wait_for_title_upgrades(10)
+        maybe_auto_title(db, "sess-1", "hi how are you", history, persistence=db)
+        wait_for_title_upgrades(10)
+        assert session_row(db, "sess-1")["title_source"] == "derived"
+        history += [{"role": "assistant", "content": "Well, thanks."},
+                    {"role": "user", "content": "help me debug the scheduler"}]
+        maybe_auto_title(db, "sess-1", "help me debug the scheduler", history, persistence=db)
+        wait_for_title_upgrades(10)
 
         assert db.sessions.get_title("sess-1") == "Debug scheduler failures"
         assert session_row(db, "sess-1")["title_source"] == "llm"
@@ -857,9 +751,7 @@ class TestMaybeAutoTitle:
         seed_session(db, "sess-1", "cli")
         db.sessions.set_auto_title("sess-1", "hi", source=TitleSource.DERIVED)
         history = [{"role": "user", "content": f"turn {n}"} for n in range(3)]
-        with patch("agent.title_generator.auto_title_session") as mock_auto, \
-                patch("agent.title_generator._auto_title_enabled", return_value=True), \
-                patch("agent.title_generator._model_title_upgrade_enabled", return_value=True):
+        with patch("agent.title_generator.auto_title_session") as mock_auto:
             maybe_auto_title(db, "sess-1", "and now the real question", history, persistence=db)
             wait_for_title_upgrades(10)
             assert mock_auto.call_count == 1  # turn 3: the placeholder still gets a model shot
@@ -884,15 +776,11 @@ class TestMaybeAutoTitle:
         assert db.sessions.get_title("sess-1") is None
 
 
-
-
-
-
 class TestAutoTitleDuplicateHandling:
     """Duplicate auto-title handling and not-found hardening (#50537)."""
 
     def test_background_stage_names_a_collision_the_instant_stage_declined(
-        self, tmp_path
+        self, tmp_path, fake_llm
     ):
         """The lineage scan the turn skipped happens here instead.
 
@@ -904,27 +792,24 @@ class TestAutoTitleDuplicateHandling:
         seed_session(db, "taken", "cli")
         db.sessions.set_title("taken", "hi")
         seed_session(db, "sess-1", "cli")
-        with patch("agent.title_generator.generate_title", return_value=None):
-            auto_title_session(db, "sess-1", "hi", persistence=db)
+        fake_llm.push_aux(Text(""))
+        auto_title_session(db, "sess-1", "hi", persistence=db)
         assert db.sessions.get_title("sess-1") == "hi #2"
 
-    def test_dedupes_duplicate_title_via_lineage(self):
+    def test_dedupes_duplicate_title_via_lineage(self, fake_llm):
         db = MagicMock()
         db.get_session_title_source.return_value = None
         # Atomic write path: collision raises ValueError, retry persists.
         db.set_auto_title.side_effect = [ValueError("in use"), True]
         db.get_next_title_in_lineage.return_value = "Debugging Import Error #2"
-        with patch(
-            "agent.title_generator.generate_title",
-            return_value="Debugging Import Error",
-        ):
-            seen = []
-            auto_title_session(
-                db,
-                "sess-1",
-                "hi",
-                title_callback=lambda title, _source: seen.append(title),
-            )
+        fake_llm.push_aux(Text('{"title": "Debugging Import Error"}'))
+        seen = []
+        auto_title_session(
+            db,
+            "sess-1",
+            "hi",
+            title_callback=lambda title, _source: seen.append(title),
+        )
         db.get_next_title_in_lineage.assert_called_once_with("Debugging Import Error")
         assert db.set_auto_title.call_args_list[-1][0] == (
             "sess-1",
@@ -934,32 +819,19 @@ class TestAutoTitleDuplicateHandling:
         assert seen == ["Debugging Import Error #2"]
 
 
-
-
-
-
 class TestRuntimeValidator:
     """runtime_validator gating (#19027): a stale background title request
     must not fire when the session's model/provider changed after spawn."""
 
-
-
-    def test_broken_validator_fails_open(self):
-        mock_response = MagicMock()
-        mock_response.choices = [MagicMock()]
-        mock_response.choices[0].message.content = "Resilient Title"
+    def test_broken_validator_fails_open(self, fake_llm):
+        fake_llm.push_aux(Text("Resilient Title"))
 
         def _bad_validator():
             raise RuntimeError("validator gone")
 
-        with patch("agent.title_generator.call_llm", return_value=mock_response) as mock_llm:
-            title = generate_title(
-                "question", "answer",
-                runtime_validator=_bad_validator,
-            )
-            assert title == "Resilient Title"
-            mock_llm.assert_called_once()
-
+        title = generate_title("question", runtime_validator=_bad_validator)
+        assert title == "Resilient Title"
+        assert len(fake_llm.aux_requests()) == 1
 
 
 class TestModelSwitchMarkerNotTitleable:
@@ -992,7 +864,6 @@ class TestModelSwitchMarkerNotTitleable:
         from agent.title_generator import is_titleable_user_message
 
         assert is_titleable_user_message(self.MARKER) is False
-
 
     def test_unrelated_system_bracket_text_still_titleable(self):
         """The guard is narrow: real user text starting "[System:" still titles."""
@@ -1060,9 +931,7 @@ class TestTitlesThroughTheStorageInterface:
         self._create(handle, "sess-1")
         store = MagicMock()
         with patch("agent.memory_provider.spawn_context_thread") as thread, \
-                patch("agent.title_generator.start_title_upgrade"), \
-                patch("agent.title_generator._auto_title_enabled", return_value=True), \
-                patch("agent.title_generator._model_title_upgrade_enabled", return_value=True):
+                patch("agent.title_generator.start_title_upgrade"):
             maybe_auto_title(store, "sess-1", "fix the flaky auth test in login", [], persistence=handle)
         assert handle.sessions.get_title("sess-1") == "fix the flaky auth test in login"
         assert handle.sessions.get_title_source("sess-1") is TitleSource.DERIVED
@@ -1070,7 +939,7 @@ class TestTitlesThroughTheStorageInterface:
         assert thread_handle is not handle and thread_handle.scope == handle.scope
         assert store.method_calls == []
 
-    def test_model_title_and_its_collision_suffix_go_through_the_handle(self, handle):
+    def test_model_title_and_its_collision_suffix_go_through_the_handle(self, handle, fake_llm):
         from persistence.conversation.sessions import TitleSource
 
         self._create(handle, "taken")
@@ -1079,17 +948,17 @@ class TestTitlesThroughTheStorageInterface:
         handle.sessions.set_auto_title("sess-1", "help me debug", source=TitleSource.DERIVED)
         store = MagicMock()
         seen = []
-        with patch("agent.title_generator.generate_title", return_value="Debug scheduler failures"):
-            auto_title_session(
-                store, "sess-1", "help me debug the scheduler",
-                title_callback=lambda title, source: seen.append((title, source)), persistence=handle,
-            )
+        fake_llm.push_aux(Text('{"title": "Debug scheduler failures"}'))
+        auto_title_session(
+            store, "sess-1", "help me debug the scheduler",
+            title_callback=lambda title, source: seen.append((title, source)), persistence=handle,
+        )
         assert handle.sessions.get_title("sess-1") == "Debug scheduler failures #2"
         assert handle.sessions.get_title_source("sess-1") is TitleSource.LLM
         assert seen == [("Debug scheduler failures #2", "llm")]
         assert store.method_calls == []
 
-    def test_model_title_lands_after_the_caller_closes_its_handle(self, tmp_path):
+    def test_model_title_lands_after_the_caller_closes_its_handle(self, tmp_path, fake_llm):
         import threading
 
         from persistence.conversation.sessions import TitleSource
@@ -1099,38 +968,29 @@ class TestTitlesThroughTheStorageInterface:
         self._create(handle, "sess-1")
         answer = threading.Event()
 
-        def slow_title(*_args, **_kwargs):
+        def slow_title(_req):
             answer.wait(10)
-            return "Debug scheduler failures"
+            return Text('{"title": "Debug scheduler failures"}')
 
-        with patch("agent.title_generator.generate_title", side_effect=slow_title), \
-                patch("agent.title_generator._auto_title_enabled", return_value=True), \
-                patch("agent.title_generator._model_title_upgrade_enabled", return_value=True):
-            upgrade = maybe_auto_title(MagicMock(), "sess-1", "help me debug the scheduler", [], persistence=handle)
-            handle.close()
-            answer.set()
-            upgrade.join(10)
+        fake_llm.set_aux_responder(slow_title)
+        upgrade = maybe_auto_title(MagicMock(), "sess-1", "help me debug the scheduler", [], persistence=handle)
+        handle.close()
+        answer.set()
+        upgrade.join(10)
         with open_persistence(profile_scope(home=tmp_path)) as fresh:
             assert fresh.sessions.get_title("sess-1") == "Debug scheduler failures"
             assert fresh.sessions.get_title_source("sess-1") is TitleSource.LLM
 
-    def test_title_call_usage_is_billed_through_the_handle(self, handle):
+    def test_title_call_usage_is_billed_through_the_handle(self, handle, fake_llm):
         import contextvars
-        from types import SimpleNamespace
-
-        from agent.aux_accounting import record_aux_usage
 
         self._create(handle, "sess-1")
         store = MagicMock()
-        response = SimpleNamespace(model="t", usage=SimpleNamespace(prompt_tokens=40, completion_tokens=8))
-
-        def titled(*_args, **_kwargs):
-            record_aux_usage(response, "title_generation", provider="p")
-            return "Debug scheduler failures"
-
-        with patch("agent.title_generator.generate_title", side_effect=titled):
-            contextvars.copy_context().run(
-                auto_title_session, store, "sess-1", "help me debug the scheduler", persistence=handle)
+        fake_llm.push_aux(
+            Text('{"title": "Debug scheduler failures"}', prompt_tokens=40, completion_tokens=8)
+        )
+        contextvars.copy_context().run(
+            auto_title_session, store, "sess-1", "help me debug the scheduler", persistence=handle)
         usage = handle.usage.auxiliary_usage_by_task("sess-1")["title_generation"]
         assert (usage.api_call_count, usage.tokens.input_tokens, usage.tokens.output_tokens) == (1, 40, 8)
         assert store.method_calls == []

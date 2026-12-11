@@ -233,7 +233,7 @@ def _handle_video_generate(args: dict[str, Any], **_kw: Any) -> str:
 
 
 # Dynamic schema — reflects the active backend's actual capabilities so the model usually gets
-# the call right first try. model_tools.get_tool_definitions() keys its cache on config.yaml
+# the call right first try. tools.schemas.get_tool_definitions() keys its cache on config.yaml
 # mtime, so the schema rebuilds on provider/model change. Optional params below are advertised
 # only when the provider's capabilities() sets the flag (order = schema property order).
 _CAPABILITY_PARAMS = (
@@ -322,19 +322,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
         parts.append("- image-to-video only: image_url is REQUIRED")
     elif not can_i2v:
         parts.append("- text-to-video only (no image input)")
-    if provider.name == "xai":
-        parts.append(
-            "- chaining: for edit/extend pass the public HTTPS MP4 in `video` "
-            "or `public_url` from the prior Imagine result (files-cdn). For "
-            "image-to-video / reference-to-video pass public image URLs the "
-            "same way")
-        try:
-            from tools.xai_http import xai_storage_notice_text
-            notice = xai_storage_notice_text("video_gen")
-        except Exception:
-            notice = ""
-        if notice:
-            parts.append(f"- storage: {notice}")
+    parts.extend(f"- {note}" for note in caps.get("description_notes") or ())
     properties: dict[str, Any] = {"prompt": static_props["prompt"]}
     if can_i2v:
         properties["image_url"] = {
@@ -349,7 +337,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
                 "items": {"type": "string"},
                 "maxItems": max_refs,
                 "description": (
-                    f"Up to {max_refs} reference images, as public HTTPS URLs "
+                    "Reference images, as public HTTPS URLs "
                     "or local file paths (style or character refs).")}
     min_duration = model_meta.get("min_duration", caps.get("min_duration"))
     max_duration = model_meta.get("max_duration", caps.get("max_duration"))
@@ -357,9 +345,7 @@ def _build_dynamic_video_schema() -> dict[str, Any]:
     if min_duration and max_duration:
         duration_param["minimum"] = int(min_duration)
         duration_param["maximum"] = int(max_duration)
-        duration_param["description"] = (
-            f"Video duration in seconds ({min_duration}-{max_duration}). "
-            "Omit for the provider default.")
+        duration_param["description"] = "Video duration in seconds. Omit for the provider default."
     properties["duration"] = duration_param
 
     # Tighten enums to the active backend's actual sets when declared.

@@ -126,17 +126,23 @@ def load_heartbeat(session_id: str) -> Optional[HeartbeatState]:
     return None if state is None or state.status == "cleared" else state
 
 
-def store_has_active_heartbeat(db: Any) -> bool:
-    """True when *db* holds an ACTIVE ``heartbeat:*`` row — or one that cannot be parsed (unknown, so
+def store_active_heartbeat_ids(db: Any) -> Optional[set[str]]:
+    """Session IDs of ACTIVE ``heartbeat:*`` rows in *db*; None when a row cannot be parsed (unknown, so
     the caller keeps its full sweep). ``clear``/``pause`` keep their rows (status ``cleared``/``paused``),
     so key existence alone is not "active". Read errors propagate: "unavailable" is the caller's call."""
+    active: set[str] = set()
     for entry in db.state_meta.list_prefix(_META_PREFIX):
         try:
             if HeartbeatState.from_json(entry.value).status == "active":
-                return True
-        except Exception:
-            return True
-    return False
+                active.add(entry.key[len(_META_PREFIX):])
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return None
+    return active
+
+
+def store_has_active_heartbeat(db: Any) -> bool:
+    active = store_active_heartbeat_ids(db)
+    return active is None or bool(active)
 
 
 def save_heartbeat(session_id: str, state: HeartbeatState) -> None:

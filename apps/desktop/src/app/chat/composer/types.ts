@@ -34,6 +34,8 @@ export interface ChatBarState {
     supportsReasoning?: boolean
     supportsFast?: boolean
     supportsUltrafast?: boolean
+    /** This account's budget for a `…-900k` large-context pick (`capabilities.context_window`). */
+    contextWindow?: null | number
   }
   tools: { enabled: boolean; label: string; suggestions?: ContextSuggestion[] }
   voice: { enabled: boolean; active: boolean }
@@ -49,11 +51,19 @@ export interface ChatBarProps {
   state: ChatBarState
   gateway?: HermesGateway | null
   queueSessionKey?: string | null
+  /** The routed session's transcript/runtime is still being resumed. The draft stays editable, but
+   *  runtime-bound actions (send, model switch) are held and the queue does not auto-drain into a
+   *  runtime that may still be the previous chat's. */
+  sessionLoading?: boolean
   sessionId?: string | null
   /** The tile's routed profile: scopes the slash palette while a draft has no session yet. */
   profile?: string | null
   cwd?: string | null
+  /** The redesign's empty-chat landing around the composer: the greeting that sits above it, moving
+   *  with it wherever it docks. */
+  landing?: { above: ReactNode }
   onCancel: () => Promise<void> | void
+  onChangeCwd?: (cwd: string, sessionId?: string) => Promise<void>
   onAddContextRef?: (refText: string, label?: string, detail?: string) => void
   onAddUrl?: (url: string) => void
   onAttachImageBlob?: (blob: Blob, isCurrent?: () => boolean) => Promise<boolean | void> | boolean | void
@@ -61,6 +71,7 @@ export interface ChatBarProps {
   onAttachPastedText?: (text: string) => Promise<boolean> | boolean
   onPasteClipboardImage?: (opts?: { silent?: boolean }) => Promise<boolean> | void
   onPickFiles?: () => void
+  onPickFilesOrPhotos?: () => void
   onPickFolders?: () => void
   onPickImages?: () => void
   onRemoveAttachment?: (id: string) => void

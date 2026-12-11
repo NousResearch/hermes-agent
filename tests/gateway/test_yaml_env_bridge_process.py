@@ -35,7 +35,7 @@ from pathlib import Path
 sys.path[:] = json.loads(sys.argv[2])
 from hermes_cli.env_loader import load_hermes_dotenv
 from gateway.config_loader import load_yaml_layer
-from tools.environments.local import served_profile_child_env
+from terminal_backends.local import served_profile_child_env
 home = Path(sys.argv[1])
 load_hermes_dotenv(hermes_home=home, load_external_secrets=False)
 load_yaml_layer(home, {})
@@ -133,7 +133,7 @@ def test_real_child_env_builder_preserves_refresh_retraction_and_operator_preced
 
     assert observed["first"] == {"TELEGRAM_REACTIONS": "false", "HERMES_BRIDGED_TELEGRAM_REACTIONS": bridged_env_digest("false")}
     assert Path(observed["builder_module"]).resolve() == (
-        Path(__file__).resolve().parents[2] / "tools/environments/local.py"
+        Path(__file__).resolve().parents[2] / "terminal_backends/local.py"
     )
     if replacement == "{}\n":  # removed key: only the bridge's own marked value is retracted
         expected = None if source == "bridge" else "false"

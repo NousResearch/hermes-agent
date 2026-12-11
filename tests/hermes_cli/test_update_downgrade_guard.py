@@ -254,3 +254,25 @@ def test_local_schema_decides_without_remote_unless_the_probe_fails(repo, grep_e
     assert not guard.target_predates_runtime(None, repo, runtime, git=git, remote=remote)
     assert not guard.target_predates_runtime(None, repo, "HEAD", git=git, remote=remote)
     assert remote.call_count == (2 if grep_error else 0)
+
+
+def test_the_commit_presence_probe_reads_only_the_commit(repo, monkeypatch):
+    """Ancestry probes first ask whether the target commit is local; that answer must not make git
+    list the target's whole tree (28,713 lines for one present commit on a real checkout)."""
+    from hermes_cli import source_releases
+
+    for n in range(200):
+        (repo / f"module_{n}.py").write_text(f"VALUE = {n}\n")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-m", "a tree worth listing")
+    head = _git(repo, "rev-parse", "HEAD")
+    real_probe, outputs = source_releases._probe, []
+
+    def probe(git_cmd, cwd, *args):
+        result = real_probe(git_cmd, cwd, *args)
+        outputs.append(result.stdout)
+        return result
+    monkeypatch.setattr(source_releases, "_probe", probe)
+    assert source_releases._commit_is_local(["git"], repo, head) is True
+    assert outputs == [f"{head}\n"]
+    assert source_releases._commit_is_local(["git"], repo, "0123456789abcdef0123456789abcdef01234567") is False

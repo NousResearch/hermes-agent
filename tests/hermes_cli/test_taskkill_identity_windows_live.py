@@ -15,6 +15,7 @@ Class under test (#98814 / #89614):
 import subprocess
 import sys
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -41,6 +42,19 @@ def _cleanup(proc: subprocess.Popen) -> None:
         pass
 
 
+def _taskkill_missing_child(target: subprocess.Popen, *, kill: bool):
+    """A ``subprocess.run`` stand-in for taskkill: optionally TerminateProcess the target (as
+    taskkill does first), then exit 128 with the descendant error the CI runner printed."""
+    def run(cmd, **kwargs):
+        assert cmd[:3] == ["taskkill", "/PID", str(target.pid)]
+        if kill:
+            target.kill()
+        return SimpleNamespace(returncode=128, stdout="", stderr=(
+            f"ERROR: The process with PID 1 (child process of PID {target.pid}) could not be "
+            "terminated.\nReason: There is no running instance of the task."))
+    return run
+
+
 class TestTerminatePidIdentityLive:
     def test_matching_identity_kills_real_process(self):
         from gateway.status import get_process_start_time, terminate_pid
@@ -51,6 +65,37 @@ class TestTerminatePidIdentityLive:
             assert start is not None, "live process must have a fingerprint"
             terminate_pid(proc.pid, force=True, expected_start_time=start)
             assert proc.wait(timeout=15) is not None
+        finally:
+            _cleanup(proc)
+
+    def test_descendant_already_reaped_does_not_fail_a_kill_that_landed(self, monkeypatch):
+        """taskkill /T exits non-zero when a descendant is gone before it gets there; a venv
+        ``python.exe`` launcher's interpreter child dies with the launcher, so the CI sleeper hit
+        this (run 47926493920). The stand-in really terminates the target, then reports the exact
+        child error taskkill printed on CI: the target is dead, so the kill succeeded."""
+        from gateway import status
+
+        proc = _spawn_sleeper()
+        try:
+            start = status.get_process_start_time(proc.pid)
+            assert start is not None, "live process must have a fingerprint"
+            monkeypatch.setattr(status.subprocess, "run", _taskkill_missing_child(proc, kill=True))
+            status.terminate_pid(proc.pid, force=True, expected_start_time=start)
+            assert proc.wait(timeout=15) is not None
+        finally:
+            _cleanup(proc)
+
+    def test_taskkill_error_stands_while_the_target_still_runs(self, monkeypatch):
+        from gateway import status
+
+        proc = _spawn_sleeper()
+        try:
+            start = status.get_process_start_time(proc.pid)
+            assert start is not None, "live process must have a fingerprint"
+            monkeypatch.setattr(status.subprocess, "run", _taskkill_missing_child(proc, kill=False))
+            with pytest.raises(OSError, match="no running instance of the task"):
+                status.terminate_pid(proc.pid, force=True, expected_start_time=start)
+            assert proc.poll() is None
         finally:
             _cleanup(proc)
 

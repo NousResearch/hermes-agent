@@ -1,0 +1,25 @@
+name: hermes-telegram-stickers
+title: Telegram Stickers (tag to sticker)
+repo: https://github.com/MichaelZelbel/hermes-telegram-stickers
+sha: fca128329ae62f5705d1228b4ace6ca6a1930a96
+subdir: hermes-plugin
+description: >-
+  Your agent ends a reply with a tag such as [[sticker:done]]; just before the reply goes out, the plugin sends the matching Telegram sticker through your own bot and removes the tag, so the person sees the sticker and the words, never the tag. Ships three free CC0 sets (Speedy, Bit, Mochi, 15 tags each) or any Telegram sticker set you name, with your own tags. Disclosure: calls only the Telegram Bot API (api.telegram.org, or the api_base you set) with the gateway's TELEGRAM_BOT_TOKEN, read through agent.secret_scope.get_secret: getStickerSet once per set (the file ids are kept in memory only) and sendSticker per tag, each with a 5 second timeout and at most 12 seconds per sticker; a failed set lookup is remembered for 5 minutes. A pre_llm_call hook only notes which Telegram user a turn answers, in memory, and adds nothing to the prompt. A transform_llm_output hook sends the sticker and removes every sticker tag from the reply. Reads its own settings through ctx.get_config and the gateway's TELEGRAM_HOME_CHANNEL and TELEGRAM_ALLOWED_USERS through get_secret (used only as the target for non-Telegram turns such as cron; on a Telegram turn whose chat it cannot tell it sends nothing); never opens a .env file. Writes no files of its own and registers no tools or middleware. Uses gateway.session_context.get_session_env (public API) to learn the chat being answered. No shell commands, background processes, telemetry or self-update. The bot token is left out of every log line.
+maintainer: MichaelZelbel
+tier: community
+category: tools
+requires_hermes: ">=0.21.7"
+docs_url: https://github.com/MichaelZelbel/hermes-telegram-stickers/blob/fca128329ae62f5705d1228b4ace6ca6a1930a96/hermes-plugin/README.md
+version: "2.1.1"
+image: https://raw.githubusercontent.com/MichaelZelbel/hermes-telegram-stickers/fca128329ae62f5705d1228b4ace6ca6a1930a96/docs/assets/social-preview.png
+screenshots:
+  - https://raw.githubusercontent.com/MichaelZelbel/hermes-telegram-stickers/fca128329ae62f5705d1228b4ace6ca6a1930a96/packs/speedy/speedy-done.png
+  - https://raw.githubusercontent.com/MichaelZelbel/hermes-telegram-stickers/fca128329ae62f5705d1228b4ace6ca6a1930a96/packs/bit/bit-done.png
+  - https://raw.githubusercontent.com/MichaelZelbel/hermes-telegram-stickers/fca128329ae62f5705d1228b4ace6ca6a1930a96/packs/mochi/mochi-done.png
+known_issues:
+  - "Needs a Telegram gateway with a bot token. Outside a Telegram chat (hermes chat, other platforms) the tag is only removed; add platforms in the plugin settings to change that."
+  - "With streaming switched on, the tag can show for a moment until Hermes replaces the message with the final text."
+  - "The name hermes-telegram-stickers is also the repository name of an unrelated plugin listed as telegram-stickers (churnast). This one is tag-driven with fixed sets and has no tools; the other one gives the agent sticker tools. Install by the catalog key shown here."
+capabilities:
+  provides_hooks: [pre_llm_call, transform_llm_output]
+  requires_env: [TELEGRAM_BOT_TOKEN]

@@ -1231,6 +1231,22 @@ test('a live Desktop-owned serve on a macOS remote is a per-row skip, not a batc
   assert.equal(row.error, undefined)
 })
 
+test('a connection attached to the remote host gateway is a per-row skip: Desktop never drains or restarts it', () => {
+  const blocker = managedSshDrainBlocker([
+    { profile: 'default', state: { gateway: {}, remotePlatform: 'Darwin' } },
+    { profile: 'work', state: { gateway: {}, remotePlatform: 'Linux' } },
+    { profile: 'other', state: null }
+  ])
+
+  assert.equal(blocker?.reason, 'remote-gateway-attached')
+  assert.match(blocker?.message || '', /gateway running on the remote \(default, work\)/)
+  assert.match(blocker?.message || '', /Run `hermes update` on the remote/)
+
+  const row: any = managedSshUpdateAllRow({ connectionId: 'box' }, refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason))
+  assert.equal(row.skipped, true)
+  assert.equal(row.error, undefined)
+})
+
 test('macOS remotes with no live serve and Linux remotes still update', () => {
   assert.equal(managedSshDrainBlocker([{ profile: 'default', state: null }]), null)
   assert.equal(managedSshDrainBlocker([{ profile: 'default', state: { remotePlatform: 'Linux' } }]), null)

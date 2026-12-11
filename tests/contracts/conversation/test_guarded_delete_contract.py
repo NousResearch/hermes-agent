@@ -179,6 +179,19 @@ def test_delete_many_skip_guarded_with_nothing_leased_deletes_like_delete(backen
     assert _alive(backend, scope_a, ROOT, DELEGATE) == [False, False]
 
 
+@pytest.mark.parametrize("status", ["queued", "started", "unknown"])
+def test_delete_many_skip_guarded_skips_a_target_with_live_ledger_work(backend, scope_a, status):
+    store_a = backend.open(scope_a)
+    idle, busy = SessionId("gd-ledger-idle"), SessionId("gd-ledger-busy")
+    for sid in (idle, busy):
+        _session(backend, scope_a, sid)
+    store_a.sessions.seed_ledger_admission(busy, status=status)
+    # Live ledger work keeps its row as a lease does: the rest of the selection is deleted.
+    outcome = store_a.sessions.delete_many([idle, busy], skip_guarded=True, media_root=MEDIA_ROOT)
+    assert (outcome.deleted, outcome.skipped_guarded, outcome.removed_ids) == (1, (busy,), (idle,))
+    assert _alive(backend, scope_a, idle, busy) == [False, True]
+
+
 # ── prune(refuse_leased=), whole lineages, lineage_tips_only ────────────────
 
 

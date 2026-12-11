@@ -76,7 +76,7 @@ function matchingWorkArea(bounds, displays, minVisible = MIN_VISIBLE) {
     return null
   }
 
-  let best = null
+  let best: { x: number; y: number; width: number; height: number } | null = null
   let bestArea = 0
 
   for (const { workArea: a } of displays) {
@@ -257,10 +257,12 @@ function computeWindowOptions(state: WindowOptions, displays, platform = process
 // mid-drag) into a single run `delayMs` after the last. `.flush()` runs now and
 // cancels the pending timer — used on close, before the window is gone.
 function debounce(fn, delayMs) {
-  let timer = null
+  let timer: ReturnType<typeof setTimeout> | null = null
 
   const debounced = () => {
-    clearTimeout(timer)
+    if (timer) {
+      clearTimeout(timer)
+    }
     timer = setTimeout(() => {
       timer = null
       fn()
@@ -268,7 +270,9 @@ function debounce(fn, delayMs) {
   }
 
   debounced.flush = () => {
-    clearTimeout(timer)
+    if (timer) {
+      clearTimeout(timer)
+    }
     timer = null
     fn()
   }

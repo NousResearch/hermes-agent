@@ -57,7 +57,7 @@ class TestDotenvFallbackPerProvider:
             mock_import.return_value.assert_called_once_with(api_key="el-dotenv-key")
 
     def test_xai_reads_dotenv_key(self, tmp_path):
-        """xAI TTS resolves credentials through ``tools.xai_http``, which reads the
+        """xAI TTS resolves credentials through ``hermes_cli.auth_xai``, which reads the
         canonical ``hermes_cli.config.get_env_value`` — the dotenv contract from #17140.
         """
         from tools import tts_tool

@@ -126,7 +126,7 @@ def test_condition_must_read_more_than_the_clock(src, flagged):
     (_DEADLINE + "while not done() and time.monotonic() < end:\n    pass\nelse:\n    time.sleep(1)\n", True),
     # ... nor are a `while` test or a `for` iterable
     (_DEADLINE + "while not done() and time.monotonic() < end and time.sleep(1) is None:\n    pass\n", True),
-    # red: an outer round loop whose only exit is the inner wait's `break` (tests/tools/test_approval.py)
+    # red: an outer round loop whose only exit is the inner wait's `break` (tests/approval/test_approval.py)
     ("import time\nfor i in range(n):\n    if i == 0:\n        for _ in range(400):\n            if ready():\n"
      "                break\n            time.sleep(0.005)\n    else:\n        time.sleep(0.05)\n", True),
     # green: the poll's own exits, wherever they sit in its body

@@ -56,7 +56,7 @@ async def probe(peer, target):
     from gateway.session_authority import admission_row, initialize_session_authority
     from hermes_cli import web_server
     from gateway.run_api import start_gateway_api, stop_gateway_api
-    from tools.approval import list_gateway_approvals, resolve_gateway_approval
+    from approval.gate import list_gateway_approvals, resolve_gateway_approval
     from run_agent import AIAgent
     from tests.fixtures.storage_read import conversation
 

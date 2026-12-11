@@ -65,11 +65,24 @@ def test_the_dry_run_plan_says_a_plugin_runs_the_profile_elsewhere(home, capsys)
 
 
 class ByHandHost(FakeHost):
-    """A Windows host whose one backend of this home is a hand-started ``serve``: the plan cannot drive
-    it, prints the steps of a move by hand and exits 6. A sandbox's backend looks the same from here."""
+    """A Windows host whose one backend of this home is a hand-started ``serve`` running as administrator:
+    this unelevated run cannot stop it or start it again, so the plan prints the steps of a move by hand and
+    exits 6. A sandbox's backend looks the same from here."""
 
     def os_family(self):
         return "win32"
+
+    def windows_caller(self):
+        return {"elevated": False, "session": 1}
+
+    def windows_process(self, pid):
+        return {"elevated": True, "session": 1}
+
+    def windows_store_autostart(self):
+        return None
+
+    def windows_hidden_backend(self):
+        return None
 
     def backends(self):
         return [BackendItem(supervisor="manual", running=True, pid=4747, hermes_home=str(self.home), this_home=True,

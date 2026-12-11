@@ -4,31 +4,60 @@
 //
 // CLI (space-separated flag pairs — `node script.mjs -- --flag value` also
 // works; see the repo AGENTS note on Node eating `--` args):
-//   node windows-bundled-helpers.mjs validate-manifest --manifest <path> --msix-shared <path>
+//   node windows-bundled-helpers.mjs pin --manifest-url <url> --arch <x64|arm64> --out <file>
+//   node windows-bundled-helpers.mjs download --manifest <pinned.json> --slot <old|new> --out <file>
 //   node windows-bundled-helpers.mjs descriptor --feed <dir> --base-url <url>
-//        --identity <name> --publisher <subject> --version <4-part> --bundle <filename>
+//        --identity <name> --publisher <subject> --version <4-part>
+//        (--bundle <feed filename> | --artifact-url <https url>)
 //        [--descriptor-filename update.appinstaller] [--msix-shared <path>]
 //   node windows-bundled-helpers.mjs serve --feed <dir> --port-file <path>
 
 import fs from 'node:fs'
+import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import path from 'node:path'
 import http from 'node:http'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 
-import { validateDownloadedBundle } from './bundle-manifest.cjs'
+import { artifactUrl, validateBundleInputs } from './bundle-manifest.cjs'
+import { downloadArtifact } from './bundle-inputs.mjs'
 
-export function validateBundledManifest(manifest, { expectedPublisher, arch = 'x64' }) {
-  try {
-    validateDownloadedBundle(manifest, 'windows', arch)
-    for (const side of ['old', 'new']) {
-      if (manifest[side].publisher !== expectedPublisher) {
-        throw new Error(`${side}.publisher does not equal the production OUT_OF_STORE_PUBLISHER`)
-      }
+/**
+ * Admit the pinned transition manifest without downloading either package. App Installer then
+ * fetches only the architecture's package out of the remote bundle (as it does for users), and
+ * Windows enforces the bundle signature at install; the leg checks installed identity afterwards.
+ */
+export function validatePinnedManifest(text, { arch, expectedPublisher, manifestSha256, expectedCommit }) {
+  if (manifestSha256 && createHash('sha256').update(text).digest('hex') !== manifestSha256) {
+    throw new Error('Transition manifest SHA-256 mismatch')
+  }
+  const manifest = validateBundleInputs(JSON.parse(text), 'windows', arch)
+  for (const side of ['old', 'new']) {
+    if (manifest[side].publisher !== expectedPublisher) {
+      throw new Error(`${side}.publisher does not equal the production OUT_OF_STORE_PUBLISHER`)
     }
-    return { ok: true, errors: [] }
-  } catch (error) {
-    return { ok: false, errors: [error.message] }
+  }
+  if (expectedCommit && manifest.new.commit !== expectedCommit) {
+    throw new Error('Candidate commit must equal the tested workflow SHA')
+  }
+  return manifest
+}
+
+/** Fetch a small document with a short per-try timeout and bounded, backed-off retries. */
+export async function fetchTextWithRetries(url, { tries = 5, timeoutMs = 30_000, delayMs = 2_000, fetchImpl = fetch } = {}) {
+  const href = artifactUrl(url).href
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetchImpl(href, { signal: AbortSignal.timeout(timeoutMs) })
+      if (response.ok) return await response.text()
+      const retryable = response.status >= 500 || response.status === 429
+      if (!retryable) throw Object.assign(new Error(`Manifest download returned HTTP ${response.status}`), { terminal: true })
+      throw new Error(`Manifest download returned HTTP ${response.status}`)
+    } catch (error) {
+      if (error.terminal || attempt >= tries) throw error
+      console.error(`manifest fetch attempt ${attempt} of ${tries} failed: ${error.message}; retrying`)
+      await new Promise(resolve => setTimeout(resolve, delayMs * attempt))
+    }
   }
 }
 
@@ -73,26 +102,41 @@ async function main() {
   const msixShared = flags['msix-shared'] ||
     path.resolve(fileURLToPath(new URL('../../../scripts/msix-shared.mjs', import.meta.url)))
 
-  if (cmd === 'validate-manifest') {
+  if (cmd === 'pin') {
     const shared = await loadMsixShared(msixShared)
-    const manifest = JSON.parse(fs.readFileSync(flags.manifest, 'utf8'))
-    const result = validateBundledManifest(manifest, {
+    const text = await fetchTextWithRetries(flags['manifest-url'])
+    if (text.length > 1024 * 1024) throw new Error('Bundle input manifest is too large')
+    const manifest = validatePinnedManifest(text, {
+      arch: flags.arch,
       expectedPublisher: shared.OUT_OF_STORE_PUBLISHER,
-      arch: flags.arch || undefined
+      manifestSha256: process.env.BUNDLE_MANIFEST_SHA256 || undefined,
+      expectedCommit: process.env.GITHUB_ACTIONS === 'true' ? (process.env.HERMES_TESTED_COMMIT || process.env.GITHUB_SHA) : undefined,
     })
-    console.log(JSON.stringify(result))
-    process.exit(result.ok ? 0 : 1)
+    fs.writeFileSync(flags.out, JSON.stringify(manifest, null, 2) + '\n', { encoding: 'utf8', flag: 'wx' })
+    console.log(JSON.stringify({ ok: true, path: flags.out }))
+    return
+  }
+
+  if (cmd === 'download') {
+    // downloadArtifact verifies the pinned SHA-256 while streaming and retries transient cuts.
+    const manifest = JSON.parse(fs.readFileSync(flags.manifest, 'utf8'))
+    if (!['old', 'new'].includes(flags.slot)) throw new Error('--slot must be old or new')
+    await downloadArtifact(manifest[flags.slot].artifact, path.resolve(flags.out))
+    console.log(JSON.stringify({ ok: true, slot: flags.slot, path: path.resolve(flags.out) }))
+    return
   }
 
   if (cmd === 'descriptor') {
     const feed = path.resolve(flags.feed)
     const outPath = flags.out || path.join(feed, 'update.appinstaller')
     const base = flags['base-url'].replace(/\/+$/, '')
+    if (Boolean(flags.bundle) === Boolean(flags['artifact-url'])) throw new Error('pass exactly one of --bundle or --artifact-url')
+    const artifact = flags['artifact-url'] ? artifactUrl(flags['artifact-url']).href : `${base}/${flags.bundle}`
     execFileSync(process.env.HERMES_PYTHON || 'python', [
       '-m', 'scripts.bundles.release_artifacts', 'appinstaller', '--root', feed, '--out', outPath,
       '--identity', flags.identity, '--publisher', flags.publisher, '--version', flags.version,
       '--self-uri', `${base}/${flags['descriptor-filename'] || 'update.appinstaller'}`,
-      '--artifact-uri', `${base}/${flags.bundle}`,
+      '--artifact-uri', artifact,
     ], { cwd: path.resolve(path.dirname(msixShared), '..'), stdio: 'inherit' })
     console.log(JSON.stringify({ ok: true, path: outPath }))
     return
@@ -146,7 +190,7 @@ async function main() {
     return
   }
 
-  console.error('usage: validate-manifest | descriptor | serve (see file header)')
+  console.error('usage: pin | download | descriptor | serve (see file header)')
   process.exit(2)
 }
 

@@ -8,7 +8,6 @@ import { fileURLToPath } from 'node:url'
 import { afterEach, expect, test } from 'vitest'
 import { downloadArtifact, stageBundleInputs } from '../tests/install/e2e-assets/bundle-inputs.mjs'
 import { validateBundleInputs, validateDownloadedBundle } from '../tests/install/e2e-assets/bundle-manifest.cjs'
-import { validateBundledManifest } from '../tests/install/e2e-assets/windows-bundled-helpers.mjs'
 import { bundledMatrix, renderMarkdownResults } from '../scripts/sandbox/generate-e2e-matrix.mjs'
 import { releaseVersion } from '../scripts/msix-shared.mjs'
 
@@ -117,10 +116,6 @@ test.each(['windows', 'macos'])('%s staging and resumed validation use actual fi
   const filename = await stageBundleInputs({ manifestUrl: `${base}/manifest.json`, platform, arch: 'x64', out, manifestSha256 })
   const result = JSON.parse(await readFile(filename, 'utf8'))
   expect(validateDownloadedBundle(result, platform, 'x64')).toBe(result)
-  if (platform === 'windows') {
-    expect(validateBundledManifest(result, { expectedPublisher: 'CN=Test' })).toEqual({ ok: true, errors: [] })
-    expect(validateBundledManifest(result, { expectedPublisher: 'CN=Other' }).errors.join()).toContain('OUT_OF_STORE_PUBLISHER')
-  }
   // Native Mac resume uses require(), not an ESM-only import.
   const validator = fileURLToPath(new URL('../tests/install/e2e-assets/bundle-manifest.cjs', import.meta.url))
   execFileSync(process.execPath, ['-e', 'require(process.argv[1]).validateDownloadedBundle(require(process.argv[2]), process.argv[3], "x64")', validator, filename, platform])
@@ -128,12 +123,10 @@ test.each(['windows', 'macos'])('%s staging and resumed validation use actual fi
     for (const missing of [undefined, path.join(directory, 'missing'), directory]) {
       const bad = structuredClone(result); bad[slot].artifact.path = missing
       expect(() => validateDownloadedBundle(bad, platform, 'x64')).toThrow('artifact.path')
-      if (platform === 'windows') expect(validateBundledManifest(bad, { expectedPublisher: 'CN=Test' }).ok).toBe(false)
     }
   }
   const altered = structuredClone(result); altered.new.commit = altered.old.commit
   expect(() => validateDownloadedBundle(altered, platform, 'x64')).toThrow('commit')
-  if (platform === 'windows') expect(validateBundledManifest(altered, { expectedPublisher: 'CN=Test' }).ok).toBe(false)
   for (const slot of ['old', 'new']) expect(await readFile(result[slot].artifact.path)).toEqual(bytes[slot])
   manifest.old.artifact.sha256 = 'c'.repeat(64)
   const bad = path.join(directory, 'bad')

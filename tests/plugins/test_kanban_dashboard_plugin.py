@@ -523,6 +523,21 @@ def test_deployment_token_session_keeps_the_client_name(kanban_home_env):
     assert [c["author"] for c in comments] == ["alice", getpass.getuser()]
 
 
+def test_login_without_display_name_never_puts_an_email_in_the_comment(kanban_home_env):
+    """Comments become worker task context sent to model providers, so a login with no
+    display name is named by its user id, never by its email address (self-hosted OIDC
+    falls back to the email for display_name, so that is reduced to its local part)."""
+    from types import SimpleNamespace
+    for display_name, user_id in (("", "mani"), ("mani@example.com", "sub-1")):
+        client = _client_with_session(SimpleNamespace(
+            display_name=display_name, email="mani@example.com", user_id=user_id,
+            provider="self-hosted", issuer=""))
+        t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+        client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "a"})
+        comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+        assert (t["created_by"], comments[0]["author"]) == ("mani", "mani")
+
+
 def test_unnamed_loopback_comment_is_the_host_user_not_an_app_label(client):
     """A loopback client that names nobody (the desktop app, the dashboard bundle) gets the
     person signed in to the host, so a human's note never reads as ``dashboard``/``desktop``."""

@@ -19,7 +19,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_cli.runtime_provider_missing_key import NO_KEY_PLACEHOLDER
 from hermes_cli.timeouts import get_provider_request_timeout
 from hermes_cli.auth_xai import apply_xai_grok_proxy_headers
-from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name
+from agent.message_sanitization import _FULL_ARGS_LOG_BOUND, coerce_tool_name, sanitize_tool_call_ids
 from session_rules.turns import coalesce_tool_call_id, tool_call_id_variants, tool_result_id_variants
 from agent.cache_bounds import publish_lru
 from agent.agent_init_session import agent_interface
@@ -2600,7 +2600,7 @@ def sanitize_api_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]
     messages = _drop_results_without_ids(messages)
     messages = _pair_tool_calls_positionally(messages)
     messages = _dedupe_tool_call_ids(messages)
-    return _realign_tool_result_names(messages)
+    return sanitize_tool_call_ids(_realign_tool_result_names(messages))
 
 
 _ACK_FUTURE_RE = re.compile(r"\b(i['’]ll|i will|let me|i can do that|i can help with that)\b")

@@ -1,5 +1,7 @@
 """Base platform adapter interface; every platform adapter inherits from BasePlatformAdapter."""
 
+from gateway.session_compression_pause import adapter_paused
+
 import asyncio
 import contextlib
 import inspect
@@ -3771,10 +3773,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return False
         logger.warning("[%s] Healing stale session lock for %s (owner task done/absent)", self.name, session_key)
         self._active_sessions.pop(session_key, None)
-        self._pending_messages.pop(session_key, None)
+        if not adapter_paused(self, session_key):
+            self._pending_messages.pop(session_key, None)
+            self._discard_text_debounce(session_key)
         self._requeue_counts.pop(session_key, None)
         self._session_tasks.pop(session_key, None)
-        self._discard_text_debounce(session_key)
         return True
 
     def _start_session_processing(self, event: MessageEvent, session_key: str, *,
@@ -3837,6 +3840,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         self, session_key: str, command_guard: asyncio.Event) -> None:
         """Tail of /stop, /new, /reset: release the command-scoped guard, then
         spawn a fresh processing task for any follow-up queued meanwhile."""
+        if adapter_paused(self, session_key):
+            self._release_session_guard(session_key, guard=command_guard)
+            return
         await self._flush_text_debounce_now(session_key)
         pending_event = self._pending_messages.pop(session_key, None)
         self._release_session_guard(session_key, guard=command_guard)
@@ -4268,9 +4274,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 local_files = [p for p in local_files if p not in history]
         if local_files:
             logger.info("[%s] extract_local_files found %d file(s) in response", self.name, len(local_files))
-        # A2 (#29346): extraction can reduce a non-empty response to empty text with no attachment, and the
-        # `if text_content` guard below then drops it silently. Recover on every platform (#33842 was
-        # Discord-only); the guard avoids duplicating an attachment.
+        # Recover text lost during extraction on every platform, unless an attachment remains.
         if not (text_content or images or local_files or media_files):
             _recovered = _strip_media_directives(response).strip()
             if _recovered:
@@ -4292,6 +4296,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         drop: re-queue it if another task already owns the session (drain handoff), else spawn the
         drain task and leave it the guard. Nothing pending: release the guard only if we still own
         it."""
+        if adapter_paused(self, session_key):
+            self._cleanup_finished_session_task(session_key, interrupt_event)
+            return
         late_pending = self._pending_messages.pop(session_key, None)
         current_task = asyncio.current_task()
         if late_pending is not None:
@@ -4410,7 +4417,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             # Force-flush an unfired debounce timer so this task hands off to a fresh drain task.
             # Clear the Event BEFORE the stop-typing await so concurrent inbound sees a live guard.
             await self._flush_text_debounce_now(session_key)
-            if session_key in self._pending_messages:
+            if session_key in self._pending_messages and not adapter_paused(self, session_key):
                 pending_event = self._pending_messages[session_key]
                 delay = self._requeue_backoff_delay(session_key, pending_event, event)
                 if not delay:  # a backed-off event stays queued until the drain task wakes
@@ -4516,18 +4523,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _cleanup_finished_session_task(
         self, session_key: str, interrupt_event: Optional[asyncio.Event]) -> None:
-        """Release a finished owner task's guard, dropping its ``_session_tasks`` entry ONLY if the
-        guard was released: after a concurrent guard swap the done-task entry lets
-        ``_session_task_is_stale`` heal the orphan.
-
-        Release-then-conditional-delete is the #48300 fix: when a concurrent path (reset/new command, drain
-        handoff) swapped ``_active_sessions[key]`` to a different guard, ``_release_session_guard`` skips on
-        the guard mismatch and the lock stays installed. If we deleted ``_session_tasks`` unconditionally
-        (the old order), ``_session_task_is_stale`` would later see no owner task and report "not stale", so
-        the orphaned guard would never be healed — a permanent session deadlock. Keeping the done-task entry
-        when the guard survives lets the on-entry self-heal detect the stale lock and clear it on the next
-        inbound message.
-        """
+        """Release only our guard before deleting its task (#48300). A concurrent command's
+        replacement guard keeps the done-task entry so stale-lock healing can detect it."""
         self._release_session_guard(session_key, guard=interrupt_event)
         if session_key not in self._active_sessions:
             self._session_tasks.pop(session_key, None)
@@ -4569,8 +4566,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return session_key in self._active_sessions and self._active_sessions[session_key].is_set()
 
     def get_pending_message(self, session_key: str) -> Optional[MessageEvent]:
-        """Get and clear any pending message for a session."""
-        return self._pending_messages.pop(session_key, None)
+        """Get and clear pending input, unless compression recovery still holds it."""
+        return None if adapter_paused(self, session_key) else self._pending_messages.pop(session_key, None)
 
     def build_source(
         self, chat_id: str, chat_name: Optional[str] = None, chat_type: str = "dm",

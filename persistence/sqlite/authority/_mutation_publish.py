@@ -50,6 +50,17 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
         from ..gateway._local_lineage import _title_follows_head
         _title_follows_head(conn, target, child)
         affected = set()  # Rotation publication already advances the logical revision.
+    # The receipt and every scoped copy of this route recover in the primary commit.
+    # An in-place compaction otherwise leaves the paused routing row untouched; a
+    # cold restore (or a crash before runtime publication) would re-pause it.
+    from ..conversation._store.local import POLICY_PREFIX
+    conn.execute("UPDATE gateway_routing SET entry_json=json_remove(entry_json, '$.metadata.compression_paused') "
+                 "WHERE session_key=? AND json_extract(entry_json, '$.session_id') IN (?,?) "
+                 "AND json_extract(entry_json, '$.metadata.compression_paused')=1",
+                 (snapshot['receipt']['route'], target, child))
+    conn.execute("UPDATE state_meta SET value=json_remove(value, '$.entry.metadata.compression_paused') "
+                 "WHERE key=? AND json_extract(value, '$.entry.metadata.compression_paused')=1",
+                 (POLICY_PREFIX + session_id,))
     conn.execute('UPDATE sessions SET runtime_generation=runtime_generation+1 WHERE id=?', (session_id,))
     generation = conn.execute('SELECT runtime_generation FROM sessions WHERE id=?', (session_id,)).fetchone()[0]
     return affected, {'target_session_id': child, 'previous_target_session_id': target,

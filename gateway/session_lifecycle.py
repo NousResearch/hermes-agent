@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from gateway.session_compression_pause import is_paused
+
 import logging
 import os
 import time
@@ -179,14 +181,33 @@ class SessionLifecycleMixin:
         """Only explicit suspension replaces a routed conversation; time never does."""
         return "suspended" if entry.suspended else None
 
-    def _update_entry(self, session_key: str, mutate) -> bool:
-        """Apply ``mutate(entry)`` under ``_lock`` and full-save; False when the entry is missing
-        or *mutate* returned False (nothing to persist)."""
+    def _update_entry(self, session_key: str, mutate, *, strict: bool = False,
+                      expected_session_id: Optional[str] = None, retain_on_failure: bool = False) -> bool:
+        """Apply a route mutation. Strict candidates publish only after the primary write;
+        an initial fail-closed marker may explicitly retain its process-local candidate."""
+        from copy import deepcopy
+        from gateway.session_compression_pause import commit_route
         with self._lock:
             entry = self._entry_locked(session_key)
-            if entry is None or mutate(entry) is False:
+            if entry is None or expected_session_id not in (None, entry.session_id):
                 return False
-            self._save()
+            candidate = deepcopy(entry) if strict else entry
+            if mutate(candidate) is False:
+                return False
+            if not strict:
+                self._save()
+                return True
+            try:
+                commit_route(self, candidate)
+            except Exception:
+                if not retain_on_failure:
+                    raise
+                entry.metadata = candidate.metadata
+                self.__dict__.setdefault("_undurable_compression_pauses", {})[session_key] = entry.session_id
+                logger.warning("Compression pause is process-local: primary routing write failed", exc_info=True)
+                return False
+            entry.metadata = candidate.metadata
+            getattr(self, "_undurable_compression_pauses", {}).pop(session_key, None)
             return True
 
     def _update_entry_metadata(self, session_key: str, mutate) -> bool:
@@ -338,7 +359,7 @@ class SessionLifecycleMixin:
         cutoff = _now() - timedelta(days=max_age_days)
         def _idle(key: str, entry: SessionEntry) -> bool:
             # The callback is keyed by session_key, NOT session_id.
-            return (not entry.suspended and entry.updated_at < cutoff
+            return (not entry.suspended and not is_paused(entry) and entry.updated_at < cutoff
                     and not self._has_active_processes_safe(key, context="prune"))
 
         with self._lock:

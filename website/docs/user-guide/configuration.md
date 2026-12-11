@@ -1142,6 +1142,7 @@ compression:
   progress_notices: false                           # Opt-in: deliver routine compression progress notices to chat platforms — see below
   threshold: 0.50                                   # Compress at this % of context limit
   threshold_tokens: null                            # Absolute token cap (optional) — takes lower of ratio vs absolute
+  exhaustion_action: reset                         # Gateway terminal exhaustion: reset (default) or pause
   target_ratio: 0.20                                # Fraction of threshold to preserve as recent tail
   tail_mode: lean                                   # Tail retention: "lean" (default — clamped 2.5% tail, 10K-25K, never above 20% of the window, with a detailed session log + anchor index + session_search recovery pointers in the summary, all from ONE auxiliary summarizer call; ~3x fewer retained tokens after compaction) or "legacy" (0.20×threshold verbatim tail)
   protect_last_n: 20                                # Min recent messages to keep uncompressed
@@ -1167,6 +1168,12 @@ auxiliary:
     provider: "auto"                                # Provider: "auto", "openrouter", "nous", "codex", "main", etc.
     base_url: null                                  # Custom OpenAI-compatible endpoint (overrides provider)
 ```
+
+`compression.exhaustion_action` controls what the gateway does when compression is exhausted. `reset` (the default) keeps the existing automatic reset behavior. `pause` preserves the conversation and stops ordinary messages before media enrichment or another agent turn. Deferred compression does not pause the route.
+
+A pause survives restart, store reload, and idle pruning. Recover with a successfully committed `/compress`, `/new`, or an authorized `/resume <session>` to a different conversation. `/retry` refuses while paused; preview, no-op, failed, or refused commands leave the pause and accepted follow-ups intact. Successful recovery releases those follow-ups in order. If compaction commits but the routing write fails, Hermes reports that compaction succeeded and recovery is still required.
+
+To restore automatic recovery for an already-paused route, explicitly set `compression.exhaustion_action: reset` in its source profile's effective configuration. Removing the key, setting it to an invalid value, or failing to load configuration retains an existing pause. Environment references and managed configuration precedence follow the normal profile rules. If the initial pause cannot be saved, Hermes stays paused in the current process and warns that restart durability is not guaranteed.
 
 :::info Legacy config migration
 Older configs with `compression.summary_model`, `compression.summary_provider`, and `compression.summary_base_url` are automatically migrated to `auxiliary.compression.*` on first load (config version 17). No manual action needed.

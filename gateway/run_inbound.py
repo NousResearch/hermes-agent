@@ -682,6 +682,9 @@ class GatewayInboundMixin(
         """A /stop, /new or /reset past the slash-access gate (and idle, command hooks): the text or media
         burst the receiving adapter still holds is the old chat's, so it never becomes a turn after
         the command (#81370). A refused or hook-denied command leaves the caller's input alone."""
+        from gateway.session_compression_pause import route_paused
+        if route_paused(self.session_store, self._session_key_for_source(event.source)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         if (adapter := self._intake_adapter_for(event.source)) is not None:
             adapter._discard_text_debounce(adapter._event_session_key(event))
 
@@ -692,6 +695,9 @@ class GatewayInboundMixin(
         and ``unknown`` rows are untouched; settled silently, no pause notice), then interrupts the
         claimed generation: a turn still constructing its agent latches the Stop for adopt_agent."""
         from gateway.session_authorities import active_authority
+        from gateway.session_compression_pause import route_paused
+        if route_paused(self.session_store, _quick_key):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return
         authority = active_authority(self)
         sid = authority.logical_owner(self.session_store.peek_session_id(_quick_key)) if authority else None
         if not sid or sid not in authority.sessions:
@@ -1380,6 +1386,9 @@ class GatewayInboundMixin(
             return _paused_notice
 
         _quick_key = self._session_key_for_source(source)
+        from gateway.session_compression_pause import gate_message
+        if (notice := await gate_message(self, event, source, _quick_key)) is not None:
+            return notice
         _answered, _reply = await self._hm_pre_turn_intercepts(event, source, _quick_key, is_internal)
         if _answered:
             return _reply

@@ -1418,6 +1418,9 @@ class SessionAuthority:
     async def _claim_next(self, ref, live):
         # False asks the pump to re-read after a queued head changed during preflight.
         async with live.claim_gate, live.mutation_lock:
+            from gateway.session_compression_pause import route_paused
+            if route_paused(self.runner.session_store, live.route):
+                return "compression_paused", None
             store = authority_persistence(self)
             # Read in a worker (once per turn, on every drain): the claim below only takes the head this
             # read validated (``head=``), so input or a cancel committed meanwhile is re-read, not lost.
@@ -1648,6 +1651,8 @@ class SessionAuthority:
                 await asyncio.sleep(backoff)
                 continue
             backoff = 0.0
+            if row == "compression_paused":
+                return None
             if row == 'held':
                 # Decided in the step the drain exits in: a Resume that landed while a held claim was
                 # being returned found this drain still running (``_schedule`` only set ``rescan``).

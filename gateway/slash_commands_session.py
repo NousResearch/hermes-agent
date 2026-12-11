@@ -296,6 +296,11 @@ class GatewaySessionCommandsMixin:
 
     async def _handle_reset_command(self, event: MessageEvent) -> str | EphemeralReply:
         """Handle /new or /reset command."""
+        from gateway.session_compression_pause import is_paused
+        from gateway.slash_commands_session_recovery import reset_paused
+        entry = self.session_store.lookup_by_session_key(self._session_key_for_source(event.source))  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if is_paused(entry):
+            return await reset_paused(self, event, entry)
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
         source = event.source
         session_key = self._session_key_for_source(source)
@@ -566,6 +571,9 @@ class GatewaySessionCommandsMixin:
 
     async def _handle_retry_command(self, event: MessageEvent) -> str:
         """Handle /retry command - re-send the last user message."""
+        from gateway.session_compression_pause import route_paused, pause_notice
+        if route_paused(self.session_store, self._session_key_for_source(event.source)):  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            return pause_notice()
         # The canonical projection skips bookkeeping rows (role=user + display_kind) and pure
         # handoffs while still recognizing a real ask embedded in a compaction carrier.
         from session_rules.turns import (
@@ -811,7 +819,7 @@ class GatewaySessionCommandsMixin:
         with _profile_runtime_scope(self._resolve_profile_home_for_source(event.source)):
             return await self._handle_compress_command_inner(event)
 
-    async def _compress_codex_app_server_session(self, session_key: str, session_id: str) -> str:
+    async def _compress_codex_app_server_session(self, session_key: str, session_id: str, *, recover: bool = True) -> str:
         """Manual /compress for codex_app_server sessions: compacts the LIVE cached agent's
         app-server thread (``force=True`` bypasses the ``codex_app_server_auto`` gate) and keeps it
         cached. A temporary agent or a mirror rewrite cannot shrink the server-side thread.
@@ -831,6 +839,15 @@ class GatewaySessionCommandsMixin:
         except Exception as exc:
             return t("gateway.compress.failed", error=exc)
         if getattr(compressor, "compression_count", 0) > count_before:
+            from gateway.session_compression_pause import clear_after_compress, pause_notice
+            store = getattr(self, "session_store", None)
+            entry = store.lookup_by_session_key(session_key) if store is not None else None
+            if recover and entry is not None and entry.session_id == session_id:
+                try:
+                    await clear_after_compress(self, entry.origin, entry)
+                except Exception:
+                    logger.warning("Codex compaction committed but route recovery failed", exc_info=True)
+                    return "Compaction committed, but routing recovery failed. " + pause_notice()
             return t("gateway.compress.codex_compacted")
         return t("gateway.compress.codex_incomplete")
 
@@ -874,7 +891,7 @@ class GatewaySessionCommandsMixin:
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
             # has none (and finally-eviction would destroy the real context).
-            return await self._compress_codex_app_server_session(session_key, session_entry.session_id)
+            return await self._compress_codex_app_server_session(session_key, session_entry.session_id, recover=trigger is None)
         if not runtime_kwargs.get("api_key"):
             return t("gateway.compress.no_provider")
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
@@ -890,7 +907,7 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
-        started_id, tell_viewers = session_entry.session_id, None
+        started_id, tell_viewers, result = session_entry.session_id, None, None
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
@@ -910,11 +927,20 @@ class GatewaySessionCommandsMixin:
             if result.committed:
                 tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
                                                        tmp_agent, result.after_messages, session_agent)
+            from gateway.session_compression_pause import clear_after_compress
+            if trigger is None and result.committed:
+                await clear_after_compress(self, source, session_entry)
             summary = result.summary
+        except Exception:
+            from gateway.session_compression_pause import is_paused, pause_notice
+            if is_paused(session_entry) and result is not None and result.committed:
+                return "Compaction committed, but routing recovery failed. " + pause_notice()
+            raise
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-            if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
+            from gateway.session_compression_pause import is_paused
+            if not is_paused(session_entry) and (cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}):
                 self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
             # else a /resume or /new took the key mid-summary: the cached agent is the new session's
             if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
@@ -1286,6 +1312,10 @@ class GatewaySessionCommandsMixin:
         conflict = await self._telegram_topic_switch_conflict(source, target_id)
         if conflict is not None:
             return conflict
+        from gateway.session_compression_pause import is_paused
+        if is_paused(current_entry):
+            from gateway.slash_commands_session_recovery import resume_paused
+            return await resume_paused(self, source, current_entry, target_id, name)
         self._release_running_agent_state(session_key)
         with self._telegram_topic_publication(source):
             new_entry = await self.async_session_store.switch_session(

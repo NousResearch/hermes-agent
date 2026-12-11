@@ -1454,9 +1454,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, result: Any, adapter: Any, source: SessionSource, session_key: Optional[str],
         *, run_generation: Optional[int] = None,
     ) -> tuple[Any, Optional[str]]:
-        """Dequeue the adapter's pending / interrupt / leftover-steer follow-up as ``(pending_event, pending)``.
-
-        Keyed by session_key (not source.chat_id) to match the adapter's storage keys."""
+        """Dequeue a pending/interrupt/steer follow-up by session_key as ``(pending_event, text)``."""
         from gateway.run import _build_media_placeholder, _dequeue_pending_event, _is_control_interrupt_message
         from gateway.session_ingress import executing_admission
         pending_event = None
@@ -1465,12 +1463,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if not owns_queue():
             return None, None
         if result and adapter and session_key:
+            from gateway.session_compression_pause import hold_exhausted_input
+            if await hold_exhausted_input(self, result, source):
+                return None, None
             pending_event = _dequeue_pending_event(adapter, session_key)
             if result.get("compression_exhausted") and pending_event is not None:
                 self._defer_past_exhaustion_reset(result, adapter, source, session_key, pending_event)
                 return None, None
-            # /queue overflow: promote the next queued event into the consumed "next-up" slot so the
-            # recursive drain sees it (keeps FIFO order; a mid-chain /queue can't jump the queue).
+            # Promote /queue overflow in FIFO order before a mid-chain /queue can jump it.
             pending_event = self._promote_queued_event(session_key, adapter, pending_event)
             if result.get("interrupted") and not pending_event and result.get("interrupt_message"):
                 interrupt_message = result.get("interrupt_message")

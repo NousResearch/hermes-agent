@@ -6,6 +6,8 @@ past admission and slash access and mark the event (``MessageEvent.accept_interr
 sender in a shared session must not abort another user's turn or drop their held input (#136759).
 An adapter with no authorization check registered has no verdict to wait for and always cancels.
 """
+from gateway.session_compression_pause import adapter_paused
+
 import asyncio
 import logging
 import weakref
@@ -46,7 +48,10 @@ async def dispatch_active_session_command(adapter, event, session_key: str, cmd:
     try:
         await adapter._dispatch_inline_reply(event, log_cmd=cmd)
         if adapter._authorization_check is None or getattr(event, "_interrupt_accepted", False) is True:
-            adapter._discard_text_debounce(session_key)  # adapter-held media too (Telegram, #81370)
+            if getattr(event, "_compression_recovered", False) and held is not None:
+                adapter._text_debounce_store()[session_key] = held
+            elif not getattr(event, "_compression_recovered", False):
+                adapter._discard_text_debounce(session_key)  # adapter-held media too (Telegram, #81370)
             await adapter.cancel_session_processing(session_key, release_guard=False, discard_pending=False)
             cancelled = True
     finally:
@@ -65,6 +70,9 @@ async def _restore_after_refused_command(adapter, session_key, command_guard, cu
     so it runs now instead of waiting in the pending slot for the next stale-lock heal to drop it."""
     if held is not None:
         adapter._text_debounce_store()[session_key] = held
+    if adapter_paused(adapter, session_key):
+        adapter._release_session_guard(session_key, guard=command_guard)
+        return
     if adapter._active_sessions.get(session_key) is not command_guard:
         await adapter._flush_text_debounce_now(session_key)  # a newer owner took the session; it drains
         return

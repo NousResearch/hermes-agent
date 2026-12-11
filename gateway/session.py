@@ -5,6 +5,8 @@ import asyncio
 import hashlib
 import logging
 import os
+from gateway.session_compression_pause import is_paused, commit_route
+
 import json
 import threading
 from pathlib import Path
@@ -1106,6 +1108,9 @@ class SessionStore(
             if entry is None:
                 decision.needs_recover = True
                 return decision
+            if is_paused(entry):
+                decision.entry = entry
+                return decision
             snapshot_sid = checks.session_id if checks else None
             # A heal rewrites entry.session_id, so it must reach the sessions.json mirror too.
             healed = self._heal_compression_tip_locked(
@@ -1226,8 +1231,13 @@ class SessionStore(
             entry = self._entries.get(session_key) if session_key else None
             if entry is None or entry.session_id != parent_session_id:
                 return False
-            entry.session_id = child_session_id
-            self._save()
+            if is_paused(entry):
+                from dataclasses import replace
+                commit_route(self, replace(entry, session_id=child_session_id))
+                entry.session_id = child_session_id
+            else:
+                entry.session_id = child_session_id
+                self._save()
             return True
 
     def update_session(
@@ -1342,8 +1352,13 @@ class SessionStore(
             origin=old_entry.origin, platform=old_entry.platform, chat_type=old_entry.chat_type,
             transport_profile=old_entry.transport_profile, **fields,
         )
-        self._entries[session_key] = new_entry
-        self._save()
+        if is_paused(old_entry):
+            commit_route(self, new_entry)
+            self._entries[session_key] = new_entry
+            getattr(self, "_undurable_compression_pauses", {}).pop(session_key, None)
+        else:
+            self._entries[session_key] = new_entry
+            self._save()
         self._rows_pending.add(session_id)  # after the save: a raising save leaves nothing pending
         return new_entry
 
@@ -1449,8 +1464,12 @@ class SessionStore(
             current = self._entry_locked(entry.session_key)
             if current is None or current.session_id != expected_session_id:
                 return False
-            self._entries[entry.session_key] = entry
-            self._save()
+            if is_paused(entry):
+                commit_route(self, entry)
+                self._entries[entry.session_key] = entry
+            else:
+                self._entries[entry.session_key] = entry
+                self._save()
         if self._persistence_for_key(entry.session_key):
             self._reopen_session_row(entry.session_key, entry.session_id)
         self._announce_route(entry.session_key, entry)
@@ -1461,7 +1480,7 @@ class SessionStore(
     # restart-resume freshness gate (#85709).
     def switch_session(
         self, session_key: str, target_session_id: str, *, expected_session_id: Optional[str] = None,
-        preserve_prompt_pin: bool = True,
+        preserve_prompt_pin: bool = True, clear_compression_pause: bool = False,
     ) -> Optional[SessionEntry]:
         """Point a session key at an existing session ID (``/resume``): ends the current row and
         reopens the target so resume matches the CLI.
@@ -1497,10 +1516,9 @@ class SessionStore(
                     ),
                     # Keep this chat's terminal cwd over non-boundary repoints (e.g. compression-tip
                     # binding heals). An explicit /resume opts out, and /new takes the reset path.
-                    metadata=(
-                        {"terminal_cwd": old_entry.metadata["terminal_cwd"]}
-                        if preserve_prompt_pin and "terminal_cwd" in old_entry.metadata else {}
-                    ),
+                    metadata={k: v for k, v in old_entry.metadata.items()
+                              if (k == "terminal_cwd" and preserve_prompt_pin)
+                              or (k == "compression_paused" and not clear_compression_pause)},
                 )
         if refused:
             return None

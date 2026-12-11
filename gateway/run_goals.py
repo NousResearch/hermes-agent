@@ -422,7 +422,8 @@ class GatewayGoalsMixin:
         # still needs to be released and rescheduled. A failed turn with text (a refusal: its
         # folder is gone) is no evidence either (the TUI's hook skips it the same way): the tick is
         # released with no text, so a --until judge never grades it.
-        failed = self._turn_failed()
+        from gateway.session_compression_pause import is_paused
+        failed = self._turn_failed() or is_paused(session_entry) or getattr(event, "_compression_paused", False)
         # The turn's tick claim; an unnamed internal wake (no message id) is None and may complete the
         # tick, any other turn ("") never does while a claim is held.
         tick = loop_tick_id(event) or (None if is_internal and not getattr(event, "message_id", None) else "")

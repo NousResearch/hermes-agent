@@ -430,6 +430,13 @@ class GatewayTurnPersistenceMixin:
             if guidance not in (response or ""):
                 response = f"{response}\n\n{guidance}" if response else guidance
         elif agent_result.get("compression_exhausted") and session_entry and session_key:
+            from gateway.session_compression_pause import exhaustion_action, set_pause, pause_notice
+            if await asyncio.to_thread(exhaustion_action, self, source) == "pause":
+                durable = await asyncio.to_thread(
+                    set_pause, self.session_store, session_key, session_entry.session_id, True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                if event is not None:
+                    event._compression_paused = True
+                return pause_notice(durable=durable), session_entry
             if not self._hmwa_defer_exhaustion_reset(session_entry, session_key, source):
                 session_entry = await self._hmwa_rotate_exhausted_session(session_entry, session_key, source)
                 self._hmwa_replay_exhausted_request(event, agent_result, session_entry, session_key, source)

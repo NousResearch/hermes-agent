@@ -4,6 +4,8 @@ load/save paths (state.db gateway_routing primary, sessions.json legacy mirror).
 
 from __future__ import annotations
 
+from gateway.session_compression_pause import is_paused
+
 import contextlib
 import functools
 import logging
@@ -483,6 +485,10 @@ class SessionPersistenceMixin:
         db_load_succeeded = self._load_routing_rows_locked()
         db_had_entries = db_load_succeeded and bool(self._entries)
         mirror_retired = self._import_legacy_sessions_json(db_had_entries)
+        for key, sid in getattr(self, "_undurable_compression_pauses", {}).items():
+            entry = self._entries.get(key)  # ty: ignore[missing-attribute]  # runtime mixin owner
+            if entry is not None and entry.session_id == sid:
+                entry.metadata["compression_paused"] = True
         self._loaded = True
         self._routing_db_loaded = db_load_succeeded
         # Heal before the fallback baseline: a heal after it reads as a caller edit, and recovery
@@ -579,6 +585,8 @@ class SessionPersistenceMixin:
         recovered_keys = 0
         try:
             for key, entry in self._entries.items():
+                if is_paused(entry):
+                    continue
                 # Ask the store that owns the key, not the ambient handle, or a live
                 # secondary-profile session gets pruned on the root copy.
                 store = self._persistence_for_key(key)
@@ -734,7 +742,7 @@ class SessionPersistenceMixin:
         same key wins). Lock held."""
         return {**(getattr(self, "_unparsed_routes", None) or {}), **self._entries_as_dicts()}
 
-    def _persist_routing_data(self, data: dict[str, Any], generation: int) -> None:
+    def _persist_routing_data(self, data: dict[str, Any], generation: int, *, strict: bool = False) -> None:
         """Serialize all whole-index writers through one durable write lock."""
         with self._lazy("_save_lock", threading.Lock):
             if generation <= getattr(self, "_persisted_routing_generation", 0):
@@ -758,7 +766,11 @@ class SessionPersistenceMixin:
                     if retired:
                         data = {k: v for k, v in data.items() if k not in retired}
                 except Exception as exc:
+                    if strict:
+                        raise
                     logger.warning("gateway.session: state.db routing save failed: %s", exc)
+            if strict and not db_saved:
+                raise OSError("primary routing store unavailable")
             if getattr(self, "_write_sessions_json", True) or not db_saved:
                 try:
                     self._save_sessions_json(data)

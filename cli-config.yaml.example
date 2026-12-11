@@ -772,6 +772,13 @@ compression:
   # the request estimate under the threshold. Validated >= 1, hard cap 10.
   max_attempts: 3
 
+  # Gateway terminal exhaustion policy: reset (default) or pause.
+  # pause preserves the conversation and accepted follow-ups until /compress,
+  # /new, or an authorized /resume to another conversation commits successfully.
+  # A paused route survives restart/pruning. /retry cannot recover it.
+  # Removing this setting does not unpause: explicitly set reset for automatic recovery.
+  exhaustion_action: reset
+
   # Codex app-server (codex CLI runtime) thread-compaction mode. The codex
   # agent owns the real thread context on this runtime, so Hermes' summarizer
   # cannot shrink it — compaction goes through the app server instead.

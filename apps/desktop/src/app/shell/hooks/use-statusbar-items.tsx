@@ -821,9 +821,10 @@ export function useStatusbarItems({
       {
         icon: <CreditCard className="size-3" />,
         id: 'session-cost',
-        // Money for this session so far; '—' while the route reports no price (subscription or an
-        // unpriced model), never a false ¥0.00.
-        label: sessionCost || '—',
+        // Money for this session so far; '¥0' before the first call, because '—' is the
+        // "waiting" marker that statusBarItems drops (the readout would vanish on a new session).
+        // An unpriced model still reads ¥0 rather than a made-up figure.
+        label: sessionCost || '¥0',
         menuAlign: 'end',
         menuClassName: 'w-auto border-(--ui-stroke-secondary) p-0',
         menuContent: <SessionUsagePanel usage={currentUsage} />,

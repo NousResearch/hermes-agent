@@ -1,13 +1,13 @@
 import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 
+import { useApprovalOwnerOpen } from '@/app/shell/approval-owner'
 import { useI18n } from '@/i18n'
-import { $approvalModes, approvalModeIn } from '@/store/approval-mode'
 import { $hudMode } from '@/store/hud'
 import { $interfaceMode } from '@/store/interface-mode'
 
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
-import { ComposerApprovalPill, useComposerApprovalOwner } from '../workspace-controls'
+import { ComposerApprovalPill, useComposerApprovalMode } from '../workspace-controls'
 
 import { PortalVoiceGlow } from './portal-voice-strip'
 
@@ -52,15 +52,19 @@ export function PortalComposerBelowCard({
   const { t } = useI18n()
   const advanced = useStore($interfaceMode) === 'advanced'
   const hudMode = useStore($hudMode)
-  const approvalMode = approvalModeIn(useStore($approvalModes), useComposerApprovalOwner(profile))
+  const { mode: approvalMode, owner } = useComposerApprovalMode(profile)
+  const ownerOpen = useApprovalOwnerOpen(owner)
 
   if (!portal || guidedChat) {
     return null
   }
 
-  const approvalsOff = !advanced && !hudMode && approvalMode === 'off'
+  // Simple mode has no status bar: warn while approvals are off, and while the agent's gateway is
+  // down, since its mode cannot be read then (an Off agent must not lose its warning to a drop).
+  const approvalsUnknown = approvalMode === null && !ownerOpen
+  const approvalsOff = !advanced && !hudMode && (approvalMode === 'off' || approvalsUnknown)
   const approvalCopy = t.shell.approvalMode
-  const approvalsOffLabel = `${t.shell.statusbar.toggleApprovalMode} ${approvalCopy.off.toLowerCase()}`
+  const approvalsOffLabel = `${t.shell.statusbar.toggleApprovalMode} ${(approvalsUnknown ? approvalCopy.unread : approvalCopy.off).toLowerCase()}`
   return (
     <>
       {conversationActive && (

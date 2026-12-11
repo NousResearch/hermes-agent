@@ -9,7 +9,7 @@ from ruamel.yaml import YAML, YAMLError
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
 from ruamel.yaml.resolver import VersionedResolver
 
-from . import Image, atomic_mode, encode, since
+from . import Image, Platform, Stream, atomic_mode, since
 from . import _nodes as nodes
 from ._projection import canonical, help_text, merged, project
 
@@ -83,11 +83,13 @@ def load_profile(target: str, original: bytes) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
-def profile(target: str, data: dict, *, old=None, umask=0o022) -> Image:
+def profile(target: str, data: dict, *, platform: Platform, old=None, umask=0o022) -> Image:
     """0.21.5 setup profile metadata, after role assignment."""
     if target != "0.21.5":
         raise ValueError("setup role migration only runs at 0.21.5")
-    return Image(encode(_plain(data)), atomic_mode(target, old, preserve=True, umask=umask))
+    return Stream.YAML.image(
+        platform, _plain(data), atomic_mode(target, old, preserve=True, umask=umask, platform=platform)
+    )
 
 
 class _Resolver(VersionedResolver):
@@ -167,15 +169,15 @@ def _dump(target, rt, tree, suffix=""):
     if modern:
         with suppress(YAMLError):
             if nodes._same_yaml_data(_safe(text) or {}, tree):
-                return encode(text)
+                return text
         if not nodes._same_yaml_data(_editor(target).load(text) or {}, tree):
             raise ValueError("rewritten YAML reads back as different values")
-    return encode(text)
+    return text
 
 
-def _mode(target, old, raw, secure, umask):
-    mode = atomic_mode(target, old, preserve=True, umask=umask)
-    if not secure:
+def _mode(target, old, raw, secure, umask, *, platform: Platform):
+    mode = atomic_mode(target, old, preserve=True, umask=umask, platform=platform)
+    if mode is None or not secure:
         return mode
     if not raw:
         return 0o600
@@ -187,6 +189,7 @@ def save(
     data: dict,
     original: bytes = b"",
     *,
+    platform: Platform,
     old: int | None = None,
     raw=False,
     secure=True,
@@ -211,14 +214,14 @@ def save(
             before = canonical(target, previous)
             lost = before.keys() - data.keys()
             if lost and (lost & {"model", "plugins", "delegation"} or len(lost) * 2 >= len(before)):
-                if old is None:
+                if old is None and platform.posix_modes:
                     raise ValueError("pre-shrink backup requires original mode")
-                copy = backup(target, original, old, reason="pre-shrink", secure=secure)
+                copy = backup(target, original, old, reason="pre-shrink", secure=secure, platform=platform)
                 if copy is not None:
                     siblings = (copy,)
     suffix = "" if raw else help_text(target, data)
     if not since(target, "0.21.5"):
-        result = encode(_plain(data) + suffix)
+        result = _plain(data) + suffix
     else:
         text = StringIO(original.decode(), newline=None).read()
         rt = _editor(target)
@@ -227,12 +230,16 @@ def save(
             tree = CommentedMap(tree or {})
         _merge(tree, data, since(target, "1.0.0"))
         result = _dump(target, rt, tree, "" if text.strip() else suffix)
-    return Image(result, _mode(target, old, raw, secure, umask), siblings)
+    return Stream.YAML.image(
+        platform, result, _mode(target, old, raw, secure, umask, platform=platform), siblings=siblings
+    )
 
 
 # Copied from hermes-agent v1.0.2 utils/files.py:748-781; changes: inline path parsing and earlier variant.
 # Copied from hermes-agent v1.0.2 hermes_cli/config.py:632-675; changes: regex split, inline longest match.
-def update(target: str, original: bytes, path: str, value, *, old: int, secure=True) -> Image | None:
+def update(
+    target: str, original: bytes, path: str, value, *, platform: Platform, old: int | None, secure=True
+) -> Image | None:
     """Single dotted edit, None deletes. Not equivalent to a full mapping merge."""
     if not since(target, "0.22.6"):
         raise ValueError("requires dotted file backend")
@@ -273,27 +280,31 @@ def update(target: str, original: bytes, path: str, value, *, old: int, secure=T
             child = current[key] = CommentedMap()
         parent, parent_key = current, key
         current = child
-    return Image(_dump(target, rt, tree), _mode(target, old, True, secure, 0o022))
+    return Stream.YAML.image(
+        platform, _dump(target, rt, tree), _mode(target, old, True, secure, 0o022, platform=platform)
+    )
 
 
 # Copied from hermes-agent v0.23.2 hermes_cli/config_backups.py:59-66; changes: project regular files only.
 # Copied from hermes-agent v0.23.2 hermes_cli/config_backups.py:111-119; changes: return the resulting tree.
-def sweep_backups(target: str, files: dict[str, Image], *, secure=True) -> dict[str, Image]:
+def sweep_backups(
+    target: str, files: dict[str, Image], *, platform: Platform, secure=True
+) -> dict[str, Image]:
     """Before deduplication, move loose copies and harden existing backups (even across reasons).
 
     Supply home-relative regular files only, never links. Call at a backup attempt, not every save.
     """
-    result = files.copy()
+    result = {name: Stream.COPY.image(platform, image.data, image.mode) for name, image in files.items()}
     if not since(target, "0.21.2"):
         return result
-    harden = secure and since(target, "0.23.2")
+    harden = platform.posix_modes and secure and since(target, "0.23.2")
     for name in files:
         if re.fullmatch(r"config\.yaml\.(?:bak\.[0-9][^/]*|corrupt\.[^/]*\.bak|bak-pre-migrate-[^/]*)", name):
             image = result.pop(name)
             result["backups/config/" + name] = Image(image.data, 0o600) if harden else image
     if harden:
         for name, image in result.items():
-            if re.fullmatch(r"backups/config/config\.yaml\.[^/]*", name):
+            if image.mode is not None and re.fullmatch(r"backups/config/config\.yaml\.[^/]*", name):
                 result[name] = Image(image.data, image.mode & ~0o007)
     return result
 
@@ -301,8 +312,9 @@ def sweep_backups(target: str, files: dict[str, Image], *, secure=True) -> dict[
 def backup(
     target: str,
     original: bytes,
-    old: int,
+    old: int | None,
     *,
+    platform: Platform,
     reason="good",
     stamp="{local_timestamp}",
     secure=True,
@@ -320,11 +332,11 @@ def backup(
             or (newest is not None and len(original) == len(newest))
         ):
             return None
-        return f"config.yaml.corrupt.{stamp}.bak", Image(original, old)
+        return f"config.yaml.corrupt.{stamp}.bak", Stream.COPY.image(platform, original, old)
     if newest == original or (reason == "good" and not since(target, "0.21.3")):
         return None
     mode = 0o600 if secure and since(target, "0.23.2") else old
-    return f"backups/config/config.yaml.{reason}.{stamp}", Image(original, mode)
+    return f"backups/config/config.yaml.{reason}.{stamp}", Stream.COPY.image(platform, original, mode)
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/config_backups.py:97-110; changes: return names, gate rescue.

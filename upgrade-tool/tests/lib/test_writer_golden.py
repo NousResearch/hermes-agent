@@ -7,19 +7,18 @@ its authored inputs predate settlement and have no incoming edge.
 
 import json
 import re
+import tarfile
 import tomllib
 from functools import cache
-from pathlib import Path
-from stat import S_IMODE
-from tempfile import TemporaryDirectory
+from pathlib import PurePosixPath
 
 import pytest
-from harness import lineages, pairs, stage
+from harness import DATA, lineages, pairs
 from ruamel.yaml.constructor import DuplicateKeyError
 
 from hermes_upgrade import RELEASES
 from hermes_upgrade.lib import yamlio
-from hermes_upgrade.lib.writers import Image, config, dotenv, jsonfiles, since, text
+from hermes_upgrade.lib.writers import POSIX, Image, config, dotenv, jsonfiles, since, text
 from hermes_upgrade.lib.writers.relay import relay_toml
 
 CONFIG = "config.yaml"
@@ -69,18 +68,30 @@ PATTERNS = (
 
 @cache
 def _files(seed, release):
-    with TemporaryDirectory() as dest:
-        root = stage(seed, release, Path(dest))
-        return {
-            prefix: {
-                p.relative_to(home).as_posix(): Image(p.read_bytes(), S_IMODE(p.stat().st_mode))
-                for pattern in PATTERNS
-                for p in home.glob(pattern)
-                if p.is_file()
-            }
-            for prefix in ("", PROFILE)
-            if (home := root / prefix).is_dir()
-        }
+    # Same oracle as dump.stage_snapshot's portable branch. Reading members directly also
+    # avoids materializing SQLite databases and relying on host path/case or permission rules.
+    result = {}
+    with tarfile.open(DATA / seed / f"{release}.tar.xz", "r:xz") as archive:
+        for member in archive:
+            if member.isdir():
+                continue
+            assert member.isfile()
+            path = PurePosixPath(member.name).relative_to("home").as_posix()
+            prefix = PROFILE if path.startswith(PROFILE) else ""
+            key = path.removeprefix(prefix)
+            if not _selected(key):
+                continue
+            stream = archive.extractfile(member)
+            assert stream is not None
+            with stream:
+                result.setdefault(prefix, {})[key] = Image(stream.read(), member.mode)
+    return result
+
+
+@cache
+def _selected(key):
+    path = PurePosixPath(key)
+    return any(path.full_match(pattern) for pattern in PATTERNS)
 
 
 def _apply_delta(before, after):
@@ -108,33 +119,35 @@ def _json_save(target, key, current, previous):
     if previous:
         data = _apply_delta(jsonfiles.load(target, previous.data, family=family), data)
     if key == SCHEMA:
-        return jsonfiles.schema_columns(target, **data)
+        return jsonfiles.schema_columns(target, **data, platform=POSIX)
     if key == JOBS:
-        return jsonfiles.jobs(target, data["jobs"], data["updated_at"])
+        return jsonfiles.jobs(target, data["jobs"], data["updated_at"], platform=POSIX)
     if key == PROMPT:
         data.pop("version")
-        return jsonfiles.skills_prompt(target, **data, old=old)
+        return jsonfiles.skills_prompt(target, **data, old=old, platform=POSIX)
     if key == "channel_directory.json":
-        return jsonfiles.channel_directory(target, **data, old=old)
+        return jsonfiles.channel_directory(target, **data, old=old, platform=POSIX)
     if key == "auth.json":
         stamp = data.pop("updated_at")
-        return jsonfiles.auth(target, data, stamp)
+        return jsonfiles.auth(target, data, stamp, platform=POSIX)
     if key == "sessions/sessions.json":
         data.pop("_README")
-        return jsonfiles.sessions(target, data)
+        return jsonfiles.sessions(target, data, platform=POSIX)
     if key == "gateway_state.json":
-        return jsonfiles.gateway_seed(target, data["timestamp"])
+        return jsonfiles.gateway_seed(target, data["timestamp"], platform=POSIX)
     if key == "skills/.sync_state":
-        return jsonfiles.sync_state(target, data, old=old)
+        return jsonfiles.sync_state(target, data, old=old, platform=POSIX)
     if key == "ui-preferences.json":
         data.pop("version")
-        return jsonfiles.preferences(target, **data)
+        return jsonfiles.preferences(target, **data, platform=POSIX)
     if key.startswith("gateway-connection"):
-        return jsonfiles.gateway_connections(target, data, tokens=key == "gateway-connection-tokens.json")
+        return jsonfiles.gateway_connections(
+            target, data, tokens=key == "gateway-connection-tokens.json", platform=POSIX
+        )
     if key.startswith("platforms/pairing/"):
-        return jsonfiles.pairing(target, {}, data)
+        return jsonfiles.pairing(target, {}, data, platform=POSIX)
     if key.startswith("kanban/"):
-        return jsonfiles.board(target, data, old=old)
+        return jsonfiles.board(target, data, old=old, platform=POSIX)
     raise AssertionError(key)
 
 
@@ -147,10 +160,10 @@ def _config_edits(target, prior, current):
     intermediate = {**candidate, "_config_version": before["_config_version"]}
     events = [prior]
     if intermediate != before and intermediate != candidate:
-        events.append(config.save(target, intermediate, prior.data, old=prior.mode))
-    final = config.save(target, candidate, events[-1].data, old=events[-1].mode)
+        events.append(config.save(target, intermediate, prior.data, old=prior.mode, platform=POSIX))
+    final = config.save(target, candidate, events[-1].data, old=events[-1].mode, platform=POSIX)
     assert final == current
-    assert config.save(target, after, final.data, old=final.mode) == final
+    assert config.save(target, after, final.data, old=final.mode, platform=POSIX) == final
     return [*events, final]
 
 
@@ -168,7 +181,11 @@ def _seed_loads(target, current, good):
         return []
     assert len(good) in (2, 3)
     initial = config.save(
-        target, config.load(target, good[0].data), b"", preserve={("agent", "clarify_timeout")}
+        target,
+        config.load(target, good[0].data),
+        b"",
+        preserve={("agent", "clarify_timeout")},
+        platform=POSIX,
     )
     if len(good) == 3:
         return [initial, *_config_edits(target, good[1], current)]
@@ -189,7 +206,7 @@ def _check_config(target, files, previous):
         source = expected["backups/config/" + LOOSE if events else LOOSE]
         copies = {LOOSE: Image(b"fixture_neighbor: backup\n", source.mode)}
         if events:
-            copies = config.sweep_backups(target, copies)
+            copies = config.sweep_backups(target, copies, platform=POSIX)
     else:
         prior = previous[CONFIG]
         if prior.data == current.data:
@@ -199,7 +216,7 @@ def _check_config(target, files, previous):
             events = _config_edits(target, prior, current)
         copies = _copies(previous)
         if since(target, "0.21.3"):
-            copies = config.sweep_backups(target, copies)
+            copies = config.sweep_backups(target, copies, platform=POSIX)
     incoming = [k for k in names if k not in copies]
     # Only the first good-backup release has three distinct loads close enough for a
     # same-second collision. Even then both endpoints and all surviving bytes must match.
@@ -209,7 +226,9 @@ def _check_config(target, files, previous):
         newest = good[max(good)].data if good else None
         occupied = bool(collision and i == 1)
         stamp = incoming[0].removeprefix(GOOD) if incoming else "unexpected"
-        sibling = config.backup(target, event.data, event.mode, stamp=stamp, newest=newest, occupied=occupied)
+        sibling = config.backup(
+            target, event.data, event.mode, stamp=stamp, newest=newest, occupied=occupied, platform=POSIX
+        )
         if sibling:
             name, image = sibling
             assert name == incoming.pop(0)
@@ -224,27 +243,29 @@ def _other_image(target, prefix, key, files, previous):
     prior = previous.get(key)
     if key == SOUL:
         if prior is None:
-            return text.soul(target)
+            return text.soul(target, platform=POSIX)
         edit = text.remove_protocol if since(target, "0.21.1") else text.upgrade_soul
-        return edit(target, prior.data, old=prior.mode)
+        return edit(target, prior.data, old=prior.mode, platform=POSIX)
     if key == "install_id":
         assert re.fullmatch(rb"[a-f0-9]{32}\n", image.data)
-        return text.install_id(target, image.data.decode().strip())
+        return text.install_id(target, image.data.decode().strip(), platform=POSIX)
     if key.startswith("plugin-data/"):
         source = key.replace("plugin-data/", "plugins/")
-        return text.achievement(target, (previous or files)[source].data)
+        return text.achievement(target, (previous or files)[source].data, platform=POSIX)
     if key == RELAY:
-        return relay_toml(target, tomllib.loads(image.data.decode()))
+        return relay_toml(target, tomllib.loads(image.data.decode()), platform=POSIX)
     if key == ".env":
         if RELAY in files and RELAY not in previous:
             # The pre-conversion authored fixture is also present on the early seed diagonal.
             source = prior or _files(RELEASES[0], RELEASES[0])[prefix][key]
             path = "/work/home/" + prefix + RELAY
-            result = dotenv.relay(target, source.data, path, files[RELAY], old=source.mode)
+            result = dotenv.relay(target, source.data, path, files[RELAY], old=source.mode, platform=POSIX)
             assert result.siblings == ((RELAY, files[RELAY]),)
             return Image(result.data, result.mode)
         assert prior is not None
-        return dotenv.edit(target, prior.data, "TERMINAL_VERCEL_RUNTIME", None, old=prior.mode)
+        return dotenv.edit(
+            target, prior.data, "TERMINAL_VERCEL_RUNTIME", None, old=prior.mode, platform=POSIX
+        )
     return _json_save(target, key, image, prior)
 
 

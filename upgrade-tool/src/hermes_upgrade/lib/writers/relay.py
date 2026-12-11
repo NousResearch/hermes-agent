@@ -3,7 +3,7 @@
 import json
 import re
 
-from . import Image, direct_mode, encode, since
+from . import Image, Platform, Stream, direct_mode, since
 
 # Copied from hermes-agent v1.0.2 hermes_cli/relay_plugin_migrate.py:181-189; changes: inline pointer name.
 _HEADER = (
@@ -81,9 +81,11 @@ def _table(data, modern, path="", array=False):
         yield from _table(table, modern, child, is_array)
 
 
-def relay_toml(target: str, document: dict, *, tomli_w: bool | None = None, old=None, umask=0o022) -> Image:
+def relay_toml(
+    target: str, document: dict, *, platform: Platform, tomli_w: bool | None = None, old=None, umask=0o022
+) -> Image:
     """Default to the lock's deployment. Override tomli_w for known optional installations."""
     modern = since(target, "0.21.6") if tomli_w is None else tomli_w
     body = "\n\n".join(_table(document, modern))
     text = (body + "\n" if body else "") if modern else body.strip() + "\n"
-    return Image(encode(_HEADER + text), direct_mode(old, umask))
+    return Stream.TOML.image(platform, _HEADER + text, direct_mode(old, umask, platform=platform))

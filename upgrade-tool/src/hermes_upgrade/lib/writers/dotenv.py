@@ -1,20 +1,19 @@
 """Physical-line config edits, startup repair and lossless 0.23.5+ binding removal."""
 
 import codecs
-import os
 import re
 from io import StringIO
 
 from ..envfile import decode_input
 from ..release_data import literal
-from . import Image, encode, since
+from . import Image, Platform, Stream, since
 
 
-def profile(target: str, default: bytes | None = None) -> Image:
+def profile(target: str, default: bytes | None = None, *, platform: Platform) -> Image:
     """Missing named profile only. Through 0.22.5 an existing root .env wins over the seed."""
     if default is not None and not since(target, "0.22.6"):
-        return Image(default, 0o600)
-    return Image(encode(literal(target, "_PLACEHOLDER_ENV")), 0o600)
+        return Stream.COPY.image(platform, default, 0o600)
+    return Stream.ENV.image(platform, literal(target, "_PLACEHOLDER_ENV"), 0o600)
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/config.py:2225-2259; changes: reuse byte decoder, no I/O.
@@ -31,12 +30,12 @@ def _lines(original, startup=False):
     return result, force or result != before
 
 
-def sanitize(target: str, original: bytes, *, startup=False) -> Image | None:
+def sanitize(target: str, original: bytes, *, platform: Platform, startup=False) -> Image | None:
     try:
         lines, changed = _lines(original, startup)
     except UnicodeError:
         return None
-    return Image(encode("".join(lines)), 0o600) if changed else None
+    return Stream.ENV.image(platform, "".join(lines), 0o600) if changed else None
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/config.py:2334-2364; changes: include old matching rules.
@@ -90,7 +89,7 @@ def _bindings(text):
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/env_loader.py:886-913; changes: consume spans, preserve bytes.
-def _whole(original, key, mode):
+def _whole(original, key, mode, *, platform: Platform):
     raw = original.removeprefix(codecs.BOM_UTF8)
     assignments = [(k, s) for k, s in _bindings(raw.decode("latin-1")) if k is not None]
     special = any(
@@ -114,7 +113,7 @@ def _whole(original, key, mode):
             found = True
         else:
             kept.append(span)
-    return True, Image("".join(kept).encode(), mode) if found else None
+    return True, Stream.BINDINGS.image(platform, "".join(kept), mode) if found else None
 
 
 # Copied from hermes-agent v2026.8.3 hermes_cli/config.py:3886-3888; changes: inline ASCII filter.
@@ -138,19 +137,19 @@ def edit(
     key: str,
     value: str | None,
     *,
+    platform: Platform,
     old=0o600,
-    windows=os.name == "nt",
     registered_secret=False,
 ) -> Image | None:
     """Set a validated value (empty for rung 13), or remove with None. Pass password metadata for secrets."""
     if value is not None:
         value = _normalize(target, key, value, registered_secret)
     if value is None and since(target, "0.23.5"):
-        special, result = _whole(original, key, old)
+        special, result = _whole(original, key, old, platform=platform)
         if special:
             return result
     lines, _ = _lines(original)
-    matches = [i for i, line in enumerate(lines) if _defines(target, line, key, windows)]
+    matches = [i for i, line in enumerate(lines) if _defines(target, line, key, platform.fold_env_keys)]
     if value is None:
         if not matches:
             return None
@@ -159,7 +158,7 @@ def edit(
     else:
         index = matches[0] if matches else len(lines)
         lines[index : index + 1] = [f"{key}={_quote(value)}\n"]
-    return Image(encode("".join(lines)), old)
+    return Stream.ENV.image(platform, "".join(lines), old)
 
 
 # Copied from hermes-agent v1.0.2 hermes_cli/relay_plugin_cutover.py:9-26; changes: factor prefix.
@@ -185,12 +184,13 @@ _NAMES = tuple(
 
 # Copied from hermes-agent v1.0.2 hermes_cli/relay_plugin_migrate.py:181-197; changes: take validated image.
 def relay(
-    target: str, original: bytes, path: str, toml: Image, *, old: int, windows=os.name == "nt"
+    target: str, original: bytes, path: str, toml: Image, *, platform: Platform, old: int | None
 ) -> Image:
+    """Pass the target's path spelling and the TOML image serialized for that same platform."""
     lines, _ = _lines(original)
     for i, line in enumerate(lines):
-        if any(_defines(target, line, key, windows) for key in _NAMES):
+        if any(_defines(target, line, key, platform.fold_env_keys) for key in _NAMES):
             lines[i] = f"# migrated to relay-plugins.toml: {line.rstrip()}\n"
-    if not any(_defines(target, line, _POINTER, windows) for line in lines):
+    if not any(_defines(target, line, _POINTER, platform.fold_env_keys) for line in lines):
         lines.append(f"{_POINTER}={_quote(path)}\n")
-    return Image(encode("".join(lines)), old, (("relay-plugins.toml", toml),))
+    return Stream.ENV.image(platform, "".join(lines), old, siblings=(("relay-plugins.toml", toml),))

@@ -277,6 +277,39 @@ export function activateConnectionSkins(connectionId: null | string): void {
   publishOwnerSkins()
 }
 
+/** Keep the report for its owner; only the connection on screen fills `$backendProfileSkins`. */
+function rememberReport(skin: HermesSkin, name: string, profileKey: string, options: IngestBackendSkinOptions) {
+  const reporter = options.connectionId?.trim() || ''
+
+  if (options.activeConnection ?? true) {
+    activeConnectionKey = reporter || activeConnectionKey
+    rememberOwnerSkin(ownerKey(activeConnectionKey, profileKey), name, skin)
+    recordBackendProfileSkin(profileKey, name)
+  } else if (reporter) {
+    rememberOwnerSkin(ownerKey(reporter, profileKey), name, skin)
+  }
+}
+
+/** `apply: false` records the connect-time baseline; `apply: true` requests a repaint on a change. */
+function recordApplyBaseline(profileKey: string, name: string, apply: boolean): void {
+  const lastSynced = lastSyncedByProfile.get(profileKey) ?? null
+
+  if (!apply) {
+    // Connect-time seed: record without painting. A reconnect re-seed keeps an
+    // earlier real apply's flag so repeat events can't override a manual switch.
+    if (lastSynced?.name !== name || !lastSynced.applied) {
+      lastSyncedByProfile.set(profileKey, { applied: false, name })
+    }
+
+    return
+  }
+
+  if (name !== lastSynced?.name || !lastSynced.applied) {
+    lastSyncedByProfile.set(profileKey, { applied: true, name })
+    $pendingSkinApply.set(name)
+  }
+}
+
 /**
  * Fold a resolved skin into the desktop. `apply: false` (connect-time seed) only
  * records the baseline; `apply: true` (runtime change / poll) repaints on a name
@@ -297,40 +330,15 @@ export function ingestBackendSkin(skin: HermesSkin | undefined | null, options: 
   }
 
   const profileKey = normalizeProfileKey(options.profile ?? skin?.profile ?? null)
-  const reporter = options.connectionId?.trim() || ''
-
-  if (activeConnection) {
-    activeConnectionKey = reporter || activeConnectionKey
-    rememberOwnerSkin(ownerKey(activeConnectionKey, profileKey), name, skin as HermesSkin)
-    recordBackendProfileSkin(profileKey, name)
-  } else if (reporter) {
-    rememberOwnerSkin(ownerKey(reporter, profileKey), name, skin as HermesSkin)
-  }
+  rememberReport(skin as HermesSkin, name, profileKey, options)
 
   if (!background) {
     publishSkin(name, activeConnection ? theme : paletteOnly(name, theme), skin?.customCSS, activeConnection)
   }
 
   // Apply baselines belong to the connection on screen: another gateway never applies.
-  if (!activeConnection) {
-    return
-  }
-
-  const lastSynced = lastSyncedByProfile.get(profileKey) ?? null
-
-  if (!apply) {
-    // Connect-time seed: record without painting. A reconnect re-seed keeps an
-    // earlier real apply's flag so repeat events can't override a manual switch.
-    if (lastSynced?.name !== name || !lastSynced.applied) {
-      lastSyncedByProfile.set(profileKey, { applied: false, name })
-    }
-
-    return
-  }
-
-  if (name !== lastSynced?.name || !lastSynced.applied) {
-    lastSyncedByProfile.set(profileKey, { applied: true, name })
-    $pendingSkinApply.set(name)
+  if (activeConnection) {
+    recordApplyBaseline(profileKey, name, apply)
   }
 }
 

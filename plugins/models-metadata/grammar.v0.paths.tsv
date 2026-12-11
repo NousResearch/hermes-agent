@@ -1,9 +1,6 @@
 $schema	string		
 layer	string	model,provider,account	
 as_of	string		nullable
-layer	any	model,provider,account	
-as_of	string		
-$schema	string		
 scope	object		
 scope.provider	string		
 scope.model	string		
@@ -215,6 +212,17 @@ caching.implicit.observed.until	string
 caching.implicit.targets	array		
 caching.implicit.targets	any	tools,system,messages	
 caching.implicit.max_breakpoints	integer		
+caching.implicit.placement	array		
+caching.implicit.placement	any	block,request	
+caching.implicit.lookback	integer		
+caching.implicit.lookback_collapses	array		
+caching.implicit.lookback_collapses	string		
+caching.implicit.ttl_order	any	longest_first,any	
+caching.implicit.ttl_from	any	request_start,response_end	
+caching.implicit.readable_after	any	response_start,response_end	
+caching.implicit.scope	any	organization,workspace,project,api_key,key_param	
+caching.implicit.partitions	array		
+caching.implicit.partitions	string		
 caching.explicit	object		
 caching.explicit.available	boolean		
 caching.explicit.on_by_default	boolean		
@@ -239,9 +247,25 @@ caching.explicit.observed.until	string
 caching.explicit.targets	array		
 caching.explicit.targets	any	tools,system,messages	
 caching.explicit.max_breakpoints	integer		
+caching.explicit.placement	array		
+caching.explicit.placement	any	block,request	
+caching.explicit.lookback	integer		
+caching.explicit.lookback_collapses	array		
+caching.explicit.lookback_collapses	string		
+caching.explicit.ttl_order	any	longest_first,any	
+caching.explicit.ttl_from	any	request_start,response_end	
+caching.explicit.readable_after	any	response_start,response_end	
+caching.explicit.scope	any	organization,workspace,project,api_key,key_param	
+caching.explicit.partitions	array		
+caching.explicit.partitions	string		
 caching.usage	object		
 caching.usage.read	string		
 caching.usage.write	string		
+caching.usage.write_by_ttl	object		
+caching.usage.write_by_ttl.*	any		
+caching.usage.write_by_ttl.*	string		
+caching.usage.input	string		
+caching.usage.input_is	any	uncached_remainder,total	
 caching.source	string		
 caching.basis	any	published,reported,measured,contracted,assumed	
 caching.note	string		
@@ -293,6 +317,8 @@ batch.operation	string
 batch.source	string		
 batch.basis	any	published,reported,measured,contracted,assumed	
 batch.note	string		
+batch.excludes_modes	array		
+batch.excludes_modes	string		
 pricing	object		nullable
 pricing.billing	any	metered,subscription,credits,free,x402	
 pricing.currency	string		
@@ -334,6 +360,13 @@ pricing.tokens.overrides.modalities.*.cache_read	number
 pricing.tokens.overrides.modalities.*.cache_write	object		
 pricing.tokens.overrides.modalities.*.cache_write.*	any		
 pricing.tokens.overrides.modalities.*.cache_write.*	number		
+pricing.tokens.overrides.prompt_counts	array		
+pricing.tokens.overrides.prompt_counts	any	input,cache_read,cache_write	
+pricing.tokens.overrides.relative	object		
+pricing.tokens.overrides.relative.cache_read	number		
+pricing.tokens.overrides.relative.cache_write	object		
+pricing.tokens.overrides.relative.cache_write.*	any		
+pricing.tokens.overrides.relative.cache_write.*	number		
 pricing.tokens.modalities	object		
 pricing.tokens.modalities.*	any		
 pricing.tokens.modalities.*	object		
@@ -343,6 +376,11 @@ pricing.tokens.modalities.*.cache_read	number
 pricing.tokens.modalities.*.cache_write	object		
 pricing.tokens.modalities.*.cache_write.*	any		
 pricing.tokens.modalities.*.cache_write.*	number		
+pricing.tokens.relative	object		
+pricing.tokens.relative.cache_read	number		
+pricing.tokens.relative.cache_write	object		
+pricing.tokens.relative.cache_write.*	any		
+pricing.tokens.relative.cache_write.*	number		
 pricing.time	object		nullable
 pricing.time.gpu_hour	number		
 pricing.time.gpu	string		
@@ -383,6 +421,12 @@ pricing.free_calls	object
 pricing.free_calls.*	any		
 pricing.free_calls.*	integer		
 pricing.calls_per	integer		
+pricing.regional	object		
+pricing.regional.param	string		
+pricing.regional.multipliers	object		
+pricing.regional.multipliers.*	any		
+pricing.regional.multipliers.*	number		
+pricing.regional.note	string		
 rate_limits	object		nullable
 rate_limits.requests_per_minute	integer		
 rate_limits.tokens_per_minute	integer		

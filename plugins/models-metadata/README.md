@@ -28,11 +28,25 @@ New model generations are a data update, not a code change. A new generation arr
 documents at the model, provider and account layers, reached through the same Arazzo workflows;
 while those facts use paths the shipped grammar already knows, this plugin validates them as
 they are. When the upstream schemas or Arazzo sources add paths, regenerate
-`grammar.v0.paths.tsv` with `scripts/grammar.sh` in the models-metadata repository and copy the
-refreshed plugin files over — the oracle walks the generated table, so generation updates never
+`grammar.v0.paths.tsv` with `scripts/regenerate-grammar.sh` here: it pins the spec rev
+(`nix/grammar.nix` pins the source, `flake.nix` builds the table) and runs the upstream
+`scripts/grammar.sh` jq pipeline. The oracle walks the generated table, so generation updates never
 need oracle rewrites. The `describedby` descriptor's sha256 digest and size pin which exact
 Arazzo document a listing points at, so each generation update is explicit and verifiable
 rather than ambient drift.
+
+## Identity: this plugin vs the spec's sample code
+
+`models-metadata` names both the spec at `0xCopy/models-metadata` and this Hermes plugin; they are
+not the same artifact even when they carry the same word. The spec owns the JSON Schemas, the
+Arazzo sources and the `scripts/grammar.sh` codegen. This plugin is the Hermes-side integration: it
+embeds the generated table, registers the `models_metadata` tool through the plugin API, and
+implements `capture_check` against host route facts. It ships none of the spec's runner or sample
+code and is not a reference implementation of it.
+
+The spec is pinned at `9b7cc8abac8f537e6f471d5b907aa022e17393b4` (2026-12-10). Regenerate with
+`scripts/regenerate-grammar.sh` (jq required); the nix pin is `nix/grammar.nix` and the flake
+package is `.#grammar`.
 
 ## What it checks
 
@@ -52,7 +66,7 @@ rather than ambient drift.
 ## Hermes findings this pre-empts
 
 Captured from production Hermes failures, fixed host-side in NousResearch/hermes-agent
-#165560 (quota-wall fail-fast, `fallback.quota_wall_failfast_seconds`) and #165570
+#165560 (quota-wall fail-fast, `fallback.quota_wall_failfast_seconds`) and #166147
 (keyless-hosted switch failure at switch time; resume rollback to the ambient route):
 
 - A usage-limit 429 whose declared reset sits days out used to burn every same-provider
@@ -103,9 +117,9 @@ on the same documents Google's side runs.
 | Capability | Already in Hermes (unchanged by this PR) | New in this PR |
 | --- | --- | --- |
 | Fetching `/models` catalogs and resolving context length | `agent/model_metadata.py`: config pin, models.dev, custom-provided overrides, persistent cache, endpoint probes, provider-aware tables | Nothing. The plugin fetches nothing; it validates documents handed to it. |
-| Pricing channels (official snapshots, OpenRouter, endpoint `/models`, models.dev) and `estimate_usage_cost` | `agent/usage_pricing.py` | Route-aware cache-write pricing: Anthropic 1h / OpenAI 12h total write rates only from first-party snapshots, OpenRouter/Portal whole-prompt catalog overrides, 4 new Anthropic rows (incl. Haiku's >100K whole-prompt tier). Source matrix: `website/docs/developer-guide/prompt-cache-costs.md`. |
-| Grammar validation of `describedby` / facts documents | — | The `models_metadata` tool: `validate_facts`, `validate_listing`, `grammar`, `capture_check` over the 447-path v0 grammar table. |
-| Pre-empting quota walls, keyless pins, spliced routes | Host-side fixes in #165560 and #165570 (their own PRs) | `capture_check` findings only. The caller decides; the plugin changes no route. |
+| Pricing channels (official snapshots, OpenRouter, endpoint `/models`, models.dev) and `estimate_usage_cost` | `agent/usage_pricing.py` | Nothing. Pricing is a separate PR; this plugin only validates documents handed to it. |
+| Grammar validation of `describedby` / facts documents | — | The `models_metadata` tool: `validate_facts`, `validate_listing`, `grammar`, `capture_check` over the 549-path v0 grammar table. |
+| Pre-empting quota walls, keyless pins, spliced routes | Host-side fixes in #165560 and #166147 (their own PRs) | `capture_check` findings only. The caller decides; the plugin changes no route. |
 
 Accuracy, stated plainly:
 
@@ -116,7 +130,7 @@ Accuracy, stated plainly:
   another route's catalog. No inference A/B or invoice measurement backs these rates:
   they are cost estimates from controlled usage, and a marker or requested TTL is not
   proof of a granted cache hit.
-- The grammar table is a v0 snapshot (447 unique paths) generated from the JSON Schemas
+- The grammar table is a v0 snapshot (549 unique paths) generated from the JSON Schemas
   and Arazzo sources in `0xCopy/models-metadata`. Validation is lenient by design:
   unknown members and out-of-enum values are warnings, `x-` members always pass, the
   document is never mutated, and the tool never raises on it. Accuracy is therefore

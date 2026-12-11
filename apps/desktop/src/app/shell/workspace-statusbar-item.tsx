@@ -29,7 +29,7 @@ interface WorkspaceStatusbarItemOptions {
   busy: boolean
   changeSessionCwd: (cwd: string, sessionId?: string) => Promise<void>
   currentCwd: string
-  focusedRowConnectionId: string
+  focusedOnOtherGateway: boolean
   focusedRuntimeId: null | string
   focusedWorkspaceRemote: boolean
   offerLocalReveal: boolean
@@ -60,7 +60,7 @@ export function useWorkspaceStatusbarItem({
   busy,
   changeSessionCwd,
   currentCwd,
-  focusedRowConnectionId,
+  focusedOnOtherGateway,
   focusedRuntimeId,
   focusedWorkspaceRemote,
   offerLocalReveal,
@@ -77,10 +77,10 @@ export function useWorkspaceStatusbarItem({
   const activeProjectId = isHome ? null : projectIdForCwd(currentCwd)
 
   const targetId = primaryFocused ? undefined : focusedRuntimeId || null
-  const canChangeWorkspace = targetId !== null && !focusedRowConnectionId
+  const canChangeWorkspace = targetId !== null && !focusedOnOtherGateway
 
   const changeWorkspaceItem = useChangeWorkspaceItem(changeSessionCwd, currentCwd, busy, {
-    focusedRowConnectionId,
+    focusedOnOtherGateway,
     focusedRuntimeId,
     primaryFocused
   })

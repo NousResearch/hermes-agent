@@ -13,6 +13,7 @@ import {
   revealDesktopPath,
   trashDesktopPath
 } from '@/lib/desktop-fs'
+import { hostHas } from '@/lib/host-capabilities'
 import { prepareRemoteHtmlTarget } from '@/lib/local-preview'
 import { downloadGatewayFileWithFeedback } from '@/lib/media'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
@@ -102,14 +103,15 @@ export async function copyFilePath(path: string): Promise<void> {
 /** Whether "Open containing folder" can work for a session's workspace: only
  *  when that session's backend is this computer. A row tagged with a Connections
  *  gateway other than `local` runs there; an untagged row runs on the window's
- *  primary, remote or not (the rule the sidebar menus already apply). */
+ *  primary, remote or not (the rule the sidebar menus already apply). In a
+ *  Webapp tab `local` is the gateway serving the page, not this computer. */
 export function shouldOfferLocalReveal(
   connectionId: null | string | undefined,
   primaryRemote = isDesktopFsRemoteMode()
 ): boolean {
   const tagged = String(connectionId || '').trim()
 
-  return tagged ? tagged === LOCAL_CONNECTION_ID : !primaryRemote
+  return tagged ? tagged === LOCAL_CONNECTION_ID && hostHas('nativeHostFiles') : !primaryRemote
 }
 
 /** Remote Files panel can list gateway files; Reveal and Delete (OS Trash) are

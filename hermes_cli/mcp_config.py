@@ -940,7 +940,8 @@ def _add_probe_timeout(server_config: dict) -> Optional[float]:
     return login_connect_timeout(server_config)
 
 
-# `hermes mcp add` options; typed after `--args`, REMAINDER swallows these too.
+# `hermes mcp add` options; typed after `--args`, REMAINDER swallows these too. `--connect-timeout` is no
+# longer an option, but command lines written for it still end `--env KEY=VALUE --connect-timeout 90`.
 _MCP_ADD_FLAGS = ("--url", "--command", "--auth", "--preset", "--connect-timeout", "--env")
 
 
@@ -965,7 +966,7 @@ def _trailing_env_in_args(cmd_args: list[str]) -> bool:
     return i == len(cmd_args) or cmd_args[i].split("=", 1)[0] in _MCP_ADD_FLAGS
 
 
-def _warn_if_env_swallowed_by_args(cmd_args: list[str]) -> None:
+def _warn_if_env_swallowed_by_args(args) -> None:
     # Footgun guard: `--env` typed after `--args` is eaten by REMAINDER and
     # never reaches the env: block (issue #68944).  `--args` is documented as
     # "must be the last option", so surface it instead of misfiling it
@@ -978,7 +979,10 @@ def _warn_if_env_swallowed_by_args(cmd_args: list[str]) -> None:
     # indistinguishable from the footgun, so asserting the user "meant" a
     # Hermes env var would be wrong in that case.  Nothing is rewritten
     # either way; this is a diagnostic, not a correction.
-    if _trailing_env_in_args(cmd_args):
+    #
+    # Only `--args` is checked: in `mcp add NAME -- CMD ...` the user drew the
+    # boundary, so an `--env` after it is the command's.
+    if _trailing_env_in_args(list(getattr(args, "args", None) or [])):
         _warning(
             "'--env' after '--args' is passed through to the command, "
             "not set as a Hermes environment variable."
@@ -1016,7 +1020,7 @@ def cmd_mcp_add(args):
     url, command, cmd_args = _resolve_add_target(args)
     auth_type = getattr(args, "auth", None)
 
-    _warn_if_env_swallowed_by_args(cmd_args)
+    _warn_if_env_swallowed_by_args(args)
 
     server_config: dict[str, Any] = {}
     try:

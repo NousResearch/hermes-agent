@@ -161,6 +161,48 @@ def test_cli_add_stdio_command_error_paths_and_redaction(
     assert isinstance(probe_failure_class(TimeoutError("timed out")), str)
 
 
+_SERVER = ["-m", "tests.tools.mcp.fixtures.fake_mcp_server"]
+
+
+@pytest.mark.parametrize(
+    ("options", "tail", "env", "warns"),
+    [
+        (["--command", "srv", "--args"], [*_SERVER, "--env", "TOKEN=x"], None, True),
+        # One correct pair must not hide a stranded one.
+        (["--command", "srv", "--env", "GOOD=1", "--args"], [*_SERVER, "--env", "TOKEN=x"], {"GOOD": "1"}, True),
+        # The #68944 report: another Hermes option follows the pair.
+        (["--command", "srv", "--args"], [*_SERVER, "--env", "TOKEN=x", "--connect-timeout", "90"], None, True),
+        # `docker run --env K=V IMAGE`: the command's own --env, not the trailing shape.
+        (["--command", "srv", "--args"], ["run", "--rm", "--env", "FOO=bar", "some/image"], None, False),
+        # `--` already says everything after it belongs to the command.
+        (["--", "srv"], [*_SERVER, "--env", "TOKEN=x"], None, False),
+    ],
+    ids=["trailing", "after-correct-env", "before-hermes-option", "container-env", "double-dash"],
+)
+def test_cli_add_warns_when_env_after_args_goes_to_the_command(
+    hermes_home, capsys, monkeypatch, options, tail, env, warns
+) -> None:
+    """#68944: ``--args`` takes the rest of the line, so a later ``--env`` never reaches the server's env.
+
+    The warning is a diagnostic: argv is saved as typed, because a command may own a trailing ``--env``.
+    """
+    from hermes_cli.config import load_config
+    from hermes_cli.subcommands.mcp import build_mcp_parser
+
+    parser = argparse.ArgumentParser()
+    build_mcp_parser(parser.add_subparsers(dest="command"), cmd_mcp=cmd_mcp_add)
+    args = parser.parse_args(["mcp", "add", "demo", *options, *tail])
+    monkeypatch.setattr("hermes_cli.mcp_config._probe_single_server", lambda *_a, **_k: [("read_item", "read")])
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+
+    cmd_mcp_add(args)
+
+    assert ("not set as a Hermes environment variable" in capsys.readouterr().out) is warns
+    saved = load_config()["mcp_servers"]["demo"]
+    assert saved["args"] == tail
+    assert saved.get("env") == env
+
+
 def test_picker_tools_config_and_web_server_mcp_journeys(hermes_home) -> None:
     with RunningFakeHttpMcpServer() as srv:
         hermes_home.write_config({

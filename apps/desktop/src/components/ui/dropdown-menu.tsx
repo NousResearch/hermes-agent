@@ -485,7 +485,7 @@ function DropdownMenuContent({
   const [hoverSubmenus] = React.useState(createHoverSubmenus)
   const [contentNode, setContentNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setContentNode)
-  const padding = useWindowChromeCollisionPadding(collisionPadding)
+  const padding = useWindowChromeCollisionPadding(collisionPadding, contentNode)
 
   React.useEffect(() => hoverSubmenus.dispose, [hoverSubmenus])
   useViewportHorizontalClamp(contentNode, collisionPadding, avoidCollisions !== false, style?.left)
@@ -797,7 +797,7 @@ function DropdownMenuSubContent({
   const container = React.useContext(MenuPortalContainerContext)
   const [subNode, setSubNode] = React.useState<HTMLDivElement | null>(null)
   const attachRef = useComposedElementRef(ref, setSubNode)
-  const padding = useWindowChromeCollisionPadding(collisionPadding)
+  const padding = useWindowChromeCollisionPadding(collisionPadding, subNode)
 
   useViewportHorizontalClamp(subNode, collisionPadding, avoidCollisions !== false, style?.left)
 

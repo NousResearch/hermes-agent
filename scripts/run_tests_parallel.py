@@ -65,6 +65,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 # "skipped on this host" note and the lanes can never disagree.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from scripts.ci.list_os_marked_tests import gated_specs, spec_hosts
+from scripts.run_tests.split import plan_chunks
 from scripts.run_tests_launch import start_pytest
 
 
@@ -561,7 +562,13 @@ def _clean_pass_durations(
     known-good entry instead.
     """
     excluded = {f for f, _o, _s in failures} | {f for f, _o in flaky}
-    return [(f, t) for f, t in file_times if f not in excluded]
+    # A file split into -k chunks (--split-over) records one wall per chunk;
+    # its duration is their sum, the cost of running it whole.
+    summed: dict[Path, float] = {}
+    for f, t in file_times:
+        if f not in excluded:
+            summed[f] = summed.get(f, 0.0) + t
+    return list(summed.items())
 
 
 def _run_one_file(
@@ -627,6 +634,10 @@ def _run_one_file(
             )
             with _flaky_lock:
                 _FLAKY_RESULTS.append((file, output))
+            if os.environ.get("GITHUB_ACTIONS") == "true":
+                # The run stays green; the annotation keeps the flake on the run page.
+                print(f"::warning title=FLAKY test file::{_format_file(file, repo_root)} failed once and "
+                      "passed on its in-job retry; the first attempt's output is in the job log", flush=True)
     return file, rc, output, summary, subproc_wall
 
 
@@ -1012,12 +1023,17 @@ def _slice_weights_from_logs(logs: list[str]) -> dict[str, float]:
     kept when it reaches the floor and rounded to the nearest power of two."""
     walls: dict[str, list[float]] = {}
     for text in logs:
+        per_log: dict[str, list[float]] = {}
         for match in map(_PROGRESS_LINE.search, text.splitlines()):
             if match:
                 path = match[1]
                 if path.startswith("tests\\"):
                     path = path.replace("\\", "/")
-                walls.setdefault(path, []).append(float(match[2]))
+                per_log.setdefault(path, []).append(float(match[2]))
+        # A file split into -k chunks (--split-over) prints one line per chunk:
+        # its weight is the whole file's, so sum the chunks within one log.
+        for path, times in per_log.items():
+            walls.setdefault(path, []).append(sum(times))
     medians = {path: statistics.median(times) for path, times in sorted(walls.items())}
     return {path: 2 ** round(math.log2(wall)) for path, wall in medians.items()
             if wall >= _SLICE_WEIGHT_FLOOR_SECONDS}
@@ -1372,16 +1388,30 @@ def _dispatch_suite_work(
         timeout_durations = _load_durations(repo_root)
         futures: list[Future] = []
         for file in _longest_first(files, timeout_durations, repo_root):
-            t0 = time.monotonic()
-            fut = pool.submit(
-                _run_one_file, file, pytest_passthrough, repo_root,
-                _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations),
-                args.file_retries,
-            )
-            fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
-            futures.append(fut)
+            timeout = _effective_file_timeout(file, repo_root, args.file_timeout, timeout_durations)
+            for unit_args in _file_units(file, args.split_over, pytest_passthrough, repo_root):
+                t0 = time.monotonic()
+                fut = pool.submit(_run_one_file, file, unit_args, repo_root, timeout, args.file_retries)
+                fut.add_done_callback(lambda f, file=file, t0=t0: on_done(file, t0, f))
+                futures.append(fut)
         for fut in futures:
             fut.result() if fut.exception() is None else None
+
+
+def _file_units(file: Path, split_over: float, pytest_passthrough: list[str], repo_root: Path) -> list[list[str]]:
+    """The pytest args of each process *file* runs in: one, or one per ``-k`` chunk.
+
+    --split-over splits a file whose committed slice weight exceeds it
+    (scripts/run_tests/split.py). A caller's own ``-k`` wins: the file runs whole.
+    """
+    if split_over <= 0 or any(t == "-k" or t.startswith("-k") for t in pytest_passthrough):
+        return [pytest_passthrough]
+    weight = _load_slice_weights(repo_root).get(PurePath(_format_file(file, repo_root)).as_posix(), 0.0)
+    chunks = plan_chunks(file.read_text(encoding="utf-8-sig"), weight, split_over)
+    if chunks:
+        print(f"note: {_format_file(file, repo_root)} (weight {weight:.0f}s) runs as "
+              f"{len(chunks)} parallel chunks: " + "; ".join(c.label for c in chunks), flush=True)
+    return [pytest_passthrough + ["-k", c.keyword] for c in chunks] or [pytest_passthrough]
 
 
 def _apply_slice_if_requested(files: list[Path], slice_index: int | None, slice_count: int, repo_root: Path, test_counts: dict[Path, int]) -> tuple[list[Path], dict[Path, int], int]:
@@ -1497,6 +1527,16 @@ def main() -> int:
             "the per-argv-element cap; mutually exclusive with --files."
         ),
     )
+    parser.add_argument(
+        "--split-over",
+        metavar="SECONDS",
+        type=float,
+        default=0.0,
+        help=(
+            "Run a file whose committed slice weight exceeds SECONDS as parallel -k chunks "
+            "(scripts/run_tests/split.py) instead of one process. 0 (default) runs every file whole."
+        ),
+    )
     parser.add_argument("--require-paths", action="store_true", help="Refuse to run with no test path (`just test`).")
     _add_pooled_arguments(parser)
     parser.add_argument("--fail-on-skip", action="store_true", help="Fail the run if any test is skipped.")
@@ -1504,7 +1544,7 @@ def main() -> int:
     OUR_FLAGS = {
         "-h", "--help", "-j", "--jobs", "--paths", "--include-integration",
         "--file-timeout", "--file-retries", "--slice", "--generate-slices", "--write-slice-weights", "--files",
-        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled",
+        "--files-from", "--fail-on-skip", "--require-paths", "--pooled", "--no-pooled", "--split-over",
         "--batch-size", "--shuffle", "--strict-pooled",
     }
     # pytest short flags that consume the NEXT token as their value.

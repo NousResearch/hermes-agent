@@ -1,6 +1,6 @@
 name: alchemy-task
 repo: https://github.com/Darengb/alchemy-task
-sha: 158d504e4ead1d45665321d3f822236026fbf22b
+sha: c4800a87dfa7fbfd7de22cf60222cb5b7d67dee4
 description: "Agents fail at real work when they lack context: who asked, why, what was already decided, what they can access. Alchemy Task does the work before the work. It researches every task in the background, finds new ones in your email and Slack for you to approve, and hands your agent everything it needs to make the right choices when you say \"work on it.\" Disclosure — research and discovery start read-only Hermes subagents on your model that can read your files, past sessions, Hermes memory files and the Git history of repositories under your home folder (credential files excluded; a pre_tool_call hook blocks write, shell, send and credential reads); discovery readers must be read-only tools and scheduled runs cannot create or change scheduled jobs unless you set cron.allow_agent_scheduling; task files are Markdown in a Git workspace you choose, committed and pushed with your own git setup; setup copies loader scripts into $HERMES_HOME/scripts/ and creates scheduled jobs after you approve them (a 30-minute research sweep, an hourly script, and one per discovery stream that checks every 30 minutes and wakes the agent only at your chosen time, on a manual run or for a pending follow-up), and can change Hermes's timezone if you agree; a background thread checks chats linked to a task every 10 minutes and writes automatic checkpoints (one small model call, a commit and push) after 30 idle minutes; Start in chat from the web dashboard or phone creates a one-time scheduled job that posts to the area's discovery chat or the setup chat; optional iPhone Reminders sync uses the Hermes mobile connector. No telemetry."
 maintainer: Darengb
 title: "Alchemy Task"
@@ -8,17 +8,17 @@ tier: community
 category: tools
 requires_hermes: ">=0.22.5"
 version: "0.2.0"
-image: https://raw.githubusercontent.com/Darengb/alchemy-task/158d504e4ead1d45665321d3f822236026fbf22b/docs/cover.jpg
+image: https://raw.githubusercontent.com/Darengb/alchemy-task/c4800a87dfa7fbfd7de22cf60222cb5b7d67dee4/docs/cover.jpg
 platforms:
   - linux
   - macos
 known_issues:
   - "iPhone Reminders sync needs the Hermes mobile app (beta) with Reminders access; the current app beta does not offer it for Nous Cloud agents."
 screenshots:
-  - https://raw.githubusercontent.com/Darengb/alchemy-task/158d504e4ead1d45665321d3f822236026fbf22b/docs/screenshots/task-research.png
-  - https://raw.githubusercontent.com/Darengb/alchemy-task/158d504e4ead1d45665321d3f822236026fbf22b/docs/screenshots/discovery.png
-  - https://raw.githubusercontent.com/Darengb/alchemy-task/158d504e4ead1d45665321d3f822236026fbf22b/docs/screenshots/phone.png
-  - https://raw.githubusercontent.com/Darengb/alchemy-task/158d504e4ead1d45665321d3f822236026fbf22b/docs/screenshots/tasks-week.png
+  - https://raw.githubusercontent.com/Darengb/alchemy-task/c4800a87dfa7fbfd7de22cf60222cb5b7d67dee4/docs/screenshots/task-research.png
+  - https://raw.githubusercontent.com/Darengb/alchemy-task/c4800a87dfa7fbfd7de22cf60222cb5b7d67dee4/docs/screenshots/discovery.png
+  - https://raw.githubusercontent.com/Darengb/alchemy-task/c4800a87dfa7fbfd7de22cf60222cb5b7d67dee4/docs/screenshots/phone.png
+  - https://raw.githubusercontent.com/Darengb/alchemy-task/c4800a87dfa7fbfd7de22cf60222cb5b7d67dee4/docs/screenshots/tasks-week.png
 capabilities:
   provides_tools:
     - task_create

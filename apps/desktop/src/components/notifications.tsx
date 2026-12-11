@@ -217,7 +217,9 @@ function TopCenterStack({
               // Clears every transient toast, as before; persistent cards in
               // this stack go too, since Clear all is the explicit dismissal.
               clearNotifications()
-              notifications.filter(notification => notification.persistent).forEach(notification => dismissNotification(notification.id))
+              notifications
+                .filter(notification => notification.persistent)
+                .forEach(notification => dismissNotification(notification.id))
             }}
             size="xs"
             type="button"
@@ -371,8 +373,15 @@ function NotificationLines({ notification }: { notification: AppNotification }) 
 
   return (
     <>
-      <p className="m-0 wrap-break-word">{renderMessage(message, accentColor)}</p>
-      {meta && <p className="m-0 text-xs text-muted-foreground tabular-nums">{meta}</p>}
+      {/* The app shell is unselectable; a toast's words are what people copy into a bug report. */}
+      <p className="m-0 wrap-break-word" data-selectable-text="true">
+        {renderMessage(message, accentColor)}
+      </p>
+      {meta && (
+        <p className="m-0 text-xs text-muted-foreground tabular-nums" data-selectable-text="true">
+          {meta}
+        </p>
+      )}
       {count && (
         <p className="m-0 text-xs text-muted-foreground tabular-nums" data-slot="toast-count">
           {closedErrorCopy(locale).happened(count)}
@@ -421,7 +430,7 @@ function NotificationItem({
       )}
       <div className="col-start-2 min-w-0" ref={card}>
         {notification.title && (
-          <AlertTitle className={toastTitleClassName()} title={notification.title}>
+          <AlertTitle className={toastTitleClassName()} data-selectable-text="true" title={notification.title}>
             {notification.title}
           </AlertTitle>
         )}
@@ -532,8 +541,10 @@ export function InlineNotice({
   return (
     <Alert className={cn('min-w-0', className)} role={kind === 'error' ? 'alert' : 'status'} variant={styles.variant}>
       <Icon />
-      {title && <AlertTitle>{title}</AlertTitle>}
-      <AlertDescription className={cn(!title && 'row-start-1')}>{children}</AlertDescription>
+      {title && <AlertTitle data-selectable-text="true">{title}</AlertTitle>}
+      <AlertDescription className={cn(!title && 'row-start-1')} data-selectable-text="true">
+        {children}
+      </AlertDescription>
     </Alert>
   )
 }

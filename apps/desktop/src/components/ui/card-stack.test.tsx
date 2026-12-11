@@ -1,4 +1,4 @@
-import { cleanup, render, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { stubResizeObserver } from '@/test/jsdom'
@@ -53,5 +53,36 @@ describe('CardStack completion footprint', () => {
     expect((getByRole('button', { name: 'next' }) as HTMLButtonElement).disabled).toBe(false)
     expect(host.style.minHeight).toBe(occupiedHeight)
     expect(host.style.transition).toBe('')
+  })
+})
+
+describe('CardStack swipe vs text selection', () => {
+  function drag(target: Element, pointerType: string) {
+    const init = { button: 0, pointerId: 1, pointerType }
+    fireEvent.pointerDown(target, { ...init, clientX: 10, clientY: 10 })
+    fireEvent.pointerMove(target, { ...init, clientX: 140, clientY: 10 })
+    fireEvent.pointerUp(target, { ...init, clientX: 140, clientY: 10 })
+  }
+
+  it('lets a mouse drag over selectable words select them, while touch still swipes the card away', () => {
+    HTMLElement.prototype.setPointerCapture ??= () => {}
+    const onSwipe = vi.fn()
+    render(
+      <CardStack
+        getKey={item => item}
+        items={['only']}
+        onSwipe={onSwipe}
+        surfaceClassName="border"
+        swipeDirections={['left', 'right']}
+      >
+        {() => <p data-selectable-text="true">connect ECONNREFUSED</p>}
+      </CardStack>
+    )
+
+    drag(screen.getByText('connect ECONNREFUSED'), 'mouse')
+    expect(onSwipe).not.toHaveBeenCalled()
+
+    drag(screen.getByText('connect ECONNREFUSED'), 'touch')
+    expect(onSwipe).toHaveBeenCalledTimes(1)
   })
 })

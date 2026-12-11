@@ -125,7 +125,8 @@ def test_without_the_webapp_the_listener_stays_mains_private_one(webapp_off):
     _, report = webapp_off
     assert report["index_is_webapp"] is False
     assert report["surface"] != "webapp"
-    assert report["host_terminals"] is False
+    # Its own host terminal serves Desktop's remote terminals, behind the listener's credential.
+    assert report["host_terminals"] is True
     assert report["token_file"] is False
     assert report["ticket_status"] in {403, 404}
     assert report["status"] == {"state": "off", "url": None, "reason": None}

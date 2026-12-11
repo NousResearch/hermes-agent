@@ -144,7 +144,10 @@ describe('wrapPageLoopbackNavigation', () => {
   test.each([
     'page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:46039/',
     'page.goto: Timeout 30000ms exceeded.',
-    'page.goto: net::ERR_ABORTED at http://127.0.0.1:46039/'
+    'page.goto: net::ERR_ABORTED at http://127.0.0.1:46039/',
+    // Playwright's real text for a refused URL that names the code: the code is in the URL and call log.
+    'page.goto: net::ERR_CONNECTION_REFUSED at http://127.0.0.1:46039/net::ERR_NETWORK_CHANGED\nCall log:\n  - navigating to "http://127.0.0.1:46039/net::ERR_NETWORK_CHANGED", waiting until "load"\n',
+    'page.goto: Navigation to "http://127.0.0.1:46039/?next=net::ERR_NETWORK_CHANGED" is interrupted by another navigation to "chrome-error://chromewebdata/"'
   ])('does not retry loopback page.goto on non-transient error: %s', async message => {
     const sleep = vi.fn(async () => undefined)
     const err = new Error(message)

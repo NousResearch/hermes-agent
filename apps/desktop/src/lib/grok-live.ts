@@ -530,7 +530,7 @@ export class GrokLiveSession implements VoiceLiveTransport {
     const text = content.replace(/\s+/g, ' ').trim()
 
     if (text) {
-      this.systemNote(`[Hermes status] ${text}`)
+      this.systemNote(`[Task status] ${text}`)
     }
   }
 

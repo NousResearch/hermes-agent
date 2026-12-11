@@ -307,8 +307,8 @@ describe('GeminiLiveSession', () => {
     const context = () => ws.parsedSent().filter(frame => 'clientContent' in frame)
 
     ws.receive({ serverContent: { modelTurn: { parts: [] } } })
-    session.think('call-1', 'Hermes is searching the web. Not done yet.')
-    session.think('call-1', 'Hermes is reading a web page. Not done yet.')
+    session.think('call-1', 'Still working, nothing is finished yet. Now searching the web.')
+    session.think('call-1', 'Still working, nothing is finished yet. Now reading a web page.')
     await vi.advanceTimersByTimeAsync(1_000)
     // clientContent interrupts a generation in progress.
     expect(context()).toHaveLength(0)
@@ -321,7 +321,7 @@ describe('GeminiLiveSession', () => {
       {
         clientContent: {
           turnComplete: false,
-          turns: [{ parts: [{ text: '[Hermes status] Hermes is reading a web page. Not done yet.' }], role: 'user' }]
+          turns: [{ parts: [{ text: '[Task status] Still working, nothing is finished yet. Now reading a web page.' }], role: 'user' }]
         }
       }
     ])

@@ -32,7 +32,7 @@ const TOOL_PROGRESS: ReadonlyArray<readonly [RegExp, VoiceProgressKind, string]>
   [/^(terminal|execute_code|process|shell|run_)/, 'code', 'running a command'],
   [/^(read_file|search_files)/, 'default', 'reading files'],
   [/^(write_file|patch)/, 'default', 'editing files'],
-  [/^delegate_task/, 'default', 'working with a helper agent'],
+  [/^delegate_task/, 'default', 'working on several parts at once'],
   [/search/, 'search', 'searching']
 ]
 

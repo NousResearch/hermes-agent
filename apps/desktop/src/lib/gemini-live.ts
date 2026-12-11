@@ -1229,7 +1229,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     const text = content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
 
     if (text) {
-      this.queueNotice(`[Hermes status] ${text}`, false, true)
+      this.queueNotice(`[Task status] ${text}`, false, true)
     }
   }
 
@@ -1242,7 +1242,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     for (const chunk of chunks) {
-      this.queueNotice(`[Hermes reply] ${chunk}`)
+      this.queueNotice(`[Task result] ${chunk}`)
     }
   }
 

@@ -643,7 +643,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
   /** GPT-Live says commentary aloud (paraphrased): a status update in words, marked as not the result. */
   progress(delegationId: null | string, note: null | string): void {
-    this.speak(delegationId, `Status update, not the result yet: ${note ?? 'Hermes is still working on it.'}`)
+    this.speak(delegationId, `Status update, not the result yet: ${note ?? 'Still working on it.'}`)
   }
 
   wrapUp(delegationId: null | string, _fullAnswer: string, remainingItems: number): void {

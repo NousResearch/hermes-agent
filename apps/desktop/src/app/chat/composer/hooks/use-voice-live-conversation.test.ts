@@ -675,6 +675,25 @@ describe('Live voice while Hermes works', () => {
     expect(note).not.toMatch(/(finished|done|completed) \d+ step/i)
   })
 
+  it('nothing the voice is told while it works names Hermes or a helper as a separate worker', async () => {
+    const turn: Turn = {
+      reply: null,
+      steps: 4,
+      todo: { current: 'Draft the invite', done: 1, total: 3 },
+      tool: { args: { goal: 'draft' }, name: 'delegate_task' }
+    }
+    const { hook, session, wait } = await delegating(turn)
+
+    await wait(13_000)
+    turn.reply = { id: 'a1', pending: false, text: 'Here is the invite for Emmer and Rye.' }
+    hook.rerender({ busy: false })
+    await wait(5_000)
+
+    const told = [...session.think.mock.calls, ...session.progress.mock.calls].map(([, text]) => String(text))
+    expect(told.length).toBeGreaterThan(2)
+    expect(told.filter(text => /\bHermes\b|\bagent\b|\bhelper\b/i.test(text))).toEqual([])
+  })
+
   /** Every sentence the voice was handed, in order (speak chunks split back into sentences). */
   const spokenSentences = (speak: ReturnType<typeof vi.fn>, delegationId: string) =>
     speak.mock.calls

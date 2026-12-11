@@ -154,8 +154,31 @@ def test_every_engine_stays_conversational_while_hermes_works(keys, vendor, monk
     assert "restates it" in sent and "never go silent" in sent
     assert "side questions" in sent and "do not stop, replace or re-send the running task" in sent
     assert "how it is going" in sent and "status note" in sent and "never guess a result" in sent
-    assert "updated, rome instead of paris" in sent and "cancelled." in sent
+    assert "going with emmer and rye" in sent and "cancelled." in sent
     assert "stay silent until the result" not in sent
+
+
+@pytest.mark.parametrize("engine", ["gpt-live", "grok-live", "gemini-live"])
+def test_every_engine_speaks_as_one_assistant_and_never_reports_unfinished_work_as_done(
+        keys, vendor, monkeypatch, engine):
+    """Live runs: Grok said "Steered it to draft the invite" and "Hermes corrected it", and
+    "Done, throttle is now part of the table" from a progress note. Every engine is told to speak
+    of the work in the first person without naming the mechanics, that a status note is never a
+    result, and that a finished task is reported as done."""
+    keys.available = {engine}
+    _use_config(monkeypatch, {"voice_chat_mode": engine})
+
+    result = create_live_session(LiveSessionRequest(engine=engine, sdp="v=0 offer\r\n"))
+
+    body = vendor[engine]
+    sent = {
+        "gpt-live": lambda: body["session"]["instructions"],
+        "grok-live": lambda: result["session_update"]["session"]["instructions"],
+        "gemini-live": lambda: body["bidiGenerateContentSetup"]["systemInstruction"]["parts"][0]["text"],
+    }[engine]().lower()
+    assert "one assistant" in sent and "first person" in sent
+    assert "steered it" in sent and "never describe the mechanics" in sent
+    assert "a status note is never a result" in sent and "that's done" in sent
 
 
 @pytest.mark.parametrize("engine, voice", [("gpt-live", "cedar"), ("grok-live", "ara"), ("gemini-live", "Kore")])

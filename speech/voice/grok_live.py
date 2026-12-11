@@ -45,7 +45,7 @@ HTTP_TIMEOUT = 15
 NO_CREDENTIAL_REASON = "no xAI credential (set XAI_API_KEY, `hermes auth add xai`, or voice.grok_live.api_key)"
 
 _RESULT_DELIVERY = (
-    "Hermes' reply is spoken to the user automatically, word for word, as soon as it arrives; do "
+    "The task's result is spoken to the user automatically, word for word, as soon as it arrives; do "
     "not repeat or summarize it unless the user asks you to."
 )
 

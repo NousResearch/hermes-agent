@@ -207,9 +207,9 @@ describe('GrokLiveSession', () => {
     socket.receive({ type: 'input_audio_buffer.speech_stopped' })
     expect(h.onUserSpeaking.mock.calls).toEqual([[true], [false]])
 
-    session.progress('call_1', 'Hermes is searching the web. Not done yet.')
+    session.progress('call_1', 'Still working, nothing is finished yet. Now searching the web.')
     const [note, create] = socket.sent.slice(-2)
-    expect(JSON.stringify(note)).toContain('Hermes is searching the web. Not done yet.')
+    expect(JSON.stringify(note)).toContain('Now searching the web.')
     expect((note.item as { role?: string }).role).toBe('system')
     expect(create).toEqual({ type: 'response.create' })
     session.close()

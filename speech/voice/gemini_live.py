@@ -82,7 +82,7 @@ class MissingGeminiApiKeyError(MissingLiveCredential):
 
 
 _RESULT_DELIVERY = (
-    "Hermes' result arrives later as a \"[Hermes reply]\" message; progress arrives as \"[Hermes "
+    "The task's result arrives later as a \"[Task result]\" message; progress arrives as \"[Task "
     "status]\" and is for you only. Reply in plain conversational sentences in the user's language."
 )
 

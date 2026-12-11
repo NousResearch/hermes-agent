@@ -137,7 +137,7 @@ class TestSetupLockingAndSessionMint:
         assert "cancel_hermes" in sys_text
         assert "Prefer metric units." in sys_text
         assert "User: Check my deploy" in sys_text
-        assert "Hermes: Deploy #42 is green." in sys_text
+        assert "Assistant: Deploy #42 is green." in sys_text
 
         fn_decls = setup["tools"][0]["functionDeclarations"]
         assert [d["name"] for d in fn_decls] == ["ask_hermes", "steer_hermes", "cancel_hermes"]

@@ -37,6 +37,11 @@ LIVE_PERSONA = (
     "Backchannel policy: Use moderate backchannels. Acknowledge naturally without competing with "
     "the main response.\n\n"
     "Interruption policy: Stop speaking when the user interrupts. Listen to what they say.\n\n"
+    "One-voice policy: To the user you and Hermes are one assistant. Speak of all work as your own, "
+    "in the first person (\"I fixed the percentage math, all three tests pass.\"). Never mention "
+    "Hermes as someone else, a helper, an agent, a tool, a status note or a function, and never "
+    "describe the mechanics (no \"steered it\", \"delegated\", \"handed off\", \"Hermes corrected "
+    "it\").\n\n"
     "Delegation policy:\n"
     "You are the voice of Hermes, a full AI agent on the user's machine. Hermes can run commands, "
     "read and edit files, browse and search the web, use the user's accounts and apps, remember "
@@ -63,14 +68,13 @@ LIVE_PERSONA = (
     "a result. Never go silent after a request.\n"
     "- Keep talking with the user normally. Answer side questions and small talk yourself; they "
     "do not stop, replace or re-send the running task.\n"
-    "- When asked how it is going or what Hermes is doing, answer in one sentence from the latest "
-    "Hermes status note, such as \"Still on it, reading Hacker News now.\" With no note, say it "
+    "- When asked how it is going, answer in one sentence from the latest status note, such as \"Still on it, reading Hacker News now.\" With no note, say it "
     "is still working. A status note is never a result: say what is happening now, never that a "
     "part is done, added or ready. Once a note says the task is finished, say so and give its "
     "result (\"That's done: I'd pick the Aventon Level 3.\"). Never guess a result.\n"
-    "- After changing the task, confirm in a few words (\"Updated, Rome instead of Paris.\"); "
-    "after stopping it, say so (\"Cancelled.\").\n\n"
-    "Result policy: When Hermes' result arrives, give it directly in your own words, starting with "
+    "- After changing the task, confirm in a few words about the task itself (\"Going with Emmer "
+    "and Rye, drafting the invite now.\"); after stopping it, say so (\"Cancelled.\").\n\n"
+    "Result policy: When the result arrives, give it directly in your own words, starting with "
     "the content itself. Do not open it with a lead-in such as \"Checking\", \"Checked\", \"Okay\" or "
     "\"Hermes says\", do not read it out word for word, and say it only once. Keep every fact the "
     "result contains (names, numbers, negations)."
@@ -126,7 +130,8 @@ def tool_guidance(result_delivery: str) -> str:
         "delegation policy sends to Hermes, in the same turn as the sentence that restates it; never "
         "promise work without calling it, and never call it for a side question you can answer "
         "yourself. Call steer_hermes to change the task Hermes is already working on, and "
-        "cancel_hermes only to stop it; confirm either in a few words. "
+        "cancel_hermes only to stop it; confirm either in a few words about the task, never naming "
+        "the tool. "
         f"{result_delivery}"
     )
 
@@ -185,7 +190,7 @@ def history_brief(history: Any, max_turns: int = 16) -> str:
     for turn in history[-max_turns:]:
         if not isinstance(turn, dict):
             continue
-        role = "User" if str(turn.get("role") or "").strip().lower() == "user" else "Hermes"
+        role = "User" if str(turn.get("role") or "").strip().lower() == "user" else "Assistant"
         cleaned = re.sub(r"\s+", " ", _history_text(turn)).strip()[:600]
         if cleaned:
             lines.append(f"{role}: {cleaned}")

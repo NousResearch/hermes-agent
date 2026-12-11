@@ -462,7 +462,7 @@ class SessionAuthority:
         if not history:
             return handle, pending, (), target
         rows = self.unless_deleted(ref, lambda: tuple(local_history(self, ref, prepared, target=target)))
-        return handle, pending, rows, None
+        return handle, pending, rows, target
 
     def _join_viewer(self, actor, ref, live, replay_from, handle, pending, history, target):
         """``attach``'s join, on the loop under the stream lock: in-memory state only."""

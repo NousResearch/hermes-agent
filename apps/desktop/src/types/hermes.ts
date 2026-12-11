@@ -867,6 +867,8 @@ export interface SessionMessagesResponse {
 }
 
 export interface SessionResumeResult {
+  /** Physical display target from the canonical attach snapshot, distinct from its logical owner. */
+  transcript_target?: string
   /** Present when the backend found a fresh crash-interrupted turn and
    *  scheduled its automatic continuation; the turn arrives as a normal
    *  message.start stream right after this resume. */

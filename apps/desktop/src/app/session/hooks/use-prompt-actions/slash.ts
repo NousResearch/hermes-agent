@@ -4,6 +4,7 @@ import { type MutableRefObject, useCallback, useRef } from 'react'
 
 import { mergeOlderTranscriptPage } from '@/app/chat/transcript-backfill'
 import { prepareDefaultNewSession, prepareNewSessionFor } from '@/app/session/new-session-route'
+import { applyStartFreshReceipt, type StartFreshReceipt } from '@/app/session/start-fresh'
 import { invalidateContextBreakdown } from '@/app/shell/hooks/use-context-breakdown'
 import { getProfiles } from '@/hermes'
 import type { Translations } from '@/i18n'
@@ -675,6 +676,30 @@ export function useSlashCommand(deps: SlashCommandDeps) {
           withSlashOutput
         }),
         ...desktopReadCommandHandlers<SlashActionCtx>({ requestGateway, updateSessionState, withSlashOutput }),
+        startFresh: async ({ arg }) => {
+          const sessionId = initialRuntimeId
+          if (arg || !sessionId || busyRef.current) {
+            submitted = false
+            notifyError(new Error('Start fresh requires an existing idle session and no arguments'), copy.promptFailed)
+            return
+          }
+          try {
+            const receipt = await requestGateway<StartFreshReceipt>('session.start_fresh', { session_id: sessionId })
+            if (receipt?.preserve_place !== true || receipt.session_id !== sessionId) {
+              throw new Error('This backend does not support starting fresh here')
+            }
+            applyStartFreshReceipt(
+              sessionId,
+              receipt,
+              updateSessionState,
+              activeSessionIdRef.current === sessionId && $activeGatewayProfile.get() === destination.source.profile
+            )
+            void refreshSessions()
+          } catch (err) {
+            submitted = false
+            notifyError(err, copy.promptFailed)
+          }
+        },
         // `/new <name>` titles the new chat, as in the CLI and TUI.
         new: async ({ arg }) => {
           // `/new` typed in a chat starts the next chat with that chat's agent,
@@ -1080,9 +1105,7 @@ export function useSlashCommand(deps: SlashCommandDeps) {
             applyReasoningSlashResult(result.value)
             // Typed while a reply streams: the owner applies the level from the next turn.
             renderSlashOutput(
-              result.status === 'deferred'
-                ? translateNow('shell.modelMenu.pickDeferred', value)
-                : `reasoning: ${value}`
+              result.status === 'deferred' ? translateNow('shell.modelMenu.pickDeferred', value) : `reasoning: ${value}`
             )
           } catch (err) {
             if (isMissingRpcMethod(err)) {

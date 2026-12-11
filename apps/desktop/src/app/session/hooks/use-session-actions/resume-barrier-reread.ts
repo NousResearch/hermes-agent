@@ -69,12 +69,18 @@ export async function graftTranscriptPage(
  * missing reply.
  */
 export async function rereadPageAfterResumeBarrier(
-  resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued'> & { running?: boolean },
+  resumed: Pick<SessionResumeResult, 'inflight' | 'messages' | 'pending' | 'queued' | 'transcript_target'> & { running?: boolean },
   early: GraftedTranscriptPage | null,
   storedSessionId: string,
   scope: ProfileScope
 ): Promise<ResumeBarrierReread> {
   const owner = ownerPendingTurns(resumed.pending)
+  const target = resumed.transcript_target
+  if (target && target !== (early?.page.session_id ?? storedSessionId)) {
+    const page = await getLatestSessionMessages(target, scope)
+    if (page.session_id !== target) { throw new Error('Transcript target changed during resume') }
+    return { page: await graftTranscriptPage(page, [], target, scope), owner }
+  }
   const tail = early?.snapshot.at(-1)
 
   if (!early || !tail || resumed.messages?.length) {
@@ -188,10 +194,10 @@ function resumeSnapshotSupersedesPage(
 /** The cold prefetch page still speaks for the resumed session: same session, and no newer than its snapshot. */
 export function prefetchServesResume(
   pageSessionId: string | null,
-  resumed: Pick<SessionResumeResult, 'messages' | 'resumed' | 'session_key'>,
+  resumed: Pick<SessionResumeResult, 'messages' | 'resumed' | 'session_key' | 'transcript_target'>,
   page: SessionMessagesResponse | null
 ): boolean {
-  const resumedSessionId = resumed.session_key || resumed.resumed
+  const resumedSessionId = resumed.transcript_target || resumed.session_key || resumed.resumed
   const sameSession = !pageSessionId || !resumedSessionId || pageSessionId === resumedSessionId
 
   return sameSession && !resumeSnapshotSupersedesPage(resumed.messages, page?.messages)

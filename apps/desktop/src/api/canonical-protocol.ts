@@ -249,7 +249,7 @@ const BRANCH_METHODS = new Set(['session.branch', 'session.branch_stored', 'sess
 const VALUE_OPERATIONS = new Set(['rename', 'archive', 'model', 'reasoning', 'workspace'])
 // `session.model`: a whole canonical model selection (model / provider / reasoning) plus the owner's
 // token, as the owner asked it (a deferred pick's confirmation): the same request the TUI resends.
-const MUTATION_METHODS = new Set(['session.title', 'session.archive', 'session.compress', 'session.rewind', 'session.model', ...BRANCH_METHODS])
+const MUTATION_METHODS = new Set(['session.title', 'session.archive', 'session.compress', 'session.rewind', 'session.start_fresh', 'session.model', ...BRANCH_METHODS])
 
 export class CanonicalDesktopProtocol {
   private creates = new Map<string, string>()
@@ -280,7 +280,7 @@ export class CanonicalDesktopProtocol {
 
     // Any typed refusal of a rewind wrote nothing. A derived /undo or /retry is retained by operation
     // alone, so keeping the refused request would resend it for every later /undo instead of deriving.
-    if (typeof reason === 'string' && params.operation === 'rewind') { this.forgetMutation(params) }
+    if (typeof reason === 'string' && ['rewind', 'reset'].includes(params.operation as string)) { this.forgetMutation(params) }
 
     // A typed busy refusal of a rewind or a move wrote nothing either; the retry is a new request at the new revision.
     if (reason !== 'revision_conflict' && reason !== 'stale_generation' && !(reason === 'session_busy' && ['rewind', 'workspace'].includes(params.operation as string))) { return }
@@ -453,6 +453,7 @@ export class CanonicalDesktopProtocol {
     const fenced = ({
       'session.branch': () => ({ operation: 'branch', payload: branchBoundary(params) }),
       'session.compress': () => ({ operation: 'compress', payload: params.focus_topic ? { focus: String(params.focus_topic) } : {} }),
+      'session.start_fresh': () => ({ operation: 'reset', payload: { preserve_place: true } }),
       'session.rewind': () => ({ operation: 'rewind', payload: { target_message_id: params.target_message_id } })
     } as Record<string, () => { operation: string; payload: Record<string, unknown> }>)[method]?.()
 

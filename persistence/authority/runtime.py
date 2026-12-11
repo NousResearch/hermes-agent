@@ -230,7 +230,9 @@ class Delete(_Command):
 class Reset(_Command):
     """``reset``: publish a fresh physical target for a local conversation."""
 
+    preserve_place: bool | None = None
     operation: ClassVar[str] = "reset"
+    _keys: ClassVar[tuple[str, ...]] = ("preserve_place",)
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,8 +395,8 @@ def _parse_compress(operation: str, payload: dict[str, Any]) -> MutationCommand 
 
 
 def _parse_transcript(operation: str, payload: dict[str, Any]) -> MutationCommand | None:
-    if operation == "reset" and not payload:
-        return Reset()
+    if operation == "reset" and not set(payload) - {"preserve_place"} and type(payload.get("preserve_place", False)) is bool:
+        return Reset(**payload)
     if operation == "delete" and not set(payload) - {"keep_pinned"} and type(payload.get("keep_pinned", False)) is bool:
         return Delete(payload.get("keep_pinned"))
     if operation == "import" and set(payload) == {"sessions"} and isinstance(payload["sessions"], list):

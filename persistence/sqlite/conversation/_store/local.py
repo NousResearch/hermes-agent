@@ -166,9 +166,12 @@ def exclude_superseded_segments(db, where_clauses, params):
 def annotate_local_lineages(sessions, heads):
     """Name every segment on the conversation's representative row (``_lineage_ids``, which the
     Desktop matches deletes, tombstones and stored ids against). ``_lineage_root_id`` stays the
-    compression root: pins and archive flags live on the listed segment's own chain."""
+    compression root, except an opt-in fresh reset retains its original sidebar root."""
+    from .sessions import _parse_model_config
     for row in sessions:
         found = heads.get(row.get('_lineage_root_id') or row['id'])
         if found is not None:
             row['_lineage_ids'] = list(dict.fromkeys([*found[1], *(row.get('_lineage_ids') or ())]))
+            row['_lineage_root_id'] = _parse_model_config(row.get('model_config')).get(
+                '_preserve_place_root', row.get('_lineage_root_id'))
     return sessions

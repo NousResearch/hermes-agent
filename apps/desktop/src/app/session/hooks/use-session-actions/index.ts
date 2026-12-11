@@ -1998,6 +1998,9 @@ export function useSessionActions({
 
         if (reread.page) {
           ;({ page: prefetchedResult, snapshot: localSnapshot, transcript: prefetchedTranscriptMessages } = reread.page)
+          prefetchedStoredSessionId = prefetchedResult.session_id || storedSessionId
+          prefetchApplied = true
+          dropTranscriptTail(storedSessionId, sessionRestScope)
         }
 
         if (!isCurrentResume()) {
@@ -2137,7 +2140,8 @@ export function useSessionActions({
         // `messages_omitted`), so treat it — and a non-empty REST page — as the
         // other rungs of the same ladder.
         const saidToHaveTranscript =
-          sessionShouldHaveTranscript(stored) ||
+          (!(resumed.transcript_target && resumed.transcript_target !== storedSessionId && resumed.message_count === 0) &&
+            sessionShouldHaveTranscript(stored)) ||
           (resumed.message_count || 0) > 0 ||
           Boolean(prefetchedResult?.messages.length)
 

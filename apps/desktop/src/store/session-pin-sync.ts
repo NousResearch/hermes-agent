@@ -134,10 +134,6 @@ function publishUnconfirmed(): void {
   $unconfirmedPinWrites.set(new Set(unconfirmed.keys()))
 }
 
-function profileFor(pinId: string): null | string | undefined {
-  return loadedRowFor(pinId)?.profile
-}
-
 /**
  * Whether `row` lives on the gateway the pin set is scoped to.
  *
@@ -260,7 +256,9 @@ function applyRowPinned(pinId: string, pinned: boolean, profile?: null | string,
 }
 
 /** PATCH the flag, guarding reads against pages that predate the write. */
-function writePin(id: string, pinned: boolean, profile?: null | string, connectionId?: null | string): Promise<void> {
+function writePin(id: string, pinned: boolean, row?: SessionInfo): Promise<void> {
+  const profile = row?.profile
+  const connectionId = row?.connection_id
   const ownerConnectionId = connectionId?.trim() || $connection.get()?.connectionId?.trim() || ambientOwnerConnectionId() || null
   const resolvedProfile = normalizeProfileKey(profile || $activeGatewayProfile.get())
   $sessionPinWriteIntent.set({
@@ -277,7 +275,8 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
     ? { connectionId: scopeConnectionId, profile: resolvedProfile }
     : profile
 
-  return setSessionPinnedRemote(id, pinned, scope).then(
+  // Pin order uses the stable lineage root; writes address its current physical target.
+  return setSessionPinnedRemote(row?.id ?? id, pinned, scope).then(
     () => {
       // Deliberately NOT cleared here: a list request issued before this PATCH
       // can still land after the ack carrying the pre-write value. The guard
@@ -418,8 +417,7 @@ function reconcileInner(): void {
       // Removal owns the durable write; a separate unpin would race its
       // revision snapshot. Archive clears the pin in the same PATCH.
       if (!isSessionRemovalPending(id)) {
-        const row = loadedRowFor(id)
-        void writePin(id, false, row?.profile ?? profileFor(id), row?.connection_id).catch(() => {})
+        void writePin(id, false, loadedRowFor(id)).catch(() => {})
       }
     }
   }
@@ -443,7 +441,7 @@ function reconcileInner(): void {
 
     pending.delete(id)
     mirrored.add(id)
-    void writePin(id, true, row.profile, row.connection_id).catch(() => {
+    void writePin(id, true, row).catch(() => {
       // Let a later reconcile retry the mirror.
       mirrored.delete(id)
       pending.add(id)

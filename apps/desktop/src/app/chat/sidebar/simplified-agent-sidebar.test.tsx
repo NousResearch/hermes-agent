@@ -73,7 +73,8 @@ import {
   $sessionProfilesTruncated,
   $sessions,
   $sessionsLoadError,
-  $sessionsLoading
+  $sessionsLoading,
+  mergeSessionPage
 } from '@/store/session'
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
@@ -847,6 +848,44 @@ describe('Portal sidebar', () => {
     await waitFor(() => expect($settingsScopeProfile.get()).toBe('research'))
     await waitFor(() => expect(screen.getByTestId('route').textContent).toBe('?agentProfile=research'))
     expect(openRosterBot).not.toHaveBeenCalled()
+  })
+  it('keeps the middle pin and one row while a reset replaces a retained pin row', () => {
+    const alpha = makeSessionInfo({ id: 'alpha', title: 'Alpha', pinned: true })
+    const bravo = makeSessionInfo({ id: 'bravo', title: 'Bravo', pinned: true })
+    const charlie = makeSessionInfo({ id: 'charlie', title: 'Charlie', pinned: true })
+    $sessions.set([alpha, bravo, charlie])
+    $pinnedSessionIds.set(['alpha', 'bravo', 'charlie'])
+    $selectedStoredSessionId.set('bravo')
+    const pinnedKey = JSON.stringify(['', 'default', 'bravo'])
+    $simplifiedPinnedRows.set(new Map([[pinnedKey, { row: bravo, removal: new Map() }]]))
+    const view = mount()
+    const titles = () =>
+      [...view.container.querySelectorAll('[data-slot="pinned-section"] [data-session-key]')].map(
+        row => JSON.parse(row.getAttribute('data-session-key')!)[2]
+      )
+    // The pin-write cache still has the old physical row when the list arrives.
+    const lineage = ['bravo']
+    for (const id of ['fresh-1', 'fresh-2']) {
+      lineage.push(id)
+      act(() =>
+        $sessions.set([
+          charlie,
+          makeSessionInfo({
+            ...bravo,
+            id,
+            _lineage_root_id: 'bravo',
+            _lineage_ids: [...lineage]
+          }),
+          alpha
+        ])
+      )
+      const shelf = view.container.querySelector('[data-slot="pinned-section"]')!
+      expect(within(shelf as HTMLElement).getAllByText('Bravo')).toHaveLength(1)
+      expect($pinnedSessionIds.get()).toEqual(['alpha', 'bravo', 'charlie'])
+      expect(titles()).toEqual(['alpha', id, 'charlie'])
+      act(() => $sessions.set(mergeSessionPage($sessions.get(), [alpha, bravo, charlie], $pinnedSessionIds.get())))
+      expect(titles()).toEqual(['alpha', id, 'charlie'])
+    }
   })
   it('rolls back profile browsing without changing conversations, pins or active identity', () => {
     $showAllProfiles.set(false)

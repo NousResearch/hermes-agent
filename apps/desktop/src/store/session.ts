@@ -88,6 +88,9 @@ function storedComposerString(base: string, scope = composerSelectionScope): str
   return scope === null ? null : storedString(`${base}${scope}`)
 }
 
+// Window-local hold: a cold-start `/` is not a new-chat decision until navigation restore settles.
+export const $coldStartRestorePending = atom(false)
+
 // The last chat the user had open, so a relaunch lands back on it instead of an
 // empty new-chat. Stored (not runtime) id — the route is keyed by stored id.
 //
@@ -645,27 +648,20 @@ export function mergeSessionPage(
   incoming: SessionInfo[],
   keepIds: Iterable<string>
 ): SessionInfo[] {
-  const keep = keepIds instanceof Set ? keepIds : new Set(keepIds)
+  const keep = new Set(keepIds)
 
-  // Rows and compression lineages belong to a connection AND profile. Bare
-  // primary-pool rows retain their legacy local identity; registry rows never
-  // borrow titles/activity from a same-id conversation on another gateway.
+  // Qualify both rows and lineages by owner; never borrow another gateway's metadata.
   const profileKeyOf = (session: SessionInfo) => (session.profile ?? '').trim() || 'default'
   const ownerKeyOf = (session: SessionInfo) =>
     JSON.stringify([session.connection_id?.trim() || 'local', profileKeyOf(session)])
   const identity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session.id}`
 
-  const lineageIdentity = (session: SessionInfo) =>
-    `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
+  const lineageIdentity = (session: SessionInfo) => `${ownerKeyOf(session)}::${session._lineage_root_id ?? session.id}`
 
-  // Carry a known title onto a row that arrives title-less, so a freshly
-  // submitted session (e.g. a branch draft) holds its placeholder instead of
-  // flashing its raw message preview in the gap between persist and the async
-  // auto-titler. A real clear sets the local title null first, so this never
-  // masks one.
+  // Retain a known title while a fresh row awaits the async auto-titler.
+  // A real clear nulls the local title first, so this does not mask it.
   const prevById = new Map(previous.map(session => [identity(session), session]))
-  // Secondary profile::id lookup for reconciling a connection-tagged row with an untagged refresh
-  // (never merges two differently tagged remote connections).
+  // Untagged refreshes may inherit an owner, but two differently tagged gateways never merge.
   const profileIdentity = (session: SessionInfo) => `${profileKeyOf(session)}::${session.id}`
   const prevByProfileId = new Map(previous.map(session => [profileIdentity(session), session]))
   // Tip rotation changes the live id — carry activity/title across the lineage
@@ -676,23 +672,26 @@ export function mergeSessionPage(
     .filter(session => !session.is_internal_child)
     .map(session => {
       const exactPrev = prevById.get(identity(session)) ?? prevByLineage.get(lineageIdentity(session))
-      const loosePrev =
-        !exactPrev && !session.connection_id?.trim() ? prevByProfileId.get(profileIdentity(session)) : undefined
+      const loosePrev = !session.connection_id?.trim() ? prevByProfileId.get(profileIdentity(session)) : undefined
       const prev = exactPrev ?? loosePrev
+      // A delayed pre-reset page cannot move a known lineage back to an ancestor.
+      if (prev?.id !== session.id && prev?._lineage_ids?.includes(session.id)) {
+        return prev
+      }
       // (last_active = MAX(messages.timestamp)). Keep the fresher of the two.
       const last_active = Math.max(prev?.last_active ?? 0, session.last_active ?? 0)
       const title = session.title?.trim() ? session.title : prev?.title?.trim() ? prev.title : session.title
-      // Carry the owning connection onto a row that arrives untagged. The
-      // primary aggregate serves a `local` registry source's rows as plain
-      // local rows (the unified-list splice tags only NON-local sources), so
-      // the first refresh after a routed create used to replace the optimistic
-      // row's exact owner (connection_id + profile) with a bare profile — after
-      // which only the transient owner hint knew which socket held the runtime.
-      // A refresh is new information layered over what we know, not a clobber;
-      // the tag is kept only while the row still names the same profile.
+      // An untagged refresh may retain its known owner, but never cross profiles.
       const connection_id = carriedConnectionId(prev, session)
-
-      return carrySessionBranchMeta(session, prev, { connection_id, last_active, title })
+      // Skinny metadata must not erase the identity guarding later stale pages.
+      const sameTarget = prevById.get(identity({ ...session, connection_id }))
+      const carried = {
+        _lineage_root_id: session._lineage_root_id ?? sameTarget?._lineage_root_id,
+        _lineage_ids: session._lineage_ids ?? sameTarget?._lineage_ids
+      }
+      const withLineage = Object.entries(carried).every(([key, value]) => session[key as keyof SessionInfo] === value)
+        ? session : { ...session, ...carried }
+      return carrySessionBranchMeta(withLineage, prev, { connection_id, last_active, title })
     })
 
   if (keep.size === 0) {
@@ -761,7 +760,9 @@ export function mergeSessionPage(
       !session.hidden &&
       !tombstoned(session) &&
       !incomingIds.has(identity(session)) &&
-      !(session.connection_id?.trim() ? incomingUntaggedProfileIds.has(profileIdentity(session)) : incomingTaggedProfileIds.has(profileIdentity(session))) &&
+      !(session.connection_id?.trim()
+        ? incomingUntaggedProfileIds.has(profileIdentity(session))
+        : incomingTaggedProfileIds.has(profileIdentity(session))) &&
       !incomingLineageKeys.has(lineageIdentity(session)) &&
       !incomingLineageIdMembers.has(identity(session)) &&
       (keep.has(session.id) || (session._lineage_root_id != null && keep.has(session._lineage_root_id)))
@@ -848,7 +849,11 @@ export function carryForwardFailedProfileSessions(
     // failed-slice carry must not ride it back into the sidebar (#113273).
     if (
       session.hidden ||
-      !(failed.has(ALL_PROFILES_SCAN) || failed.has(sidebarProfileKey(session)) || unread.has(session.connection_id ?? '')) ||
+      !(
+        failed.has(ALL_PROFILES_SCAN) ||
+        failed.has(sidebarProfileKey(session)) ||
+        unread.has(session.connection_id ?? '')
+      ) ||
       incomingIds.has(sessionListIdentity(session))
     ) {
       continue
@@ -1030,7 +1035,6 @@ export function messagingListServerForFetch(
     profile: profile && profile !== 'all' ? profile : null
   }
 }
-
 
 /** Keep a non-primary list's connection on messaging rows that arrived without
  *  one. Does not invent a profile and does not tag the primary pool — a bare

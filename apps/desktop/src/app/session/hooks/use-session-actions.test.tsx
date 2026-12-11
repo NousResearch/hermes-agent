@@ -2580,6 +2580,23 @@ describe('resumeSession failure recovery', () => {
     expect(sessionStateByRuntimeIdRef.current.get('runtime-1')?.runtimeStartedAt).toBe(resumeStartedAt)
   })
 
+  it('uses the reset target rather than the retained owner transcript on cold resume', async () => {
+    saveTranscriptTail('stored-1', [{ id: 'old-cache', role: 'user', parts: [{ type: 'text', text: 'OLD_MARKER' }] }])
+    setSessions([storedSession({ message_count: 4 })])
+    vi.mocked(getLatestSessionMessages).mockImplementation(async id => ({
+      session_id: id,
+      messages: id === 'stored-1' ? [{ id: 1, content: 'OLD_MARKER', role: 'user', timestamp: 1 }] : []
+    }) as never)
+    const requestGateway = vi.fn(async () => ({ session_id: 'runtime-1', stored_session_id: 'stored-1',
+      transcript_target: 'fresh', messages: [], message_count: 0, info: {} }) as never)
+    await runResume(requestGateway)
+    expect($activeSessionId.get()).toBe('runtime-1')
+    expect(JSON.stringify($messages.get())).not.toContain('OLD_MARKER')
+    expect($resumeFailedSessionId.get()).toBeNull()
+    expect(vi.mocked(getLatestSessionMessages).mock.calls.some(([id]) => id === 'fresh')).toBe(true)
+    expect(JSON.stringify(loadTranscriptTail('stored-1'))).not.toContain('OLD_MARKER')
+  })
+
   it('arms the failure latch when resume succeeds with an empty transcript for a non-empty stored session', async () => {
     setSessions([storedSession({ message_count: 4 })])
 

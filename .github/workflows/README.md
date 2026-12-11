@@ -343,7 +343,8 @@ rather than waiving whole shards:
   quarantined `desktop-core-e2e` tests from the blocking shards via
   `--grep-invert` (`scripts/ci/test_quarantine.py`) and runs them in a
   `continue-on-error` observation pass on shard 1 so sibling tests stay
-  blocking. An explicit `specs` rerun tests exactly those specs, including
+  blocking. Use the full `describe › title` path after `file.spec.ts::` for
+  nested tests, not a title suffix. An explicit `specs` rerun includes
   quarantined cases, without starting the observation pass. A blocking
   `--last-failed` retry writes a separate JSON report so both attempts count.
   `tests.yml` (unit slices, Linux `e2e`, and `e2e-upgrade`) and

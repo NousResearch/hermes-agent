@@ -343,7 +343,7 @@ def playwright_entry_pattern(entry: QuarantineEntry) -> str:
     # Support describe › title or :: separated segments from reporters/logs.
     segments = [seg.strip() for seg in re.split(r"\s*›\s*|::", selector) if seg.strip()]
     title_pat = r"\s+".join(_escape_js_regex(seg) for seg in segments)
-    return rf"(?:^|\s){rel_file}\s+(?:.+\s+)?{title_pat}(?:\s+@.*)?$"
+    return rf"(?:^|\s){rel_file}\s+{title_pat}(?:\s+@\S+)*$"
 
 
 def playwright_combined_pattern(entries: Sequence[QuarantineEntry]) -> str:

@@ -286,6 +286,7 @@ def test_playwright_filters_isolate_exact_tests_and_avoid_sibling_file_collision
     assert regex.search(" webapp-gateway-attach.spec.ts Suite (v2) signing out [auth] costs $0.00? @slow")
     assert not regex.search(" webapp-gateway-attach.spec.ts the gateway serves the Webapp")
     assert not regex.search(" webapp-gateway-attach.spec.ts Suite (v2) signing out [auth] costs $0.00? extra")
+    assert not regex.search(" webapp-gateway-attach.spec.ts Other Suite (v2) signing out [auth] costs $0.00?")
 
     # Quarantine pass args narrow file loading to ONLY the quarantined spec files + --grep.
     quarantine = tq.playwright_quarantine_args(report.entries)

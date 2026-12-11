@@ -24,6 +24,10 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      tested-commit:
+        description: 'Retry only (release.py retry --test-ref): check out this test overlay (the release commit with only tests/ replaced) for the test code. The package identity stays `commit`.'
+        type: string
+        default: ''
       install-method:
         description: 'How OLD gets installed. Supported: installer-script, installer-script+desktop (curl | bash one-liner, optionally with --include-desktop) and desktop-installer@latest (the published Hermes-Setup.dmg).'
         required: true
@@ -100,7 +104,7 @@ jobs:
       # installer/updater talk to.
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          ref: ${{ inputs.commit || github.sha }}
+          ref: ${{ inputs.tested-commit || inputs.commit || github.sha }}
           fetch-depth: 0
 
       - name: Set up driver tools only

@@ -41,6 +41,7 @@ from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_failure_deliver, _normalize_job_optional_text,
 )
 from cron import jobs_time
+from cron.output_history import newest_outputs
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -3332,19 +3333,15 @@ def _cron_output_keep() -> int:
 
 
 def _prune_job_output(job_output_dir: Path, keep: int) -> int:
-    """Remove the oldest ``*.md`` run-output files beyond *keep*; returns count deleted. Filenames
-    are timestamps, so a reverse lexical sort is newest-first. Non-positive *keep* disables pruning;
-    failures are swallowed so they can never break output saving."""
+    """Keep the newest writes. Non-positive keep disables best-effort pruning."""
     if keep <= 0:
         return 0
     try:
-        files = sorted(
-            (f for f in job_output_dir.glob("*.md") if f.is_file()),
-            key=lambda f: f.name, reverse=True)
+        files = newest_outputs(job_output_dir)
     except OSError:
         return 0
     deleted = 0
-    for stale in files[keep:]:
+    for _, stale in files[keep:]:
         try:
             stale.unlink()
             deleted += 1

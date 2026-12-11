@@ -16,7 +16,7 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 
-from scripts.releases import lanes as lane_set, stable, waiver
+from scripts.releases import failure_report, lanes as lane_set, stable, waiver
 from scripts.releases.draft_warning import draft_body
 from scripts.releases.versioning import (
     SEED, attempt_ref, derive_next_version, marker_ref, next_attempt,
@@ -427,9 +427,43 @@ def _preflight_publish(version: str, repository: str, inspect, head_version,
         raise ReleaseRefused(f"stable {version} is burned or has no release draft")
 
 
+def failure_state(version: str, *, repository: str, inspect, repo: Path, remote: str,
+                  read_log=None) -> dict:
+    """The outstanding attempt's auto-waived test legs and its failure report, read live from
+    the run's latest attempt (so a rerun of a fixed test updates both).
+
+    ``{"auto": [job names], "report": markdown, "run_url": str}``; empty ``auto`` and
+    ``report`` while the run has no red or has not finished.
+    """
+    ref = _outstanding_ref(repo, remote, version)
+    commit = _claim_commit(repo, ref)
+    listed = _attempt_run(inspect, repository, ref, commit)
+    if listed is None or listed["status"] != "completed":
+        return {"auto": [], "report": "", "run_url": (listed or {}).get("url", "")}
+    run_id = int(listed["databaseId"])
+    rows = waiver.latest_rows(repository, run_id, inspect)
+    jobs = {row["name"]: row.get("conclusion") for row in rows}
+    recorded = waiver.read(repository, ref, commit, inspect)
+    auto = waiver.auto_waived(jobs, recorded, run_id)
+    verdict = failure_report.verdicts(jobs, recorded, run_id)
+    if not verdict:
+        return {"auto": auto, "report": "", "run_url": listed.get("url", "")}
+    failures = failure_report.collect(
+        rows, verdict, read_log=read_log or (lambda job_id: failure_report.fetch_log(repository, job_id)))
+    report = failure_report.markdown(failures, title=f"Failure report: {ref} ({listed.get('url', '')})", auto=auto,
+                                     publish_hint="Publishing ships past them.")
+    return {"auto": auto, "report": report, "run_url": listed.get("url", "")}
+
+
 def publish(version: str, *, repository: str, dispatch, inspect=None, head_version=None,
-            repo: Path | None = None, remote: str | None = None) -> dict:
-    """Request ordered publication through the one production sequencer."""
+            repo: Path | None = None, remote: str | None = None, accept_waived: bool = False,
+            state=None) -> dict:
+    """Request ordered publication through the one production sequencer.
+
+    ``state()`` is the attempt's ``failure_state``. An attempt with auto-waived test legs is
+    refused, with its report, unless ``accept_waived``; the dispatch then carries the
+    acceptance, because the sequencer holds such an attempt otherwise.
+    """
     tag = f"v{version}"
     from hermes_cli.update_channel import STABLE_TAG_RE
 
@@ -437,11 +471,19 @@ def publish(version: str, *, repository: str, dispatch, inspect=None, head_versi
         raise ReleaseRefused(f"{version} is not a stable version")
     if inspect is not None and head_version is not None:
         _preflight_publish(version, repository, inspect, head_version, repo, remote)
+    found = state() if state is not None else {"auto": [], "report": ""}
+    if found["auto"] and not accept_waived:
+        raise ReleaseRefused(
+            f"{found['report']}\n\nv{version} is green with {len(found['auto'])} auto-waived test failure(s) above. "
+            f"Read the report; to publish past them, run again with --accept-waived "
+            f"(the release notes end with one line per waived test).")
     dispatch([
         "gh", "workflow", "run", "stable-release-publication.yml",
         "--repo", repository, "--raw-field", f"version={version}",
+        *(["--raw-field", "accept-waived=true"] if found["auto"] else []),
     ])
-    return {"requested": tag, "version": version, "repository": repository}
+    return {"requested": tag, "version": version, "repository": repository,
+            "auto_waived": list(found["auto"]), "report": found.get("report", "")}
 
 
 def _in_progress_runs(inspect, repository: str, tag: str, commit: str) -> list[dict]:
@@ -698,7 +740,11 @@ def _inspect(repo: Path, command: list[str]) -> str:
 def publish_steps(result: dict) -> str:
     """Say that publication was requested, and where to watch it."""
     version = result["version"]
-    lines = [
+    lines = [result["report"], ""] if result.get("report") else []
+    if result.get("auto_waived"):
+        lines.append(f"Accepted {len(result['auto_waived'])} auto-waived test failure(s); "
+                     "the release notes end with one line per waived test.")
+    lines += [
         f"Requested publication of v{version}.",
         f"Workflow: {result['run_url']}" if result.get("run_url") else "Workflow: the run is not listed yet. Open the Actions tab.",
         "Wait for that workflow to finish. It publishes the draft and moves the stable channel.",
@@ -722,11 +768,17 @@ def abandon_steps(results: list[dict]) -> str:
 def cmd_publish(args) -> None:
     repo, remote, repository = _command_repository(args)
     from scripts.releases.versioning import published_stable_version
+
+    def inspect(command: list[str]) -> str:
+        return _inspect(repo, command)
+
     result = publish(args.version, repository=repository,
                      dispatch=lambda command: _execute(repo, command),
-                     inspect=lambda command: _inspect(repo, command),
+                     inspect=inspect,
                      head_version=lambda: published_stable_version(repository),
-                     repo=repo, remote=remote)
+                     repo=repo, remote=remote, accept_waived=args.accept_waived,
+                     state=lambda: failure_state(args.version, repository=repository, inspect=inspect,
+                                                 repo=repo, remote=remote))
     listed = _inspect(repo, [
         "gh", "run", "list", "--repo", repository, "--workflow", "stable-release-publication.yml",
         "--json", "databaseId,url,headBranch,status", "--limit", "1",

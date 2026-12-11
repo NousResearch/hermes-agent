@@ -654,6 +654,8 @@ jobs:
   acceptance:
     name: All release acceptance checks pass
     if: always()
+    # Reading failed jobs' logs for the report is bounded (failure_report: 3 tries x 60 s).
+    timeout-minutes: 20
     needs: [admit, ci, docker, nix, pm-bundle, termux-checks, windows-live, install-e2e,
             candidates-darwin-arm64, candidates-win32-arm64,
             candidates-win32-x64, candidates-win32-bundle, candidates-termux,
@@ -673,8 +675,11 @@ jobs:
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false
-      # A stable claim's gate also reads the waivers recorded on the claim for this run
-      # (`release.py waive`, scripts/releases/waiver.py): a waived red test job reads as passed.
+      # A stable claim's gate reads the run's job listing: a red test caller whose every red is
+      # an executed test leg is AUTO-WAIVED (scripts/releases/waiver.py), so builds, signing,
+      # staging and smokes stay hard gates and a flaky test never blocks or reruns the graph.
+      # It writes the failure report (job, URL, first failing assertion) to the summary and to
+      # FAILURE_REPORT_DIR; `release.py publish` prints it and needs --accept-waived.
       - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker nix pm-bundle termux-checks windows-live install-e2e candidates-darwin-arm64 candidates-win32-arm64 candidates-win32-x64 candidates-win32-bundle candidates-termux smoke-darwin-arm64 smoke-win32-arm64 smoke-win32-x64 candidate-manifest transitions-darwin-arm64 transitions-win32 windows-packaged macos-packaged-arm64 bootstrap-version
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}
@@ -683,6 +688,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_CLAIM_TAG: ${{ needs.admit.outputs.claim-tag }}
           RELEASE_COMMIT: ${{ needs.admit.outputs.commit }}
+          FAILURE_REPORT_DIR: ${{ runner.temp }}/failure-report
+      - name: Upload the failure report
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: release-failure-report
+          path: ${{ runner.temp }}/failure-report
+          if-no-files-found: ignore
+          retention-days: 90
 
   publish-docker:
     name: Publish tested Docker image
@@ -1002,7 +1017,7 @@ jobs:
         env:
           DOCKER_TAG: ${{ needs.admit.outputs.claim-tag }}
           CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
-      # Reads the same waivers as acceptance: a waived Full CI pipeline red is required here too.
+      # Reads the same listing as acceptance: an auto-waived Full CI pipeline red passes here too.
       - run: python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- -m scripts.releases.stable gate admit ci docker acceptance candidate-manifest publication publish-docker
         env:
           RELEASE_NEEDS: ${{ toJSON(needs) }}

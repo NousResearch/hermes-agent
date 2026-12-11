@@ -86,11 +86,13 @@ def test_unstarted_claim_waits_for_its_grace_period_before_burning():
     )
 
 
-def test_failed_run_retries_twice_before_burning():
+def test_only_an_infrastructure_red_reruns_and_only_once():
     from scripts.releases.sequencer import classify_runs, retry_due
 
     failed = {"id": 42, "status": "completed", "conclusion": "failure", "run_attempt": 1}
-    state, retry = classify_runs([failed])
+    # A real red (a build that failed its own work) never reruns the graph.
+    assert classify_runs([failed]) == ("burned", None)
+    state, retry = classify_runs([failed], infra=True)
     assert state == "running"
     assert retry is not None
     assert retry_due([{"version": "0.21.5", "state": state, "retry": retry}]) == [{
@@ -102,15 +104,21 @@ def test_failed_run_retries_twice_before_burning():
         {"version": "0.21.5", "state": state, "retry": retry},
         {"version": "0.21.6", "state": state, "retry": newer},
     ]) == [{"version": "0.21.5", "run_id": 42, "attempt": 2}]
+    # One rerun: the second infra red burns the attempt.
     failed["run_attempt"] = 2
-    state, retry = classify_runs([failed])
-    assert retry_due([{"version": "0.21.5", "state": state, "retry": retry}])[0]["attempt"] == 3
-    failed["run_attempt"] = 3
-    assert classify_runs([failed]) == ("burned", None)
+    assert classify_runs([failed], infra=True) == ("burned", None)
 
 
-@pytest.mark.parametrize(("attempt", "reruns"), [(1, True), (3, False)])
-def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, reruns):
+BUILD_JOB = "Build signed release candidates (darwin-arm64) / bundled darwin-arm64 (darwin-arm64, mac)"
+
+
+@pytest.mark.parametrize(("attempt", "step", "log", "reruns"), [
+    (1, "Run ./.github/actions/setup-pm", "", True),
+    (1, "Stage macOS packages and feed inputs to R2", "TimeoutError: [Errno 60] Operation timed out", True),
+    (1, "Build and package", "error TS2304: Cannot find name", False),
+    (2, "Run ./.github/actions/setup-pm", "", False),
+])
+def test_the_pass_that_observes_a_failure_reruns_it_once_only_for_infra(attempt, step, log, reruns):
     """No cron re-wakes the reconciler, so the failure event's own pass must rerun."""
     from datetime import datetime, timezone
 
@@ -124,7 +132,10 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
         "updated_at": datetime.now(UTC).isoformat(),
         "head_branch": "rc.1-v0.21.5", "head_sha": commit,
     }
-    discover_run = _discover_run(tags, workflow_runs=[failed])
+    rows = [{"name": BUILD_JOB, "conclusion": "failure", "id": 7, "html_url": "https://example.test/job/7",
+             "steps": [{"name": "Set up job", "conclusion": "success"}, {"name": step, "conclusion": "failure"}]},
+            {"name": "Stable release is green", "conclusion": "failure", "id": 8, "steps": []}]
+    discover_run = _discover_run(tags, workflow_runs=[failed], jobs=rows)
     posted = []
 
     def run(argv):
@@ -135,7 +146,7 @@ def test_the_pass_that_observes_a_failure_reruns_it_unless_burned(attempt, rerun
             return json.dumps({"id": 42, "run_attempt": attempt + 1, "status": "queued"})
         return discover_run(argv)
 
-    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run,
+    steps = reconcile({"GITHUB_REPOSITORY": "example/project"}, run=run, read_log=lambda job_id: log,
                       read_head=lambda: None, advance_head=lambda record: None)
     if reruns:
         assert posted == ["repos/example/project/actions/runs/42/rerun-failed-jobs"]
@@ -236,8 +247,10 @@ def _final_message(version, attempt, commit, *, release_id, epoch=1_790_000_000)
     }
 
 
-def _discover_run(tags, releases=(), workflow_runs=()):
+def _discover_run(tags, releases=(), workflow_runs=(), jobs=()):
     def run(argv):
+        if argv[:3] == ["gh", "api", "--paginate"] and "/jobs?filter=latest" in argv[3]:
+            return "".join(json.dumps(row) + "\n" for row in jobs)
         if argv[:2] == ["git", "fetch"]:
             return ""
         if argv[:3] == ["git", "ls-remote", "--tags"]:
@@ -971,7 +984,9 @@ def test_a_publish_that_died_before_the_retarget_is_repaired():
     assert steps == [{"advance": "0.21.5"}]
     assert events == [("advance", "v0.21.5")]
     assert releases[0]["tag_name"] == "v0.21.5" and releases[0]["draft"] is False
-    assert releases[0]["body"].startswith("> [!NOTE]\n> Published with waived test: `nix / nix flake check` (cache blip")
+    # The waiver note ends the notes (owner rule: never at the top).
+    note = releases[0]["body"].rsplit("\n\n", 1)[-1]
+    assert note.startswith("> [!NOTE]\n> Published with waived test: `nix / nix flake check` (cache blip"), note
 
 
 def test_a_release_that_skipped_bundles_ships_only_its_tag_release_and_docker_aliases(monkeypatch):

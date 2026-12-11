@@ -401,7 +401,7 @@ def _dispatch(server_name: str, server: Any, op: str, call, tool_timeout: float,
     on the MCP loop and, on failure, walk ``recoverers`` (``(server_name, exc, retry_call, op) -> Optional[str]``,
     None = not its kind; order matters). Unrecovered exceptions go through ``on_final_failure`` and become the
     generic call-failed error. ``record_outcome`` applies breaker bookkeeping to the FIRST attempt only.
-    ``new_progress`` gives the attempt a progress-refreshed idle deadline."""
+    ``new_progress`` makes each attempt's deadline a fresh progress-refreshed idle deadline."""
     if callable(getattr(server, "mark_tool_call", None)):
         server.mark_tool_call()
 
@@ -754,11 +754,17 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             parallel = _server_key(server_name) in _store.parallel_safe
         image_paths: list[str] = []
         report = current_tool_progress()
-        progress_state = _loop._McpProgressState(tool_timeout, tool_timeout * _PROGRESS_TIMEOUT_CAP)
+        attempt: dict = {}
+
+        def _new_progress():
+            # One idle deadline per attempt: a retry never inherits the spent window of the first.
+            attempt['state'] = _loop._McpProgressState(tool_timeout, tool_timeout * _PROGRESS_TIMEOUT_CAP)
+            return attempt['state']
 
         async def _on_progress(progress, total, message):
-            # Refresh this call's idle deadline whether or not a UI sink is subscribed.
-            progress_state.touch()
+            # Refresh this attempt's idle deadline whether or not a UI sink is subscribed.
+            if (state := attempt.get('state')) is not None:
+                state.touch()
             if report is not None:
                 report(progress, total, message)
 
@@ -803,7 +809,7 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
             text = _dispatch(
                 server_name, server, op, _call, tool_timeout,
                 (_handle_stdio_child_exited_and_retry, auth, session_expired),
-                _on_failure, record_outcome=True, new_progress=lambda: progress_state)
+                _on_failure, record_outcome=True, new_progress=_new_progress)
         finally:
             if not reached_server:
                 for charge in booked:

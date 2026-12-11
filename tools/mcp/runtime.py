@@ -149,7 +149,9 @@ class _McpProgressState:
         with self._lock:
             # Starts once the call is on the MCP loop, so queue backpressure does not spend the window.
             self._start_locked(now)
-            return min(self._last_progress_at + self._idle_timeout, self._absolute_deadline)
+            last, cap = self._last_progress_at, self._absolute_deadline
+        assert last is not None and cap is not None
+        return min(last + self._idle_timeout, cap)
 
 
 def _run_on_mcp_loop(coro_or_factory, timeout: float = 30, progress: Optional[_McpProgressState] = None):

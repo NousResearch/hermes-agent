@@ -512,6 +512,7 @@ class TestCronjobToolScript:
             schedule="every 1h",
             prompt="Monitor things",
             script="some_script.py",
+            target="scheduler",
         ))
         job_id = create_result["job_id"]
 
@@ -533,6 +534,7 @@ class TestCronjobToolScript:
             schedule="every 1h",
             prompt="Monitor things",
             script="data_collector.py",
+            target="scheduler",
         )
 
         list_result = json.loads(cronjob(action="list"))

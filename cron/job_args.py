@@ -450,6 +450,26 @@ def cron_send_base_url(provider: Optional[Any], base_url: Optional[Any]) -> Opti
     return base_url if err or url == bu else url
 
 
+def _validate_backend_script_path(script: str, workdir: Optional[str] = None) -> Optional[str]:
+    """Check an absolute backend-visible script without consulting the host filesystem."""
+    import json
+    import shlex
+    from pathlib import PurePosixPath
+    from tools.terminal_tool import terminal_tool
+
+    path = PurePosixPath(script)
+    if not path.is_absolute() or ".." in path.parts or "\x00" in script:
+        return "Backend script must be an absolute path without traversal."
+    try:
+        result = json.loads(terminal_tool(command=f"test -f {shlex.quote(script)}",
+                                          workdir=workdir or str(path.parent), timeout=30))
+        if result.get("exit_code") == 0:
+            return None
+    except Exception:
+        pass
+    return "Script not found or inaccessible in terminal backend."
+
+
 def _validate_cron_script_path(script: Optional[str]) -> Optional[str]:
     """Scripts must be relative paths within HERMES_HOME/scripts/ (absolute / ~ / drive-letter
     rejected — prompt-injection guard). Error string if blocked, else None; empty = clear."""
@@ -506,7 +526,7 @@ def _validate_context_from_refs(refs: list[Any]) -> Optional[str]:
 
 # Optional fields echoed by _format_job only when truthy (order = JSON key order).
 _FORMAT_JOB_OPTIONAL_KEYS = (
-    "script", "reasoning_effort", "monitor_script", "monitor_url",
+    "script", "target", "reasoning_effort", "monitor_script", "monitor_url",
     "monitor_state", "no_agent", "enabled_toolsets", "workdir", "interpreter", "timezone")
 
 

@@ -296,6 +296,45 @@ export function cutSentences(
   return { sentences, rest }
 }
 
+// A clause ends on , ; : or a spaced dash, followed by whitespace ("1,000" and
+// "well-known" never cut).
+const CLAUSE_CUT_RE = /(?:[,;:，；、]|\s[—–-])\s+/g
+const FIRST_CLAUSE_MIN_WORDS = 4
+const FIRST_CLAUSE_MIN_CHARS = 20
+
+/**
+ * cutSentences, except the reply's FIRST chunk may end at a clause boundary
+ * once it holds at least four words and 20 characters: speech starts on
+ * "Right now in Lisbon," instead of waiting for the whole first sentence.
+ */
+export function cutSpeechChunks(
+  buffer: string,
+  flush: boolean,
+  minSentenceChars: null | number | undefined,
+  firstChunk: boolean
+): { sentences: string[]; rest: string } {
+  const cut = cutSentences(buffer, flush, minSentenceChars)
+
+  if (!firstChunk || cut.sentences.length > 0) {
+    return cut
+  }
+
+  CLAUSE_CUT_RE.lastIndex = 0
+
+  for (let match = CLAUSE_CUT_RE.exec(buffer); match; match = CLAUSE_CUT_RE.exec(buffer)) {
+    const end = match.index + match[0].length
+    const clause = buffer.slice(0, end).trim()
+
+    if (clause.length >= FIRST_CLAUSE_MIN_CHARS && clause.split(/\s+/).length >= FIRST_CLAUSE_MIN_WORDS) {
+      const rest = cutSentences(buffer.slice(end), flush, minSentenceChars)
+
+      return { sentences: [clause, ...rest.sentences], rest: rest.rest }
+    }
+  }
+
+  return cut
+}
+
 /** Incremental wrapper over cutSentences() for the sync (non-streaming
  *  provider) fallback. Deliberately a pure accumulator — like the streaming
  *  session's ingest (voice-playback.ts) — because the reply text it is fed is

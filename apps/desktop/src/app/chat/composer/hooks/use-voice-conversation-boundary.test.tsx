@@ -38,17 +38,27 @@ vi.mock('@/lib/thinking-sound', () => ({ startThinkingSound: vi.fn(), stopThinki
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: { notifications: { voice: {} } } }) }))
 
-class TestAudio extends EventTarget {
-  static instances: TestAudio[] = []
-  src: string
-  constructor(src: string) {
-    super()
-    this.src = src
-    TestAudio.instances.push(this)
+class TestAudioContext {
+  static instances: TestAudioContext[] = []
+  currentTime = 0
+  destination = {}
+  state = 'running'
+  started: number[] = []
+  constructor() {
+    TestAudioContext.instances.push(this)
   }
-  play = vi.fn(async () => undefined)
-  pause = vi.fn()
-  load = vi.fn()
+  close = vi.fn(async () => undefined)
+  resume = vi.fn(async () => undefined)
+  createBuffer = vi.fn((_channels: number, length: number, rate: number) => ({
+    duration: Math.max(1, length / rate),
+    getChannelData: () => new Float32Array(length)
+  }))
+  decodeAudioData = vi.fn(async () => ({ duration: 1 }))
+  createBufferSource = vi.fn(() => ({
+    buffer: null as unknown,
+    connect: vi.fn(),
+    start: vi.fn((at: number) => this.started.push(at))
+  }))
 }
 
 afterEach(() => {
@@ -66,15 +76,8 @@ it('speaks a sealed narration while busy and keeps the session open for the fina
   // (#44263); opt in like the app does when replies are spoken.
   $autoSpeakReplies.set(true)
   vi.useFakeTimers()
-  TestAudio.instances = []
-  vi.stubGlobal('Audio', TestAudio)
-  vi.stubGlobal(
-    'URL',
-    class extends URL {
-      static createObjectURL = vi.fn(() => 'blob:fixture')
-      static revokeObjectURL = vi.fn()
-    }
-  )
+  TestAudioContext.instances = []
+  vi.stubGlobal('AudioContext', TestAudioContext)
   mocks.config.mockResolvedValue({
     ok: true,
     stt: { mode: 'relay' },
@@ -95,7 +98,7 @@ it('speaks a sealed narration while busy and keeps the session open for the fina
     vi.fn(async (_url: string, options: RequestInit) => {
       inputs.push(JSON.parse(options.body as string).input)
 
-      return { ok: true, arrayBuffer: async () => new Uint8Array([1]).buffer }
+      return { ok: true, arrayBuffer: async () => new Uint8Array([1, 0, 2, 0]).buffer }
     })
   )
   const narration = 'Let me check the live state of the branch.'
@@ -134,9 +137,10 @@ it('speaks a sealed narration while busy and keeps the session open for the fina
     await vi.advanceTimersByTimeAsync(300)
   })
   expect(inputs).toEqual([narration])
-  expect(TestAudio.instances[0].play).toHaveBeenCalledOnce()
+  expect(TestAudioContext.instances[0].started).toHaveLength(1)
+  // The narration's audio drains; the session stays open for the final reply.
   await act(async () => {
-    TestAudio.instances[0].dispatchEvent(new Event('ended'))
+    await vi.advanceTimersByTimeAsync(1_500)
   })
   expect(mocks.mic.start).toHaveBeenCalledTimes(1)
   messages.push({ id: 'answer', role: 'assistant', pending: false, parts: [{ type: 'text', text: answer }] })

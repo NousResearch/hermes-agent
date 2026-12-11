@@ -15,6 +15,7 @@ import {
   stopVoicePlayback,
   takeVoicePlaybackInterrupted
 } from '@/lib/voice-playback'
+import { clearVoiceSpeechFailure } from '@/lib/voice-speech-failure'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { isTtsEcho, MIN_FRAGMENT_LENGTH_FOR_ECHO } from '@/lib/voice-tts-echo'
 import { notify, notifyError } from '@/store/notifications'
@@ -24,11 +25,14 @@ import { $autoSpeakReplies, $bargeInEnabled, $bargeInThresholdMultiplier, $voice
 import { useComposerScope } from '../scope'
 
 import { type MicRecording, useMicRecorder } from './use-mic-recorder'
+import { useVoiceAcknowledgement, useVoiceTurnTiming } from './use-voice-acknowledgement'
 import { feedVoiceConversationSpeech, type PendingVoiceResponse } from './voice-conversation-speech'
 
 export type ConversationStatus = 'idle' | 'listening' | 'transcribing' | 'thinking' | 'speaking'
 
 interface VoiceConversationOptions {
+  /** The tool Hermes is running right now (the spoken acknowledgement's kind). */
+  activeToolLabel?: () => null | string
   busy: boolean
   enabled: boolean
   onFatalError?: () => void
@@ -120,6 +124,7 @@ function isTranscribable(result: MicRecording | null, forceTranscribe: boolean):
 const METER_FAILURE_LIMIT = 2
 
 export function useVoiceConversation({
+  activeToolLabel,
   busy,
   enabled,
   onFatalError,
@@ -180,6 +185,22 @@ export function useVoiceConversation({
   // created it and would otherwise hold that stale submit forever. Read the
   // latest callback at call time, mirroring `onInterruptRef` (#123357).
   const onSubmitRef = useRef(onSubmit)
+  const timing = useVoiceTurnTiming()
+
+  // Instant spoken acknowledgement before tool work / a slow first sentence
+  // (lib/voice-acknowledgement.ts). Played through the normal playback layer,
+  // so barge-in and the echo guard see it like reply audio.
+  const { gate: ackGate, $phase: $ackPhase } = useVoiceAcknowledgement({
+    activeTool: () => activeToolLabel?.() ?? null,
+    copy: () => ({ code: voiceCopy.ackCode, default: voiceCopy.ackDefault, web: voiceCopy.ackWeb }),
+    hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
+    speak: text =>
+      playSpeechText(text, {
+        ...ownerRef.current,
+        onFirstAudio: () => timing.mark('ack_play'),
+        source: 'voice-conversation'
+      })
+  })
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
@@ -271,6 +292,9 @@ export function useVoiceConversation({
       turnClosingRef.current = true
       clearTurnTimeout()
       setStatus('transcribing')
+      // A2 timing hook point: the user's take closed — a new voice turn starts here.
+      timing.begin()
+      timing.mark('speech_end')
       const conversation = conversationRef.current
       const live = () => conversation !== null && conversationRef.current === conversation
 
@@ -357,10 +381,13 @@ export function useVoiceConversation({
           // the model is still thinking — the old answer plays until the new
           // one arrives and barges in.
           consumePendingResponse()
+          timing.mark('submit')
           await onSubmit(transcript)
 
           if (live()) {
             setStatus('thinking')
+            // Read-aloud off (#44263): an STT-only conversation never speaks, not even the ack.
+            ackGate.arm(!$autoSpeakReplies.get())
           }
         } catch (error) {
           if (!live()) {
@@ -380,11 +407,13 @@ export function useVoiceConversation({
       }
     },
     [
+      ackGate,
       consumePendingResponse,
       handle,
       onFatalError,
       onSubmit,
       onTranscribeAudio,
+      timing,
       voiceCopy.microphoneFailed,
       voiceCopy.recordingFailed,
       voiceCopy.transcriptionFailed
@@ -481,6 +510,9 @@ export function useVoiceConversation({
 
   const settleAfterSpeech = useCallback(
     (barged: boolean, stoppedDuringSetup = false) => {
+      timing.mark('playback_end')
+      ackGate.reset()
+
       const stoppedExternally =
         stoppedDuringSetup ||
         (speechStartSequenceRef.current > 0 && $voicePlayback.get().sequence > speechStartSequenceRef.current)
@@ -516,7 +548,7 @@ export function useVoiceConversation({
 
       setStatus('idle')
     },
-    [consumePendingResponse]
+    [ackGate, consumePendingResponse, timing]
   )
 
   /**
@@ -626,10 +658,14 @@ export function useVoiceConversation({
         awaitingSpokenResponseRef.current = true
         dropSpeechSession()
         consumePendingResponse()
+        timing.begin()
+        timing.mark('submit')
         await onSubmitRef.current(transcript)
 
         if (live()) {
           setStatus('thinking')
+          // Read-aloud off (#44263): an STT-only conversation never speaks, not even the ack.
+          ackGate.arm(!$autoSpeakReplies.get())
         }
       } catch (error) {
         if (live()) {
@@ -638,7 +674,7 @@ export function useVoiceConversation({
         }
       }
     },
-    [consumePendingResponse, focusInput, onTranscribeAudio, parkText, voiceCopy.transcriptionFailed]
+    [ackGate, consumePendingResponse, focusInput, onTranscribeAudio, parkText, timing, voiceCopy.transcriptionFailed]
   )
 
   /**
@@ -684,6 +720,7 @@ export function useVoiceConversation({
         bargeEchoTextRef.current = audible || wholeReply
         bargeCapturePendingRef.current = true
         bargedRef.current = true
+        ackGate.stopWatching()
         markVoicePlaybackInterrupted()
         stopVoicePlayback()
 
@@ -699,7 +736,7 @@ export function useVoiceConversation({
         void submitCapturedUtterance(audio)
       }
     })
-  }, [pendingResponse, submitCapturedUtterance])
+  }, [ackGate, pendingResponse, submitCapturedUtterance])
 
   // `voice.barge_in` flipping off MID-TURN disarms the live monitor too: the
   // gate above only covers creation, so a config refresh that says barge-in is
@@ -812,6 +849,7 @@ export function useVoiceConversation({
         // straight to /api/audio/speak (same server TTS) instead of re-probing.
         const playback = playSpeechText(sentence, {
           ...ownerRef.current,
+          onFirstAudio: () => timing.mark('first_audio_play'),
           source: 'voice-conversation',
           syncOnly: true
         })
@@ -885,7 +923,7 @@ export function useVoiceConversation({
 
       poll()
     },
-    [ensureBargeMonitor, pendingResponse, settleAfterSpeech, voiceCopy.playbackFailed]
+    [ensureBargeMonitor, pendingResponse, settleAfterSpeech, timing, voiceCopy.playbackFailed]
   )
 
   /**
@@ -899,12 +937,12 @@ export function useVoiceConversation({
         return
       }
 
-      const sequenceBeforeStart = $voicePlayback.get().sequence
-
       responseIdRef.current = responseId
       replySpeechStartedAtRef.current = Date.now()
       spokenSourceLengthRef.current = 0
       setStatus('speaking')
+      timing.mark('first_text_delta')
+      ackGate.stopWatching()
 
       // VAD barge-in: the user talking over the reply cuts playback, drops
       // the not-yet-spoken remainder, AND keeps capturing — the interruption
@@ -913,7 +951,20 @@ export function useVoiceConversation({
       ensureBargeMonitor()
 
       void (async () => {
-        const session = await startSpeechStream({ ...ownerRef.current, source: 'voice-conversation' })
+        // A playing acknowledgement finishes first: the reply's start would cut it mid-word.
+        await ackGate.settled()
+
+        if (responseIdRef.current !== responseId) {
+          return
+        }
+
+        const sequenceBeforeStart = $voicePlayback.get().sequence
+
+        const session = await startSpeechStream({
+          ...ownerRef.current,
+          onFirstAudio: () => timing.mark('first_audio_play'),
+          source: 'voice-conversation'
+        })
 
         // The session may resolve after the loop moved on (barge, disable).
         if (responseIdRef.current !== responseId) {
@@ -982,7 +1033,7 @@ export function useVoiceConversation({
         settleAfterSpeech(bargedRef.current)
       })()
     },
-    [awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, settleAfterSpeech]
+    [ackGate, awaitFallbackSpeech, ensureBargeMonitor, feedSpeechSession, settleAfterSpeech, timing]
   )
 
   const start = useCallback(async () => {
@@ -1001,12 +1052,15 @@ export function useVoiceConversation({
     awaitingSpokenResponseRef.current = false
     dropSpeechSession()
     consumePendingResponse()
+    ackGate.reset()
+    clearVoiceSpeechFailure()
     // A fresh conversation: its owner is resolved now and kept to the end.
     // Replacing the ref also fences any continuation of a previous one.
     conversationRef.current = { owner: resolveOwnerNow(ownerRef.current), warmup: Promise.resolve() }
     pendingStartRef.current = true
     await startListening()
   }, [
+    ackGate,
     consumePendingResponse,
     onFatalError,
     onTranscribeAudio,
@@ -1024,6 +1078,8 @@ export function useVoiceConversation({
     awaitingSpokenResponseRef.current = false
     dropSpeechSession()
     consumePendingResponse()
+    ackGate.reset()
+    clearVoiceSpeechFailure()
     // Conversation over: drop the STT lease to the owner that acquired it,
     // and fence every continuation still awaiting a warm-up or transcript.
     // One lease is shared per renderer, so a concurrent dictation session
@@ -1038,7 +1094,7 @@ export function useVoiceConversation({
 
     setMuted(false)
     setStatus('idle')
-  }, [consumePendingResponse, handle])
+  }, [ackGate, consumePendingResponse, handle])
 
   const stopTurn = useCallback(() => {
     if (statusRef.current === 'listening') {
@@ -1089,17 +1145,31 @@ export function useVoiceConversation({
   // audio flows, which reads as dead air mid-conversation. Calm bubble blips
   // fill the gap; they stop the INSTANT speech starts, the mic re-arms, or the
   // conversation ends. Gated by voice.thinking_sound + the shared sound mute.
+  // They wait for the acknowledgement's decision and never follow a spoken one:
+  // "Checking that now." then blips would be two fillers for one wait.
   useEffect(() => {
-    if (enabled && !muted && status === 'thinking') {
-      startThinkingSound()
+    if (!enabled || muted || (status !== 'thinking' && status !== 'speaking')) {
+      stopThinkingSound()
 
-      return stopThinkingSound
+      return undefined
     }
 
-    stopThinkingSound()
+    // 'speaking' starts with the reply's first text; the blips hold until its audio does.
+    const follow = () =>
+      $ackPhase.get() === 'skipped' && (status === 'thinking' || $voicePlayback.get().status !== 'speaking')
+        ? startThinkingSound()
+        : stopThinkingSound()
 
-    return undefined
-  }, [enabled, muted, status])
+    follow()
+    const unsubscribePlayback = $voicePlayback.listen(follow)
+    const unsubscribePhase = $ackPhase.listen(follow)
+
+    return () => {
+      unsubscribePlayback()
+      unsubscribePhase()
+      stopThinkingSound()
+    }
+  }, [$ackPhase, enabled, muted, status])
 
   // Drive the loop: when a voice-submitted reply appears, open a live speech
   // session (which feeds itself from then on). Otherwise start listening when

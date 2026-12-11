@@ -159,7 +159,7 @@ The record key is configurable via `voice.record_key` in `~/.hermes/config.yaml`
 
 ### Response guidance
 
-When your reply will be heard rather than read, Hermes adds a short note to that one message telling the model to answer the way it would out loud: a few sentences, no tables or code blocks, a one-line heads-up before long tool work, and a brief spoken answer at the end. It applies to:
+When your reply will be heard rather than read, Hermes adds a short note to that one message telling the model to answer the way it would out loud: one to three short sentences, no markdown, lists, tables or code blocks, each number said once in one unit system, no URLs read aloud ("the details are in the chat" for long content), one short sentence of what it is about to do before its first tool call, and a brief spoken answer at the end. It applies to:
 
 - a spoken turn in the CLI, the TUI or a Desktop voice conversation;
 - a messaging chat whose reply goes out as audio (`/voice tts`, `/voice on` for a voice message, or `voice.auto_tts` when the chat has no `/voice` mode).
@@ -172,6 +172,8 @@ voice:
 ```
 
 This does not change speech recognition, language hints, editable transcription, TTS, tool use, the `auxiliary.voice_chat` model route, or conversation history.
+
+In a Desktop voice conversation, if the model goes quiet before saying anything (a tool starts, or about 1.2 seconds pass), Hermes says one short line itself ("Checking that now.", "Working on it." or "One moment.") so you know it heard you. It does this at most once per turn and never after the model has started talking. When speech fails (for example the TTS provider rejects your key), the voice strip says so ("Can't speak replies: ElevenLabs rejected the key.") and the reply stays in the chat as text.
 
 ### Voice instructions
 

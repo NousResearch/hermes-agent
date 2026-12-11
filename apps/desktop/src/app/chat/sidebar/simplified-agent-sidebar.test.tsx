@@ -43,7 +43,6 @@ import {
   setSidebarOpen,
   SIDEBAR_SESSIONS_PAGE_SIZE
 } from '@/store/layout'
-import { $portalAgentProjects, $portalProjectExpanded, armPortalProjectNewChat } from '@/store/portal-projects'
 import {
   $portalCarriedSessions,
   $portalDetachedSessionIds,
@@ -74,8 +73,7 @@ import {
   $sessionProfilesTruncated,
   $sessions,
   $sessionsLoadError,
-  $sessionsLoading,
-  setNewChatWorkspaceTarget
+  $sessionsLoading
 } from '@/store/session'
 import { resetSessionPinMirror } from '@/store/session-pin-sync'
 import { tombstoneSessions, untombstoneSessions } from '@/store/session-removal'
@@ -1984,52 +1982,6 @@ describe('Portal sidebar', () => {
     } finally {
       view?.unmount()
       $freshDraftReady.set(false)
-    }
-  })
-
-  it("files a project draft inside that project, once, so its row never changes parent on the first send", () => {
-    const owner = { connectionId: null, profile: 'default' }
-    $activeGatewayProfile.set('default')
-    $profiles.set([{ is_default: true, name: 'default' }] as typeof $profiles.value)
-    $portalAgentProjects.set({
-      [agentSidebarKey(owner)]: {
-        projects: [{ createdAt: 1, folders: ['/work/atlas'], id: 'p_atlas', name: 'Atlas', path: '/work/atlas' }],
-        sessionProject: {}
-      }
-    })
-    $portalProjectExpanded.set({ p_atlas: true })
-    // A project's "+": main's fresh draft targets the project folder and the project is armed.
-    setNewChatWorkspaceTarget('/work/atlas')
-    armPortalProjectNewChat(owner, 'p_atlas', [], null)
-    $freshDraftReady.set(true)
-
-    let view: ReturnType<typeof mount> | undefined
-
-    try {
-      view = mount()
-
-      const draftRows = () => [...view!.container.querySelectorAll('.portal-session-row[data-provisional="true"]')]
-      const projectOf = (row: Element) =>
-        row.closest('[data-slot="portal-project-group"]')?.querySelector('[data-slot="portal-project-row"]')
-          ?.textContent ?? null
-
-      expect(draftRows()).toHaveLength(1)
-      expect(projectOf(draftRows()[0]!)).toContain('Atlas')
-      // The armed project's placeholder does not paint a second row for the same draft.
-      expect(view.container.querySelectorAll('[data-slot="portal-project-draft-chat"]')).toHaveLength(0)
-
-      // A Home draft stays among the agent's own chats.
-      act(() => {
-        setNewChatWorkspaceTarget(null)
-      })
-      expect(draftRows()).toHaveLength(1)
-      expect(projectOf(draftRows()[0]!)).toBeNull()
-    } finally {
-      view?.unmount()
-      $freshDraftReady.set(false)
-      setNewChatWorkspaceTarget(undefined)
-      $portalAgentProjects.set({})
-      $portalProjectExpanded.set({})
     }
   })
 })

@@ -138,4 +138,40 @@ describe('chained Voice Chat: speech while a turn runs', () => {
     await waitFor(() => expect(onInterrupt).toHaveBeenCalledOnce())
     expect(onAside).not.toHaveBeenCalled()
   })
+
+  it('hanging up mid-task leaves the turn running: it finishes in the chat', async () => {
+    const heard = ['Research the full history of the espresso machine and write me a report.']
+    const onInterrupt = vi.fn()
+
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onInterrupt,
+          onSubmit: vi.fn(async () => hook.rerender({ busy: true })),
+          onTranscribeAudio: async () => heard.shift() ?? '',
+          pendingResponse: () => null
+        }),
+      { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('listening'))
+    micHandle.stop.mockResolvedValueOnce({ audio: new Blob(['q']), durationMs: 900, heardSpeech: true })
+    await act(async () => {
+      hook.result.current.stopTurn()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('thinking'))
+
+    await act(async () => {
+      await hook.result.current.end()
+    })
+
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(hook.result.current.status).toBe('idle')
+  })
 })

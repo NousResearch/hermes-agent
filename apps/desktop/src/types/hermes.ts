@@ -1948,13 +1948,15 @@ export interface CuratorStatusResponse {
   archive_after_days: number | null
 }
 
-/** `POST /api/ops/debug-share` — shareable diagnostics upload result. */
+/** `POST /api/ops/debug-share` — `hermes debug share --nous`: the bundle went privately to Nous
+ *  storage; support finds it by the staff-only view URL or, failing that, the reference id. */
 export interface DebugShareResponse {
   ok: boolean
-  urls: Record<string, string>
-  failures: Record<string, string>
+  destination: 'nous'
+  view_url: null | string
+  upload_id: null | string
+  expires_at: null | string
   redacted: boolean
-  auto_delete_seconds: number | null
 }
 
 export interface ModelAssignmentResponse {

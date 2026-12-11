@@ -741,9 +741,8 @@ def _quarantine_lanes():
                 i for i, s in enumerate(steps) if (s.get("env") or {}).get("HERMES_TEST_QUARANTINE_MODE") == "exclude"
             ]
             observe = [i for i, s in enumerate(steps) if "--quarantine-mode only" in str(s.get("run", ""))]
-            if blocking:
-                assert len(blocking) == 1 and len(observe) == 1, f"{workflow.name}:{job_id}"
-                yield f"{workflow.name}:{job_id}", steps, blocking[0], observe[0]
+            for required, optional in zip(blocking, observe, strict=True):
+                yield f"{workflow.name}:{job_id}", steps, required, optional
 
 
 def test_quarantine_pass_runs_only_when_the_blocking_suite_ran():
@@ -772,8 +771,8 @@ def test_quarantine_pass_runs_only_when_the_blocking_suite_ran():
 def test_sliced_e2e_observes_once_and_keeps_each_slices_telemetry():
     job = YAML(typ="safe").load(TESTS_WORKFLOW.read_text(encoding="utf-8"))["jobs"]["e2e"]
     steps = job["steps"]
-    blocking = next(s for s in steps if (s.get("env") or {}).get("HERMES_TEST_QUARANTINE_MODE") == "exclude")
-    observe = next(s for s in steps if "--quarantine-mode only" in s.get("run", ""))
+    blocking = next(s for s in steps if "HERMES_TEST_SLICE" in (s.get("env") or {}))
+    observe = next(s for s in steps if "quarantined Python E2E" in s.get("name", ""))
     upload = next(s for s in steps if str(s.get("with", {}).get("name", "")).startswith("flake-report-"))
     slices = job["strategy"]["matrix"]["slice"]
     names = set()

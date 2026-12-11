@@ -252,26 +252,25 @@ jobs:
           "$HERMES_PYTHON" -c "import sqlite3, hermes_agent.compat as compat; compat.install(); import sqlite_support as w; print('sqlite', sqlite3.sqlite_version); assert not w.is_sqlite_wal_reset_vulnerable()"
 
       - name: Run messaging-gated gateway cases
+        id: messaging-tests
         # These gateway files drive the REAL Discord/Telegram SDKs and skip when the
         # `messaging` extra is absent, which it is in the ordinary `test` slices; this is
-        # the only job that installs it. Whole files (run_tests.sh drops ::node selectors),
-        # and a skip here is a coverage hole, not a pass: fail on any. Slice 1 only.
+        # the only job that installs it. A skip here is a coverage hole, not a pass.
         if: matrix.slice == 1
         run: |
-          set -o pipefail
-          log="$RUNNER_TEMP/messaging-gateway.log"
-          scripts/run_tests.sh -rs \
-            tests/gateway/test_session_terminal_cwd_restart.py \
-            tests/gateway/test_native_role_reauthorization.py \
-            tests/gateway/test_native_telegram_startup_recovery.py \
-            tests/gateway/test_native_pause_notice.py \
-            tests/gateway/test_reset_paused_queue_notice.py \
-            tests/gateway/test_native_reply_crash_recovery.py | tee "$log"
-          summary=$(grep '^=== Summary:' "$log")
-          case "$summary" in
-            *skipped*) echo "::error::messaging-gated gateway cases skipped: $summary"; exit 1 ;;
-          esac
+          files=(
+            tests/gateway/test_session_terminal_cwd_restart.py
+            tests/gateway/test_native_role_reauthorization.py
+            tests/gateway/test_native_telegram_startup_recovery.py
+            tests/gateway/test_native_pause_notice.py
+            tests/gateway/test_reset_paused_queue_notice.py
+            tests/gateway/test_native_reply_crash_recovery.py
+          )
+          printf '%s\n' "${files[@]}" > "$RUNNER_TEMP/messaging-files.txt"
+          scripts/run_tests.sh -rs --fail-on-skip "${files[@]}"
         env:
+          HERMES_TEST_QUARANTINE_MODE: exclude
+          HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-e2e-messaging.xml
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""
@@ -308,6 +307,21 @@ jobs:
           HERMES_TEST_QUARANTINE_MODE: exclude
           HERMES_TEST_JUNIT_XML: ${{ runner.temp }}/pytest-junit-e2e-${{ matrix.slice }}.xml
           HERMES_E2E_REQUIRE_TUI: "1"
+          OPENROUTER_API_KEY: ""
+          OPENAI_API_KEY: ""
+          NOUS_API_KEY: ""
+
+      - name: Run quarantined messaging cases (non-blocking)
+        if: ${{ !cancelled() && matrix.slice == 1 && (steps.messaging-tests.outcome == 'success' || steps.messaging-tests.outcome == 'failure') }}
+        continue-on-error: true
+        timeout-minutes: 15
+        run: |
+          list="$RUNNER_TEMP/messaging-files.txt"
+          if python3 scripts/ci/test_quarantine.py has-entries --suite python --files-from "$list" >/dev/null; then
+            scripts/run_tests.sh --files-from "$list" --quarantine-mode only --file-retries 0 \
+              --junit-xml "$RUNNER_TEMP/pytest-junit-e2e-messaging-quarantine.xml"
+          fi
+        env:
           OPENROUTER_API_KEY: ""
           OPENAI_API_KEY: ""
           NOUS_API_KEY: ""

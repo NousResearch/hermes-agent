@@ -1,9 +1,9 @@
 """Which phrase wakes which agent (the sherpa engine's open-vocabulary routing).
 
-Every wake read here goes through ONE reader, :func:`read_wake_agent`: a profile's LOADED config
-(defaults + its file + the managed overlay, ``${VAR}`` expanded, read in that profile's scope), with
-"set by the agent" decided from the keys its own layer (its config file or the managed overlay)
-actually writes, and on/off decided by one truthiness rule (:func:`_wake_on`).
+Every wake read here goes through ONE reader, :func:`read_wake_agent`: a profile's own config layer
+as ``load_user_config_effective`` reads it (its file + the managed overlay, ``${VAR}`` expanded in
+that profile's scope, no defaults merged, so "set by the agent" is key presence in the same read),
+with on/off decided by one truthiness rule (:func:`_wake_on`).
 """
 
 from __future__ import annotations
@@ -69,43 +69,31 @@ def active_profile_name() -> str:
     return "default"
 
 
-def _loaded_wake_section(home: Path) -> dict[str, Any]:
-    """``wake_word`` from *home*'s loaded config, read in its profile scope (the current one needs no
-    binding)."""
-    from hermes_cli.config import load_config_readonly
+def _own_wake_layer(home: Path) -> dict[str, Any]:
+    """``wake_word`` as *home*'s own layer sets it: its config file plus the managed overlay,
+    ``${VAR}`` expanded, no defaults merged (a key the agent never set is absent). Read in its
+    profile scope, so a ``${VAR}`` expands from that agent's ``.env``."""
+    from hermes_cli.config_effective import load_user_config_effective
     from hermes_constants import get_hermes_home
+    path = home / "config.yaml"
     if home.resolve() == get_hermes_home().resolve():
-        section = load_config_readonly().get("wake_word")
+        section = load_user_config_effective(path, backup=False).get("wake_word")
     else:
         from agent.runtime_scope import bind_profile_scope
         with bind_profile_scope(home, hydrate_secrets=False):
-            section = load_config_readonly().get("wake_word")
+            section = load_user_config_effective(path, backup=False).get("wake_word")
     return dict(section) if isinstance(section, dict) else {}
-
-
-def _own_layer_keys(home: Path) -> set[str]:
-    """The ``wake_word`` keys *home*'s own layers write: its config file and the managed overlay.
-    Only WHICH keys are set is taken from them; every value comes from the loaded config."""
-    from hermes_cli import managed_scope
-    from hermes_cli.config import read_user_config_raw
-    keys: set[str] = set()
-    for layer in (read_user_config_raw(home / "config.yaml"), managed_scope.load_managed_config()):
-        section = (layer or {}).get("wake_word") if isinstance(layer, dict) else None
-        if isinstance(section, dict):
-            keys.update(section)
-    return keys
 
 
 def read_wake_agent(name: str, home: Path) -> WakeAgent | None:
     """The reader every wake read goes through. ``None`` when the profile cannot be read."""
     try:
-        loaded = _loaded_wake_section(home)
-        own = _own_layer_keys(home)
+        own = _own_wake_layer(home)
     except Exception:  # health: allow BLE001 -- an unreadable or refused profile is not enrolled
         logger.debug("wake word: profile %s at %s not readable", name, home, exc_info=True)
         return None
-    phrase = str(loaded.get("phrase") or "").strip() if "phrase" in own else ""
-    enabled = _wake_on(loaded.get("enabled"))
+    phrase = str(own.get("phrase") or "").strip()
+    enabled = _wake_on(own.get("enabled"))  # unset is off, as in the config defaults
     return WakeAgent(name=name, phrase=phrase or _default_phrase(name), enabled=enabled,
                      opted_out="enabled" in own and not enabled)
 

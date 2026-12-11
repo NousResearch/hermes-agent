@@ -90,14 +90,14 @@ class FileLedgerStateMachine(RuleBasedStateMachine):
             assert verdict is not None and verdict[0] in (Refusal.PARTIAL, Refusal.SIBLING_WROTE)
             return
 
-        # Matching complete view: if a sibling wrote AFTER our read, decide refuses;
-        # otherwise write succeeds and establishes a fresh baseline.
-        if verdict is None:
-            new_v = self._fresh_ver()
-            self.disk[path] = new_v
-            self.ledger.wrote(task, path, new_v)
-            self.views[(task, path)] = (new_v, True, False)
-            self.last_writer[path] = task
+        # Matching complete view: every modeled write makes a fresh version, so a sibling write
+        # after our read already failed the version check above. This read is current: allowed.
+        assert verdict is None, verdict
+        new_v = self._fresh_ver()
+        self.disk[path] = new_v
+        self.ledger.wrote(task, path, new_v)
+        self.views[(task, path)] = (new_v, True, False)
+        self.last_writer[path] = task
 
     @rule(task=tasks, path=paths)
     def patch_file(self, task: str, path: str) -> None:
@@ -135,6 +135,21 @@ class FileLedgerStateMachine(RuleBasedStateMachine):
 
 TestFileLedgerMachine = FileLedgerStateMachine.TestCase
 TestFileLedgerMachine.settings = settings(max_examples=40, stateful_step_count=25)
+
+
+def test_ledger_machine_rereading_after_a_sibling_write_restores_authority():
+    """Pinned machine run: a sibling write voids our view, and a complete reread after it makes the read
+    current again, so the next whole-file write is allowed (the derandomized examples need not draw this)."""
+    machine = FileLedgerStateMachine()
+    machine.read("t1", "/w/a.py", True)
+    machine.read("t2", "/w/a.py", True)
+    machine.write_whole("t1", "/w/a.py")
+    machine.write_whole("t2", "/w/a.py")  # sibling wrote after t2's read: refused
+    assert machine.last_writer["/w/a.py"] == "t1"
+    machine.read("t2", "/w/a.py", True)
+    machine.write_whole("t2", "/w/a.py")  # reread after the sibling write: allowed
+    assert machine.last_writer["/w/a.py"] == "t2"
+    machine.locks_never_leak()
 
 
 def test_pure_ledger_decisions_need_no_disk_and_no_clock():
@@ -251,6 +266,16 @@ def test_forget_task_clears_writer_claims_and_known_reads():
     verdict = ledger.decide("t2", "/x", Version("v1"), whole_file=True, scope="s1")
     assert verdict is None
 
+    # Task cleanup (clear_file_ops_cache) runs outside any hosted scope and calls forget_task with no
+    # scope: that must still drop the task's hosted views and writer claims in every scope.
+    ledger.saw("t3", "/y", Version("v1"), complete=True, scope="s2")
+    ledger.wrote("t3", "/x", Version("v3"), scope="s1")
+    ledger.saw("t2", "/x", Version("v3"), complete=True, scope="s1")
+    assert ledger.known_reads("t3", scope="s1") == ["/x"] and ledger.known_reads("t3", scope="s2") == ["/y"]
+    ledger.forget_task("t3")
+    assert ledger.known_reads("t3", scope="s1") == [] and ledger.known_reads("t3", scope="s2") == []
+    assert ledger.writes_since("t2", now, ["/x"], scope="s1") == {}
+
 
 def test_end_to_end_staleness_and_full_baseline_lifecycle(tmp_path, monkeypatch):
     _bind_local(monkeypatch, tmp_path)
@@ -280,8 +305,12 @@ def test_end_to_end_staleness_and_full_baseline_lifecycle(tmp_path, monkeypatch)
     os.utime(target, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
 
     r_stale = _j(write_file_tool(str(target), "a = 0\n", task_id="t1"))
-    assert r_stale.get("error")
+    assert r_stale.get("stale_write_blocked") is True and "modified since" in r_stale["error"], r_stale
     assert target.read_text() == "a = 2\nb = 20\nc = 99\n"
+    # patch still applies (keeping the external edit) and says the read went stale.
+    r_warn = _j(patch_tool(path=str(target), old_string="a = 2", new_string="a = 3", task_id="t1"))
+    assert not r_warn.get("error") and "modified since" in r_warn.get("_warning", ""), r_warn
+    assert target.read_text() == "a = 3\nb = 20\nc = 99\n"
 
     # Sibling task writing voids t1's baseline.
     assert not _j(read_file_tool(str(target), task_id="t1")).get("error")

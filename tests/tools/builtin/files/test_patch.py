@@ -5,7 +5,7 @@ import os
 from unittest.mock import patch
 
 import pytest
-from hypothesis import assume, given, settings
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 from terminal_backends.local import LocalEnvironment
@@ -39,21 +39,35 @@ def _make_v4a_update(path: str, old_lines: list[str], new_lines: list[str]) -> s
     return "\n".join(body) + "\n"
 
 
+def _anchored_line(alphabet: str, anchors: str) -> st.SearchStrategy[str]:
+    """A line holding at least one ``anchors`` character, anywhere in it."""
+    return st.builds(lambda head, anchor, tail: head + anchor + tail,
+                     st.text(alphabet=alphabet, max_size=9), st.sampled_from(anchors), st.text(alphabet=alphabet, max_size=9))
+
+
+# Only hunks the matcher can place: the matcher (correctly) refuses a whitespace-only or ambiguous old
+# block. Every removed line carries a letter from g-l, which no prefix, suffix or added line contains,
+# so the old block is never blank and occurs exactly once (any other occurrence would have to put
+# those letters at shifted offsets inside the block itself). Digits still overlap across regions.
+V4A_PREFIX = st.lists(st.text(alphabet="abcdef012345 ", min_size=1, max_size=20), min_size=1, max_size=4)
+V4A_OLD_MID = st.lists(_anchored_line("ghijkl6789 ", "ghijkl"), min_size=1, max_size=3)
+V4A_NEW_MID = st.lists(st.text(alphabet="mnopqr0123 ", min_size=1, max_size=20), min_size=1, max_size=3)
+V4A_SUFFIX = st.lists(st.text(alphabet="stuvwx4567 ", min_size=1, max_size=20), min_size=1, max_size=4)
+
+
 @settings(max_examples=8)
-@given(
-    prefix=st.lists(st.text(alphabet="abcdef012345 ", min_size=1, max_size=20), min_size=1, max_size=4),
-    old_mid=st.lists(st.text(alphabet="ghijkl6789 ", min_size=1, max_size=20), min_size=1, max_size=3),
-    new_mid=st.lists(st.text(alphabet="mnopqr0123 ", min_size=1, max_size=20), min_size=1, max_size=3),
-    suffix=st.lists(st.text(alphabet="stuvwx4567 ", min_size=1, max_size=20), min_size=1, max_size=4),
-)
+@given(prefix=V4A_PREFIX, old_mid=V4A_OLD_MID, new_mid=V4A_NEW_MID, suffix=V4A_SUFFIX)
+# Bear's filtered-out counterexamples, made placeable: digit overlap with both neighbours, a removed
+# line that is mostly whitespace, and a whitespace-only added line.
+@example(prefix=["a"], old_mid=["6g"], new_mid=["m"], suffix=["66"])
+@example(prefix=["a 6"], old_mid=["6 h"], new_mid=["m"], suffix=["s"])
+@example(prefix=["a"], old_mid=[" i "], new_mid=[" "], suffix=["s"])
 def test_v4a_generate_parse_apply_roundtrip(tmp_path_factory, prefix, old_mid, new_mid, suffix):
-    # Ensure distinct middle so the hunk matches uniquely.
-    assume(old_mid != new_mid)
-    assume(not any(ln in prefix or ln in suffix for ln in old_mid))
     root = tmp_path_factory.mktemp("v4a")
     target = root / "doc.txt"
     original = "\n".join(prefix + old_mid + suffix) + "\n"
     expected = "\n".join(prefix + new_mid + suffix) + "\n"
+    assert original.count("\n".join(old_mid)) == 1  # the generator's own premise
     target.write_text(original, encoding="utf-8")
 
     patch_text = _make_v4a_update(str(target), old_mid, new_mid)
@@ -160,6 +174,7 @@ def test_v4a_atomicity_delete_add_move_bom_and_lsp_propagation(tmp_path):
     assert err is None
     r_rec = apply_v4a_operations(ops_list, fops)
     assert r_rec.success is True and a.read_text() == "fresh"
+    assert "-one" in r_rec.diff and "/dev/null" in r_rec.diff, r_rec.diff
 
     # Move then update destination succeeds; moving onto existing file fails atomically.
     moved = tmp_path / "moved.txt"
@@ -217,6 +232,23 @@ def test_v4a_atomicity_delete_add_move_bom_and_lsp_propagation(tmp_path):
     assert r_lsp.lsp_diagnostics and "diag-c" in r_lsp.lsp_diagnostics and "diag-d" in r_lsp.lsp_diagnostics
 
 
+@pytest.mark.platforms("posix")
+def test_v4a_dangling_symlink_destination_is_occupied(tmp_path):
+    """`[ -e ]` follows the link, so a dangling one read as an absent path: without the `[ -L ]` check
+    Add would create the link's target and Move would replace the link. The entry is there."""
+    fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
+    link = tmp_path / "link.txt"
+    link.symlink_to(tmp_path / "gone.txt")
+    src = tmp_path / "src.txt"
+    src.write_bytes(b"SOURCE\n")
+    for body in (f"*** Add File: {link}\n+X\n", f"*** Move File: {src} -> {link}\n"):
+        ops_list, err = parse_v4a_patch(f"*** Begin Patch\n{body}*** End Patch\n")
+        assert err is None
+        assert apply_v4a_operations(ops_list, fops).success is False, body
+        assert link.is_symlink() and os.readlink(link) == str(tmp_path / "gone.txt")
+        assert not (tmp_path / "gone.txt").exists() and src.read_bytes() == b"SOURCE\n"
+
+
 def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     fops = ShellFileOperations(LocalEnvironment(cwd=str(tmp_path)), cwd=str(tmp_path))
     f = tmp_path / "idem.py"
@@ -227,15 +259,35 @@ def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     assert r_same.success is True
     assert fops.patch_replace(str(f), "absent", "absent").success is False
 
-    # Replaying an already-landed replace or V4A patch succeeds idempotently.
+    # Replaying an already-landed replace or V4A patch is a no-op success: old and new text are disjoint,
+    # so the replay cannot be a second real apply, and the bytes are unchanged by it.
     assert fops.patch_replace(str(f), "alpha = ONE", "alpha = HUNDRED").success is True
+    landed = f.read_bytes()
     replay = fops.patch_replace(str(f), "alpha = ONE", "alpha = HUNDRED")
-    assert replay.success is True and f.read_text().startswith("alpha = HUNDRED\n")
+    assert replay.success is True and replay.no_change is True and "already applied" in (replay.note or "")
+    assert f.read_bytes() == landed == b"alpha = HUNDRED\nbeta = TWO\ngamma = THREE\n"
 
-    v4a = _make_v4a_update(str(f), ["beta = TWO"], ["beta = TWO_HUNDRED"])
+    v4a = _make_v4a_update(str(f), ["beta = TWO"], ["beta_renamed = 2"])
     ops_list, _ = parse_v4a_patch(v4a)
     assert apply_v4a_operations(ops_list, fops).success is True
-    assert apply_v4a_operations(ops_list, fops).success is True
+    landed = f.read_bytes()
+    assert landed == b"alpha = HUNDRED\nbeta_renamed = 2\ngamma = THREE\n"
+    replay_v4a = apply_v4a_operations(ops_list, fops)
+    assert replay_v4a.success is True, replay_v4a.error
+    assert f.read_bytes() == landed
+
+    # In a multi-hunk patch the already-landed hunk is skipped and the live hunk still applies.
+    multi = (
+        "*** Begin Patch\n"
+        f"*** Update File: {f}\n"
+        "@@ alpha @@\n-alpha = ONE\n+alpha = HUNDRED\n"
+        "@@ gamma @@\n-gamma = THREE\n+gamma = THIRTY\n"
+        "*** End Patch\n"
+    )
+    ops_list, _ = parse_v4a_patch(multi)
+    r_multi = apply_v4a_operations(ops_list, fops)
+    assert r_multi.success is True, r_multi.error
+    assert f.read_bytes() == b"alpha = HUNDRED\nbeta_renamed = 2\ngamma = THIRTY\n"
 
     # Genuine mismatch still fails.
     assert fops.patch_replace(str(f), "nonexistent_block", "replacement_block").success is False
@@ -248,6 +300,29 @@ def test_already_applied_idempotency_and_similarity_boundary_notes(tmp_path):
     )
     r_exact = fops.patch_replace(str(sim), "tax = subtotal * 0.08", "tax = subtotal * 0.09")
     assert r_exact.success is True and not r_exact.note
+
+    func = "def total(x):\n    y = x + 1\n    return y\n"
+    approx_old = "def total(x):\n    y = x + 2\n    return y"  # one wrong line: only block_anchor places it
+    assert fuzzy_find_and_replace(func, approx_old, "pass", False)[2] == "block_anchor"
+    anchor = tmp_path / "anchor.txt"
+    anchor.write_text(func, encoding="utf-8")
+    r_approx = fops.patch_replace(str(anchor), approx_old, "def total(x):\n    return x + 1")
+    assert r_approx.success is True and "block_anchor" in (r_approx.note or ""), r_approx.note
+
+    # V4A: the note names the file that matched approximately, and not the one that matched exactly.
+    approx, exact = tmp_path / "approx.py", tmp_path / "exact.py"
+    approx.write_text(func, encoding="utf-8")
+    exact.write_text("a = 1\nb = 2\n", encoding="utf-8")
+    v4a_mixed = "\n".join([
+        "*** Begin Patch",
+        f"*** Update File: {approx}", "@@ @@",
+        " def total(x):", "-    y = x + 2", "-    return y", "+    return x + 1",
+        f"*** Update File: {exact}", "@@ @@",
+        "-a = 1", "+a = 5",
+        "*** End Patch"])
+    r_mixed = fops.patch_v4a(v4a_mixed)
+    assert r_mixed.success is True, r_mixed.error
+    assert "block_anchor" in (r_mixed.note or "") and str(approx) in r_mixed.note and str(exact) not in r_mixed.note
 
 
 def test_patch_shape_gate_v4a_layer_and_sensitive_header_blocking(tmp_path, monkeypatch):

@@ -488,36 +488,29 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
         return None
 
 
-def _remaining_download_time(deadline: float) -> float:
-    remaining = deadline - time.monotonic()
-    if remaining <= 0:
-        raise TimeoutError("live catalog download timed out")
-    return remaining
+async def _download_live_catalog(httpx: Any) -> bytes:
+    """Fetch the bounded body, following HTTPS redirects only onto the catalog hosts."""
+    import asyncio
 
-
-def _download_live_catalog(httpx: Any) -> bytes:
-    """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
-    over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
     url = LIVE_CATALOG_URL
-    # HTTPX's read timeout restarts whenever bytes arrive. Share one budget across all hops.
-    deadline = time.monotonic() + _TOTAL_DOWNLOAD_TIMEOUT
-    for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        timeout = min(_REQUEST_TIMEOUT, _remaining_download_time(deadline))
-        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
-                          follow_redirects=False) as resp:
-            if resp.next_request is not None:
-                target = resp.next_request.url
-                if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
-                    raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
-                url = str(target)
-                continue
-            resp.raise_for_status()
-            _remaining_download_time(deadline)
-            return _read_capped(resp, deadline)
+    # HTTPX resets its read timeout on each socket read, even inside a single response header.
+    async with asyncio.timeout(_TOTAL_DOWNLOAD_TIMEOUT), httpx.AsyncClient(
+        headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT, follow_redirects=False,
+    ) as client:
+        for _hop in range(_MAX_LIVE_REDIRECTS + 1):
+            async with client.stream("GET", url) as resp:
+                if resp.next_request is not None:
+                    target = resp.next_request.url
+                    if target.scheme != "https" or target.host not in _LIVE_CATALOG_HOSTS:
+                        raise ValueError(f"live catalog redirected off the catalog hosts: {target}")
+                    url = str(target)
+                    continue
+                resp.raise_for_status()
+                return await _read_capped(resp)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any, deadline: float) -> bytes:
+async def _read_capped(resp: Any) -> bytes:
     """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
 
     httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
@@ -532,8 +525,7 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
     inflate = zlib.decompressobj(16 + zlib.MAX_WBITS) if encoding == "gzip" else None
     body = bytearray()
     raw_len = 0
-    for chunk in resp.iter_raw():
-        _remaining_download_time(deadline)
+    async for chunk in resp.aiter_raw():
         raw_len += len(chunk)
         if inflate is None:
             body += chunk
@@ -542,7 +534,6 @@ def _read_capped(resp: Any, deadline: float) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
-    _remaining_download_time(deadline)
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)
@@ -568,9 +559,10 @@ def fetch_live_catalog(*, force: bool = False) -> Optional[dict[str, Any]]:
     try:
         import httpx
         from hermes_constants import mkdir_under_hermes_home
+        from tools.context import run_async
         from utils import atomic_write_text
 
-        data = json.loads(_download_live_catalog(httpx))
+        data = json.loads(run_async(_download_live_catalog(httpx)))
         if not isinstance(data, dict) or not isinstance(data.get("entries"), list):
             raise ValueError("unexpected live catalog payload")
         mkdir_under_hermes_home(cache.parent)

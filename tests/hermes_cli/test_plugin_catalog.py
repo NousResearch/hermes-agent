@@ -120,13 +120,12 @@ def test_live_catalog_falls_back_to_in_tree_and_unions_removals(tmp_path, monkey
     import httpx
 
     requests = []
-    stream = httpx.stream
 
-    def record_stream(*args, **kwargs):
-        requests.append(args)
-        return stream(*args, **kwargs)
+    def unreachable(request):
+        requests.append(request.url)
+        raise httpx.ConnectError("catalog unavailable", request=request)
 
-    monkeypatch.setattr(httpx, "stream", record_stream)
+    _serve_with(monkeypatch, unreachable)
     cache = tmp_path / "cache" / "plugin-catalog.json"
     monkeypatch.setattr(pc, "_live_cache_path", lambda: cache)
     monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "http://127.0.0.1:9/nope")  # unreachable
@@ -203,12 +202,12 @@ def _serve_with(monkeypatch, handler):
     runs on top, whichever httpx entry point the fetch uses."""
     import httpx
 
-    def handle(self, request):
+    async def handle(self, request):
         resp = handler(request)
         if resp.is_stream_consumed:  # an in-memory body; the network hands back an unread stream
             resp = httpx.Response(resp.status_code, headers=resp.headers, stream=resp.stream)
         return resp
-    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", handle)
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
     monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
 
 
@@ -380,8 +379,9 @@ def test_a_redirect_off_the_catalog_hosts_is_a_failed_fetch(tmp_path, monkeypatc
     assert "hijacked" not in {e.name for e in pc.load_catalog_live()}
 
 
-def test_the_docs_host_redirect_to_github_pages_is_followed(tmp_path, monkeypatch):
-    """The published doc really lives behind a 301 to GitHub Pages; that hop must keep working."""
+@pytest.mark.asyncio
+async def test_the_docs_host_redirect_to_github_pages_is_followed(tmp_path, monkeypatch):
+    """The docs redirect also works when a synchronous catalog lookup runs on the dashboard loop."""
     cache = _fresh_cache(tmp_path, monkeypatch, {"entries": [], "removed": []})
     cache.unlink()
     monkeypatch.setattr(pc, "LIVE_CATALOG_URL", "https://hermes-agent.nousresearch.com/docs/api/plugin-catalog.json")
@@ -398,7 +398,7 @@ def test_an_endless_body_stops_at_the_cap(tmp_path, monkeypatch):
     monkeypatch.setattr(pc, "_MAX_LIVE_BYTES", 64 * 1024)
     sent = []
 
-    def endless():
+    async def endless():
         while len(sent) < 10_000:  # 10 MB backstop so a buffering reader fails instead of hanging
             sent.append(1)
             yield b" " * 1024
@@ -408,37 +408,46 @@ def test_an_endless_body_stops_at_the_cap(tmp_path, monkeypatch):
     assert len(sent) <= 128
 
 
-def test_trickling_catalog_shares_deadline_with_redirect(tmp_path, monkeypatch):
-    import httpx
+@pytest.mark.parametrize("slow_headers", [True, False], ids=["redirect-headers", "redirect-then-body"])
+def test_trickling_catalog_falls_back_at_the_shared_deadline(tmp_path, monkeypatch, slow_headers):
+    import asyncio
+    import httpcore
 
     cached = {"entries": [_entry("cached")]}
     cache = _fresh_cache(tmp_path, monkeypatch, cached)
     stale = pc.time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 1
     os.utime(cache, (stale, stale))
-    elapsed = 0.0
-    monkeypatch.setattr(pc.time, "monotonic", lambda: elapsed)
-    requests = []
+    monkeypatch.setattr(pc, "_live_fetch_failed_until", 0.0)
+    elapsed = 0
+    monotonic = pc.time.monotonic
+    monkeypatch.setattr(pc.time, "monotonic", lambda: monotonic() + elapsed)
+    connections = []
 
-    def trickle():
-        nonlocal elapsed
-        for chunk in (b'{"entries":', b' ', b' ', b'[]}'):
-            elapsed += 4  # Each chunk arrives within the five-second read timeout.
-            yield chunk
-
-    def serve(request):
-        nonlocal elapsed
-        requests.append(request.url)
-        if str(request.url) == pc.LIVE_CATALOG_URL:
+    class Trickle(httpcore.AsyncMockStream):
+        async def read(self, max_bytes, timeout=None):
+            nonlocal elapsed
+            # Advance the loop clock by less than the idle timeout and suspend like a socket read.
             elapsed += 4
-            return httpx.Response(301, headers={"location": "https://nousresearch.github.io/catalog"})
-        return httpx.Response(200, content=trickle())
+            readable = asyncio.Event()
+            asyncio.get_running_loop().call_soon(readable.set)
+            await readable.wait()
+            return await super().read(max_bytes, timeout)
 
-    _serve_with(monkeypatch, serve)
+    async def connect(backend, host, port, **kwargs):
+        connections.append(host)
+        if len(connections) == 1:
+            redirect = b"HTTP/1.1 301 Moved Permanently\r\nLocation: https://nousresearch.github.io/catalog\r\n"
+            if slow_headers:
+                return Trickle([redirect, *[b"X-Slow: yes\r\n"] * 18, b"\r\n"])
+            return Trickle([redirect + b"\r\n"])
+        return Trickle([b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n", b'{"entries":', b" ", b"[]}"])
+
+    monkeypatch.setattr(httpcore.AnyIOBackend, "connect_tcp", connect)
     assert pc.fetch_live_catalog() == cached
-    assert elapsed == 16  # First chunk past the shared 15-second deadline.
+    assert elapsed == 16  # Interrupted in the fourth read, including time spent on the redirect.
     assert json.loads(cache.read_text()) == cached
     assert pc.fetch_live_catalog() == cached
-    assert len(requests) == 2  # The failure window suppresses another download.
+    assert len(connections) == (1 if slow_headers else 2)
 
 
 def test_a_gzip_bomb_is_refused_without_inflating_it(tmp_path, monkeypatch):
@@ -453,11 +462,11 @@ def test_a_gzip_bomb_is_refused_without_inflating_it(tmp_path, monkeypatch):
     monkeypatch.setattr(pc, "_MAX_LIVE_BYTES", 1024 * 1024)
     bomb = gzip.compress(b" " * (64 * 1024 * 1024))
 
-    class _Wire(httpx.SyncByteStream):  # an unread body, as the network hands it over
+    class _Wire(httpx.AsyncByteStream):  # an unread body, as the network hands it over
         def __init__(self, raw: bytes):
             self.raw = raw
 
-        def __iter__(self):
+        async def __aiter__(self):
             yield self.raw
 
     for encoding in ("gzip", "gzip, gzip"):
@@ -499,8 +508,8 @@ def test_an_endless_gzip_stream_that_inflates_to_nothing_stops_at_the_cap(tmp_pa
     monkeypatch.setattr(pc, "_MAX_LIVE_BYTES", 64 * 1024)
     sent = []
 
-    class _Wire(httpx.SyncByteStream):
-        def __iter__(self):
+    class _Wire(httpx.AsyncByteStream):
+        async def __aiter__(self):
             if tail:
                 yield gzip.compress(b"{}") + tail
             else:

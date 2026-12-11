@@ -443,12 +443,12 @@ class GatewayBusySessionMixin:
     async def _private_turn_may_start(self, session_key: Optional[str], owner: Any = None) -> bool:
         """A private-reply turn starts only once no durable active-turn marker stands for its session:
         an unclean restart would resume the session and answer that turn's input in the channel.
-        The marker is *owner*'s (an in-band opener's), else the one stored for the session (a fresh
-        turn holds the session lease, so it is a stale one whose own clear failed); it is cleared
-        here. False when the store raised on every clear attempt and the marker still stands: the
+        The marker is *owner*'s (an in-band opener's) when it holds one, else the one stored for the
+        session (the turn holds the session lease, so it is a stale one whose own clear failed); it is
+        cleared here. False when the store raised on every clear attempt and the marker still stands: the
         owner keeps its token for its own cleanup. A clear the store answers False (a newer turn
         owns the marker, or the entry is gone) does not hold the turn."""
-        if owner is None:
+        if not getattr(owner, "_gateway_active_turn_token", None):
             entry = self.session_store.lookup_by_session_key(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             owner = SimpleNamespace(_gateway_active_turn_session_key=session_key,
                                     _gateway_active_turn_token=getattr(entry, "active_turn_token", None))

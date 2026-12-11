@@ -1588,6 +1588,37 @@ class TestSlashInBandTurnRecovery:
         assert (running, merged[0]["queued_terminal_reply_private"]) == ([live_private], live_private)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("clear", ["cleared", "store-error"])
+    async def test_private_follow_up_after_an_unmarked_opener_clears_a_stale_marker_first(
+            self, adapter, monkeypatch, tmp_path, clear):
+        """The normal opener could not write its own marker while an earlier turn's is still stored:
+        a channel slash follow-up clears that marker before it runs in-band, and goes back to the
+        queue head when every clear write fails."""
+        from tests.gateway.test_active_turn_recovery import _close_store_handles, _make_db_store
+
+        wire = _SlashWire(adapter, monkeypatch)
+        follow_up = await _slash_turn_event(wire, adapter)
+        opener = wire.message("U1", "ordinary opener")  # its own mark write failed: it holds no token
+        store = _make_db_store(tmp_path)
+        runner_type, runner, ctx, entry = _in_band_runner(store, adapter, opener)
+        runner._run_agent = AsyncMock(return_value={"final_response": "done", "messages": []})
+        try:
+            assert store.mark_turn_active(entry.session_key)  # left by an earlier turn whose clear failed
+            if clear == "store-error":
+                failed = AsyncMock(side_effect=OSError("clear write failed"))
+                monkeypatch.setattr(runner.async_session_store, "clear_turn_active", failed)
+            await runner_type._run_agent_queued_followup(
+                runner, ctx, adapter, follow_up.text, follow_up, "first", {"interrupted": True, "messages": []}, None)
+            stored = store.lookup_by_session_key(entry.session_key).active_turn_token
+        finally:
+            _close_store_handles(store)
+        if clear == "store-error":
+            assert (runner._run_agent.await_count, bool(stored)) == (0, True)
+            assert adapter._pending_messages.get(entry.session_key) is follow_up
+        else:
+            assert (runner._run_agent.await_count, stored) == (1, None)
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("clear", ["store-error", "newer-owner"])
     async def test_private_follow_up_waits_while_the_opener_marker_may_stand(
             self, adapter, monkeypatch, tmp_path, clear):

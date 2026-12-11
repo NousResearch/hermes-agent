@@ -111,7 +111,8 @@ export interface IngestBackendSkinOptions {
   /** Owning profile for this skin (falls back to `skin.profile`, then `'default'`). */
   profile?: string | null
   /** From the connection on screen (default true): only its skins are kept per profile and
-   *  fill `$backendProfileSkins`; another connection's skin registers its palette, never its CSS. */
+   *  fill `$backendProfileSkins`; another connection's skin registers its palette (never its CSS)
+   *  only under a name nothing has registered yet. */
   activeConnection?: boolean
   /** Belongs to a profile of the active connection other than the one on screen: kept for that
    *  profile and published into the name-keyed stores when it becomes active (default false). */
@@ -184,17 +185,18 @@ function publishSkin(name: string, theme: DesktopTheme | null, customCSS: string
   }
 }
 
-/** Another connection's converted theme without its stylesheet: the name keeps whatever CSS the
- *  active connection registered for it. */
+/** Another connection's converted theme without its stylesheet, or nothing once the name is
+ *  registered: the name-keyed store (and its localStorage cache) holds one palette per skin name,
+ *  and only the active connection may replace it. Another gateway's same-named `neon.yaml` still
+ *  makes `neon` listable while no one else holds it, but never repaints the active profile's. */
 function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | null {
-  if (!theme) {
+  if (!theme || name in $backendThemes.get()) {
     return null
   }
 
   const { customCSS: _remote, ...palette } = theme
-  const activeCSS = $backendThemes.get()[name]?.customCSS
 
-  return activeCSS ? { ...palette, customCSS: activeCSS } : palette
+  return palette
 }
 
 function rememberProfileSkin(profileKey: string, name: string, skin: HermesSkin): void {

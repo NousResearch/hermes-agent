@@ -244,4 +244,31 @@ describe('ingestBackendSkin', () => {
     ingestBackendSkin(skinWithCSS('neon', '.remote { color: red; }'), { apply: false, activeConnection: false })
     expect($backendThemes.get().neon?.customCSS).toBe('.active { color: gold; }')
   })
+
+  it("never replaces the active connection's palette with another connection's same-named skin", () => {
+    const white = { name: 'neon', colors: { background: '#ffffff', ui_accent: '#ff33aa', banner_text: '#eeeeee' } }
+
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default' })
+    const activePalette = $backendThemes.get().neon?.colors
+    ingestBackendSkin(white, { apply: false, profile: 'default', activeConnection: false })
+
+    expect($backendThemes.get().neon?.colors).toEqual(activePalette)
+    expect(JSON.parse(window.localStorage.getItem('hermes-desktop-backend-themes-v1') ?? '{}').neon.colors).toEqual(
+      activePalette
+    )
+  })
+
+  it("keeps a cached palette through a relaunch where another connection's ready lands first", async () => {
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default' })
+    const cached = $backendThemes.get().neon?.colors
+
+    vi.resetModules()
+    const fresh = await import('./backend-sync')
+    fresh.ingestBackendSkin(
+      { name: 'neon', colors: { background: '#ffffff', ui_accent: '#00ff00', banner_text: '#000000' } },
+      { apply: false, profile: 'default', activeConnection: false }
+    )
+
+    expect(fresh.$backendThemes.get().neon?.colors).toEqual(cached)
+  })
 })

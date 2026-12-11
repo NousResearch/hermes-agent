@@ -1826,6 +1826,27 @@ def test_gui_successful_pack_swaps_new_app_into_release(tmp_path, monkeypatch):
     assert not list((desktop_dir / "release").glob("*.previous"))
 
 
+@pytest.mark.parametrize("force_build", [False, True])
+def test_gui_force_build_reinstalls_over_a_matching_dependency_receipt(tmp_path, monkeypatch, force_build):
+    """The receipt checks package manifests only, so --force-build (the repair staging names for a
+    get-windows without its macOS helper) must install over it; a plain build may reuse it."""
+    root = _make_desktop_tree(tmp_path)
+    monkeypatch.setattr(cli_main, "PROJECT_ROOT", root)
+    _make_packaged_executable(root, monkeypatch)
+
+    patches = _gui_build_patches(root, _pack_into_staging(root, content="new build"))
+    mocks = [p.start() for p in patches]
+    try:
+        cli_main.cmd_gui(_ns(build_only=True, force_build=force_build))
+    finally:
+        for p in patches:
+            p.stop()
+
+    prepare = next(m for p, m in zip(patches, mocks) if p.attribute == "prepare_source_dependencies")
+    prepare.assert_called_once()
+    assert prepare.call_args.kwargs["reinstall"] is force_build
+
+
 def test_gui_zero_exit_pack_without_artifact_keeps_previous_app(tmp_path, monkeypatch, capsys):
     root = _make_desktop_tree(tmp_path)
     desktop_dir = root / "apps" / "desktop"

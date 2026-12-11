@@ -143,31 +143,33 @@ test('desktop compiler consumes explicit immutable inputs, replaces variants, an
   expect(files(input.source).some(([name]) => name.includes('.vite') || name.endsWith('tsbuildinfo'))).toBe(false)
 }, 60000)
 
-// validateNativeTree checks get-windows only for darwin; run that branch on every host by giving the
-// fixture's host node-pty bindings a Mach-O header.
-function asDarwin(input) {
+// validateNativeTree checks get-windows per target platform; run each branch on every host by giving
+// the fixture's host node-pty bindings that platform's header (Mach-O, ELF).
+const BINARY_HEADERS = { darwin: [0xcf, 0xfa, 0xed, 0xfe], linux: [0x7f, 0x45, 0x4c, 0x46] }
+function asPlatform(input, platform) {
   const pty = join(input.nativeDeps, 'node-pty')
   for (const name of readdirSync(pty, { recursive: true }).filter(name => String(name).endsWith('.node'))) {
-    writeFileSync(join(pty, name), Buffer.from([0xcf, 0xfa, 0xed, 0xfe, 0, 0, 0, 0]))
+    writeFileSync(join(pty, name), Buffer.from([...BINARY_HEADERS[platform], 0, 0, 0, 0]))
   }
-  return { ...input, platform: 'darwin' }
+  return { ...input, platform }
 }
 
-test('desktop compiler ships a native tree without get-windows, as stage-native-deps degrades it', async () => {
-  // An interrupted install can leave get-windows absent (#90829), as pnpm's name-based skip of
-  // the optional declaration did (#149861); staging then leaves it out and the app ships
-  // without read_window_below instead of failing the build.
+test.each([
+  ['darwin', /missing its macOS helper/],
+  ['linux', /Missing prepared get-windows/],
+])('desktop compiler refuses a %s native tree without get-windows', async (platform, error) => {
+  // get-windows is a regular dependency on macOS and Linux: an absent package is a broken install,
+  // and a bundle without it would lose read_window_below silently (#149861). A tree passed with
+  // --native-deps never ran staging's own check.
   const { buildDesktop } = await import('../scripts/build/desktop.mjs')
-  const input = asDarwin(fixture())
+  const input = asPlatform(fixture(), platform)
   rmSync(join(input.nativeDeps, 'get-windows'), { recursive: true, force: true })
-  await buildDesktop(input)
-  expect(existsSync(join(input.out, 'electron-main.mjs'))).toBe(true)
-  expect(existsSync(join(input.out, 'node_modules/get-windows'))).toBe(false)
+  await expect(buildDesktop(input)).rejects.toThrow(error)
 }, 60000)
 
 test('desktop compiler refuses a staged get-windows without its macOS helper', async () => {
   const { buildDesktop } = await import('../scripts/build/desktop.mjs')
-  const input = asDarwin(fixture())
+  const input = asPlatform(fixture(), 'darwin')
   rmSync(join(input.nativeDeps, 'get-windows'), { recursive: true, force: true })
   put(join(input.nativeDeps, 'get-windows/package.json'), '{"name":"get-windows"}')
   await expect(buildDesktop(input)).rejects.toThrow(/missing its macOS helper/)

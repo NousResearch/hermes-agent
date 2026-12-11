@@ -45,12 +45,13 @@ import { isMain } from "./utils.mjs"
 const BUILD_CRITICAL_PACKAGES = ["vite", "katex", "electron", "electron-builder"]
 export { BUILD_CRITICAL_PACKAGES }
 
-// Declared packages the build degrades without instead of failing.
+// Declared packages this check leaves to stage-native-deps.
 // `get-windows` is a regular dependency only so pnpm does not skip it by name
-// (pnpm-workspace.yaml allowBuilds); an interrupted install can still leave it
-// half-extracted (#90829), and stage-native-deps then ships without
-// read_window_below and prints the repair hint. Requiring it here would fail
-// the source build on the case staging exists to survive.
+// (pnpm-workspace.yaml allowBuilds); an interrupted Windows install can still
+// leave it half-extracted (#90829). Staging then ships without
+// read_window_below on win32 and fails elsewhere, printing the repair hint
+// either way. Requiring it here would fail the win32 source build on the case
+// staging exists to survive.
 const SOFT_PACKAGES = new Set(["get-windows"])
 
 // Resolve the way Node's own lookup does — walk `node_modules` upward — rather

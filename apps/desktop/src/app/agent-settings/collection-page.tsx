@@ -687,7 +687,9 @@ export function PluginsCollection({ owner }: { owner: AgentRouteOwner }) {
           continue
         }
 
-        await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile)
+        await toggleAgentPlugin(request, row.key ?? row.name, enabled, copy.saveFailed, owner.profile, {
+          throwOnError: true
+        })
       }
     } finally {
       // The store patches each successful toggle itself; the reload settles the ones that failed.

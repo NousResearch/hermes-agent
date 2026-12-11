@@ -24,9 +24,9 @@ export const CORE_HTML_REPORT_DIR = '../../playwright-report/core'
  *    silently changing the gate.
  */
 export function resolveCoreRetries(env: NodeJS.ProcessEnv = process.env): 0 | 1 {
-  const raw = env.HERMES_E2E_CORE_RETRIES?.trim()
+  const raw = env.HERMES_E2E_CORE_RETRIES
 
-  if (raw !== undefined && raw !== '') {
+  if (raw !== undefined) {
     if (raw === '0') {
       return 0
     }

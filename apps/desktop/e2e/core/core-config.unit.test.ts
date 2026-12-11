@@ -76,7 +76,9 @@ describe('resolveCoreRetries', () => {
     ).toBe(0)
   })
 
-  it.each(['2', '-1', 'true', 'yes', 'abc'])('rejects invalid HERMES_E2E_CORE_RETRIES=%j', raw => {
+  // An empty value (a workflow expression that rendered nothing) or a padded one is a
+  // misconfiguration too, not "unset": it must not fall back to event detection.
+  it.each(['2', '-1', 'true', 'yes', 'abc', '', ' ', ' 1 '])('rejects invalid HERMES_E2E_CORE_RETRIES=%j', raw => {
     expect(() => resolveCoreRetries({ CI: 'true', HERMES_E2E_CORE_RETRIES: raw })).toThrow(RangeError)
   })
 })

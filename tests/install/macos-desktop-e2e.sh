@@ -112,6 +112,7 @@ source "$ASSETS/source-update-command.sh"
 source "$(dirname "$0")/e2e-assets/installer-common.sh"
 # shellcheck source=e2e-assets/source-build-env.sh
 source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
 log_group() {
   printf '::group::%s\n' "$1"
   cat "$2"

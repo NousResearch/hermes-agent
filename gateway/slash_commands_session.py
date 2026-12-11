@@ -923,37 +923,35 @@ class GatewaySessionCommandsMixin:
                 return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
             if result.status != "compressed":
                 return ManualCompressionOutcome("\n".join(render_compress_result(result)), "noop")
+            reply_text = "\n".join(_manual_compression_reply_lines(
+                result.summary, tmp_agent.context_compressor, request.focus_topic))
+            if not result.committed:
+                status = "failed" if (result.summary or {}).get("aborted") else "noop"
+                return ManualCompressionOutcome(reply_text, status)
             compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
             adopted = await self._persist_manual_compression(
                 tmp_agent, session_entry, source, result.after_messages,
                 touch_activity=compaction_persists_session_activity(tmp_agent, trigger))
             if not adopted:
-                return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
+                return ManualCompressionOutcome(reply_text, "noop")
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
-            compressor = tmp_agent.context_compressor
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
             # pre-compaction context until told, since no turn of its own publishes usage.
-            if result.committed:
-                tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
-                                                       tmp_agent, result.after_messages, session_agent)
-            summary = result.summary
+            tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
+                                                   tmp_agent, result.after_messages, session_agent)
             after_count = len([m for m in result.after_messages if m.get("role") in {"user", "assistant", "tool"}])
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
-                self._evict_cached_agent(session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+                self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files  # ty: ignore[missing-attribute]
             # else a /resume or /new took the key mid-summary: the cached agent is the new session's
             if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
                 tell_viewers()
             # Off-loop + bounded: teardown can block on subprocess/network/SQLite.
             await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                                                          session_key=session_key)
-        return ManualCompressionOutcome(
-            "\n".join(_manual_compression_reply_lines(summary, compressor, request.focus_topic)),
-            "compressed",
-            message_count=after_count,
-        )
+        return ManualCompressionOutcome(reply_text, "compressed", message_count=after_count)
 
     async def _build_manual_compression_agent(self, session_id: str, model, runtime_kwargs: dict):
         """Build the throwaway AIAgent that performs a manual /compress rewrite of *session_id*."""

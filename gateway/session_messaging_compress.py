@@ -33,16 +33,21 @@ def _countable_messages(history) -> list:
     return [m for m in (history or ()) if m.get('role') in _COUNTABLE_ROLES]
 
 
-async def _lookup_session_entry(authority, runner, owner, live):
+async def _lookup_session_entry(authority, owner, live):
     """Read-only lookup of *live*'s current session entry (never triggers idle-reset or session:start)."""
-    from gateway.session_detached import detached_entry, detached_route_of
-    if detached_route_of(live.source):
-        entry = detached_entry(runner.session_store, live.source)
-    else:
-        entry = await runner.async_session_store.lookup_by_session_key(live.route)
+    from gateway.session_detached import route_entry
+    entry = await asyncio.to_thread(route_entry, authority, live.route)
     if entry is None or authority.logical_owner(entry.session_id) != owner.session_id:
         raise AuthorityRefusal('stale_generation')
     return entry
+
+
+async def _load_history(runner, session_id: str):
+    from gateway.slash_commands_session import TranscriptReadError
+    try:
+        return await runner.async_session_store.load_transcript(session_id)
+    except TranscriptReadError as exc:
+        raise AuthorityRefusal('storage_unavailable', detail=str(exc)) from exc
 
 
 async def apply_chat_compress(authority, ref, owner, live, params, *, principal_id, commit_lock=None):
@@ -51,12 +56,9 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
     handed the viewer), matching ``apply_chat_pick``."""
     from agent.conversation_compression_manual import MIN_MESSAGES
     from agent.i18n import t
-    from agent.model_metadata import estimate_request_tokens_rough
     from gateway.run import _async_profile_runtime_scope
-    from gateway.session_mutation_compress import compress_request
+    from gateway.session_mutation_compress import compress_preview_fields, compress_request
     from gateway.session_persistence import authority_persistence
-    from gateway.slash_commands_session import TranscriptReadError
-    from hermes_cli.partial_compress import summarize_compress_preview
     from persistence.authority.runtime import (
         ChatPickParams, SessionRuntimeState, chat_pick_key, parse_mutation)
 
@@ -74,13 +76,10 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
     persistence = authority_persistence(authority)
     runtime = persistence.runtime
     fenced = dict(key=key, digest=digest, session_id=owner.session_id, params=pick)
-    row = await asyncio.to_thread(runtime.prepare_chat_pick, authority.epoch, **fenced)
-    if not isinstance(row, SessionRuntimeState):
-        return row  # exact retry's stored receipt
-
     runner = authority.runner
 
-    def _result(status: str, *, before_id: str, after_id: str, count: int, lines: list[str]) -> dict:
+    def _result(row: SessionRuntimeState, status: str, *, before_id: str, after_id: str,
+                count: int, lines: list[str]) -> dict:
         return {
             'session_id': ref.session_id,
             'operation': operation,
@@ -95,44 +94,33 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
 
     async with _async_profile_runtime_scope(persistence.scope.profile_dir):
         if request.preview:
-            session_entry = await _lookup_session_entry(authority, runner, owner, live)
-            try:
-                history = await runner.async_session_store.load_transcript(session_entry.session_id)
-            except TranscriptReadError as exc:
-                raise AuthorityRefusal('storage_unavailable', detail=str(exc)) from exc
-            messages = _countable_messages(history)
-            report = summarize_compress_preview(
-                messages, request.partial, request.keep_last, request.focus_topic,
-                estimate_request_tokens_rough(messages),
-            )
+            row = await asyncio.to_thread(runtime.prepare_chat_pick, authority.epoch, **fenced)
+            if not isinstance(row, SessionRuntimeState):
+                return row  # exact retry's stored receipt
+            session_entry = await _lookup_session_entry(authority, owner, live)
+            history = await _load_history(runner, session_entry.session_id)
             return {
                 'session_id': ref.session_id,
                 'operation': operation,
-                'status': 'preview',
-                'lines': report['lines'],
-                'head_count': report['head_count'],
-                'tail_count': report['tail_count'],
-                'message_count': report['total'],
+                **compress_preview_fields(_countable_messages(history), request),
             }
 
-        # Hold commit_lock across the busy check, compression write, and fenced receipt commit so a
-        # concurrent model/reasoning pick cannot bump runtime_revision mid-compression.
+        # Deliberately differs from LOCAL compress: messaging /compress rewrites/rotates the
+        # transcript inside _run_manual_compression_outcome and cannot roll back on a post-hoc
+        # revision_conflict, so commit_lock is held across the write and fenced receipt commit.
         async with commit_lock or nullcontext():
             row = await asyncio.to_thread(runtime.prepare_chat_pick, authority.epoch, **fenced)
             if not isinstance(row, SessionRuntimeState):
                 return row  # exact retry's stored receipt
-            session_entry = await _lookup_session_entry(authority, runner, owner, live)
+            session_entry = await _lookup_session_entry(authority, owner, live)
             if runner._is_session_running(session_entry.session_key):
                 raise AuthorityRefusal('session_busy')
             before_id = session_entry.session_id
-            try:
-                history = await runner.async_session_store.load_transcript(before_id)
-            except TranscriptReadError as exc:
-                raise AuthorityRefusal('storage_unavailable', detail=str(exc)) from exc
+            history = await _load_history(runner, before_id)
 
             messages = _countable_messages(history)
             if not history or len(history) < MIN_MESSAGES:
-                return _result('noop', before_id=before_id, after_id=before_id,
+                return _result(row, 'noop', before_id=before_id, after_id=before_id,
                                count=len(messages), lines=[t('gateway.compress.not_enough')])
 
             try:
@@ -149,11 +137,11 @@ async def apply_chat_compress(authority, ref, owner, live, params, *, principal_
             if outcome.status in {'no_provider', 'failed'}:
                 raise AuthorityRefusal('compression_failed', detail=lines[0])
             if outcome.status != 'compressed':
-                return _result('noop', before_id=before_id, after_id=after_id,
+                return _result(row, 'noop', before_id=before_id, after_id=after_id,
                                count=len(messages), lines=lines)
 
             after_count = outcome.message_count if outcome.message_count is not None else len(messages)
-            result = _result('compressed', before_id=before_id, after_id=after_id,
+            result = _result(row, 'compressed', before_id=before_id, after_id=after_id,
                              count=after_count, lines=lines)
             committed = await asyncio.to_thread(runtime.commit_chat_pick, authority.epoch, **fenced, result=result)
             live.event_stream.publish(owner.session_id, committed, event_type='session.updated')

@@ -107,10 +107,14 @@ async def test_viewer_compress_on_attached_messaging_chat_and_segment(tmp_path, 
 
     monkeypatch.setattr(runner, '_run_manual_compression_outcome', fake_run)
     events = []
-    orig_publish = authority.sessions[authority.logical_owner('seg-1')].event_stream.publish
-    authority.sessions[authority.logical_owner('seg-1')].event_stream.publish = (
-        lambda sid, payload, **kw: (events.append((sid, kw.get('event_type'), payload)), orig_publish(sid, payload, **kw))[1]
-    )
+    live_mount = authority.sessions[authority.logical_owner('seg-1')]
+    orig_publish = live_mount.event_stream.publish
+
+    def _spy_publish(sid, payload, **kw):
+        events.append((sid, kw.get('event_type'), payload))
+        return orig_publish(sid, payload, **kw)
+
+    monkeypatch.setattr(live_mount.event_stream, 'publish', _spy_publish)
     try:
         res = await viewer.dispatch(_mutate_compress('seg-1', fences, {'focus': 'deploy steps'}, 'cmp-1'))
         result = res.get('result')
@@ -274,9 +278,65 @@ async def test_viewer_compress_refuses_stale_route_and_handles_unadopted_rotatio
         # refuses stale_generation rather than resetting or compressing another conversation.
         runner.session_store._entries[route].session_id = 'other-session-id'
         authority.sessions[root].source = source
+        authority.sessions[root].route = route
         stale = await viewer.dispatch(_mutate_compress(root, fences, {}, 'cmp-stale-route'))
         assert stale.get('error', {}).get('data', {}).get('reason') == 'stale_generation', stale
         assert authority.persistence.sessions.get(root).runtime_revision == fences['revision']
     finally:
         await viewer.close()
         runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+async def test_aborted_summary_does_not_commit_or_bump_revision(tmp_path, monkeypatch):
+    """When ``compress_now`` returns status='compressed' with ``summary={'aborted': True}``
+    (``result.committed is False``), ``_run_manual_compression_outcome`` returns status='failed'
+    and viewer ``/compress`` refuses ``compression_failed`` without bumping revision."""
+    from agent.conversation_compression_manual import CompressRequest, CompressResult
+
+    runner, authority, _source, _route, viewer, root, fences = await _setup_messaging_chat(tmp_path)
+    monkeypatch.setattr(
+        runner, '_resolve_session_agent_runtime',
+        lambda **k: ('test-model', {'api_key': 'sk-test', 'api_mode': 'chat_completions'}),
+    )
+    monkeypatch.setattr(runner, '_resolve_session_reasoning_config', lambda **k: None)
+
+    async def fake_build_agent(sid, model, kwargs):
+        return SimpleNamespace(
+            session_id=sid,
+            context_compressor=SimpleNamespace(context_length=128000, summary_model='test-model'),
+            _context_engine=None,
+        )
+
+    monkeypatch.setattr(runner, '_build_manual_compression_agent', fake_build_agent)
+    monkeypatch.setattr(runner, '_cleanup_agent_resources_off_loop', lambda *a, **k: _noop_coro())
+    persisted = []
+    monkeypatch.setattr(runner, '_persist_manual_compression', lambda *a, **k: _record_coro(persisted))
+
+    import agent.conversation_compression_manual as ccm
+    monkeypatch.setattr(
+        ccm, 'compress_now',
+        lambda agent, msgs, req, **kw: CompressResult(
+            status='compressed', before_messages=msgs, after_messages=msgs,
+            before_tokens=500, after_tokens=500, request=CompressRequest(),
+            summary={'aborted': True, 'before_messages': len(msgs), 'after_messages': len(msgs),
+                     'before_tokens': 500, 'after_tokens': 500},
+        ),
+    )
+    try:
+        res = await viewer.dispatch(_mutate_compress(root, fences, {}, 'cmp-aborted'))
+        assert res.get('error', {}).get('data', {}).get('reason') == 'compression_failed', res
+        assert persisted == []
+        assert authority.persistence.sessions.get(root).runtime_revision == fences['revision']
+    finally:
+        await viewer.close()
+        runner.session_store.close_all_db_handles()
+
+
+async def _noop_coro():
+    return None
+
+
+async def _record_coro(buf):
+    buf.append(True)
+    return True

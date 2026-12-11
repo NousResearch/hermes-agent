@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from tests.ci import _gha_expr as gha
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github/workflows/e2e-desktop-core.yml"
+DEFLAKE_RUN_STEP = "Stress-run touched core specs under xvfb (--repeat-each=5)"
 
 _RECEIPTS = r'''
 record() {
@@ -63,6 +65,7 @@ def _replay_run_step(
     *,
     extra_env: dict[str, str] | None = None,
     expect_success: bool = True,
+    cwd: Path = ROOT / "apps/desktop",
 ) -> tuple[int, list[list[str]], str]:
     tmp_path.mkdir(parents=True, exist_ok=True)
     bash = locate_command("bash").command[0]
@@ -79,7 +82,7 @@ def _replay_run_step(
     }
     proc = subprocess.run(
         [bash, "--noprofile", "--norc", "-eo", "pipefail", str(step_file)],
-        cwd=ROOT / "apps/desktop",
+        cwd=cwd,
         env=env,
         capture_output=True,
         text=True,
@@ -90,6 +93,27 @@ def _replay_run_step(
         assert proc.returncode == 0, f"step failed ({proc.returncode}): {proc.stderr}"
     calls = [json.loads(line) for line in calls_file.read_text(encoding="utf-8").splitlines() if line]
     return proc.returncode, calls, proc.stdout + proc.stderr
+
+
+def _playwright_selects(args: list[str], desktop: Path) -> set[str]:
+    """The core specs under ``desktop`` that ``playwright test <args>`` runs (Playwright 1.65).
+
+    The CLI turns each positional argument into a file filter with ``forceRegExp``
+    (playwright/lib/common/index.js): ``/body/flags`` is that regex, anything else is
+    ``new RegExp(arg, "gi")``; either is searched in the spec's absolute path.
+    """
+    filters = []
+    for arg in args:
+        literal = re.fullmatch(r"/(.*)/([gi]*)", arg, re.DOTALL)
+        if literal:
+            filters.append(re.compile(literal[1], re.IGNORECASE if "i" in literal[2] else 0))
+        else:
+            filters.append(re.compile(arg, re.IGNORECASE))
+    return {
+        spec.relative_to(desktop).as_posix()
+        for spec in (desktop / "e2e/core").glob("*.spec.ts")
+        if any(f.search(spec.resolve().as_posix()) for f in filters)
+    }
 
 
 def _extract_shard_flag(args: list[str]) -> str | None:
@@ -175,10 +199,7 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
 
     # Setup steps up through electron-builder packaging stay identical to the core job.
     core_run_idx = next(i for i, s in enumerate(core_job["steps"]) if s.get("name") == "Run the core suite under xvfb")
-    deflake_run_idx = next(
-        i for i, s in enumerate(deflake_job["steps"])
-        if s.get("name") == "Stress-run touched core specs under xvfb (--repeat-each=5)"
-    )
+    deflake_run_idx = next(i for i, s in enumerate(deflake_job["steps"]) if s.get("name") == DEFLAKE_RUN_STEP)
     assert deflake_job["steps"][:deflake_run_idx] == core_job["steps"][:core_run_idx]
 
     run_step = deflake_job["steps"][deflake_run_idx]
@@ -209,12 +230,14 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
         },
     )
     assert len(calls) == 1, calls
-    assert calls[0] == [
+    assert calls[0][:8] == [
         "pnpm", "exec", "playwright", "test", "-c", "e2e/core/playwright.config.ts",
         "--repeat-each=5", "--retries=0",
+    ]
+    assert _playwright_selects(calls[0][8:], ROOT / "apps/desktop") == {
         "e2e/core/boot-lifecycle.spec.ts",
         "e2e/core/no-idle-reap.spec.ts",
-    ]
+    }
     assert "Skipping missing deflake spec apps/desktop/e2e/core/does-not-exist-on-disk.spec.ts" in output
     assert "e2e/core/boot-lifecycle.spec.ts" in summary.read_text(encoding="utf-8")
 
@@ -236,3 +259,24 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
     assert not gha.condition(cond, {"__status__": {"always": True, "success": True, "failure": False, "cancelled": False}})
     artifact_name = gha.render(str((upload_step.get("with") or {}).get("name") or ""), ctx)
     assert artifact_name == f"desktop-core-e2e-deflake-{'b' * 40}"
+
+
+@pytest.mark.platforms("linux")
+def test_deflake_runs_exactly_the_touched_specs_when_names_hold_regex_characters(tmp_path):
+    """Playwright reads each spec argument as a regex: ``chat[1]`` must not run ``chat1`` instead."""
+    desktop = tmp_path / "apps/desktop"
+    (desktop / "e2e/core").mkdir(parents=True)
+    for name in ("chat[1]", "chat1", "a+b", "aab", "boot", "Boot"):
+        (desktop / f"e2e/core/{name}.spec.ts").write_text("", encoding="utf-8")
+    touched = {"e2e/core/chat[1].spec.ts", "e2e/core/a+b.spec.ts", "e2e/core/boot.spec.ts"}
+    run_step = next(s for s in _load_deflake_job()["steps"] if s.get("name") == DEFLAKE_RUN_STEP)
+    assert "${{" not in run_step["run"]
+
+    _, calls, _ = _replay_run_step(
+        run_step["run"],
+        tmp_path / "replay",
+        extra_env={"DEFLAKE_SPECS": json.dumps(sorted(f"apps/desktop/{spec}" for spec in touched))},
+        cwd=desktop,
+    )
+    assert len(calls) == 1, calls
+    assert _playwright_selects(calls[0][8:], desktop) == touched

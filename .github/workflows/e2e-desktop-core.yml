@@ -198,8 +198,11 @@ jobs:
         working-directory: apps/desktop
         run: |
           set -euo pipefail
+          # One line per spec: the path, a tab, and the Playwright filter for it. Playwright reads
+          # each positional argument as a case-insensitive, unanchored regex over the absolute
+          # path, so a bare `chat[1].spec.ts` would run `chat1.spec.ts` instead: escape and anchor it.
           resolved="$(python3 - <<'PY'
-          import json, os, pathlib, sys
+          import json, os, pathlib, re, sys
           raw = json.loads(os.environ["DEFLAKE_SPECS"])
           if not isinstance(raw, list) or not raw:
               raise SystemExit("DEFLAKE_SPECS must be a non-empty JSON list")
@@ -217,14 +220,19 @@ jobs:
                   continue
               out.append(rel)
           for rel in out:
-              print(rel)
+              print(f"{rel}\t/(?:^|/){re.escape(rel)}$/")
           PY
           )"
           if [ -z "$resolved" ]; then
             echo "::notice::No existing touched core E2E spec files on disk; skipping deflake pass."
             exit 0
           fi
-          mapfile -t specs <<< "$resolved"
+          specs=()
+          filters=()
+          while IFS=$'\t' read -r spec filter; do
+            specs+=("$spec")
+            filters+=("$filter")
+          done <<< "$resolved"
           echo "Running Desktop core E2E deflake (--repeat-each=5 --retries=0) on ${#specs[@]} spec(s):"
           printf '  %s\n' "${specs[@]}"
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
@@ -235,7 +243,7 @@ jobs:
           fi
           xvfb-run -a --server-args="-screen 0 1280x1024x24" \
             pnpm exec playwright test -c e2e/core/playwright.config.ts \
-              --repeat-each=5 --retries=0 "${specs[@]}"
+              --repeat-each=5 --retries=0 "${filters[@]}"
         env:
           CI: 'true'
           DEFLAKE_SPECS: ${{ inputs.deflake_specs }}

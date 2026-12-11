@@ -9,6 +9,7 @@ Transport is https, plus plain http on loopback (test servers) and on the
 user's own npm registry when it is http (``Source.http_mirror``, #150032).
 Bytes from that registry are pinned by sha256 and bounded in size before the
 hash check; anything it refuses or cannot serve falls back to the next source.
+``security.require_https_downloads`` in config.yaml opts out of that registry exception.
 
 Partial state is the downloader's own. Files land in a managed
 partials area keyed by sha256(url). One process owns each key while it
@@ -62,8 +63,24 @@ _HTTP_MIRROR_MAX_BYTES = 256 << 20
 _PINNED = re.compile(r"[a-f0-9]{64}")
 
 
-def _pinned(sha256: str) -> bool:
-    return _PINNED.fullmatch(sha256) is not None
+def _https_required() -> bool:
+    """``security.require_https_downloads`` in config.yaml: refuse even the user's plain-http npm mirror.
+
+    Off without hermes_cli (bootstrap). A config that cannot be read counts as on: a broken
+    security policy must not widen transport (as ``pm.install.lazy_installs_allowed``)."""
+    try:
+        from hermes_cli.config import cfg_get, load_config_readonly, require_readable_config_before_write
+    except ImportError:
+        return False
+    try:
+        require_readable_config_before_write()
+        return cfg_get(load_config_readonly(), "security", "require_https_downloads", default=False) is True
+    except Exception:  # health: allow BLE001 -- an unreadable security policy fails closed (strict)
+        return True
+
+
+def _pinned(sha256: str | None) -> bool:
+    return bool(sha256) and _PINNED.fullmatch(sha256) is not None
 
 
 def _host(url: str) -> str | None:
@@ -346,15 +363,22 @@ class Download:
             self._paused.clear()
         self._check_pause()
         self.partials_dir.mkdir(parents=True, exist_ok=True)
+        # Read once, and only when a source could use the http mirror.
+        strict = any(source.http_mirror for source in self.sources) and _https_required()
+        # Pinned bytes already on disk and verified need no transport, so the URL rules below skip them.
+        cached = {source.dest for source in self.sources if _pinned(source.sha256) and _existing_dest_ok(source)}
         for source in self.sources:
             if source.fallbacks and not _pinned(source.sha256):
                 raise ValueError("mirror fallback requires a full lowercase SHA256")
+            if source.dest in cached:
+                continue
             # A pinned SHA256 is verified before anything is published, so the user's
             # http npm registry (Verdaccio, Nexus) cannot change what installs (#150032).
             for url in (source.url, *source.fallbacks):
-                plain = url == source.url and source.plain_http()
+                plain = url == source.url and source.plain_http() and not strict
                 if not (url.startswith("https://") or _loopback(url) or plain):
-                    raise ValueError(f"refusing non-https url: {url}")
+                    reason = " (security.require_https_downloads is on)" if strict else ""
+                    raise ValueError(f"refusing non-https url: {url}{reason}")
 
         # Probe the whole plan before reporting a denominator. A missing
         # Content-Length keeps the bar indeterminate until that file ends.
@@ -369,7 +393,7 @@ class Download:
             self._check_pause()
             key = str(source.dest)
             failures[key] = []
-            if _existing_dest_ok(source):
+            if source.dest in cached or (not _pinned(source.sha256) and _existing_dest_ok(source)):
                 remote = _Remote(source.dest.stat().st_size, False)
                 covered = [(0, remote.total)]
             else:

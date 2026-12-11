@@ -377,6 +377,23 @@ def _resolve_release(channel: str, git_cmd=None, cwd=None, *, repository=None,
         argv = [*git_cmd, "ls-remote", "--tags", "origin", ref, ref + "^{}"]
         result = remote_git_run(argv, cwd=cwd, timeout=60)
         if result is None:
+            # One retry: a single hung probe must not fail the update on a flaky network.
+            result = remote_git_run(argv, cwd=cwd, timeout=60)
+        if result is None:
+            # Observed on a flaky network: exact-refspec ls-remote queries hung for minutes
+            # while broader tag listings kept answering. Fall back to the full listing and
+            # pick the two refs out locally before failing closed.
+            listing = remote_git_run([*git_cmd, "ls-remote", "--tags", "origin"],
+                                     cwd=cwd, timeout=60)
+            if listing is not None and listing.returncode == 0:
+                wanted = {ref, ref + "^{}"}
+                result = subprocess.CompletedProcess(
+                    listing.args, 0,
+                    stdout="\n".join(line for line in (listing.stdout or "").splitlines()
+                                     if len(parts := line.split()) == 2 and parts[1] in wanted),
+                    stderr=listing.stderr,
+                )
+        if result is None:
             raise subprocess.TimeoutExpired(argv, 60)
         if result.returncode:
             raise subprocess.CalledProcessError(result.returncode, argv, result.stdout, result.stderr)

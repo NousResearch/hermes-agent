@@ -298,8 +298,16 @@ def fetch_release_tag(git_cmd: list[str], root: Path, request: dict) -> None:
     try:
         if _git(git_cmd, root, ["rev-parse", "--verify", "--quiet", f"refs/tags/{tag}"]).returncode == 0:
             return
-        fetched = _git(git_cmd, root, ["fetch", "--no-tags", "origin", f"refs/tags/{tag}:refs/tags/{tag}"],
-                       timeout=NETWORK_GIT_TIMEOUT_SECONDS, **no_prompt_git_kwargs())
+        fetch_argv = ["fetch", "--no-tags", "origin", f"refs/tags/{tag}:refs/tags/{tag}"]
+        try:
+            fetched = _git(git_cmd, root, fetch_argv,
+                           timeout=NETWORK_GIT_TIMEOUT_SECONDS, **no_prompt_git_kwargs())
+        except subprocess.TimeoutExpired:
+            # Exact-tag refspec fetches can hang transiently on a flaky network (the same
+            # episode that hangs the exact-refspec ls-remote in source_releases). One retry;
+            # a second hang still falls through to the non-fatal warning below.
+            fetched = _git(git_cmd, root, fetch_argv,
+                           timeout=NETWORK_GIT_TIMEOUT_SECONDS, **no_prompt_git_kwargs())
         detail = (fetched.stderr or "").strip().splitlines()[-1:] if fetched.returncode else None
     except (OSError, subprocess.SubprocessError) as exc:  # custody refusals are OSErrors too
         detail = [str(exc)]

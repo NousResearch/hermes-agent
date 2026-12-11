@@ -8,8 +8,8 @@ import zipfile
 
 import pytest
 
-from tools import file_tools  # registers the public read_file handler
-from tools.read_extract import extract_document_text
+from tools.builtin.files import tool as file_tools  # registers the public read_file handler
+from tools.builtin.files.extract import extract_document_text
 from tools.registry import registry
 
 S = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"

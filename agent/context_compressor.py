@@ -60,7 +60,7 @@ from session_rules.turns import carry_summary_into_replay_sidecars, drop_stale_a
 from persistence.core.errors import PersistenceError
 from persistence.workers.vocabulary import PROACTIVE_PRUNE_COLD_CREDIT_MODEL_CONFIG_KEY, PROACTIVE_PRUNE_REARM_MODEL_CONFIG_KEY
 from tools.todo_tool import TODO_INJECTION_HEADER
-from tools.patch_parser import patch_shape
+from tools.builtin.files.v4a import patch_shape
 from tools.results import strip_archive_list
 from session_rules.turns import _content_text_for_contains, is_compaction_summary_message, is_compression_continuation_marker, user_originated_turn_view
 from session_rules.turns import (

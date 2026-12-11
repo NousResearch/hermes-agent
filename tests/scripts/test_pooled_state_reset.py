@@ -188,7 +188,8 @@ def test_cross_file_teardown_drops_a_previous_files_file_ops_and_its_cwd(tmp_pat
     """The file-ops wrapper a file's terminal env left cached must not hand its directory (often a
     deleted one under that file's tmp_path) to the next file's first file tool call as its cwd."""
     from terminal_backends.lifecycle import cleanup_vm
-    from tools import file_tools, terminal_tool
+    from tools import terminal_tool
+    from tools.builtin.files import tool as file_tools
 
     gone = tmp_path / "previous-file" / "gone"
     monkeypatch.setitem(file_tools._file_ops_cache, terminal_tool._resolve_container_task_id("next-file-task"),

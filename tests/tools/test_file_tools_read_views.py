@@ -7,8 +7,8 @@ import os
 
 from tools.calls import handle_function_call
 from tools.code_execution_rpc import _default_dispatch
-from tools.file_operations_common import DIR_LISTING_MAX_ENTRIES
-from tools.file_tools_read_tracking import reset_file_dedup
+from tools.builtin.files.models import DIR_LISTING_MAX_ENTRIES
+from tools.builtin.files.tracking import reset_file_dedup
 
 
 def _model(task, name, **args):
@@ -38,7 +38,7 @@ def test_a_tail_follows_a_log_that_rotates_between_the_count_and_the_read(tmp_pa
     reset_file_dedup("rotate")
     log = tmp_path / "app.log"
     log.write_text("one\ntwo\nthree\n", encoding="utf-8")
-    from tools.file_operations import ShellFileOperations
+    from tools.builtin.files.operations import ShellFileOperations
     real_read = ShellFileOperations.read_file
     calls = []
 
@@ -97,7 +97,7 @@ def test_a_directory_path_returns_a_listing_with_types_and_sizes(tmp_path, monke
     assert capped["truncated"] and capped["total_entries"] == DIR_LISTING_MAX_ENTRIES + 7
     assert len(capped["entries"]) == len(capped["content"].splitlines()) - 1 == DIR_LISTING_MAX_ENTRIES
 
-    monkeypatch.setattr("tools.file_tools._get_max_read_chars", lambda: 2_000)
+    monkeypatch.setattr("tools.builtin.files.tool._get_max_read_chars", lambda: 2_000)
     budgeted = _model("ls", "read_file", path=str(big))  # the model's table keeps to the read budget
     kept = budgeted["content"].splitlines()[1:]
     assert len(budgeted["content"]) <= 2_000 and budgeted["truncated"]
@@ -111,7 +111,7 @@ def test_cell_reads_and_searches_come_back_ready_to_use(tmp_path, monkeypatch):
     src = tmp_path / "mod.py"
     src.write_text("".join(f"value_{i} = {i}\n" for i in range(1500)), encoding="utf-8")
     (tmp_path / "empty.txt").write_text("", encoding="utf-8")
-    monkeypatch.setattr("tools.file_tools._get_max_read_chars", lambda: 1_000)
+    monkeypatch.setattr("tools.builtin.files.tool._get_max_read_chars", lambda: 1_000)
 
     cell_read = _cell("cell-shape", "read_file", path=str(src))
     assert cell_read["text"] == src.read_text(encoding="utf-8").removesuffix("\n")

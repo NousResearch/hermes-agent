@@ -510,7 +510,7 @@
     "kind": "bare_which"
   },
   {
-    "path": "tools/read_extract.py",
+    "path": "tools/builtin/files/extract.py",
     "symbol": "_pdf_page_texts",
     "kind": "bare_which"
   },

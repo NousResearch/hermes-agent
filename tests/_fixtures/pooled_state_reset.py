@@ -399,7 +399,7 @@ def _reset_relay_and_pools() -> None:
             envs = getattr(tt, name, None)
             if isinstance(envs, dict):
                 envs.clear()
-    ft = sys.modules.get("tools.file_tools")
+    ft = sys.modules.get("tools.builtin.files.tool")
     if ft is not None:
         # The file-ops wrapper cached for those envs outlives them: the next file's first file tool call
         # finds it orphaned and "rescues" its cwd (a directory of the previous file's tmp_path, often

@@ -2,7 +2,7 @@
 terminal tool uses, so a plugin backend declaring ``is_container`` gets a host-path override
 sanitized exactly like docker does (#101013)."""
 
-import tools.file_tools as ft
+import tools.builtin.files.tool as ft
 from tools import terminal_tool
 import terminal_backends.config as ttc
 

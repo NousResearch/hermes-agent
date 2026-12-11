@@ -12,8 +12,8 @@ import shutil
 
 import pytest
 
-from tools.file_operations import ShellFileOperations
-import tools.file_tools  # registers search_files
+from tools.builtin.files.operations import ShellFileOperations
+import tools.builtin.files.tool  # registers search_files
 from tools.registry import registry
 
 

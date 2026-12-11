@@ -28,10 +28,10 @@ import stat
 import threading
 import time
 
-from tools.file_state import _evict_oldest
+from tools.builtin.files.state import _evict_oldest
 from terminal_backends.workspace_paths import _authoritative_workspace_root, _resolve_path_for_task
 
-logger = logging.getLogger("tools.file_tools")
+logger = logging.getLogger("tools.builtin.files.tool")
 
 
 class _PerAgentTracker(dict):

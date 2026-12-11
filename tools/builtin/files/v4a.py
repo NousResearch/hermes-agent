@@ -14,9 +14,9 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Mapping, NamedTuple, Optional, Tuple
 
 if TYPE_CHECKING:  # annotations only; the real import is per-call in apply_v4a_operations
-    from tools.file_operations_common import PatchResult
+    from tools.builtin.files.models import PatchResult
 
-from tools.file_operations_common import PatchResult
+from tools.builtin.files.models import PatchResult
 
 
 class PatchShape(Enum):
@@ -170,7 +170,7 @@ def _split_hunk(hunk: Hunk) -> tuple[list[str], list[str]]:
 def _no_match_hint(error: Optional[str], search_pattern: str, content: str) -> str:
     """Best-effort 'Did you mean...' suffix; never lets a hint failure mask the real error."""
     with contextlib.suppress(Exception):
-        from tools.fuzzy_match import format_no_match_hint
+        from tools.builtin.files.fuzzy import format_no_match_hint
         return format_no_match_hint(error, 0, search_pattern, content)
     return ""
 
@@ -232,7 +232,7 @@ def _entry_refusal(op: PatchOperation, file_ops: Any) -> Optional[str]:
 def _validate_operations(operations: list[PatchOperation], file_ops: Any) -> list[str]:
     """Dry-run every operation -> error strings (empty = safe). UPDATE hunks are simulated in
     order so later hunks see post-earlier-hunk content, exactly as apply will."""
-    from tools.fuzzy_match import fuzzy_find_and_replace, is_already_applied
+    from tools.builtin.files.fuzzy import fuzzy_find_and_replace, is_already_applied
     errors: list[str] = []
     real_change_count = 0
     # Overlay so inter-op state validates (a MOVE creating the path a later UPDATE targets),
@@ -519,7 +519,7 @@ def _insert_addition_only(new_content: str, hunk: Hunk, insert_text: str) -> tup
 
 def _apply_update(op: PatchOperation, file_ops: Any) -> ApplyResult:
     """Apply each hunk via fuzzy replace, then write once."""
-    from tools.fuzzy_match import boundary_note, fuzzy_find_and_replace, is_already_applied
+    from tools.builtin.files.fuzzy import boundary_note, fuzzy_find_and_replace, is_already_applied
     read_result = file_ops.read_file_raw(op.file_path)  # raw: no line numbers / truncation
     if read_result.error or read_result.content is None:
         return _fail(f"Cannot read file: {read_result.error or 'file content unavailable'}")

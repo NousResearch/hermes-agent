@@ -23,8 +23,8 @@ import shutil
 
 import pytest
 
-from tools.file_operations import ShellFileOperations
-from tools.file_operations_search import (
+from tools.builtin.files.operations import ShellFileOperations
+from tools.builtin.files.search import (
     _extract_unreadable_paths,
     _is_permission_only_error,
 )

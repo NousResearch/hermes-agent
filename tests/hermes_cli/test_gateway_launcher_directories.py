@@ -161,12 +161,14 @@ def test_a_numeric_account_of_this_process_gets_its_launcher_with_the_uids_group
     assert chowned and set(chowned) == {(uid, os.getegid())}
 
 
+@pytest.mark.parametrize("marker", ["shared-name", "31415"], ids=["marker-of-the-reverse-name", "marker-named-31415"])
 @pytest.mark.parametrize("account", ["31415", "named", "4000000000"],
                          ids=["uid-whose-name-is-another-uid", "named-account", "uid-without-entry"])
-def test_linger_targets_the_account_as_written(tmp_path, monkeypatch, capsys, account):
+def test_linger_targets_the_account_as_written(tmp_path, monkeypatch, capsys, account, marker):
     """``loginctl`` gets ``User=`` as written: uid 31415 (which NSS names after uid 27182) is queried and
-    enabled as ``31415``, the bus wait is that uid; a named account is passed by name as before; a uid
-    with no entry is skipped with a note."""
+    enabled as ``31415``, the bus wait is that uid, whatever linger marker exists (logind names markers by
+    passwd name, so neither ``shared-name``'s nor one for an account literally named ``31415`` is its);
+    a named account is passed by name as before; a uid with no entry is skipped with a note."""
     import pwd
     import subprocess as sp
 
@@ -189,8 +191,8 @@ def test_linger_targets_the_account_as_written(tmp_path, monkeypatch, capsys, ac
     monkeypatch.setattr(gw, "is_termux", lambda: False)
     monkeypatch.setattr(gw, "_wait_for_target_user_bus", lambda uid: waited.append(uid) or True)
     monkeypatch.setattr(gw, "_systemd_unit_is_active", lambda **k: False)
-    exists = Path.exists  # uid 27182 ("shared-name") lingers; that says nothing about uid 31415
-    monkeypatch.setattr(Path, "exists", lambda self: str(self) == "/var/lib/systemd/linger/shared-name" or exists(self))
+    exists = Path.exists  # another account lingers; that says nothing about uid 31415
+    monkeypatch.setattr(Path, "exists", lambda self: str(self) == f"/var/lib/systemd/linger/{marker}" or exists(self))
 
     gw._ensure_system_service_linger(account)
 

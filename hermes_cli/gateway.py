@@ -3219,7 +3219,8 @@ def _ensure_linger_enabled(username: str | None = None, *, system: bool = False)
         f"✓ Systemd linger is enabled for {username} (worker D-Bus available)" if system
         else "✓ Systemd linger is enabled (service survives logout)"
     )
-    if Path(f"/var/lib/systemd/linger/{username}").exists():
+    # logind names its markers by passwd name; a uid string could be another account's marker, so ask it.
+    if not username.isdigit() and Path(f"/var/lib/systemd/linger/{username}").exists():
         print(enabled_msg)
         return False
 

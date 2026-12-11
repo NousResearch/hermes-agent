@@ -165,3 +165,30 @@ def test_reload_finds_plugin_env_names_through_a_symlinked_home(tmp_path, monkey
     monkeypatch.setenv("LATEPLAT_LINK_SANDBOX", "stale")
     config.reload_env()
     assert "LATEPLAT_LINK_SANDBOX" not in os.environ
+
+
+def test_import_parses_no_manifest_and_the_first_read_sees_them_as_import_read_them(tmp_path):
+    """Most commands never read OPTIONAL_ENV_VARS, so importing hermes_cli.config parses no plugin
+    manifest; the table's first read parses the ones import read, not what is on disk by then."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    home = tmp_path / "home"
+    _manifest(home / "plugins" / "lateread", "name: lateread\nkind: platform\nrequires_env: [LATEREAD_TOKEN]\n")
+    code = (
+        "import shutil, sys, hermes_yaml\n"
+        "parsed = []\n"
+        "load = hermes_yaml.safe_load\n"
+        "hermes_yaml.safe_load = lambda stream: parsed.append(1) or load(stream)\n"
+        "import hermes_cli.config as cfg\n"
+        "at_import = len(parsed)\n"
+        "shutil.rmtree(sys.argv[1])\n"
+        "entry = cfg.OPTIONAL_ENV_VARS.get('LATEREAD_TOKEN')\n"
+        "print(at_import, bool(parsed), entry['password'] if entry else None)\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    out = subprocess.run([sys.executable, "-c", code, str(home / "plugins")], capture_output=True, text=True,
+                         check=True, cwd=root, env={**os.environ, "HERMES_HOME": str(home)}).stdout.split()
+    assert out == ["0", "True", "True"]

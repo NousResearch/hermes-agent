@@ -1,0 +1,18 @@
+name: ablion
+title: ABLION
+repo: https://github.com/AblionAI/hermes-ablion
+sha: da541753c43f484579637a5945d7cfe28cee5772
+description: "ABLION Zero-Data-Retention and abliterated models through an OpenAI-compatible API. Disclosure — Hermes sends the ABLION API key to api.ablion.ai for model discovery and inference; inference sends conversation messages, images when used, tool definitions and tool results to api.ablion.ai and consumes free daily allowance or prepaid inference credit, and auxiliary tasks default to deepseek-v4.1-flash-abliterated. Models include uncensored/abliterated checkpoints; ABLION enforces Zero-Data-Retention at the gateway (no prompt logging, client IP stripped), while upstream OpenAI API for openai/gpt-6-luna may retain de-identified data."
+maintainer: ABLION (AblionAI)
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/AblionAI/hermes-ablion#readme
+version: "1.0.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ABLION_API_KEY

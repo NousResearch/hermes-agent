@@ -103,12 +103,12 @@ def confirmation_title(refusal):
 def confirm_choice(raw, choices):
     """``once`` / ``cancel`` (or None) for a typed answer: the choice's number or the classic
     CLI's confirm aliases (y/yes/once, n/no/cancel)."""
-    from hermes_cli.cli_modal_mixin import _CONFIRM_ALIASES
+    from approval.slash_confirm import CONFIRM_ALIASES
     answer = (raw or '').strip().lower()
     if answer.isdigit() and 0 < int(answer) <= len(choices):
         return choices[int(answer) - 1][0]
     allowed = {choice[0] for choice in choices}
-    normalized = _CONFIRM_ALIASES.get(answer, answer)
+    normalized = CONFIRM_ALIASES.get(answer, answer)
     return normalized if normalized in allowed else None
 
 

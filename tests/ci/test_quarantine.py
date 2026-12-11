@@ -491,21 +491,13 @@ def test_runner_accumulates_intermediate_retry_failures_across_multiple_attempts
     (root / "tests/test_multi_retry.py").write_text(
         "from pathlib import Path\n"
         f"STATE = Path({str(state_file)!r})\n"
-        "def _attempt() -> int:\n"
-        "    if not STATE.exists():\n"
-        "        STATE.write_text('1', encoding='utf-8')\n"
-        "        return 1\n"
-        "    return int(STATE.read_text(encoding='utf-8'))\n"
+        "# Advanced once per pytest process (at import), so each attempt fails a different test.\n"
+        "ATTEMPT = int(STATE.read_text(encoding='utf-8')) + 1 if STATE.exists() else 1\n"
+        "STATE.write_text(str(ATTEMPT), encoding='utf-8')\n"
         "def test_fails_attempt_one():\n"
-        "    n = _attempt()\n"
-        "    if n == 1:\n"
-        "        STATE.write_text('2', encoding='utf-8')\n"
-        "        raise AssertionError('attempt-1 flake in test_first')\n"
+        "    assert ATTEMPT != 1, 'attempt-1 flake in test_first'\n"
         "def test_fails_attempt_two():\n"
-        "    n = _attempt()\n"
-        "    if n == 2:\n"
-        "        STATE.write_text('3', encoding='utf-8')\n"
-        "        raise AssertionError('attempt-2 flake in test_second')\n",
+        "    assert ATTEMPT != 2, 'attempt-2 flake in test_second'\n",
         encoding="utf-8",
     )
     junit_out = tmp_path / "multi-retry.xml"
@@ -520,15 +512,16 @@ def test_runner_accumulates_intermediate_retry_failures_across_multiple_attempts
         cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert state_file.read_text(encoding="utf-8") == "3"  # failed, failed, passed
     xml_root = SafeET.fromstring(junit_out.read_text(encoding="utf-8"))
     tc1 = xml_root.find(".//testcase[@name='test_fails_attempt_one']")
     tc2 = xml_root.find(".//testcase[@name='test_fails_attempt_two']")
     assert tc1 is not None and tc2 is not None
     assert tc1.find("failure") is None and tc2.find("failure") is None
-    f1 = tc1.find("flakyFailure")
-    f2 = tc2.find("flakyFailure")
-    assert f1 is not None and "attempt-1 flake" in (f1.attrib.get("message", "") + (f1.text or ""))
-    assert f2 is not None and "attempt-2 flake" in (f2.attrib.get("message", "") + (f2.text or ""))
+    f1 = tc1.findall("flakyFailure")
+    f2 = tc2.findall("flakyFailure")
+    assert len(f1) == 1 and "attempt-1 flake" in (f1[0].attrib.get("message", "") + (f1[0].text or ""))
+    assert len(f2) == 1 and "attempt-2 flake" in (f2[0].attrib.get("message", "") + (f2[0].text or ""))
 
 
 def test_has_entries_prefix_exclude_and_files_from_filters(tmp_path):

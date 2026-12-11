@@ -113,8 +113,49 @@ def _https_context() -> ssl.SSLContext:
     return context
 
 
+# A host that drops SYNs must fail in seconds, so the bounded retries and then the pinned mirror
+# get their turn: under the read timeout one dead connect cost a minute or more per attempt
+# (macOS's own connect limit is 75 s), about 5 min per artifact before the mirror was tried.
+_CONNECT_TIMEOUT = 20.0
+
+
+def _connect_bounded(connection: http.client.HTTPConnection, connect: Callable[[], None]) -> None:
+    """TCP, proxy tunnel and TLS setup get the short bound; body reads keep the request's timeout."""
+    read_timeout = connection.timeout
+    connection.timeout = _CONNECT_TIMEOUT if read_timeout is None else min(read_timeout, _CONNECT_TIMEOUT)
+    try:
+        connect()
+    finally:
+        connection.timeout = read_timeout
+    connection.sock.settimeout(read_timeout)
+
+
+class _HTTPConnection(http.client.HTTPConnection):
+    def connect(self) -> None:
+        _connect_bounded(self, super().connect)
+
+
+class _HTTPSConnection(http.client.HTTPSConnection):
+    def connect(self) -> None:
+        _connect_bounded(self, super().connect)
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_HTTPConnection, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, context: ssl.SSLContext):
+        super().__init__(context=context)
+        self._tls = context
+
+    def https_open(self, req):
+        return self.do_open(_HTTPSConnection, req, context=self._tls)
+
+
 _OPENER = urllib.request.build_opener(
-    _HttpsRedirectHandler(), urllib.request.HTTPSHandler(context=_https_context())
+    _HttpsRedirectHandler(), _HTTPHandler(), _HTTPSHandler(context=_https_context())
 )
 
 

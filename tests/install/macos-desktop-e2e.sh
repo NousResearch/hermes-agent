@@ -219,6 +219,9 @@ phase_install() {
     "$(git -C "$SERVE_REPO" rev-parse "$OLD_SHA:scripts/install.sh")" \
     > "$LOG_DIR/bootstrap-install-script.txt"
   ok "bootstrap script is unmodified scripts/install.sh from $OLD_REF ($OLD_SHA)"
+  # OLD's own `playwright install` hangs in extraction on this runner's Node and waits out its
+  # 600 s timeout; its browser is not what this leg tests (seed_playwright_browsers.py).
+  python3 -B "$ASSETS/seed_playwright_browsers.py" --repo "$SERVE_REPO" --commit "$OLD_SHA" 2>&1 | ts_prefix
 
   local dmg="$WORK_ROOT/Hermes-Setup.dmg"
   # Bounded: a runner whose network went away fails this in minutes, not at the job timeout.

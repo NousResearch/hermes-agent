@@ -353,6 +353,32 @@ def test_cascading_aggregator_chains_do_not_burn_when_upstream_gate_timed_out():
     assert [item.name for item in deterministic_gate.non_retryable] == [phase_gate]
 
 
+def test_nested_gate_is_explained_only_by_a_failure_it_waits_on():
+    from scripts.releases import retry_policy
+
+    gate = _failed_job("Install and update E2E / Source matrix gate", job_id=71)
+    # Upload leg player has no needs: edge to the source gate (review by @unsupportedpastels).
+    player = _failed_job("Install and update E2E / Upload leg player", job_id=70, conclusion="timed_out")
+    decision = retry_policy.classify_attempt([player, gate], read_log=lambda _id: "ValueError: no source legs\n")
+    assert [item.name for item in decision.non_retryable] == [gate["name"]]
+
+    # A source leg it does wait on (through the expression-named linux call) still explains it.
+    leg = _failed_job("Install and update E2E / linux: installer-script -> hermes-update (v1.0.0 -> HEAD) / "
+                      "install & update", job_id=72, conclusion="timed_out")
+    retried = retry_policy.classify_attempt([leg, gate], read_log=lambda _id: "ValueError: no source legs\n")
+    assert retried.retryable, retried.reason
+    assert [item.name for item in retried.failures] == [leg["name"]]
+
+    # Each caller runs its own copy of a reusable workflow: a win32-x64 timeout does not explain
+    # the darwin-arm64 call's phase gate.
+    x64_result = _failed_job("Build signed release candidates (win32-x64) / bundled win32-x64 result",
+                             job_id=73, conclusion="cancelled")
+    darwin_phase = _failed_job("Build signed release candidates (darwin-arm64) / Stable bundle phase completed",
+                               job_id=74, step_name="Require every phase job")
+    burned = retry_policy.classify_attempt([x64_result, darwin_phase], read_log=lambda _id: "ValueError: phase\n")
+    assert [item.name for item in burned.non_retryable] == [darwin_phase["name"]]
+
+
 def test_summary_gate_failing_beside_a_failure_it_does_not_wait_on_is_judged():
     from scripts.releases import retry_policy
 

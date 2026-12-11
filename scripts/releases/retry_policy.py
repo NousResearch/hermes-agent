@@ -254,25 +254,28 @@ def _is_advisory(resolved: tuple[str, workflow_jobs.Job] | None) -> bool:
 
 
 def _aggregator_explained(
-    caller: str,
+    name: str,
     wf_job: workflow_jobs.Job,
-    failed_leaf_callers: set[str],
     failed_all_callers: set[str],
-    failed_aggs_by_scope: dict[tuple[str, str], set[str]],
+    failed: list[tuple[Mapping[str, object], tuple[str, workflow_jobs.Job] | None]],
+    listing: frozenset[str],
 ) -> bool:
     """Whether an ``if: always()`` aggregator's failure is explained by an upstream failure.
 
     Tracks upstream failures across both leaf jobs and upstream aggregators (transitive
     ``needs``) so a timeout in an upstream gate/aggregator (e.g. a candidate phase gate
     or ``archive-inputs``) explains downstream cascading gates such as ``candidate-manifest``.
+    An aggregator inside a reusable workflow is explained only by a failed job it waits on in
+    the same call, not by any failure under the same caller (an ``Upload leg player`` timeout
+    does not explain a red ``Source matrix gate``).
     """
     if wf_job.workflow == workflow_jobs.ROOT:
         upstream = workflow_jobs.ancestors(workflow_jobs.ROOT, wf_job.id)
         return bool(upstream & (failed_all_callers - {wf_job.id}))
-    if caller in failed_leaf_callers:
-        return True
-    same_wf_aggs = failed_aggs_by_scope.get((caller, wf_job.workflow), set()) - {wf_job.id}
-    return bool(workflow_jobs.ancestors(wf_job.workflow, wf_job.id) & same_wf_aggs)
+    return any(
+        resolved is not None and workflow_jobs.waits_on(name, wf_job, str(job["name"]), resolved[1], listing)
+        for job, resolved in failed
+    )
 
 
 def _root_summary_gates(
@@ -342,15 +345,10 @@ def _select_root_failures(
     failed_all_callers = failed_leaf_callers | {
         resolved[0] for _job, resolved in scoped_aggregators if resolved is not None
     }
-    failed_aggs_by_scope: dict[tuple[str, str], set[str]] = {}
-    for _job, resolved in scoped_aggregators:
-        if resolved is not None:
-            failed_aggs_by_scope.setdefault((resolved[0], resolved[1].workflow), set()).add(resolved[1].id)
-
     unexplained_aggregators = [
         (job, resolved) for job, resolved in scoped_aggregators
         if resolved is not None and not _aggregator_explained(
-            resolved[0], resolved[1], failed_leaf_callers, failed_all_callers, failed_aggs_by_scope,
+            str(job["name"]), resolved[1], failed_all_callers, leaf_or_needed + scoped_aggregators, listing,
         )
     ]
     roots = leaf_or_needed + unexplained_aggregators

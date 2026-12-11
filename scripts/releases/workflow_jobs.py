@@ -196,6 +196,20 @@ def resolve(name: str, listing: frozenset[str]) -> tuple[str, Job] | None:
     return found[0] if len(found) == 1 else None
 
 
+def waits_on(gate_name: str, gate: Job, name: str, job: Job, listing: frozenset[str]) -> bool:
+    """Whether the run job ``name`` (read as ``job``) is one ``gate``, the run job ``gate_name``,
+    waits on: in the same reusable-workflow call, one of ``gate``'s transitive ``needs`` or a job
+    of a workflow one of them calls. Matched against ``job`` itself, since a call named by an
+    expression reads as any single name."""
+    here = _SEP.join(gate_name.split(_SEP)[:-gate.width])
+    if not name.startswith(here + _SEP):
+        return False
+    needed = tuple(_job(gate.workflow, dep, _kind(gate.workflow, dep)) for dep in ancestors(gate.workflow, gate.id))
+    rest = name[len(here + _SEP):].split(_SEP)
+    return any((found.workflow, found.id) == (job.workflow, job.id)
+               for found, _literal in _readings(rest, needed, listing, here + _SEP, False))
+
+
 def is_continue_on_error(workflow: str, job_id: str) -> bool:
     """Whether ``workflow``'s ``job_id`` declares static ``continue-on-error: true``."""
     value = jobs_of(workflow)[job_id].get("continue-on-error")

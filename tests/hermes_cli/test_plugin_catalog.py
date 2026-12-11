@@ -408,6 +408,39 @@ def test_an_endless_body_stops_at_the_cap(tmp_path, monkeypatch):
     assert len(sent) <= 128
 
 
+def test_trickling_catalog_shares_deadline_with_redirect(tmp_path, monkeypatch):
+    import httpx
+
+    cached = {"entries": [_entry("cached")]}
+    cache = _fresh_cache(tmp_path, monkeypatch, cached)
+    stale = pc.time.time() - pc.LIVE_CATALOG_TTL_SECONDS - 1
+    os.utime(cache, (stale, stale))
+    elapsed = 0.0
+    monkeypatch.setattr(pc.time, "monotonic", lambda: elapsed)
+    requests = []
+
+    def trickle():
+        nonlocal elapsed
+        for chunk in (b'{"entries":', b' ', b' ', b'[]}'):
+            elapsed += 4  # Each chunk arrives within the five-second read timeout.
+            yield chunk
+
+    def serve(request):
+        nonlocal elapsed
+        requests.append(request.url)
+        if str(request.url) == pc.LIVE_CATALOG_URL:
+            elapsed += 4
+            return httpx.Response(301, headers={"location": "https://nousresearch.github.io/catalog"})
+        return httpx.Response(200, content=trickle())
+
+    _serve_with(monkeypatch, serve)
+    assert pc.fetch_live_catalog() == cached
+    assert elapsed == 16  # First chunk past the shared 15-second deadline.
+    assert json.loads(cache.read_text()) == cached
+    assert pc.fetch_live_catalog() == cached
+    assert len(requests) == 2  # The failure window suppresses another download.
+
+
 def test_a_gzip_bomb_is_refused_without_inflating_it(tmp_path, monkeypatch):
     """httpx inflates each compressed wire chunk whole (and chains ``gzip, gzip``) before a caller
     sees it, so the cap must be applied while inflating: 64 MiB of spaces in one ~64 KB chunk is

@@ -44,6 +44,7 @@ LIVE_CATALOG_TTL_SECONDS = 6 * 60 * 60
 LIVE_CATALOG_MAX_STALE_SECONDS = 24 * 60 * 60
 LIVE_CATALOG_FAILURE_TTL_SECONDS = 60.0
 _REQUEST_TIMEOUT = 5.0
+_TOTAL_DOWNLOAD_TIMEOUT = 15.0
 # The published doc passed 2 MiB on 2026-11-09 (2,109,306 bytes for 1,268 entries, about 1.7 KB each), and a
 # client that refuses it silently installs its own in-tree pins and misses newer removals. 16 MiB leaves
 # room for roughly 9,000 entries while still bounding a hostile or broken response.
@@ -487,12 +488,22 @@ def _stale_live_cache(cache: Path) -> Optional[dict[str, Any]]:
         return None
 
 
+def _remaining_download_time(deadline: float) -> float:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("live catalog download timed out")
+    return remaining
+
+
 def _download_live_catalog(httpx: Any) -> bytes:
     """Body of :data:`LIVE_CATALOG_URL`, following redirects only onto :data:`_LIVE_CATALOG_HOSTS`
     over HTTPS and refusing a decoded body past :data:`_MAX_LIVE_BYTES` (see :func:`_read_capped`)."""
     url = LIVE_CATALOG_URL
+    # HTTPX's read timeout restarts whenever bytes arrive. Share one budget across all hops.
+    deadline = time.monotonic() + _TOTAL_DOWNLOAD_TIMEOUT
     for _hop in range(_MAX_LIVE_REDIRECTS + 1):
-        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=_REQUEST_TIMEOUT,
+        timeout = min(_REQUEST_TIMEOUT, _remaining_download_time(deadline))
+        with httpx.stream("GET", url, headers={"Accept-Encoding": "gzip"}, timeout=timeout,
                           follow_redirects=False) as resp:
             if resp.next_request is not None:
                 target = resp.next_request.url
@@ -501,11 +512,12 @@ def _download_live_catalog(httpx: Any) -> bytes:
                 url = str(target)
                 continue
             resp.raise_for_status()
-            return _read_capped(resp)
+            _remaining_download_time(deadline)
+            return _read_capped(resp, deadline)
     raise ValueError("live catalog: too many redirects")
 
 
-def _read_capped(resp: Any) -> bytes:
+def _read_capped(resp: Any, deadline: float) -> bytes:
     """Read the body while holding at most :data:`_MAX_LIVE_BYTES` (+1) decoded bytes in memory.
 
     httpx's own decoder (``iter_bytes``) inflates each wire chunk whole and chains stacked
@@ -521,6 +533,7 @@ def _read_capped(resp: Any) -> bytes:
     body = bytearray()
     raw_len = 0
     for chunk in resp.iter_raw():
+        _remaining_download_time(deadline)
         raw_len += len(chunk)
         if inflate is None:
             body += chunk
@@ -529,6 +542,7 @@ def _read_capped(resp: Any) -> bytes:
             chunk = inflate.unconsumed_tail
         if len(body) > _MAX_LIVE_BYTES or raw_len > _MAX_LIVE_BYTES:
             raise ValueError("live catalog payload too large")
+    _remaining_download_time(deadline)
     if inflate is not None and not inflate.eof:
         raise ValueError("live catalog: truncated gzip body")
     return bytes(body)

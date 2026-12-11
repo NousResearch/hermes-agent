@@ -50,6 +50,11 @@ _PHRASINGS = [  # (message or error, status, reason, rotates credential, error_c
     (_boto(429), 429, _R.rate_limit, True, {}),
     (_boto(503), 503, _R.overloaded, False, {}),
     (httpx.HTTPStatusError("x", request=_REQ, response=httpx.Response(429, request=_REQ)), 429, _R.rate_limit, True, {}),
+    # DeepSeek words its 8192 px-per-side cap as a size sentence, not as an "image too large" token.
+    ("The image is too large to process: its width and height must each be at most 8192 pixels.", 400, _R.image_too_large, False, {}),
+    # OpenCode Zen/Go relay that same cap as format-flavored wording; the classifier keeps format_error
+    # and turn_recovery's oversized-inline-image gate decides whether the shrink retry is worth it.
+    ("You have uploaded an unsupported image. Please make sure your image is valid and has one of the following formats: webp, png, jpeg, and gif.", 400, _R.format_error, False, {}),
     # The aux client's bare "credits" token is not an account wall: main's verdicts for these bodies hold.
     ("The model credits-v1 does not exist", 404, _R.model_not_found, False, {}),
     ("The model credits-v1 does not exist", None, _R.model_not_found, False, {}),

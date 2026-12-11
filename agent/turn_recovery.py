@@ -107,6 +107,60 @@ def _image_error_max_dimension(error: Exception) -> Optional[int]:
     return max_dimension if 512 <= max_dimension <= 8000 else None
 
 
+# Providers that report a dimension cap with format-flavored wording instead of naming the size:
+# OpenCode Zen/Go relays DeepSeek's 8192 px-per-side rejection as "You have uploaded an unsupported
+# image. Please make sure your image is valid and has one of the following formats: webp, png,
+# jpeg, and gif." The wording alone cannot tell "too big" from "bad bytes", so the shrink retry is
+# spent only when the request really carries an oversized inline image — a genuine format error on
+# a small image keeps its format_error verdict and takes the strip path instead.
+_UNSUPPORTED_IMAGE_PATTERNS = ("you have uploaded an unsupported image",)
+
+
+def _inline_image_sides(api_messages: Any) -> List[int]:
+    """Longest side (px) of every inline image part in the request, header-only (no full decode)."""
+    from agent.image_eviction_policy import image_max_side_from_data
+
+    sides: List[int] = []
+    for msg in api_messages or ():
+        content = msg.get("content") if isinstance(msg, dict) else None
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict):
+                continue
+            ptype, url = part.get("type"), None
+            if ptype == "image":
+                source = part.get("source")
+                if isinstance(source, dict) and source.get("type") == "base64" and source.get("data"):
+                    url = f"data:{source.get('media_type') or 'image/jpeg'};base64,{source['data']}"
+            elif ptype in {"image_url", "input_image"}:
+                value = part.get("image_url")
+                url = value.get("url") if isinstance(value, dict) else value
+            if not isinstance(url, str) or not url:
+                continue
+            side = image_max_side_from_data(url)
+            if side:
+                sides.append(side)
+    return sides
+
+
+def _is_oversized_unsupported_image(api_error: Exception, api_messages: Any, *,
+                                    limit: int = 8000) -> bool:
+    """True when a format-worded rejection is really a dimension cap: the request carries an inline
+    image whose longest side exceeds ``limit``. Cheap to call on every failure (text test first)."""
+    parts = []
+    for value in (api_error, getattr(api_error, "message", None), getattr(api_error, "body", None)):
+        if value:
+            try:
+                parts.append(str(value))
+            except Exception:
+                pass
+    text = " ".join(parts).lower()
+    if not any(p in text for p in _UNSUPPORTED_IMAGE_PATTERNS):
+        return False
+    return any(side > limit for side in _inline_image_sides(api_messages))
+
+
 def _try_refresh_nous_paid_entitlement_credentials(agent) -> bool:
     """Refresh Nous runtime credentials after a fresh paid-entitlement check."""
     try:
@@ -743,8 +797,15 @@ def recover_after_classification(
     if recovered_with_pool:
         return True, recovered_with_pool
 
-    # Shrink oversized native image parts in-place and retry once.
-    if classified.reason == FailoverReason.image_too_large and not _retry.image_shrink_retry_attempted:
+    # Shrink oversized native image parts in-place and retry once. A relay may word the dimension
+    # cap as a format error (OpenCode Zen/Go: "You have uploaded an unsupported image ..."), which
+    # the classifier cannot tell from bad bytes; accept it here when the request itself carries an
+    # oversized inline image — otherwise the untouched payload falls through to the fallback
+    # provider and every later turn pays for the same rejection again.
+    if (
+        classified.reason == FailoverReason.image_too_large
+        or _is_oversized_unsupported_image(api_error, api_messages)
+    ) and not _retry.image_shrink_retry_attempted:
         _retry.image_shrink_retry_attempted = True
         if agent._try_shrink_image_parts_in_messages(
             api_messages, max_dimension=_image_error_max_dimension(api_error) or 8000

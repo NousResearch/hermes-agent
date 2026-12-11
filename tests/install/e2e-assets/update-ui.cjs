@@ -149,21 +149,44 @@ async function assertStagedBranch(page, expectedSha, log, { repoDir, gitExe } = 
   }
 }
 
+const UPDATE_ACTION = { name: /(?:update now|restart to update)/i }
+
+// v1.0.0's rail row (data-slot="global-nav-update") reads "Restart to update" too but only opens
+// the "New update available" dialog. Prefer that dialog's own action, then About's action in the
+// settings content, then any other matching button (older shells) that is not the rail row.
+// An open Radix dialog aria-hides the rest of the app, so getByRole sees only its buttons.
+function updateActions(page) {
+  return [
+    page.getByRole('dialog').getByRole('button', UPDATE_ACTION),
+    page.locator('[data-slot="settings-content"]').getByRole('button', UPDATE_ACTION),
+    page.getByRole('button', UPDATE_ACTION).and(page.locator(':not([data-slot="global-nav-update"])')),
+  ]
+}
+
+async function visibleUpdateAction(page) {
+  for (const locator of updateActions(page)) {
+    const action = locator.first()
+    if (await action.isVisible().catch(() => false)) return action
+  }
+  return null
+}
+
 async function waitForUpdate(page, { log, shot }) {
-  const update = page.getByRole('button', { name: /(?:update now|restart to update)/i }).first()
   const details = page.getByRole('button', { name: /^see what['’]s new$/i }).first()
   const deadline = Date.now() + 180_000
-  while (!await update.isVisible().catch(() => false) && Date.now() < deadline) {
+  let update = await visibleUpdateAction(page)
+  while (!update && Date.now() < deadline) {
     if (await details.isVisible().catch(() => false)) {
       await details.click({ timeout: 5_000 })
       log("opened See what's new")
-      continue
+    } else {
+      await page.getByRole('button', { name: /^check (?:now|for updates)$/i }).first().click({ timeout: 5_000 })
+        .then(() => log('nudged Check for updates')).catch(() => {})
+      await page.waitForTimeout(15_000)
     }
-    await page.getByRole('button', { name: /^check (?:now|for updates)$/i }).first().click({ timeout: 5_000 })
-      .then(() => log('nudged Check for updates')).catch(() => {})
-    await page.waitForTimeout(15_000)
+    update = await visibleUpdateAction(page)
   }
-  if (!await update.isVisible().catch(() => false)) {
+  if (!update) {
     const status = await page.evaluate(() =>
       window.hermesDesktop?.updates?.check?.() ?? Promise.resolve('no updates.check bridge')
     ).catch(error => `updates.check failed: ${error.message}`)
@@ -173,6 +196,24 @@ async function waitForUpdate(page, { log, shot }) {
   }
   await shot(page, '04-update-available')
   return update
+}
+
+// Clicks the action waitForUpdate returned. When that click opened the update dialog instead of
+// starting the update (v1.0.0's rail row, or a shell whose About action opens it), confirms there.
+async function clickUpdate(page, update, { log, shot }) {
+  const inDialog = await update.evaluate(element => element.closest('[role="dialog"]') !== null)
+  await update.click()
+  if (inDialog) return
+  const confirm = page.getByRole('dialog').getByRole('button', UPDATE_ACTION).first()
+  // The app may already be quitting for the hand-off; a closed page means the update started.
+  const shown = await page.waitForTimeout(1_500)
+    .then(() => confirm.waitFor({ state: 'visible', timeout: 5_000 }))
+    .then(() => confirm.isEnabled(), () => false)
+  if (!shown) return
+  await shot(page, '04b-update-dialog')
+  const label = await confirm.textContent()
+  await confirm.click({ timeout: 5_000 })
+  log(`confirmed the update dialog: ${label}`)
 }
 
 async function readManualUpdateCommand(page) {
@@ -190,4 +231,4 @@ async function readManualUpdateCommand(page) {
   return command
 }
 
-module.exports = { assertStagedBranch, pickAppWindow, openAbout, readManualUpdateCommand, waitForUpdate }
+module.exports = { assertStagedBranch, clickUpdate, pickAppWindow, openAbout, readManualUpdateCommand, waitForUpdate }

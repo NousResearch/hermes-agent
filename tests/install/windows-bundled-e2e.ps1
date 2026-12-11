@@ -108,8 +108,11 @@ try {
     & $python $verifier snapshot --home $env:HERMES_HOME --out (Join-Path $Work 'plugins-before.json')
     if ($LASTEXITCODE -ne 0) { throw 'Plugin snapshot failed' }
     $mock = Start-DesktopJourneyMock $Node $Assets $Work $env:HERMES_HOME $Proof
-    # Keep Playwright's actual OLD window alive across chat and the native UIA
-    # trigger. The NEW descriptor is not published until OLD chat has passed.
+    # Publish NEW before OLD launches, as a user meets it: v1.0.0 checks for updates passively
+    # only at boot and on focus once a day. App Installer's own OnLaunch check is not due yet
+    # (HoursBetweenUpdateChecks=12, last checked by the install above).
+    Descriptor $m.new 'new.msixbundle'
+    # Keep Playwright's actual OLD window alive across chat and the native UIA trigger.
     $oldChatReady = Join-Path $Proof 'old-chat-ready.json'
     $oldDriver = Start-Process -FilePath $Node -ArgumentList @(
         ('"' + (Join-Path $Assets 'drive-update.cjs') + '"'), ('"' + $old.exe + '"'),
@@ -131,7 +134,6 @@ try {
     if ($oldChat.status -ne 'passed') { throw 'Mandatory OLD chat receipt failed' }
     $oldProcess = $oldRows[0]
     $oldProcess | Select-Object ProcessId, CreationDate, ExecutablePath | ConvertTo-Json | Set-Content (Join-Path $Proof 'old-process.json')
-    Descriptor $m.new 'new.msixbundle'
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $Assets 'windows-bundled-drive-update.ps1') -OldProcessId $oldProcess.ProcessId -ProofDir $Proof -ResultPath (Join-Path $Proof 'click.json')
     if ($LASTEXITCODE -ne 0) { throw 'Real in-app update trigger failed' }
     $click = Get-Content -Raw (Join-Path $Proof 'click.json') | ConvertFrom-Json

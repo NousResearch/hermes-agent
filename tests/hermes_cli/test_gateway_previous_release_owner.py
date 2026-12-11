@@ -352,3 +352,42 @@ def test_a_unit_account_whose_group_has_no_entry(service_account, monkeypatch, t
             "install": "enable" not in systemctl}[verb], (systemctl, signalled, out[-600:])
     if verb == "restart":
         assert "primary group has no group entry on this host, so it is left as installed" in out
+
+
+@pytest.mark.parametrize("cause", ["no-group-entry", "no-passwd-entry"])
+def test_an_install_over_a_unit_it_would_leave_as_installed_fails(service_account, monkeypatch, tmp_path, capsys,
+                                                                    cause):
+    """An unforced ``install --system`` over a unit whose account cannot be rendered here (its primary group
+    has no entry, or the uid has no passwd entry) exits 1 with the note: no daemon-reload, no enable, no
+    "updated" message, the unit unchanged. restart of the same unit still reaches its MainPID."""
+    import grp
+
+    from tests.hermes_cli.test_gateway_installed_unit_account import _nss
+
+    home_tests._install(False)
+    if cause == "no-group-entry":
+        _nss(monkeypatch, tmp_path, forward_uid=31415)
+        by_gid, gid = grp.getgrgid, os.getgid()
+        monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == gid else by_gid(g))
+    uid = 31415 if cause == "no-group-entry" else _uid_without_account()
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", f"User={uid}\n"))
+    before = unit.read_bytes()
+    monkeypatch.delenv("HERMES_HOME")  # sudo clears it: the unit's home is the one acted on
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: account_identity(run_as_user))
+    systemctl, signalled = [], []
+    recorded = gw._run_systemctl
+    monkeypatch.setattr(gw, "_run_systemctl", lambda args, **k: systemctl.append(args[0]) or recorded(args, **k))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: 5151)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid: "alive")
+    monkeypatch.setattr(gw, "_systemd_graceful_restart_action", lambda system, pid: signalled.append(pid) and None)
+
+    with pytest.raises(SystemExit) as refused:
+        home_tests._cli("install", "--system")
+    out = capsys.readouterr().out
+    assert refused.value.code == 1 and "left as installed" in out and "definition updated" not in out
+    assert not {"enable", "daemon-reload"} & set(systemctl) and unit.read_bytes() == before
+
+    home_tests._cli("restart", "--system", "--yes")
+    assert signalled == [5151] and unit.read_bytes() == before

@@ -34,7 +34,7 @@ from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
-from hermes_cli.gateway_systemd_unit_text import account_ids
+from hermes_cli.gateway_systemd_unit_text import account_ids, unknown_group
 
 logger = logging.getLogger(__name__)
 
@@ -1040,13 +1040,14 @@ def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], ru
         except Exception as exc:
             return str(exc)
     if plan.default.service is None and target == ("systemd", True):
-        if run_as_user is None:
-            try:
-                gw._system_service_identity()  # the #110850 refusal (implicit root), before anything is removed
-            except ValueError as exc:
-                return f"default: {exc}"
-        elif account_ids(run_as_user) is None:  # a numeric User= is a uid, as systemd reads it
+        if run_as_user is not None and account_ids(run_as_user) is None:  # a numeric User= is a uid
             return f"default: the recorded service user '{run_as_user}' does not exist on this host"
+        try:  # the #110850 refusal (implicit root) and an unrenderable Group=, before anything is removed
+            user, group, _home, _uid = gw._system_service_identity(run_as_user)
+        except ValueError as exc:
+            return f"default: {exc}"
+        if not group:
+            return f"default: {unknown_group(user)}"
     return None
 
 

@@ -255,7 +255,8 @@ def account_to_regenerate(unit_path: Path) -> str | None:
 
 
 def require_known_unit_account(unit_path: Path, system: bool) -> None:
-    """Exit 1 (``refuse_unknown_unit_account``) before an install repairs, enables or reports success for
-    an existing system unit whose account is unknown."""
-    if system and refuse_unknown_unit_account(unit_path):
+    """Exit 1 before an install repairs, enables or reports success for an existing system unit it would
+    leave as installed (``account_to_regenerate``): its account is unknown, has no entry here or its
+    primary group has none. start/restart/status go on with such a unit; an install has nothing to do."""
+    if system and account_to_regenerate(unit_path) is None:
         sys.exit(1)

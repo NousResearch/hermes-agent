@@ -1,5 +1,6 @@
 """Tests for gateway linger auto-enable behavior on headless Linux installs."""
 
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -235,6 +236,10 @@ def test_existing_system_install_repairs_linger_for_configured_user(monkeypatch,
     monkeypatch.setattr(gateway, "refresh_systemd_unit_if_needed", lambda system=False: None)
     monkeypatch.setattr(gateway, "_run_systemctl", lambda *args, **kwargs: None)
     monkeypatch.setattr(gateway, "_ensure_system_service_linger", lambda username: helper_calls.append(username))
+    import pwd  # alice exists here: an install over a unit for an account with no entry is refused
+    by_name = pwd.getpwnam
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31416, os.getgid(), "", str(tmp_path), "/bin/false")) if n == "alice" else by_name(n))
 
     gateway.systemd_install(system=True, run_as_user="alice")
 

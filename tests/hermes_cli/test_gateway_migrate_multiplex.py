@@ -1133,3 +1133,31 @@ def test_a_unit_account_without_a_group_entry_still_gets_a_dry_run_plan(fleet, t
     gm.cmd_migrate(SimpleNamespace(multiplex=True, dry_run=True, yes=True))
 
     assert plan.default.uid == 31415 and "Migration plan (dry run" in capsys.readouterr().out
+
+
+def test_a_default_unit_whose_account_has_no_group_entry_is_refused_before_any_secondary_is_touched(
+        fleet, tmp_path, monkeypatch, capsys):
+    """No recorded User=, so the default unit would be generated for SUDO_USER, whose primary gid has no
+    group entry: ``Group=`` cannot be rendered, so the migration refuses before stopping or uninstalling
+    a secondary. The dry run still shows the plan."""
+    import grp
+    import pwd
+
+    from hermes_cli import gateway as gw
+    fleet.services.update({"coder": ("systemd", True), "ops": ("systemd", True)})
+    monkeypatch.setattr(gm, "_systemd_service_user", lambda home, services: None)
+    monkeypatch.setattr(gm, "_preflight_apply", _real_preflight)
+    monkeypatch.setattr(gw, "_require_root_for_system_service", lambda action: None)  # we are "root"
+    monkeypatch.setenv("SUDO_USER", "grpless-svc")
+    by_name, by_gid = pwd.getpwnam, grp.getgrgid
+    monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+        (n, "x", 31415, 31415, "", str(tmp_path), "/bin/false")) if n == "grpless-svc" else by_name(n))
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == 31415 else by_gid(g))
+
+    gm.cmd_migrate(SimpleNamespace(multiplex=True, dry_run=True, yes=True))
+    assert "Migration plan (dry run" in capsys.readouterr().out and fleet.ops == []
+
+    assert gm.apply_migration(gm.build_migration_plan(), served_wait=0.1) is False
+    out = capsys.readouterr().out
+    assert "before changing anything" in out and "Unknown group: the primary group of grpless-svc" in out
+    assert fleet.ops == [] and _config_flag(fleet.root) is None and not (fleet.root / gm.MANIFEST_NAME).exists()

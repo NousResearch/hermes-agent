@@ -237,6 +237,11 @@ def account_identity(account: str) -> tuple[str, str, str, int]:
     return account, group, entry.pw_dir, entry.pw_uid
 
 
+def unknown_group(user: str) -> str:
+    """Why a unit for *user* cannot be rendered: ``Group=`` names its primary group, which has no entry."""
+    return f"Unknown group: the primary group of {user} has no group entry on this host"
+
+
 def account_ids(account: str) -> tuple[str, int, int] | None:
     """``(passwd name, uid, gid)`` of a service account (``_passwd``), for what needs ids or, like
     ``getgrouplist``, the passwd name of that uid (systemd initializes a numeric ``User=``'s groups

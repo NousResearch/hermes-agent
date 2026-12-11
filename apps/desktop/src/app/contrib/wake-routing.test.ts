@@ -132,4 +132,21 @@ describe('useWakeWordAutoArm', () => {
     act(() => $gatewaySwitching.set(false))
     expect(armWakeWord).toHaveBeenCalledTimes(2)
   })
+
+  it('re-arms when a failed switch lowers the barrier in the same tick', () => {
+    // beginGatewaySwitch's catch ends the switch synchronously: no render sees `switching`, so
+    // an effect keyed on it never re-ran and the released ear stayed off.
+    vi.mocked(armWakeWord).mockClear()
+    vi.mocked(releaseWakeForConnectionSwitch).mockClear()
+    $gatewaySwitching.set(false)
+    renderHook(() => useWakeWordAutoArm('open'))
+
+    act(() => {
+      $gatewaySwitching.set(true)
+      $gatewaySwitching.set(false)
+    })
+
+    expect(releaseWakeForConnectionSwitch).toHaveBeenCalledTimes(1)
+    expect(armWakeWord).toHaveBeenCalledTimes(2)
+  })
 })

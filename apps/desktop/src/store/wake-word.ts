@@ -1,7 +1,13 @@
 import { atom } from 'nanostores'
 
 import { type ClientWakeCaptureHandle, startClientWakeCapture } from '@/lib/wake-client-capture'
-import { $gateway, activeGatewayRoute, ensureActiveGatewayOpen, retainGatewayForAgent } from '@/store/gateway'
+import {
+  $gateway,
+  activeGatewayRoute,
+  ensureActiveGatewayOpen,
+  isActivePrimary,
+  retainGatewayForAgent
+} from '@/store/gateway'
 
 // "Hey Hermes" wake-word listener state for the composer toggle. The gateway is
 // the single source of truth (the listener lives in the backend and is shared
@@ -204,6 +210,9 @@ interface WakeHome {
   connectionId: null | string
   leave: () => void
   request: WakeRequester
+  /** A registered secondary socket: a connection apply closes only the primary and the legacy
+   *  profile-only pool, so a listener homed here keeps running through it. */
+  survivesConnectionSwitch: boolean
 }
 
 let home: WakeHome | null = null
@@ -229,7 +238,13 @@ export function wakeListenerConnectionId(): null | string {
 export function releaseWakeForConnectionSwitch(): void {
   const request = home?.request
 
+  // Every arm still in flight was aimed before the switch: drop it (the re-arm after the switch
+  // reconciles). A listener the switch leaves running keeps its home.
   homeEpoch += 1
+
+  if (home?.survivesConnectionSwitch) {
+    return
+  }
 
   stopClientCapture()
   leaveWakeHome()
@@ -245,7 +260,7 @@ export function releaseWakeForConnectionSwitch(): void {
 async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   if (socket) {
     leaveWakeHome()
-    home = { connectionId: null, leave: () => undefined, request: socket }
+    home = { connectionId: null, leave: () => undefined, request: socket, survivesConnectionSwitch: false }
 
     return socket
   }
@@ -257,6 +272,7 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
   // Boot reports the gateway open a beat before the route publishes its socket: wait for it.
   const epoch = homeEpoch
   const route = activeGatewayRoute()
+  const survivesConnectionSwitch = !isActivePrimary() && route.connectionId != null
   const gateway = await ensureActiveGatewayOpen()
 
   if (!gateway) {
@@ -297,7 +313,8 @@ async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
       unwatch()
       release()
     },
-    request: socketRequester(gateway)
+    request: socketRequester(gateway),
+    survivesConnectionSwitch
   }
 
   return wakeRequester
@@ -411,12 +428,23 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  * hidden default.
  */
 export async function armWakeWord(socket?: WakeRequester): Promise<void> {
+  // A connection switch during any await below means this arm was aimed at the old backend.
+  const epoch = homeEpoch
+
   try {
     const request = await wakeHome(socket)
+    const armedHome = home
+    // A switch that left this home running (a registered secondary) does not make the arm stale.
+    const stale = () => epoch !== homeEpoch && !(armedHome?.survivesConnectionSwitch && home === armedHome)
+
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
       surface: 'gui'
     })
+
+    if (stale()) {
+      return
+    }
 
     applyWakeStatus(status)
 
@@ -441,6 +469,13 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
       surface: 'gui',
       client_capture: true
     })
+
+    if (stale()) {
+      // Started on the old backend after the switch released it: stop that ear again.
+      void (armedHome?.request ?? request)('wake.stop', {}).catch(() => undefined)
+
+      return
+    }
 
     applyWakeStartResult(result)
   } catch {

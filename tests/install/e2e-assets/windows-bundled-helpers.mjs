@@ -45,10 +45,23 @@ export function validatePinnedManifest(text, { arch, expectedPublisher, manifest
 
 /** Fetch a small document with a short per-try timeout and bounded, backed-off retries. */
 export async function fetchTextWithRetries(url, { tries = 5, timeoutMs = 30_000, delayMs = 2_000, fetchImpl = fetch } = {}) {
-  const href = artifactUrl(url).href
+  const start = artifactUrl(url).href
   for (let attempt = 1; ; attempt++) {
     try {
-      const response = await fetchImpl(href, { signal: AbortSignal.timeout(timeoutMs) })
+      // Redirects are followed by hand so every hop passes artifactUrl's HTTPS check.
+      let href = start
+      let response
+      for (let hop = 0; ; hop++) {
+        response = await fetchImpl(href, { redirect: 'manual', signal: AbortSignal.timeout(timeoutMs) })
+        const location = response.status >= 300 && response.status < 400 ? response.headers?.get('location') : null
+        if (!location) break
+        if (hop >= 5) throw Object.assign(new Error('Manifest download redirected too many times'), { terminal: true })
+        try {
+          href = artifactUrl(new URL(location, href).href).href
+        } catch (error) {
+          throw Object.assign(error, { terminal: true })
+        }
+      }
       if (response.ok) return await response.text()
       const retryable = response.status >= 500 || response.status === 429
       if (!retryable) throw Object.assign(new Error(`Manifest download returned HTTP ${response.status}`), { terminal: true })

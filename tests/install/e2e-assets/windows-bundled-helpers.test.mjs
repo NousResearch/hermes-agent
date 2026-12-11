@@ -83,6 +83,18 @@ test('the manifest fetch retries a dropped connection or 5xx, and fails at once 
     fetchImpl: async () => { missing++; return new Response('', { status: 404 }) }, delayMs: 1 }), /HTTP 404/)
   assert.equal(missing, 1)
   await assert.rejects(fetchTextWithRetries('http://example.com/m.json', { fetchImpl: flaky, delayMs: 1 }), /HTTPS/)
+  // Every redirect hop must stay HTTPS: a downgrade is refused before it is fetched, once.
+  const hops = []
+  const redirecting = to => async url => {
+    hops.push(url)
+    return url.endsWith('/m.json') ? new Response('', { status: 302, headers: { location: to } }) : new Response('{"ok":2}', { status: 200 })
+  }
+  assert.equal(await fetchTextWithRetries('https://example.com/m.json', { fetchImpl: redirecting('/moved.json'), delayMs: 1 }), '{"ok":2}')
+  assert.deepEqual(hops, ['https://example.com/m.json', 'https://example.com/moved.json'])
+  hops.length = 0
+  await assert.rejects(fetchTextWithRetries('https://example.com/m.json', {
+    fetchImpl: redirecting('http://evil.example/m2.json'), delayMs: 1 }), /HTTPS/)
+  assert.deepEqual(hops, ['https://example.com/m.json'])
 })
 
 test('a descriptor can point App Installer at the published HTTPS bundle while the feed stays local', () => {

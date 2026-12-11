@@ -130,9 +130,11 @@ def test_a_reloaded_discovery_module_keeps_the_held_decision(tmp_path):
         assert operation is not None
         operation.unit_homes["/srv/account/.hermes"] = ("svc", "/srv/account/.hermes")
         with gateway_lock_repair.lock_decision(tmp_path) as repair:
+            operation.unit_homes.clear()  # recomputed now, any home would repair: only the held decision denies
             importlib.reload(discovery)
             importlib.reload(runtime)
             assert (repair, gateway_lock_repair.decided(tmp_path / "elsewhere", None)) == (False, False)
+        assert gateway_lock_repair.decided(tmp_path / "elsewhere", None)  # released with the request
 
 
 @pytest.mark.parametrize("adopted", [{}, {"/srv/account/.hermes": "svc"}], ids=["nothing-adopted", "adopted-foreign"])

@@ -1,0 +1,108 @@
+# Brief for pass authors and pass reviewers
+
+This file is the common part of every delegation that writes or reviews passes. The delegation
+itself names your role (AUTHOR or REVIEWER), your checkout, your scratch directory and the passes
+you own. Respond in English.
+
+## The tool
+
+`hermes-upgrade` upgrades the on-disk data of a Hermes installation (a root home plus profile homes
+under `profiles/<name>/`) through one atomic migration per consecutive pair of a chain of 33
+releases, 0.20.0 to 1.0.2, in DATA order (`src/hermes_upgrade/__init__.py`: `RELEASES`; never sort
+versions). A migration FROM -> TO leaves every datum as if Hermes TO had run on it until no
+conversion had work left, including lazy, batched and background work. Rule of thumb: behave like
+Hermes would. The tool imports nothing from Hermes; needed code is copied in the smallest unit with
+a provenance comment.
+
+A migration is a set of PASSES. A pass is what one release does to one datum in one go (one open of
+one store, one load of one file), running ROUTINE VARIANTS in the order that release runs them. The
+plan (`src/hermes_upgrade/passes/plan.py`, generated from `docs/catalogue/PASSES.md`) says, per
+target release, which passes exist and which slots each has.
+
+## Hard rules
+
+- No git command that changes anything (no add, commit, checkout, stash, reset, worktree). Read
+  Hermes ONLY with `git show <tag>:<path>`, `git grep <pattern> <tag> -- <paths>`, `git log`.
+  Releases up to 0.21.5 have the dated tags of `_DATED_TAGS`; later ones `v<release>`.
+- Never run or import Hermes. No network.
+- Never open, list, read or write anything under `/home/c2h5oh/.hermes`. Your terminal's default
+  TMPDIR points there: do not use it. Scratch only under the directory the delegation names; run
+  pytest with `--basetemp=<scratch>/pytest`.
+- Edit only the files you own. Everything else is a FINDING for your report, including errors in
+  the plan, the catalogues, the guide, the framework, the harness and the engine.
+- Run tools from your checkout's `upgrade-tool/` with the prefix
+  `UV_CACHE_DIR="$HOME/hermes-scratch/uv-cache" UV_PYTHON_DOWNLOADS=never UV_OFFLINE=1 uv run --python /usr/sbin/python3.14`.
+  Pytest options: `-q -p no:cacheprovider -W error::DeprecationWarning --basetemp=<scratch>/pytest`.
+- Ruff settings are in `pyproject.toml` (line length 110). Python 3.14, no deprecated APIs.
+
+## Read first
+
+1. `docs/ROUTINES.md` completely. It is the standard for layout, variants, bindings, transaction
+   groups, machine facts, damaged input, ownership, tests and the report. Follow it literally.
+2. `docs/DESIGN.md` section 1 (rules) and section 5 (step rules 1 to 9).
+3. `src/hermes_upgrade/passes/api.py`, `passes/machine.py`, and the reference pass
+   `passes/state_open.py` with `passes/state_open_memory.py` and two of its routine packages.
+4. For each pass you own: `docs/catalogue/PASSES.md` sections 1, 2, 3, 4 and 6 for that pass;
+   the catalogue entry of every routine in its sequences (the area files in `docs/catalogue/`);
+   `docs/catalogue/FRESH.md` (what the release creates when the datum is absent);
+   `docs/catalogue/WRITERS.md` and `src/hermes_upgrade/lib/writers` for files a release rewrites.
+5. `docs/golden/README.md` (section 'Comparing one pass'), `DRIVER.md`, `VOLATILE.md`,
+   `COVERAGE.md`; `tests/golden/harness.py`.
+6. The tagged Hermes code of every slot. The tagged code wins over every document.
+
+## Rulings that apply to every pass
+
+- LITERAL RELEASE BEHAVIOUR is the default: the same statements, in the same order, under the same
+  guards, in the same transactions, with the same error handling (what the release catches and
+  continues past, the pass catches too; where the release raises out, the pass stops there with
+  `state.stop`). No recovery the release does not perform and no conservatism it does not have,
+  unless a `Damaged input (<id>)` line of the catalogue says so; every deliberate deviation is
+  declared on the variant as a `Deviation` with its catalogue reference.
+- A datum at its path IS Hermes's datum: no heuristics deciding whether a file 'looks like' Hermes
+  data. Levels are detection's job (`ctx.evidence`); a pass does not re-detect.
+- MACHINE FACTS only through `Machine`; platform-dependent bytes only through the writers with an
+  explicit `platform=`.
+- The pass repeats to its fixed point as repeated runs of the release would (the framework does
+  this); one invocation must settle the datum and a second must be skipped.
+- OWNERSHIP: a golden stage is the result of ALL passes of a release. Establish from the tagged
+  code and DRIVER.md exactly which files, tables, columns and rows your pass owns; compare those
+  with the TARGET stage (`assert_owned_matches`) and prove everything else identical to the SOURCE
+  stage (`assert_rest_untouched`). Never just exclude.
+- Reference data covers healthy inputs only. Every branch of the tagged code that the reference
+  data does not exercise needs a hand-built input whose expected result you derive from the tagged
+  code, never from the code under test.
+- No whole-file read of a store; `home.read_prefix` for headers.
+- A pass with no witness in the reference data (`pass_pairs` empty) is proven by hand-built
+  inputs alone: say so in the report.
+
+## AUTHOR: what to deliver
+
+For each pass you own, for the targets the delegation names: the pass module, its memory module,
+the routine packages, variant tests, pass tests, the golden comparison for every lineage that
+contains each pair (rich and fresh), the level test on later stages, one crash-and-recover test,
+and three mutations with the test that caught each. Acceptance commands: `ruff check` and `pytest`
+on your owned paths plus `tests/test_registry.py tests/test_independence.py`;
+`python3 docs/catalogue/gen_plan.py --check`; `python -m hermes_upgrade.passes` and
+`python -m hermes_upgrade.passes --deviations`.
+
+Report (plain text): (1) per pass and target: complete or not, golden results per lineage kind
+(exact on owned / rest untouched), witnesses or none; (2) what you implemented, with the tagged
+sources copied; (3) every deviation declared and why; (4) every finding on the plan, catalogues,
+guide, framework, harness, engine, each with the tagged code that proves it and a proposed change;
+(5) the three mutations; (6) exact output tails; (7) NOT DONE and unverified, without softening.
+
+## REVIEWER: what to deliver
+
+You change no source file. Compare the passes named in the delegation line by line with the tagged
+code; rebuild their golden comparison with narrower ownership; build by hand the inputs the
+reference data lacks (partial earlier conversions, damaged or contradictory data, absent data, big
+tables where the release batches, other platforms through an injected `Machine`) and run the pass
+on them; run each pass twice and on later stages; apply at least five mutations per pass in a
+scratch copy and report which tests catch each; check every provenance comment you touch.
+
+Report (plain text): findings ordered by severity (data-loss / wrong-result /
+divergence-from-release / test-gap / template-risk / nit), each with WHERE (path:line and
+tag:path:line), WHAT, EVIDENCE (the script you ran and its output; scripts stay in your scratch
+directory and are named in the report), FIX. Then the table of release statements traced with
+their status, the untested branches with their status, the mutation results, and what you did not
+review. No praise and no restating of the design.

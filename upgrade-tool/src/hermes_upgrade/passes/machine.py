@@ -1,0 +1,116 @@
+"""The sole host-input boundary for pass authors. Creating a Machine performs no installation I/O."""
+
+import ctypes
+import os
+import re
+import socket
+import sqlite3
+import sys
+from collections.abc import Callable
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import UTC, datetime, tzinfo
+from pathlib import Path
+from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo
+
+from hermes_upgrade.lib import sqlitex
+from hermes_upgrade.lib.writers import Platform
+
+
+def _sid() -> str:
+    """Use the process token, never environment-provided account names."""
+    from ctypes import wintypes as w
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    security = ctypes.WinDLL("advapi32", use_last_error=True)
+    token = w.HANDLE()
+    if not security.OpenProcessToken(w.HANDLE(-1), 8, ctypes.byref(token)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        size = w.DWORD()
+        security.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))
+        data = ctypes.create_string_buffer(size.value)
+        if not security.GetTokenInformation(token, 1, data, size, ctypes.byref(size)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        text = w.LPWSTR()
+        if not security.ConvertSidToStringSidW(ctypes.c_void_p.from_buffer(data), ctypes.byref(text)):
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            return text.value
+        finally:
+            kernel.LocalFree(text)
+    finally:
+        kernel.CloseHandle(token)
+
+
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:193-218; changes: snapshot the mount table.
+def _mounts() -> Callable[[str], str]:
+    mounts = {}
+    if sys.platform == "linux":
+        try:
+            lines = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = []
+        for line in lines:
+            fields, _, tail = line.partition(" - ")
+            parts = fields.split()
+            if len(parts) >= 5 and tail.split():
+                point = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), parts[4])
+                mounts.setdefault(point, tail.split()[0].lower())
+    ordered = sorted(mounts, key=len, reverse=True)
+
+    def lookup(path: str) -> str:
+        return next((mounts[p] for p in ordered if p == path or path.startswith(p.rstrip("/") + "/")), "")
+
+    return lookup
+
+
+def _zone() -> tzinfo:
+    if os.name == "posix":
+        try:
+            with Path("/etc/localtime").open("rb") as stream:
+                return ZoneInfo.from_file(stream)
+        except OSError, ValueError:
+            pass
+    return datetime.now(UTC).astimezone().tzinfo or UTC
+
+
+@dataclass(frozen=True, slots=True)
+class Machine:
+    """Host observations plus injectable generators. Family is the sys.platform spelling."""
+
+    family: str
+    platform: Platform
+    now: Callable[[], datetime]
+    local_zone: tzinfo
+    new_uuid_hex: Callable[[], str]
+    user_id: int | str
+    hostname: str
+    mount_type: Callable[[str], str]
+    sqlite_version: tuple[int, ...]
+    fts5: bool
+    trigram: bool
+
+    pid: int = 0
+
+    def new_uuid(self) -> str:
+        return str(UUID(hex=self.new_uuid_hex()))
+
+    @classmethod
+    def current(cls) -> Machine:
+        with closing(sqlite3.connect(":memory:")) as probe:
+            return cls(
+                sys.platform,
+                Platform.current(),
+                lambda: datetime.now(UTC),
+                _zone(),
+                lambda: uuid4().hex,
+                _sid() if os.name == "nt" else os.getuid(),
+                socket.gethostname(),
+                _mounts(),
+                sqlite3.sqlite_version_info,
+                sqlitex.fts5_available(probe),
+                sqlitex.trigram_available(probe),
+                os.getpid(),
+            )

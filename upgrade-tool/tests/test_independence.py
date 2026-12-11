@@ -114,6 +114,8 @@ def test_source_independence() -> None:
         siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/lib') else ())
         siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/detect') else ())
         siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/cli') else ())
+        if any(path.is_relative_to(ROOT / 'tests' / area) for area in ('passes', 'routines')):
+            siblings.add('harness')
         errors += check(path.read_text(encoding='utf-8'), path, allowed | siblings)
     assert not errors, '\n' + '\n'.join(errors)
 

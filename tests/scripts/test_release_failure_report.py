@@ -67,6 +67,35 @@ def test_only_a_blocking_infra_red_reruns_and_auto_waived_legs_never_do():
     assert not infra_red([_row(LEG, job_id=1), gate], read) and reads == []
     assert not infra_red([_row(BUILD, "Build and package", 2), _row(LEG, job_id=1), gate], read)
     assert infra_red([_row(BUILD, "Stage packages", 3), _row(LEG, job_id=1), gate], read)
+    # A summary gate that died in its own checkout, with nothing upstream red, reruns; one
+    # that failed its gate step is never its own cause.
+    lost_runner = _row("All release acceptance checks pass", "Run useblacksmith/checkout@v1", 9)
+    assert infra_red([lost_runner], read)
+    assert not infra_red([_row("All release acceptance checks pass", "Run python -m scripts.releases.stable gate", 9)], read)
+
+
+def test_a_blocked_run_never_reads_green_and_lost_coverage_is_reported():
+    failures = [failure_report.Failure(LEG, "failure", "u1", "Run e2e tests", "", False, "auto-waived test leg"),
+                failure_report.Failure(BUILD, "failure", "u2", "Build and package", "", False, "BLOCKING")]
+    text = failure_report.markdown(failures, title="t", auto=[LEG], lost={"install-e2e": ["windows"]})
+    assert "Blocked by 1 job" in text and "Green with" not in text and "--accept-waived" not in text
+    assert "COVERAGE LOST** in install-e2e: no leg passed for windows" in text
+    assert failure_report.document(failures, run_id=1, run_attempt=1, claim_tag="c", auto=[LEG], blocking={},
+                                   lost={"install-e2e": ["windows"]})["coverageLost"] == {"install-e2e": ["windows"]}
+
+
+def test_a_slow_log_service_leaves_an_empty_excerpt_instead_of_holding_the_gate(monkeypatch):
+    import threading
+
+    release = threading.Event()
+    monkeypatch.setattr(failure_report, "REPORT_DEADLINE", 0.05)
+    rows = [_row(BUILD, "Build and package", 2), _row(LEG, job_id=1)]
+    verdict = {BUILD: "BLOCKING", LEG: "auto-waived test leg"}
+    try:
+        failures = failure_report.collect(rows, verdict, read_log=lambda job_id: release.wait() and "")
+    finally:
+        release.set()
+    assert [item.excerpt for item in failures] == ["", ""]
 
 
 def test_verdicts_separate_auto_waived_legs_from_blocking_jobs():

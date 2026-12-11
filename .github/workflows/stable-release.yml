@@ -695,6 +695,8 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: release-failure-report
+          # A rerun's report replaces the earlier attempt's.
+          overwrite: true
           path: ${{ runner.temp }}/failure-report
           if-no-files-found: ignore
           retention-days: 90
@@ -746,15 +748,21 @@ jobs:
     # as "publishable with pending tests", which only `release.py publish --accept-pending`
     # ships (scripts/releases/sequencer.py); complete still waits for every test, and only a
     # green (or accepted auto-waived) run autopublishes.
-    needs: [admit, docker, candidate-manifest, publish-docker, publish-bundles]
+    # The transition planners pin the published OLD before an early publication can move it
+    # (else they would read this candidate as OLD and skip the signed-package tests); they are
+    # waited for, not required.
+    needs: [admit, docker, candidate-manifest, publish-docker, publish-bundles, transitions-win32, transitions-darwin-arm64]
     if: always() && needs.admit.result == 'success' && fromJSON(needs.admit.outputs.jobs)['publishable']
     runs-on: blacksmith-2vcpu-ubuntu-2404
     environment: release-signing
     timeout-minutes: 15
     steps:
+      # stable.complete reads the annotated claim tag, like complete's own checkout.
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
       - uses: ./.github/actions/setup-pm
         with:
           cache-python: false

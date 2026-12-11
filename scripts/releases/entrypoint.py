@@ -463,7 +463,8 @@ def failure_state(version: str, *, repository: str, inspect, repo: Path, remote:
     if not verdict:
         return {**empty, "auto": auto}
     failures = failure_report.collect(rows, verdict, read_log=read_log)
-    report = failure_report.markdown(failures, title=title, auto=auto, publish_hint="Publishing ships past them.")
+    report = failure_report.markdown(failures, title=title, auto=auto, publish_hint="Publishing ships past them.",
+                                     lost=failure_report.lost_coverage(jobs))
     return {**empty, "auto": auto, "report": report}
 
 

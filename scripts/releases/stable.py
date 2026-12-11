@@ -1317,14 +1317,15 @@ def _failure_report(env: dict, rows: list[dict], jobs: dict, recorded: list[dict
     failures = failure_report.collect(rows, verdict, read_log=read_log)
     auto = waiver.auto_waived(jobs, recorded, run_id)
     _excused, blocking = waiver.auto_waive(jobs)
+    lost = failure_report.lost_coverage(jobs)
     claim_tag = env["RELEASE_CLAIM_TAG"]
     version = (parse_attempt_ref(claim_tag) or ("X.Y.Z", 0))[0]
     text = failure_report.markdown(
-        failures, title=f"Stable release failure report: {claim_tag} (run {run_id})", auto=auto,
+        failures, title=f"Stable release failure report: {claim_tag} (run {run_id})", auto=auto, lost=lost,
         publish_hint=f"Read it, then `python scripts/release.py publish --version {version} --accept-waived`.")
     failure_report.write(env["FAILURE_REPORT_DIR"], text, failure_report.document(
         failures, run_id=run_id, run_attempt=int(env.get("GITHUB_RUN_ATTEMPT") or 1), claim_tag=claim_tag,
-        auto=auto, blocking=blocking))
+        auto=auto, blocking=blocking, lost=lost))
     summary(text, env)
 
 

@@ -301,7 +301,11 @@ def infra_red(rows: list[dict], read_log) -> bool:
     jobs = {row["name"]: row.get("conclusion") for row in rows}
     verdict = failure_report.verdicts(jobs, [], 0)
     blocking = [row for row in rows if verdict.get(row["name"], "").startswith("BLOCKING")]
-    causes = [row for row in blocking if not workflow_jobs.is_aggregator(row["name"])] or blocking
+    # A summary gate that died in its own setup (checkout, setup-pm) with nothing else red is
+    # its own cause; one that failed its gate step only reports upstream reds.
+    gates = [row for row in rows if row["name"] in waiver.GATES and row.get("conclusion") in failure_report.BAD]
+    causes = ([row for row in blocking if not workflow_jobs.is_aggregator(row["name"])] or blocking
+              or [row for row in gates if failure_report.INFRA_STEP.fullmatch(failure_report.failed_step(row))])
     return bool(causes) and all(failure_report.infra(row, read_log(row["id"]) if row.get("id") else "")
                                 for row in causes)
 

@@ -1,0 +1,145 @@
+# Exercise the standalone upgrade engine and preflight probes on native filesystems.
+# upgrade-tool is independent of hermes-agent: no root environment or setup-pm.
+name: Upgrade tool
+
+on:
+  push:
+    branches: ['**']
+    paths:
+      - 'upgrade-tool/**'
+      - '.github/workflows/upgrade-tool.yml'
+  pull_request:
+    paths:
+      - 'upgrade-tool/**'
+      - '.github/workflows/upgrade-tool.yml'
+  workflow_dispatch:
+    inputs:
+      stress_seeds:
+        description: Randomized crash-test seeds per platform
+        type: choice
+        options: ['2', '4', '8']
+        default: '2'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: upgrade-tool-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: upgrade-tool
+    shell: bash
+
+env:
+  # Each seed replays a chain in multiple fresh processes, especially costly on Windows.
+  HERMES_UPGRADE_STRESS_SEEDS: ${{ inputs.stress_seeds || '2' }}
+  UV_MANAGED_PYTHON: '1'
+
+jobs:
+  lint:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: '0.12.13'
+          enable-cache: false
+      - run: uv run --python 3.14 ruff check src tests
+
+  test:
+    name: pytest (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-x64
+            runner: blacksmith-8vcpu-ubuntu-2404
+          - platform: linux-arm64
+            runner: blacksmith-4vcpu-ubuntu-2404-arm
+          - platform: darwin-arm64
+            runner: blacksmith-12vcpu-macos-latest
+          - platform: darwin-x64
+            runner: macos-15-intel # UNVERIFIED: GitHub-hosted Intel label; no repo precedent.
+          - platform: windows-x64
+            runner: blacksmith-16vcpu-windows-2025
+          - platform: windows-arm64
+            runner: windows-latest-16-core-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@fac544c07dec837d0ccb6301d7b5580bf5edae39 # 8.2.0
+        with:
+          version: '0.12.13'
+          enable-cache: false
+      - name: Check native interpreter (not emulated x64 on ARM)
+        env:
+          TARGET: ${{ matrix.platform }}
+        run: |
+          uv run --python 3.14 python - <<'PY'
+          import os, platform, sys, sysconfig
+          machine = sysconfig.get_platform().split('-')[-1] if sys.platform == 'win32' else platform.machine()
+          arch = {'amd64': 'x64', 'x86_64': 'x64', 'aarch64': 'arm64'}.get(machine.lower(), machine.lower())
+          actual = f'{platform.system().lower()}-{arch}'
+          print(sys.version, actual)
+          if actual != os.environ['TARGET']:
+              sys.exit(f"Expected {os.environ['TARGET']}, got {actual}")
+          PY
+      - name: Run pytest
+        timeout-minutes: 15
+        run: uv run --python 3.14 pytest -q -p no:cacheprovider -W error::DeprecationWarning 2>&1 | tee pytest.log
+      - name: Upload failed test log
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-tool-${{ matrix.platform }}
+          path: upgrade-tool/pytest.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  termux:
+    name: pytest (android-arm64, Termux userland)
+    runs-on: blacksmith-4vcpu-ubuntu-2404-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@f548e57e544e1ff5a4c46bf1e1b8685f8e4a348a # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Run pytest inside Termux
+        timeout-minutes: 15
+        env:
+          # UNVERIFIED: pm/lock.json's ARM64 image still works with the live package repository.
+          IMAGE: termux/termux-docker@sha256:c14ffb703abf44f2d3bf7fdffdcc50df7d1454d09c705be190e0342a0b47f303
+        run: |
+          # UNVERIFIED: termux-verify.yml's UID and bash invocation also accept a script on stdin.
+          docker run --rm -i --platform linux/arm64 --user 1000:1000 \
+            -e HERMES_UPGRADE_STRESS_SEEDS -e DEBIAN_FRONTEND=noninteractive \
+            -v "$PWD:/source:ro" "$IMAGE" bash -s 2>&1 <<'TERMUX' | tee pytest.log
+          set -euo pipefail
+          # UNVERIFIED: pkg mirror selection, package names and Python version on aarch64.
+          pkg update -y
+          pkg install -y python python-pip
+          python --version
+          python -c 'import sys; sys.version_info >= (3, 14) or sys.exit("Termux Python is too old: upgrade-tool requires Python >= 3.14")'
+          # Build and run in writable Termux storage, not the read-only checkout.
+          cd "$(mktemp -d)"
+          cp -R /source/. .
+          # UNVERIFIED: Termux pip can build the local Hatchling project and install the locked pytest.
+          python -m pip install . 'pytest==9.2.0'
+          python -m pytest -q -p no:cacheprovider -W error::DeprecationWarning
+          TERMUX
+      - name: Upload failed test log
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: upgrade-tool-android-arm64
+          path: upgrade-tool/pytest.log
+          if-no-files-found: ignore
+          retention-days: 7

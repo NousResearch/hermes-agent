@@ -19,7 +19,7 @@ import pytest
 
 from agent.secret_scope import UnscopedSecretError, set_multiplex_active
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-from tools.environments.local import served_profile_child_env
+from terminal_backends.local import served_profile_child_env
 
 
 @pytest.fixture

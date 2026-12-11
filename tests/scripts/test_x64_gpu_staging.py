@@ -67,4 +67,40 @@ def test_floor_builder_derives_pre_staged_tools_from_package_minimum_glibc(tmp_p
     assert native._tools_for_builder(['llamacpp-cpu', 'llamacpp-vulkan'], store, target) == ['llamacpp-cpu']
     from scripts.bundles.stage_x64_gpu import _x64_gpu_tools
 
-    assert 'llamacpp-vulkan' in _x64_gpu_tools()
+    bundled_pkg = get_package('ripgrep')
+    monkeypatch.setattr(bundled_pkg, 'minimum_glibc', {target: (2, 38)})
+    assert 'ripgrep' in _x64_gpu_tools()
+
+
+def test_stage_x64_gpu_skips_gpu_prepare_when_no_bundled_tool_needs_newer_glibc(tmp_path, monkeypatch):
+    """When no bundled linux-x64 tool exceeds Ubuntu 22.04's glibc floor,
+    stage_x64_gpu skips GPU tool preparation and still provisions bootstrap Python."""
+    from types import SimpleNamespace
+    from scripts.bundles import stage_x64_gpu
+
+    monkeypatch.setattr(stage_x64_gpu, '_x64_gpu_tools', list)
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(stage_x64_gpu.platform, 'freedesktop_os_release', lambda: {'ID': 'ubuntu', 'VERSION_ID': '24.04'})
+    monkeypatch.setattr(stage_x64_gpu.pm, 'current_target', lambda: 'linux-x64')
+
+    prepared = []
+    bootstrap_bin = tmp_path / '.build/x64-bootstrap/python-3.14/bin/python3'
+
+    def fake_prepare(names, *, out, target):
+        prepared.append((list(names), out, target))
+
+    monkeypatch.setattr(stage_x64_gpu.pm, 'prepare_tools', fake_prepare)
+    monkeypatch.setattr(
+        stage_x64_gpu,
+        'verified_tools',
+        lambda names, source_store, target: SimpleNamespace(entries={'python': SimpleNamespace(binary=bootstrap_bin)}),
+    )
+    env_writes = []
+    monkeypatch.setattr(stage_x64_gpu, 'file_commands', lambda name, values: env_writes.append((name, dict(values))))
+
+    stage_x64_gpu.main()
+
+    assert prepared == [(['python'], tmp_path / '.build/x64-bootstrap', 'linux-x64')]
+    assert not (tmp_path / 'apps/desktop/build/agent-payload/tools').exists()
+    assert env_writes == [('GITHUB_ENV', {'X64_BOOTSTRAP_PYTHON': bootstrap_bin})]

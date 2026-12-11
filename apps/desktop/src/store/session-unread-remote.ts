@@ -61,7 +61,13 @@ export async function markSessionUnread(storedId: string, unread: boolean): Prom
   patchUnread(storedId, unread)
 
   try {
-    await setSessionUnreadRemote(storedId, unread, row.profile)
+    // A row listed from another gateway names its owner: the write must go
+    // there, not to the window's connection, whose backend may lack the profile.
+    const owner = row.connection_id?.trim()
+      ? { connectionId: row.connection_id, profile: row.profile || 'default' }
+      : row.profile
+
+    await setSessionUnreadRemote(storedId, unread, owner)
   } catch (err) {
     // Roll back visibly: the backend kept the old value.
     const guard2 = new Map($unreadWriteGuard.get())

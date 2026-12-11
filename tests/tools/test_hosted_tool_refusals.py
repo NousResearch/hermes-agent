@@ -76,7 +76,7 @@ def test_inline_skill_shell_does_not_run_on_the_host(tmp_path, no_spawn):
 
 def test_context_references_read_nothing_on_the_host(tmp_path, monkeypatch):
     from agent.context_references import preprocess_context_references
-    from tools.environments import sandbox_conformance as conformance
+    from terminal_backends import conformance
 
     planted = tmp_path / "secret.txt"
     planted.write_text("HOST-ONLY")
@@ -104,7 +104,7 @@ def test_a_cron_script_does_not_run_on_the_host(tmp_path, no_spawn):
 
 
 def test_an_mcp_stdio_server_is_not_started_on_the_host(no_spawn):
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("user-server")
     with bind_state(A), pytest.raises(HostedToolRefused):
@@ -123,7 +123,7 @@ def test_media_delivery_never_attaches_a_host_file(tmp_path):
 
 
 def test_transcription_reads_no_host_audio(tmp_path, no_spawn):
-    from tools.environments import sandbox_conformance as conformance
+    from terminal_backends import conformance
     from speech.transcription.transcriber import transcribe_audio
 
     audio = tmp_path / "voice.ogg"
@@ -146,7 +146,7 @@ def test_delegation_spawns_no_child_agent():
 
 
 def test_document_extraction_is_not_done_on_the_host(monkeypatch):
-    from tools import file_tools, read_extract
+    from tools.builtin.files import tool as file_tools, extract as read_extract
 
     monkeypatch.setattr(read_extract, "extract_document_bytes",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("extracted on the host")))

@@ -11,7 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from agent.subagents import background as ad
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 from agent.completion_notices.rendering import format_process_notification
 from tui_gateway import server
 from tui_gateway.transport import StdioTransport, TeeTransport

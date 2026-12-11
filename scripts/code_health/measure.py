@@ -13,7 +13,7 @@ from pathlib import Path
 
 from hermes_agent.compat.paths import original_path
 from scripts.code_health import py_rules, py_structure
-from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies
+from scripts.code_health.config import RULES, RULES_BY_ID, in_scope, rule_applies, rule_applies_after_a_move
 from scripts.code_health.gitio import read_file
 from scripts.code_health.model import FileMeasure, Unit
 from scripts.code_health.ruff_runner import run_ruff
@@ -116,6 +116,14 @@ class Measurer:
         self.regex_rules = _regex_rules(repo)
 
     def measure(self, tree: str | None, paths: list[str]) -> dict[str, FileMeasure]:
+        return self._measure(tree, paths, rule_applies)
+
+    def measure_base(self, tree: str | None, paths: list[str]) -> dict[str, FileMeasure]:
+        """The base side of a comparison: hits are counted outside a rule's ``include`` scope too
+        (``rule_applies_after_a_move``)."""
+        return self._measure(tree, paths, rule_applies_after_a_move)
+
+    def _measure(self, tree: str | None, paths: list[str], applies) -> dict[str, FileMeasure]:
         contents = {}
         for path in paths:
             if in_scope(path):
@@ -123,7 +131,7 @@ class Measurer:
                 if text is not None:
                     contents[path] = text
         if tree is None:
-            return self._measure_in(self.repo, contents)
+            return self._measure_in(self.repo, contents, applies)
         with tempfile.TemporaryDirectory(prefix="code-health-") as tmp:
             root = Path(tmp)
             for path, text in contents.items():
@@ -132,21 +140,21 @@ class Measurer:
                 # newline="": the blob's own line endings, so ruff's line numbers match the
                 # AST's (Windows text mode would turn a CRLF blob into CR CR LF).
                 dest.write_text(text, encoding="utf-8", newline="")
-            return self._measure_in(root, contents)
+            return self._measure_in(root, contents, applies)
 
-    def _measure_in(self, root: Path, contents: dict[str, str]) -> dict[str, FileMeasure]:
+    def _measure_in(self, root: Path, contents: dict[str, str], applies) -> dict[str, FileMeasure]:
         result = {path: FileMeasure(path, lines=text.splitlines()) for path, text in contents.items()}
         py = sorted(p for p in contents if in_scope(p) == "py")
         ts = sorted(p for p in contents if in_scope(p) == "ts")
         ruff_out = run_ruff(self.ruff, root, py) if py else {}
         for path in py:
-            self._python(result[path], contents[path], ruff_out.get(path))
+            self._python(result[path], contents[path], ruff_out.get(path), applies)
         ts_out = measure_ts(self.repo, root, ts) if ts else {}
         for path in ts:
             self._typescript(result[path], ts_out.get(path))
         return result
 
-    def _python(self, fm: FileMeasure, text: str, ruff_file) -> None:
+    def _python(self, fm: FileMeasure, text: str, ruff_file, applies) -> None:
         fm.metrics["FILE_LINES"] = len(fm.lines)
         fm.comments = _python_comments(text)
         try:
@@ -163,18 +171,18 @@ class Measurer:
         else:
             _own_complexity(fm, ruff_file.cc_by_line)
             for code, row in ruff_file.hits:
-                if code in RULES_BY_ID and rule_applies(RULES_BY_ID[code], fm.path):
+                if code in RULES_BY_ID and applies(RULES_BY_ID[code], fm.path):
                     fm.add_hit(code, scopes.scope(row), row)
         for rule_id, checker in py_rules.CHECKERS.items():
-            if rule_applies(RULES_BY_ID[rule_id], fm.path):
+            if applies(RULES_BY_ID[rule_id], fm.path):
                 for row in sorted(set(checker(rules_tree, self.ctx))):
                     fm.add_hit(rule_id, scopes.scope(row), row)
-        self._regex(fm, scopes, text, tree)
+        self._regex(fm, scopes, text, tree, applies)
 
-    def _regex(self, fm: FileMeasure, scopes, text: str, tree: ast.Module) -> None:
+    def _regex(self, fm: FileMeasure, scopes, text: str, tree: ast.Module, applies) -> None:
         code_lines: list[str] | None = None
         for rule_id, pattern, path_re in self.regex_rules:
-            if not rule_applies(RULES_BY_ID[rule_id], fm.path):
+            if not applies(RULES_BY_ID[rule_id], fm.path):
                 continue
             if path_re and not path_re.search(original_path(fm.path)):
                 continue

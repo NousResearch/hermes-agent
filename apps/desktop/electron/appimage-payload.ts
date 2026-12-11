@@ -11,10 +11,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { packagedReleaseChannel } from './app-version'
 import { mountTypeFor, payloadCopyKey } from './appimage-payload-shared.mjs'
 import { removeBundleCliLinks } from './cli-provision'
 import { INSTALL_STAMP, type InstallStamp } from './install-stamp'
 import { ownAppImage } from './relaunch-target'
+import { bundleStampVersion, readPayloadInstallStamp } from './stable-bundle-guard'
 
 export { mountTypeFor, payloadCopyKey }
 
@@ -35,6 +37,27 @@ export interface PayloadCopyPlan {
   /** <XDG data>/hermes/bundles, one directory per build. */
   root: string
   key: string
+  /** Optional stamp metadata recorded in complete.json for upgrade/downgrade inspection. */
+  version?: string | null
+  channel?: string | null
+}
+
+export interface StagedUpgradeMeta {
+  previousBuildKey: string | null
+  previousPayloadDir: string | null
+}
+
+export interface CompletedAppImageBuild {
+  key: string
+  dir: string
+  payloadDir: string
+  version: string | null
+  appImagePath: string | null
+  channel: string | null
+  /** True while a new upgrade payload is staged before the old installed AppImage has been replaced. */
+  staged?: boolean
+  stamp: Readonly<InstallStamp> | null
+  lastUsedMs: number
 }
 
 export interface PayloadCopyHost {
@@ -49,6 +72,8 @@ export interface PayloadCopyHost {
   serviceUnitDirs?: string[]
   isAlive?: (pid: number) => boolean
   pid?: number
+  /** Write `staged: true` into complete.json until an in-place upgrade finishes replacing the prior build. */
+  staged?: boolean
 }
 
 export interface RunnableResourcesHost extends Omit<PayloadCopyHost, 'plan'> {
@@ -97,11 +122,16 @@ export function payloadCopyPlan(
     return null
   }
 
+  const version = bundleStampVersion(host.stamp)
+  const channel = packagedReleaseChannel(host.stamp)
+
   return {
     appimage: host.env.APPIMAGE!,
     source: path.join(host.resourcesPath, PAYLOAD_DIR),
     root: payloadCopiesRoot(host.env, host.home),
-    key
+    key,
+    ...(version ? { version } : {}),
+    ...(channel ? { channel } : {})
   }
 }
 
@@ -251,6 +281,213 @@ async function lastUsed(build: string): Promise<number> {
   return (await fs.promises.stat(path.join(build, MARKER)).catch(() => null))?.mtimeMs ?? 0
 }
 
+async function updateCompletedBuildMarker(
+  buildDir: string,
+  updates: { appImagePath?: string; staged?: boolean; stagedUpgrade?: StagedUpgradeMeta | null }
+): Promise<boolean> {
+  const markerPath = path.join(buildDir, MARKER)
+
+  let parsed: Record<string, unknown>
+
+  try {
+    const raw = await fs.promises.readFile(markerPath, 'utf8')
+    const data = JSON.parse(raw) as unknown
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return false
+    }
+
+    parsed = data as Record<string, unknown>
+  } catch {
+    return false
+  }
+
+  const next: Record<string, unknown> = { ...parsed }
+  let changed = false
+
+  if (updates.appImagePath !== undefined && parsed.appImagePath !== updates.appImagePath) {
+    next.appImagePath = updates.appImagePath
+    changed = true
+  }
+
+  if (updates.staged === true) {
+    if (parsed.staged !== true) {
+      next.staged = true
+      changed = true
+    }
+
+    if (updates.stagedUpgrade !== undefined) {
+      const prevMeta = JSON.stringify(parsed.stagedUpgrade ?? null)
+      const nextMeta = JSON.stringify(updates.stagedUpgrade ?? null)
+
+      if (prevMeta !== nextMeta) {
+        if (updates.stagedUpgrade === null) {
+          delete next.stagedUpgrade
+        } else {
+          next.stagedUpgrade = updates.stagedUpgrade
+        }
+
+        changed = true
+      }
+    }
+  } else if (updates.staged === false) {
+    if ('staged' in parsed) {
+      delete next.staged
+      changed = true
+    }
+
+    if ('stagedUpgrade' in parsed) {
+      delete next.stagedUpgrade
+      changed = true
+    }
+  }
+
+  if (!changed) {
+    return true
+  }
+
+  const tmpPath = path.join(buildDir, `.${MARKER}.tmp-${process.pid}-${randomUUID()}`)
+
+  try {
+    await fs.promises.writeFile(tmpPath, `${JSON.stringify(next, null, 2)}\n`, 'utf8')
+    await fs.promises.rename(tmpPath, markerPath)
+
+    return true
+  } catch {
+    await fs.promises.rm(tmpPath, { force: true }).catch(() => undefined)
+
+    return false
+  }
+}
+
+function parseStagedUpgradeMeta(raw: unknown): StagedUpgradeMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return null
+  }
+
+  const record = raw as Record<string, unknown>
+
+  if (!('previousBuildKey' in record) && !('previousPayloadDir' in record)) {
+    return null
+  }
+
+  const previousBuildKey =
+    typeof record.previousBuildKey === 'string' && record.previousBuildKey.trim()
+      ? record.previousBuildKey.trim()
+      : null
+  const previousPayloadDir =
+    typeof record.previousPayloadDir === 'string' && record.previousPayloadDir.trim()
+      ? record.previousPayloadDir.trim()
+      : null
+
+  return { previousBuildKey, previousPayloadDir }
+}
+
+export async function readStagedBuildMeta(
+  buildDir: string
+): Promise<{ staged: boolean; stagedUpgrade: StagedUpgradeMeta | null }> {
+  try {
+    const raw = await fs.promises.readFile(path.join(buildDir, MARKER), 'utf8')
+    const data = JSON.parse(raw) as unknown
+
+    if (!data || typeof data !== 'object' || Array.isArray(data)) {
+      return { staged: false, stagedUpgrade: null }
+    }
+
+    const record = data as Record<string, unknown>
+
+    return {
+      staged: record.staged === true,
+      stagedUpgrade: parseStagedUpgradeMeta(record.stagedUpgrade)
+    }
+  } catch {
+    return { staged: false, stagedUpgrade: null }
+  }
+}
+
+export async function isCompletedBuildStaged(buildDir: string): Promise<boolean> {
+  return (await readStagedBuildMeta(buildDir)).staged
+}
+
+/**
+ * Mark or unmark an existing build's `complete.json` as staged for an unfinished in-place upgrade.
+ */
+export async function setCompletedBuildStaged(
+  buildDir: string,
+  staged: boolean,
+  stagedUpgrade?: StagedUpgradeMeta | null
+): Promise<boolean> {
+  return updateCompletedBuildMarker(buildDir, { staged, stagedUpgrade })
+}
+
+/**
+ * Atomically update `appImagePath` inside an existing build directory's `complete.json` and mark
+ * the build active (clearing any `staged` flag after an in-place upgrade finishes replacing the old copy).
+ */
+export async function updateCompletedAppImagePath(buildDir: string, appImagePath: string): Promise<boolean> {
+  return updateCompletedBuildMarker(buildDir, { appImagePath, staged: false })
+}
+
+/** List every completed AppImage payload copy under `<XDG data>/hermes/bundles`. */
+export async function listCompletedAppImageBuilds(root: string): Promise<CompletedAppImageBuild[]> {
+  let entries: fs.Dirent[]
+
+  try {
+    entries = await fs.promises.readdir(root, { withFileTypes: true })
+  } catch {
+    return []
+  }
+
+  const builds: CompletedAppImageBuild[] = []
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(PARTIAL_PREFIX)) {
+      continue
+    }
+
+    const dir = path.join(root, entry.name)
+    const markerPath = path.join(dir, MARKER)
+
+    let marker: Record<string, unknown> | null = null
+
+    try {
+      marker = JSON.parse(await fs.promises.readFile(markerPath, 'utf8')) as Record<string, unknown>
+    } catch {
+      continue
+    }
+
+    if (marker?.key !== entry.name) {
+      continue
+    }
+
+    const payloadDir = path.join(dir, PAYLOAD_DIR)
+    const stamp = readPayloadInstallStamp(payloadDir)
+    const version =
+      (typeof marker.version === 'string' && marker.version.trim()) || bundleStampVersion(stamp) || null
+    const appImagePath =
+      typeof marker.appImagePath === 'string' && marker.appImagePath.trim() ? marker.appImagePath.trim() : null
+    const channel =
+      (typeof marker.channel === 'string' && marker.channel.trim()) ||
+      (stamp ? packagedReleaseChannel(stamp) : null)
+
+    builds.push({
+      key: entry.name,
+      dir,
+      payloadDir,
+      version,
+      appImagePath,
+      channel,
+      staged: marker.staged === true,
+      stamp,
+      lastUsedMs: await lastUsed(dir)
+    })
+  }
+
+  builds.sort((a, b) => b.lastUsedMs - a.lastUsedMs)
+
+  return builds
+}
+
 const openFd = promisify(fs.open)
 const heldCopies = new Map<string, number>()
 
@@ -348,6 +585,52 @@ export async function collectStalePayloadCopies(
   return doomed
 }
 
+/**
+ * Remove ONE specific superseded payload build directory (never touching unrelated channel builds)
+ * only after confirming no live process and no user/system systemd gateway unit uses it.
+ */
+export async function removeSupersededPayloadCopy(
+  host: Omit<PayloadCopyHost, 'progress' | 'freeBytes' | 'pid'>,
+  supersededKey: string
+): Promise<boolean> {
+  if (!supersededKey || supersededKey === host.plan.key || supersededKey.includes('/') || supersededKey.includes('..')) {
+    return false
+  }
+
+  const dir: string = path.join(host.plan.root, supersededKey)
+
+  let real: string
+
+  try {
+    real = await fs.promises.realpath(dir)
+  } catch {
+    return false
+  }
+
+  const held: string[] = await (host.livePaths ?? procHeldPaths)()
+
+  if (held.some(used => used.startsWith(`${real}${path.sep}`))) {
+    host.log(`[payload] keeping ${dir}: a running process uses it`)
+
+    return false
+  }
+
+  const units: string[] = await gatewayUnits(host.serviceUnitDirs ?? [])
+  const spellings: string[] = [dir, real].flatMap(at => [`${at}${path.sep}`, systemdQuoted(`${at}${path.sep}`)])
+
+  if (units.some(unit => spellings.some(spelling => unit.includes(spelling)))) {
+    host.log(`[payload] keeping ${dir}: a gateway service unit runs from it`)
+
+    return false
+  }
+
+  removeBundleCliLinks(path.join(dir, PAYLOAD_DIR), host.binDir)
+  await fs.promises.rm(dir, { recursive: true, force: true })
+  host.log(`[payload] removed superseded payload copy ${dir}`)
+
+  return true
+}
+
 async function copyBuild(host: PayloadCopyHost, build: string, partial: string): Promise<void> {
   const { root, key, source } = host.plan
   const freeBytes = host.freeBytes ?? statfsFree
@@ -375,7 +658,16 @@ async function copyBuild(host: PayloadCopyHost, build: string, partial: string):
     throw new Error(`the copy differs from the payload: ${JSON.stringify({ expected, copied })}`)
   }
 
-  await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify({ key, ...expected }, null, 2)}\n`)
+  const markerPayload = {
+    key,
+    ...expected,
+    ...(host.plan.version ? { version: host.plan.version } : {}),
+    ...(host.plan.appimage ? { appImagePath: host.plan.appimage } : {}),
+    ...(host.plan.channel ? { channel: host.plan.channel } : {}),
+    ...(host.staged ? { staged: true } : {})
+  }
+
+  await fs.promises.writeFile(path.join(partial, MARKER), `${JSON.stringify(markerPayload, null, 2)}\n`)
 
   try {
     await fs.promises.rename(partial, build)
@@ -403,8 +695,12 @@ export async function preparePayloadCopy(host: PayloadCopyHost): Promise<string 
   const build: string = path.join(root, key)
 
   if (await holdPayloadCopy(build, key)) {
-    const now = new Date()
-    await fs.promises.utimes(path.join(build, MARKER), now, now).catch(() => undefined)
+    // Preserve staged=true during ordinary reuse so an interrupted upgrade (e.g. primary
+    // upgrade-stop-failed continuing boot) still retries on the next launch until explicitly activated.
+    if (!host.staged && !(await isCompletedBuildStaged(build))) {
+      const now = new Date()
+      await fs.promises.utimes(path.join(build, MARKER), now, now).catch(() => undefined)
+    }
 
     return build
   }

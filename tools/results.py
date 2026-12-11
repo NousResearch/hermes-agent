@@ -42,9 +42,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, NamedTuple
 
 from agent.model_metadata import CHARS_PER_TOKEN
+from agent.redaction.exact_stream import redact_exact_values
 from hermes_constants import hermes_home_key
 from session_rules.media import PRUNED_SUBDIR, SPILLOVER_SUBDIR, archive_refs_in_text
-from tools.registry import registry
+from tools.registry import _MAX_TOOL_ERROR_CHARS as _TOOL_ERROR_MAX_LEN, registry
 
 logger = logging.getLogger(__name__)
 
@@ -233,6 +234,10 @@ def truncate_head_tail(text: str, max_chars: int, *, label: str = "OUTPUT") -> s
     text is exactly ``max_chars`` long, the notice rides on top)."""
     if len(text) <= max_chars:
         return text
+    # A cut through a registered secret leaves a fragment no later exact-value scrub matches.
+    text = redact_exact_values(text)
+    if len(text) <= max_chars:
+        return text
     head, tail = head_tail_split(max_chars)
     omitted = len(text) - head - tail
     return text[:head] + truncation_notice(omitted, len(text), label=label) + text[-tail:]
@@ -403,7 +408,7 @@ def _is_host_side_env(env) -> bool:
     yet) or a backend whose files are the host's. Others resolve ``read_file`` inside the sandbox."""
     if env is None:
         return True
-    from tools.environments.base import env_uses_host_filesystem
+    from terminal_backends.environment import env_uses_host_filesystem
 
     return env_uses_host_filesystem(env)
 
@@ -457,7 +462,7 @@ def _sandbox_visible_spillover_path(host_path: str, env) -> str | None:
     container created before spillover joined the mount list lacks the bind mount and must
     fall back to the in-sandbox write."""
     try:
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
         visible = to_agent_visible_cache_path(host_path)
     except Exception as exc:
         logger.debug("Spillover path translation failed: %s", exc)
@@ -500,7 +505,7 @@ def _safe_result_filename(tool_use_id: str, ext: str = "txt") -> str:
     return f"{safe_stem}.{ext}"
 
 
-# Built-in backends that publish ``cache/pruned`` (``tools.credential_files._CACHE_DIRS``): docker bind-mounts
+# Built-in backends that publish ``cache/pruned`` (``terminal_backends.credential_files._CACHE_DIRS``): docker bind-mounts
 # it, modal/ssh/daytona/vercel_sandbox file-sync it, at the path ``to_agent_visible_cache_path`` names.
 _ARCHIVE_PUBLISHING_BACKENDS = frozenset({"docker", "modal", "ssh", "daytona", "vercel_sandbox"})
 
@@ -510,8 +515,8 @@ def _archive_backend() -> str | None:
     (host paths) or a backend that publishes the folder. None keeps every result whole: a plugin or unknown
     backend (nothing says it mounts the folder), a hosted scope (its own sandbox, no host cache), or an
     unresolvable policy (refusal scope). Decided on the backend: the prune holds no environment to probe."""
-    from tools.environments.sandbox_scope import hosted_scope
-    from tools.terminal_scope import TerminalPolicyUnavailable, terminal_env
+    from terminal_backends.hosted_scope import hosted_scope
+    from terminal_backends.terminal_scope import TerminalPolicyUnavailable, terminal_env
 
     if hosted_scope() is not None:
         return None
@@ -536,7 +541,7 @@ def _archive_stub_path(host_path: str) -> str:
     from hermes_constants import display_hermes_home, get_hermes_home
 
     if _archive_backend() != "local":
-        from tools.credential_files import to_agent_visible_cache_path
+        from terminal_backends.credential_files import to_agent_visible_cache_path
 
         return to_agent_visible_cache_path(host_path)
     rel = Path(host_path).relative_to(get_hermes_home())
@@ -1032,7 +1037,7 @@ def _persist_hosted(content: str, tool_use_id: str, env) -> str | None:
     failed write — the caller truncates inline). Nothing is written on this host, and the file name
     carries the sandbox identity, so two agents' equal tool-use ids never share a file. ``None``
     outside a hosted scope: the caller keeps the host spillover."""
-    from tools.environments.sandbox_scope import (
+    from terminal_backends.hosted_scope import (
         CrossAgentHandleRefused, admit_env, current_sandbox_key)
     sandbox_key = current_sandbox_key()
     if not sandbox_key:
@@ -1121,7 +1126,8 @@ FILE_MUTATING_TOOL_NAMES = frozenset({"write_file", "patch"})
 NO_EFFECT_TOOL_NAMES = frozenset({
     "read_file", "search_files", "session_search", "skill_view", "skills_list",
     "web_extract", "web_search", "vision_analyze", "browser_snapshot",
-    "browser_get_images", "browser_console", "read_terminal",
+    "browser_get_images", "browser_console", "read_terminal", "read_window_below",
+    "kanban_show", "kanban_list", "kanban_attachments",
 })
 
 
@@ -1132,7 +1138,7 @@ def tool_may_have_side_effect(tool_name: str) -> bool:
 # Set by a tool that REFUSED a call the harness judged redundant (repeated identical
 # read/search). The body still carries ``"error"`` so the model reads it as a stop
 # signal, but nothing failed: failure classifiers must not count it, or the cheap
-# refusal feeds the streak that fires ``repeated_exact_failure_block``.
+# refusal feeds the streak that fires ``repeated_exact_failure_steer``.
 GUARDRAIL_REFUSAL_KEY = "guardrail_refusal"
 
 
@@ -1221,3 +1227,29 @@ def file_mutation_result_landed(tool_name: str, result: Any) -> bool:
     if tool_name == "patch":
         return data.get("success") is True
     return False
+
+
+# --- Tool error text ----------------------------------------------------------------------------
+
+# --- Tool error sanitization --------------------------------------------------
+# Defense-in-depth: strip role tags / CDATA / code fences from exception text the
+# model will read, and cap length (cap shared with tools/registry.py so text never
+# passes two different caps with two different markers).
+_TOOL_ERROR_STRIP_RES = (
+    re.compile(r'</?(?:tool_call|function_call|result|response|output|input|system|assistant|user)>', re.IGNORECASE),
+    re.compile(r'^\s*```(?:json|xml|html|markdown)?\s*', re.MULTILINE),
+    re.compile(r'\s*```\s*$', re.MULTILINE),
+    re.compile(r'<!\[CDATA\[.*?\]\]>', re.DOTALL),
+)
+
+
+def _sanitize_tool_error(error_msg: str) -> str:
+    """Strip structural framing tokens from a tool error before the model sees it."""
+    if not error_msg:
+        return "[TOOL_ERROR] "
+    sanitized = error_msg
+    for pattern in _TOOL_ERROR_STRIP_RES:
+        sanitized = pattern.sub("", sanitized)
+    if len(sanitized) > _TOOL_ERROR_MAX_LEN:
+        sanitized = sanitized[:_TOOL_ERROR_MAX_LEN - 3] + "..."
+    return f"[TOOL_ERROR] {sanitized}"

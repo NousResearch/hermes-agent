@@ -123,7 +123,7 @@ TASK = TASKS[TASK_ID]
 from gateway import systemd_scope
 
 systemd_scope._SYSTEMD_SCOPE_AVAILABLE = False
-from tools.process_registry import process_registry
+from terminal_backends.process_registry import process_registry
 import agent.subagents.background as ad
 from run_agent import AIAgent
 

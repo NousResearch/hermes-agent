@@ -1,0 +1,18 @@
+name: nvidia-tao-toolkit
+title: NVIDIA TAO Toolkit
+repo: https://github.com/NVIDIA/skills
+sha: 8c6ac88e7f9d2dd4b70f77099fbe146ba218a7ec
+subdir: plugins/nvidia-tao-toolkit
+version: "0.1.22"
+description: "NVIDIA TAO Toolkit skills to train, fine-tune, evaluate, export and deploy vision and multimodal models, prepare and generate training data, and run AutoML and application workflows on Docker, Kubernetes, SLURM or Brev. Portable Agent Plugins v1 package with 82 skills; no plugin code, tools, MCP servers or stored credentials. Disclosure — skill-only package (no plugin code); its skills run TAO containers with `docker run` from nvcr.io and bundled Python helper scripts, download models and datasets from NGC and Hugging Face, and pip-install small helpers such as PyYAML; after the user approves, they install the NVIDIA driver, CUDA, Docker and the NVIDIA Container Toolkit with sudo, install the Brev CLI and create and delete Brev instances, and submit Kubernetes jobs with kubectl and SLURM jobs over SSH (SLURM setup has the user add their SSH key to the login host once and trust its host key); some data-generation skills start a vLLM server on 127.0.0.1:8000, and exposing it on the network is a separate user choice that sets a VLLM_API_KEY; credentials (NGC_KEY, HF_TOKEN, BREV_API_TOKEN, S3 keys, WANDB_API_KEY and model API keys) come from env vars or a user-approved env file and are never printed; `tao_agent_identity.py add` writes a block to the project's AGENTS.md; the plugin registers no hooks."
+maintainer: NVIDIA
+tier: community
+category: tools
+docs_url: https://github.com/NVIDIA/skills/tree/main/plugins/nvidia-tao-toolkit
+image: https://raw.githubusercontent.com/NVIDIA/skills/8c6ac88e7f9d2dd4b70f77099fbe146ba218a7ec/plugins/nvidia-skills/assets/banner.png
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -86,7 +86,7 @@ def _search(vendor: str, rows: Callable[[], list[dict[str, Any]]], catch: Any = 
     except KeylessMCPError as exc:
         return search_fail(_fail_msg(vendor, "search", exc))
     except catch as exc:
-        return search_fail(fmt(exc))
+        return search_fail(fmt(exc) if fmt is not None else str(exc))
 
 
 def _per_url(urls: list[str], fetch: Callable[[str], dict[str, Any]], vendor: str, catch: Any = Exception, hint: bool = False) -> list[dict[str, Any]]:

@@ -202,10 +202,36 @@ def hand_written_problems() -> list[str]:
     return problems
 
 
+def run_check() -> tuple[int, str]:
+    files = generated()
+    stale = strays(files)
+    missing = missing_startup_files(files)
+    hand = hand_written_problems()
+    files[ATTRIBUTES] = attributes([p for p in files if p != ATTRIBUTES])
+    changed = [rel for rel, data in files.items() if not (ROOT / rel).is_file() or (ROOT / rel).read_bytes() != data]
+    out: list[str] = []
+    for rel in missing:
+        out.append(
+            f"{rel}: listed in [tool.hermes] update-startup-files but not in the tree, so updaters refuse "
+            f"the update; fix the list or add the old path to hermes_agent/compat/required_names.py"
+        )
+    out.extend(hand)
+    for rel in changed:
+        out.append(f"{rel}: differs from what scripts/move/generate_shims.py writes; run it")
+    for rel in stale:
+        out.append(f"{rel}: stray: has the shim header or sits in a moved folder, but is not generated")
+    return (1 if changed or stale or missing or hand else 0), "\n".join(out)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--check", action="store_true", help="change nothing; exit 1 when the tree differs")
     args = parser.parse_args(argv)
+    if args.check:
+        rc, output = run_check()
+        if output:
+            print(output)
+        return rc
     files = generated()
     stale = strays(files)
     missing = missing_startup_files(files)
@@ -217,12 +243,6 @@ def main(argv: list[str] | None = None) -> int:
               f"the update; fix the list or add the old path to hermes_agent/compat/required_names.py")
     for line in hand:
         print(line)
-    if args.check:
-        for rel in changed:
-            print(f"{rel}: differs from what scripts/move/generate_shims.py writes; run it")
-        for rel in stale:
-            print(f"{rel}: stray: has the shim header or sits in a moved folder, but is not generated")
-        return 1 if changed or stale or missing or hand else 0
     for rel in changed:
         (ROOT / rel).parent.mkdir(parents=True, exist_ok=True)
         (ROOT / rel).write_bytes(files[rel])

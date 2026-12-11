@@ -535,7 +535,7 @@ class CoordinationRepository(SubagentLedger, Protocol):
         """Store the state, completion time, ``updated_at`` now, the caller-redacted event and result, and ``delivery`` (``delivered``: recorded, never offered); a missing row writes nothing. A delivery outside :data:`COMPLETION_DELIVERIES` is refused ``invalid_params`` with nothing written."""
         ...
 
-    def record_unit_child(self, *, delegation_id: DelegationId, entry: JsonValue) -> None:
+    def record_unit_child(self, *, delegation_id: DelegationId, entry: Mapping[str, JsonValue]) -> None:
         """Only for a running row: merges the caller-redacted ``entry`` by ``task_index`` into the stored partial and writes ``{results, partial: true}``; a missing or non-running row writes nothing; the stored partial is not re-redacted."""
         ...
 
@@ -625,6 +625,10 @@ class CoordinationRepository(SubagentLedger, Protocol):
 
     def turn_lease_expires_at(self, *, session_id: SessionId, holder: str) -> Optional[float]:
         """The committed ``expires_at`` of ``holder``'s turn lease on the conversation, else None; empty arguments are None."""
+        ...
+
+    def list_active_turn_lease_ids(self) -> tuple[SessionId, ...]:
+        """Conversation ids holding a live (unexpired, live-holder) turn lease; never raises."""
         ...
 
     def get_handoff(self, *, session_id: SessionId) -> Optional[HandoffState]:

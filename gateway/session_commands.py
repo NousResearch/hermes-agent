@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 # Reviewed gateway handlers only: listing a command is not permission to run it. Each read was
-# run through its real handler against a local session (website/docs/developer-guide/
+# run through its real handler against a local session (apps/docs/content/en/developer-guide/
 # gateway-command-parity.md); a handler that reads messaging-only state or writes config is not here.
 _READ_COMMANDS = frozenset({'help', 'status', 'context', 'version', 'whoami',
                             'usage', 'insights', 'profile', 'diff', 'memory', 'kanban', 'billing',
@@ -426,7 +426,7 @@ def _session_workspace(runner, source):
     from agent.runtime_cwd import reset_session_cwd, set_session_cwd
     from gateway.session_policy import policy_for_source
     from agent.runtime_scope import bind_terminal_policy
-    from tools.terminal_scope import reset_terminal_scope
+    from terminal_backends.terminal_scope import reset_terminal_scope
     policy = policy_for_source(runner, source)
     if policy is None:
         yield

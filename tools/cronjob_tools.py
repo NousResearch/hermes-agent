@@ -12,13 +12,14 @@ from typing import Any, Dict, List, Optional, Union
 
 import copy
 
+import hermes_constants
 from hermes_constants import display_hermes_home
 
 logger = logging.getLogger(__name__)
 
 # Heartbeat cadence keeping the caller's inactivity watchdog at bay while a manual
 # `cronjob(action="run")` executes in-process (comfortably below HERMES_AGENT_TIMEOUT).
-# Mirrors the 10s cadence of tools/environments/base.py::touch_activity_if_due (delegate_task's heartbeat
+# Mirrors the 10s cadence of terminal_backends/environment.py::touch_activity_if_due (delegate_task's heartbeat
 # uses 30s) — comfortably below the 1800s default HERMES_AGENT_TIMEOUT. See #76502.
 _CRON_RUN_HEARTBEAT_INTERVAL = 10.0
 # Hard ceiling: with HERMES_CRON_TIMEOUT=0 a truly hung run would otherwise mask the
@@ -64,6 +65,7 @@ from cron.job_args import (
     _validate_cron_script_path)
 from cron.inbox import default_deliver as _inbox_default_deliver
 from cron.inbox import script_job_error as _inbox_script_job_error
+from cron import scheduler_preflight, scheduler_provider
 from agent.subagents.config import _get_max_async_children
 from tools.registry import registry, tool_error
 
@@ -205,6 +207,8 @@ def _hand_off_primary_routed_run(job: dict[str, Any], extra_prompt: Optional[str
         })
     updated = trigger_job(job["id"], extra_prompt=extra_prompt)
     _notify_provider_jobs_changed_safe()
+    if updated is None:
+        return tool_error(f"Job '{job['id']}' not found.", success=False)
     return _dumps({
         "success": True,
         "job": _format_job(updated),
@@ -289,30 +293,32 @@ def _run_heartbeat(job_name: str):
         # job runs, so the watchdog sees a working tool instead of a silent one — mirrors the delegate_task
         # heartbeat pattern. Best-effort: if no activity callback is registered (direct Python callers,
         # tests), behavior is unchanged.
-        from tools.environments.base import get_activity_callback
+        from terminal_backends.environment import get_activity_callback
         # Capture on THIS thread: the callback is thread-local (installed by the tool
         # executor), so a freshly spawned thread cannot read it.
         activity_cb = get_activity_callback()
     except Exception:
         activity_cb = None
 
-    def _heartbeat_loop() -> None:
-        started = time.monotonic()
-        while not stop.wait(_CRON_RUN_HEARTBEAT_INTERVAL):
-            elapsed = time.monotonic() - started
-            if elapsed > _CRON_RUN_HEARTBEAT_CEILING:
-                # A run this long with an unlimited child watchdog is likely wedged.
-                logger.warning(
-                    "cronjob run heartbeat ceiling reached for job "
-                    "'%s' (%.0fs) — stopping heartbeat; gateway watchdog regains authority",
-                    job_name, elapsed)
-                return
-            try:
-                activity_cb(f"cronjob: running job '{job_name}' ({int(elapsed)}s elapsed)")
-            except Exception:
-                continue  # one transient callback error must not drop protection
-
     if activity_cb is not None:
+        cb = activity_cb
+
+        def _heartbeat_loop() -> None:
+            started = time.monotonic()
+            while not stop.wait(_CRON_RUN_HEARTBEAT_INTERVAL):
+                elapsed = time.monotonic() - started
+                if elapsed > _CRON_RUN_HEARTBEAT_CEILING:
+                    # A run this long with an unlimited child watchdog is likely wedged.
+                    logger.warning(
+                        "cronjob run heartbeat ceiling reached for job "
+                        "'%s' (%.0fs) — stopping heartbeat; gateway watchdog regains authority",
+                        job_name, elapsed)
+                    return
+                try:
+                    cb(f"cronjob: running job '{job_name}' ({int(elapsed)}s elapsed)")
+                except Exception:
+                    continue  # one transient callback error must not drop protection
+
         thread = threading.Thread(target=_heartbeat_loop, daemon=True, name="cronjob-run-heartbeat")
         thread.start()
     try:
@@ -321,6 +327,35 @@ def _run_heartbeat(job_name: str):
         stop.set()
         if thread is not None:
             thread.join(timeout=_CRON_RUN_HEARTBEAT_INTERVAL + 1)
+
+
+def _manual_run_adapters(runner: Any) -> Any:
+    """Resolve live adapters for a manual run inside the gateway process.
+
+    ``runner.adapters`` is the launch profile's map; under multiplex the run executes with
+    ``HERMES_HOME`` bound to the owning profile, so delegate to ``profile_delivery_adapters``
+    (matching the ticker and ``gateway/cron_fire.py``) when the runner exposes
+    ``_profile_adapters``, keeping the ``_adapters_for_profile`` path for lightweight stubs.
+    Resolution errors propagate so the run fails closed instead of using the default bot (#124248).
+    """
+    if runner is None:
+        return None
+    if hasattr(runner, "_profile_adapters"):
+        profile = hermes_constants.profile_name_for_home(hermes_constants.get_hermes_home())
+        return scheduler_provider.profile_delivery_adapters(
+            profile,
+            adapters=getattr(runner, "adapters", None) or None,
+            default_profile=getattr(runner, "_primary_profile_name", None) or "default",
+            profile_adapters=getattr(runner, "_profile_adapters", None),
+            profile_bot_platforms=getattr(runner, "_profile_bot_platforms", None),
+        )
+    if hasattr(runner, "_adapters_for_profile"):
+        profile = hermes_constants.profile_name_for_home(hermes_constants.get_hermes_home())
+        adapters = runner._adapters_for_profile(profile)
+        if getattr(runner, "_is_shared_bot_satellite", lambda _p: False)(profile):
+            adapters = scheduler_preflight.shared_route_adapters_for_current_home(adapters)
+        return adapters
+    return getattr(runner, "adapters", None)
 
 
 def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) -> dict[str, Any]:
@@ -360,22 +395,7 @@ def _run_claimed_job(job: dict[str, Any], extra_prompt: Optional[str] = None) ->
         # standalone asyncio.run() loop raises errors like "Timeout context manager should be used inside a
         # task" and can break encrypted Matrix delivery (#61495 — salvaged from #63586 by @Fly-onlyone).
         runner = runner_ref() if callable(runner_ref) else None
-        adapters = getattr(runner, "adapters", None) if runner is not None else None
-        # ``runner.adapters`` is the LAUNCH profile's map; under multiplex the run executes with
-        # HERMES_HOME bound to the owning profile, so resolve that profile's adapters the way the
-        # ticker (``tick_adapters_for``) does — fail closed, never the default bot (#124248). A
-        # resolution error propagates to the ``except`` below and marks the run failed.
-        if runner is not None and hasattr(runner, "_adapters_for_profile"):
-            from hermes_constants import get_hermes_home, profile_name_for_home
-
-            profile = profile_name_for_home(get_hermes_home())
-            adapters = runner._adapters_for_profile(profile)
-            # A credentialless shared-bot satellite borrows the primary's bot for ROUTED targets
-            # only — the same grant the ticker's ``tick_adapters_for`` makes, never the full map.
-            if getattr(runner, "_is_shared_bot_satellite", lambda _p: False)(profile):
-                from cron.scheduler_preflight import shared_route_adapters_for_current_home
-
-                adapters = shared_route_adapters_for_current_home(adapters)
+        adapters = _manual_run_adapters(runner)
         gateway_loop = getattr(runner, "_gateway_loop", None) if runner is not None else None
         try:
             # run_one_job records last_run_at/last_status via mark_job_run; `job` is the
@@ -495,7 +515,7 @@ def _background_session_key(session_id: Optional[str]) -> str:
     """Routing key for a detached completion, captured on THIS thread (contextvars don't
     cross the pool). Empty string = no durable consumer."""
     try:
-        from tools.approval_context import get_current_session_key
+        from approval.context import get_current_session_key
         session_key = get_current_session_key(default="")
     except Exception:
         session_key = ""
@@ -723,7 +743,7 @@ def _action_create(a: dict[str, Any]) -> str:
             # (cron/inbox.py); a script-only job writes no run session to file, so it keeps its default.
             deliver=(_resolve_cron_context_deliver(deliver) if _no_agent
                      else _inbox_default_deliver(_resolve_cron_context_deliver(deliver))),
-            origin=_origin_from_env(a["schedule"]),
+            origin=_origin_from_env(a["schedule"], _normalize_optional_job_value(a["timezone"])),
             skills=canonical_skills,
             model=_normalize_optional_job_value(a["model"]), provider=_normalize_optional_job_value(a["provider"]),
             base_url=_normalize_optional_job_value(a["base_url"], strip_trailing_slash=True),
@@ -997,7 +1017,7 @@ def _update_run_fields(job: dict[str, Any], a: dict[str, Any], updates: dict[str
             if kind != "cron":
                 return "grace_minutes only applies to cron schedules."
     if a["schedule"] is not None:
-        parsed_schedule = parse_schedule(a["schedule"])
+        parsed_schedule = parse_schedule(a["schedule"], timezone=_pick(updates, job, "timezone"))
         updates["schedule"] = parsed_schedule
         updates["schedule_display"] = parsed_schedule.get("display", a["schedule"])
         if job.get("state") != "paused":
@@ -1025,6 +1045,8 @@ def _action_update(job: dict[str, Any], a: dict[str, Any]) -> str:
         return tool_error(inbox_error, success=False)
     updated = update_job(job["id"], updates)
     _notify_provider_jobs_changed_safe()
+    if updated is None:
+        return tool_error(f"Job '{job['id']}' not found.", success=False)
     # An update can switch modes or delivery — echo the same guidance as create.
     return _dumps(_with_guidance(
         {"success": True, "job": _format_job(updated)}, updated, _normalize_deliver_param(a["deliver"])))
@@ -1041,11 +1063,17 @@ def _action_cancel(job: dict[str, Any], a: dict[str, Any]) -> str:
     return _dumps({"job": _format_job(job), **cancel_run(job["id"], reason=a.get("reason"))})
 
 
+def _job_state_result_or_missing(job_id: str, updated: Optional[dict[str, Any]]) -> str:
+    if updated is None:
+        return tool_error(f"Job '{job_id}' not found.", success=False)
+    return _job_state_result(updated)
+
+
 _JOB_ACTIONS = {
     "remove": _action_remove, "update": _action_update,
     "run": _action_run, "run_now": _action_run, "trigger": _action_run,
-    "pause": lambda job, a: _job_state_result(pause_job(job["id"], reason=a["reason"])),
-    "resume": lambda job, a: _job_state_result(resume_job(job["id"])),
+    "pause": lambda job, a: _job_state_result_or_missing(job["id"], pause_job(job["id"], reason=a["reason"])),
+    "resume": lambda job, a: _job_state_result_or_missing(job["id"], resume_job(job["id"])),
     "cancel": _action_cancel,
 }
 
@@ -1142,7 +1170,7 @@ def _cronjob_schema_overrides() -> dict:
     return {"parameters": params}
 
 
-CRONJOB_SCHEMA = {
+CRONJOB_SCHEMA: dict[str, Any] = {
     "name": "cronjob_manage",
     "description": """Schedule recurring or one-off agent tasks (cron jobs): create, list, edit, run. action='create' schedules a job from a prompt and/or skills; 'list' inspects jobs; 'update'/'pause'/'resume'/'remove' manage one by job_id (always list first — never guess job IDs); 'run' fires a job immediately in the BACKGROUND (returns a handle at once, outcome re-enters the conversation when done — do not wait or poll; optional 'prompt' adds transient context for that fire only); 'cancel' stops a job's LIVE run without touching its schedule (a no-op when nothing is in flight).
 

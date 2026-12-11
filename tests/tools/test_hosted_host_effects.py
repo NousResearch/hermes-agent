@@ -15,7 +15,7 @@ from agent.runtime_scope import bind_state
 from tests.tools.test_sandbox_scope_conformance import A
 from tests.tools.test_sandbox_scope_conformance import host_dir as _conformance_host_dir
 from tests.tools.test_sandbox_scope_conformance import provider as _conformance_provider
-from tools.environments import sandbox_conformance as c
+from terminal_backends import conformance as c
 
 provider = _conformance_provider  # the recording-sandbox fixture, by its name
 host_dir = _conformance_host_dir
@@ -26,7 +26,7 @@ host_dir = _conformance_host_dir
 
 
 def _remote_execute_code(provider, monkeypatch, payload):
-    from tools import approval
+    from approval import gate as approval
     import tools.code_kernel_remote as remote
     from gateway import systemd_scope
     from tools.registry import registry
@@ -227,7 +227,7 @@ def test_local_shell_hook_still_runs(tmp_path, monkeypatch):
 
 
 def _hosted_background(monkeypatch, command="echo TENANT-PROCESS-PRIVATE"):
-    import tools.process_registry as processes
+    import terminal_backends.process_registry as processes
     from tools.registry import registry
     r = processes.process_registry
     original = c.RecordingSandboxEnvironment.execute
@@ -267,8 +267,8 @@ def test_background_process_metadata_and_result_stay_off_host(provider, monkeypa
 
 def test_local_process_checkpoint_and_receipt_unchanged():
     from hermes_constants import get_hermes_home
-    from tools import process_registry as processes
-    from tools.process_registry_results import save_completed_result
+    from terminal_backends import process_registry as processes
+    from terminal_backends.process_registry_results import save_completed_result
     r = processes.ProcessRegistry()
     session = processes.ProcessSession(id="proc_localcheck", command="echo LOCAL-PROCESS")
     with r._lock:
@@ -285,8 +285,8 @@ def test_local_process_checkpoint_and_receipt_unchanged():
 
 
 def test_terminal_output_spill_and_blocked_scripts_stay_off_host():
-    from tools.approval_floors import _save_blocked_payload
-    from tools.environments.base_output import _new_output_collector
+    from approval.floors import _save_blocked_payload
+    from terminal_backends.environment_output import _new_output_collector
     with bind_state(A):
         assert _new_output_collector(SimpleNamespace(), True)._spill_path is None
         assert _save_blocked_payload("echo TENANT-BLOCKED") is None

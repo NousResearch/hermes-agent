@@ -1,17 +1,17 @@
 name: hermes-chat-share
 repo: https://github.com/smallmj/hermes-chat-share
-sha: 9f5856bdb48f215198a42ce6bb7660f06fab7f0f
+sha: 95ce42860fd72cd32f95f74edb12e2c3b3142371
 subdir: ""
-description: "Share Hermes Desktop conversations as long PNG screenshots, self-contained HTML, Markdown, JSON, or PDF — per-turn selection with gutter drag range-select, search, collapsing and share-scope control; light/dark theme override with syntax-highlighted code; remembered export preferences; session info (model, thinking level, cache hit, tok/s, Hermes version) in every export header and footer. The Hermes Desktop counterpart of dsh-share. Disclosure — makes no network calls of its own; reads the conversation you share through the gateway's session.history / session.usage RPCs (resuming a stored session with session.resume when only its saved id is known) and the session.info gateway event, plus the session list for titles, and for a chat served by another connection or profile reads it from that connection's gateway; writes to the clipboard or downloads a file only when you trigger an export. HTML exports keep the conversation's image and link URLs, which load when the file is opened."
+description: "Share Hermes Desktop conversations as long PNG screenshots, self-contained HTML, Markdown, JSON, or PDF — per-turn selection with gutter drag range-select, search, collapsing and share-scope control; light/dark theme override with syntax-highlighted code; remembered export preferences; session info (model, thinking level, cache hit, tok/s, Hermes version) in every export header and footer, read from the gateway's session snapshot — fields it omits are left out. The Hermes Desktop counterpart of dsh-share. Disclosure — makes no network calls of its own; reads the conversation you share through the gateway's session.history / session.info RPCs (session.info returns the per-session snapshot — model, provider, reasoning effort, usage block, app version — and the gateway re-emits the same frame as an event; a stored session is bridged with session.resume when only its saved id is known), plus the session list for titles, and for a chat served by another connection or profile reads it from that connection's gateway; writes to the clipboard or downloads a file only when you trigger an export. HTML exports keep the conversation's image and link URLs, which load when the file is opened."
 maintainer: smallmj
 tier: community
 category: desktop
-requires_hermes: ">=0.21.5"
+requires_hermes: ">=1.0.0"
 docs_url: https://github.com/smallmj/hermes-chat-share#readme
-version: "1.2.1"
-image: https://raw.githubusercontent.com/smallmj/hermes-chat-share/v1.2.1/docs/banner.png
+version: "1.2.2"
+image: https://raw.githubusercontent.com/smallmj/hermes-chat-share/v1.2.2/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/smallmj/hermes-chat-share/v1.2.1/sample.png
+  - https://raw.githubusercontent.com/smallmj/hermes-chat-share/v1.2.2/sample.png
 readme: true
 platforms: [linux, macos, windows]
 title: "Chat Share"

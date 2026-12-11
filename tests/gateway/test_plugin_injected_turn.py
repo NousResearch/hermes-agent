@@ -9,7 +9,7 @@ Nor does an injected turn supersede the session's running background review and 
 way a person's turn does: it lets them finish first, for a bounded wait an interrupt ends early.
 
 Real plugin discovery, fork worker (``start_session_fork``), tool dispatch
-(``model_tools.handle_function_call``), plugin injection API, GatewayRunner, DiscordAdapter and
+(``tools.calls.handle_function_call``), plugin injection API, GatewayRunner, DiscordAdapter and
 SessionAuthority FIFO; the fork's model turn and the Discord transport are scripted.
 """
 from __future__ import annotations
@@ -105,7 +105,7 @@ class _ScriptedFork:
         pass
 
     def run_conversation(self, user_message, conversation_history=None):
-        from model_tools import handle_function_call
+        from tools.calls import handle_function_call
 
         handle_function_call("cw_offer", {}, task_id="fork", session_id="sess")
         return {"final_response": "Offered.", "messages": []}
@@ -129,7 +129,7 @@ def probe(monkeypatch):
 
 def _live_turn_dispatch(probe):
     """A live turn's tool round: the plugin's tool dispatched on a turn worker thread."""
-    from model_tools import handle_function_call
+    from tools.calls import handle_function_call
 
     seen_before = len(probe.calls)
     handle_function_call("cw_offer", {}, task_id="live", session_id="sess")

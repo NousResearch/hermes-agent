@@ -29,7 +29,7 @@ def test_drain_honors_background_process_notifications_off(monkeypatch, mode, ex
     cli = HermesCLI.__new__(HermesCLI)
     cli.session_id = "display-session"
     cli._pending_input = queue.Queue()
-    monkeypatch.setattr("tools.process_registry.process_registry", _registry(events))
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _registry(events))
     acked = []
     monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
     monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: acked.append(a))
@@ -50,7 +50,7 @@ def test_off_mutes_process_wakes_but_subagent_results_still_land(monkeypatch):
     cli = HermesCLI.__new__(HermesCLI)
     cli.session_id = "display-session"
     cli._pending_input = queue.Queue()
-    monkeypatch.setattr("tools.process_registry.process_registry", _registry(events))
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _registry(events))
     monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
     monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
     monkeypatch.setattr("cli.CLI_CONFIG", {"display": {"background_process_notifications": "off"}})
@@ -69,7 +69,7 @@ def test_heartbeat_wake_paints_one_line_and_persists_hidden(monkeypatch):
     cli = HermesCLI.__new__(HermesCLI)
     cli.session_id = "display-session"
     cli._pending_input = queue.Queue()
-    monkeypatch.setattr("tools.process_registry.process_registry", _registry([beat]))
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", _registry([beat]))
     monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
     monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
     cli._drain_process_notifications("cli-idle")
@@ -86,7 +86,7 @@ def test_process_completion_display_keeps_payload_separate_across_surfaces(monke
     cli.session_id = "display-session"
     cli._pending_input = queue.Queue()
     registry = _registry(events)
-    monkeypatch.setattr("tools.process_registry.process_registry", registry)
+    monkeypatch.setattr("terminal_backends.process_registry.process_registry", registry)
     monkeypatch.setattr("agent.subagents.background.claim_event_delivery", lambda *a: "claimed")
     monkeypatch.setattr("agent.subagents.background.complete_event_delivery", lambda *a: None)
     cli._drain_process_notifications("cli-idle")

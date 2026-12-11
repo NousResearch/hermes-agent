@@ -43,7 +43,7 @@ METRIC_FIX = {
     " judged); fix the syntax, or report the measurer bug",
 }
 
-PY_EXCLUDE = ("website/*", "*/node_modules/*", "node_modules/*")
+PY_EXCLUDE = ("apps/docs/*", "*/node_modules/*", "node_modules/*")
 TS_EXCLUDE = PY_EXCLUDE + ("*.d.ts", "*/dist/*", "*/build/*", "*/generated/*", "*.generated.ts")
 TESTS = ("tests/*", "*/tests/*", "tests-js/*", "*/conftest.py")
 # One-shot processes that serve a single profile (CI/release scripts, skill scripts run as a
@@ -205,6 +205,13 @@ def _matches(path: str, globs: tuple[str, ...]) -> bool:
 def rule_applies(rule: Rule, path: str) -> bool:
     if rule.include and not _matches(path, rule.include):
         return False
+    return not _matches(path, rule.exclude)
+
+
+def rule_applies_after_a_move(rule: Rule, path: str) -> bool:
+    """Whether a base file's hits of ``rule`` are counted: its ``include`` scope aside, because code that moves
+    from outside that scope into it keeps the violations it had. A hit counts only for the head unit the
+    comparison pairs it with, so a file that stays where it is is judged by ``rule_applies`` alone."""
     return not _matches(path, rule.exclude)
 
 

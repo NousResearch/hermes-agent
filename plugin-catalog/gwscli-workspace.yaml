@@ -1,0 +1,29 @@
+name: gwscli-workspace
+repo: https://github.com/nosoradev/hermes-gwscli
+sha: dc14e9edf4381b0cf08d2e8302e8763280966755
+description: "Multi-account Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat, People and Tasks through Google's official gwscli, with one isolated sign-in per account and Hermes approval for every write. Disclosure — runs the gwscli binary you install, once per tool call (no background processes, no network calls of its own), with your environment minus credential-named variables; gwscli stores and refreshes each account's OAuth client and tokens in that account's folder under this profile's plugin-data, and the optional system account uses your existing gwscli sign-in where it is, shared by every profile; the plugin never reads those files; every write asks for Hermes approval and fails closed, and reads of outside senders' mail ask too (an Always answer lets scheduled jobs make that read); Drive uploads, downloads and mail attachments use only the plugin's upload folder; Google API results go to your model provider; gwscli's usage reporting is turned off unless you set telemetry: inherit."
+maintainer: nosoradev
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/nosoradev/hermes-gwscli/blob/dc14e9edf4381b0cf08d2e8302e8763280966755/README.md
+version: "0.1.3"
+title: Google Workspace via gwscli
+readme: true
+platforms: []
+known_issues:
+  - Requires gwscli, the official Google Workspace CLI (https://developers.google.com/workspace/guides/workspace-cli), installed separately. Install it only from Google's dl.google.com/workspace-cli, with the commands on that page (Linux and macOS - curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash; Windows - the install.ps1 command there). The community gws CLI on GitHub is a different tool.
+  - Google publishes no checksums or signatures for gwscli; gwscli version only confirms that it runs. The plugin runs whichever gwscli it finds first - the gwscli_path setting, HERMES_GWSCLI_BIN, PATH, then ~/bin.
+  - Needs a Google Cloud OAuth client per account. Sign-in is a terminal command (hermes gwscli login), not an in-app flow.
+  - On macOS and Linux, per-account isolation is covered by tests against a stand-in gwscli; it has not been tried with the real gwscli there.
+  - Not affiliated with or endorsed by Google. Google product marks are Google trademarks.
+capabilities:
+  provides_tools:
+    - gwscli_accounts
+    - gwscli_help
+    - gwscli_run
+    - gwscli_fanout
+  provides_hooks:
+    - pre_tool_call
+  provides_middleware: []
+  requires_env: []

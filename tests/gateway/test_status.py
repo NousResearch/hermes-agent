@@ -63,6 +63,16 @@ class TestGatewayPidState:
 
         assert status.is_gateway_runtime_lock_active() is False
 
+    def test_runtime_lock_probe_never_creates_the_lock_file(self, tmp_path):
+        class RemovedSinceItsCheck(type(tmp_path)):
+            def exists(self, *, follow_symlinks=True):  # the file was there when the probe looked
+                return True
+
+        lock = RemovedSinceItsCheck(tmp_path / "gateway.lock")
+
+        assert status.is_gateway_runtime_lock_active(lock) is False
+        assert not (tmp_path / "gateway.lock").exists()
+
 
     def test_get_running_pid_cached_invalidates_when_pid_file_changes(self, tmp_path, monkeypatch):
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -1127,6 +1137,16 @@ class TestScopedLockOwnerLabel:
         assert status.scoped_lock_owner_label(None) is None
         assert status.scoped_lock_owner_label("not-a-dict") is None
 
+    def test_conflict_with_unresolvable_holder_home_reads_foreign(self, tmp_path, monkeypatch):
+        # A home stamp that cannot be resolved proves nothing: foreign, exactly like no stamp.
+        from gateway.status_scoped_locks import scoped_lock_conflict
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        loop = tmp_path / "loop"
+        loop.symlink_to(loop)
+        for home in (str(loop), "/bad\0home"):
+            assert scoped_lock_conflict({"pid": 4242, "hermes_home": home}, "Telegram bot token") == (
+                "Telegram bot token already in use (PID 4242). Stop the other gateway first.", False)
+
 
 class TestTakeoverMarker:
     """Tests for the --replace takeover marker.
@@ -1855,3 +1875,12 @@ def test_retained_gateway_state_keeps_watchdog_degraded_like_startup_failed():
     assert status.retained_gateway_state({**watchdog, "desired_state": "stopped"}) == "stopped"
     assert status.retained_gateway_state({"gateway_state": "degraded", "exit_reason": None}) == "stopped"
     assert status.retained_gateway_state({"gateway_state": "startup_failed", "exit_reason": "x"}) == "startup_failed"
+
+
+@pytest.mark.platforms("windows")
+def test_runtime_lock_probe_writes_nothing_into_an_empty_lock_file(tmp_path):
+    lock = tmp_path / "gateway.lock"
+    lock.write_bytes(b"")
+
+    assert status.is_gateway_runtime_lock_active(lock) is False
+    assert lock.read_bytes() == b""

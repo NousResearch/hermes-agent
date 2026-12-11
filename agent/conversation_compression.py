@@ -51,8 +51,11 @@ from process_identity import holder_namespace_token
 from session_rules.session_ids import new_session_id as mint_session_id
 from agent.conversation_compression_watermark import held_archive_watermark, held_history_predates_commit
 from agent.conversation_compression_store import (
-    _active_watermark, _capture_authoritative_cooldown_under_lease, _parent_deliberately_ended, _read_conversation,
-    _reopen_orphaned_parent, _rollback_durable_cooldown, _session_was_rotated_by_compression,
+    _COMPRESSOR_ATTEMPT_STATE_FIELDS, _COMPRESSOR_COOLDOWN_STATE_FIELDS, _active_watermark,
+    _capture_authoritative_cooldown_under_lease, _existing_system_prompt, _parent_deliberately_ended,
+    _read_conversation, _refresh_persisted_compression_guards, _reopen_orphaned_parent,
+    _restore_messages_snapshot, _restore_prune_rearm_tokens, _rollback_durable_cooldown,
+    _session_was_rotated_by_compression, _snapshot_compressor_attempt_state,
 )
 
 logger = logging.getLogger(__name__)
@@ -179,38 +182,6 @@ def _refresh_agent_tool_definitions(agent) -> bool:
     if added:
         logger.info("Compaction tool refresh added tools: %s", sorted(added))
     return bool(added)
-
-
-_COMPRESSOR_ATTEMPT_STATE_FIELDS = (
-    "_previous_summary", "_summary_has_user_turn", "compression_count", "_last_compression_savings_pct",
-    "_ineffective_compression_count", "_anti_thrash_recovery_deadline", "_fallback_compression_streak",
-    "_verify_compaction_cleared_threshold", "_last_compression_made_progress", "_summary_failure_cooldown_until",
-    "_cooldown_persist_failed", "_last_summary_error", "_consecutive_timeout_failures", "_consecutive_truncation_failures",
-    "_last_summary_dropped_count",
-    "_last_summary_fallback_used", "_last_compress_aborted", "_last_summary_auth_failure",
-    "_last_summary_network_failure", "_last_summary_empty_content_failure", "_last_summary_truncated_failure",
-    "_last_summary_overload_failure", "_last_summary_server_failure", "_consecutive_overload_aborts", "_last_summary_overload_degraded",
-    "_last_aux_model_failure_error", "_last_aux_model_failure_model", "_last_aux_resolved_model",
-    "_summary_model_fallen_back", "summary_model",
-    "_last_compression_telemetry", "_active_compression_telemetry", "_compression_telemetry_seed",
-    "_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit",
-)
-
-_COMPRESSOR_COOLDOWN_STATE_FIELDS = ("_summary_failure_cooldown_until", "_last_summary_error", "_cooldown_persist_failed")
-
-
-def _snapshot_compressor_attempt_state(compressor: Any) -> dict[str, Any]:
-    """Copy only the mutable bookkeeping owned by one compression attempt.
-    The allow-list avoids copying clients, DB handles, locks and plugin resources; missing fields are ignored
-    so legacy/third-party compressors keep working."""
-    try:
-        values = vars(compressor)
-    except TypeError:
-        return {}
-    selected = {name: values[name] for name in _COMPRESSOR_ATTEMPT_STATE_FIELDS if name in values}
-    # Copy the collection as one object so aliases between fields (notably
-    # _active_compression_telemetry and _last_compression_telemetry) survive.
-    return copy.deepcopy(selected)
 
 
 # Attempt ownership: stall-fallback detaches a timed-out worker and reuses the compressor, so its late unwind could
@@ -425,6 +396,9 @@ class CompressionCommitFence:
         self._lock_release_guard = threading.Lock()
         self._cancelled_lock_release: Optional[Callable[[], None]] = None
         self._cancelled_lock_release_requested = False
+        self._probe_release_guard = threading.Lock()
+        self._cancelled_probe_release: Optional[Callable[[], None]] = None
+        self._cancelled_probe_release_requested = False
         # Touched per streamed token so waiters tell SLOW-but-alive from HUNG (no fixed wall-clock kill).
         self._last_progress = time.monotonic()
         self._progress_observed = False
@@ -620,11 +594,36 @@ class CompressionCommitFence:
 
     def release_cancelled_compression_lock(self) -> None:
         """After cancellation won: release the worker's lock (a request ahead of hook publication is retained)."""
+        self.release_cancelled_recovery_probe()
         if self._retain_cancelled_lock_until_worker_done:
             return
         with self._lock_release_guard:
             self._cancelled_lock_release_requested = True
             release = self._cancelled_lock_release
+        if release is not None:
+            release()
+
+    def register_cancelled_recovery_probe_release(self, release: Callable[[], None]) -> bool:
+        """Publish the token-qualified probe release hook for pre-commit cancellation."""
+        with self._probe_release_guard:
+            self._cancelled_probe_release = release
+            requested = self._cancelled_probe_release_requested
+        if requested:
+            release()
+        return requested
+
+    def clear_cancelled_recovery_probe_release(self, release: Callable[[], None]) -> None:
+        with self._probe_release_guard:
+            if self._cancelled_probe_release is release:
+                self._cancelled_probe_release = None
+
+    def release_cancelled_recovery_probe(self) -> None:
+        """Run a published probe release, retaining a pre-publication request."""
+        if self._commit_phase.is_set() and not self._admission_revoked:
+            return
+        with self._probe_release_guard:
+            self._cancelled_probe_release_requested = True
+            release = self._cancelled_probe_release
         if release is not None:
             release()
 
@@ -1318,38 +1317,19 @@ from agent.conversation_compression_checkpoint import _checkpoint_blocked, _chec
 from agent.conversation_compression_feasibility import lazy_compression_feasibility_check
 
 
-def _refresh_persisted_compression_guards(compressor: Any, *, include_cooldown: bool = True) -> None:
-    """Refresh durable automatic-compression guards on a built-in compressor."""
-    method_calls = [("_load_fallback_compression_streak", {}), ("_load_ineffective_compression_count", {})]
-    if include_cooldown:
-        method_calls.insert(0, ("get_active_compression_failure_cooldown", {"refresh": True}))
-    for method_name, kwargs in method_calls:
-        method = getattr(type(compressor), method_name, None)
-        if not callable(method):
-            continue
-        try:
-            method(compressor, **kwargs)
-        except Exception as exc:
-            logger.debug("compression guard refresh failed (%s): %s", method_name, exc)
+def _register_probe_release(agent: Any, commit_fence: Optional[CompressionCommitFence]) -> Any:
+    if commit_fence is None or not getattr(agent.context_compressor, "_owns_anti_thrash_probe", False):
+        return None
+    release_probe = getattr(agent.context_compressor, "release_anti_thrash_recovery_probe", None)
+    if callable(release_probe):
+        commit_fence.register_cancelled_recovery_probe_release(release_probe)
+        return release_probe
+    return None
 
 
-def _existing_system_prompt(agent: Any, system_message: str) -> str:
-    """Cached system prompt, or a fresh build when nothing is cached (abort paths)."""
-    return getattr(agent, "_cached_system_prompt", None) or agent._build_system_prompt(system_message)
-
-
-def _restore_messages_snapshot(messages: list, snapshot: Optional[list]) -> None:
-    """Put the pre-compression deep snapshot back into the live list if it drifted."""
-    if snapshot is not None and messages != snapshot:
-        messages[:] = copy.deepcopy(snapshot)
-
-
-def _restore_prune_rearm_tokens(compressor: Any, snapshot: dict) -> None:
-    """Restore ONLY the prune runway (and its cold credit) from the attempt snapshot.
-    compress() zeroes it in memory while the durable copy only clears on a successful commit; a kept
-    transcript keeps its cached prefix, and 0 would let the next prune break that cache."""
-    for key in (k for k in ("_proactive_prune_rearm_tokens", "_proactive_prune_cold_credit") if k in snapshot):
-        setattr(compressor, key, snapshot[key])
+def _clear_probe_release(commit_fence: Optional[CompressionCommitFence], release_probe: Any) -> None:
+    if commit_fence is not None and release_probe is not None:
+        commit_fence.clear_cancelled_recovery_probe_release(release_probe)
 
 
 def compression_skipped_due_to_lock(agent: Any) -> bool:
@@ -3960,6 +3940,8 @@ def compress_context(
         _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
         return messages, _existing_system_prompt(agent, system_message)
 
+    _release_probe = _register_probe_release(agent, commit_fence)
+
     _pre_msg_count = len(messages)
     # In-place keeps the SAME session_id (no rotation/child/renumber/re-sync). A
     # missing attribute must default True, not rotation, which can wedge sessions.
@@ -3980,12 +3962,14 @@ def compress_context(
         lazy_compression_feasibility_check(agent)
     except Exception:
         lifecycle.complete(force_terminal=True)
+        _clear_probe_release(commit_fence, _release_probe)
         raise
     lease, _abort_prompt = _acquire_compression_lease(
         agent, commit_fence=commit_fence, lifecycle=lifecycle, system_message=system_message,
         approx_tokens=approx_tokens, attempt=attempt,
     )
     if lease is None:
+        _clear_probe_release(commit_fence, _release_probe)
         return messages, _abort_prompt if _abort_prompt is not None else system_message
 
     # Publish the holder-qualified release hook before a timeout can win the
@@ -3995,15 +3979,18 @@ def compress_context(
         current = snapshot_is_current is None or snapshot_is_current()
     except BaseException:
         lease.release()
+        _clear_probe_release(commit_fence, _release_probe)
         raise
     # A rotated parent adopts its live child; a contender queued behind a committed compaction holds pre-commit history (#134239).
     _adopted = current and _adopt_if_parent_rotated(agent, lease, messages, system_message, attempt=attempt, approx_tokens=approx_tokens)
     if _adopted:
+        _clear_probe_release(commit_fence, _release_probe)
         return _adopted
     if not current or (in_place and held_history_predates_commit(
             lease.sid, messages, verbatim_tail, persistence=lease.store)):
         _emit_aborted_attempt_telemetry(agent, attempt.started_at, "snapshot_stale", attempt.seed)
         lease.release()
+        _clear_probe_release(commit_fence, _release_probe)
         return messages, _existing_system_prompt(agent, system_message)
 
     # Snapshot durable cooldown only once we own the lease. Runs for force=True
@@ -4015,6 +4002,7 @@ def compress_context(
         # Durable cooldown read failed under a built-in compressor: force=True could
         # clear an unknown newer row before cancellation could restore it. Abort.
         lease.release()
+        _clear_probe_release(commit_fence, _release_probe)
         _emit_bypassed_attempt_telemetry(
             agent, attempt.started_at, commit_status="aborted", failure_class="cooldown_state_unreadable",
             approx_tokens=approx_tokens, attempt_seed=attempt.seed,
@@ -4026,6 +4014,7 @@ def compress_context(
     block_reason = None if force else _automatic_compression_gate_blocks(agent, bypass_cooldown, include_cooldown=False)
     if block_reason:
         lease.release()
+        _clear_probe_release(commit_fence, _release_probe)
         _emit_blocked_attempt_telemetry(agent, attempt.started_at, approx_tokens, attempt.seed, block_reason)
         return messages, _existing_system_prompt(agent, system_message)
 
@@ -4043,6 +4032,7 @@ def compress_context(
         commit_fence=commit_fence, hard_cancel_event=_hard_cancel_event, system_message=system_message, attempt=attempt,
     )
     if phase.abort_prompt is not None:
+        _clear_probe_release(commit_fence, _release_probe)
         return phase.messages, phase.abort_prompt
     messages, compressed = phase.messages, phase.compressed
     messages_before_compression = phase.messages_before_compression
@@ -4148,6 +4138,7 @@ def compress_context(
         try:
             lease.release()
         finally:
+            _clear_probe_release(commit_fence, _release_probe)
             if _commit_fence_entered:
                 commit_fence.finish_commit()
 

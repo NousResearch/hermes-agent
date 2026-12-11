@@ -31,17 +31,38 @@ def database(p: Path) -> dict:
                 continue
             name = r["name"]
             q = '"' + name.replace('"', '""') + '"'
-            rows = sorted(
-                (encoded(row) for row in db.execute("select * from " + q)),
-                key=lambda x: json.dumps(x, sort_keys=True),
-            )
-            tables[name] = {"count": len(rows), "rows": rows}
-        return {"sqlite_master": master, "tables": tables}
+            info = db.execute(f"PRAGMA table_info({q})").fetchall()
+            pk = [c["name"] for c in sorted(info, key=lambda c: c["pk"]) if c["pk"]]
+            # Rows without a declared key need a stable address, not a sort ordinal.
+            columns = {c["name"].lower() for c in info}
+            alias = next((a for a in ("_rowid_", "rowid", "oid") if a not in columns), None)
+            if not pk and alias is None:
+                raise ValueError(f"no addressable row identity: {name}")
+            prefix = "" if pk else f"{alias} AS {alias}, "
+            records = db.execute(f"SELECT {prefix}* FROM {q}")
+            pairs = []
+            for record in records:
+                row = encoded(record)
+                pairs.append((row, None if pk else row.pop(alias)))
+            pairs.sort(key=lambda pair: (json.dumps(pair[0], sort_keys=True), pair[1]))
+            table = {"count": len(pairs), "rows": [r for r, _ in pairs], "primary_key": pk}
+            if not pk:
+                table["rowids"] = [i for _, i in pairs]
+            tables[name] = table
+        pragmas = {
+            key: db.execute(f"PRAGMA {key}").fetchone()[0]
+            for key in ("user_version", "application_id", "page_size", "auto_vacuum", "encoding")
+        }
+        # An immutable connection reports DELETE even for a WAL-format file.
+        with p.open("rb") as stream:
+            versions = stream.read(20)[18:20]
+        pragmas["journal_mode"] = {b"\x01\x01": "delete", b"\x02\x02": "wal"}.get(versions, versions.hex())
+        return {"sqlite_master": master, "tables": tables, "pragmas": pragmas}
 
 
 def compare_modes() -> bool:
     """Win32 stat synthesizes POSIX bits. Never use them as a comparison oracle."""
-    return os.name != 'nt' and 'modes' not in os.environ.get('HERMES_UPGRADE_TEST_DISABLE', '').split(',')
+    return os.name != "nt" and "modes" not in os.environ.get("HERMES_UPGRADE_TEST_DISABLE", "").split(",")
 
 
 def stage_snapshot(home: Path, tar: bytes) -> dict:
@@ -52,12 +73,12 @@ def stage_snapshot(home: Path, tar: bytes) -> dict:
     """
     tree = snapshot(home)
     if not compare_modes():
-        with tarfile.open(fileobj=BytesIO(tar), mode='r:') as archive:
+        with tarfile.open(fileobj=BytesIO(tar), mode="r:") as archive:
             for member in archive:
                 if not (member.isfile() or member.isdir()):
-                    raise ValueError(f'unsupported portable stage member: {member.name}')
-                path = PurePosixPath(member.name).relative_to('home').as_posix()
-                tree[path]['mode'] = oct(member.mode)
+                    raise ValueError(f"unsupported portable stage member: {member.name}")
+                path = PurePosixPath(member.name).relative_to("home").as_posix()
+                tree[path]["mode"] = oct(member.mode)
     return tree
 
 

@@ -5,6 +5,8 @@ Each target identifies its unique incoming pair. No masks apply to a seed itself
 
 import re
 from dataclasses import dataclass
+from datetime import datetime
+from uuid import UUID
 
 
 @dataclass(frozen=True)
@@ -104,3 +106,44 @@ SKILL = TextField(
     ),
     "Extraction inode and ctime_ns at /manifest/fixture~1SKILL.md/{2,3}, VOLATILE:164-165,169-170",
 )
+
+
+@dataclass(frozen=True)
+class Generated:
+    """A creation-time contract, not permission to ignore subsequent changes."""
+
+    path: str
+    validator: str
+    pointer: str = ""
+    table: str = ""
+    column: str = ""
+    key: str = ""
+    pragma: str = ""
+
+    def valid(self, value: object, run: tuple[datetime, datetime] | None = None) -> bool:
+        if self.validator == "positive integer":
+            return type(value) is int and value > 0
+        if not isinstance(value, str):
+            return False
+        if self.validator == "RFC3339 UTC within run":
+            if not run or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|\+00:00)", value):
+                return False
+            try:
+                instant = datetime.fromisoformat(value)
+            except ValueError:
+                return False
+            return run[0] <= instant <= run[1]
+        if self.validator == "UUID hex":
+            return bool(re.fullmatch("[a-f0-9]{32}", value))
+        try:
+            token = UUID(value)
+        except ValueError:
+            return False
+        return token.version == 4 and value == (token.hex if self.validator == "UUID4 hex" else str(token))
+
+
+STATE_GENERATORS = {
+    "db_file_generation": "UUID4 hex",
+    "store_instance_id": "UUID4",
+    "store_created_at_utc": "RFC3339 UTC within run",
+}

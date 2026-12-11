@@ -7,7 +7,7 @@ from io import BytesIO
 import import_stages
 import pytest
 from archives import DATA, unpack
-from dump import canonical, stage_snapshot
+from dump import stage_snapshot
 
 
 def test_escaping_link(tmp_path):
@@ -30,7 +30,9 @@ def test_import_conflict(tmp_path, monkeypatch):
     (source / "SUMMARY.md").write_text(f"|Seed / stage|{release}|", encoding="utf-8")
     tar = lzma.decompress((DATA / release / f"{release}.tar.xz").read_bytes())
     (stage / "home.tar").write_bytes(tar)
-    (stage / "snapshot.json").write_bytes(canonical(stage_snapshot(unpack(tar, tmp_path / "dest"), tar)))
+    (stage / "snapshot.json").write_bytes(
+        import_stages.original(stage_snapshot(unpack(tar, tmp_path / "dest"), tar))
+    )
     (source / "coverage.json").write_bytes(b'{"yes": []}')
     (source / "COVERAGE.md").touch()
     fresh = source / f"fresh-{release}" / release

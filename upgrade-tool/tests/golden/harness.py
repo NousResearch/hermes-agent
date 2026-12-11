@@ -2,16 +2,18 @@
 
 import json
 import lzma
-from collections import Counter, defaultdict
+from collections import defaultdict
+from datetime import datetime
 from functools import cache
-from itertools import islice, zip_longest
 from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from typing import NamedTuple
 
 from archives import DATA, unpack
+from changes import Difference, Owned, changes
 from dump import compare_modes, snapshot, stage_snapshot
-from masks import AUTH, BACKUP, COLUMNS, INSTALL, OPTIONAL, SKILL
+from masks import AUTH, BACKUP, INSTALL, OPTIONAL, SKILL, STATE, STATE_GENERATORS, Generated
+from masks import COLUMNS as COLUMNS
 
 from hermes_upgrade import RELEASES
 
@@ -65,6 +67,13 @@ def pairs(target: str, kind: str | None = None) -> list[Pair]:
     return [Pair(r.name, RELEASES[i - 1], target) for r in lineages(kind) if r.seed in RELEASES[:i]]
 
 
+def pass_pairs(pass_id: str, target: str) -> list[Pair]:
+    """Eligible DRIVER pass with a completed call in this incoming lineage's log."""
+    evidence = json.loads((DATA / "passes.json").read_bytes())
+    names = {name for group in evidence[target] if pass_id in group["passes"] for name in group["lineages"]}
+    return [p for p in pairs(target) if p.lineage in names]
+
+
 def witnesses(routine_id: str) -> list[Pair]:
     """Published predecessor evidence only, not inferred cases."""
     coverage = json.loads((DATA / "coverage.json").read_bytes())
@@ -77,6 +86,66 @@ def expected(lineage: str, release: str) -> dict:
     tar = lzma.decompress(_archive(lineage, release))
     with TemporaryDirectory() as dest:
         return stage_snapshot(unpack(tar, Path(dest)), tar)
+
+
+def _meta(entry: dict) -> dict:
+    rows = entry.get("tables", {}).get("state_meta", {}).get("rows", [])
+    return {r["key"]: r["value"] for r in rows}
+
+
+def generated(lineage: str, release: str) -> list[Generated]:
+    """Creation sites evidenced by a seed or absent predecessor field, never carryovers."""
+    current = expected(lineage, release)
+    record = _records().get(lineage)
+    prior = (
+        {}
+        if not record or record.seed == release
+        else expected(lineage, RELEASES[RELEASES.index(release) - 1])
+    )
+    fields = []
+    if "install_id" in current and "install_id" not in prior:
+        fields.append(Generated("install_id", "UUID hex"))
+    for path in ("auth.json", "profiles/fixture/auth.json"):
+        if (path not in prior or release in AUTH.targets) and AUTH.pattern.search(
+            current.get(path, {}).get("text", "")
+        ):
+            fields.append(Generated(path, "RFC3339 UTC within run", pointer="/updated_at"))
+    for path in STATE:
+        now, old = (_meta(tree.get(path, {})) for tree in (current, prior))
+        for k, validator in STATE_GENERATORS.items():
+            if k in now and k not in old:
+                fields.append(Generated(path, validator, table="state_meta", column="value", key=k))
+        if "db_file_generation" in now and "db_file_generation" not in old:
+            fields.append(Generated(path, "positive integer", pragma="application_id"))
+    return fields
+
+
+def _validate(
+    actual: dict, reference: dict, fields: list[Generated], run: tuple[datetime, datetime] | None
+) -> None:
+    # Only mutate the disposable actual snapshot. Never relax comparison of
+    # siblings, missing rows, file formatting, or even an identical stale clock.
+    for f in fields:
+        entry = actual.get(f.path, {})
+        wanted = reference[f.path]
+        invalid = f"<invalid: expected {f.validator}>"
+        if f.table:
+            for row in entry.get("tables", {}).get(f.table, {}).get("rows", []):
+                if row.get("key") == f.key and f.column in row:
+                    row[f.column] = _meta(wanted)[f.key] if f.valid(row[f.column], run) else invalid
+        elif f.pragma:
+            settings = entry.get("pragmas", {})
+            if f.pragma in settings:
+                value = settings[f.pragma]
+                settings[f.pragma] = wanted["pragmas"][f.pragma] if f.valid(value, run) else invalid
+        elif "text" in entry:
+            mask = AUTH if f.pointer else INSTALL
+            text = entry["text"]
+            match = mask.pattern.search(text)
+            if match:
+                value = match[1].strip('"')
+                replacement = mask.pattern.search(wanted["text"])[1] if f.valid(value, run) else invalid
+                entry["text"] = text[: match.start(1)] + replacement + text[match.end(1) :]
 
 
 def _relative(path: str) -> str:
@@ -102,7 +171,9 @@ def _masked_text(path: str, target: str, text: str) -> str:
     return text
 
 
-def _select(tree: dict, data: list[str], target: str, omit: set[str] | None = None) -> dict:
+def _select(
+    tree: dict, data: list[str], target: str, omit: set[str] | None = None, *, created: bool = False
+) -> dict:
     selected = {}
     backups = defaultdict(list)
     for path, entry in tree.items():
@@ -112,7 +183,7 @@ def _select(tree: dict, data: list[str], target: str, omit: set[str] | None = No
         # Drop unsupported modes on BOTH sides before sorting backup multisets.
         if not compare_modes():
             entry = {k: v for k, v in entry.items() if k != "mode"}
-        if "text" in entry:
+        if "text" in entry and not (created and relative in (AUTH.path, INSTALL.path)):
             entry = {**entry, "text": _masked_text(path, target, entry["text"])}
         if target in BACKUP.targets and BACKUP.pattern.fullmatch(path):
             backups[path.rsplit(".", 1)[0]].append((path, entry))
@@ -130,62 +201,47 @@ def _select(tree: dict, data: list[str], target: str, omit: set[str] | None = No
     return selected
 
 
-def _rows(entry: dict, table: str, store: str, target: str) -> Counter[str]:
-    rows = entry["tables"].get(table, {}).get("rows", [])
-    masks = [m for m in COLUMNS if m.target == target and store in m.stores and m.table == table]
-    result = Counter()
-    for row in rows:
-        for mask in masks:
-            if mask.where is None or mask.where in row.items():
-                row = {k: v for k, v in row.items() if k != mask.column}
-        # JSON, not dict equality: SQLite integer 1 and real 1.0 differ.
-        result[_json(row)] += 1
-    return result
-
-
-def _store_diff(path: str, left: dict, right: dict, target: str) -> list[str]:
-    diff = []
-    a, b = ({(r["type"], r["name"]): r for r in side["sqlite_master"]} for side in (left, right))
-    for key in sorted(a.keys() | b.keys()):
-        if a.get(key) != b.get(key):
-            table = (a.get(key) or b[key])["tbl_name"]
-            diff.append(f"{path}::{table} DDL/catalog: actual {a.get(key)!r}, expected {b.get(key)!r}")
-    for table in sorted(left["tables"].keys() | right["tables"].keys()):
-        actual, wanted = (_rows(side, table, path, target) for side in (left, right))
-        for label, delta in (("actual", actual - wanted), ("expected", wanted - actual)):
-            if delta:
-                sample = ", ".join(islice(delta.elements(), 3))
-                diff.append(f"{path}::{table} only {label} ({delta.total()} rows, first 3 max): {sample}")
-    return diff
-
-
 def _entry_diff(path: str, left: dict, right: dict, target: str) -> list[str]:
+    """Legacy bounded diagnostics; new callers consume differences instead."""
     diff = []
-    if "tables" in left and "tables" in right:
-        diff.extend(_store_diff(path, left, right, target))
-    elif left.keys() != right.keys():
-        return [f"{path}: actual {sorted(left)}, expected {sorted(right)}"]
-    for key in sorted(left.keys() - {"tables", "sqlite_master"}):
-        a, b = left[key], right[key]
-        if a == b:
-            continue
-        if key == "text":
-            lines = zip_longest(a.splitlines(keepends=True), b.splitlines(keepends=True))
-            for i, (x, y) in enumerate(lines, 1):
-                if x != y:
-                    diff.append(f"{path} line {i}: actual {x!r}, expected {y!r}")
-                    break
+    rows = defaultdict(list)
+    settings = []
+    for d in changes(path, left, right, target):
+        if d.kind.startswith("row_"):
+            for i, label in enumerate(("actual", "expected")):
+                if (d.kind == "row_missing" and not i) or (d.kind == "row_extra" and i):
+                    continue
+                rows[d.table, label].append(_json({**d.key, **{k: v[i] for k, v in d.columns.items()}}))
+        elif d.kind == "pragma" and d.object_name == "application_id" and path in STATE:
+            settings.append(d.format())
         else:
-            diff.append(f"{path} {key}: actual {a!r}, expected {b!r}")
-    return diff
+            diff.append(d.format())
+    for (table, label), items in sorted(rows.items()):
+        sample = ", ".join(items[:3])
+        if table == "state_meta" and label == "actual" and settings:
+            sample += "; " + settings.pop()
+        diff.append(f"{path}::{table} only {label} ({len(items)} rows, first 3 max): {sample}")
+    return diff + settings
 
 
-def compare(actual_root: Path, seed: str, to_release: str, *, data: list[str]) -> list[str]:
-    """Compare selected home-relative POSIX globs in both homes, actual first."""
+def _sides(
+    actual_root: Path,
+    seed: str,
+    to_release: str,
+    data: list[str],
+    *,
+    source: bool = False,
+    created: bool = False,
+    run: tuple[datetime, datetime] | None = None,
+) -> tuple[dict, dict, str]:
     reference = expected(seed, to_release)
     record = _records().get(seed)
-    target = to_release if record and record.seed != to_release else ""
-    left = _select(snapshot(actual_root), data, target)
+    target = to_release if record and record.seed != to_release and not source else ""
+    actual = snapshot(actual_root)
+    if created:
+        _validate(actual, reference, generated(seed, to_release), run)
+    # Do not let a replay mask swallow a failed creation validator.
+    left = _select(actual, data, target, created=created)
     omit = {
         m.prefix
         for m in OPTIONAL
@@ -194,7 +250,61 @@ def compare(actual_root: Path, seed: str, to_release: str, *, data: list[str]) -
         and (m.prefix + ".<timestamp>", 2) in left
         and (m.prefix + ".<timestamp>", 3) not in left
     }
-    right = _select(reference, data, target, omit)
+    right = _select(reference, data, target, omit, created=created)
+    return left, right, "" if created and target == "0.21.1" else target
+
+
+def _records_diff(sides: tuple[dict, dict, str], *, expand: bool = False) -> list[Difference]:
+    left, right, target = sides
+    result = []
+    for key in sorted(left.keys() | right.keys()):
+        path, i = key
+        if i:
+            path += f" #{i}"
+        result.extend(changes(path, left.get(key), right.get(key), target, expand=expand))
+    return result
+
+
+def differences(actual_root: Path, lineage: str, release: str, *, data: list[str]) -> list[Difference]:
+    """Typed uncapped equivalent of compare, ordered by path, object and row key."""
+    return _records_diff(_sides(actual_root, lineage, release, data))
+
+
+def _assert_partition(sides: tuple[dict, dict, str], owned: list[Owned], index: int, label: str) -> None:
+    errors = []
+    for diff in _records_diff(sides, expand=True):
+        selected = diff.partition(owned)[index]
+        if selected:
+            errors.append(selected.format())
+    if errors:
+        raise AssertionError(label + ":\n" + "\n".join(errors))
+
+
+def assert_owned_matches(
+    actual_home: Path,
+    lineage: str,
+    release: str,
+    *,
+    owned: list[Owned],
+    created: bool = False,
+    run: tuple[datetime, datetime] | None = None,
+) -> None:
+    """Check only selected target cells. Supply the UTC run interval for new clocks."""
+    sides = _sides(actual_home, lineage, release, ["**"], created=created, run=run)
+    _assert_partition(sides, owned, 0, f"owned {lineage}/{release}")
+
+
+def assert_rest_untouched(
+    actual_home: Path, lineage: str, source_release: str, *, owned: list[Owned]
+) -> None:
+    """Compare all unowned cells to the source, without replay allowances."""
+    sides = _sides(actual_home, lineage, source_release, ["**"], source=True)
+    _assert_partition(sides, owned, 1, f"unowned {lineage}/{source_release}")
+
+
+def compare(actual_root: Path, seed: str, to_release: str, *, data: list[str]) -> list[str]:
+    """Compare selected home-relative POSIX globs in both homes, actual first."""
+    left, right, target = _sides(actual_root, seed, to_release, data)
     diff = []
     for key in sorted(left.keys() | right.keys()):
         path, ordinal = key

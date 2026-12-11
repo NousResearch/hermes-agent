@@ -29,14 +29,49 @@ def coverage(lineages: Path, releases: list[str]) -> dict:
     return result
 
 
+def original(tree: dict) -> bytes:
+    """Project the enriched snapshot back to the research dumper's wire format."""
+    projected = {}
+    for path, entry in tree.items():
+        if "tables" in entry:
+            tables = {name: {"count": t["count"], "rows": t["rows"]} for name, t in entry["tables"].items()}
+            entry = {"sqlite_master": entry["sqlite_master"], "tables": tables, "mode": entry["mode"]}
+        projected[path] = entry
+    return canonical(projected)
+
+
+def refresh() -> None:
+    """Re-derive only the snapshot fields; reject any change to the original evidence."""
+    path = DATA / "manifest.json"
+    manifest = json.loads(path.read_bytes())
+    stages = {**manifest["stages"], "negative-duplicate": {"0.21.5": manifest["negative-duplicate"]}}
+    for name, items in stages.items():
+        for release, info in items.items():
+            archive = DATA / name / f"{release}.tar.xz"
+            tar = lzma.decompress(archive.read_bytes())
+            if sha256(tar).hexdigest() != info["tar_sha256"]:
+                raise ValueError(f"changed tar: {archive}")
+            with TemporaryDirectory() as dest:
+                tree = stage_snapshot(unpack(tar, Path(dest)), tar)
+            old = info.setdefault("builder_sha256", info["snapshot_sha256"])
+            if sha256(original(tree)).hexdigest() != old:
+                raise ValueError(f"changed builder snapshot: {archive}")
+            dump = canonical(tree)
+            info.update(snapshot_bytes=len(dump), snapshot_sha256=sha256(dump).hexdigest())
+    path.write_bytes((json.dumps(manifest, indent=2) + "\n").encode())
+    print("Verified and refreshed", sum(map(len, stages.values())), "snapshots")
+
+
 def convert(source: Path) -> tuple[bytes, dict]:
     tar = (source / "home.tar").read_bytes()
     compressed = lzma.compress(tar, format=lzma.FORMAT_XZ, preset=6)
     if lzma.decompress(compressed) != tar:
         raise ValueError(f"compression mismatch: {source}")
     with TemporaryDirectory() as dest:
-        dump = canonical(stage_snapshot(unpack(tar, Path(dest)), tar))
-    if dump != (source / "snapshot.json").read_bytes():
+        tree = stage_snapshot(unpack(tar, Path(dest)), tar)
+    dump = canonical(tree)
+    builder = original(tree)
+    if builder != (source / "snapshot.json").read_bytes():
         raise ValueError(f"snapshot mismatch: {source}")
     return compressed, {
         "tar_sha256": sha256(tar).hexdigest(),
@@ -44,6 +79,7 @@ def convert(source: Path) -> tuple[bytes, dict]:
         "tar_bytes": len(tar),
         "snapshot_bytes": len(dump),
         "xz_bytes": len(compressed),
+        "builder_sha256": sha256(builder).hexdigest(),
     }
 
 
@@ -99,7 +135,13 @@ def rebuild(lineages: Path, *, overwrite: bool) -> None:
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("lineages", type=Path)
+    parser.add_argument("lineages", type=Path, nargs="?")
+    parser.add_argument("--refresh", action="store_true", help="recompute snapshots from local archives")
     parser.add_argument("--overwrite", action="store_true")
     args = parser.parse_args()
-    rebuild(args.lineages, overwrite=args.overwrite)
+    if args.refresh and args.lineages is None:
+        refresh()
+    elif args.lineages and not args.refresh:
+        rebuild(args.lineages, overwrite=args.overwrite)
+    else:
+        parser.error("specify --refresh or a lineage directory")

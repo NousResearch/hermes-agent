@@ -72,21 +72,123 @@ SQLite reads reject a nonempty WAL.
 `dump.py` preserves file kinds, modes and link spelling. SQLite magic takes precedence; otherwise
 strict UTF-8 means text (BOM and line endings retained), and undecodable bytes are hashed. Where
 POSIX modes cannot be represented, integrity uses tar member modes and comparisons omit modes.
-SQLite comparison includes catalog root pages, DDL and typed row multisets including FTS shadows.
+SQLite comparison includes catalog root pages, DDL and typed rows including FTS shadows. Each table
+records primary-key columns in key order or, for unkeyed tables, rowids aligned with its sorted rows.
+The store's `pragmas` include `user_version`, `application_id`, `page_size`, `auto_vacuum`, `encoding`
+and `journal_mode`. Header bytes 18–19 distinguish WAL from rollback format (called `delete`, not
+a claim about transient truncate/persist settings). The volatile `PRAGMA schema_version` is omitted;
+the application **table** `schema_version` is still compared.
 Incoming-pair masks cover only the measured SQL cells, initial install UUID, auth save timestamp,
 skill inode and ctime, and timestamped backup names. Only three measured 0.21.3 home/lineage cases
 allow the middle of three saves to be absent; surviving contents and supported modes still match.
 Seed stages have no incoming masks. Persisted environment paths are not masked.
 
+## Comparing one pass
+
+`pass_pairs(pass_id, target)` returns the `Pair` triples for which the driver actually completed
+that pass. DRIVER.md gives **release-wide** status, not per-lineage execution. `passes.json`
+intersects that status with `DONE` records from the published target logs, including successful
+retries at 0.21.4. For example, entering 0.23.1 there are 48 state-open pairs but only 24 room-open
+pairs. This is separate from `witnesses(routine_id)`: opening a store does not prove a particular
+legacy input was present. **When there is no witness, hand-built fixtures derived from the tagged
+code are the only proof. Say so in the pass report.**
+
+Use `differences(root, name, release, data=[...])` instead of parsing `compare` strings. Each
+`Difference` identifies `kind`, `home` (`root` or `profile:fixture`), home-relative `path`, and
+where relevant `object_type`, `object_name`, `table`, `key`, `columns` (shortened actual/expected
+pairs) or `actual` and `expected`. `.format()` renders a diagnostic. Records are uncapped, ordered
+by path, then settings, catalog objects and keyed rows. The legacy `compare` still groups rows.
+
+`Owned(path)` grants the whole file in every home. Partial grants select **only** the named
+pieces. `objects` matches schema object names, including indexes, views and triggers; `tables`
+matches table rows, not their DDL. Both accept case-sensitive globs. `columns` restricts a named
+table to changed cells, not row insertion/deletion. `rows` maps table names to predicates on the
+actual row (expected for a missing row); use immutable keys. `pragmas` selects settings and
+`metadata=True` includes file presence, type and mode. Grants combine by union. `d.partition(owned)`
+returns the owned and remaining parts of one difference. Source checks are strict: an earlier
+release's creation masks must not hide a change by this pass.
+
+### state-open, 0.23.0 → 0.23.1
+
+This example uses `execute` from the state-open test and **the rich 0.23.0 seed**. The target is
+settled after *all* passes. In particular delivery-ledger, room-open and room-policy own
+`delivery_obligations`, `hosted_room_owed_revokes`, their indexes and room policy data, not
+state-open (DRIVER.md:1651–1657). Do not remove those tables from the source check.
+
+```python
+import harness as h
+
+name, before, after = '0.23.0', '0.23.0', '0.23.1'
+root = h.stage(name, before, tmp_path)
+execute(root)
+owned = [h.Owned('cache/schema_columns.json'),
+         h.Owned('state.db', objects=['messages_display_revision_update'],
+                 tables=['schema_version', 'sessions', 'state_meta'],
+                 columns={'messages': ['active', 'compacted', 'display_kind', 'display_metadata']},
+                 pragmas=['*'], metadata=True)]
+h.assert_owned_matches(root, name, after, owned=owned)
+
+# The trigger invalidates this identity; display-read later restores it (DRIVER.md:1670).
+# Neither settled stage is an oracle for its intermediate value. Check it explicitly.
+transient = h.Owned('state.db', columns={'messages': ['display_identity']},
+                    rows={'messages': lambda r: r['id'] == 9})
+actual = h.snapshot(root)
+for path in ('state.db', 'profiles/fixture/state.db'):
+    rows = actual[path]['tables']['messages']['rows']
+    assert next(r for r in rows if r['id'] == 9)['display_identity'] is None
+engine = [h.Owned('.upgrade'), h.Owned('.upgrade/**')]  # transaction evidence, tested separately
+h.assert_rest_untouched(root, name, before, owned=[*owned, transient, *engine])
+```
+
+The second assertion compares every other file, object, setting and cell to the source, including
+other message identities. Do not copy fixture-specific row IDs across lineages. For **creation**,
+start from a disposable `fresh-0.23.0/0.23.0` without `state.db` or its cache. Compare against
+the target diagonal, excluding the other pass's `delivery_obligations` objects by owning table:
+
+```python
+from datetime import UTC, datetime
+
+root = h.stage('fresh-0.23.0', before, tmp_path / 'creation')
+(root / 'state.db').unlink()
+(root / 'cache/schema_columns.json').unlink()
+start = datetime.now(UTC)
+execute(root)
+end = datetime.now(UTC)
+ref = h.expected('fresh-0.23.1', after)['state.db']
+names = [r['name'] for r in ref['sqlite_master'] if r['tbl_name'] != 'delivery_obligations']
+created = [h.Owned('state.db', objects=names, tables=set(ref['tables']) - {'delivery_obligations'},
+                   pragmas=['*'], metadata=True), h.Owned('cache/schema_columns.json')]
+h.assert_owned_matches(root, 'fresh-0.23.1', after, owned=created, created=True, run=(start, end))
+```
+
+`generated(name, release)` identifies creation sites, not every stored ID. Without `created=True`,
+the usual replay rules apply. With it, validators replace equality for those fields only. Pass an
+inclusive aware UTC interval; an owned generated timestamp fails without one. VOLATILE.md:33–34,
+162–171 documents generation UUID4 hex, install UUID hex and auth save clocks. The state-open
+entry (DRIVER.md:1630) and fresh state images supply the creation context. The store instance UUID4,
+UTC creation clock and positive application ID are creation contracts, **not** extra replay masks.
+Neither report specifies an application-ID derivation, so the harness does not infer a formula;
+keep any release-specific relationship check in the pass test. Carried values compare exactly.
+
+When every pass exists, the final migration acceptance is `compare(root, name, after, data=['**'])`
+returning `[]` on the complete installation image, without ownership filters. Separate engine
+transaction artifacts from the image first; `compare` does not silently ignore them.
+
 ## Re-import
 
 ```sh
 python3.14 tests/golden/import_stages.py /path/to/lineages3
+python3.14 tests/golden/pass_evidence.py /path/to/lineages3/logs
 ```
+
+To re-derive only the snapshot hashes from the committed archives, use
+`python3.14 tests/golden/import_stages.py --refresh`. It checks every source tar hash and the
+original builder projection before replacing the manifest. No historical release is needed.
 
 The importer reads release order from `SUMMARY.md`, cross-checks `COVERAGE.md` against the
 builder's `coverage.json`, compresses each unchanged `home.tar` with XZ preset 6, verifies a
-lossless round trip and compares the unpacked canonical JSON byte for byte with `snapshot.json`.
+lossless round trip and compares the original projection byte for byte with `snapshot.json`.
+The manifest retains its `builder_sha256` alongside the enriched snapshot size and SHA-256.
 The manifest records lineage metadata, ordered stages, sizes, SHA-256 digests and the negative trial.
 Re-running checks existing bytes; pass `--overwrite` only to replace differing output deliberately.
 No historical code or sandbox is needed.

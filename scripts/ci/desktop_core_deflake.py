@@ -81,10 +81,11 @@ def parse_changed_files(lines: list[str]) -> list[ChangedFile]:
         if not line.strip():
             continue
         parts = line.split("\t")
-        path = parts[0].strip()
+        # A trailing space in a Git path can distinguish it from an untouched spec.
+        path = parts[0]
         if not path:
             continue
-        previous_path = parts[1].strip() or None if len(parts) >= 2 else None
+        previous_path = (parts[1] or None) if len(parts) >= 2 else None
         status = parts[2].strip().lower() or None if len(parts) >= 3 else None
         entries.append(ChangedFile(path=path, previous_path=previous_path, status=status))
     return entries

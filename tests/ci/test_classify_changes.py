@@ -802,7 +802,10 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(
             args[0],
             0,
-            stdout="scripts/install.sh\ntests/scripts/install/test_install_sh_node_deps_workspaces.py\n",
+            stdout=(
+                "scripts/install.sh\ntests/scripts/install/test_install_sh_node_deps_workspaces.py\n"
+                " apps/desktop/e2e/core/new.spec.ts\told\u2028name\trenamed\n"
+            ),
             stderr="",
         )
 
@@ -810,6 +813,7 @@ def test_pull_request_changed_files_parses_gh_output(tmp_path, monkeypatch):
     assert pull_request_changed_files() == [
         "scripts/install.sh",
         "tests/scripts/install/test_install_sh_node_deps_workspaces.py",
+        " apps/desktop/e2e/core/new.spec.ts\told\u2028name\trenamed",
     ]
 
 
@@ -926,6 +930,7 @@ def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
     stdin_lines = "\n".join([
         "apps/desktop/e2e/core/no-idle-reap.spec.ts\t\tmodified",
         "apps/desktop/e2e/core/boot-lifecycle.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/line\u2028separator.spec.ts\t\tmodified",
         "apps/desktop/e2e/core/deleted.spec.ts\t\tremoved",
         "apps/desktop/e2e/core/process-census.unit.test.ts\t\tmodified",
         "docs/moved.md\tDockerfile\trenamed",
@@ -944,6 +949,7 @@ def test_main_emits_deflake_outputs_and_preserves_lane_routing_for_status_tsv(
     assert outputs["desktop_core_deflake"] == "true"
     assert json.loads(outputs["desktop_core_deflake_specs"]) == [
         "apps/desktop/e2e/core/boot-lifecycle.spec.ts",
+        "apps/desktop/e2e/core/line\u2028separator.spec.ts",
         "apps/desktop/e2e/core/no-idle-reap.spec.ts",
     ]
     # Status words ("added", "removed", "renamed") must never leak into lane paths as unknown files.

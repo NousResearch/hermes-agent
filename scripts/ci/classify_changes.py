@@ -838,7 +838,8 @@ def _gh_lines(*args: str) -> list[str] | None:
         return None
     if completed.returncode != 0:
         return None
-    return [line.strip() for line in completed.stdout.splitlines() if line.strip()]
+    # TSV paths can contain spaces and Unicode line separators. Only LF ends a row.
+    return [line for line in completed.stdout.split("\n") if line.strip()]
 
 
 def pull_request_changed_files() -> list[str]:
@@ -877,7 +878,7 @@ def pull_request_labels() -> list[str]:
     if repo and pr:
         live = _gh_lines("api", f"repos/{repo}/pulls/{pr}", "--jq", ".labels[].name")
         if live is not None:
-            return live
+            return [label.strip() for label in live]
     labels = (_event_payload().get("pull_request") or {}).get("labels") or []
     return [label["name"] for label in labels if isinstance(label, dict) and label.get("name")]
 
@@ -901,7 +902,7 @@ def changed_paths(lines: list[str]) -> list[str]:
 
 
 def main() -> int:
-    lines = sys.stdin.read().splitlines()
+    lines = sys.stdin.read().split("\n")
     if not any(f.strip() for f in lines):
         recovered = pull_request_changed_files()
         if recovered:

@@ -66,6 +66,19 @@ def test_core_e2e_deflake_selects_specs_named_with_a_leading_dash_or_a_space():
     )
 
 
+def test_parse_changed_files_keeps_spaces_in_git_paths():
+    """Trimming a field would turn a different filename into a matching core spec."""
+    entries = deflake.parse_changed_files([
+        "apps/desktop/e2e/core/helpers.spec.ts \t\tModified ",
+        " apps/desktop/e2e/core/new.spec.ts\tapps/desktop/e2e/core/old.spec.ts \trenamed",
+    ])
+    assert [(e.path, e.previous_path, e.status) for e in entries] == [
+        ("apps/desktop/e2e/core/helpers.spec.ts ", None, "modified"),
+        (" apps/desktop/e2e/core/new.spec.ts", "apps/desktop/e2e/core/old.spec.ts ", "renamed"),
+    ]
+    assert not deflake.select_core_e2e_deflake_specs(entries, event_name="pull_request").enabled
+
+
 @pytest.mark.parametrize(
     ("event_name", "release"),
     [

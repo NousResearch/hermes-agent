@@ -762,7 +762,9 @@ def activate_dependencies(project_root: Path) -> None:
     prefix = [str(path) for path in directories if path.is_dir()]
     if prefix:
         remember_inherited_path()
-        os.environ["PATH"] = os.pathsep.join([*prefix, os.environ.get("PATH", "")])
+        from pm.package import dedup_path
+
+        os.environ["PATH"] = dedup_path(os.pathsep.join([*prefix, os.environ.get("PATH", "")]))
 
 
 # PATH as this process inherited it, kept before the first startup step that writes PATH: this

@@ -635,6 +635,17 @@ def test_compose_env_dependents_win_non_path_too():
     assert env["X"] == "dependent"
 
 
+def test_compose_env_dedupes_path_entries():
+    # A PATH carrying the same dir repeatedly (a shell profile re-prepending
+    # the machine PATH) must not grow through composition: past ~8k chars
+    # cmd.exe drops PATH entirely, and name-spawned children stop being found.
+    base = os.pathsep.join(["tools", "windows", "tools/", "windows"])
+    env = compose_env([{"PATH": ["tools"]}], base={"PATH": base})
+    assert env["PATH"] == os.pathsep.join(["tools", "windows"])
+    env = compose_env([], base={"PATH": base})
+    assert env["PATH"] == os.pathsep.join(["tools", "windows"])
+
+
 
 # ── bundle payload pieces ─────────────────────────────────────────────
 

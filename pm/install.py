@@ -19,7 +19,7 @@ from pm.environments import remember_inherited_path
 from pm.filesystem import native, remove_tree, retry_held
 from pm.lock import Facts, Lockfile
 from pm.nix_admission import REMEDY as NIX_REMEDY, NixPackage, nix_package
-from pm.package import InstallError, Package, Runner, StatePackage, compose_env, denied_entry_remedy, denied_store_entry
+from pm.package import InstallError, Package, Runner, StatePackage, compose_env, dedup_path, denied_entry_remedy, denied_store_entry
 from pm.plugin_inputs import Candidates, Members, PluginInput, Selection, StagedUpdate
 from pm.registry import get_package, walk
 from pm.store import (Store, current_target, digest_matches, entry_component, fetch_entry_name,
@@ -1337,4 +1337,4 @@ def store_first_path(path: str) -> str:
         return path
     store = {d.lower() for d in dirs}
     rest = [p for p in path.split(os.pathsep) if p and p.lower() not in store]
-    return os.pathsep.join([*dirs, *rest])
+    return dedup_path(os.pathsep.join([*dirs, *rest]))

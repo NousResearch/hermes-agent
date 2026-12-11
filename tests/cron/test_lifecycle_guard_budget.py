@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 import shlex
 from pathlib import Path
+from types import SimpleNamespace
 
 from cron import lifecycle_guard
 
@@ -125,6 +126,113 @@ def test_cumulative_text_budget_bounds_recursive_scan(monkeypatch, tmp_path):
     assert guard("bash a.sh;bash b.sh", cwd=cwd) is True
 
 
+@pytest.mark.parametrize("allow_nul_free_magic_text", [False, True])
+@pytest.mark.parametrize("content, blocked", [
+    (b"echo " + b"x" * 200 + b"\n", True),
+    (b"#" + b"x" * 51 + b"\n", False),
+    (b"", False),
+    (b"MZ\x00" + b"x" * 200, False),
+])
+def test_referenced_read_is_capped_at_remaining_budget(
+    monkeypatch, tmp_path, content, blocked, allow_nul_free_magic_text,
+):
+    """Check real read requests and returned bytes, including the binary sniff."""
+    monkeypatch.setattr(lifecycle_guard, "_MAX_LIFECYCLE_SCAN_BYTES", 64)
+    (tmp_path / "big.sh").write_bytes(content)
+    reads = []
+    original = lifecycle_guard.os.read
+
+    def spy(descriptor, size):
+        data = original(descriptor, size)
+        reads.append((size, len(data)))
+        return data
+
+    monkeypatch.setattr(lifecycle_guard.os, "read", spy)
+
+    root = "bash big.sh"
+    assert lifecycle_guard.scan_gateway_lifecycle(
+        root, cwd=str(tmp_path), allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )[0] is blocked
+    assert reads
+    remaining = 64 - len(root)
+    for requested, received in reads:
+        assert 0 <= requested <= remaining
+        assert received <= requested
+        remaining -= received
+
+
+def test_referenced_read_stays_bounded_if_file_grows(monkeypatch, tmp_path):
+    """Short reads and growth must not require an over-budget sentinel byte."""
+    script = tmp_path / "grow.sh"
+    content = b"#" + b"x" * 18 + b"\n"
+    script.write_bytes(content)
+    remaining = len(content)
+    reads = []
+    original = lifecycle_guard.os.read
+
+    def spy(descriptor, size):
+        nonlocal remaining
+        data = original(descriptor, min(size, 7))
+        reads.append((size, remaining))
+        remaining -= len(data)
+        if len(reads) == 1:
+            with script.open("ab") as stream:
+                stream.write(b"hermes gateway restart\n")
+        return data
+
+    monkeypatch.setattr(lifecycle_guard.os, "read", spy)
+
+    assert lifecycle_guard._read_referenced_script(
+        script, max_bytes=len(content),
+    ) == (None, True)
+    assert reads
+    assert all(0 <= requested <= available for requested, available in reads)
+    assert remaining == 0
+
+
+def test_referenced_read_rejects_unproven_eof_at_budget(monkeypatch, tmp_path):
+    """Some regular virtual files report size zero despite returning more data."""
+    script = tmp_path / "virtual.sh"
+    script.write_bytes(b"#123456\nhermes gateway restart\n")
+    original = lifecycle_guard.os.fstat
+
+    def zero_size(descriptor):
+        return SimpleNamespace(st_mode=original(descriptor).st_mode, st_size=0)
+
+    monkeypatch.setattr(lifecycle_guard.os, "fstat", zero_size)
+
+    assert lifecycle_guard._read_referenced_script(script, max_bytes=8) == (None, True)
+
+
+@pytest.mark.parametrize("allow_nul_free_magic_text", [False, True])
+def test_exhausted_budget_refuses_zero_size_virtual_script_without_reading(
+    monkeypatch, tmp_path, allow_nul_free_magic_text,
+):
+    """A zero-byte read cannot prove EOF, even when fstat reports an empty file."""
+    root = "bash virtual.sh"
+    monkeypatch.setattr(lifecycle_guard, "_MAX_LIFECYCLE_SCAN_BYTES", len(root.encode("utf-8")))
+    (tmp_path / "virtual.sh").write_bytes(b"hermes gateway restart\n")
+    original_fstat = lifecycle_guard.os.fstat
+    original_read = lifecycle_guard.os.read
+    reads = []
+
+    def zero_size(descriptor):
+        return SimpleNamespace(st_mode=original_fstat(descriptor).st_mode, st_size=0)
+
+    def spy(descriptor, size):
+        reads.append(size)
+        return original_read(descriptor, size)
+
+    monkeypatch.setattr(lifecycle_guard.os, "fstat", zero_size)
+    monkeypatch.setattr(lifecycle_guard.os, "read", spy)
+
+    unsafe, refusal = lifecycle_guard.scan_gateway_lifecycle(
+        root, cwd=str(tmp_path), allow_nul_free_magic_text=allow_nul_free_magic_text,
+    )
+    assert unsafe is True
+    assert refusal is not None
+    assert "remaining walk budget" in refusal
+    assert reads == []
 
 
 def test_remote_script_sanitizer_honours_remaining_budget():

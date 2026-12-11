@@ -1286,8 +1286,15 @@ def _has_binary_magic(data: bytes) -> bool:
     return data.startswith(_BINARY_MAGICS)
 
 
+def _is_unscannable_binary(data: bytes, allow_nul_free_magic_text: bool) -> bool:
+    """Binary magic means nothing to scan. With *allow_nul_free_magic_text* (the local terminal
+    guard) only magic accompanied by a NUL does: bash runs NUL-free text such as ``MZ=1`` as a
+    script, so it must not slip past the lifecycle check."""
+    return _has_binary_magic(data) and (not allow_nul_free_magic_text or b"\x00" in data)
+
+
 def _read_referenced_script(
-    path: Path, *, max_bytes: Optional[int] = None
+    path: Path, *, max_bytes: Optional[int] = None, allow_nul_free_magic_text: bool = False,
 ) -> tuple[Optional[str], bool]:
     """Read a referenced script without racing SQLite connection lifecycle.
 
@@ -1300,7 +1307,9 @@ def _read_referenced_script(
 
     try:
         with offline_file_access(path, what="read referenced script"):
-            return _read_referenced_script_unlocked(path, max_bytes=max_bytes)
+            return _read_referenced_script_unlocked(
+                path, max_bytes=max_bytes, allow_nul_free_magic_text=allow_nul_free_magic_text,
+            )
     except LiveConnectionError:
         return None, True
     except (OSError, ValueError):
@@ -1309,7 +1318,7 @@ def _read_referenced_script(
 
 
 def _read_referenced_script_unlocked(
-    path: Path, *, max_bytes: Optional[int] = None
+    path: Path, *, max_bytes: Optional[int] = None, allow_nul_free_magic_text: bool = False,
 ) -> tuple[Optional[str], bool]:
     """Return ``(text, unsafe)`` using bounded, regular-file-only reads.
 
@@ -1341,33 +1350,40 @@ def _read_referenced_script_unlocked(
             # Directories are not scripts (`fpath=(~/.docker/completions …)` in ~/.zshrc must not
             # block `source ~/.zshrc`). Devices/sockets stay fail-closed.
             return None, not stat.S_ISDIR(metadata.st_mode)
+        # A zero-byte read cannot prove EOF, including for virtual files that report size zero.
+        if byte_limit == 0:
+            return None, True
         # Sniff a small prefix first: compiled binaries are never shell scripts, so skip them
         # WITHOUT reading the rest or feeding decoded garbage into the recursion.
         # Deliberately NOT keyed on the mere presence of a NUL byte (#77927): bash executes a text script
         # straight past an embedded NUL, so NUL-bearing text must fall through to the magic-number check +
         # NUL-strip below.
-        data = os.read(descriptor, _BINARY_SNIFF_BYTES)
-        if _has_binary_magic(data):
+        data = os.read(descriptor, min(_BINARY_SNIFF_BYTES, byte_limit))
+        if _is_unscannable_binary(data, allow_nul_free_magic_text):
             return None, False
-        # A regular file whose size already exceeds the cap fails closed without reading it (the
-        # walk budget can be far below 1 MiB).
+        # A regular file whose size already exceeds the cap fails closed after the bounded sniff
+        # (the walk budget can be far below 1 MiB).
         if metadata.st_size > byte_limit:
             return None, True
         # Read the remainder (bounded); loop because os.read may return short.
-        while len(data) <= byte_limit:
-            chunk = os.read(descriptor, byte_limit + 1 - len(data))
+        while len(data) < byte_limit:
+            chunk = os.read(descriptor, byte_limit - len(data))
             if not chunk:
                 break
             data += chunk
+        # Detect growth without reading an extra byte beyond the walk's remaining budget.
+        metadata = os.fstat(descriptor)
     except OSError:
         return None, False
     finally:
         os.close(descriptor)
-    if _has_binary_magic(data):
+    if _is_unscannable_binary(data, allow_nul_free_magic_text):
         return None, False
-    # Size check BEFORE NUL stripping: stripping shrinks the buffer and would let an oversized file
-    # slip under the threshold past this fail-closed branch.
-    if len(data) > byte_limit:
+    # Check before NUL stripping, and require proof of EOF when the read consumed its whole cap:
+    # virtual regular files can report size zero while still returning more bytes.
+    if metadata.st_size > byte_limit or (
+        len(data) == byte_limit and metadata.st_size < byte_limit
+    ):
         return None, True
     if b"\x00" in data:
         data = data.replace(b"\x00", b"")
@@ -1432,7 +1448,7 @@ def _contains_unsafe_gateway_action(
     command: str, *, cwd: Optional[str], depth: int, visited: set[Path], budget: _LifecycleScanBudget,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None, executed: bool = True,
     written: Optional[dict[Path, list[str]]] = None, charge: bool = True,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, allow_nul_free_magic_text: bool = False,
 ) -> bool:
     """``executed=False`` means *command* is the content of a file that is only MENTIONED in inert
     (masked) text: it is still scanned for a literal lifecycle command, but "could not scan" (budget,
@@ -1441,7 +1457,10 @@ def _contains_unsafe_gateway_action(
     *written* maps paths to the heredoc bodies written to them anywhere in the walk so far. It is
     shared by every depth so a nested ``sh -c 'bash P'`` / ``systemd-run bash -c P`` payload still
     resolves P to the body its parent wrote. ``charge=False`` is only for such a body: it is a
-    substring of text already charged, so its first scan is free and any repeat is charged."""
+    substring of text already charged, so its first scan is free and any repeat is charged.
+
+    *allow_nul_free_magic_text* scans local files that start with a binary magic but hold no NUL
+    (see ``_is_unscannable_binary``)."""
     # Charge BEFORE _direct_lifecycle_scan: every scan in it tokenizes with shlex.
     if not budget.charge_text(command, written_body=not charge):
         return _budget_exhausted(budget, "text", depth) if executed else False
@@ -1453,6 +1472,7 @@ def _contains_unsafe_gateway_action(
             text, cwd=cwd, depth=depth + 1, visited=visited, budget=budget,
             read_remote_script=read_remote_script, executed=executed, written=written,
             charge=charge, gateway_pid=gateway_pid,
+            allow_nul_free_magic_text=allow_nul_free_magic_text,
         )
 
     if _direct_lifecycle_scan(command) or (
@@ -1504,7 +1524,10 @@ def _contains_unsafe_gateway_action(
         visited.add(resolved)
         # Never read more than the walk can still afford to tokenize; a file larger than the
         # remainder fails closed exactly like an oversized one.
-        script_text, unsafe = _read_referenced_script(script_path, max_bytes=budget.bytes_remaining)
+        script_text, unsafe = _read_referenced_script(
+            script_path, max_bytes=budget.bytes_remaining,
+            allow_nul_free_magic_text=allow_nul_free_magic_text,
+        )
         if unsafe:
             if candidate_executed:
                 return _refuse_unreadable(budget, script_path, _unreadable_reason(script_path))
@@ -1538,12 +1561,14 @@ def _contains_unsafe_gateway_action(
 def scan_gateway_lifecycle(
     command: str, *, cwd: Optional[str] = None,
     read_remote_script: Optional[_ReadRemoteScriptFn] = None,
-    gateway_pid: Optional[int] = None,
+    gateway_pid: Optional[int] = None, allow_nul_free_magic_text: bool = False,
 ) -> tuple[bool, Optional[str]]:
     """``(unsafe, refusal)``: *refusal* names a non-lifecycle reason the walk failed closed (budget,
     size, device, live SQLite, cloud) so callers can tell the model; ``None`` when the verdict is a
     real lifecycle command or the command is allowed. *gateway_pid* additionally refuses executed
     literal-PID kills of that process; pass it only when the command runs in this PID namespace.
+    *allow_nul_free_magic_text* scans local text files that merely start with a binary magic; the
+    local terminal guard sets it, cron keeps the default (binary magic means nothing to scan).
 
     Total by construction: never raises. Direct scans are pure string ops; the referenced-script
     walk (filesystem, remote backends, shlex on decoded bytes) is best-effort defense-in-depth — an
@@ -1559,6 +1584,7 @@ def scan_gateway_lifecycle(
         unsafe = _contains_unsafe_gateway_action(
             command, cwd=cwd, depth=0, visited=set(), budget=budget,
             read_remote_script=read_remote_script, gateway_pid=gateway_pid,
+            allow_nul_free_magic_text=allow_nul_free_magic_text,
         )
         return unsafe, budget.refusal if unsafe else None
     except Exception:

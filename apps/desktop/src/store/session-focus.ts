@@ -5,7 +5,7 @@ import { $activeTreeGroup, $layoutTree } from '@/components/pane-shell/tree/stor
 import { $workspaceMode } from '@/components/pane-shell/workspace-scope'
 
 import { $selectedStoredSessionId } from './session'
-
+import { isRegisteredToolPanelPane } from './tool-panel-panes'
 // A chat surface: the primary's workspace or a session tile. Everything else a
 // zone can show — the sessions list, Files, Terminal, a preview tab — is chrome.
 export const TILE_PANE_PREFIX = 'session-tile:'
@@ -22,7 +22,7 @@ const $lastContentPane = atom<null | string>(null)
 export const $lastApprovalContentPane = atom<null | string>(null)
 
 export const isApprovalContentPane = (paneId?: string): paneId is string =>
-  isChatPane(paneId) || Boolean(paneId?.startsWith(PLUGIN_PANE_PREFIX))
+  isChatPane(paneId) || Boolean(paneId?.startsWith(PLUGIN_PANE_PREFIX) && !isRegisteredToolPanelPane(paneId))
 
 // Chrome owns focus: follow the remembered group when it fronts another
 // content pane (⌘1..9, drag-to-split) so a preview covering it later keeps it.

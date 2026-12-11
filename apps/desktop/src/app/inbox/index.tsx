@@ -1,3 +1,5 @@
+import './inbox.css'
+
 import { useStore } from '@nanostores/react'
 import type * as React from 'react'
 import { useEffect, useState } from 'react'
@@ -25,12 +27,14 @@ import {
 import { notifyError } from '@/store/notifications'
 import { $activeGatewayProfile } from '@/store/profile'
 import { forgetSessionOwnerHintsForSession, requestSessionResume } from '@/store/session'
+import { usePortalShell } from '@/store/shell-variant'
 import type { SessionInfo } from '@/types/hermes'
 
 import { openCronRun } from '../cron/open-cron-run'
 import { useRefreshHotkey } from '../hooks/use-refresh-hotkey'
 import { openSession } from '../open-session'
 import { PageSearchShell } from '../page-search-shell'
+import { PageHeader } from '../redesign/page-header'
 import { CRON_ROUTE } from '../routes'
 
 type InboxRun = Pick<SessionInfo, 'ended_at' | 'id' | 'last_active' | 'profile' | 'scheduler_owned' | 'source'>
@@ -105,95 +109,119 @@ export function InboxView(props: InboxViewProps) {
     }
   }
 
+  const portal = usePortalShell()
+
+  const refreshControl = (
+    <Tip label={refreshing ? copy.refreshing : copy.refresh}>
+      <Button
+        aria-label={refreshing ? copy.refreshing : copy.refresh}
+        className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
+        disabled={refreshing}
+        onClick={() => void refresh()}
+        size="icon-titlebar"
+        variant="ghost"
+      >
+        {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
+      </Button>
+    </Tip>
+  )
+
+  const body =
+    !loaded && loadError ? (
+      <div className="grid h-full place-items-center px-6">
+        <ErrorState title={copy.loadFailed}>
+          <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
+            {t.common.retry}
+          </Button>
+        </ErrorState>
+      </div>
+    ) : !loaded ? (
+      <PageLoader label={copy.loading} />
+    ) : items.length === 0 ? (
+      // A page surface, like the sibling pages' empty states: the redesign caps the line width there.
+      <div className="grid h-full place-items-center px-6" data-page-surface="">
+        <EmptyState
+          action={
+            <Button onClick={() => navigate(CRON_ROUTE)} size="sm" variant="outline">
+              {t.sidebar.nav.cron}
+            </Button>
+          }
+          description={copy.emptyDesc}
+          title={copy.emptyTitle}
+        />
+      </div>
+    ) : (
+      <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
+        <ul className="mx-auto flex max-w-3xl flex-col gap-2 px-3 pt-1 pb-3">
+          {items.map(item => (
+            <li key={item.session_id}>
+              <RowButton
+                className="flex w-full items-start gap-2.5 rounded-(--portal-radius-settings-card,var(--radius-xl)) bg-(--ui-bg-card) px-4 py-3 text-left hover:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:bg-[image:linear-gradient(var(--portal-surface-row-hover,var(--chrome-action-hover)),var(--portal-surface-row-hover,var(--chrome-action-hover)))] focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
+                onClick={() => open(item)}
+              >
+                <span
+                  aria-label={item.unread ? copy.unread : undefined}
+                  className={cn(
+                    'mt-1.5 size-1.5 shrink-0 rounded-full',
+                    item.unread ? 'bg-(--ui-success)' : 'bg-transparent'
+                  )}
+                  role={item.unread ? 'status' : undefined}
+                />
+                <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                  <span className="flex min-w-0 items-center gap-2">
+                    <span
+                      className={cn(
+                        'min-w-0 truncate text-[0.8125rem]',
+                        item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
+                      )}
+                    >
+                      {item.job_name}
+                    </span>
+                    {item.running && (
+                      <Badge size="xs" variant="warn">
+                        {copy.running}
+                      </Badge>
+                    )}
+                    <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
+                      {relativeTime(item.delivered_at * 1000, now, locale)}
+                    </span>
+                  </span>
+                  <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
+                    {item.preview || copy.noPreview}
+                  </span>
+                </span>
+              </RowButton>
+            </li>
+          ))}
+        </ul>
+      </div>
+    )
+
+  // The redesign's routed page: the same H1, description and rows as Library and Routines. Classic
+  // keeps the shared search shell (and its compact top strip) exactly as it was.
+  if (portal) {
+    return (
+      <section {...props} aria-label={copy.title} className={cn('inbox-page', props.className)} data-page-surface="">
+        <div className="inbox-stage page-stage">
+          <PageHeader
+            actions={refreshControl}
+            description={items.length === 0 ? undefined : copy.emptyDesc}
+            title={copy.title}
+          />
+          <div className="inbox-body">{body}</div>
+        </div>
+      </section>
+    )
+  }
+
   return (
     <PageSearchShell
       {...props}
       searchHidden={items.length === 0}
-      searchTrailingAction={
-        <Tip label={refreshing ? copy.refreshing : copy.refresh}>
-          <Button
-            aria-label={refreshing ? copy.refreshing : copy.refresh}
-            className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing}
-            onClick={() => void refresh()}
-            size="icon-titlebar"
-            variant="ghost"
-          >
-            {refreshing ? <TitlebarIcon name="loading" spinning /> : <TitlebarIcon name="refresh" />}
-          </Button>
-        </Tip>
-      }
+      searchTrailingAction={refreshControl}
       tabs={[{ id: 'all', label: copy.title, meta: loaded ? items.length : null }]}
     >
-      {!loaded && loadError ? (
-        <div className="grid h-full place-items-center px-6">
-          <ErrorState title={copy.loadFailed}>
-            <Button disabled={refreshing} onClick={() => void refresh()} size="sm" variant="outline">
-              {t.common.retry}
-            </Button>
-          </ErrorState>
-        </div>
-      ) : !loaded ? (
-        <PageLoader label={copy.loading} />
-      ) : items.length === 0 ? (
-        // A page surface, like the sibling pages' empty states: the redesign caps the line width there.
-        <div className="grid h-full place-items-center px-6" data-page-surface="">
-          <EmptyState
-            action={
-              <Button onClick={() => navigate(CRON_ROUTE)} size="sm" variant="outline">
-                {t.sidebar.nav.cron}
-              </Button>
-            }
-            description={copy.emptyDesc}
-            title={copy.emptyTitle}
-          />
-        </div>
-      ) : (
-        <div className="h-full overflow-y-auto [scrollbar-gutter:stable]">
-          <ul className="mx-auto flex max-w-3xl flex-col gap-px px-3 pb-2">
-            {items.map(item => (
-              <li key={item.session_id}>
-                <RowButton
-                  className="flex w-full items-start gap-2.5 rounded-md px-2.5 py-2 text-left hover:bg-(--chrome-action-hover) focus-visible:bg-(--chrome-action-hover) focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring/40"
-                  onClick={() => open(item)}
-                >
-                  <span
-                    aria-label={item.unread ? copy.unread : undefined}
-                    className={cn(
-                      'mt-1.5 size-1.5 shrink-0 rounded-full',
-                      item.unread ? 'bg-(--ui-success)' : 'bg-transparent'
-                    )}
-                    role={item.unread ? 'status' : undefined}
-                  />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex min-w-0 items-center gap-2">
-                      <span
-                        className={cn(
-                          'min-w-0 truncate text-[0.8125rem]',
-                          item.unread ? 'font-semibold text-foreground' : 'font-medium text-(--ui-text-secondary)'
-                        )}
-                      >
-                        {item.job_name}
-                      </span>
-                      {item.running && (
-                        <Badge size="xs" variant="warn">
-                          {copy.running}
-                        </Badge>
-                      )}
-                      <span className="ml-auto shrink-0 text-[0.6875rem] text-(--ui-text-tertiary) tabular-nums">
-                        {relativeTime(item.delivered_at * 1000, now, locale)}
-                      </span>
-                    </span>
-                    <span className="line-clamp-2 text-xs leading-relaxed text-(--ui-text-tertiary)">
-                      {item.preview || copy.noPreview}
-                    </span>
-                  </span>
-                </RowButton>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+      {body}
     </PageSearchShell>
   )
 }

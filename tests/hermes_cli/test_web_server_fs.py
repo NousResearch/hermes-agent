@@ -913,6 +913,41 @@ def test_fs_read_data_url_reads_a_browser_paste_from_the_host_for_an_ssh_profile
     assert (saved.status_code, saved.content) == (200, pasted)
     assert not_host_owned.status_code == 404
 
+    # Gateway media caches beside the image cache are host-owned too (#166883).
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "clip.bin").write_bytes(pasted)
+        saved = client.get("/api/fs/download", params={"path": str(cache / "clip.bin")})
+        assert (saved.status_code, saved.content) == (200, pasted), name
+
+
+@pytest.mark.require_symlinks
+def test_ssh_profile_host_media_cache_symlink_escape_is_not_host_owned(client, monkeypatch):
+    class FakeSshFs:
+        def normalize(self, path):
+            return path
+
+        def read_bytes(self, path, *, max_bytes, read_limit=None):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+        def inspect_file(self, path):
+            raise ssh_workspace_fs.SshWorkspaceFsError("ENOENT", f"{path} is not on the SSH machine")
+
+    monkeypatch.setattr(file_routes, "_fs_backend", lambda profile=None: FakeSshFs())
+    upload = client.post(
+        "/api/chat/image-upload",
+        json={"data_url": "data:image/png;base64,iVBORw0KGgo=", "filename": "paste.png"},
+    )
+    host_path = Path(upload.json()["path"])
+    elsewhere = host_path.parent.parent / "elsewhere.png"
+    elsewhere.write_bytes(b"secret")
+    for name in ("audio", "videos", "documents", "screenshots"):
+        cache = host_path.parent.parent / name
+        cache.mkdir(exist_ok=True)
+        (cache / "link.bin").symlink_to(elsewhere)
+        assert client.get("/api/fs/download", params={"path": str(cache / "link.bin")}).status_code == 404
+
 
 def test_a_browser_paste_reads_back_while_the_ssh_machine_is_unreachable(client, monkeypatch):
     """A paste in the host image cache is read on this host before anything dials the SSH machine,

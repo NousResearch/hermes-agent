@@ -47,6 +47,20 @@ def profile_has_active_heartbeat(profile_home: Path) -> bool:
     return _gate(profile_home, store_has_active_heartbeat)
 
 
+def profile_active_heartbeat_ids(profile_home: Path) -> Optional[set[str]]:
+    """Active heartbeat session IDs in *profile_home*; None when the store cannot prove them (fail open)."""
+    from hermes_cli.heartbeat import store_active_heartbeat_ids
+
+    db = _profile_session_db_probe(profile_home)
+    if db is None:
+        return None
+    try:
+        return store_active_heartbeat_ids(db)
+    except Exception:
+        logger.debug("heartbeat id probe failed for %s; keeping the full sweep", profile_home, exc_info=True)
+        return None
+
+
 def profile_has_active_loop(profile_home: Path) -> bool:
     from hermes_cli.loops import store_has_active_loop
 

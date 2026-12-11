@@ -7,9 +7,13 @@ import logging
 import os
 import re
 import sys
+import threading
 from typing import Any, Iterable, Optional
 
+from agent.secret_sources.registry import bootstrap_token_names
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX
+from hermes_cli.config import FailedConfigRead, read_raw_config_readonly
+from hermes_constants import hermes_home_key
 
 logger = logging.getLogger(__name__)
 
@@ -27,7 +31,15 @@ _AWS_SDK_CREDENTIAL_ENV_VARS = frozenset({"AWS_BEARER_TOKEN_BEDROCK"})
 # the status report URL and the brokered sleep URL. Tier 1, so the scrub drops them (the terminal
 # tool, credentialed CLIs) and ``served_profile_child_env`` drops them whatever its base; the
 # gateway launch builders (``gateway_child_env``) put them back.
-DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({"GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL"})
+DEPLOYMENT_STAMP_ENV: frozenset[str] = frozenset({
+    "GATEWAY_STATUS_REPORT_URL", "GATEWAY_RELAY_SLEEP_URL", "HERMES_POOL_CLAIM_SECRET",
+})
+
+# The dashboard basic-auth login's username and password verifier: Tier 1 with the password (the
+# username alone makes every plugin-loading child warn of a half-configured login), kept only for
+# the launch profile's own gateway restart (``gateway_child_env``): either may live only in the
+# process env (systemd ``Environment=``).
+DASHBOARD_LAUNCH_LOGIN_ENV = ("HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH")
 
 _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "OPENAI_BASE_URL", "OPENAI_API_KEY", "OPENAI_API_BASE", "OPENAI_ORG_ID",
@@ -65,22 +77,62 @@ _STATIC_PROVIDER_ENV_BLOCKLIST = DEPLOYMENT_STAMP_ENV | frozenset({
     "NOUS_API_KEY", "QWEN_API_KEY",
     # Hermes' own secrets read in code: the anonymous-inference secret, dashboard auth
     # (basic, OIDC, drain) and the Google Meet realtime key.
-    "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
+    "HERMES_ANON_API_SECRET", "HERMES_DASHBOARD_BASIC_AUTH_USERNAME",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH",
     "HERMES_DASHBOARD_BASIC_AUTH_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_MEET_REALTIME_KEY",
+    # Keys read in code that no registry row declares: the Hugging Face token aliases trace upload
+    # accepts beside HF_TOKEN (``agent.trace_upload._TOKEN_ENV_VARS``), the Azure Foundry Claude key
+    # (``runtime_provider``) and the custom endpoint's fallback key (``auth_declared_providers``).
+    "HUGGING_FACE_HUB_TOKEN", "HUGGINGFACE_HUB_TOKEN", "HUGGINGFACE_TOKEN",
+    "AZURE_ANTHROPIC_KEY", "CUSTOM_API_KEY",
     # Keys of the ByteRover/RetainDB providers (now Hermes Labs plugins): a profile's .env still loads
     # them, and no OPTIONAL_ENV_VARS row declares them any more.
     "BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL",
 })
 
 
-def _secret_source_bootstrap_env() -> frozenset[str]:
+def _secret_source_bootstrap_env(secrets_cfg: dict | None = None) -> frozenset[str]:
     """Env names holding a secret source's bootstrap credential (``BWS_ACCESS_TOKEN``,
     ``OP_SERVICE_ACCOUNT_TOKEN``, ...): the one token that unlocks every other secret.
     No spawned child needs it; each source hands it to its own CLI explicitly
-    (``_run_bws_list``, ``_op_child_env``), so it is Tier 1 on every spawn path."""
-    from agent.secret_sources.registry import list_sources
-    return frozenset(name for source in list_sources() if (name := source.token_env({})))
+    (``_run_bws_list``, ``_op_child_env``), so it is Tier 1 on every spawn path. Every registered
+    source under every profile scope, by default name and by the name *secrets_cfg* renames it to
+    (:func:`agent.secret_sources.registry.bootstrap_token_names`)."""
+    return bootstrap_token_names(secrets_cfg or {})
+
+
+_BOOTSTRAP_TOKEN_ENV_KNOWN: dict[str, frozenset[str]] = {}
+# Held from the config read to the publish, so an older read never replaces a newer one's names.
+_BOOTSTRAP_TOKEN_ENV_LOCK = threading.Lock()
+
+
+def _bootstrap_token_env_now() -> frozenset[str]:
+    """:func:`_secret_source_bootstrap_env` at call time with the bound profile's ``secrets:`` config,
+    upper-folded. Built-in sources register while this module imports, so the frozen sets
+    (``_ALWAYS_STRIP_KEYS``, ``_HERMES_PROVIDER_ENV_BLOCKLIST``) carry their default names; a plugin source registers during plugin discovery, after those sets
+    froze, and its token kept reaching spawned children (#161034). While config.yaml cannot be
+    read, the names this home already withheld stay withheld (per home, as
+    :func:`_home_declared_key_env` keeps its names) instead of turning ordinary."""
+    with _BOOTSTRAP_TOKEN_ENV_LOCK:
+        raw = read_raw_config_readonly()
+        failed = isinstance(raw, FailedConfigRead)
+        if failed:
+            raw = _raw_config_behind_effective()
+        secrets_cfg = raw.get("secrets") if isinstance(raw, dict) else None
+        names = frozenset(name.upper() for name in _secret_source_bootstrap_env(secrets_cfg))
+        key = hermes_home_key()
+        if failed:
+            names |= _BOOTSTRAP_TOKEN_ENV_KNOWN.get(key, frozenset())
+        _BOOTSTRAP_TOKEN_ENV_KNOWN[key] = names
+        return names
+
+
+def _per_call_secret_env() -> frozenset[str]:
+    """The upper-folded names :func:`_is_provider_env_blocklisted` cannot know at import: the bound
+    profile's adapter secrets and config-declared key holders, and every registered secret source's
+    bootstrap token. Loops build it once per env and pass it as ``_registered``."""
+    return _registered_adapter_secret_env() | _home_declared_key_env() | _bootstrap_token_env_now()
 
 
 def _left_core_env(*, secrets_only: bool) -> frozenset:
@@ -263,16 +315,24 @@ def _is_provider_env_blocklisted(name: str, _registered: frozenset | None = None
     """``name`` is a blocklisted provider/tool credential or adapter secret, matched the way the
     platform's environment resolves names: exact plus case-folded. On Windows the environment
     block is case-insensitive, so ``openai_api_key`` IS ``OPENAI_API_KEY``; consistent with
-    ``_is_hermes_internal_secret``, which already folds (``key.upper()``). The per-profile names
-    (adapter secrets, config-declared key holders) default to :func:`_registered_adapter_secret_env`
-    | :func:`_home_declared_key_env`; loops pass ``_registered`` so they are read once per env, not
-    once per key."""
+    ``_is_hermes_internal_secret``, which already folds (``key.upper()``). A trailing
+    ``_<digits>`` suffix matches too: the credential pool reads ``VAR_2``, ``VAR_3``, ... for
+    every declared VAR (``agent/credential_pool.py`` ``_env_key_var_candidates``), so
+    ``NVIDIA_API_KEY_2`` is the same credential as ``NVIDIA_API_KEY``. Secret-source bootstrap
+    tokens are matched as registered when the call is made, not when this module imported: a
+    plugin source registers later, and the scrub paths, env_passthrough's GHSA-rhgp-j443-p4rf
+    re-check and the remote implicit-forward filter all consult here. Those and the per-profile
+    names (adapter secrets, config-declared key holders) default to :func:`_per_call_secret_env`;
+    loops pass ``_registered`` so they are read once per env, not once per key."""
     upper = name.upper()
     if name in _HERMES_PROVIDER_ENV_BLOCKLIST or upper in _HERMES_PROVIDER_ENV_BLOCKLIST:
         return True
     if _registered is None:
-        _registered = _registered_adapter_secret_env() | _home_declared_key_env()
-    return upper in _registered
+        _registered = _per_call_secret_env()
+    if upper in _registered:
+        return True
+    base = _NUMBERED_SIBLING_RE.sub("", upper)
+    return base != upper and (base in _HERMES_PROVIDER_ENV_BLOCKLIST or base in _registered)
 
 
 # First-party platform credentials (``BUZZ_*``, driving the platform-mandated ``buzz``
@@ -375,9 +435,13 @@ _ACTIVE_VENV_MARKER_VARS = ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME")
 # ``hermes update`` compares to tell it runs inside a job), INVOCATION_ID/JOURNAL_STREAM (systemd
 # sets them for every process of the unit, and the gateway-child dispatch reads them there), and the
 # launch markers HERMES_SUPERVISED_CHILD / HERMES_S6_SUPERVISED_CHILD (profile pinning, s6 redirect).
+# HERMES_SERVE_HEADLESS is the headless ``hermes serve`` process's own mode flag: inherited by a
+# descendant shell or restarted gateway, it disables the gateway's Webapp SPA (#158262).
 _SUPERVISED_PROCESS_IDENTITY_VARS = (
     "HERMES_LAUNCHD_LABEL", "HERMES_GATEWAY_EXTERNAL_SUPERVISOR", "NOTIFY_SOCKET", "WATCHDOG_USEC", "WATCHDOG_PID",
+    "HERMES_SERVE_HEADLESS",
 )
+_SUPERVISED_PROCESS_IDENTITY_FOLDED = frozenset(k.upper() for k in _SUPERVISED_PROCESS_IDENTITY_VARS)
 # The supervisor markers are also profile pins: a CLI under them skips the sticky active_profile
 # (``hermes_cli.main._under_gateway_supervisor``, #74872), and HERMES_GATEWAY_EXTERNAL_SUPERVISOR is an
 # --external-supervisor gateway's ONLY one. A child that loses a marker keeps the pin under a name the
@@ -398,8 +462,8 @@ def strip_supervised_process_identity(env: dict) -> dict:
     """Drop :data:`_SUPERVISED_PROCESS_IDENTITY_VARS` from a child env, in place; returns *env*.
     The profile pin they carried survives (:func:`carry_gateway_profile_pin`)."""
     carry_gateway_profile_pin(env)
-    for name in _SUPERVISED_PROCESS_IDENTITY_VARS:
-        env.pop(name, None)
+    for key in [k for k in env if k.upper() in _SUPERVISED_PROCESS_IDENTITY_FOLDED]:
+        del env[key]
     return env
 
 
@@ -538,7 +602,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
     from hermes_constants import get_hermes_home
 
     adapter_keys = credential_env_keys()
-    registered = _registered_adapter_secret_env()
+    registered = _registered_adapter_secret_env() | _bootstrap_token_env_now()
     pool_rows = {
         str(entry.get("source"))[len("env:"):].strip()
         for entries in read_credential_pool().values() if isinstance(entries, list)
@@ -553,7 +617,7 @@ def hermes_consumed_credentials(names: Iterable[str]) -> frozenset:
 
     def consumed(name: str) -> bool:
         upper = name.upper()
-        return name in declared or _is_hermes_internal_secret(name) or any(
+        return name in declared or _is_always_strip(name) or _is_hermes_internal_secret(name) or any(
             _is_provider_env_blocklisted(candidate, registered) or candidate in adapter_keys
             for candidate in (upper, _NUMBERED_SIBLING_RE.sub("", upper)))
 
@@ -649,6 +713,12 @@ def _plugin_terminal_env_strip_keys() -> frozenset:
         return _provider_profile_secret_env()
 
 
+def _plugin_terminal_env_strip_folded() -> frozenset:
+    """:func:`_plugin_terminal_env_strip_keys` upper-cased. A strip key matches every spelling of
+    its name (a Windows env block is case-insensitive), so membership is ``name.upper() in`` this."""
+    return frozenset(k.upper() for k in _plugin_terminal_env_strip_keys())
+
+
 def _provider_profile_secret_env() -> frozenset:
     """``secret_env_vars`` declared by the provider profiles registered so far (Tier 1). Read from
     the live registry only: a scrub never triggers provider discovery. Fail-soft to empty."""
@@ -662,6 +732,18 @@ def _provider_profile_secret_env() -> frozenset:
     except Exception:
         logger.warning("Could not read provider-declared secret_env_vars", exc_info=True)
         return frozenset()
+
+
+# 1Password vault access besides the service-account token: the Connect server credentials and the
+# session tokens ``op signin`` exports (``OP_SESSION``, ``OP_SESSION_<account>``; the account part is
+# open-ended, so :func:`_is_op_vault_auth` matches that one prefix). Tier 1 like the service token
+# (:func:`_is_always_strip`); Hermes' own ``op`` children build their env from the process env.
+_OP_VAULT_AUTH_ENV: frozenset[str] = frozenset({"OP_CONNECT_HOST", "OP_CONNECT_TOKEN", "OP_SESSION"})
+
+
+def _is_op_vault_auth(key: str) -> bool:
+    upper = key.upper()
+    return upper in _OP_VAULT_AUTH_ENV or upper.startswith("OP_SESSION_")
 
 
 # Tier-1 secrets: stripped from EVERY spawned subprocess even under inherit_credentials
@@ -683,11 +765,21 @@ _ALWAYS_STRIP_KEYS: frozenset[str] = frozenset({
     "OSC7577_TOKEN",
     # Dashboard auth: the basic-auth password and session-signing secret, the OIDC client
     # secret and the drain bearer. They let a holder mint or forge dashboard sessions, and no
-    # child (credentialed CLIs included) consumes them.
-    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD", "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
+    # child (credentialed CLIs included) consumes them. The basic-auth username goes with its
+    # password: alone it makes every plugin-loading child warn of a half-configured login. The
+    # password's scrypt verifier goes with it: a holder can guess the password offline.
+    "HERMES_DASHBOARD_BASIC_AUTH_USERNAME", "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD",
+    "HERMES_DASHBOARD_BASIC_AUTH_PASSWORD_HASH", "HERMES_DASHBOARD_BASIC_AUTH_SECRET",
     "HERMES_DASHBOARD_OIDC_CLIENT_SECRET", "HERMES_DASHBOARD_DRAIN_SECRET",
+    # Local subscription-proxy caller token: grants spend access to the operator's OAuth subscription.
+    "HERMES_PROXY_TOKEN",
     # Remote-compute / infrastructure secrets
     "MODAL_TOKEN_ID", "MODAL_TOKEN_SECRET", "DAYTONA_API_KEY",
 }) | _ADAPTER_SECRET_ENV | _left_core_env(secrets_only=True) | _secret_source_bootstrap_env() | DEPLOYMENT_STAMP_ENV
 # ^ every declared adapter secret, every secret source's bootstrap token and every deployment stamp is Tier 1
 _ALWAYS_STRIP_FOLDED: frozenset[str] = frozenset(k.upper() for k in _ALWAYS_STRIP_KEYS)
+
+
+def _is_always_strip(key: str) -> bool:
+    """Tier 1 by name: :data:`_ALWAYS_STRIP_FOLDED` plus 1Password's :func:`_is_op_vault_auth` names."""
+    return key.upper() in _ALWAYS_STRIP_FOLDED or _is_op_vault_auth(key)

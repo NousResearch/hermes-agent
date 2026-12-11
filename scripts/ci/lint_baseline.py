@@ -219,7 +219,7 @@ def _normalize_ruff_json(raw: str, scan_root: Path) -> str:
 
 
 def _run_ruff(cwd: Path, files: list[str] | None, ruff_bin: str) -> str:
-    cmd = [ruff_bin, "check", "--output-format", "json", "--exit-zero"]
+    cmd = [ruff_bin, "check", "--config", str(cwd / "ruff.toml"), "--output-format", "json", "--exit-zero"]
     if files is not None:
         if not files:
             return "[]"

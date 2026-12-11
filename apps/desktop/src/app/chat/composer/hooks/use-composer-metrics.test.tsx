@@ -56,11 +56,13 @@ const rect = (height: number, width: number): DOMRect =>
 function MetricsHarness({
   poppedOut = false,
   running,
-  surfaceKey = 'session-a'
+  surfaceKey = 'session-a',
+  sessionKey = surfaceKey
 }: {
   poppedOut?: boolean
   running: boolean
   surfaceKey?: string
+  sessionKey?: string
 }) {
   const composerDockRef = useRef<HTMLDivElement | null>(null)
   const composerRef = useRef<HTMLFormElement | null>(null)
@@ -74,7 +76,8 @@ function MetricsHarness({
     editorRef,
     poppedOut,
     running,
-    surfaceKey
+    surfaceKey,
+    sessionKey
   })
 
   return (
@@ -282,6 +285,29 @@ describe('useComposerMetrics', () => {
     view.rerender(<MetricsHarness running={false} surfaceKey="session-b" />)
 
     expect(surface.style.getPropertyValue(THREAD_SETTLED_CLEARANCE_VAR)).toBe('0px')
+  })
+
+  it('resets wrapped draft expansion on a session change while keeping the surface mounted', () => {
+    draft.text = 'A wrapped draft'
+    mockComposerRects()
+    const view = renderHarness(false)
+    const editor = view.container.querySelector<HTMLElement>('[data-slot="composer-editor"]')!
+    let contentHeight = 56
+    Object.defineProperty(editor, 'scrollHeight', { get: () => contentHeight })
+    const stacked = () =>
+      JSON.parse(view.container.querySelector<HTMLElement>('[data-slot="composer-root"]')!.dataset.fit!).stacked
+
+    act(syncMetrics)
+    expect(stacked()).toBe(true)
+
+    // Nonempty -> nonempty does not trip the emptiness edge. The upstream
+    // session reset must survive independently of this PR's clearance key.
+    draft.text = 'Short draft'
+    contentHeight = 28
+    view.rerender(<MetricsHarness running={false} sessionKey="session-b" />)
+
+    expect(stacked()).toBe(false)
+    expect(view.container.querySelector('[data-slot="composer-editor"]')).toBe(editor)
   })
 
   it('republishes the dock height after StrictMode replays the cleanup', () => {

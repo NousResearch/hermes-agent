@@ -29,6 +29,7 @@ interface UseComposerMetricsArgs {
   poppedOut: boolean
   running: boolean
   surfaceKey?: string | null
+  sessionKey?: null | string
 }
 
 /** Every width-driven collapse stage, resolved from the composer's own width. */
@@ -101,11 +102,15 @@ export function useComposerMetrics({
   editorRef,
   poppedOut,
   running,
-  surfaceKey
+  surfaceKey,
+  sessionKey
 }: UseComposerMetricsArgs): UseComposerMetricsResult {
   const [expanded, setExpanded] = useState(false)
   const [fit, setFit] = useState<ComposerFit>(ROOMY)
 
+  useEffect(() => {
+    setExpanded(false)
+  }, [sessionKey])
   // Edge signals, not the live text: these only re-render when emptiness / the
   // presence of a non-trailing newline actually flips, so typing within a line
   // costs nothing here.

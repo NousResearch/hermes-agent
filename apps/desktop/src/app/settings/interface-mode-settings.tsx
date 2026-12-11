@@ -5,7 +5,7 @@ import { SegmentedControl } from '@/components/ui/segmented-control'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { $desktopMetricsGate } from '@/store/desktop-metrics'
-import { $interfaceMode, INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
+import { $interfaceMode, INTERFACE_MODES, selectInterfaceMode } from '@/store/interface-mode'
 import { $portalPreferred, PORTAL_SHELL_RELEASE_ENABLED, setPortalPreferred } from '@/store/shell-variant'
 
 import { ListRow, ToggleRow } from './primitives'
@@ -56,7 +56,7 @@ export function InterfaceModeSettings({ includeShellToggle = true }: { includeSh
           <SegmentedControl
             onChange={id => {
               triggerHaptic('selection')
-              setInterfaceMode(id)
+              selectInterfaceMode(id)
             }}
             options={INTERFACE_MODES.map(id => ({ id, label: t.interfaceMode[id].label }))}
             value={mode}

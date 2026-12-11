@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { MemoryRouter, useNavigate } from 'react-router'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import { group, split } from '@/components/pane-shell/tree/model'
 import {
@@ -14,8 +14,16 @@ import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-c
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $sidebarOpen, setSidebarOpen } from '@/store/layout'
 import { $shellChoice } from '@/store/shell-variant'
+import type * as WindowsStore from '@/store/windows'
 
 import { SimplifiedNavigationSurface } from './simplified-navigation-surface'
+
+const isAuxiliaryWindow = vi.hoisted(() => vi.fn(() => false))
+
+vi.mock('@/store/windows', async importOriginal => ({
+  ...(await importOriginal<typeof WindowsStore>()),
+  isAuxiliaryWindow
+}))
 
 function Surface() {
   const navigate = useNavigate()
@@ -42,6 +50,7 @@ function mount(route = '/') {
 }
 
 beforeEach(() => {
+  isAuxiliaryWindow.mockReturnValue(false)
   $shellChoice.set(true)
   $hiddenStripTabs.set(new Set())
   $hiddenTreePanes.set(new Set())
@@ -74,6 +83,15 @@ it('keeps global navigation while the sidebar is closed, and picking Chats from 
   // Back on Chats the route stops collapsing the pane; the user's own fold still stands.
   expect($routeCollapsedPanes.get().has('sessions')).toBe(false)
   expect($sidebarOpen.get()).toBe(false)
+})
+
+it('renders no global navigation rail in a popped-out chat or subagent watch window', () => {
+  isAuxiliaryWindow.mockReturnValue(true)
+
+  mount()
+
+  expect(screen.queryByRole('navigation', { name: 'Hermes' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Hermes Market' })).toBeNull()
 })
 
 it('collapses sessions on global pages without hiding them, so an attempted reveal cannot show them', () => {

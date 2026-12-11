@@ -60,6 +60,7 @@ export const TABLER_PIXEL = {
   Copy: 'copy',
   CopyIcon: 'copy',
   CornerDownLeft: 'corner-down-left',
+  CornerDownRight: 'corner-down-right', // branched chat title marker (3159:10935)
   Cpu: 'cpu',
   CreditCard: 'credit-card',
   Database: 'database',
@@ -143,8 +144,10 @@ export const TABLER_PIXEL = {
   Settings: 'settings-2', // band settings (906:19488)
   Settings2: 'settings-cog',
   Shield: 'shield', // approval mode (composer pill, status bar)
+  ShieldCheck: 'shield',
   ShieldLock: 'shield',
   ShieldOff: 'shield', // the free set ships one shield; "off" reads through its slashed classic glyph
+  Star: 'star',
   SlidersHorizontal: 'sliders-horizontal',
   SmilePlusIcon: 'smile',
   Snowflake: KEEP_CLASSIC, // no snowflake glyph in the free set
@@ -347,6 +350,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   paintcan: 'colors-swatch',
   pass: 'checkbox-on',
   'pass-filled': 'checkbox-on',
+  'person-add': 'user-plus', // group chat "was added" notice
   pin: 'map-pin',
   pinned: 'map-pin',
   play: 'play',
@@ -389,6 +393,7 @@ export const CODICON_PIXEL: Readonly<Record<string, PixelMapping>> = {
   share: 'share',
   shield: 'shield',
   'sign-in': 'login',
+  'sign-out': 'user-minus', // group chat "was removed" notice
   smiley: 'smile',
   'sort-precedence': 'sort-horizontal', // catalog sort menu, row 2 of the Hermes Market header
   sparkle: 'sparkle', // capability banners (895:14662)
@@ -438,6 +443,7 @@ export const RTL_MIRRORED: ReadonlySet<PixelIconName> = new Set<PixelIconName>([
   'chevron-left',
   'chevron-right',
   'corner-down-left',
+  'corner-down-right',
   'corner-up-left',
   'forward',
   'redo',

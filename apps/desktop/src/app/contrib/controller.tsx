@@ -21,10 +21,10 @@ import { OverviewPane } from '@/app/redesign/overview-pane'
 import { usePortalZoneHeader } from '@/app/redesign/portal-conversation-header'
 import { type StatusbarItem } from '@/app/shell/statusbar-controls'
 import { InlinePreviewDirective } from '@/components/assistant-ui/inline-preview-directive'
+import { BotChatTabLead, isCanonicalBotChatSession } from '@/components/chat-agent-tab'
 import { IdleMount } from '@/components/idle-mount'
 import { $layoutEditMode, toggleLayoutEditMode } from '@/components/pane-shell/edit-mode'
 import { allPaneIds } from '@/components/pane-shell/tree/model'
-import { LayoutTreeRoot } from '@/components/pane-shell/tree/renderer'
 import { provideZoneHeader } from '@/components/pane-shell/tree/renderer/zone-header-provider'
 import {
   $layoutTree,
@@ -63,7 +63,6 @@ import {
   LayoutDashboard,
   PanelBottom,
   PanelTop,
-  SlidersHorizontal,
   Upload,
   Users,
   Zap
@@ -74,7 +73,7 @@ import { setYoloEnabled } from '@/lib/yolo-session'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { watchDeadSessionPrune } from '@/store/dead-session-prune'
 import { watchInbox } from '@/store/inbox'
-import { $interfaceMode, $showsAdvancedChrome, setModeContext, toggleSimpleMode } from '@/store/interface-mode'
+import { $showsAdvancedChrome, setModeContext } from '@/store/interface-mode'
 import {
   $fileBrowserOpen,
   $sidebarOpen,
@@ -147,8 +146,8 @@ import { BASIC_TREE, DEFAULT_TREE, registerLayoutPresets } from './layout-preset
 import { bindLayoutSides } from './layout-sides'
 import { FilesPane, LogsPane, ReviewPaneContent } from './panes'
 import { PluginPreviewConsentDialog } from './plugin-preview-consent-dialog'
-import { LayoutTreeCover } from './route-cover'
 import { ContribWiring, WiredPane } from './wiring'
+import { WorkspaceFrame } from './workspace-frame'
 import { WorkspacePageHeaderHostContext } from './workspace-page-header'
 
 /**
@@ -455,17 +454,6 @@ registry.registerMany([
     get: () => $profileRailVisible.get(),
     set: enabled => $profileRailVisible.set(enabled)
   }),
-  // Simple hides most of the chrome that would offer the way back, so ⌘K is a
-  // guaranteed door (alongside the layout editor and Settings → Appearance).
-  paletteToggle({
-    id: 'view.simpleMode',
-    label: 'Simple mode',
-    action: 'view.toggleSimpleMode',
-    icon: SlidersHorizontal,
-    keywords: ['simple', 'advanced', 'mode', 'interface', 'chrome', 'minimal', 'focus', 'distraction'],
-    get: () => $interfaceMode.get() === 'simple',
-    set: toggleSimpleMode
-  }),
   paletteToggle({
     id: 'view.toggleTabStrip',
     label: 'Toggle tabs',
@@ -576,6 +564,9 @@ const syncWorkspaceTitle = () => {
   // the NEW_SESSION_TITLE placeholder — a loaded gateway chat titled
   // "New session" in the tab while its sidebar row read correctly.
   const stored = selected ? ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, selected)) : null
+  // A canonical bot chat's face lives in its tab, so only that main tab gets a
+  // lead; every other Portal main tab keeps today's icon-less width.
+  const botChatTab = Boolean(selected && isCanonicalBotChatSession(selected))
 
   registry.register({
     id: 'workspace',
@@ -590,8 +581,21 @@ const syncWorkspaceTitle = () => {
     ),
     data: {
       // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
+      // A bot-mode agent chat's tab is the one exception: its face replaces
+      // the floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
-        ? undefined
+        ? botChatTab && selected
+          ? () => (
+              <BotChatTabLead
+                sessionId={selected}
+                title={
+                  stored
+                    ? storedSessionTitle(stored)
+                    : ($botChatScopes.get()[selected]?.workspaceTabTitle ?? NEW_SESSION_TITLE)
+                }
+              />
+            )
+          : undefined
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,
@@ -623,6 +627,9 @@ $sessions.listen(syncWorkspaceTitle)
 $cronSessions.listen(syncWorkspaceTitle)
 $messagingSessions.listen(syncWorkspaceTitle)
 $botChatScopes.listen(syncWorkspaceTitle)
+// The tab lead is Portal-only chrome: Classic keeps the status dot, the redesign
+// puts the bot's face in the tab. A runtime shell flip must re-register now.
+$portalShell.listen(syncWorkspaceTitle)
 $workspaceOwnerLabels.listen(syncWorkspaceTitle)
 $workspaceIsPage.listen(syncWorkspaceTitle)
 registry.subscribeArea(WORKSPACE_PAGE_HEADER_AREA, syncWorkspaceTitle)
@@ -924,9 +931,7 @@ export function ContribController() {
         >
           <div className="flex min-h-0 flex-1">
             <WiredPane part="globalNav" />
-            <LayoutTreeCover>
-              <LayoutTreeRoot titlebar />
-            </LayoutTreeCover>
+            <WorkspaceFrame />
             <DeveloperRail />
           </div>
 

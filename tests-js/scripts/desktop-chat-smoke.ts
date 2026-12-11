@@ -510,6 +510,97 @@ async function waitForMockModel(page: Page, notes: string[], timeoutMs: number =
   }
 }
 
+export interface ComposerLocator {
+  locator: (selector: string) => ComposerLocator
+  count: () => Promise<number>
+  first: () => ComposerLocator
+  isVisible: () => Promise<boolean>
+}
+
+export interface ComposerPage {
+  locator: (selector: string) => ComposerLocator
+}
+
+const COMPOSER_ROOT_SELECTOR = '[data-slot="composer-root"]'
+const COMPOSER_STOP_SELECTOR = 'button[aria-label="Stop"]:visible, button.portal-composer-stop:visible'
+const COMPOSER_IDLE_PRIMARY_SELECTOR = [
+  'button.portal-composer-talk:visible',
+  'button[aria-label="Talk to Hermes"]:visible',
+  'button[aria-label="Start voice conversation"]:visible',
+  'button[type="submit"][aria-label="Send"]:visible',
+].join(', ')
+
+/**
+ * Wait until the active composer has no visible Stop button and exposes an
+ * idle primary control (Portal Talk, Classic voice, or legacy submit Send).
+ * Every locator chains off `[data-slot="composer-root"]` so buttons elsewhere
+ * in the page cannot satisfy turn completion.
+ */
+export async function waitForComposerIdle(page: ComposerPage, timeoutMs = 90_000): Promise<void> {
+  const root = page.locator(COMPOSER_ROOT_SELECTOR)
+  const stop = root.locator(COMPOSER_STOP_SELECTOR)
+  const idlePrimary = root.locator(COMPOSER_IDLE_PRIMARY_SELECTOR)
+
+  await expect.poll(
+    async (): Promise<{ stopCount: number; idlePrimaryVisible: boolean }> => ({
+      stopCount: await stop.count(),
+      idlePrimaryVisible: await idlePrimary.first().isVisible(),
+    }),
+    {
+      timeout: timeoutMs,
+      message: 'Composer must settle with 0 visible Stop controls and a visible idle primary control inside [data-slot="composer-root"]',
+    },
+  ).toEqual({ stopCount: 0, idlePrimaryVisible: true })
+}
+
+const SHIFTED_US_PUNCTUATION = new Set('~!@#$%^&*()_+{}|:"<>?')
+
+interface SmokeKeyboard {
+  down(key: string): Promise<void>
+  press(key: string): Promise<void>
+  type(text: string): Promise<void>
+  up(key: string): Promise<void>
+}
+
+/**
+ * Type a prompt into the focused composer while holding Shift for shifted US
+ * punctuation (notably `?`). Playwright's `keyboard.type('?')` dispatches
+ * `{ key: '?', code: 'Slash', shiftKey: false }`; if a cold-start session
+ * restore temporarily unmounts the composer mid-typing on an older release,
+ * global keybinds resolve that physical `Slash` with `shiftKey: false` to
+ * soft `/` (`composer.focus`) and rewrite `?` into `/`. Uppercase letters are
+ * intentionally left on `keyboard.type` so they never collide with `shift+`
+ * bindings (`shift+x`, legacy `shift+n`), and keeping real `keydown` typing
+ * preserves cold-start typeahead (`unclaimedTypedChars`) across route swaps.
+ */
+export async function typeComposerPrompt(keyboard: SmokeKeyboard, text: string): Promise<void> {
+  let run = ''
+
+  for (const ch of text) {
+    if (!SHIFTED_US_PUNCTUATION.has(ch)) {
+      run += ch
+      continue
+    }
+
+    if (run) {
+      await keyboard.type(run)
+      run = ''
+    }
+
+    await keyboard.down('Shift')
+
+    try {
+      await keyboard.press(ch)
+    } finally {
+      await keyboard.up('Shift')
+    }
+  }
+
+  if (run) {
+    await keyboard.type(run)
+  }
+}
+
 /** Lifecycle belongs to the caller, so this also runs inside the OLD update window. */
 export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeOptions): Promise<DesktopChatReceipt> {
   const { phase, outDir, expectCommit } = options
@@ -568,7 +659,7 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     await expect.poll(async (): Promise<string> => composerText(composer), {
       timeout: 15_000, message: 'The composer must be empty before the checkpoint types (a restored draft must not survive)',
     }).toBe('')
-    await page.keyboard.type(prompt)
+    await typeComposerPrompt(page.keyboard, prompt)
     // The composer clears on submit whether or not a turn was ever started, so
     // the clear-poll below passes vacuously when the editor refused the input.
     // Prove the typing landed before trusting anything downstream of Enter.
@@ -589,16 +680,20 @@ export async function runDesktopChatSmoke(page: Page, options: DesktopChatSmokeO
     }, { timeout: 90_000, message: 'The mock must receive this checkpoint prompt after the send' }).toBe(true)
     await expect.poll(async (): Promise<boolean> => newCompletedPair(await readTranscript(page), beforeIds, prompt) !== null,
       { timeout: 90_000, message: 'A new completed assistant reply must follow the new user message' }).toBe(true)
-    // An empty idle composer offers voice chat; older desktops retain Send.
-    // Stop and the streaming marker must settle even when all reply text arrived.
-    await expect(page.locator('[data-slot="composer-root"] button[aria-label="Start voice conversation"]:visible, [data-slot="composer-root"] button[type="submit"][aria-label="Send"]:visible')).toBeVisible({ timeout: 90_000 })
+    // An empty idle composer offers Portal Talk or Classic voice chat; older
+    // desktops retain submit Send. Stop and streaming must settle even after reply text arrives.
+    await waitForComposerIdle(page, 90_000)
     const pair = newCompletedPair(await readTranscript(page), beforeIds, prompt)
 
     if (!pair) {
       throw new Error('New transcript pair disappeared before the turn completed')
     }
 
-    await page.screenshot({ path: screenshot })
+    // The turn is already proven above; the picture is evidence, not a check. A stalled
+    // compositor frame on a macOS runner times this capture out after a passing chat.
+    await page.screenshot({ path: screenshot }).catch((error: unknown): void => {
+      console.warn(`desktop chat smoke: screenshot skipped after a passing turn: ${String(error)}`)
+    })
 
     const receipt: DesktopChatReceipt = {
       status: 'passed', phase, expectedCommit: expectCommit ?? null, identity, provenanceCommit: options.provenanceCommit ?? null, prompt,

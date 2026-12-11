@@ -19,6 +19,7 @@ import tempfile
 import threading
 import time
 import uuid
+from itertools import pairwise
 from pathlib import Path
 from typing import Optional
 
@@ -33,11 +34,13 @@ from terminal_backends.docker_egress import (
     _egress_reuse_fingerprint, check_docker_env_collisions, check_extra_args_collisions,
     check_forward_env_collisions, merge_egress_env,
 )
+from terminal_backends.docker_mount_guard import cwd_bind_refusal, host_cwd_mount_refusal, is_within_host_dir
 from terminal_backends.docker_ownership import (
     hand_back_sandbox_files, reclaim_sandbox_files, strip_sandbox_privileges)
 from terminal_backends.path_utils import sanitize_task_id_for_path
 from terminal_backends.remote_common import (
-    bash_argv, client_env_with, load_hermes_env_vars, prepend_unset, resolve_passthrough_env, run_capture)
+    bash_argv, client_env_with, exec_group_kill_script, launch_remote_kill, load_hermes_env_vars, prepend_unset,
+    record_exec_group, resolve_passthrough_env, run_capture)
 
 logger = logging.getLogger(__name__)
 
@@ -221,6 +224,28 @@ def reap_orphan_containers(
             logger.info("Reaped orphan container %s (exited %d seconds ago)", cid[:12], int(age))
         else:
             logger.debug("docker rm %s failed: %s", cid[:12], result.stderr.strip())
+    return removed
+
+
+def remove_workspace_containers(workspace_key: str, *, docker_exe: str | None = None) -> int:
+    """Remove every Hermes container bound to a host workspace (``workspace_key``: its
+    ``tools.terminal_tool.workspace_key_for`` digest, the ``hermes-workspace`` label) -> how many. For a workspace folder that was deleted and made
+    again at the same path: a container's bind mount keeps the deleted directory, so its tools
+    would never see the new one. A live environment recreates its container on the next
+    command ("No such container" recovery), mounting the folder as it is now."""
+    docker = docker_exe or find_docker() or "docker"
+    listing = _docker_query(
+        [docker, "ps", "-a", "--filter", "label=hermes-agent=1",
+         "--filter", f"label={_WORKSPACE_LABEL_KEY}={workspace_key}", "--format", "{{.ID}}"],
+        timeout=15, fail="workspace container docker ps failed: %s",
+        nonzero="workspace container docker ps returned %d: %s")
+    removed = 0
+    for cid in (ln.strip() for ln in (listing.stdout if listing else "").splitlines() if ln.strip()):
+        result = _docker_query([docker, "rm", "-f", "-v", cid], timeout=30,
+                               fail="workspace container docker rm %s failed: %s", fail_args=(cid[:12],))
+        if result is not None and result.returncode == 0:
+            removed += 1
+            logger.info("Removed container %s bound to the recreated workspace", cid[:12])
     return removed
 
 
@@ -588,9 +613,13 @@ def _host_user_args(run_as_host_user: bool) -> list[str]:
     return []
 
 
-_VOLUME_SPEC_RE = re.compile(r"^(?P<host>.+):(?P<container>/[^:]+)(?::[^:]*)?$")
+_VOLUME_SPEC_RE = re.compile(r"^(?P<host>.+):(?P<container>/[^:]+)(?::(?P<mode>[^:]*))?$")
 # Second mount when a user volume already owns /workspace. Not a username.
 _HOST_CWD_FALLBACK_MOUNTS = ("/host-cwd", "/host-cwd-2", "/host-cwd-3")
+# Reuse candidates whose mounts are inspected (running ones first, each group in the daemon's listing
+# order) before a fresh container is started instead. It bounds the number of inspections, not the
+# total time; a candidate past the cap is not tried even if it would pass.
+_REUSE_CANDIDATE_LIMIT = 5
 
 
 def _split_volume_spec(spec: str) -> tuple[str, str] | None:
@@ -701,6 +730,10 @@ class DockerEnvironment(BaseEnvironment):
 
         resource_args = self._resource_args(image, cpu, memory, disk, network, shm_size, extra_args)
         volume_args, writable_args = self._mount_args(volumes, host_cwd, auto_mount_cwd, task_id)
+        if is_within_host_dir(cwd, getattr(self, "refused_host_cwd", None)):
+            # Nothing of the refused dir is mounted: start in the container's own /workspace instead.
+            logger.info("Container cwd %s is under the unmounted host directory; using /workspace", cwd)
+            cwd = self.cwd = "/workspace"
         mount = getattr(self, "host_cwd_mount", None)
         if mount and cwd_follows_host_mount(cwd, mount):
             logger.info(
@@ -868,7 +901,7 @@ class DockerEnvironment(BaseEnvironment):
                 logger.warning("Docker volume '%s' missing colon, skipping", vol)
                 continue
             volume_args.extend(["-v", vol])
-        workspace_explicitly_mounted = any(":/workspace" in v for v in volume_args)
+        workspace_explicitly_mounted = _container_mount_taken(volume_args, "/workspace")
 
         host_cwd_abs = _abs_host_cwd(host_cwd) if host_cwd else ""
         windows_cwd = _is_windows_drive_path(host_cwd or "") or _is_windows_drive_path(host_cwd_abs)
@@ -878,6 +911,16 @@ class DockerEnvironment(BaseEnvironment):
             logger.debug("Skipping docker cwd mount: host_cwd is not a valid directory: %s", host_cwd)
 
         existing_mount = _existing_host_mount(volume_args, host_cwd_abs) if should_bind else None
+        # A directory the user mounted through docker_volumes stays theirs; only the automatic bind is judged.
+        refusal = host_cwd_mount_refusal(host_cwd_abs) if should_bind and not existing_mount else None
+        # Kept apart from host_cwd (the dir actually bound): live cwd updates must not adopt it.
+        self.refused_host_cwd = host_cwd_abs if refusal else None
+        if refusal:
+            logger.warning(
+                "Not mounting host directory %s into the Docker sandbox: %s, and the mount would be "
+                "writable from the container. The sandbox keeps its own /workspace instead. Start "
+                "the session in a project directory.", host_cwd_abs, refusal)
+            should_bind = False
         if existing_mount:
             # Already bind-mounted (often the volume that claimed /workspace). Point
             # tools at that container path instead of adding a second -v.
@@ -894,6 +937,8 @@ class DockerEnvironment(BaseEnvironment):
             self.host_cwd = None
             self.host_cwd_mount = None
             bind_target = None
+        # The automatic bind is judged now; crash recovery replays it later and judges it again.
+        self._auto_cwd_bind_source = host_cwd_abs if bind_target else None
 
         bind_at_workspace = bind_target == "/workspace"
         mount_workspace = not bind_at_workspace and not workspace_explicitly_mounted
@@ -1122,10 +1167,25 @@ class DockerEnvironment(BaseEnvironment):
         elif self._profile_scoped_passthrough:
             runtime_args, unset_names, env_values = self._build_runtime_env_args_with_unsets()
             cmd.extend(runtime_args)
-        cmd += [self._container_id, *bash_argv(prepend_unset(cmd_string, unset_names), login)]
+        pidfile = f"{self.get_temp_dir().rstrip('/')}/.hermes-exec-{uuid.uuid4().hex}.pid"
+        cmd += [self._container_id,
+                *bash_argv(record_exec_group(prepend_unset(cmd_string, unset_names), pidfile), login)]
 
         client_env = self._docker_client_env(env_values)
-        return _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc = _popen_bash(cmd, stdin_data, env=client_env) if client_env is not None else _popen_bash(cmd, stdin_data)
+        proc._hermes_exec_pidfile = pidfile  # ty: ignore[missing-attribute]  # kill metadata, not a pipe
+        return proc
+
+    def _kill_process(self, proc):
+        """Kill ``proc``'s exec'd command inside the container, then the host-side client. Killing
+        only the ``docker exec`` client does not signal the process it started (moby), so a timed-out
+        or interrupted command kept running in the shared container. Never waits for the round trip
+        (``launch_remote_kill``); the base ``_force_kill_process`` (hard exit) lands here too."""
+        pidfile = getattr(proc, "_hermes_exec_pidfile", None)
+        if pidfile and self._container_id:
+            argv = [self._docker_exe, "exec", self._container_id, *bash_argv(exec_group_kill_script(pidfile))]
+            launch_remote_kill(argv, timeout=10, label="docker-exec-kill")
+        super()._kill_process(proc)
 
     # --- "No such container" recovery ---
     _NO_CONTAINER_PATTERNS = ("No such container", "is not running", "no such container")
@@ -1158,6 +1218,12 @@ class DockerEnvironment(BaseEnvironment):
         if not self._container_id:
             if not self._image:
                 logger.error("Recovery: no saved image name, cannot recreate container")
+                return False
+            source = getattr(self, "_auto_cwd_bind_source", None)
+            if source and (refusal := host_cwd_mount_refusal(source)):
+                # The path may have been swapped for a link into a home since the env was built.
+                logger.error("Recovery: not recreating the container: its cwd bind %s is now refused (%s)",
+                             source, refusal)
                 return False
             try:
                 new_name = f"hermes-{uuid.uuid4().hex[:8]}"
@@ -1233,6 +1299,25 @@ class DockerEnvironment(BaseEnvironment):
             fail="docker inspect Image failed: %s", nonzero="docker inspect Image returned %d: %s")
         return (result.stdout.strip() or None) if result is not None else None
 
+    def _cwd_bind_refusal(self, container_id: str) -> Optional[str]:
+        """Why *container_id* must not be reused given its cwd binds (``docker inspect``), or None.
+        Fails closed. The environment fingerprint label is not proof: it leaves out
+        ``docker_extra_args`` mounts and folds temp-dir sources together."""
+        result = _docker_query(
+            [self._docker_exe, "inspect", "--format", "{{json .Mounts}}", container_id], timeout=10,
+            fail="docker inspect Mounts failed: %s", nonzero="docker inspect Mounts returned %d: %s")
+        requested: dict[tuple[str, str], bool] = {}
+        # The automatic cwd bind is no user request: judge it like any bind, so a path swapped for a
+        # link into a home since the env was built is refused on recovery too.
+        auto = getattr(self, "_auto_cwd_bind_source", None)
+        auto_spec = f"{auto}:{self.host_cwd_mount}" if auto else None
+        for flag, value in pairwise(self._all_run_args):
+            if flag == "-v" and value != auto_spec and (match := _VOLUME_SPEC_RE.match(value.strip())):
+                writable = "ro" not in (match.group("mode") or "").split(",")
+                requested[(_host_path_key(match.group("host")), match.group("container").rstrip("/"))] = writable
+        return cwd_bind_refusal(
+            result.stdout if result is not None else None, ("/workspace", *_HOST_CWD_FALLBACK_MOUNTS), requested)
+
     def _container_network_mode(self, container_id: str) -> Optional[str]:
         """``HostConfig.NetworkMode`` of a container, or ``None`` when inspection fails (callers
         treat ``None`` as a mismatch under lockdown, so a failed inspect fails closed)."""
@@ -1263,19 +1348,23 @@ class DockerEnvironment(BaseEnvironment):
             nonzero="docker ps probe returned %d: %s — will start a fresh container")
         if result is None:
             return None
-        # Multiple matches can happen after a crash mid-cleanup: prefer a running
-        # one, else the first listed; stale duplicates are the orphan reaper's job.
-        running = first = None
+        # Multiple matches can happen after a crash mid-cleanup or after a candidate was passed over.
+        # Up to _REUSE_CANDIDATE_LIMIT are inspected, running ones first. One whose cwd binds the guard
+        # refuses, or whose mounts cannot be read, is skipped and left in place: the shared key admits
+        # other profiles, so a refused bind may be another session's own request, and nothing here shows
+        # whose container it is. Stale stopped ones are the exited-only orphan reaper's job.
+        candidates = []
         for ln in (ln for ln in result.stdout.splitlines() if ln.strip()):
             parts = ln.split("\t", 1)
-            if len(parts) != 2:
-                continue
-            cid, state = parts[0], parts[1].strip().lower()
-            if first is None:
-                first = (cid, state)
-            if state == "running" and running is None:
-                running = (cid, state)
-        return running or first
+            if len(parts) == 2:
+                candidates.append((parts[0], parts[1].strip().lower()))
+        candidates.sort(key=lambda c: c[1] != "running")
+        for cid, state in candidates[:_REUSE_CANDIDATE_LIMIT]:
+            if (refusal := self._cwd_bind_refusal(cid)) is None:
+                return cid, state
+            logger.warning("Existing container %s is not reused: %s — left in place (task=%s, profile=%s).",
+                           cid[:12], refusal, task_label, profile_label)
+        return None
 
     def _remove_bind_dirs(self) -> None:
         for d in (self._workspace_dir, self._home_dir):

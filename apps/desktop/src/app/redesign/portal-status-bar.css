@@ -48,7 +48,7 @@
   }
 
   :root[data-shell='portal']
-    [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open'])) {
+    [data-slot='portal-status-bar']:is(:hover, :focus-within, :has([data-state='open']), :has([aria-expanded='true'])) {
     opacity: 1;
   }
 }
@@ -83,11 +83,35 @@
   overflow-x: clip;
 }
 
+/* Every item sits in its own box on the bar (portal-status-bar.tsx): the box is what a drag moves
+   and the keyboard stop for moving it; the element the classic bar gave the item stays inside. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'] {
+  display: flex;
+  flex: none;
+  height: 100%;
+  border-radius: var(--portal-radius-surface);
+  /* A finger dragging a chip sideways is a move, not a pan the browser cancels the press for. */
+  touch-action: none;
+}
+
+/* Inset: the strip clips on x (`overflow-x: clip` above), so an outset ring would lose its sides. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip']:focus-visible {
+  outline: var(--portal-focus-ring-width) solid var(--portal-focus-ring-color);
+  outline-offset: var(--portal-focus-ring-inset);
+}
+
+/* The lifted chip rides over its neighbours while they make room. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'][data-dragging] {
+  position: relative;
+  z-index: 1;
+  cursor: grabbing;
+}
+
 /* Every item, whatever element the classic bar gave it, is one chip (tab 1262:39845). The chips take
    primary ink, not secondary: at 11px over a translucent fill and the bar's resting step, the lighter
    ink fell under 4.5:1 wherever the artwork beneath is dark. Their hover feedback is the bar's own
    wake (the resting step above returns to 1 under the pointer), so no chip recolours on hover. */
-:root[data-shell='portal'] [data-slot='portal-status-bar-items'] > * {
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'] > * {
   flex: none;
   height: 100%;
   padding: 0 0.375rem;
@@ -101,12 +125,13 @@
 
 /* A version pill with an update waiting carries the classic bar's `text-primary` signal: it keeps
    brand ink so the waiting update still stands out among the primary-ink chips. */
-:root[data-shell='portal'] [data-slot='portal-status-bar-items'] > .text-primary {
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'] > .text-primary {
   color: var(--portal-text-brand);
 }
 
-/* The workspace is the one chip that gives way when the window is narrow. */
-:root[data-shell='portal'] [data-slot='portal-status-bar-items'] > :first-child {
+/* The workspace is the one chip that gives way when the window is narrow, wherever it was moved. */
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'][data-status-item='workspace-cwd'],
+:root[data-shell='portal'] [data-slot='portal-status-bar-chip'][data-status-item='workspace-cwd'] > * {
   flex: 0 1 auto;
   min-width: 0;
 }

@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import logging
+import sys
 import time
 from contextlib import contextmanager
+from pathlib import Path
 
 from hermes_constants import get_hermes_home, get_default_hermes_root
 from hermes_cli.profiles import parked_marker_path, profile_is_parked, profile_is_standalone, profiles_to_serve
@@ -72,6 +74,55 @@ def mark_planned_stop(pid: int | None = None) -> None:
             write_planned_stop_marker(pid)
     except Exception:
         pass
+
+
+def host_needs_start(owner) -> bool:
+    """``start --all`` must still start the full host gateway: none runs, or the one running is the
+    dashboard's ``--sessions-only`` gateway AND a full start can take over (an installed service, or
+    Windows' direct spawn). Read-only: the start then retires that one gateway, right before the start.
+    With no replacement it says so and the running gateway is left alone."""
+    if owner is None:
+        return True
+    from gateway.run_sessions_only import running_gateway_is_sessions_only
+    if not running_gateway_is_sessions_only(owner.home, owner.pid):
+        return False
+    if _direct_spawn_host() or _host_service_installed(owner.home):
+        return True
+    print("ℹ The running host gateway serves dashboard sessions only, and no gateway service is installed "
+          "to replace it. Install one (hermes gateway install) or run the full gateway (hermes gateway run).")
+    return False
+
+
+def clear_host_for_all_start(owner) -> bool:
+    """Right before ``start --all`` starts the host gateway. With an owner (``host_needs_start`` admitted
+    the dashboard's sessions-only gateway) retire that one gateway, leaving every other profile's gateway
+    running; False when it stays (live work, or it would not stop). With none, sweep stale gateways."""
+    if owner is not None:
+        from gateway.status import get_running_pid
+        from hermes_cli.gateway_runtime_replace import retire_sessions_only_owner
+        # An owner that idle-exited meanwhile is gone too: start the host gateway all the same.
+        return retire_sessions_only_owner(owner.home, owner.pid) or get_running_pid(
+            Path(owner.home) / "gateway.pid", cleanup_stale=False) != owner.pid
+    from hermes_cli import gateway as gw
+    killed = gw.kill_gateway_processes(all_profiles=True)
+    if killed:
+        print(f"✓ Killed {killed} stale gateway process(es) across all profiles")
+        gw._wait_for_gateway_exit(timeout=10.0, force_after=5.0)
+        gw._wait_for_api_server_port_free()
+    return True
+
+
+def _direct_spawn_host() -> bool:
+    """Windows' ``gateway start`` spawns the gateway itself when no task is installed."""
+    return sys.platform == "win32"
+
+
+def _host_service_installed(home) -> bool:
+    from hermes_cli.gateway_runtime_service import RuntimeStartError, discover_existing_gateway_service
+    try:
+        return discover_existing_gateway_service(Path(home), deadline=time.monotonic() + 10.0) is not None
+    except (RuntimeStartError, TimeoutError, OSError):
+        return False
 
 
 def host_scope_for_all_verb(owner):

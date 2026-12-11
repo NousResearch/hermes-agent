@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useNavigate } from 'react-router'
 
-import { agentSettingsHref } from '@/app/agent-settings/settings-routes'
+import { agentSettingsFullHref } from '@/app/agent-settings/settings-routes'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import {
@@ -39,8 +39,8 @@ interface PortalMoreMenuProps {
   profile?: null | string
 }
 
-/** The narrow width's `…`: the model slot and the voice options fold here, so the toolbar never
- *  stacks and Send plus the text field never move. */
+/** The narrow width's `…`: the effort pill and the voice options fold here, so the model name and
+ *  its picker keep their room in the lane. */
 export function PortalMoreMenu({
   autoSpeak,
   disabled,
@@ -137,7 +137,7 @@ export function PortalMoreMenu({
                 <Codicon name="brain" size="0.875rem" />
                 <span>{t.shell.modelOptions.effort}</span>
               </DropdownMenuSubTrigger>
-              <DropdownMenuSubContent className="w-52 p-0">
+              <DropdownMenuSubContent className="w-52 p-0" data-model-picker-surface="true">
                 {model.reasoningMenuContent}
               </DropdownMenuSubContent>
             </DropdownMenuSub>
@@ -148,7 +148,7 @@ export function PortalMoreMenu({
           className={dropdownMenuRow}
           onSelect={() => {
             void navigate(
-              agentSettingsHref(
+              agentSettingsFullHref(
                 { connectionId, profile: (profile || activeProfile || 'default').trim() || 'default' },
                 'voice'
               )

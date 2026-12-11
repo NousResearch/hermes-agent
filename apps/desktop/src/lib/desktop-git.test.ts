@@ -3,13 +3,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { setApiRequestConnection } from '@/hermes'
 import { $connection } from '@/store/session'
 
-import { desktopGit } from './desktop-git'
+import { desktopGit, desktopGitFor } from './desktop-git'
 
 const repoStatus = vi.fn(async () => ({ branch: 'main' }))
 const worktreeList = vi.fn(async () => [{ branch: 'main', detached: false, isMain: true, locked: false, path: '/r' }])
 const localGit = { repoStatus, review: { stage: vi.fn() }, worktreeList }
 
-const api = vi.fn(async ({ path }: { path: string }) => {
+const api = vi.fn(async ({ path }: { path: string }): Promise<unknown> => {
   if (path.startsWith('/api/git/status')) {
     return { branch: 'remote-main' }
   }
@@ -132,5 +132,69 @@ describe('desktop git facade', () => {
       method: 'POST',
       path: '/api/git/worktree/add'
     })
+  })
+
+  it('scans server repositories via /api/chat/workspaces?scan=1 with profile and connection routing', async () => {
+    setApiRequestConnection('remote-user')
+    $connection.set({ mode: 'remote', profile: 'worker' } as never)
+
+    api.mockResolvedValueOnce({
+      home: '/home/worker',
+      repos: [
+        { label: 'alpha', last_active: 0, root: '/home/worker/code/alpha', sessions: 0 },
+        { label: '  ', last_active: 10, root: '/home/worker/code/beta/', sessions: 2 },
+        { label: 'duplicate-beta', last_active: 5, root: '/home/worker/code/beta', sessions: 1 },
+        { label: 'excluded', last_active: 0, root: '/home/worker/code/vendor/lib', sessions: 0 }
+      ],
+      scan_enabled: true
+    })
+
+    await expect(
+      desktopGit()?.scanRepos(['~/code'], { enabled: true, excludePaths: ['~/code/vendor'] })
+    ).resolves.toEqual([
+      { label: 'alpha', root: '/home/worker/code/alpha' },
+      { label: 'beta', root: '/home/worker/code/beta/' }
+    ])
+
+    expect(api).toHaveBeenCalledWith({
+      connectionId: 'remote-user',
+      path: '/api/chat/workspaces?scan=1',
+      profile: 'worker'
+    })
+  })
+
+  it('routes desktopGitFor(owner).scanRepos to the secondary relayed gateway', async () => {
+    api.mockResolvedValueOnce({
+      home: '/srv',
+      repos: [{ label: 'relayed-repo', last_active: 0, root: '/srv/relayed-repo', sessions: 0 }],
+      scan_enabled: true
+    })
+
+    await expect(
+      desktopGitFor({ connectionId: 'gw-east', profile: 'coder' })?.scanRepos([])
+    ).resolves.toEqual([{ label: 'relayed-repo', root: '/srv/relayed-repo' }])
+
+    expect(api).toHaveBeenCalledWith({
+      connectionId: 'gw-east',
+      path: '/api/chat/workspaces?scan=1',
+      priority: 'foreground',
+      profile: 'coder'
+    })
+  })
+
+  it('degrades remote scanRepos to [] when disabled locally, disabled on host, or unsupported (404)', async () => {
+    $connection.set({ mode: 'remote', profile: 'default' } as never)
+
+    await expect(desktopGit()?.scanRepos(['/srv'], { enabled: false })).resolves.toEqual([])
+    expect(api).not.toHaveBeenCalled()
+
+    api.mockResolvedValueOnce({
+      repos: [{ label: 'session-only', last_active: 10, root: '/srv/session-only', sessions: 1 }],
+      scan_enabled: false
+    })
+    await expect(desktopGit()?.scanRepos(['/srv'])).resolves.toEqual([])
+
+    api.mockRejectedValueOnce(new Error('404: {"detail":"No such API endpoint: /api/chat/workspaces"}'))
+    await expect(desktopGit()?.scanRepos(['/srv'])).resolves.toEqual([])
   })
 })

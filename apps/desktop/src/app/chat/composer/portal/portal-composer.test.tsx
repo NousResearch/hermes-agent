@@ -22,7 +22,7 @@ import { PortalPlaceholder } from './portal-placeholder'
 import { PortalVoiceOptionsMenu } from './portal-voice-options-menu'
 import { PortalVoiceStrip } from './portal-voice-strip'
 
-const WAKE = { available: true, enabled: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [] }
+const WAKE = { available: true, enabled: false, listening: false, notice: '', pending: false, phrase: 'hey hermes', unheard: [], unsaved: '' }
 
 const captured = vi.hoisted(() => ({ props: null as null | Record<string, unknown> }))
 
@@ -237,6 +237,17 @@ describe('simplified composer (HADESK-378)', () => {
     expect(wake.textContent).toContain(
       "The wake model can't recognise 'Hey José' (Hermes); pick a phrase in plain letters · 'Hey Team' is also set for b; it opens a"
     )
+  })
+
+  it('an ear on for this session only says its enable could not be saved', async () => {
+    $wakeWord.set({ ...WAKE, enabled: true, listening: true, unsaved: 'read-only file system' })
+    wrap(<PortalVoiceOptionsMenu autoSpeak={false} disabled={false} onToggleAutoSpeak={() => {}} />)
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Voice options' }))
+    const wake = await screen.findByRole('menuitemcheckbox', { name: /Wake word/ })
+
+    expect(wake.getAttribute('aria-checked')).toBe('true')
+    expect(wake.textContent).toContain("Wake word is on for now but couldn't be saved: read-only file system")
   })
 
   it('mounts the voice glow outside the card during Talk and nothing below it', () => {

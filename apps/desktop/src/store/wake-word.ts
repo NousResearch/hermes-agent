@@ -29,6 +29,9 @@ export interface WakeWordState {
   phrase: string
   /** Agents' phrases the listener will not answer to, and why: the switch says so. */
   unheard: WakeUnheardPhrase[]
+  /** On for this session only: the gesture armed it but `wake_word.enabled` could not be saved
+   *  (why). Re-arms after a voice turn re-try the save instead of reading config's "off". */
+  unsaved: string
 }
 
 /** `cannot_spell`: the keyword model has no pieces for it. `taken_by`: another agent keeps it. */
@@ -46,7 +49,8 @@ const INITIAL_WAKE_WORD_STATE: WakeWordState = {
   notice: '',
   pending: false,
   phrase: '',
-  unheard: []
+  unheard: [],
+  unsaved: ''
 }
 
 export const $wakeWord = atom<WakeWordState>(INITIAL_WAKE_WORD_STATE)
@@ -146,6 +150,7 @@ export interface WakeStatusResponse {
 export interface WakeStartResponse {
   capture?: string
   enabled_persisted?: boolean
+  persist_error?: null | string
   frame_length?: number
   hint?: string
   owner_surface?: string | null
@@ -333,6 +338,7 @@ const REASON_TEXT: Record<string, string> = {
   disabled_for_surface: 'scoped to another surface (config wake_word.surface)',
   not_owner: 'another surface owns the listener',
   owned: 'another surface owns the listener',
+  disabled_elsewhere: 'turned off on another surface',
   // No phrase can be heard; the switch names each one from `unheard` over this.
   unheard: 'no wake phrase can be heard',
   unavailable: 'unavailable'
@@ -404,7 +410,8 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
       notice: '',
       pending: false,
       phrase: result.phrase?.trim() || current.phrase,
-      unheard: result.unheard ?? []
+      unheard: result.unheard ?? [],
+      unsaved: result.persist_error?.trim() ?? ''
     })
     void maybeStartClientCapture(result)
 
@@ -424,7 +431,8 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
     listening: false,
     notice: noticeFrom(result),
     pending: false,
-    unheard: result?.unheard ?? []
+    unheard: result?.unheard ?? [],
+    unsaved: ''
   })
 }
 
@@ -441,7 +449,8 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
     listening: false,
     notice: result?.stopped ? '' : noticeFrom(result),
     pending: false,
-    unheard: []
+    unheard: [],
+    unsaved: ''
   })
 }
 
@@ -582,6 +591,8 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  */
 export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void> {
   const request = socket ? await wakeHome(socket) : wakeRequester
+  // On for this session though config could not record it: config's "off" is not the user's.
+  const unsaved = Boolean($wakeWord.get().unsaved)
 
   try {
     await request('wake.resume', {})
@@ -601,7 +612,7 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
 
       // Config says off (or the feature can't run) — off is the correct rest
       // state. A user /wake off during the voice turn stays respected.
-      if (!status?.enabled || !status.available) {
+      if ((!status?.enabled && !unsaved) || !status?.available) {
         return
       }
 
@@ -623,7 +634,9 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
 
       const started = await request<WakeStartResponse>('wake.start', {
         surface: 'gui',
-        client_capture: true
+        client_capture: true,
+        // Re-arm as the gesture did, and try the save again.
+        ...(unsaved ? { persist: true } : {})
       })
 
       applyWakeStartResult(started)

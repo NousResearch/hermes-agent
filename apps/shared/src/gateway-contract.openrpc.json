@@ -52882,7 +52882,7 @@
       },
       "WakeStartResult": {
         "additionalProperties": false,
-        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard``);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
+        "description": "``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /\nunheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another\nsurface turned wake_word.enabled off while this gesture armed);\n``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects.",
         "properties": {
           "started": {
             "title": "Started",
@@ -52959,6 +52959,18 @@
             ],
             "default": null,
             "title": "Enabled Persisted"
+          },
+          "persist_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Persist Error"
           },
           "capture": {
             "anyOf": [

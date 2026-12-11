@@ -447,7 +447,8 @@ class WakeUnheardPhrase(Result):
 
 class WakeStartResult(Result):
     """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
-    unheard: no phrase can be heard, each listed in ``unheard``);
+    unheard: no phrase can be heard, each listed in ``unheard`` / disabled_elsewhere: another
+    surface turned wake_word.enabled off while this gesture armed);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 
     started: bool
@@ -457,6 +458,8 @@ class WakeStartResult(Result):
     provider: str | None = None
     owner_surface: str | None = None
     enabled_persisted: bool | None = None
+    #: The listener started but ``wake_word.enabled: true`` could not be written: why.
+    persist_error: str | None = None
     capture: str | None = None
     sample_rate: int | None = None
     frame_length: int | None = None

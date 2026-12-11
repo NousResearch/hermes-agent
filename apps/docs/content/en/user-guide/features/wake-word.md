@@ -139,8 +139,12 @@ once the gateway's listener has started; if that cannot start (no phrase it can
 hear, the engine fails, scoped to another surface, another surface owns it), the
 config file is left as it was. When the desktop app captures audio itself, it
 opens the microphone after that point, so a denied or missing microphone there
-leaves the setting on; the switch shows the error, and you can turn it off. You
-can also flip it by hand:
+leaves the setting on; the switch shows the error, and you can turn it off. If
+another surface turns the wake word off while it arms, that later choice wins
+and the listener stops. If the setting cannot be written (a read-only config,
+for example), the wake word stays on for this session, the switch says it
+couldn't be saved, and the next re-arm tries the save again. You can also flip
+it by hand:
 
 ```yaml
 wake_word:

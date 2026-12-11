@@ -35,6 +35,29 @@ def test_hey_hermes_reaches_hermes_even_when_only_another_agent_turned_wake_on(m
     assert ww.wake_phrase_routes({"profile_routing": True}) == {"hey work": "work", "hey hermes": "default"}
 
 
+def test_hermes_switched_off_in_its_own_config_leaves_other_listeners(monkeypatch):
+    # An explicit opt-out is respected like any other agent's: "hey hermes" stops reaching Hermes
+    # from work's listener, while work keeps its own phrase and routing for every other agent.
+    home = Path(get_profile_dir("default"))
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("wake_word:\n  enabled: false\n", encoding="utf-8")
+    _enable_wake("work")
+    monkeypatch.setattr(ww, "_active_profile_name", lambda: "work")
+
+    assert ww.wake_phrase_routes({"profile_routing": True}) == {"hey work": "work"}
+
+
+def test_hermes_with_enabled_unset_still_answers_from_other_listeners(monkeypatch):
+    # Its file has a wake_word section but never set enabled: that is not an opt-out.
+    home = Path(get_profile_dir("default"))
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text("wake_word:\n  phrase: hey boss\n", encoding="utf-8")
+    _enable_wake("work")
+    monkeypatch.setattr(ww, "_active_profile_name", lambda: "work")
+
+    assert ww.wake_phrase_routes({"profile_routing": True}) == {"hey work": "work", "hey boss": "default"}
+
+
 def test_a_phrase_differing_only_in_case_or_spacing_is_one_route(monkeypatch):
     # The sherpa engine uppercases every phrase: "Hey Hermes" and "hey hermes" are one keyword.
     # Keyed verbatim, both survived and the listener's own agent overwrote Hermes in the engine.

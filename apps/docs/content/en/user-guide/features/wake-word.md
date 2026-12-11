@@ -248,8 +248,10 @@ agent can set its own phrase — "hey \<agent\>" for every agent you run.
 With the sherpa engine, ONE listener can wake ANY agent. Every agent
 whose config has `wake_word.enabled: true` is enrolled automatically; its
 phrase defaults to `hey <profile name>` when unset (`hey hermes` for the
-default agent). The default agent always answers to its phrase, even if
-the wake word was only ever turned on with another agent on screen. The
+default agent). The default agent answers to its phrase even if the wake
+word was only ever turned on with another agent on screen; set
+`wake_word.enabled: false` in the default agent's own config to stop
+"hey hermes" reaching it from other agents' listeners. The
 phrases route the same whichever agent is on screen when the listener
 arms, and they match regardless of case or extra spaces ("Hey  Hermes" is
 "hey hermes"). Say an agent's phrase

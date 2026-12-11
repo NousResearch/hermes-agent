@@ -191,7 +191,15 @@ async def _mutate(agent, client, session_id, command, arg):
     from hermes_cli.gateway_mutations import slash_mutation
     operation, payload = ('reset', {}) if command in {'new', 'clear'} else slash_mutation('/' + command, arg)
     confirm = agent._model_confirmer(session_id) if operation == 'model' else None
-    result = await agent._mutations.apply(client, session_id, operation, payload, confirm=confirm)
+    try:
+        result = await agent._mutations.apply(client, session_id, operation, payload, confirm=confirm)
+    except GatewayRPCError as exc:
+        from hermes_cli.gateway_mutations import DEFINITIVE_REFUSALS
+        if str(exc) not in DEFINITIVE_REFUSALS:
+            raise
+        # The owner's answer to a typed command (an unknown model or provider, a busy session) is the
+        # command's reply, never a failed prompt the editor shows as "Internal error".
+        raise CommandRefused(_refused_text(command, exc)) from exc
     # Answers that changed nothing (declined, deferred to the next turn, a preview, nothing to remove).
     unchanged = _UNCHANGED.get(result.get('status'))
     if unchanged is not None:
@@ -205,6 +213,14 @@ async def _mutate(agent, client, session_id, command, arg):
                  'reset': lambda: 'Conversation history cleared.'}[operation]()
     agent._mutations.acknowledge(session_id, operation, payload)
     return reply
+
+
+def _refused_text(command, exc):
+    from hermes_cli.cli_chat_error_copy import refusal_text
+    detail = str((exc.data or {}).get('detail') or '').strip()
+    if str(exc) == 'model_resolution_failed':
+        return f"Model not switched: {detail or 'that model or provider was not found.'} Run /model to see the current model."
+    return f"/{command} refused: {refusal_text(exc)}"
 
 
 def _cancelled_text(_result):

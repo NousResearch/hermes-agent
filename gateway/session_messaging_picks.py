@@ -52,7 +52,7 @@ async def _pick_model(authority, owner, live, payload, row):
     ctx.apply_override(runner._session_model_override(live.route) or {})
     result, error = await runner._perform_model_switch(ctx, payload['model'], payload.get('provider', ''), live.source)
     if error is not None:
-        raise AuthorityRefusal('model_resolution_failed', detail=error)
+        raise AuthorityRefusal('model_resolution_failed', field='model', detail=error)
     snapshot = {'target': owner.session_id, 'target_revision': row.revision}
     current = _Route(ctx.current_provider, ctx.current_model, ctx.current_base_url, ctx.current_api_key)
     refusal = await _selection_guard_refusal(authority, live, payload, snapshot, current, result)

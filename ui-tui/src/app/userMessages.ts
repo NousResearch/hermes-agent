@@ -183,7 +183,12 @@ export const describeRpcError = (err: unknown): string => {
     }
   }
 
-  return text
+  // A refused RPC's message is only its reason code (`model_resolution_failed`); the gateway names
+  // what to fix in data.detail (`Unknown provider 'x'`), as Desktop's toast and the classic CLI show.
+  const detail = (err as { data?: { detail?: unknown } } | null)?.data?.detail
+  const shown = typeof detail === 'string' && !text.includes(detail.trim()) ? detailLine(detail) : null
+
+  return shown ? `${text}\n${shown}` : text
 }
 
 /** The shared owner's slash.exec refuses every command outside its reviewed reads with

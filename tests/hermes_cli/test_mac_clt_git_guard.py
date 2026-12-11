@@ -71,15 +71,23 @@ def clt_stub_env(tmp_path, monkeypatch):
     _link_bash(trap_bin)
     trap_real = os.path.realpath(trap_git)
     real_check = git_resolver.is_usable_git_executable
+    real_is_stub = git_resolver._is_apple_stub
 
     def _stub_check(executable, env=None, **kwargs):
         if executable and os.path.realpath(os.fspath(executable)) == trap_real:
             return False
         return real_check(executable, env, **kwargs)
 
+    def _trap_is_the_stub(executable, apple_stub_path=git_resolver.APPLE_GIT_STUB):
+        if executable and os.path.realpath(os.fspath(executable)) == trap_real:
+            return True
+        return real_is_stub(executable, apple_stub_path)
+
     git_resolver.clear_git_usability_cache()
     _subprocess_compat._safe_directory_cache.clear()
     monkeypatch.setattr(git_resolver, "is_usable_git_executable", _stub_check)
+    # The resolver tells "clt_stub" from "unexecutable" by path, so the trap must also be the stub path.
+    monkeypatch.setattr(git_resolver, "_is_apple_stub", _trap_is_the_stub)
     monkeypatch.setenv("PATH", str(trap_bin))
 
     from tui_gateway import git_probe, methods_complete_helpers
@@ -268,6 +276,27 @@ def test_clt_stub_doctor_reports_honest_warning_and_install_hint(tmp_path, monke
     assert "xcode-select --install" in output
     assert "brew install git" in output
     assert not spawn_log.exists(), f"git stub was spawned: {spawn_log.read_text()}"
+
+
+def test_doctor_names_a_git_that_cannot_start_instead_of_reporting_it_missing_or_healthy(monkeypatch, capsys):
+    """An x86_64-only git on Apple silicon without Rosetta is found and executable; reporting it
+    healthy hides that every spawn dies, reporting it missing sends the user looking in the wrong place."""
+    from hermes_cli import doctor_tools
+
+    monkeypatch.setattr(doctor_tools, "_pm_tool_path", lambda _name: None)
+    monkeypatch.setattr(
+        doctor_tools, "inspect_git",
+        lambda **_kwargs: git_resolver.GitResolution(executable=None, status="unexecutable", raw_path="/usr/local/bin/git"),
+    )
+
+    doctor_tools._check_git_and_rg(False)
+    output = capsys.readouterr().out
+
+    assert "✓ git" not in output
+    assert "git not found" not in output
+    assert "git not usable" in output
+    assert "/usr/local/bin/git" in output
+    assert "brew install git" in output
 
 
 @pytest.mark.platforms("posix")

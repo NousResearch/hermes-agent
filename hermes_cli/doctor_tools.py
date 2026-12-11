@@ -186,14 +186,18 @@ def _missing_api_key_toolsets_for_summary(unavailable: list[dict]) -> list[dict]
 def _check_git_and_rg(should_fix: bool, f: Finding) -> None:
     staged_git = _pm_staged_command("git")
     if staged_git:
-        git, git_detail, git_clt_stub = str(staged_git), "(pm store)", False
+        git, git_detail, git_clt_stub, git_unexecutable = str(staged_git), "(pm store)", False, False
     else:
         git_res = inspect_git(cached=False)
         git, git_detail, git_clt_stub = git_res.executable, "", git_res.status == "clt_stub"
+        git_unexecutable = git_res.status == "unexecutable"
     rg, rg_detail = _doctor_tool("rg")
     if git_clt_stub:
         check_warn("git not found", "(optional — macOS /usr/bin/git stub requires Command Line Tools)")
         check_info("Install git: run `xcode-select --install` or `brew install git`")
+    elif git_unexecutable:
+        check_warn("git not usable", f"(optional — {git_res.raw_path} was found but cannot start on this machine)")
+        check_info("Fix PATH order or reinstall git: `brew install git && brew link git`")
     else:
         check_bool(git, ("git", git_detail), ("git not found", "(optional)"))
     if not check_bool(rg, ("ripgrep (rg)", f"{rg_detail} (faster file search)".strip()),

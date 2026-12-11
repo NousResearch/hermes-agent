@@ -1703,14 +1703,15 @@ def _register_from_cache_sync(name: str, config: dict, entry: dict) -> list[str]
     _record_tool_trust_metadata(name, config, cached_tools)
     candidates = _tool_candidates(name, cached_tools, _make_tool_filter(name, config), tool_timeout)
     candidates += _utility_candidates(name, utility_tools_from_cache_entry(entry), tool_timeout)
-    registered = _register_candidates(
-        name, candidates, check_fn=_make_check_fn(name), scope=_models._mcp_registry_scope, lazy=True,
-        execution_timeout=config.get("timeout"))
-    if registered:
-        with _store.lock:
-            key = _server_key(name)
-            _store.lazy_configs[key] = dict(config)
-            _store.lazy_fingerprints[key] = config_fingerprint(config)
-            _store.lazy_tool_names[key] = list(registered)
-        logger.info("MCP server '%s' (lazy): registered %d tool(s) from schema cache", name, len(registered))
+    with _store.keying:  # a re-key must see these names in lazy_tool_names, or none of them registered
+        registered = _register_candidates(
+            name, candidates, check_fn=_make_check_fn(name), scope=_models._mcp_registry_scope, lazy=True,
+            execution_timeout=config.get("timeout"))
+        if registered:
+            with _store.lock:
+                key = _server_key(name)
+                _store.lazy_configs[key] = dict(config)
+                _store.lazy_fingerprints[key] = config_fingerprint(config)
+                _store.lazy_tool_names[key] = list(registered)
+            logger.info("MCP server '%s' (lazy): registered %d tool(s) from schema cache", name, len(registered))
     return registered

@@ -136,6 +136,10 @@ def _wants_reuse(job: str, start: str, earlier: Mapping[str, str], rerun: frozen
         return earlier.get(job) == "success"
     if STAGES.index(JOB_STAGE[job]) >= STAGES.index(start):
         return False
+    if job not in earlier:
+        # It never ran to a result (a packaged arm skipped for want of a published baseline): run
+        # it again, so its own checks decide; nothing unproven is reused.
+        return False
     if earlier.get(job) != "success":
         raise ValueError(f"{job} is {earlier.get(job, 'missing')} in the earlier run, so it cannot be "
                          f"reused; retry --from {JOB_STAGE[job]} or --from {FAILED}")
@@ -496,6 +500,14 @@ def retest_ref(claim_tag: str, existing: Iterable[str]) -> str:
     taken = [int(match["k"]) for name in existing
              if (match := RETEST_REF.fullmatch(name)) and match["claim"] == claim_tag]
     return f"retest-{claim_tag}-{max(taken, default=0) + 1}"
+
+
+def require_overlay_consumer(chosen: Plan, test_ref: str) -> None:
+    """Refuse a --test-ref no fresh job would check out: the retry would pass untested."""
+    consumers = (*OVERLAY_CALLERS, *TESTED_COMMIT_CALLERS)
+    if test_ref and not chosen.fresh & set(consumers):
+        raise ValueError(f"--test-ref {test_ref}: every test caller is reused, so no job would run the fixed "
+                         f"tests; add --rerun for the caller(s) to test ({', '.join(consumers)})")
 
 
 def dispatch_command(repository: str, claim_tag: str, *, start: str, reuse_run: int | None,

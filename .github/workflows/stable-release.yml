@@ -643,8 +643,12 @@ jobs:
   macos-packaged-arm64:
     name: macOS arm64 signed-package acceptance
     needs: [admit, transitions-darwin-arm64]
-    # Without a published stable baseline there is no OLD package to upgrade from.
-    if: fromJSON(needs.admit.outputs.jobs)['macos-packaged-arm64'] && needs.transitions-darwin-arm64.outputs.baseline != 'none'
+    # Without a published stable baseline there is no OLD package to upgrade from. Explicit
+    # results: a retry that reuses the candidate build leaves a skipped ancestor, which the
+    # implicit success() would inherit and skip this test with.
+    if: >-
+      !cancelled() && needs.admit.result == 'success' && needs.transitions-darwin-arm64.result == 'success'
+      && fromJSON(needs.admit.outputs.jobs)['macos-packaged-arm64'] && needs.transitions-darwin-arm64.outputs.baseline != 'none'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.transitions-darwin-arm64.outputs.macos) }}

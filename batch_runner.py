@@ -33,6 +33,7 @@ from agent.conversation_compression_checkpoint import checkpoint_required_from_c
 from agent.trajectory import redact_trajectory_value
 from tools.schemas import get_all_tool_names
 from run_agent import AIAgent
+from utils.files import _atomic_write, preserve_file_mode
 from toolset_distributions import (
     list_distributions,
     sample_toolsets_from_distribution,
@@ -728,7 +729,8 @@ class BatchRunner:
         batch_files_found = 0
         all_batch_files = sorted(self.output_dir.glob("batch_*.jsonl"))
 
-        with open(combined_file, 'w', encoding='utf-8') as outfile:
+        def write_shards(outfile):
+            nonlocal total_entries, filtered_entries, tombstone_entries, batch_files_found
             for batch_file in all_batch_files:
                 batch_files_found += 1
                 batch_num = batch_file.stem.split("_")[1]  # Extract batch number for logging
@@ -758,6 +760,8 @@ class BatchRunner:
                             filtered_entries += 1
                             print(f"   ⚠️  Filtering invalid JSON entry (batch {batch_num})")
 
+        # An interrupted merge must leave the last complete export available.
+        _atomic_write(combined_file, write_shards, prefix=".trajectories_", mode=preserve_file_mode(combined_file))
         if filtered_entries > 0:
             print(f"⚠️  Filtered {filtered_entries} corrupted entries out of {total_entries} total")
         kept = total_entries - filtered_entries - tombstone_entries

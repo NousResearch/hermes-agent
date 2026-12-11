@@ -44,7 +44,6 @@ import { PanelEmpty } from '../overlays/panel'
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
 import {
-  type BackendPick,
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
   sameConfigValue,
@@ -273,7 +272,9 @@ function isUnifiedGlobalModel(
   agentModel: boolean | undefined,
   subpage: string | undefined
 ): boolean {
-  return Boolean(redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined))
+  return Boolean(
+    redesign && activeSectionId === 'model' && !agentModel && (subpage === 'main' || subpage === undefined)
+  )
 }
 
 function filterConfigVisibleFields(
@@ -283,8 +284,7 @@ function filterConfigVisibleFields(
   agentModel: boolean | undefined,
   unifiedGlobalModel: boolean
 ): [string, ConfigFieldSchema][] {
-  const voiceFiltered =
-    activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
+  const voiceFiltered = activeSectionId === 'voice' ? fields.filter(([key]) => voiceFieldVisible(key, config)) : fields
 
   return voiceFiltered.filter(
     ([key]) =>
@@ -516,6 +516,7 @@ function ConfigSettingsInner({
         savedVersion: 0,
         removals: [],
         backendPicks: [],
+        pickBursts: {},
         queue: Promise.resolve()
       }
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
@@ -890,32 +891,41 @@ function ConfigSettingsInner({
       return write()
     }
 
-    const path = key.split('.')
-    const pick = { path, value }
-    const before = { baseline: getNested(pending.baseline, key), config: getNested(pending.config, key) }
-    const samePath = (other: BackendPick) => other.path.join('.') === key
+    const pick = { path: key.split('.'), value }
+    const burst = (pending.pickBursts[key] ??= { confirmed: getNested(pending.baseline, key), chosen: [] })
 
+    burst.chosen.push(value)
     pending.backendPicks.push(pick)
     pending.baseline = setNested(pending.baseline, key, value)
     pending.config = setNested(pending.config, key, value)
     setConfig(pending.config)
 
+    // The last pick of a burst to resolve leaves the key on what actually landed: the latest
+    // confirmed pick, else the value from before the burst. A page edit made meanwhile stays.
+    const settle = () => {
+      pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
+
+      if (pending.backendPicks.some(other => other.path.join('.') === key)) {
+        return
+      }
+
+      delete pending.pickBursts[key]
+      pending.baseline = setNested(pending.baseline, key, burst.confirmed)
+
+      if (burst.chosen.some(chosen => sameConfigValue(chosen, getNested(pending.config, key)))) {
+        pending.config = setNested(pending.config, key, burst.confirmed)
+      }
+    }
+
     const run = pending.queue
       .then(write)
       .then(
         () => {
-          pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
+          burst.confirmed = value
+          settle()
         },
         (err: unknown) => {
-          pending.backendPicks = pending.backendPicks.filter(other => other !== pick)
-
-          if (!pending.backendPicks.some(samePath)) {
-            pending.baseline = setNested(pending.baseline, key, before.baseline)
-
-            if (sameConfigValue(getNested(pending.config, key), value)) {
-              pending.config = setNested(pending.config, key, before.config)
-            }
-          }
+          settle()
 
           throw err
         }

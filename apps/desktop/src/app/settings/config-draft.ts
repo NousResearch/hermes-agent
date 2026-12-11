@@ -25,6 +25,9 @@ export interface ConfigSettingsDraft {
    *  keeps it until its write resolves, so a save queued around a pick never re-sends what the
    *  pick replaced and the last choice of a key is the one that stays. */
   backendPicks: BackendPick[]
+  /** Per key with picks in flight: the last value the backend confirmed and every value chosen
+   *  since, so the last pick to resolve leaves the key on what actually landed. */
+  pickBursts: Record<string, PickBurst>
   queue: Promise<void>
 }
 
@@ -34,6 +37,11 @@ export const sameConfigValue = (a: unknown, b: unknown) => JSON.stringify(a) ===
 export interface BackendPick {
   path: readonly string[]
   value: unknown
+}
+
+export interface PickBurst {
+  confirmed: unknown
+  chosen: unknown[]
 }
 
 /** *config* with every in-flight backend pick applied, latest last. */

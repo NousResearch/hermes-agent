@@ -17,6 +17,7 @@ interface FixtureState {
   maximized?: boolean
   modal?: 'dialog' | 'sheet' | null
   rootFontSize?: number
+  stackedChats?: boolean
 }
 
 interface Box {
@@ -117,7 +118,9 @@ async function setState(page: Page, state: FixtureState) {
   })
 }
 
-async function measure(page: Page, mode: 'advanced' | 'simple'): Promise<FixtureGeometry> {
+// `stacked` is Simple mode with several chats in the column: it renders the 48px bar like Engineer
+// mode, with Simple's own trailing tools slot.
+async function measure(page: Page, mode: 'advanced' | 'simple' | 'stacked'): Promise<FixtureGeometry> {
   return page.evaluate(activeMode => {
     const box = (element: Element | null): Box | null => {
       if (!element) {
@@ -140,16 +143,15 @@ async function measure(page: Page, mode: 'advanced' | 'simple'): Promise<Fixture
     const mainZone = document.querySelector<HTMLElement>('[data-tree-group="main-zone"]')!
     const sideZone = document.querySelector<HTMLElement>('[data-tree-group="side-zone"]')
     const workspaceRect = mainZone.getBoundingClientRect()
-    const header =
-      activeMode === 'advanced'
-        ? mainZone.querySelector<HTMLElement>(':scope > [data-panel-header]')
-        : mainZone.querySelector<HTMLElement>(':scope > .portal-simple-panel-toggle-wrap')
-    const toggle =
-      activeMode === 'advanced'
-        ? mainZone.querySelector<HTMLElement>('[data-slot="portal-side-panel-toggle"]')
-        : mainZone.querySelector<HTMLElement>('.portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left)')
-    const tools =
-      activeMode === 'advanced' ? mainZone.querySelector<HTMLElement>('[data-slot="portal-chat-bar-tools"]') : toggle
+    const bar = activeMode !== 'simple'
+    const header = bar
+      ? mainZone.querySelector<HTMLElement>(':scope > [data-panel-header]')
+      : mainZone.querySelector<HTMLElement>(':scope > .portal-simple-panel-toggle-wrap')
+    const toggle = bar
+      ? mainZone.querySelector<HTMLElement>('[data-slot="portal-side-panel-toggle"]')
+      : mainZone.querySelector<HTMLElement>('.portal-simple-panel-toggle:not(.portal-simple-panel-toggle-left)')
+    const toolsSlot = activeMode === 'stacked' ? 'portal-simple-stacked-tools' : 'portal-chat-bar-tools'
+    const tools = bar ? mainZone.querySelector<HTMLElement>(`[data-slot="${toolsSlot}"]`) : toggle
     const floatingTools = sideZone?.querySelector<HTMLElement>('.portal-panel-floating-tools') ?? null
     const cluster = document.querySelector<HTMLElement>('[data-window-controls]')
     const toolsRect = tools?.getBoundingClientRect()
@@ -296,6 +298,23 @@ test('Simple mode clears the cluster when the panel is closed and keeps the floa
 
       expectClearOfCluster(closedWin, `simple root=${rootFontSize}px`, closedWin.toolsRight)
       expectNear(closedWin.cluster!.centerY, closedWin.toggle!.centerY)
+
+      // Stacked Simple chats trade the floating toggle for a 48px tab bar (#165125); its
+      // trailing chats + side-panel toggles clear the cluster the same way.
+      await setState(page, {
+        mode: 'simple',
+        panelOpen: false,
+        rootFontSize,
+        showWcoGuide: true,
+        stackedChats: true,
+        wcoWidth: 144
+      })
+      await expect(page.locator('[data-slot="portal-simple-stacked-tools"]')).toBeVisible()
+      await expect(page.locator('.portal-simple-panel-toggle')).toHaveCount(0)
+      const stacked = await measure(page, 'stacked')
+
+      expect(stacked.toggle).not.toBeNull()
+      expectClearOfCluster(stacked, `simple stacked root=${rootFontSize}px`, stacked.toolsRight)
 
       // The side panel's floating "+" only exists while the panel is open.
       await setState(page, { mode: 'simple', panelOpen: true, rootFontSize, wcoWidth: 144 })

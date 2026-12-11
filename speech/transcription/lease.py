@@ -54,7 +54,7 @@ def warm_stt_provider(
         result.update(warmed=True)
         return result
     if not transcription_tools._HAS_FASTER_WHISPER and not transcription_tools._try_lazy_install_stt():
-        result.update(action="error", error=transcription_tools.LOCAL_STT_NOT_INSTALLED)
+        result.update(action="error", error=transcription_tools._local_stt_unavailable())
         return result
     local_cfg = stt_config.get("local") or {}
     # Same name transcription itself resolves (config > default, cloud-only

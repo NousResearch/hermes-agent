@@ -103,6 +103,48 @@ function formatTestTitle(test: TestCase): string {
   return scoped.length > 0 ? scoped.join(' › ') : test.title
 }
 
+/** Collapse error text to one capped line: ANSI stripped, lines trimmed, blank lines dropped. */
+export function formatInitialError(text: string): string {
+  const cleaned = stripAnsi(text)
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .join(' | ')
+
+  return cleaned.length > MAX_ERROR_LENGTH ? `${cleaned.slice(0, MAX_ERROR_LENGTH)}…` : cleaned
+}
+
+/**
+ * The text Playwright's JSON reporter records for an error (its `formatError`, without colours):
+ * the message, its source snippet, the stack frames, then each `[cause]:` in turn.
+ */
+function errorText(error: TestError): string {
+  const message = error.message || error.value || ''
+
+  if (!error.stack && !error.location) {
+    return message
+  }
+
+  const lines = error.stack ? error.stack.split('\n') : []
+  const firstFrame = lines.findIndex(line => line.startsWith('    at '))
+  const frames = firstFrame === -1 ? [] : lines.slice(firstFrame)
+  const tokens = [lines.slice(0, firstFrame === -1 ? undefined : firstFrame).join('\n') || message]
+
+  if (error.snippet) {
+    tokens.push('', stripAnsi(error.snippet))
+  }
+
+  if (frames.length > 0) {
+    tokens.push(frames.join('\n'))
+  }
+
+  if (error.cause) {
+    tokens.push(`[cause]: ${errorText(error.cause)}`)
+  }
+
+  return tokens.join('\n')
+}
+
 function extractInitialError(result: TestResult | undefined): string {
   if (!result) {
     return 'no error recorded'
@@ -111,20 +153,10 @@ function extractInitialError(result: TestResult | undefined): string {
   const candidates: TestError[] = [...(result.errors ?? []), ...(result.error ? [result.error] : [])]
 
   for (const candidate of candidates) {
-    const raw = candidate.message ?? candidate.value ?? candidate.stack
-
-    if (!raw) {
-      continue
-    }
-
-    const cleaned = stripAnsi(raw)
-      .split(/\r?\n/)
-      .map(line => line.trim())
-      .filter(Boolean)
-      .join(' | ')
+    const cleaned = formatInitialError(errorText(candidate))
 
     if (cleaned) {
-      return cleaned.length > MAX_ERROR_LENGTH ? `${cleaned.slice(0, MAX_ERROR_LENGTH)}…` : cleaned
+      return cleaned
     }
   }
 

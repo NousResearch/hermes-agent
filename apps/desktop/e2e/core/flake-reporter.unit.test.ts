@@ -11,7 +11,8 @@ import FlakeReporter, {
   collectFlakyTests,
   formatFlakyAnnotation,
   formatFlakyGithubOutputs,
-  formatFlakyStepSummary
+  formatFlakyStepSummary,
+  formatInitialError
 } from './flake-reporter'
 
 const DESKTOP = path.resolve(import.meta.dirname, '..', '..')
@@ -150,6 +151,48 @@ describe('collectFlakyTests', () => {
         retainedArtifacts: ['trace']
       }
     ])
+  })
+
+  it('records the attempt-1 error as the JSON report does: message, snippet, stack frames, then each [cause]', () => {
+    const [record] = collectFlakyTests(
+      [
+        fakeTestCase({
+          file: path.join(CORE_ROOT, 'fetch.spec.ts'),
+          line: 7,
+          titlePath: ['', '', 'fetch.spec.ts', 'reaches the gateway'],
+          outcome: 'flaky',
+          results: [
+            {
+              retry: 0,
+              status: 'failed',
+              duration: 900,
+              errors: [
+                {
+                  message: 'TypeError: fetch failed',
+                  stack: 'TypeError: fetch failed\n    at fetch.spec.ts:7:11',
+                  snippet: '  6 | test(\'reaches the gateway\', async () => {\n> 7 |   await fetch(url)\n    |         ^',
+                  cause: {
+                    message: 'Error: connect ECONNREFUSED 127.0.0.1:41234',
+                    stack: 'Error: connect ECONNREFUSED 127.0.0.1:41234\n    at net.js:1:1',
+                    cause: { message: 'Error: socket hang up' }
+                  }
+                }
+              ],
+              attachments: []
+            },
+            { retry: 1, status: 'passed', duration: 800, errors: [], attachments: [] }
+          ]
+        })
+      ],
+      CORE_ROOT,
+      REPO
+    )
+
+    expect(record.initialError).toBe(
+      "TypeError: fetch failed | 6 | test('reaches the gateway', async () => { | > 7 |   await fetch(url) | |         ^ | " +
+        'at fetch.spec.ts:7:11 | [cause]: Error: connect ECONNREFUSED 127.0.0.1:41234 | at net.js:1:1 | ' +
+        '[cause]: Error: socket hang up'
+    )
   })
 })
 
@@ -351,6 +394,14 @@ describe('FlakeReporter', () => {
     expect(retryRun.stdout).toContain('page.goto: net::ERR_NETWORK_CHANGED')
     expect(fs.existsSync(resultsJson)).toBe(true)
 
+    // The warning's initial error is the attempt-1 error text this run's results.json recorded
+    // (message, source snippet, stack frames), as the JSON-parsing CLI reported it.
+    const report = JSON.parse(fs.readFileSync(resultsJson, 'utf8'))
+    const attempt1 = report.suites[0].specs[0].tests[0].results[0]
+    const initialError = formatInitialError(attempt1.errors[0].message)
+    expect(initialError).toMatch(/ \| \d+ \| /) // a source-snippet line follows the message
+    expect(retryRun.stdout).toContain(`Initial error: ${initialError}\n`)
+
     // Attempt-1 failure artifact stays on disk even though attempt 2 passed.
     const traceFiles = fs
       .readdirSync(resultsDir, { recursive: true })
@@ -362,6 +413,7 @@ describe('FlakeReporter', () => {
     expect(summary).toContain('### FLAKY: Desktop core E2E (shard 1/1) — 1 test passed on retry')
     expect(summary).toContain('flaky-probe.spec.ts:3')
     expect(summary).toContain('page.goto: net::ERR_NETWORK_CHANGED')
+    expect(summary).toContain(initialError.replaceAll('|', '\\|'))
     expect(summary).toContain('desktop-core-e2e-deadbeef-shard-1')
     expect(fs.readFileSync(retryOutput, 'utf8')).toBe('flaky_count=1\nhas_flaky=true\n')
 

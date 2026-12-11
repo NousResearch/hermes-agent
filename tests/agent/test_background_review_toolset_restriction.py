@@ -182,13 +182,27 @@ def test_capture_and_curator_rewrite_require_complete_dispositions(tmp_path, mon
     inbox = tmp_path / ".curator_revisions" / "inbox.json"
     reports = []
     dispositions = [
-        {"id": 1, "action": "kept", "target": 1, "reason": "Preserve the trigger."},
-        {"id": 2, "action": "moved", "target": "references/format.md", "reason": "Preserve formatting detail."},
+        {"id": "R1", "action": "kept", "target": 1, "reason": "Preserve the trigger."},
+        {"id": "R2", "action": "moved", "target": "references/format.md", "reason": "Preserve formatting detail."},
     ]
     revised = trigger + "\n\n" + lesson + " See references/format.md."
 
     def model(prompt, *, read_only):
         assert read_only
+        if prompt.startswith("Check the proposed skill"):
+            data = json.loads(prompt.split("\n\n", 1)[1])
+            return {"final": json.dumps({"checked_files": list(data["proposed"]), "conflicts": []})}
+        if prompt.startswith("Draft regression cases"):
+            return {"final": json.dumps({"cases": [
+                {"id": "report", "kind": "trigger", "scenario": "Prepare a local report.",
+                 "options": {}, "expected": True},
+                {"id": "outside", "kind": "trigger", "scenario": "Format a public flyer.",
+                 "options": {}, "expected": False},
+                {"id": "read-input", "kind": "behavior", "scenario": "What happens before formatting?",
+                 "options": {"A": "Read the inputs.", "B": "Discard the inputs."}, "expected": "A"},
+            ]})}
+        if prompt.startswith("Run simulated skill regression"):
+            return {"final": json.dumps({"answers": {"report": True, "outside": False, "read-input": "A"}})}
         assert old_rule in prompt and lesson in prompt
         reports.append(prompt)
         payload = {
@@ -224,7 +238,9 @@ def test_capture_and_curator_rewrite_require_complete_dispositions(tmp_path, mon
     (audit,) = (inbox.parent / "history").glob("*.json")
     record = json.loads(audit.read_text(encoding="utf-8"))
     assert record["status"] == "applied"
-    assert record["before"] == old and record["dispositions"] == dispositions
+    assert record["before"] == old
+    assert record["dispositions"][0] == dispositions[0] | {"status": "active", "replacement_ids": ["R1"]}
+    assert record["dispositions"][1] == dispositions[1] | {"status": "active", "replacement_ids": ["R2"]}
 
 
 def test_curator_discards_a_rewrite_when_the_skill_changes_during_review(tmp_path, monkeypatch):
@@ -250,8 +266,8 @@ def test_curator_discards_a_rewrite_when_the_skill_changes_during_review(tmp_pat
             "body": trigger,
             "references": {},
             "dispositions": [
-                {"id": 1, "action": "kept", "target": 1, "reason": "Preserve the trigger."},
-                {"id": 2, "action": "dropped", "target": None, "reason": "Remove old run state."},
+                {"id": "R1", "action": "kept", "target": 1, "reason": "Preserve the trigger."},
+                {"id": "R2", "action": "dropped", "target": None, "reason": "Remove old run state."},
             ],
         })}
 

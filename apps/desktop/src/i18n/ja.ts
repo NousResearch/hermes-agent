@@ -9,6 +9,7 @@ import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
 import { jaClarify } from './ja_clarify'
 import { jaConnectors } from './ja_connectors'
 import { jaCronControl } from './ja_cron_control'
+import { jaDesktopHalf } from './ja_desktop_half'
 import { jaErrorCard } from './ja_error_card'
 import { jaErrorCodes } from './ja_error_codes'
 import { jaFirstRun } from './ja_first_run'
@@ -1466,7 +1467,7 @@ export const jaOverrides = {
     remotePluginHint:
       'プラグインを管理するには、このプロファイルをそのゲートウェイで開いてください。プラグインのインストールには接続中のゲートウェイを使用します。',
     showAllToolsets: (count: number) => `全 ${count} 件を表示`,
-    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll },
+    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll, ...jaDesktopHalf },
     hub: {
       search: '検索',
       searching: '検索中…',
@@ -3395,6 +3396,8 @@ export const jaOverrides = {
       'このターミナルが動作していたゲートウェイは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
+    terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
     addToChat: 'チャットに追加'

@@ -110,6 +110,7 @@ function Composer({ disabled, target }: { disabled: boolean; target: string }) {
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => 'spoken text'),
     sessionId: null,
+    sessionKey: null,
     target
   })
 

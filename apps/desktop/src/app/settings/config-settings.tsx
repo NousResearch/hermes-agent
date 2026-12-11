@@ -34,7 +34,6 @@ import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRec
 import { $settingsRequestProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 import { resolveVoiceLiveOwner } from '@/store/voice-live'
-import { $autoSpeakReplies, setAutoSpeakReplies } from '@/store/voice-prefs'
 import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useAgentSettingsEditorCopy } from '../agent-settings/settings-copy'
@@ -89,6 +88,7 @@ import { SharedMetricsSettings } from './shared-metrics-settings'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
+import { VoiceDesktopRows } from './voice-desktop-rows'
 import { disabledOptionsFor, fieldEnumOptions, refreshVoiceReadinessAfterSave, useGeminiLiveOffered } from './voice-live-field-options'
 import { VoiceLiveKeySlot } from './voice-live-key-slot'
 
@@ -464,8 +464,6 @@ function ConfigSettingsInner({
   } = useHermesConfigRecord(requestScope)
   const queryClient = useQueryClient()
   const geminiLiveOffered = useGeminiLiveOffered(writeScope, requestScope, activeSectionId === 'voice')
-
-  const desktopReadAloud = useStore($autoSpeakReplies)
 
   const {
     data: schemaResponse,
@@ -1015,20 +1013,7 @@ function ConfigSettingsInner({
         subpage={agentModel ? undefined : subpage}
         writeScope={writeScope}
       />
-      {activeSectionId === 'voice' && !compactAgent ? (
-        <SettingsCard>
-          {/* Desktop's own read-aloud switch: the same preference as the composer's toggle, for
-              every window and profile. voice.auto_tts below stays the messaging/CLI setting of
-              the profile being edited (#119885). */}
-          <ToggleRow
-            checked={desktopReadAloud}
-            description={c.desktopReadAloudDesc}
-            label={c.desktopReadAloudTitle}
-            onChange={on => void setAutoSpeakReplies(on)}
-          />
-          <ListRow description={c.voiceShortcutHintDesc} title={c.voiceShortcutHintTitle} />
-        </SettingsCard>
-      ) : null}
+      {activeSectionId === 'voice' && !compactAgent ? <VoiceDesktopRows subpage={subpage} /> : null}
       {showEmptyState ? <EmptyState description={c.emptyDesc} title={c.emptyTitle} /> : renderFields(trailingFields)}
       <VoiceLiveKeySlot fields={fields} owner={owner} scope={hostScope()} />
     </>

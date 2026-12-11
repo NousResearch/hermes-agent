@@ -1,14 +1,14 @@
 name: little-canary
 repo: https://github.com/hermes-labs-ai/little-canary
-sha: 61855a940a66fb8319742756c3ff72c720a89160
+sha: 5587b5565e90057785c3f30a03f58337cfeadee6
 subdir: integrations/hermes-agent
-version: "0.4.0"
+version: "0.5.1"
 description: Screens user turns and blocks downstream tools on a BLOCK verdict; the original prompt still reaches the model.
 maintainer: roli-lpci (Hermes Labs; independent of Nous Research)
 tier: community
 category: general
 requires_hermes: ">=0.21.3"
-docs_url: https://github.com/hermes-labs-ai/little-canary/blob/61855a940a66fb8319742756c3ff72c720a89160/integrations/hermes-agent/README.md
+docs_url: https://github.com/hermes-labs-ai/little-canary/blob/5587b5565e90057785c3f30a03f58337cfeadee6/integrations/hermes-agent/README.md
 capabilities:
   provides_tools: []
   provides_hooks:

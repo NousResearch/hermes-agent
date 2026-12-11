@@ -18,7 +18,7 @@ import {
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { liveEngineStatus, type LiveHistoryMessage, type LiveVoiceEngine, toLiveHistory } from '@/lib/voice-live'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
-import { $voiceConversationStartRequest, takeVoiceConversationStart } from '@/store/composer'
+import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
@@ -87,6 +87,11 @@ interface UseComposerVoiceArgs {
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
   onTranscriptAndSend?: (text: string) => void
   sessionId: string | null | undefined
+  /** The composer's durable scope (activeQueueSessionKey): a change is a chat switch. */
+  sessionKey: string | null
+  /** A fresh-draft → created-session handoff is being adopted for this render. That scope
+   *  change is the same chat, so voice keeps running across it. */
+  sessionHandoff?: boolean
   /** This composer's focus-bus key — voice toggles targeting another
    *  composer (or the active one, when not us) are ignored. */
   target: ComposerTarget
@@ -110,6 +115,8 @@ export function useComposerVoice({
   onTranscribeAudio,
   onTranscriptAndSend,
   sessionId,
+  sessionKey,
+  sessionHandoff = false,
   target
 }: UseComposerVoiceArgs) {
   const { t } = useI18n()
@@ -569,15 +576,17 @@ export function useComposerVoice({
   // with STT unconfigured lets the conversation surface its own "configure
   // speech-to-text" notice rather than silently no-opping.
   const toggleVoiceConversation = useCallback(() => {
+    if (voiceConversationActive) {
+      endConversation()
+
+      return
+    }
+
     if (disabled) {
       return
     }
 
-    if (voiceConversationActive) {
-      endConversation()
-    } else {
-      activateConversation()
-    }
+    activateConversation()
   }, [activateConversation, disabled, endConversation, voiceConversationActive])
 
   useEffect(
@@ -652,6 +661,39 @@ export function useComposerVoice({
   // Explicit start/end for the on-screen conversation controls (the hotkey uses
   // the gated toggle above).
   const startConversation = useCallback(() => activateConversation(), [activateConversation])
+
+  // ChatBar stays mounted across chat switches (HADESK-620), so the microphone
+  // and hands-free conversation no longer unmount with the chat they started
+  // in: Chat A's speech would insert or submit into Chat B. Tear both down when
+  // the composer's durable scope changes. The announced fresh-draft → created-
+  // session handoff is the same chat, so it does not count as a switch.
+  const previousSessionKeyRef = useRef(sessionKey)
+  const cancelDictationRef = useRef(cancelDictation)
+  cancelDictationRef.current = cancelDictation
+  const conversationEndRef = useRef(endConversation)
+  conversationEndRef.current = endConversation
+  const voiceActiveRef = useRef(voiceConversationActive)
+  voiceActiveRef.current = voiceConversationActive
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- previous-scope token for one-shot switch teardown, not an atom mirror
+  useEffect(() => {
+    const previous = previousSessionKeyRef.current
+    previousSessionKeyRef.current = sessionKey
+
+    if (!previous || previous === sessionKey) {
+      return
+    }
+
+    if (isFreshDraftScope(previous) && sessionHandoff) {
+      return
+    }
+
+    cancelDictationRef.current()
+
+    if (voiceActiveRef.current) {
+      conversationEndRef.current()
+    }
+  }, [sessionHandoff, sessionKey])
 
   const handleToggleAutoSpeak = useCallback(() => {
     void setAutoSpeakReplies(!$autoSpeakReplies.get()).catch(error =>

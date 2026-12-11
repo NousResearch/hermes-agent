@@ -257,6 +257,7 @@ function Harness() {
     onSubmit: vi.fn(async () => true),
     onTranscribeAudio: vi.fn(async () => ''),
     sessionId: 'session-1',
+    sessionKey: 'session-1',
     target: 'main'
   })
 

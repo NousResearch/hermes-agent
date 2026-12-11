@@ -8,6 +8,7 @@ import type { CSSProperties } from 'react'
 
 import { triggerHaptic } from '@/lib/haptics'
 import { isComposerChord } from '@/lib/keybinds/chords'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
 import { $previewTarget } from '@/store/preview'
 import { useTheme } from '@/themes/context'
 
@@ -18,6 +19,7 @@ import { mirrorSelection } from './clipboard'
 import { trackTerminalCwd } from './cwd-tracking'
 import { terminalLinkHandler, terminalWebLinksAddon } from './links'
 import { PTY_TERMINAL_LINE_OPTIONS } from './pty-output'
+import { terminalApiFor, unavailableTerminalApi } from './remote-terminal-api'
 import { createReviveHistory } from './revive-history'
 import { createBootGapFilter } from './revive-snapshot'
 import {
@@ -28,12 +30,14 @@ import {
   terminalTheme
 } from './selection'
 import { createSnapshotPersister } from './snapshot-persister'
+import { useTerminalApiStage } from './terminal-api-stage'
 import { bindTerminalDrop } from './terminal-drop'
 import { prepareTerminalFontFamily, scaledTerminalFontSize } from './terminal-font'
+import { defaultTerminalGateway, terminalGatewayOf } from './terminal-gateway'
 import { bindTerminalActivity, bindTerminalClipboard } from './terminal-input-bindings'
 import { createSessionAttemptController } from './terminal-session-attempt'
 import type { TerminalStatus } from './terminal-session-attempt'
-import { redrawAllTerminals, registerWebglRefresh } from './terminals'
+import { $terminals, redrawAllTerminals, registerWebglRefresh } from './terminals'
 import { useTerminalFontController } from './use-terminal-font'
 
 // ⌘/Ctrl+L is a global shortcut, so a text selection in the file preview pane
@@ -86,6 +90,8 @@ export function useTerminalSession({
     bootMark.hook = performance.now()
   }
 
+  const apiStage = useTerminalApiStage(id)
+
   // Key off renderedMode (the painted surface type), not resolvedMode (the
   // clicked switch) — a skin can keep a light surface in "dark" mode, and we
   // must match the surface or the ANSI palette inverts against it. themeName
@@ -102,6 +108,7 @@ export function useTerminalSession({
   const termRef = useRef<Terminal | null>(null)
   const webglRef = useRef<WebglAddon | null>(null)
   const sessionIdRef = useRef<string | null>(null)
+  const terminalApiRef = useRef<Window['hermesDesktop']['terminal'] | undefined>(undefined)
   // Snapshot the revive buffer once: live snapshots feed updateTerminalReviveBuffer
   // and would otherwise re-arm replay on every store-driven re-render.
   const initialReviveBufferRef = useRef(reviveBuffer)
@@ -217,7 +224,24 @@ export function useTerminalSession({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const host = hostRef.current
-    const terminalApi = window.hermesDesktop?.terminal
+
+    // A remote tab binds nothing until the connection list says what its machine is.
+    if (apiStage === 'pending') {
+      setStatus('starting')
+
+      return
+    }
+
+    // The tab's machine picks the API: a URL or Cloud gateway's host terminal, else Electron's PTYs.
+    const tab = $terminals.get().find(entry => entry.id === id)
+    const gateway = terminalGatewayOf(tab) ?? defaultTerminalGateway()
+
+    const terminalApi =
+      apiStage === 'unresolved' && gateway
+        ? unavailableTerminalApi('unresolved', gateway.connectionId)
+        : terminalApiFor(gateway, $connectionsRegistry.get())
+
+    terminalApiRef.current = terminalApi
 
     if (!host || !terminalApi) {
       setStatus('closed')
@@ -739,7 +763,8 @@ export function useTerminalSession({
     // `id` is stable for the instance's life (keyed by tab id), so listing it
     // doesn't re-create the shell — it just satisfies the deps check for the
     // store writes keyed by it.
-  }, [addSelectionToChat, cwd, id, latestFontFamilyRef, mountedRef])
+    // `apiStage` re-runs it once: when the connection list arrives, or the machine is removed.
+  }, [addSelectionToChat, apiStage, cwd, id, latestFontFamilyRef, mountedRef])
 
   useEffect(() => {
     const term = termRef.current
@@ -762,7 +787,9 @@ export function useTerminalSession({
     })
 
     return () => cancelAnimationFrame(raf)
-  }, [activeTheme, themeName])
+    // `apiStage`: a tab that waited for the connection list creates its terminal later, from the
+    // first render's theme; this repaints it with the current one.
+  }, [activeTheme, apiStage, themeName])
 
   // Expose this terminal's buffer to the agent's `read_terminal` tool, keyed by
   // id. The tab selection (setActiveTerminalId) decides which one it reads, so
@@ -816,19 +843,21 @@ export function useTerminalSession({
       return
     }
 
-    return $terminalInjection.subscribe(command => {
+    return $terminalInjection.subscribe(injection => {
       const sessionId = sessionIdRef.current
 
-      if (!command || !sessionId) {
+      // Only the tab it was queued for runs it: the tab in front may be another one (on another
+      // machine, or running another program) until the selection renders.
+      if (!injection || !sessionId || injection.terminalId !== id) {
         return
       }
 
       hasSessionActivityRef.current = true
-      void window.hermesDesktop?.terminal?.write(sessionId, `${command}\r`)
+      void terminalApiRef.current?.write(sessionId, `${injection.command}\r`)
       $terminalInjection.set(null)
       termRef.current?.focus()
     })
-  }, [active, status])
+  }, [active, id, status])
 
   return {
     addSelectionToChat,

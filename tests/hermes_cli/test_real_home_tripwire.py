@@ -277,6 +277,16 @@ def test_a_hermes_rooted_pythonpath_entry_is_hermes_owned(tmp_path):
     assert _hermes_exported_pythonpath(entries, []) == []
 
 
+def test_the_guarded_root_itself_stays_on_pythonpath(tmp_path):
+    """``scripts/run_tests.sh`` exports ``PYTHONPATH=~/.hermes`` with ``PYTEST_PLUGINS=pytest_live_guard``
+    when the developer has that guard; a child pytest of any test inherits both and must still import it."""
+    from tests.conftest import _hermes_exported_pythonpath
+
+    home = tmp_path / "home"
+    home.mkdir()
+    assert _hermes_exported_pythonpath([str(home)], [home]) == []
+
+
 def test_hermes_exported_pythonpath_is_not_the_test_search_path(tmp_path):
     """A Hermes-hosted shell exports its own install on PYTHONPATH so its interpreter can import the
     installed copy. Handed to pytest, those entries shadow the checkout for every child of a test and put
@@ -298,7 +308,9 @@ def test_hermes_exported_pythonpath_is_not_the_test_search_path(tmp_path):
             assert {str(install)!r} not in sys.path
         """), encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
-    env.update(HERMES_HOME=str(home), PYTHONPATH=os.pathsep.join([str(install), str(developer)]))
+    # Append, don't replace: the runner may export ``~/.hermes`` for the PYTEST_PLUGINS env keeps.
+    inherited = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
+    env.update(HERMES_HOME=str(home), PYTHONPATH=os.pathsep.join([str(install), str(developer), *inherited]))
     result = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider", "-q", str(probe)],
         cwd=PROJECT_ROOT, env=env, capture_output=True, text=True, timeout=120,

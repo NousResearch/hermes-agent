@@ -1784,7 +1784,9 @@ def _hermes_exported_pythonpath(entries: list[str], roots: list[Path]) -> list[s
     searches the production install, and the first read under the guarded home dies with ``TEST BUG: file
     I/O against the REAL hermes home``, an environment leak that reads as a product bug. Both spellings are
     resolved, so a short (8.3) form of the same directory is recognised; this checkout is never one of them,
-    because the default install checks the repo out under the home.
+    because the default install checks the repo out under the home. Nor is a root itself: it holds no package,
+    and ``scripts/run_tests.sh`` puts ``~/.hermes`` there for ``PYTEST_PLUGINS=pytest_live_guard``, which every
+    child pytest of a test inherits and must still import.
     """
     owned = {os.path.normcase(os.path.realpath(str(root))) for root in roots}
     checkout = os.path.normcase(os.path.realpath(str(PROJECT_ROOT)))
@@ -1795,7 +1797,7 @@ def _hermes_exported_pythonpath(entries: list[str], roots: list[Path]) -> list[s
         form = os.path.normcase(os.path.realpath(entry))
         if form == checkout:
             continue
-        if any(form == root or form.startswith(root + os.sep) for root in owned):
+        if any(form.startswith(root + os.sep) for root in owned):
             leaked.append(entry)
     return leaked
 

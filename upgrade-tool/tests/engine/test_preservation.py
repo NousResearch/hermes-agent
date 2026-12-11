@@ -46,6 +46,7 @@ def test_unchanged(tmp_path, mode):
     migration = Migration('a', 'b', (Step('s', 's', 'root', lambda c: True, apply),))
     inst = discover(tmp_path)
     result = runner.run(inst, [migration], reporter=reporter, evidence=None)
+    assert runner.status(inst).backup_locations == ()
     assert [(identity(p), p.stat().st_ctime_ns) for p in paths] == before
     assert set(tmp_path.iterdir()) == {*paths, tmp_path / '.upgrade'}
     assert result.completed == 1 and ('committing', (0,), {}) in reporter.events

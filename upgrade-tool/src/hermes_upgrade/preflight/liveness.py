@@ -102,14 +102,14 @@ def _unknown(path: Path, exc: Exception) -> Problem:
     )
 
 
-def _inspect(path: Path, lock: bool, installation: Installation) -> Problem | None:
+def _inspect(path: Path, lock: bool, installation: Installation, probe_dir: Path | None) -> Problem | None:
     try:
         if lock:
             if locks.held(path):
                 return _problem("lock-held", f"Stop the process holding {path}.", path)
         elif not stat.S_ISREG(path.stat().st_mode):
             raise ValueError("not a regular record")
-        elif records.active(path, installation):
+        elif records.active(path, installation, probe_dir=probe_dir):
             return _problem("hermes-active", f"Stop the Hermes process indicated by {path}.", path)
     except (
         OSError,
@@ -158,7 +158,7 @@ def _rendezvous() -> Path:
     return state / "hermes/gateway-locks"
 
 
-def check(installation: Installation) -> list[Problem]:
+def check(installation: Installation, *, probe_dir: Path | None = None) -> list[Problem]:
     """Report active or inconclusive evidence for this installation without changing any record or lock."""
     results: list[Problem] = []
     candidates: set[tuple[Path, bool]] = set()
@@ -187,10 +187,10 @@ def check(installation: Installation) -> list[Problem]:
         results.append(_unknown(directory, exc))
     ledgers = {home.path / rel for home in installation.homes for rel in ('state.db', 'cron/executions.db')}
     for path, lock in sorted(candidates):
-        if path not in ledgers and (problem := _inspect(path, lock, installation)):
+        if path not in ledgers and (problem := _inspect(path, lock, installation, probe_dir)):
             results.append(problem)
     for path, problems in stores.scan(installation):
         results.extend(problems)
-        if not problems and path in ledgers and (problem := _inspect(path, False, installation)):
+        if not problems and path in ledgers and (problem := _inspect(path, False, installation, probe_dir)):
             results.append(problem)
     return results

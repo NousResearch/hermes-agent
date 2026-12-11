@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from driver import Reporter, require, supports
+from driver import Reporter, require, rolled_back, supports
 from test_datum_verification import apply_to
 
 from hermes_upgrade.engine import recovery, txn
@@ -109,7 +109,7 @@ def test_text_copy(tmp_path, encoding, newline):
     assert (tmp_path / "dst.json").read_bytes() == (
         ("\ufeff" if encoding == "utf-8" else "") + newline.join(["bad", "json", "x"])
     ).encode()
-    with pytest.raises(FileExistsError):
+    with rolled_back(FileExistsError):
         apply_to(tmp_path, copy)
     rollback(discover(tmp_path), reporter=Reporter())
     for name in ["src", "dst.json"]:
@@ -118,10 +118,10 @@ def test_text_copy(tmp_path, encoding, newline):
             copy(c)
             c.home.writable(name).write_bytes(b"changed")
 
-        with pytest.raises(VerificationError):
+        with rolled_back(VerificationError):
             apply_to(tmp_path, edit)
     src.write_bytes(b"\xff")
-    with pytest.raises(UnicodeDecodeError):
+    with rolled_back(UnicodeDecodeError):
         apply_to(tmp_path, copy)
 
 
@@ -174,7 +174,7 @@ def test_fk_same_row_same_parent(tmp_path):
         )
 
     apply_to(tmp_path, reorder)
-    with pytest.raises(VerificationError):
+    with rolled_back(VerificationError):
         apply_to(tmp_path, lambda c: c.home.store("db").execute("update c set b=2"))
 
 
@@ -376,7 +376,7 @@ def test_readonly_location_and_denials(tmp_path):
     home = root / "profiles/p"
     home.mkdir(parents=True)
     if links:
-        (root / "current").symlink_to("profiles/p", target_is_directory=True)
+        (root / "current").symlink_to(Path("profiles/p"), target_is_directory=True)
         (home / "outside").symlink_to(tmp_path / "external", target_is_directory=True)
     renamed = tmp_path / "new"
     root.rename(renamed)
@@ -426,7 +426,7 @@ def test_text_verification_rederives_bytes(tmp_path):
         # Simulate stage damage, not a lawful request for a writable destination.
         next((tmp_path / ".upgrade").glob("txn-*/stage/**/dst.json")).write_bytes(b"{}")
 
-    with pytest.raises(VerificationError, match="text transfer differs"):
+    with rolled_back(VerificationError, match="text transfer differs"):
         apply_to(tmp_path, tamper)
     assert not (tmp_path / "dst.json").exists()
 

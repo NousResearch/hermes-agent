@@ -3,6 +3,7 @@
 import os
 import stat
 import sys
+from contextlib import contextmanager
 from pathlib import Path, UnsupportedOperation
 from tempfile import TemporaryDirectory
 
@@ -11,7 +12,15 @@ import pytest
 from hermes_upgrade.engine.api import Migration, Step
 from hermes_upgrade.engine.home import discover
 from hermes_upgrade.engine.lock import LockHeldError, installation_lock
-from hermes_upgrade.engine.runner import recover, rollback, run
+from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, rollback, run
+
+
+@contextmanager
+def rolled_back(cause, *, match=None):
+    """Assert both the durable outcome and the specific failure inside the migration."""
+    with pytest.raises(MigrationRolledBackError, match=match) as failure:
+        yield
+    assert isinstance(failure.value.cause, cause)
 
 
 def supports(root: Path, capability: str) -> bool:

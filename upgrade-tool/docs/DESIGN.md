@@ -176,8 +176,10 @@ release leaves it in.
 Read-only access to an original store (`store_reader`, used by detection, `needed` and markers) must
 not write to the store or its sidecars either: when neither a non-empty `-wal` nor a non-empty
 `-journal` exists the engine opens the main file with `immutable=1`; otherwise it reads from a
-byte-for-byte probe copy under `.upgrade/probe/`. Leftover probe copies are deleted whenever the
-lock is taken.
+byte-for-byte probe copy. Inside a transaction the copy lives under `.upgrade/probe/` (leftovers
+are deleted whenever the lock is taken); outside one (`plan`, `status`, detection, preflight,
+notice evaluation) it lives in a private temporary directory outside the installation (mode 0700,
+removed afterwards), because those commands write nothing inside the installation (section 9).
 
 ### 4.3 Journal
 

@@ -9,7 +9,7 @@ from collections.abc import Callable, Collection, Sequence
 from contextlib import closing
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 from uuid import uuid4
 
 from ruamel.yaml import YAMLError
@@ -392,6 +392,7 @@ class Context:
     evidence: Evidence
     report_progress: Callable[[int, int], None]
     owed: list[Owed] | None
+    held: frozenset[str] = frozenset()
 
     def progress(self, done: int, total: int) -> None:
         """Forward substep progress without journaling it."""
@@ -410,13 +411,16 @@ class Context:
 
 
 def notice_entries(migration: Migration, readers: Sequence[HomeView], evidence: Evidence,
-                   progress: Callable[[int, int], None]) -> list[Owed]:
+                   progress: Callable[[int, int], None], held: frozenset[str]) -> list[Owed]:
     """Use the same read-only notice context with or without a transaction."""
     owed = []
     for notice in migration.notices:
         for view in readers if notice.scope == 'each-home' else readers[:1]:
+            if view.id in held:
+                continue
             if notice.entries is not None:
-                ctx = Context(view, readers, migration.source, migration.target, evidence, progress, None)
+                ctx = Context(view, readers, migration.source, migration.target, evidence,
+                              progress, None, held)
                 entries = notice.entries(ctx)
             else:
                 assert notice.applies is not None
@@ -449,30 +453,66 @@ def later(evidence: Evidence, home: str, datum: str, target: str) -> bool:
     return level is not None and index_of(level) > index_of(target)
 
 
+def check_holds(migration: Migration, readers: Sequence[HomeView], holds: dict[str, Owed],
+                record: Callable[[Owed], None] | None = None) -> None:
+    """The first matching reason wins. Root data is shared: it cannot be withheld safely."""
+    for view in readers:
+        if view.id in holds:
+            continue
+        for hold in migration.holds:
+            message = hold.applies(view)
+            if message is None:
+                continue
+            reason = f'{hold.id}: {message}'
+            if view.is_root:
+                raise UpgradeError(f'cannot upgrade root: {reason}')
+            entry = Owed(f'{migration.source}__{migration.target}', view.id, 'held', reason)
+            if record:
+                record(entry)
+            holds[view.id] = entry
+            break
+
+
+def decision(step: Step, ctx: Context) -> Literal['needed', 'not-needed', 'level', 'held']:
+    if ctx.home.id in ctx.held:
+        return 'held'
+    if step.datum is not None and later(ctx.evidence, ctx.home.id, step.datum, ctx.target):
+        return 'level'
+    return 'needed' if step.needed(ctx) else 'not-needed'
+
+
 def execute(installation: Installation, migration: Migration, units: Sequence[tuple[Step, int]],
-            reporter: Reporter, evidence: Evidence, journal: Journal, watched: History) -> list[Owed]:
+            reporter: Reporter, evidence: Evidence, journal: Journal, watched: History,
+            holds: dict[str, Owed], *, last: bool) -> list[Owed]:
     """Apply and verify in isolation; abandon before intent, roll forward after intent."""
     txn = uuid4().hex
     overlay = Overlay(installation, journal, txn)
     views, readers = (tuple(View(h, overlay.work, overlay, readonly=ro) for h in installation.homes)
                       for ro in (False, True))
     journal.append(txn, 'TXN_BEGIN', dict(source=migration.source, target=migration.target,
-                                          version=__version__, homes=[h.id for h in views]))
+                                          version=__version__, homes=[h.id for h in views], last=last))
     owed: list[Owed] = []
     checks = []
     total = len(units)
 
     def context(homes: Sequence[HomeView], n: int) -> Context:
         return Context(homes[n], homes, migration.source, migration.target, evidence,
-                       reporter.step_progress, None if homes is readers else owed)
+                       reporter.step_progress, None if homes is readers else owed, held)
+
+    def record(entry: Owed) -> None:
+        journal.append(txn, 'HELD', {'owed': asdict(entry)})
 
     try:
+        check_holds(migration, readers, holds, record)
+        held = frozenset(holds)
+        owed.extend(holds.values())
+        overlay.withheld = tuple(h.path for h in installation.homes if h.id in held)
+        for view in views:
+            if view.id in held:
+                view.readonly = True
         for i, (step, n) in enumerate(units, 1):
             reporter.step_started(i, total, step.title, views[n].id)
-            skip = step.datum is not None and later(evidence, views[n].id, step.datum, migration.target)
-            needed = not skip and step.needed(
-                context(readers, n)
-            )
+            needed = decision(step, context(readers, n)) == 'needed'
             if needed:
                 ctx = context(views, n)
                 step.apply(ctx)
@@ -480,7 +520,7 @@ def execute(installation: Installation, migration: Migration, units: Sequence[tu
                     checks.append((step.verify, ctx))
             journal.append(txn, 'STEP_DONE', dict(step=step.id, home=views[n].id, skipped=not needed))
             reporter.step_finished(i, total, skipped=not needed)
-        owed.extend(notice_entries(migration, readers, evidence, reporter.step_progress))
+        owed.extend(notice_entries(migration, readers, evidence, reporter.step_progress, held))
         for view in (*readers, *views):
             view.close()
         overlay.close(checkpoint=True)

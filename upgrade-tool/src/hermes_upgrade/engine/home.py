@@ -13,6 +13,7 @@ from types import TracebackType
 from typing import TYPE_CHECKING, Self
 
 from hermes_upgrade.engine.api import EntryInfo, ReadOnlyViewError
+from hermes_upgrade.engine.probes import outside
 from hermes_upgrade.lib.fsx import copy_file, private_directory, remove_tree
 
 if TYPE_CHECKING:
@@ -102,15 +103,20 @@ def sidecar_size(path: Path) -> int | None:
     return path.stat().st_size
 
 
-def reader(path: Path, probe: Path) -> sqlite3.Connection:
-    """Recover a hot journal on a disposable writable copy; expose only a read-only connection."""
+def reader(path: Path, probe: Path | None, *, installation: Installation | None = None) -> sqlite3.Connection:
+    """Use external scratch for nontransactional probes; clean originals need none."""
     directory = None
     if any(sidecar_size(Path(f"{path}{ext}")) for ext in ("-wal", "-journal")):
-        private_directory(probe)
-        directory = Path(mkdtemp(dir=probe))
-        private_directory(directory, create=False)
+        if installation is not None:
+            probe = outside(installation, probe)
+        else:
+            assert probe is not None
+            private_directory(probe)
+        directory = Path(mkdtemp(dir=probe, prefix='hermes-upgrade-probe-'))
     try:
         if directory:
+            if os.name != 'nt':
+                directory.chmod(0o700)
             for ext in ("", *SIDECARS):
                 src = Path(f"{path}{ext}")
                 if not ext or sidecar_size(src) is not None:
@@ -130,12 +136,24 @@ def reader(path: Path, probe: Path) -> sqlite3.Connection:
         raise
 
 
+def _link_target(path: Path, *, windows: bool) -> Path:
+    raw = os.readlink(path)  # noqa: PTH115 -- WindowsPath silently repairs literal slashes
+    if windows and '/' in raw:
+        # Only ENOENT means absence. An invalid reparse name or denied access
+        # must surface unchanged, never authorize creating the normalized target.
+        path.stat()
+    return Path(raw)
+
+
 class View:
     """A logical home; all path identity is canonicalized before addressing the shared overlay."""
 
     def __init__(
-        self, home: Home, work: Path, overlay: Overlay | None = None, *, readonly: bool = True
+        self, home: Home, work: Path, overlay: Overlay | None = None, *, readonly: bool = True,
+        installation: Installation | None = None, probe_dir: Path | None = None,
     ) -> None:
+        self.installation = installation
+        self.probe_dir = probe_dir
         self.home = home
         self.work = work
         self.overlay = overlay
@@ -177,15 +195,7 @@ class View:
             hops += 1
             if hops > 40:
                 raise ValueError(f"symlink loop: {rel!r}")
-            raw = os.readlink(q)  # noqa: PTH115 -- WindowsPath would silently repair literal slashes
-            if os.name == 'nt' and '/' in raw:
-                # A non-native reparse target is not a request to create a different,
-                # normalized file. Structural operations can still address the link.
-                try:
-                    q.stat()
-                except OSError as exc:
-                    raise FileNotFoundError(q) from exc
-            target = Path(raw)
+            target = _link_target(q, windows=os.name == 'nt')
             if target.is_absolute():
                 anchor = target.anchor
                 target = target.relative_to(anchor)
@@ -290,6 +300,20 @@ class View:
             raise FileNotFoundError(rel)
         return p.read_bytes()
 
+    def read_prefix(self, rel: str, size: int) -> bytes:
+        """Read at most size bytes from the visible physical file without staging it.
+
+        For an open store this is the on-disk main file, not a SQLite snapshot:
+        cached pages and WAL frames may not be reflected during a write transaction.
+        """
+        if size < 0:
+            raise ValueError('negative prefix size')
+        path = self._read(rel)
+        if path is None:
+            raise FileNotFoundError(rel)
+        with path.open('rb', buffering=0) as stream:
+            return stream.read(size)
+
     def read_text(self, rel: str) -> str:
         """Read UTF-8 without its BOM and normalize line endings."""
         return self.read_bytes(rel).decode("utf-8-sig").replace("\r\n", "\n").replace("\r", "\n")
@@ -336,12 +360,14 @@ class View:
         p = self._read(rel)
         if p is None:
             raise FileNotFoundError(rel)
-        probe = self.work / "probe"
         if self.overlay:
-            probe /= self.overlay.txn
-        if probe.resolve() != probe:
-            raise ValueError(f"unsafe probe directory: {probe}")
-        conn = reader(p, probe)
+            probe = self.work / 'probe' / self.overlay.txn
+            if probe.resolve() != probe:
+                raise ValueError(f'unsafe probe directory: {probe}')
+            conn = reader(p, probe)
+        else:
+            installation = self.installation or Installation(self.home.path, (self.home,))
+            conn = reader(p, self.probe_dir, installation=installation)
         self.readers.append(conn)
         return conn
 
@@ -419,6 +445,7 @@ class ReadOnlyViews(tuple[View, ...]):
             view.close()
 
 
-def readonly_views(installation: Installation) -> ReadOnlyViews:
+def readonly_views(installation: Installation, *, probe_dir: Path | None = None) -> ReadOnlyViews:
     """Use as a context manager to deterministically close every detection probe."""
-    return ReadOnlyViews(View(h, installation.root / ".upgrade") for h in installation.homes)
+    return ReadOnlyViews(View(h, installation.root / '.upgrade', installation=installation,
+                              probe_dir=probe_dir) for h in installation.homes)

@@ -4,7 +4,8 @@ times and namespaces; locks probes existing OS locks; stores queries SQLite lock
 reads quiescent ledger snapshots without recovering originals.
 """
 
-from hermes_upgrade.preflight.checks import check_all
+from hermes_upgrade.preflight.checks import check_all, required_capabilities
 from hermes_upgrade.preflight.problem import Problem
+from hermes_upgrade.preflight.writable import writability
 
-__all__ = ["Problem", "check_all"]
+__all__ = ["Problem", "check_all", "required_capabilities", "writability"]

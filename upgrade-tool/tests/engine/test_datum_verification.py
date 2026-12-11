@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from driver import Reporter
+from driver import Reporter, rolled_back
 
 from hermes_upgrade.engine import txn
 from hermes_upgrade.engine.api import (
@@ -24,7 +24,7 @@ from hermes_upgrade.engine.api import (
 )
 from hermes_upgrade.engine.home import discover, readonly_views
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.engine.runner import recover, rollback, run
+from hermes_upgrade.engine.runner import MigrationRolledBackError, recover, rollback, run
 
 
 def migration(apply: Callable[[StepContext], None]) -> Migration:
@@ -105,7 +105,7 @@ def test_failing_notice(tmp_path: Path) -> None:
 
     notices = (Notice("ok", "root", "x", "z", lambda h: True), Notice("bad", "root", "x", "unused", bad))
     r = Reporter()
-    with pytest.raises(ReadOnlyViewError):
+    with rolled_back(ReadOnlyViewError):
         run(
             discover(tmp_path),
             [Migration("a", "b", migration(apply).steps, notices=notices)],
@@ -126,11 +126,11 @@ def test_document_baseline(tmp_path: Path) -> None:
 
     apply_to(tmp_path, edit)
     assert (tmp_path / "bad.json").read_text() == "["
-    with pytest.raises(VerificationError):
+    with rolled_back(VerificationError):
         apply_to(tmp_path, lambda c: c.home.write_text("config.yaml", "x: ["))
     assert (tmp_path / "config.yaml").read_text() == "x: 2\nx: 3\n"
     (tmp_path / "good.json").write_text("{}")
-    with pytest.raises(VerificationError):
+    with rolled_back(VerificationError):
         apply_to(tmp_path, lambda c: c.home.write_text("good.json", "["))
     assert (tmp_path / "good.json").read_text() == "{}"
 
@@ -151,7 +151,7 @@ def test_fk_rebuild(tmp_path: Path) -> None:
 
     apply_to(tmp_path, rebuild)
     before = path.read_bytes()
-    with pytest.raises(VerificationError, match=r"kid.*18"):
+    with rolled_back(VerificationError, match=r"kid.*18"):
         apply_to(tmp_path, lambda c: c.home.store("store").execute("insert into kid values(22)"))
     assert path.read_bytes() == before
 
@@ -163,7 +163,7 @@ def test_without_rowid_fk_identity(tmp_path: Path) -> None:
                          'create table c(k text primary key, v references p) without rowid; '
                          "insert into c values('first', 77)")
     before = path.read_bytes()
-    with pytest.raises(VerificationError, match='second'):
+    with rolled_back(VerificationError, match='second'):
         apply_to(tmp_path, lambda c: c.home.store('store').execute("insert into c values('second', 88)"))
     assert path.read_bytes() == before
 
@@ -177,9 +177,9 @@ def test_preexisting_damage(tmp_path: Path) -> None:
         f.seek(16 * 1024)
         f.write(b"\x00" * 1024)
     before = path.read_bytes()
-    with pytest.raises(UpgradeError, match=r"damaged.db.*damaged before") as exc:
+    with pytest.raises(MigrationRolledBackError, match=r"damaged.db.*damaged before") as exc:
         apply_to(tmp_path, lambda c: c.home.store("damaged.db"))
-    assert not isinstance(exc.value, VerificationError)
+    assert isinstance(exc.value.cause, UpgradeError) and not isinstance(exc.value.cause, VerificationError)
     assert path.read_bytes() == before
 
 

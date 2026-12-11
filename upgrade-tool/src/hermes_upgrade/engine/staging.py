@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Literal, NotRequired, TypedDict
 
-from hermes_upgrade.engine.api import EntryInfo, UpgradeError, VerificationError
+from hermes_upgrade.engine.api import EntryInfo, ReadOnlyViewError, UpgradeError, VerificationError
 from hermes_upgrade.engine.home import SIDECARS, Home, Installation, sidecar_size
 from hermes_upgrade.engine.journal import Journal
 from hermes_upgrade.lib.fsx import (
@@ -92,6 +92,7 @@ class Overlay:
         self.work = installation.root / '.upgrade'
         self.journal = journal
         self.txn = txn
+        self.withheld: tuple[Path, ...] = ()
         self.ops: list[Operation] = []
         self.modes: dict[Path, tuple[Home, ModeChange]] = {}
         self.chmod_stages: set[Path] = set()
@@ -191,6 +192,11 @@ class Overlay:
 
     def _op(self, kind: Kind, p: Path, home: Home, dst: Path | None = None) -> Operation:
         """Allocate unique replay slots on the same filesystem as the real directory entry."""
+        for held in self.withheld:
+            for path in (p, dst):
+                if path is not None and (path.is_relative_to(held)
+                                         or (kind in ('DELETE', 'MOVE') and held.is_relative_to(path))):
+                    raise ReadOnlyViewError(f'path overlaps held home: {path}')
         base = self.work / f'txn-{self.txn}'
         device_path = p.parent if p.is_symlink() else p
         if kind != 'CHMOD' and (not p.is_relative_to(self.work.parent)

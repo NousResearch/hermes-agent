@@ -1,6 +1,5 @@
 """Read quiescent ledger stores, isolating WAL/rollback recovery from the installation."""
 
-import os
 import shutil
 import sqlite3
 import stat
@@ -10,6 +9,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 
 from hermes_upgrade.engine.home import SIDECARS, Installation
+from hermes_upgrade.engine.probes import outside
 
 
 def _version(path: Path) -> tuple[int, int, int, int]:
@@ -29,25 +29,9 @@ def _files(main: Path) -> dict[str, tuple[int, int, int, int]]:
     return files
 
 
-def _outside(installation: Installation) -> Path:
-    def checked(directory: Path) -> Path:
-        target = directory.resolve(strict=True)
-        if any(target.is_relative_to(h.path) for h in installation.homes):
-            raise ValueError(f"select a temporary directory outside the installation instead of {target}")
-        return target
-
-    # gettempdir() may try creating a file *while discovering* its default. Check configured
-    # candidates first; never let tempfile use a caller-supplied path inside the installation.
-    if tempfile.tempdir is not None:
-        return checked(Path(os.fsdecode(tempfile.tempdir)))
-    for name in ("TMPDIR", "TEMP", "TMP"):
-        if directory := os.getenv(name):
-            return checked(Path(directory))
-    return checked(Path(tempfile.gettempdir()))
-
-
 @contextmanager
-def reader(path: Path, installation: Installation) -> Iterator[sqlite3.Connection]:
+def reader(path: Path, installation: Installation, *,
+           probe_dir: Path | None = None) -> Iterator[sqlite3.Connection]:
     """After a clear OS probe, read immutable clean data or a read-only private copy including sidecars."""
     main = path.resolve(strict=True)
     files = _files(main)
@@ -55,7 +39,8 @@ def reader(path: Path, installation: Installation) -> Iterator[sqlite3.Connectio
         with closing(sqlite3.connect(main.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
             yield db
         return
-    with tempfile.TemporaryDirectory(dir=_outside(installation), prefix="hermes-upgrade-ledger-") as name:
+    parent = outside(installation, probe_dir)
+    with tempfile.TemporaryDirectory(dir=parent, prefix="hermes-upgrade-ledger-") as name:
         private = Path(name) / "ledger.db"
         for suffix in files:
             shutil.copyfile(Path(str(main) + suffix), Path(str(private) + suffix))

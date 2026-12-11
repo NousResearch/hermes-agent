@@ -73,6 +73,14 @@ class HomeView(Protocol):
     def is_file(self, rel: str) -> bool: ...
     def is_dir(self, rel: str) -> bool: ...
     def read_bytes(self, rel: str) -> bytes: ...
+    def read_prefix(self, rel: str, size: int) -> bytes:
+        """At most the first ``size`` bytes of a file or of a store's main file, reflecting the overlay.
+
+        Costs ``size``, not the file: use it for headers (a store's journal-mode bytes, a magic
+        number). Never stages the file.
+        """
+        ...
+
     def read_text(self, rel: str) -> str:
         """UTF-8 text; a leading BOM is dropped (the engine re-adds it on ``write_text``)."""
         ...
@@ -218,12 +226,20 @@ class StepContext(Protocol):
     @property
     def evidence(self) -> Evidence: ...
 
+    @property
+    def held(self) -> frozenset[str]:
+        """Ids of the homes withheld from this migration (see ``Hold``). A step that works across
+        homes leaves a held home's data alone."""
+        ...
+
     def progress(self, done: int, total: int) -> None:
         """Report progress inside a long step. Cheap; call it as often as convenient."""
         ...
 
     def owe(self, kind: str, message: str) -> None:
-        """Record work only Hermes itself can do (it needs release files or the network)."""
+        """Record something the run leaves behind, reported at its end: work only Hermes itself can
+        do (it needs release files or the network), or damaged input the step left as it was
+        (kind ``"damaged"``; DESIGN.md section 5 rule 7). No secrets or data bytes in the message."""
         ...
 
 
@@ -276,6 +292,21 @@ class Notice:
 
 
 @dataclass(frozen=True, slots=True)
+class Hold:
+    """Damage that withholds a whole home from a migration (DESIGN.md section 5 rule 7).
+
+    ``applies`` is read-only and sees the home before any step of the migration ran. It returns the
+    message to report (no secrets or data bytes) when the target release could not convert this
+    home and cannot repair it itself, else None. A held home is left byte-identical: the engine
+    runs no step for it in this migration or in any later migration of the same run, lists it in
+    ``StepContext.held`` and reports an ``Owed`` of kind ``"held"``. The other homes proceed.
+    """
+
+    id: str
+    applies: Callable[[HomeView], str | None]
+
+
+@dataclass(frozen=True, slots=True)
 class Migration:
     """The upgrade from one release to the very next one. ``steps`` is empty for a NOP."""
 
@@ -284,6 +315,7 @@ class Migration:
     steps: tuple[Step, ...] = ()
     markers: tuple[Marker, ...] = ()
     notices: tuple[Notice, ...] = ()
+    holds: tuple[Hold, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

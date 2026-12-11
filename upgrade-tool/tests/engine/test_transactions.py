@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from driver import ONE, TWO, Reporter, supports
+from driver import ONE, TWO, Reporter, rolled_back, supports
 
 from hermes_upgrade.engine.api import Migration, Owed, Step, VerificationError
 from hermes_upgrade.engine.home import discover
@@ -176,7 +176,7 @@ def test_failure(original, which):
             fail(c)
 
     step = Step('bad', 'bad', 'root', lambda c: True, apply, fail if which == 'verify' else None)
-    with pytest.raises(VerificationError):
+    with rolled_back(VerificationError):
         run(discover(original), [Migration('a', 'b', (step,))], reporter=Reporter(), evidence=None)
     assert digest(original) == pre
     assert records(original)[-1]['type'] == 'TXN_ROLLED_BACK'

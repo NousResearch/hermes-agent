@@ -13,7 +13,7 @@ from driver import Reporter, require
 from hermes_upgrade.engine.api import Migration, Step, StepContext
 from hermes_upgrade.engine.home import discover, readonly_views
 from hermes_upgrade.engine.journal import Journal
-from hermes_upgrade.engine.runner import finalize, recover, rollback, run, status
+from hermes_upgrade.engine.runner import NoBaselineError, finalize, recover, rollback, run, status
 
 
 def edit(c: StepContext) -> None:
@@ -73,7 +73,7 @@ def test_hot_journal(tmp_path: Path) -> None:
         assert reader.execute("select x from t order by rowid").fetchall() == rows
     with pytest.raises(sqlite3.ProgrammingError):
         reader.execute("select 1")
-    assert not list((tmp_path / ".upgrade/probe").iterdir())
+    assert not (tmp_path / '.upgrade').exists()
     assert (db.read_bytes(), journal.read_bytes()) == before
     upgrade(tmp_path)
     post = db.read_bytes()
@@ -175,6 +175,8 @@ def test_link_targets(tmp_path: Path) -> None:
     crash(root, CRASH_IN_OP=0)
     assert list(external.parent.glob(".hermes-upgrade-*"))
     recover(i, reporter=Reporter())
+    backup, = status(i).backup_locations
+    assert backup.is_relative_to(external.parent) and backup.read_bytes() == b'old: true\n'
     assert external.read_bytes() == b"edited: true\n" and (root / "config.yaml").is_symlink()
     rollback(i, reporter=Reporter())
     assert external.read_bytes() == b"old: true\n" and not list(external.parent.glob(".hermes-upgrade-*"))
@@ -192,7 +194,8 @@ def test_probe_cleanup_and_pristine_status(tmp_path: Path, command: str) -> None
         case "recover":
             recover(i, reporter=Reporter())
         case "rollback":
-            rollback(i, reporter=Reporter())
+            with pytest.raises(NoBaselineError):
+                rollback(i, reporter=Reporter())
         case "finalize":
             finalize(i)
         case "run":

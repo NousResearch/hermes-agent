@@ -103,8 +103,8 @@ def _update(path: Path, text: str) -> bool:
     return _owner(pid, ct=ct, before=started, tolerance=2)
 
 
-def _executions(path: Path, installation: Installation) -> bool:
-    with ledger.reader(path, installation) as conn:
+def _executions(path: Path, installation: Installation, probe_dir: Path | None) -> bool:
+    with ledger.reader(path, installation, probe_dir=probe_dir) as conn:
         conn.execute("PRAGMA trusted_schema=OFF")
         if path.name == "state.db":
             schema = conn.execute("SELECT type FROM sqlite_master WHERE name='gateway_heartbeats'").fetchone()
@@ -143,7 +143,7 @@ def _entry(name: str, row: dict[str, Any]) -> bool:
     return _owner(row["pid"], ct=row.get("process_start_time"))
 
 
-def active(path: Path, installation: Installation) -> bool:
+def active(path: Path, installation: Installation, *, probe_dir: Path | None = None) -> bool:
     """Return whether the record identifies activity, raising rather than guessing on unknown input."""
     name = path.name
     if name == "gateway.sock.path":
@@ -156,7 +156,7 @@ def active(path: Path, installation: Installation) -> bool:
             return False
         raise ValueError(f"control endpoint {target} may still be serving")
     if name in {"executions.db", "state.db"}:
-        return _executions(path, installation)
+        return _executions(path, installation, probe_dir)
     if name == "dashboard_clients.heartbeat":
         from ruamel.yaml import YAMLError
 

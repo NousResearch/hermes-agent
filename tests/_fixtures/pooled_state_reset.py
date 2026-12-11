@@ -12,6 +12,7 @@ singletons are cleared.
 from __future__ import annotations
 
 import concurrent.futures
+import logging
 import os
 import queue
 import ssl
@@ -37,6 +38,8 @@ EVERY_SCRATCH_ROOT_PRUNED = _EveryScratchRootPruned()
 _ORIG_IMPORTORSKIP = pytest.importorskip
 _VERSION_INFO_SEED: object | None = None
 _WEB_SERVER_INITIAL_SESSION_TOKEN: str | None = None
+_UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
+_uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
 _SESSION_SSL_CONTEXT = ssl.SSLContext
 
@@ -95,10 +98,26 @@ def register_seeded_version_info(seed: object) -> None:
 def capture_initial_singletons_before_test() -> None:
     """Snapshot import-time defaults before a test can mutate them."""
     global _WEB_SERVER_INITIAL_SESSION_TOKEN
+    if not _uvicorn_before_file:
+        for name in _UVICORN_NAMES:
+            logger = logging.getLogger(name)
+            _uvicorn_before_file[name] = (list(logger.handlers), logger.level, logger.propagate, logger.disabled)
     if _WEB_SERVER_INITIAL_SESSION_TOKEN is None:
         ws = sys.modules.get("hermes_cli.web_server")
         if ws is not None and isinstance(getattr(ws, "_SESSION_TOKEN", None), str):
             _WEB_SERVER_INITIAL_SESSION_TOKEN = ws._SESSION_TOKEN
+
+
+def _restore_uvicorn_logging() -> None:
+    # Both real test servers and the Hermes listener configure these process-wide loggers.
+    # A handler that outlives its file points at the previous capture stream.
+    for name, (handlers, level, propagate, disabled) in _uvicorn_before_file.items():
+        logger = logging.getLogger(name)
+        logger.handlers[:] = handlers
+        logger.setLevel(level)
+        logger.propagate = propagate
+        logger.disabled = disabled
+    _uvicorn_before_file.clear()
 
 
 def _reset_web_server() -> None:
@@ -540,6 +559,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         if metadata is not None:
             # A failed localhost probe in one file must not answer the next file's HTTP probe.
             metadata._endpoint_probe_path_cache.clear()
+        _restore_uvicorn_logging()
         _reset_web_server()
         _reset_gateway_runner()
         _reset_plugins_and_persistence()

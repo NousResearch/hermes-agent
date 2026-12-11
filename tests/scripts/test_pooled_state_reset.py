@@ -10,6 +10,7 @@ import pytest
 
 from tests._fixtures.pooled_state_reset import (
     install_importorskip_stub_guard,
+    capture_initial_singletons_before_test,
     reset_test_state_after_teardown,
 )
 
@@ -95,6 +96,27 @@ def test_cross_file_teardown_forgets_a_previous_files_session_gateway_and_status
     assert session_context.session_context_engaged() is False
     assert gateway_run._gateway_runner_ref() is None
     assert web_server_gateway._TOPOLOGY_CACHE["data"] is None
+
+
+def test_cross_file_teardown_restores_uvicorn_logging(monkeypatch):
+    import io
+    import logging
+
+    from hermes_cli.web_server_lifecycle import _uvicorn_console_logging
+
+    here = types.SimpleNamespace(path=Path("tests/test_first.py"))
+    there = types.SimpleNamespace(path=Path("tests/test_next.py"))
+    first, second = io.StringIO(), io.StringIO()
+    monkeypatch.setattr(sys, "stdout", first)
+    _uvicorn_console_logging()
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)  # uvicorn.Config(log_level="warning")
+    reset_test_state_after_teardown(here, there)
+
+    capture_initial_singletons_before_test()  # entering the second file
+    monkeypatch.setattr(sys, "stdout", second)
+    _uvicorn_console_logging()
+    logging.getLogger("uvicorn.access").info('%s - "%s %s HTTP/%s" %d', "peer", "GET", "/new-listener", "1.1", 200)
+    assert "/new-listener" in second.getvalue() and not first.getvalue()
 
 
 def test_teardown_ends_an_update_attempt_left_past_its_commit_point():

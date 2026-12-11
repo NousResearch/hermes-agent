@@ -6,7 +6,7 @@ import { $connectionsRegistry } from '@/store/connections'
 
 import { $terminalInjection } from '../store'
 
-import { runInTerminal } from './run-in-terminal'
+import { runInTerminal, terminalReaches } from './run-in-terminal'
 import { $activeTerminal, $activeTerminalId, $terminals } from './terminals'
 
 const registry: DesktopConnectionsRegistry = {
@@ -31,6 +31,7 @@ afterEach(() => {
   $activeTerminalId.set(null)
   $terminalInjection.set(null)
   delete (window as { hermesDesktop?: unknown }).hermesDesktop
+  delete document.documentElement.dataset.hermesDesktopHost
 })
 
 it('a provider disconnect for This device runs in a This device shell, never in the remote tab in front', () => {
@@ -43,6 +44,29 @@ it('a provider disconnect for This device runs in a This device shell, never in 
 
   // The tab in front is now one on This device, and the queued command names that machine.
   expect($activeTerminal.get()?.connectionId).toBe('local')
-  expect($terminalInjection.get()).toEqual({ command: 'rm -f ~/.claude/.credentials.json', connectionId: 'local' })
+  expect($terminalInjection.get()).toEqual({
+    command: 'rm -f ~/.claude/.credentials.json',
+    terminalId: $activeTerminal.get()?.id
+  })
   expect($terminals.get().find(term => term.id === 'remote-tab')?.connectionId).toBe('homelab')
+})
+
+it('a disconnect is queued for the one tab it picked, not whichever same-machine tab is in front', () => {
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { terminal: {} }
+  $connectionsRegistry.set(registry)
+  $terminals.set([
+    { auto: true, connectionId: 'homelab', cwd: '', id: 'idle', kind: 'user', title: 'bash' },
+    { auto: true, connectionId: 'homelab', cwd: '', id: 'busy', kind: 'user', title: 'vim' }
+  ])
+  $activeTerminalId.set('busy')
+
+  expect(runInTerminal('external logout', 'homelab')).toBe(true)
+  expect($terminalInjection.get()).toEqual({ command: 'external logout', terminalId: $activeTerminalId.get() })
+})
+
+it('the Webapp keeps its terminal disconnect for a saved URL gateway, which it reaches through its relay', () => {
+  document.documentElement.dataset.hermesDesktopHost = 'browser'
+  ;(window as { hermesDesktop?: unknown }).hermesDesktop = { terminal: {} }
+
+  expect(terminalReaches('homelab', null, registry)).toBe(true)
 })

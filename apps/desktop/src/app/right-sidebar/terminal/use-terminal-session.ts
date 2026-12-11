@@ -787,7 +787,9 @@ export function useTerminalSession({
     })
 
     return () => cancelAnimationFrame(raf)
-  }, [activeTheme, themeName])
+    // `apiStage`: a tab that waited for the connection list creates its terminal later, from the
+    // first render's theme; this repaints it with the current one.
+  }, [activeTheme, apiStage, themeName])
 
   // Expose this terminal's buffer to the agent's `read_terminal` tool, keyed by
   // id. The tab selection (setActiveTerminalId) decides which one it reads, so
@@ -843,10 +845,10 @@ export function useTerminalSession({
 
     return $terminalInjection.subscribe(injection => {
       const sessionId = sessionIdRef.current
-      const tab = $terminals.get().find(entry => entry.id === id)
 
-      // Only a shell on the command's own machine runs it: another machine's tab may be in front.
-      if (!injection || !sessionId || tab?.gatewayRemoved || tab?.connectionId !== injection.connectionId) {
+      // Only the tab it was queued for runs it: the tab in front may be another one (on another
+      // machine, or running another program) until the selection renders.
+      if (!injection || !sessionId || injection.terminalId !== id) {
         return
       }
 

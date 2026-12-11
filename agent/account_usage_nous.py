@@ -175,8 +175,8 @@ def build_nous_credits_snapshot(account_info, *, cta: bool = True) -> Optional[A
         return None
 
 
-def _nous_logged_in() -> bool:
-    """Cheap local auth-state check: a Nous access token is present. Fail-open False."""
+def nous_logged_in() -> bool:
+    """Cheap local auth-state check: a Nous access token is present. Any error reads as not logged in."""
     try:
         from hermes_cli.auth import get_provider_auth_state
         tok = (get_provider_auth_state("nous") or {}).get("access_token")
@@ -288,7 +288,7 @@ def _nous_account_view(*, markdown: bool, timeout: float, credits_state: Any,
     if fixture is not None:
         snapshot = _snapshot_from_credits_state(fixture)
         return render_account_usage_lines(snapshot, markdown=markdown), bool(snapshot and snapshot.usage_window), None
-    if not _nous_logged_in():
+    if not nous_logged_in():
         return [], False, None
     try:
         account = _fetch_portal_account(timeout, stored_token_only=not nous_route)
@@ -400,7 +400,7 @@ def build_credits_view(*, markdown: bool = False, timeout: float = 10.0) -> Cred
     Fail-open → ``CreditsView(logged_in=False)``, with ``failure`` set when the portal fetch failed."""
     from agent.account_usage import render_account_usage_lines
     not_logged_in = CreditsView(logged_in=False)
-    if not _nous_logged_in():
+    if not nous_logged_in():
         return not_logged_in
     try:
         account = _fetch_portal_account(timeout)

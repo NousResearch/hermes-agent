@@ -45,13 +45,8 @@
     "kind": "bare_which"
   },
   {
-    "path": "agent/proxy_sources/iron_proxy.py",
-    "symbol": "find_iron_proxy",
-    "kind": "bare_which"
-  },
-  {
-    "path": "agent/secret_sources/bitwarden.py",
-    "symbol": "find_bws",
+    "path": "agent/external_tools.py",
+    "symbol": "find_external_tool",
     "kind": "bare_which"
   },
   {

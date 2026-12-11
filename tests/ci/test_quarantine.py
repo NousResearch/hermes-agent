@@ -538,6 +538,20 @@ def test_identical_failures_on_two_attempts_are_both_recorded():
     assert case.find("failure") is None
 
 
+def test_whole_file_quarantine_can_empty_an_explicit_blocking_lane(tmp_path):
+    root = _build_mini_runner_repo(tmp_path)
+    target = "tests/test_quarantined.py"
+    (root / target).write_text("def test_fails(): assert False\n", encoding="utf-8")
+    (root / tq.DEFAULT_MANIFEST).write_text(
+        json.dumps({"schema": 1, "entries": [_valid_entry(test_id=target)]}), encoding="utf-8"
+    )
+    proc = subprocess.run(
+        [sys.executable, "scripts/run_tests_parallel.py", "--quarantine-mode", "exclude", target],
+        cwd=root, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
 def test_has_entries_prefix_exclude_and_files_from_filters(tmp_path):
     (tmp_path / "tests/e2e/core/upgrade").mkdir(parents=True)
     (tmp_path / "tests/e2e/core/windows").mkdir(parents=True)

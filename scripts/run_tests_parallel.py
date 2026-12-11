@@ -1452,7 +1452,7 @@ def _apply_quarantine_selection(
             f"{len(active_ids)} quarantined python selector(s).",
             flush=True,
         )
-    return selected, active_ids, False
+    return selected, active_ids, mode == "exclude" and not selected and dropped_files > 0
 
 
 def _create_junit_collector(args: argparse.Namespace):

@@ -159,3 +159,73 @@ def test_expired_project_state_is_hidden_and_pruned_on_real_run(curator_status_e
     assert json.loads(path.read_text(encoding="utf-8")) == {"snapshots": []}
 
 
+def test_archive_status_and_skill_discovery_round_trip(curator_status_env, capsys):
+    from agent.prompt_builder import build_skills_system_prompt
+    from tools.skills_tool import skill_view
+
+    env = curator_status_env
+    name = "curator-roundtrip-skill"
+    env["make_skill"](name)
+    env["skill_usage"].mark_agent_created(name)
+    cli = env["curator_cli"]
+    args = Namespace(skill=name)
+    skill = env["skills"] / name / "SKILL.md"
+    original = skill.read_bytes()
+
+    assert name in build_skills_system_prompt(skills_dir_override=env["skills"])
+    assert json.loads(skill_view(name, preprocess=False))["success"]
+    assert cli._cmd_archive(args) == 0
+    archive = env["skills"] / ".archive"
+    (archive / "empty-dir").mkdir()
+    (archive / "legacy-category").mkdir()
+    (archive / name).rename(archive / "legacy-category" / name)
+    capsys.readouterr()
+    assert name not in build_skills_system_prompt(skills_dir_override=env["skills"])
+    assert not json.loads(skill_view(name, preprocess=False))["success"]
+    assert cli._cmd_status(Namespace()) == 0
+    assert "archived skill packages: 1" in capsys.readouterr().out
+    assert cli._cmd_list_archived(Namespace()) == 0
+    assert capsys.readouterr().out.strip() == name
+
+    assert cli._cmd_restore(args) == 0
+    assert skill.read_bytes() == original
+    assert name in build_skills_system_prompt(skills_dir_override=env["skills"])
+    assert json.loads(skill_view(name, preprocess=False))["success"]
+    capsys.readouterr()
+    assert cli._cmd_status(Namespace()) == 0
+    assert "archived skill packages: 0" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("legacy_alias", [False, True])
+def test_restore_starts_a_new_inactivity_window(curator_status_env, capsys, legacy_alias):
+    from agent import curator
+
+    env = curator_status_env
+    name = "old-restored-skill"
+    env["make_skill"](name)
+    usage = env["skill_usage"]
+    prior = (datetime.now(UTC) - timedelta(days=100)).isoformat()
+    assert usage.save_usage({name: {
+        "created_by": "agent", "created_at": prior, "last_used_at": prior, "use_count": 3,
+    }})
+    assert usage.archive_skill(name)[0]
+    label = name
+    if legacy_alias:
+        label = "old-skill-folder"
+        archive = env["skills"] / ".archive"
+        (archive / name).rename(archive / label)
+    assert env["curator_cli"]._cmd_restore(Namespace(skill=label)) == 0
+
+    assert curator.apply_automatic_transitions()["archived"] == 0
+    capsys.readouterr()
+    assert env["curator_cli"]._cmd_prune(Namespace(days=1, dry_run=True)) == 0
+    assert "nothing to prune" in capsys.readouterr().out
+
+    restored = usage.get_record(name)
+    assert restored["state"] == "active"
+    assert restored["created_at"] == prior and restored["last_used_at"] == prior
+    assert restored["use_count"] == 3
+    next_cutoff = datetime.fromisoformat(restored["restored_at"]) + timedelta(days=curator.get_archive_after_days() + 1)
+    assert curator.apply_automatic_transitions(now=next_cutoff)["archived"] == 1
+
+

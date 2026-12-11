@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Set, Tuple
 
 from hermes_constants import get_hermes_home
-from agent.skill_utils import is_excluded_skill_path, is_external_skill_path
+from agent.skill_utils import is_excluded_skill_path, is_external_skill_path, iter_skill_index_files
 from utils import atomic_write_text
 
 logger = logging.getLogger(__name__)
@@ -131,6 +131,14 @@ def latest_activity_at(record: dict[str, Any]) -> Optional[str]:
     return max(stamps, key=lambda t: t[0])[1] if stamps else None
 
 
+def inactivity_anchor(record: dict[str, Any]) -> Optional[datetime]:
+    """Latest activity or restoration, falling back to creation for never-used skills."""
+    activity = _parse_iso_timestamp(record.get("last_activity_at") or latest_activity_at(record))
+    baseline = activity or _parse_iso_timestamp(record.get("created_at"))
+    restored = _parse_iso_timestamp(record.get("restored_at"))
+    return max((stamp for stamp in (baseline, restored) if stamp is not None), default=None)
+
+
 def _int_or_zero(value: Any) -> int:
     try:
         return int(value or 0)
@@ -241,10 +249,15 @@ def list_agent_created_skill_names() -> list[str]:
         lambda name, _md, bundled, usage: prune_builtins if name in bundled else _is_curator_managed_record(usage.get(name)))
 
 
-def list_archived_skill_names() -> list[str]:
-    """Skills in ``.archive/`` — flat layout (``archive_skill`` flattens), so dir name == skill name."""
+def _archived_skill_dirs() -> list[Path]:
     root = _archive_dir()
-    return sorted({p.name for p in root.iterdir() if p.is_dir()}) if root.exists() else []
+    return [path.parent for path in iter_skill_index_files(root, "SKILL.md")
+            if path.parent != root and path.is_file()]
+
+
+def list_archived_skill_names() -> list[str]:
+    """Restorable directory names, including older archives with a nested layout."""
+    return sorted({path.name for path in _archived_skill_dirs()})
 
 
 def read_skill_name(skill_md: Path, fallback: str) -> str:
@@ -353,6 +366,7 @@ def _empty_record() -> dict[str, Any]:
     return {"created_by": None, "use_count": 0, "view_count": 0, "last_used_at": None, "last_viewed_at": None,
             "patch_count": 0, "patch_generation": 0, "last_reused_patch_generation": 0, "last_patched_at": None,
             "created_at": _now_iso(), "state": STATE_ACTIVE, "pinned": False, "archived_at": None,
+            "restored_at": None,
             # When the curator first anchored this skill's inactivity clock (seed or re-anchor); None = never seen.
             "first_seen_at": None}
 
@@ -560,7 +574,7 @@ def mark_agent_created(skill_name: str) -> None:
     _set_field(skill_name, "created_by", "agent")
 
 
-def set_state(skill_name: str, state: str) -> None:
+def set_state(skill_name: str, state: str, *, restored: bool = False) -> None:
     """Set lifecycle state (no-op if invalid / unmanageable). Emits archived/stale/restored; active<-stale is silent."""
     if state not in _VALID_STATES:
         logger.debug("set_state: invalid state %r for %s", state, skill_name)
@@ -568,15 +582,17 @@ def set_state(skill_name: str, state: str) -> None:
 
     def _apply(rec: dict[str, Any]) -> dict[str, Any]:
         previous = rec.get("state")
+        restoring = state == STATE_ACTIVE and (restored or previous == STATE_ARCHIVED)
         if previous != state:
             rec["state"] = state
             if state != STATE_STALE:
                 rec["archived_at"] = _now_iso() if state == STATE_ARCHIVED else None
-        return {"changed": previous != state, "created_by": rec.get("created_by"), "previous_state": previous}
+        if restoring:
+            rec.update(restored_at=_now_iso(), archived_at=None)
+        return {"changed": previous != state, "created_by": rec.get("created_by"), "restored": restoring}
     facts = _mutate(skill_name, _apply, require_curation_eligible=True)
-    if isinstance(facts, dict) and facts["changed"]:
-        restored = state == STATE_ACTIVE and facts["previous_state"] == STATE_ARCHIVED
-        action = "restored" if restored else {STATE_ARCHIVED: "archived", STATE_STALE: "stale"}.get(state)
+    if isinstance(facts, dict) and (facts["changed"] or facts["restored"]):
+        action = "restored" if facts["restored"] else {STATE_ARCHIVED: "archived", STATE_STALE: "stale"}.get(state)
         if action is not None:
             _emit_skill_lifecycle(skill_name, action, record=facts)
 
@@ -643,7 +659,10 @@ def _relocate(src: Path, dest: Path, skill_name: str, action: str, **capture_kwa
             os.utime(dest)
     if not archiving or is_bundled(skill_name):  # pruning a built-in only sticks if the re-seeder skips it
         _toggle_suppressed_name(skill_name, add=archiving)
-    set_state(skill_name, STATE_ARCHIVED if archiving else STATE_ACTIVE)
+    if archiving:
+        set_state(skill_name, STATE_ARCHIVED)
+    else:
+        set_state(skill_name, STATE_ACTIVE, restored=True)
     with suppress(Exception):
         if _ledger is not None:
             _ledger.record_mutation(action, skill_name, before=_ledger_before or [], after_root=dest)
@@ -680,31 +699,41 @@ def archive_skill(skill_name: str) -> tuple[bool, str]:
     return _relocate(skill_dir, dest, skill_name, "archive", complete_package=True, skill=skill_name)
 
 
-def restore_skill(skill_name: str) -> tuple[bool, str]:
-    """Move an archived skill back to the flat layout (nesting NOT reconstructed). Refuses a name now colliding with
-    a hub skill, or a bundled built-in unless ``curator.prune_builtins`` is on (restoring lifts a prune)."""
+def _restore_owner_conflict(skill_name: str) -> str | None:
     if is_hub_installed(skill_name):
-        return False, f"skill '{skill_name}' is now hub-installed; restore would shadow the upstream version"
+        return f"skill '{skill_name}' is now hub-installed; restore would shadow the upstream version"
     if is_bundled(skill_name) and not _prune_builtins_enabled():
-        return False, f"skill '{skill_name}' is now bundled; restore would shadow the upstream version"
-    archive_root = _archive_dir()
-    if not archive_root.exists():
+        return f"skill '{skill_name}' is now bundled; restore would shadow the upstream version"
+    return None
+
+
+def restore_skill(skill_name: str) -> tuple[bool, str]:
+    """Restore a skill to the live tree and record the transition under its declared name."""
+    if error := _restore_owner_conflict(skill_name):
+        return False, error
+    if not _archive_dir().exists():
         return False, "no archive directory"
     # Exact name first (recursive: older archives left nested layouts), then the timestamped duplicate. Only
     # "<skill>-YYYYMMDDHHMMSS" counts — a bare startswith("<skill>-") would let restoring "git" steal "git-helpers".
-    dirs = [p for p in archive_root.rglob("*") if p.is_dir()]
+    dirs = _archived_skill_dirs()
     prefix = f"{skill_name}-"
     # Older archives were flattened under the DIRECTORY name (`accelerate` for `huggingface-accelerate`),
     # so fall back to the frontmatter name before giving up.
     candidates = [p for p in dirs if p.name == skill_name] or sorted(
         (p for p in dirs if p.name.startswith(prefix) and len(p.name) - len(prefix) == 14
          and p.name[len(prefix):].isdigit()), reverse=True) or [
-        p for p in dirs if (p / "SKILL.md").is_file() and read_skill_name(p / "SKILL.md", fallback=p.name) == skill_name]
+        p for p in dirs if read_skill_name(p / "SKILL.md", fallback=p.name) == skill_name]
     if not candidates:
         return False, f"skill '{skill_name}' not found in archive"
     if (dest := _skills_dir() / skill_name).exists():
         return False, f"destination already exists: {dest}"
-    return _relocate(candidates[0], dest, skill_name, "restore")
+    source = candidates[0]
+    declared_name = read_skill_name(source / "SKILL.md", fallback=skill_name)
+    if declared_name != skill_name and (error := _restore_owner_conflict(declared_name)):
+        return False, error
+    if _find_skill_dir(declared_name) is not None:
+        return False, f"skill '{declared_name}' already exists in the live library"
+    return _relocate(source, dest, declared_name, "restore")
 
 
 def _match_skill_dir(skill_mds: Iterable[Path], skill_name: str) -> Optional[Path]:
@@ -713,7 +742,6 @@ def _match_skill_dir(skill_mds: Iterable[Path], skill_name: str) -> Optional[Pat
 
 def _find_skill_dir(skill_name: str) -> Optional[Path]:
     """Skill dir by frontmatter ``name`` (flat or nested)."""
-    from agent.skill_utils import iter_skill_index_files
     base = _skills_dir()
     return _match_skill_dir((p for p in iter_skill_index_files(base, "SKILL.md") if not is_external_skill_path(p)),
                             skill_name) if base.exists() else None

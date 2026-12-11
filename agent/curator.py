@@ -251,14 +251,12 @@ def apply_automatic_transitions(now: Optional[datetime] = None) -> dict[str, int
             continue
         # A bundled skill's telemetry record predates the curator's first sight of it; anchor the clock here, once.
         if (row.get("provenance") == "bundled" and int(row.get("use_count", 0) or 0) == 0
-                and not _parse_iso(row.get("last_activity_at")) and not row.get("first_seen_at")):
+                and not _parse_iso(row.get("last_activity_at")) and not row.get("first_seen_at")
+                and not row.get("restored_at")):
             _u.reanchor_clock(name)
             counts["seeded"] += 1
             continue
-        # Never-active skills anchor on created_at so they don't self-archive.
-        anchor = _parse_iso(row.get("last_activity_at")) or _parse_iso(row.get("created_at")) or now
-        if anchor.tzinfo is None:
-            anchor = anchor.replace(tzinfo=UTC)
+        anchor = _u.inactivity_anchor(row) or now
         current = row.get("state", _u.STATE_ACTIVE)
         # use_count == 0 is absence of evidence, not staleness: never archive a
         # never-used skill younger than stale_after_days.

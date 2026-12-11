@@ -113,6 +113,9 @@ def _cmd_status(args) -> int:
     if locked := skill_usage.locked_skill_names():
         print(f"\nlocked ({len(locked)}): {', '.join(locked)}  "
               f"(the agent cannot change these; `hermes curator unlock <skill>` lifts it)")
+    archives = skill_usage.list_archived_skill_names()
+    print(f"\narchived skill packages: {len(archives)}"
+          + (" (see `hermes curator list-archived`)" if archives else ""))
     rows = skill_usage.curated_report()
     if not rows:
         print("\nno curator-managed skills")
@@ -125,7 +128,7 @@ def _cmd_status(args) -> int:
     provenance = [r.get("provenance", "agent") for r in rows]
     print(f"\ncurator-managed skills: {len(rows)} total  "
           f"(agent-created={provenance.count('agent')}  bundled={provenance.count('bundled')})")
-    for state_name in ("active", "stale", "archived"):
+    for state_name in ("active", "stale"):
         print(f"  {state_name:10s} {len(by_state.get(state_name, []))}")
     if pinned:
         print(f"\npinned ({len(pinned)}): {', '.join(pinned)}")
@@ -363,10 +366,11 @@ def _cmd_archive(args) -> int:
 
 
 def _idle_days(record: dict) -> Optional[int]:
-    """Days since last activity, falling back to ``created_at`` so never-used skills aren't
-    immortal; None only when both fields are missing or unparseable."""
-    ts = record.get("last_activity_at") or record.get("created_at")
-    dt = _parse_ts(str(ts)) if ts else None
+    """Days since the inactivity clock last started."""
+    # health: allow PLC0415 -- telemetry is only needed for curator prune
+    from tools.skill_usage import inactivity_anchor
+
+    dt = inactivity_anchor(record)
     return None if dt is None else max(0, (datetime.now(UTC) - dt).days)
 
 

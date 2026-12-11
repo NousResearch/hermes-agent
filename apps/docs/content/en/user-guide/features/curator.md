@@ -240,10 +240,11 @@ jurisdiction — the LLM review pass is skipped and the report will show
 one:
 
 ```
+archived skill packages: 0
+
 curator-managed skills: 43 total  (agent-created=43  bundled=0)
   active     41
   stale       2
-  archived    0
 
 unmanaged (no provenance marker): 112 total
   pre-dates marker    34
@@ -447,7 +448,12 @@ If the curator archived something you still want:
 hermes curator restore <skill-name>
 ```
 
-This moves the skill back from `~/.hermes/skills/.archive/` to the active tree and resets its state to `active`. The restore refuses if a bundled or hub-installed skill has since been installed under the same name (would shadow upstream).
+Use `hermes curator status` for the archive count and `hermes curator list-archived` for
+restorable names. Archived packages are withheld from new skill prompts and skill loading.
+Restoring moves the package back to the active tree with its original instructions and begins a
+new inactivity window for automatic archival and bulk pruning. The skill retains its creation
+date and usage counts. The restore refuses if a bundled or hub-installed skill has since been
+installed under the same name (would shadow upstream).
 
 ## Disabling per environment
 

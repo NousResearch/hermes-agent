@@ -25,7 +25,11 @@ window.hermesDesktop = {
   }
 } as unknown as Window['hermesDesktop']
 
-$connection.set({ customWindowControls: true, isFullscreen: false, nativeOverlayWidth: 0 } as unknown as HermesConnection)
+$connection.set({
+  customWindowControls: true,
+  isFullscreen: false,
+  nativeOverlayWidth: 0
+} as unknown as HermesConnection)
 $shellChoice.set(true)
 installShellAttribute()
 

@@ -81,9 +81,7 @@ function supersededBuild(
     const cmp = compareBundleVersions(sourceVer, existingVer)
 
     if (cmp !== null && cmp < 0) {
-      log(
-        `[payload] refusing to downgrade CLI link (${sourceVer} < installed ${existingVer}); keeping ${destination}`
-      )
+      log(`[payload] refusing to downgrade CLI link (${sourceVer} < installed ${existingVer}); keeping ${destination}`)
 
       return false
     }

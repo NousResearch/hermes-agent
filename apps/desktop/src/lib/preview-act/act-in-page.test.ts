@@ -856,6 +856,36 @@ describe('click', () => {
     expect(clicked).toHaveBeenCalledOnce()
   })
 
+  it('takes the first VISIBLE match of a raw selector, not the first DOM match', () => {
+    // jsdom lays nothing out and only reads an element's OWN display, so the
+    // hiding sits on the button itself rather than on a wrapper.
+    const holder = page(
+      '<button class="pick" id="hidden" style="display: none">Hidden</button>' +
+        '<button class="pick" id="shown">Shown</button>'
+    )
+    const hidden = vi.fn()
+    const shown = vi.fn()
+
+    document.getElementById('hidden')!.addEventListener('click', hidden)
+    document.getElementById('shown')!.addEventListener('click', shown)
+
+    expect(actInPage(document, holder, { kind: 'click', selector: '.pick' }).success).toBe(true)
+    expect(shown).toHaveBeenCalledOnce()
+    expect(hidden).not.toHaveBeenCalled()
+  })
+
+  it('still takes the first DOM match of a selector when every match is hidden', () => {
+    const holder = page('<button class="pick" id="hidden" style="display: none">Hidden</button>')
+    const hidden = vi.fn()
+
+    document.getElementById('hidden')!.addEventListener('click', hidden)
+
+    // Not refused here: the caller's own on-screen check is what reports a
+    // hidden target, with the position that says how it is hidden.
+    expect(actInPage(document, holder, { kind: 'click', selector: '.pick' }).success).toBe(true)
+    expect(hidden).toHaveBeenCalledOnce()
+  })
+
   it('refuses a disabled control instead of silently doing nothing', () => {
     const holder = page('<button id="save" disabled>Save</button>')
     const result = actInPage(document, holder, { kind: 'click', ref: firstRef(holder) })

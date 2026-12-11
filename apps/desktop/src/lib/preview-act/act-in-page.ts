@@ -87,6 +87,9 @@ export function actInPageCore(
   // Declared inside, not at module scope: this body is stringified and eval'd
   // in the guest page, where a module-level constant is simply not defined.
   const maxElements = 120
+  // How many of a bare selector's matches may be inspected for one that is
+  // actually visible before the first DOM match is taken as it stands.
+  const maxSelectorMatches = 200
   // How many nodes the OVERLAY may draw, as opposed to how many the agent gets
   // told about. Far higher, because an extra mark costs one rect read where an
   // extra inventory row costs tokens on every single call.
@@ -402,15 +405,28 @@ export function actInPageCore(
       return { error: 'Pass a ref from elements, or a CSS selector.' }
     }
 
-    let el: Element | null = null
+    let matches: Element[]
 
     try {
-      el = doc.querySelector(selector)
+      matches = Array.from(doc.querySelectorAll(selector))
     } catch {
       return { error: 'Not a valid CSS selector: ' + selector }
     }
 
-    return el ? { el } : { error: 'No element matches ' + selector + '.' }
+    if (!matches.length) {
+      return { error: 'No element matches ' + selector + '.' }
+    }
+
+    // A bare selector used to take the FIRST DOM match, where the inventory
+    // only ever admits what is painted and reachable. On a page with hidden
+    // duplicates — a collapsed sidebar, a closed toggle, an unopened menu —
+    // that first match is routinely one no scroll can aim at, and the agent
+    // heard "off-screen" for a control that sat three nodes later, on screen.
+    // Take the first match the inventory itself would have kept, and fall
+    // back to the first DOM match only when none qualifies. Bounded, because
+    // `visible` forces layout: a selector as wide as `div` must not turn one
+    // click into a hit-test of the whole document.
+    return { el: matches.slice(0, maxSelectorMatches).find(visible) || matches[0] }
   }
 
   const describe = (el: Element) => {

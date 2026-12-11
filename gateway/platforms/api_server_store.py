@@ -77,8 +77,26 @@ def close_cached_stores(adapter) -> None:
                 handle.close()
 
 
+def _parse_api_before_cursor(raw_cursor, *, order, offset, view, error_response):
+    from persistence.conversation.messages import TranscriptCursor
+
+    if raw_cursor is None:
+        return None, None
+    if order == "oldest":
+        return None, error_response("before_cursor is incompatible with order=oldest", 400, code="invalid_pagination")
+    if offset > 0:
+        return None, error_response("before_cursor is incompatible with offset", 400, code="invalid_pagination")
+    try:
+        parsed = TranscriptCursor.decode(raw_cursor)
+    except ValueError as exc:
+        return None, error_response(str(exc), 400, code="invalid_pagination")
+    if parsed.view is not view:
+        return None, error_response("before_cursor view does not match include_compacted", 400, code="invalid_pagination")
+    return parsed, None
+
+
 async def read_session_messages_response(adapter, request, *, coerce_bool, error_response, json_response):
-    """Handle ``GET /api/sessions/{session_id}/messages`` including opt-in ``tool_preview_chars``."""
+    """Handle ``GET /api/sessions/{session_id}/messages`` including opt-in ``tool_preview_chars`` and ``before_cursor``."""
     from persistence.conversation.messages import TranscriptRead, TranscriptView
 
     session_id = request.match_info["session_id"]
@@ -107,20 +125,36 @@ async def read_session_messages_response(adapter, request, *, coerce_bool, error
             tool_preview_chars = -1
         if tool_preview_chars < 1 or tool_preview_chars > 65536:
             return error_response("tool_preview_chars must be an integer between 1 and 65536", 400, code="invalid_pagination")
-    default_page = requested_limit is None
-    latest_page = order == "latest" or (order is None and default_page)
-    limit = 500 if default_page else min(requested_limit, 500)
     include_compacted = coerce_bool(request.query.get("include_compacted"), default=False)
-    messages = await store.aio.messages.read_transcript(resolved_id, TranscriptRead(
-        view=TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE, limit=limit, offset=offset,
-        latest=latest_page, include_lineage=True, tool_preview_chars=tool_preview_chars))
+    view = TranscriptView.DISPLAY if include_compacted else TranscriptView.ACTIVE
+    parsed_cursor, cursor_err = _parse_api_before_cursor(
+        request.query.get("before_cursor"), order=order, offset=offset, view=view, error_response=error_response,
+    )
+    if cursor_err is not None:
+        return cursor_err
+    default_page = requested_limit is None and parsed_cursor is None
+    latest_page = order == "latest" or parsed_cursor is not None or (order is None and default_page)
+    limit = 500 if requested_limit is None else min(requested_limit, 500)
+    try:
+        page = await store.aio.messages.read_transcript_page(resolved_id, TranscriptRead(
+            view=view, limit=limit, offset=offset, latest=latest_page,
+            before_cursor=parsed_cursor, include_lineage=True,
+            tool_preview_chars=tool_preview_chars))
+    except ValueError as exc:
+        return error_response(str(exc), 400, code="invalid_pagination")
+    pagination = {
+        "limit": limit, "offset": offset,
+        "order": order or ("latest" if latest_page else "oldest"),
+        "returned": len(page.rows),
+    }
+    if latest_page:
+        pagination["has_more"] = page.has_more
+        pagination["next_cursor"] = page.next_cursor.encode() if page.next_cursor is not None else None
     return json_response({
         "object": "list", "session_id": resolved_id,
-        "data": [adapter._message_response(m.as_wire_row()) for m in messages],
-        "pagination": {
-            "limit": limit, "offset": offset,
-            "order": order or ("latest" if default_page else "oldest"),
-            "returned": len(messages)}})
+        "data": [adapter._message_response(m.as_wire_row()) for m in page.rows],
+        "pagination": pagination,
+    })
 
 
 async def read_session_single_message_response(adapter, request, *, error_response, json_response):

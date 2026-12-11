@@ -97,6 +97,9 @@ class SessionTranscriptMixin:
     """SessionStore transcript I/O: SQLite append with a per-session retry queue,
     compression-reroute following, FTS corruption recovery, rewrite/rewind/load."""
 
+    if TYPE_CHECKING:
+        def _persistence_for_key(self, session_key: Optional[str]) -> Any: ...
+
     _MAX_PENDING_PER_SESSION = 200  # in-memory pending messages per session (DB broken)
     # Cooldown between FTS5 rebuild attempts (see _rebuild_fts_once); avoids permanently
     # disabling recovery after one failed attempt while still avoiding a rebuild storm against
@@ -107,10 +110,15 @@ class SessionTranscriptMixin:
     # no longer a transient blip and needs operator attention.
     _TRANSCRIPT_APPEND_FAILURE_ESCALATION_THRESHOLD = 3
 
-    def _compression_tip_for_session_id(self, session_id: Optional[str]) -> Optional[str]:
+    def _compression_tip_for_session_id(
+        self, session_id: Optional[str], *, session_key: Optional[str] = None,
+    ) -> Optional[str]:
         """Latest compression continuation for *session_id* (heals a mapping left pointing at a
         compressed parent by a restart or failed send)."""
-        store = self._persistence_for_session_id(session_id) if session_id else None
+        store = (
+            self._persistence_for_key(session_key)
+            if session_key else self._persistence_for_session_id(session_id)
+        ) if session_id else None
         if store is None:
             return session_id
         try:
@@ -214,9 +222,7 @@ class SessionTranscriptMixin:
             self._transcript_append_failures.pop(session_id, None)
         for dropped in remaining:
             if _spool_dropped(session_id, dropped) is None:
-                logger.warning(
-                    "pending fallback failed for replaced state.db transcript on %s", session_id,
-                    exc_info=True)
+                logger.warning("pending fallback failed for replaced state.db transcript on %s", session_id)
         try:
             from hermes_constants import get_hermes_home
             from session_rescue import divert_session_transcript_jsonl

@@ -14,6 +14,7 @@ so the update path imports this module and not all of ``worktree_ops``.
 from __future__ import annotations
 
 import atexit
+import importlib
 import logging
 import os
 import subprocess
@@ -31,9 +32,20 @@ from hermes_cli._subprocess_compat import (
     kill_process_tree,
     noninteractive_git_env,
     popen_detached,
-    reap_in_background,
 )
 from hermes_cli._startup_fast import project_root_str
+
+
+def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
+    """Pre-update fallback: detached child stays unreaped until this process exits/restarts."""
+
+
+# v0.23.6 processes cache hermes_cli._subprocess_compat at boot before reap_in_background existed.
+reap_in_background = getattr(
+    importlib.import_module("hermes_cli._subprocess_compat"),
+    "reap_in_background",
+    _noop_reap_in_background,
+)
 
 logger = logging.getLogger(__name__)
 

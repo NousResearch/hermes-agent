@@ -26,6 +26,32 @@ def build_uninstall_parser(subparsers, *, cmd_uninstall: Callable) -> None:
         help="Remove only the active Hermes home's user data, leaving installed code "
         "intact — the one mode that works on Nix / bundled-app / Docker installs",
     )
+    modes.add_argument(
+        "--migrate-from-source",
+        metavar="PATH",
+        help="Bundle-safe cleanup of a managed source install at PATH (keeps all user data)",
+    )
+    uninstall_parser.add_argument(
+        "--keep-checkout",
+        action="store_true",
+        help="With --migrate-from-source: stop source gateway and remove shims/services, keep repo directory",
+    )
+    uninstall_parser.add_argument(
+        "--force-stop",
+        action="store_true",
+        help="With --migrate-from-source: stop source gateway even while turns are active",
+    )
+    uninstall_parser.add_argument(
+        "--json",
+        action="store_true",
+        help="Emit machine-readable JSON output (used with --migrate-from-source)",
+    )
+    uninstall_parser.add_argument("--inspect-source-migration", action="store_true", help=argparse.SUPPRESS)
+    uninstall_parser.add_argument("--running-app-path", help=argparse.SUPPRESS)
+    uninstall_parser.add_argument("--bundle-version", help=argparse.SUPPRESS)
+    uninstall_parser.add_argument("--bundle-commit", help=argparse.SUPPRESS)
+    uninstall_parser.add_argument("--bundle-commit-date", type=int, help=argparse.SUPPRESS)
+    uninstall_parser.add_argument("--no-reregister-service", action="store_true", help=argparse.SUPPRESS)
     uninstall_parser.add_argument(
         "--gui-summary",
         action="store_true",

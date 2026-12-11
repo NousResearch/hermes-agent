@@ -7,6 +7,8 @@ from __future__ import annotations
 import contextlib
 import threading
 
+from tui_gateway import user_device_sidecar
+
 from .method_ctx import HandlerRegistry, bind_module
 
 _registry = HandlerRegistry()
@@ -29,9 +31,12 @@ def _turn_isolation_enabled(cfg: dict | None = None) -> bool:
 def _session_uses_compute_host(session: dict, cfg: dict | None = None) -> bool:
     # Routes lazy sessions whose AIAgent was never built in-process; already-built
     # sessions keep the in-process path unless a prior isolated turn marked host ownership.
+    # A chat whose Desktop declared the user's computer stays in-process: the device route and its
+    # declaring socket live here, and a compute worker could neither reach nor offer them.
     return _turn_isolation_enabled(cfg) and (
         bool(session.get("_compute_host_active"))
-        or (session.get("agent") is None and session.get("agent_ready") is not None))
+        or (session.get("agent") is None and session.get("agent_ready") is not None
+            and not user_device_sidecar.declares_device(session.get("transport"))))
 
 
 def _get_compute_host_supervisor(cfg: dict | None = None):

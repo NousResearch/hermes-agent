@@ -35,10 +35,12 @@ import { ensureGatewayAgent } from '@/store/profile'
 import { $settingsScopeProfile } from '@/store/settings-scope'
 import { usePortalShell } from '@/store/shell-variant'
 
+import { useHostSupport } from '../hooks/use-host-support'
+
 import { CLOUD_AGENT_PARAM } from './backup-palette'
 import { AgentList, ConfirmPanel, OrgPicker, Outcome, ProgressSteps } from './backup-transfer-views'
-import { SettingsContent, SettingsSection } from './primitives'
-import { SettingsPageDescription } from './settings-card'
+import { ListRow, SettingsContent, SettingsSection } from './primitives'
+import { SettingsCard, SettingsGroup, SettingsOverview, SettingsPageDescription } from './settings-card'
 import { WebappOauthPasteField } from './webapp-oauth-paste-field'
 
 type Copy = BackupTransferTranslations
@@ -63,8 +65,24 @@ type Phase =
   | { kind: 'undone'; agent: DesktopCloudAgent }
   | { kind: 'error'; message: string; retry: () => void; undo?: () => void }
 
-/** `hermes backup` of the whole Hermes home, saved to a file the user picks. */
-function BackupCard({ copy, owner }: { copy: Copy; owner: TransferEndpoint }) {
+/** Why a card's action is off on this machine, under the card's own help line. */
+function UnavailableNote({ copy }: { copy: Copy }) {
+  return <p className="mt-2 text-xs text-muted-foreground">{copy.unavailableHere}</p>
+}
+
+/** `hermes backup` of the whole Hermes home, saved to a file the user picks. Off, with the reason,
+ *  where the backend has no config.yaml to copy (`unavailable`). */
+function BackupCard({
+  copy,
+  owner,
+  pending,
+  unavailable
+}: {
+  copy: Copy
+  owner: TransferEndpoint
+  pending: boolean
+  unavailable: boolean
+}) {
   const [busy, setBusy] = useState(false)
   const [lastLine, setLastLine] = useState('')
   const [result, setResult] = useState<{ archive: string; saved: boolean } | null>(null)
@@ -83,20 +101,46 @@ function BackupCard({ copy, owner }: { copy: Copy; owner: TransferEndpoint }) {
     }
   }
 
-  return (
-    <SettingsSection icon={Archive} title={copy.backupTitle}>
-      <div className="flex items-start gap-3">
-        <p className="min-w-0 flex-1 text-xs text-muted-foreground">{copy.backupHelp}</p>
-        <Button disabled={busy} onClick={() => void run()} variant="secondary">
-          {busy ? copy.backupRunning : copy.backup}
-        </Button>
-      </div>
+  const redesign = usePortalShell()
+
+  const action = (
+    <Button disabled={busy || pending || unavailable} onClick={() => void run()} variant="secondary">
+      {busy ? copy.backupRunning : copy.backup}
+    </Button>
+  )
+
+  const statusNotes = (
+    <>
+      {unavailable && <UnavailableNote copy={copy} />}
       {busy && lastLine && <p className="mt-2 truncate font-mono text-xs text-muted-foreground">{lastLine}</p>}
       {result && (
         <p className="mt-2 text-xs text-muted-foreground">
           {result.saved ? copy.backupSaved : copy.backupKept(result.archive)}
         </p>
       )}
+    </>
+  )
+
+  if (redesign) {
+    return (
+      <SettingsCard>
+        <ListRow
+          action={action}
+          below={unavailable || (busy && lastLine) || result ? statusNotes : undefined}
+          description={copy.backupHelp}
+          title={copy.backupTitle}
+        />
+      </SettingsCard>
+    )
+  }
+
+  return (
+    <SettingsSection icon={Archive} title={copy.backupTitle}>
+      <div className="flex items-start gap-3">
+        <p className="min-w-0 flex-1 text-xs text-muted-foreground">{copy.backupHelp}</p>
+        {action}
+      </div>
+      {statusNotes}
     </SettingsSection>
   )
 }
@@ -172,6 +216,7 @@ function doneBody(
 function TransferCard({ copy, hint, owner }: TransferCardProps) {
   const navigate = useNavigate()
   const { locale } = useI18n()
+  const redesign = usePortalShell()
   const [phase, setPhase] = useState<Phase>({ kind: 'agents' })
   const abort = useRef<AbortController | null>(null)
   const undoPoints = useRef(createUndoLedger())
@@ -257,15 +302,22 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
     hostHas('cloudPortalLogin') ? void cloudLogin().then(backToAgents) : navigate(PROVIDER_ACCOUNTS_ROUTE)
 
   const views: Record<Phase['kind'], () => React.ReactNode> = {
-    signin: () => (
-      <div className="flex flex-col items-start gap-2">
-        <p className="text-sm font-medium">{copy.signInTitle}</p>
-        <p className="text-xs text-muted-foreground">
-          {hostHas('cloudPortalLogin') ? copy.signInHelp : copy.signInWebappHelp}
-        </p>
-        <Button onClick={signIn}>{hostHas('cloudPortalLogin') ? copy.signIn : copy.openProviders}</Button>
-      </div>
-    ),
+    signin: () =>
+      redesign ? (
+        <ListRow
+          action={<Button onClick={signIn}>{hostHas('cloudPortalLogin') ? copy.signIn : copy.openProviders}</Button>}
+          description={hostHas('cloudPortalLogin') ? copy.signInHelp : copy.signInWebappHelp}
+          title={copy.signInTitle}
+        />
+      ) : (
+        <div className="flex flex-col items-start gap-2">
+          <p className="text-sm font-medium">{copy.signInTitle}</p>
+          <p className="text-xs text-muted-foreground">
+            {hostHas('cloudPortalLogin') ? copy.signInHelp : copy.signInWebappHelp}
+          </p>
+          <Button onClick={signIn}>{hostHas('cloudPortalLogin') ? copy.signIn : copy.openProviders}</Button>
+        </div>
+      ),
     agents: () =>
       cloud.orgs ? (
         <OrgPicker copy={copy} onPick={org => void cloud.discover(org)} orgs={cloud.orgs} />
@@ -346,6 +398,26 @@ function TransferCard({ copy, hint, owner }: TransferCardProps) {
       )
   }
 
+  if (redesign) {
+    const description =
+      phase.kind === 'agents' && !cloud.orgs && cloud.agents && cloud.agents.length > 0
+        ? `${copy.transferHelp} ${copy.chooseAgent}`
+        : copy.transferHelp
+
+    return (
+      <SettingsGroup description={description} title={copy.transferTitle}>
+        <SettingsCard>
+          {views[phase.kind]()}
+          {phase.kind === 'working' && (
+            <div className="global-settings-card-body pt-3">
+              <WebappOauthPasteField />
+            </div>
+          )}
+        </SettingsCard>
+      </SettingsGroup>
+    )
+  }
+
   return (
     <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
       <p className="mb-3 text-xs text-muted-foreground">{copy.transferHelp}</p>
@@ -369,6 +441,33 @@ export function BackupSettings() {
   const hint = useMemo(() => (new URLSearchParams(search).get(CLOUD_AGENT_PARAM) ?? '').trim(), [search])
   const transfer = transferAvailable()
   const redesign = usePortalShell()
+  // Backup is also the first leg of a transfer: both copy config.yaml. Until the machine answers,
+  // neither starts (Transfer's card opens a cloud sign-in on mount).
+  const support = useHostSupport(profile)
+  const unavailable = !support.configFile
+
+  const transferSection = transfer
+    ? unavailable
+      ? redesign
+        ? (
+            <SettingsGroup description={copy.transferHelp} title={copy.transferTitle}>
+              <SettingsCard>
+                <div className="global-settings-card-body py-1">
+                  <UnavailableNote copy={copy} />
+                </div>
+              </SettingsCard>
+            </SettingsGroup>
+          )
+        : (
+            <SettingsSection icon={CloudUpload} title={copy.transferTitle}>
+              <p className="text-xs text-muted-foreground">{copy.transferHelp}</p>
+              <UnavailableNote copy={copy} />
+            </SettingsSection>
+          )
+      : support.pending
+        ? null
+        : <TransferCard copy={copy} hint={hint} owner={owner} />
+    : null
 
   return (
     <SettingsContent>
@@ -378,8 +477,17 @@ export function BackupSettings() {
         ) : (
           <p className="mb-4 pt-2 text-xs text-muted-foreground">{copy.intro}</p>
         ))}
-      <BackupCard copy={copy} owner={owner} />
-      {transfer && <TransferCard copy={copy} hint={hint} owner={owner} />}
+      {redesign ? (
+        <SettingsOverview>
+          <BackupCard copy={copy} owner={owner} pending={support.pending} unavailable={unavailable} />
+          {transferSection}
+        </SettingsOverview>
+      ) : (
+        <>
+          <BackupCard copy={copy} owner={owner} pending={support.pending} unavailable={unavailable} />
+          {transferSection}
+        </>
+      )}
     </SettingsContent>
   )
 }

@@ -15,7 +15,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from agent.secret_scope import get_secret, invalidate_env_file_cache
+from hermes_cli.profile_env import invalidate_env_file_cache
+from agent.secret_scope import get_secret
 from gateway.run import _async_profile_runtime_scope, _profile_runtime_scope
 
 _WATCH: dict = {"thread": None, "files": (), "opens": []}

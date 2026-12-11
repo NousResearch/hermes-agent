@@ -1,0 +1,41 @@
+name: hermes-lcm
+title: Hermes LCM
+repo: https://github.com/stephenschoettler/hermes-lcm
+sha: "035fb81425861b78ff566372fe1fabfa31bbf792"
+description: "Stores conversation history in a local SQLite database, compacts older turns into linked summaries, and lets Hermes search and expand the original messages. LCM stores conversation text, tool results, and summaries in an unencrypted local database ($HERMES_HOME/lcm.db). Capture-time redaction is off by default. Compaction sends selected conversation content to the configured auxiliary model. With a remote provider, optional embeddings, assertion extraction, and reranking can send source text, queries, or candidate passages to that provider. Voyage uses a key from the active Hermes profile. Disclosure — stores conversation text, tool results and summaries unencrypted in the profile's local lcm.db (capture-time redaction off by default); compaction sends selected conversation content to the configured auxiliary model, and the optional embeddings, assertion extraction and reranking can send source text, queries or candidate passages to that provider or to Voyage AI using the profile's VOYAGE_API_KEY."
+maintainer: stephenschoettler
+tier: community
+category: memory
+requires_hermes: ">=0.23.6"
+version: "1.0.0-rc.2"
+image: "https://raw.githubusercontent.com/stephenschoettler/hermes-lcm/035fb81425861b78ff566372fe1fabfa31bbf792/docs/media/HXoSBeAaQAADYEA.jpg"
+readme: true
+platforms: [linux]
+known_issues:
+  - >-
+    Hermes LCM and LCM-X share lcm.db and the lcm configuration block.
+    Enable only one per Hermes profile
+capabilities:
+  provides_tools:
+    - lcm_grep
+    - lcm_recall
+    - lcm_query_state
+    - lcm_compute
+    - lcm_compile_evidence
+    - lcm_evidence_pack
+    - lcm_retrieve
+    - lcm_recent
+    - lcm_load_session
+    - lcm_describe
+    - lcm_expand
+    - lcm_expand_query
+    - lcm_status
+    - lcm_inspect
+    - lcm_doctor
+  provides_hooks:
+    - pre_llm_call
+    - post_llm_call
+    - subagent_start
+    - subagent_stop
+  provides_middleware: []
+  requires_env: []

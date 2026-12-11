@@ -83,6 +83,14 @@ class TestRecoverablePoolProviderXaiOAuth:
         result = self.recover("auto", MockClient())
         assert result == "xai-oauth"
 
+    def test_cli_chat_proxy_host_match(self):
+        """cli-chat-proxy.grok.com base URL maps to xai-oauth pool."""
+        class MockClient:
+            base_url = "https://cli-chat-proxy.grok.com/v1/"
+
+        result = self.recover("auto", MockClient())
+        assert result == "xai-oauth"
+
     def test_auto_with_unknown_host_returns_none(self):
         """auto provider with unknown host returns None."""
         class MockClient:

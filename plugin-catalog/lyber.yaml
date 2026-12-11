@@ -1,0 +1,18 @@
+name: lyber
+title: Lyber
+repo: https://github.com/Tektonic-Company/hermes-lyber
+sha: 055884bafa5b167edb4e683915dd8fbb1190fdc0
+description: "Lyber-hosted uncensored and abliterated models through an OpenAI-compatible API. Disclosure — Hermes sends the Lyber API key to api.lyber.ai for model discovery and inference; inference sends conversation messages, images when used, tool definitions and tool results to Lyber and consumes paid subscription or prepaid credit, and auxiliary tasks default to a paid Lyber model. The models are uncensored/abliterated and retention varies by model."
+maintainer: Lyber (ConejoCapital)
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Tektonic-Company/hermes-lyber#readme
+version: "1.0.0"
+readme: true
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - LYBER_API_KEY

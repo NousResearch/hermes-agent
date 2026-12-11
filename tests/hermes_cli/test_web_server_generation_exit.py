@@ -132,11 +132,14 @@ def serving_loop():
     import asyncio
     import threading
 
+    from hermes_cli.web_server_chat import PTY_REGISTRY
+
+    # A serving dashboard's registry takes spawns; an earlier app lifespan in this process left it closed.
+    PTY_REGISTRY.reopen()
     loop = asyncio.new_event_loop()
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
     yield loop
-    from hermes_cli.web_server_chat import PTY_REGISTRY
     asyncio.run_coroutine_threadsafe(PTY_REGISTRY.close_all(), loop).result(30)
     PTY_REGISTRY.reopen()
     loop.call_soon_threadsafe(loop.stop)

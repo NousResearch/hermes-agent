@@ -1,0 +1,25 @@
+name: kratos
+title: Kratos
+repo: https://github.com/jrcruciani/kratos
+sha: 8e136fa2d64b9570b10d062f3dbd07e620eeaa52
+version: "0.1.0"
+maintainer: jrcruciani
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/jrcruciani/kratos#readme
+readme: true
+description: "Minimalist Freehand-style agent harness for frontier models (inspired by arXiv:2612.02442; independent community plugin, not affiliated with Microsoft): replaces heavy presets with a ~200-word descriptive prompt, restricts outgoing tools to Hermes's native terminal (preserving approvals and Docker/SSH/Modal terminal.backend sandboxes), provides an editable on-disk transcript ContextEngine with lossless state.db, and appends a compact per-step token/cache/edit/time meter. Disclosure — when enabled on a profile, rewrites outgoing system prompts and filters tools[] to allowed_tools (default: terminal only); writes per-session editable transcript JSON files (full conversation and tool output, kept until you delete them) and small status sidecars under plugin-data/kratos/; expands image_file references the model adds inside its transcript (any local file path, up to max_image_bytes, default 10 MiB) into base64 image payloads sent to the active LLM provider; and appends a one-line meter to terminal results via transform_tool_result. Executes zero shell commands directly, reads zero credentials, and makes zero external network calls."
+known_issues:
+  - "Built for frontier models on autonomous shell/coding/research tasks; weaker models generally perform better with Hermes's full default harness and toolsets."
+  - "Editing earlier turns inside transcript.json invalidates the provider's KV prompt-cache prefix for that turn; the appended meter reports cache hit percentage so the model can weigh cache reuse vs. pruning."
+  - "When strict_single_tool is enabled, non-shell Hermes tools (skills, memory tools, MCP, delegate_task, clarify) are intentionally hidden from the model; isolate Kratos inside a dedicated Hermes profile rather than enabling it on your daily general assistant profile."
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - post_api_request
+    - transform_tool_result
+  provides_middleware:
+    - llm_request
+  requires_env: []

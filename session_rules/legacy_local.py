@@ -58,7 +58,7 @@ def _owner_login(provider: str, user: str, rule: OwnerRule) -> bool:
 def _login_stamp(value: str, rule: OwnerRule) -> bool:
     """``<provider>:<user>`` for a dashboard sign-in: the label ``hermes serve`` stamped for a login. Any other
     prefix (``telegram:42``, ``uid:501``) names someone else, and a ``nous:`` stamp keeps its own rule
-    (``legacy_account_label``: a Desktop row's account label)."""
+    (``legacy_account_label``: a Desktop or client-app row's account label)."""
     provider, sep, user = value.partition(':')
     return bool(sep and user.strip()) and provider != 'nous' and _owner_login(provider, user, rule)
 
@@ -149,11 +149,13 @@ def legacy_creation_source(row, rule: Optional[OwnerRule]) -> str:
     return 'gui' if client_history_row(row, rule) else LEGACY_CREATION_SOURCES.get(row['source'], row['source'])
 
 
-def legacy_account_label(row):
-    # main's Desktop stamped the signed-in Nous account on its chats. That is a label, not a route or
-    # an authenticated owner, so it does not block adoption of an otherwise unrouted Desktop row.
+def legacy_account_label(row, rule: Optional[OwnerRule] = None) -> bool:
+    # main's Desktop and unrouted client apps (ios, mobile) stamped the signed-in Nous account on
+    # their chats. That is a label, not a route or an authenticated owner, so it does not block
+    # adoption or history control of an otherwise unrouted row.
     user_id = row.get('user_id')
-    return row['source'] == 'desktop' and isinstance(user_id, str) and user_id.startswith('nous:')
+    return ((row.get('source') == 'desktop' or client_history_row(row, rule))
+            and isinstance(user_id, str) and user_id.startswith('nous:'))
 
 
 def login_owned_by(row, subject, rule: Optional[OwnerRule]) -> bool:
@@ -167,7 +169,10 @@ def login_owned_by(row, subject, rule: Optional[OwnerRule]) -> bool:
     user_id = row.get('user_id')
     if not isinstance(user_id, str) or not subject:
         return False
-    return same_owner(user_id, subject, rule)
+    return same_owner(user_id, subject, rule) or (
+        # A ``gui`` row a dashboard socket created names its Nous sign-in (#148004): the host owner's.
+        rule is not None and subject == rule.host_subject and row.get('source') == 'gui'
+        and 'nous' in rule.login_providers and user_id.startswith('nous:') and bool(user_id[5:].strip()))
 
 
 def validate_legacy_row(own_profile, row, *, subject=None, rule: Optional[OwnerRule] = None):
@@ -179,6 +184,6 @@ def validate_legacy_row(own_profile, row, *, subject=None, rule: Optional[OwnerR
     user_id = row.get('user_id')
     if (not legacy_history_row(row, rule)
             or any(row.get(k) for k in ('session_key', 'chat_id', 'origin_json'))
-            or (user_id and not legacy_account_label(row) and not login_owned_by(row, subject, rule))
+            or (user_id and not legacy_account_label(row, rule) and not login_owned_by(row, subject, rule))
             or row.get('profile_name') not in (None, '', own_profile or 'default')):
         raise AuthorityRefusal('not_found')

@@ -4,6 +4,7 @@ import re
 from io import StringIO
 import subprocess
 import tempfile
+from types import SimpleNamespace
 
 import pytest
 
@@ -220,7 +221,7 @@ def test_docker_exec_starts_at_root_before_session_workdir_recovery(monkeypatch)
     commands = []
     monkeypatch.setattr(
         docker_env, "_popen_bash",
-        lambda cmd, stdin_data=None, **kw: commands.append(cmd) or object(),
+        lambda cmd, stdin_data=None, **kw: commands.append(cmd) or SimpleNamespace(),
     )
 
     env._run_bash("pwd")
@@ -241,7 +242,7 @@ def test_runtime_exec_tracks_scope_and_clears_missing_value(monkeypatch):
     monkeypatch.setattr(
         docker_env,
         "_popen_bash",
-        lambda cmd, stdin_data=None, **kw: calls.append((cmd, stdin_data, kw)) or object(),
+        lambda cmd, stdin_data=None, **kw: calls.append((cmd, stdin_data, kw)) or SimpleNamespace(),
     )
     ss.set_multiplex_active(True)
     token = ss.set_secret_scope({"SERVICE_TOKEN": "token-for-profile-a"})
@@ -959,6 +960,8 @@ def _mock_subprocess_run_with_reuse(monkeypatch, ps_state: str | None,
                 return subprocess.CompletedProcess(cmd, 0, stdout="reused-cid\n", stderr="")
             if sub == "run":
                 return subprocess.CompletedProcess(cmd, 0, stdout="fresh-cid\n", stderr="")
+            if sub == "inspect" and "{{json .Mounts}}" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
@@ -1072,6 +1075,8 @@ def test_reuse_probe_format_is_podman_compatible(monkeypatch):
                 return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
             if sub == "run":
                 return subprocess.CompletedProcess(cmd, 0, stdout="fresh-cid\n", stderr="")
+            if sub == "inspect" and "{{json .Mounts}}" in cmd:
+                return subprocess.CompletedProcess(cmd, 0, stdout="[]\n", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(docker_env.subprocess, "run", _run)
@@ -1882,7 +1887,7 @@ def test_forwarded_secret_values_never_in_argv(monkeypatch):
     monkeypatch.setattr(
         docker_env,
         "_popen_bash",
-        lambda cmd, stdin_data=None, **kw: calls.append((cmd, kw)) or object(),
+        lambda cmd, stdin_data=None, **kw: calls.append((cmd, kw)) or SimpleNamespace(),
     )
     env._init_env_args = init_args
     env._init_env_values = dict(env._init_env_values)

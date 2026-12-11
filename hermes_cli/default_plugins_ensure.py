@@ -254,14 +254,17 @@ def _check_ensure_fast_path(
     entries: list,
     pending_before: list[str],
     t0: float,
+    live_sig: Optional[str] = None,
 ) -> Optional[tuple[int, dict]]:
-    """Return a settled/owed response immediately when no install or record write is needed."""
+    """Return a settled/owed response immediately when no install or record write is needed (a settled
+    answer adds this home's catalog-copy signature to the settled record)."""
     from hermes_cli import default_plugins as _dp
 
     if pending_before or unreadable_homes:
         return None
     if homes is None:
         if _dp._is_settled_for(root, entries) and _dp._all_recorded(allowed_homes, entries):
+            _dp._note_home_settled(root, entries, live_sig)
             return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
         return None
     if allowed_homes and _dp._live_catalog_unreachable():
@@ -371,8 +374,10 @@ def ensure_defaults(
     foreground pass); platform defaults (:func:`hermes_cli.default_plugins.start_waits_for`) are left to the
     installer child, which installs them after the rest while the service starts.
 
-    Checks local state and fresh on-disk cache first (zero network). Whenever the catalog cache is
-    missing/expired or defaults are pending, launches one detached child (:func:`_launch_ensure_child`)
+    Checks local state and fresh on-disk cache first (zero network). A cache past its TTL but within
+    ``LIVE_CATALOG_MAX_STALE_SECONDS`` whose default set is already settled answers ``nothing-pending`` at
+    once and is refreshed by a background pass (:func:`hermes_cli.default_plugins.refresh_in_background`).
+    Whenever the catalog cache is otherwise missing/expired or defaults are pending, launches one detached child (:func:`_launch_ensure_child`)
     so ``timeout`` bounds the entire foreground wait (catalog HTTP fetch + installs) while the child
     survives a deadline and finishes cleanly in the background.
 
@@ -407,11 +412,24 @@ def ensure_defaults(
 
     # Local-only cache check (ZERO network): missing/expired cache delegates discovery to the child
     # so slow catalog HTTP fetches are strictly bounded by --timeout.
+    live_sig = _dp._live_cache_signature() if allowed_homes else None  # taken before the parse it settles
     cached_entries = _dp._cached_default_entries() if allowed_homes else []
+    # Past the TTL but settled for the stale copy's default set: answer from it and refresh in the
+    # background, so a start never waits on the catalog download + parse (only on a pending default).
+    if (cached_entries is None and homes is None and not unreadable_homes
+            and _dp._settled_on_stale_cache(root, allowed_homes)):
+        try:
+            refreshing = _dp.refresh_in_background()
+        except OSError as exc:  # owed, not settled: the next start retries the refresh
+            emit(f"default plugins ensure failed: could not start the catalog refresh: {exc}")
+            return ENSURE_EXIT_OWED, _ensure_payload("owed", [], [], [str(exc)], t0)
+        if refreshing:
+            emit("default plugins: the plugin catalog cache is past its TTL; refreshing it in the background")
+        return ENSURE_EXIT_OK, _ensure_payload("nothing-pending", [], [], [], t0)
     pending_before: Optional[list[str]] = None
     if cached_entries is not None:
         pending_before = _dp._pending_names(allowed_homes, cached_entries)
-        fast = _check_ensure_fast_path(homes, allowed_homes, unreadable_homes, root, cached_entries, pending_before, t0)
+        fast = _check_ensure_fast_path(homes, allowed_homes, unreadable_homes, root, cached_entries, pending_before, t0, live_sig)
         if fast is not None:
             return fast
         if not pending_before:

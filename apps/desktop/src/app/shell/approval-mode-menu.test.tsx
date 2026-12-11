@@ -11,11 +11,27 @@ import { group, split } from '@/components/pane-shell/tree/model'
 import { $activeTreeGroup, $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { $approvalModes } from '@/store/approval-mode'
+import type * as Gateway from '@/store/gateway'
 import { $focusedTreePaneId } from '@/store/session-focus'
 import { providePortalPresentation } from '@/store/shell-presentation'
 import { stubMenuDomApis, stubResizeObserver } from '@/test/jsdom'
 
 import { useApprovalModeStatusbarItem } from './approval-mode-menu'
+
+type Requester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
+
+// The chip dials its owner's gateway itself; each harness render names the requester that answers.
+const gatewayAnswer = vi.hoisted(() => ({ current: null as null | Requester }))
+
+vi.mock('@/store/gateway', async importOriginal => ({
+  ...(await importOriginal<typeof Gateway>()),
+  requestGatewayForAgent: (
+    _connectionId: null | string,
+    _profile: string,
+    method: string,
+    params?: Record<string, unknown>
+  ) => gatewayAnswer.current!(method, params)
+}))
 
 beforeAll(() => {
   stubResizeObserver()
@@ -34,9 +50,10 @@ function Harness({
 }: {
   gatewayState?: string
   profile?: string
-  requestGateway: (method: string, params?: Record<string, unknown>) => Promise<unknown>
+  requestGateway: Requester
 }) {
-  const item = useApprovalModeStatusbarItem(profile, requestGateway, gatewayState)
+  gatewayAnswer.current = requestGateway
+  const item = useApprovalModeStatusbarItem({ connectionId: 'local', profile }, gatewayState)
 
   return (
     <MemoryRouter>
@@ -217,7 +234,7 @@ describe('approval mode Off on the redesign status bar', () => {
     providePortalPresentation(atom(true))
 
     const chipFor = async (mode: 'manual' | 'off' | 'smart') => {
-      act(() => $approvalModes.set({ default: mode }))
+      act(() => $approvalModes.set({ 'local::default': mode }))
       const view = render(<Harness requestGateway={vi.fn(async () => ({ value: mode }))} />)
       const button = await waitFor(() => screen.getByRole('button', { name: new RegExp(`^${mode}$`, 'i') }))
       // The bar puts each item's element straight into its chip box.

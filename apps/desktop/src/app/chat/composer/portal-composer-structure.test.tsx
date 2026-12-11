@@ -107,7 +107,7 @@ describe('portal composer card structure (HADESK-378)', () => {
 
   it('renders the amber `Approvals off` chip outside the card in Simple mode', async () => {
     setInterfaceMode('simple')
-    $approvalModes.set({ default: 'off' })
+    $approvalModes.set({ 'local::default': 'off' })
 
     const { container } = renderPortal()
     const card = container.querySelector<HTMLElement>("[data-slot='composer-surface']")
@@ -129,7 +129,7 @@ describe('portal composer card structure (HADESK-378)', () => {
 
   it('renders nothing under the card in Simple mode while approvals are on', () => {
     setInterfaceMode('simple')
-    $approvalModes.set({ default: 'smart' })
+    $approvalModes.set({ 'local::default': 'smart' })
 
     const { container } = renderPortal()
 

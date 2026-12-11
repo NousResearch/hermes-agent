@@ -2,13 +2,12 @@ import { useStore } from '@nanostores/react'
 import type { ReadableAtom } from 'nanostores'
 
 import { useI18n } from '@/i18n'
-import { $approvalModes } from '@/store/approval-mode'
+import { $approvalModes, approvalModeIn } from '@/store/approval-mode'
 import { $hudMode } from '@/store/hud'
 import { $interfaceMode } from '@/store/interface-mode'
-import { $activeGatewayProfile } from '@/store/profile'
 
 import type { ConversationStatus } from '../hooks/use-voice-conversation'
-import { ComposerApprovalPill } from '../workspace-controls'
+import { ComposerApprovalPill, useComposerApprovalOwner } from '../workspace-controls'
 
 import { PortalVoiceGlow } from './portal-voice-strip'
 
@@ -53,15 +52,13 @@ export function PortalComposerBelowCard({
   const { t } = useI18n()
   const advanced = useStore($interfaceMode) === 'advanced'
   const hudMode = useStore($hudMode)
-  const modes = useStore($approvalModes)
-  const activeProfile = useStore($activeGatewayProfile)
+  const approvalMode = approvalModeIn(useStore($approvalModes), useComposerApprovalOwner(profile))
 
   if (!portal || guidedChat) {
     return null
   }
 
-  const targetProfile = (profile || activeProfile || 'default').trim() || 'default'
-  const approvalsOff = !advanced && !hudMode && (modes[targetProfile] ?? 'smart') === 'off'
+  const approvalsOff = !advanced && !hudMode && approvalMode === 'off'
   const approvalCopy = t.shell.approvalMode
   const approvalsOffLabel = `${t.shell.statusbar.toggleApprovalMode} ${approvalCopy.off.toLowerCase()}`
   return (

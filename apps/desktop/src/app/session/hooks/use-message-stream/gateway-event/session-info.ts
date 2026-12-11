@@ -3,10 +3,11 @@ import { mergeUsage, usageFromTick } from '@hermes/shared'
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
-import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
+import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
+import { activeGatewayConnectionId } from '@/store/gateway'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
@@ -494,13 +495,16 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     const { hasStatePatch, holdModel, invalidateModelOptions, staleRevision, statePatch } =
       resolveSessionInfoModelPatch(ctx, knownState)
 
-    // Config is profile-scoped, but session.info also arrives for background
-    // sessions. Only an active-session event from the currently active
-    // gateway may reconcile the foreground cache. Requiring the renderer's
-    // source tag prevents an event queued before a profile swap from being
-    // attributed to the newly active profile.
+    // Config belongs to one agent (connection, profile), and session.info also
+    // arrives for background sessions. Only an active-session event from the
+    // currently active gateway may reconcile, under the agent it names.
+    // Requiring the renderer's source tag prevents an event queued before a
+    // profile swap from being attributed to the newly active agent.
     if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
-      reconcileApprovalModeForProfile(event.profile, payload.approval_mode)
+      reconcileApprovalModeForOwner(
+        { connectionId: event.connectionId ?? activeGatewayConnectionId(), profile: event.profile },
+        payload.approval_mode
+      )
     }
 
     if (apply) {

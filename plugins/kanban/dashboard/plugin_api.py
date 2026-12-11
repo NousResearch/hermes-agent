@@ -48,6 +48,11 @@ _BOARD_Q = Query(None, description="Kanban board slug (omit for current)")
 
 # --- Attribution ------------------------------------------------------------
 
+#: Login providers whose Session is a shared credential rather than a person
+#: (``plugins/dashboard_auth/session_token``: ``HERMES_DASHBOARD_SESSION_TOKEN``).
+_NON_PERSON_LOGIN_PROVIDERS = frozenset({"session-token"})
+
+
 def _dashboard_author(request: Request, client_author: Optional[str] = None) -> str:
     """Author for a write made through the dashboard API.
 
@@ -60,10 +65,12 @@ def _dashboard_author(request: Request, client_author: Optional[str] = None) -> 
     ``author``. Loopback mode (``auth_required`` False) has no interactive
     identity: there the client-supplied name is kept as today, and a write that
     names nobody is the person signed in to the machine hosting the board, so a
-    human's note never reads as an app label such as ``dashboard``.
+    human's note never reads as an app label such as ``dashboard``. The deployment
+    session token's ``Session`` names a shared credential, not a person, so a caller
+    on it is treated like loopback.
     """
     session = getattr(request.state, "session", None)
-    if session is not None:
+    if session is not None and getattr(session, "provider", "") not in _NON_PERSON_LOGIN_PROVIDERS:
         for attr in ("display_name", "email", "user_id"):
             value = str(getattr(session, attr, "") or "").strip()
             if value:

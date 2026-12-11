@@ -506,6 +506,23 @@ def test_comment_author_is_verified_login_not_client_claim(kanban_home_env):
     assert comments[0]["author"] == "Mani"
 
 
+def test_deployment_token_session_keeps_the_client_name(kanban_home_env):
+    """The deployment session token is a shared credential, not a person: a caller on it
+    (Desktop's "Session token" connection, a script) keeps the name it sends, and a write
+    naming nobody falls to the host account, never the token's provider label."""
+    import getpass
+    from hermes_cli.dashboard_auth.base import Session
+    client = _client_with_session(Session(
+        user_id="deployment-token", email="", display_name="Deployment session token",
+        org_id="", provider="session-token", expires_at=0, access_token="t", refresh_token=""))
+    t = client.post("/api/plugins/kanban/tasks", json={"title": "x"}).json()["task"]
+    assert t["created_by"] == getpass.getuser()
+    client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "a", "author": "alice"})
+    client.post(f"/api/plugins/kanban/tasks/{t['id']}/comments", json={"body": "b"})
+    comments = client.get(f"/api/plugins/kanban/tasks/{t['id']}").json()["comments"]
+    assert [c["author"] for c in comments] == ["alice", getpass.getuser()]
+
+
 def test_unnamed_loopback_comment_is_the_host_user_not_an_app_label(client):
     """A loopback client that names nobody (the desktop app, the dashboard bundle) gets the
     person signed in to the host, so a human's note never reads as ``dashboard``/``desktop``."""

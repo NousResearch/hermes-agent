@@ -463,14 +463,38 @@ async function copyHolds(sourceDir: string, target: string, skip: ReadonlySet<st
     return false
   }
 
-  // Links are listed, not followed: their targets are the checkout's business, as the copy keeps them.
   for (const [rel, [kind]] of listing) {
-    if (kind === 'file' && !(await sameBytes(path.join(sourceDir, rel), path.join(target, rel)))) {
+    if (!(await sameEntry(kind, path.join(sourceDir, rel), path.join(target, rel)))) {
       return false
     }
   }
 
   return true
+}
+
+/** A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve to
+ *  the same place, or to files with the same bytes: the copy may keep a link verbatim or resolved, and a
+ *  checkout that repoints `plugin.js` at another build must still be re-copied (the gateway's `_same_entry`). */
+async function sameEntry(kind: TreeEntry[0], source: string, copy: string): Promise<boolean> {
+  if (kind === 'file') {
+    return sameBytes(source, copy)
+  }
+
+  const [sourceReal, copyReal] = await Promise.all([
+    fs.promises.realpath(source).catch(() => null),
+    fs.promises.realpath(copy).catch(() => null)
+  ])
+
+  if (sourceReal !== null && sourceReal === copyReal) {
+    return true
+  }
+
+  const [sourceStat, copyStat] = await Promise.all([
+    fs.promises.stat(source).catch(() => null),
+    fs.promises.stat(copy).catch(() => null)
+  ])
+
+  return sourceStat?.isFile() && copyStat?.isFile() ? sameBytes(source, copy) : false
 }
 
 /** Whether the copy at `target` stays: the same source, link mode and version as `marker`, holding the

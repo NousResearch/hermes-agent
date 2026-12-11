@@ -288,8 +288,16 @@ def _copy_holds(source_dir: Path, target: Path, skip: tuple[str, ...]) -> bool:
     listing = _tree_listing(source_dir, skip)
     if listing is None or listing != _tree_listing(target, skip):
         return False
-    # Links are listed, not followed: their targets are the checkout's business, as the copy keeps them.
-    return all(entry.kind != "file" or _same_bytes(source_dir / rel, target / rel) for rel, entry in listing.items())
+    return all(_same_entry(entry.kind, source_dir / rel, target / rel) for rel, entry in listing.items())
+
+
+def _same_entry(kind: str, source: Path, copy: Path) -> bool:
+    """A file holds the same bytes. A link (only a linked dev checkout publishes one) holds when both resolve
+    to the same place, or to files with the same bytes: the copy may keep a link verbatim or resolved, and a
+    checkout that repoints ``plugin.js`` at another build must still be re-copied."""
+    if kind == "link" and os.path.realpath(source) == os.path.realpath(copy):
+        return True
+    return (kind == "file" or (source.is_file() and copy.is_file())) and _same_bytes(source, copy)
 
 
 def _keep_current_copy(target: Path, existing: dict, marker: dict, skip: tuple[str, ...]) -> bool:

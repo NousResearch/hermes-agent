@@ -754,6 +754,29 @@ describe('desktop tree publication', () => {
   )
 
   it.skipIf(process.platform === 'win32')(
+    'a linked checkout that repoints plugin.js at another build is re-copied',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const checkout = path.join(home, 'src', 'media')
+      write(path.join(checkout, 'builds', 'a.js'), 'export default "a"')
+      write(path.join(checkout, 'builds', 'b.js'), 'export default "b"')
+      fs.mkdirSync(path.join(checkout, 'desktop'), { recursive: true })
+      fs.symlinkSync('../builds/a.js', path.join(checkout, 'desktop', 'plugin.js'))
+      fs.mkdirSync(path.join(home, 'plugins'), { recursive: true })
+      fs.symlinkSync(checkout, path.join(home, 'plugins', 'media'))
+      await reconcileUnifiedDesktopHalves(home, appRoot)
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+
+      fs.rmSync(path.join(checkout, 'desktop', 'plugin.js'))
+      fs.symlinkSync('../builds/b.js', path.join(checkout, 'desktop', 'plugin.js'))
+
+      expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([path.join(appRoot, 'media')])
+      expect(fs.readFileSync(path.join(appRoot, 'media', 'plugin.js'), 'utf8')).toBe('export default "b"')
+    }
+  )
+
+  it.skipIf(process.platform === 'win32')(
     'names each refused package and its reason beside the halves it did publish',
     async () => {
       // The install dialog reads this to report a refused desktop half as failed, not installed.

@@ -1975,11 +1975,11 @@ class GatewayShutdownMixin(GatewaySessionEndMixin, GatewayHomeShutdownNoticeMixi
         _cron_live = self._active_cron_job_count()
         _api_live = ctx.api_live
         _api_worker_live = self._active_api_worker_count()
-        _deferred_live = ctx.deferred_count() + managed_turn_count(self)  # + authority turns/mutations
+        _deferred_live = ctx.deferred_count() + managed_turn_count(self) + GatewayRunner._delegation_ledger_ops_live(_exec_quiesce_budget)  # + authority turns/mutations, ledger writes
         if _cron_live or _api_live or _api_worker_live or _deferred_live:
             logger.warning(
                 "Shutdown phase: %d cron job(s) / %d API-server run(s) / %d API-server worker(s) / "
-                "%d deferred/authority worker(s) still running after the executor quiesce — skipping the SessionDB "
+                "%d deferred/authority/ledger worker(s) still running after the executor quiesce — skipping the SessionDB "
                 "close/checkpoint, leaving state.db open for the live writer (#102198, #116535)",
                 _cron_live, _api_live, _api_worker_live, _deferred_live,
             )

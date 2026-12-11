@@ -4,6 +4,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import { installTitlebarBandProperty } from '@/app/shell/use-touch-titlebar'
 import type { HermesConnection } from '@/global'
 import { $connection } from '@/store/session'
+import { $shellChoice } from '@/store/shell-variant'
 
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './dropdown-menu'
 
@@ -25,6 +26,7 @@ afterEach(() => {
   cleanup()
   vi.restoreAllMocks()
   $connection.set(null)
+  $shellChoice.set(null)
 })
 
 /** jsdom has no layout: give the viewport, the kebab trigger and the tall agent menu real boxes so
@@ -87,7 +89,7 @@ describe('menus keep clear of the window controls (HADESK-636)', () => {
     uninstall()
   })
 
-  it('stops below the redesign\'s self-drawn Windows/Linux buttons, which span the 48px chat bar', async () => {
+  it("stops below the redesign's self-drawn Windows/Linux buttons, which span the 48px chat bar", async () => {
     stageGeometry()
     $connection.set({
       customWindowControls: true,
@@ -105,9 +107,25 @@ describe('menus keep clear of the window controls (HADESK-636)', () => {
     uninstall()
   })
 
+  it('leaves the classic shell on the plain 8px edge, as on main', async () => {
+    stageGeometry()
+    $shellChoice.set(false)
+    $connection.set({ ...MAC_CHROME, nativeOverlayWidth: 0 } as unknown as HermesConnection)
+    const uninstall = installTitlebarBandProperty()
+
+    const menu = renderOpenMenu()
+
+    await waitFor(() => expect(menu.side()).toBe('top'))
+    await waitFor(() => expect(menu.availableHeight()).toBe(TRIGGER.top - 4 - 8))
+    uninstall()
+  })
+
   it('keeps the plain 8px edge in fullscreen and on the browser host, where no window controls sit', async () => {
     stageGeometry()
-    $connection.set({ nativeChrome: { end: 0, start: 0, top: 0 }, nativeOverlayWidth: 0 } as unknown as HermesConnection)
+    $connection.set({
+      nativeChrome: { end: 0, start: 0, top: 0 },
+      nativeOverlayWidth: 0
+    } as unknown as HermesConnection)
     const uninstall = installTitlebarBandProperty()
 
     const menu = renderOpenMenu()

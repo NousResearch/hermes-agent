@@ -78,13 +78,15 @@ function drawsCustomWindowControls(connection: HermesConnection | null): boolean
   )
 }
 
-/** The bottom of the window controls (see windowControlsBottom), for floating menus to clear. */
+/** The bottom of the window controls (see windowControlsBottom), for floating menus to clear. Only
+ *  the redesign clears them: classic keeps main's plain 8px menu edge. */
 const $windowControlsBottom = computed([$connection, $portalShell], (connection, portal) =>
-  windowControlsBottom({
-    customControls: drawsCustomWindowControls(connection),
-    nativeTop: connection?.nativeChrome?.top ?? 0,
-    portal
-  })
+  portal
+    ? windowControlsBottom({
+        customControls: drawsCustomWindowControls(connection),
+        nativeTop: connection?.nativeChrome?.top ?? 0
+      })
+    : 0
 )
 
 /** Publishes the band on <html> as `--titlebar-band-height` and the redesign's leading cluster start

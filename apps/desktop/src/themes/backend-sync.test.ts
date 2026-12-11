@@ -9,7 +9,8 @@ import {
   $backendThemes,
   $pendingSkinApply,
   __resetBackendSkinSync,
-  ingestBackendSkin
+  ingestBackendSkin,
+  publishConnectionPalettes
 } from './backend-sync'
 
 const skin = (name: string) => ({
@@ -258,17 +259,19 @@ describe('ingestBackendSkin', () => {
     )
   })
 
-  it("keeps a cached palette through a relaunch where another connection's ready lands first", async () => {
-    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default' })
-    const cached = $backendThemes.get().neon?.colors
+  it('repaints a same-named skin with the palette of the connection that becomes active', () => {
+    const white = { name: 'neon', colors: { background: '#ffffff', ui_accent: '#00ff00', banner_text: '#000000' } }
 
-    vi.resetModules()
-    const fresh = await import('./backend-sync')
-    fresh.ingestBackendSkin(
-      { name: 'neon', colors: { background: '#ffffff', ui_accent: '#00ff00', banner_text: '#000000' } },
-      { apply: false, profile: 'default', activeConnection: false }
-    )
+    ingestBackendSkin(skin('neon'), { apply: false, profile: 'default', connectionId: 'local' })
+    const local = $backendThemes.get().neon?.colors
+    ingestBackendSkin(white, { apply: false, profile: 'default', activeConnection: false, connectionId: 'mini' })
+    expect($backendThemes.get().neon?.colors).toEqual(local)
 
-    expect(fresh.$backendThemes.get().neon?.colors).toEqual(cached)
+    // Switching reuses the open socket: no fresh gateway.ready arrives from either side.
+    publishConnectionPalettes('mini')
+    expect($backendThemes.get().neon?.colors.background).toBe('#ffffff')
+
+    publishConnectionPalettes('local')
+    expect($backendThemes.get().neon?.colors).toEqual(local)
   })
 })

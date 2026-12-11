@@ -96,10 +96,16 @@ const lastSyncedByProfile = new Map<string, { applied: boolean; name: string }>(
 // replaces the shared entries only when that profile becomes the active one.
 const skinsByProfile = new Map<string, Map<string, HermesSkin>>()
 
+// Each gateway connection's own palette for every custom skin name it reported, so the connection
+// that becomes active repaints with its own colours: a socket that stays open across a switch
+// sends no fresh `gateway.ready`, and the name-keyed store may hold another connection's palette.
+const palettesByConnection = new Map<string, Map<string, DesktopTheme>>()
+
 /** Test-only: reset the module's apply guard + registry between cases. */
 export function __resetBackendSkinSync(): void {
   lastSyncedByProfile.clear()
   skinsByProfile.clear()
+  palettesByConnection.clear()
   $backendThemes.set({})
   $backendProfileSkins.set({})
   $pendingSkinApply.set(null)
@@ -117,6 +123,9 @@ export interface IngestBackendSkinOptions {
   /** Belongs to a profile of the active connection other than the one on screen: kept for that
    *  profile and published into the name-keyed stores when it becomes active (default false). */
   background?: boolean
+  /** The reporting gateway connection: its palette is kept for it and republished by
+   *  `publishConnectionPalettes` when that connection becomes the active one. */
+  connectionId?: null | string
 }
 
 const cssKeyOf = (name: string) => (name === 'default' ? DEFAULT_SKIN_NAME : name)
@@ -188,7 +197,8 @@ function publishSkin(name: string, theme: DesktopTheme | null, customCSS: string
 /** Another connection's converted theme without its stylesheet, or nothing once the name is
  *  registered: the name-keyed store (and its localStorage cache) holds one palette per skin name,
  *  and only the active connection may replace it. Another gateway's same-named `neon.yaml` still
- *  makes `neon` listable while no one else holds it, but never repaints the active profile's. */
+ *  makes `neon` listable while no one else holds it, but never repaints the active profile's; it takes
+ *  the name when its own connection becomes the active one (`publishConnectionPalettes`). */
 function paletteOnly(name: string, theme: DesktopTheme | null): DesktopTheme | null {
   if (!theme || name in $backendThemes.get()) {
     return null
@@ -236,6 +246,21 @@ function publishProfileSkins(profile: string): void {
 
 $activeGatewayProfile.listen(publishProfileSkins)
 
+/** `connectionId` became the active connection: the palettes it reported take their names back. */
+export function publishConnectionPalettes(connectionId: null | string): void {
+  for (const [name, theme] of palettesByConnection.get(connectionId?.trim() ?? '') ?? []) {
+    publishSkin(name, theme, undefined, false)
+  }
+}
+
+function rememberConnectionPalette(connectionId: null | string | undefined, name: string, theme: DesktopTheme) {
+  const key = connectionId?.trim()
+
+  if (key) {
+    palettesByConnection.set(key, (palettesByConnection.get(key) ?? new Map()).set(name, theme))
+  }
+}
+
 /**
  * Fold a resolved skin into the desktop. `apply: false` (connect-time seed) only
  * records the baseline; `apply: true` (runtime change / poll) repaints on a name
@@ -263,6 +288,10 @@ export function ingestBackendSkin(skin: HermesSkin | undefined | null, options: 
   }
 
   if (!background) {
+    if (theme) {
+      rememberConnectionPalette(options.connectionId, name, theme)
+    }
+
     publishSkin(name, activeConnection ? theme : paletteOnly(name, theme), skin?.customCSS, activeConnection)
   }
 

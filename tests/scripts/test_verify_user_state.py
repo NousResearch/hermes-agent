@@ -20,6 +20,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -931,3 +932,41 @@ def test_multiple_rotated_good_backups_and_sidecar_render_with_distinct_reasons(
     for rel in expected_rotated:
         assert f"tolerated (config backup rotation) {rel}" in rendered
     assert "tolerated (sidecar or lock) cron/executions.db-wal" in rendered
+
+
+def test_snapshot_waits_for_an_in_flight_default_plugin_install(tmp_path):
+    """The product's automatic install writes a timestamped config backup while its
+    marker exists; a snapshot taken mid-write recorded a file the install then
+    finished, and the verify called that MODIFIED."""
+    home = _home(tmp_path)
+    backups = home / "profiles" / "work" / "backups" / "config"
+    backups.mkdir(parents=True)
+    cache = home / "profiles" / "work" / "cache"
+    cache.mkdir()
+    marker = cache / "default-plugins.installing-demo-connector"
+    marker.write_text("", encoding="utf-8")
+    backup = backups / "config.yaml.good.20261211-104327"
+    backup.write_text("timezone: ", encoding="utf-8")
+
+    def finish_install():
+        backup.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+        marker.unlink()
+
+    writer = threading.Timer(1.0, finish_install)
+    writer.start()
+    try:
+        snap = tmp_path / "snap.json"
+        first = _run(["snapshot", "--home", str(home), "--out", str(snap)])
+    finally:
+        writer.join()
+    assert first.returncode == 0, first.stderr
+    ok = _run(["verify", "--home", str(home), "--snapshot", str(snap)])
+    assert ok.returncode == 0, ok.stderr
+
+
+def test_an_install_that_never_finishes_is_named_not_snapshotted(tmp_path):
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    stale = home / "cache" / "left-core.installing-demo"
+    stale.write_text("", encoding="utf-8")
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(stale)]

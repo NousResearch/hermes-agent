@@ -624,6 +624,7 @@ jobs:
       # The step holds the production R2 writer, so it runs only where the save
       # may: never on a runner building an unreviewed commit or channel claim.
       - name: Restore verified payload signatures from R2
+        id: r2-signatures
         if: ${{ inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
         shell: bash
         env:
@@ -640,7 +641,11 @@ jobs:
           python -m scripts.releases.signature_cache restore \
             --target "${{ matrix.target.label }}" \
             --dir "$GITHUB_WORKSPACE/.cache/electron-builder-payload-signatures" \
-            --best-effort
+            --best-effort | tee "$RUNNER_TEMP/signature-restore.log"
+          # L1 within 512 MiB of R2: R2 fills the gap in seconds, so re-saving the whole ~2 GB
+          # L1 entry (100 s on arm64) every release buys nothing.
+          stale="$(sed -nE 's/.* downloaded \(([0-9]+)(\.[0-9]+)? MiB\).*/\1/p' "$RUNNER_TEMP/signature-restore.log" | tail -1)"
+          if [ -n "$stale" ] && [ "$stale" -lt 512 ]; then echo "l1-fresh=true" >> "$GITHUB_OUTPUT"; fi
 
       # Downloadable artifacts (commit builds, candidates, published tags,
       # channels) must be Authenticode-signed. Without the Azure Trusted
@@ -738,7 +743,7 @@ jobs:
       # Commit/channel/disposable jobs never write to the shared signature caches.
       # L1 saves only when this build added new entries; L2 uploads only the delta.
       - name: Save verified payload signatures
-        if: ${{ success() && inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && hashFiles('.cache/electron-builder-payload-signatures/**') != '' && steps.payload-signatures.outputs.cache-matched-key != format('payload-signatures-v1-{0}-{1}', matrix.target.label, hashFiles('.cache/electron-builder-payload-signatures/**')) }}
+        if: ${{ success() && steps.r2-signatures.outputs.l1-fresh != 'true' && inputs.skip-signed != true && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && hashFiles('.cache/electron-builder-payload-signatures/**') != '' && steps.payload-signatures.outputs.cache-matched-key != format('payload-signatures-v1-{0}-{1}', matrix.target.label, hashFiles('.cache/electron-builder-payload-signatures/**')) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.cache/electron-builder-payload-signatures

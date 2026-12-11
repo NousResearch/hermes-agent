@@ -13,6 +13,7 @@ import {
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import { isLiveEngineMode, type LiveEngineMode } from '@/lib/voice-live'
+import type { VoiceToolActivity } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
@@ -218,12 +219,16 @@ export function useComposerVoice({
   const seedLiveHistory = () => chatLiveHistory($messages.get())
 
   /** The tool Hermes is running right now, for quiet progress in the voice. */
-  const activeToolLabel = () => {
+  const activeTool = (): null | VoiceToolActivity => {
     const last = $messages.get().findLast(m => m.role === 'assistant' && !m.hidden)
     const running = last?.parts.findLast(part => part.type === 'tool-call' && part.result === undefined)
 
-    return running && running.type === 'tool-call' ? running.toolName : null
+    return running && running.type === 'tool-call'
+      ? { args: running.args as Record<string, unknown> | undefined, name: running.toolName }
+      : null
   }
+
+  const activeToolLabel = () => activeTool()?.name ?? null
 
   const wakePausedRef = useRef(false)
   // Resolves once the in-flight wake.pause round-trip completes (mic released by
@@ -257,7 +262,7 @@ export function useComposerVoice({
   })
 
   const liveConversation = useVoiceLiveConversation({
-    activeToolLabel,
+    activeTool,
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,

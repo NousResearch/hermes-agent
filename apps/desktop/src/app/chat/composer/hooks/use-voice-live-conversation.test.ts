@@ -20,7 +20,11 @@ const transport = vi.hoisted(() => ({
   failure: null as unknown,
   geminiHandlers: [] as VoiceLiveHandlers[],
   handlers: [] as VoiceLiveHandlers[],
-  sessions: [] as { speak: ReturnType<typeof vi.fn>; think: ReturnType<typeof vi.fn> }[]
+  sessions: [] as {
+    instruct: ReturnType<typeof vi.fn>
+    speak: ReturnType<typeof vi.fn>
+    think: ReturnType<typeof vi.fn>
+  }[]
 }))
 
 vi.mock('@/lib/voice-live', async importOriginal => {
@@ -469,5 +473,72 @@ describe('Live engine work outlives the call', () => {
     expect(session.speak).toHaveBeenCalledWith('d1', 'Lisbon is 14 degrees and clear.')
     expect(session.think).not.toHaveBeenCalledWith('d1', expect.stringContaining('without a spoken result'))
     vi.useRealTimers()
+  })
+})
+
+describe('Live voice while Hermes works', () => {
+  beforeEach(() => {
+    resetToasts()
+    transport.sessions.length = 0
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    cleanup()
+    vi.useRealTimers()
+  })
+
+  interface Turn {
+    reply: null | { id: string; pending: boolean; text: string }
+    tool: null | { args?: Record<string, unknown>; name: string }
+  }
+
+  /** A GPT-Live call with one delegation running ("busy"), driven through its handlers. */
+  async function delegating(turn: Turn) {
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        activeTool: () => turn.tool,
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onSubmit: vi.fn(),
+        pendingResponse: () => turn.reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    act(() => {
+      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'top Hacker News stories' }])
+    })
+    hook.rerender({ busy: true })
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+    return { handlers, hook, session, wait }
+  }
+
+  it('gives the voice a human status note per tool step, after its own acknowledgement window', async () => {
+    const turn: Turn = { reply: null, tool: { args: { query: 'Hacker News top stories' }, name: 'web_search' } }
+    const { session, wait } = await delegating(turn)
+
+    await wait(1_000)
+    // GPT-Live drops its automatic spoken acknowledgement on any thinking append.
+    expect(session.think).not.toHaveBeenCalled()
+
+    await wait(2_000)
+    await wait(2_000)
+    expect(session.think).toHaveBeenCalledOnce()
+    expect(session.think).toHaveBeenCalledWith('d1', 'Hermes is searching the web for "Hacker News top stories". Not done yet.')
+
+    turn.tool = { args: { url: 'https://news.ycombinator.com/' }, name: 'web_extract' }
+    await wait(400)
+    expect(session.think).toHaveBeenLastCalledWith('d1', 'Hermes is reading a web page on news.ycombinator.com. Not done yet.')
+    expect(session.think).toHaveBeenCalledTimes(2)
+    expect(session.speak).not.toHaveBeenCalled()
   })
 })

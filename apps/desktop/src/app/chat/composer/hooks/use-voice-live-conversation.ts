@@ -11,6 +11,7 @@ import {
   type VoiceLiveTransport
 } from '@/lib/voice-live'
 import { LIVE_ENGINES } from '@/lib/voice-live-engines'
+import { voiceProgressNote, type VoiceToolActivity } from '@/lib/voice-progress'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -29,6 +30,9 @@ const UTTERANCE_SETTLE_MS = 1_500
 // no further user words: "Stop. Actually, …" transcribes "Stop." first, and
 // the request after the pause must interrupt, not hang up.
 const STOP_FOLLOW_UP_MS = 1_500
+// GPT-Live cancels its own automatic spoken acknowledgement on ANY thinking append, so the
+// first status note waits until that acknowledgement has had time to start.
+const PROGRESS_NOTE_HOLD_MS = 2_500
 
 interface PendingVoiceResponse {
   id: string
@@ -55,8 +59,8 @@ interface VoiceLiveConversationOptions {
   consumePendingResponse: () => void
   /** Text turns to seed the live model with when the session opens. */
   seedHistory: () => LiveHistoryMessage[]
-  /** Names of tools currently running in the turn (quiet progress for the voice). */
-  activeToolLabel?: () => null | string
+  /** The tool running in the turn right now (quiet progress for the voice). */
+  activeTool?: () => null | VoiceToolActivity
   beforeMicOpen?: () => Promise<void> | void
 }
 
@@ -157,7 +161,7 @@ export function useVoiceLiveConversation({
   pendingResponse,
   consumePendingResponse,
   seedHistory,
-  activeToolLabel,
+  activeTool,
   beforeMicOpen
 }: VoiceLiveConversationOptions) {
   const { t } = useI18n()
@@ -203,11 +207,13 @@ export function useVoiceLiveConversation({
   const delegationRef = useRef<null | string>(null)
   const spokenLengthRef = useRef(0)
   const spokenResponseIdRef = useRef<null | string>(null)
-  const lastToolLabelRef = useRef<null | string>(null)
+  // The newest status note for this delegation, and the one the voice was last given.
+  const progressNoteRef = useRef<null | string>(null)
+  const sentNoteRef = useRef<null | string>(null)
   const wasEnabledRef = useRef(enabled)
 
   const latest = useRef({
-    activeToolLabel,
+    activeTool,
     beforeMicOpen,
     onFatalError,
     onInterrupt,
@@ -220,7 +226,7 @@ export function useVoiceLiveConversation({
   })
 
   latest.current = {
-    activeToolLabel,
+    activeTool,
     beforeMicOpen,
     onFatalError,
     onInterrupt,
@@ -371,7 +377,8 @@ export function useVoiceLiveConversation({
           setDelegation(null)
           spokenResponseIdRef.current = null
           spokenLengthRef.current = 0
-          lastToolLabelRef.current = null
+          progressNoteRef.current = null
+          sentNoteRef.current = null
           refreshStatus()
 
           return
@@ -415,7 +422,8 @@ export function useVoiceLiveConversation({
           setDelegation(delegationId)
           spokenResponseIdRef.current = null
           spokenLengthRef.current = 0
-          lastToolLabelRef.current = null
+          progressNoteRef.current = null
+          sentNoteRef.current = null
           turnObservedRef.current = false
           idleSinceRef.current = null
           submittedAtRef.current = Date.now()
@@ -519,11 +527,18 @@ export function useVoiceLiveConversation({
         idleSinceRef.current ??= Date.now()
       }
 
-      const tool = latest.current.activeToolLabel?.() ?? null
+      const activity = latest.current.activeTool?.() ?? null
 
-      if (tool && tool !== lastToolLabelRef.current) {
-        lastToolLabelRef.current = tool
-        session.think(delegationId, `Hermes is working: ${tool}. Not done yet.`)
+      if (activity) {
+        progressNoteRef.current = voiceProgressNote(activity)
+      }
+
+      const note = progressNoteRef.current
+
+      // Changes only: the voice reads the newest note when asked, one per tool step is plenty.
+      if (note && note !== sentNoteRef.current && Date.now() - submittedAtRef.current >= PROGRESS_NOTE_HOLD_MS) {
+        sentNoteRef.current = note
+        session.think(delegationId, note)
       }
 
       const response = latest.current.pendingResponse()

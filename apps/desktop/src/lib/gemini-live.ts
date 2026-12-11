@@ -120,6 +120,8 @@ interface GeminiServerFrame {
 interface PendingNotice {
   text: string
   ignoreUserBusy: boolean
+  /** Background context (`clientContent`, `turnComplete: false`): read later, never spoken on arrival. */
+  silent: boolean
 }
 
 interface CloseClassification {
@@ -1134,7 +1136,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
   // ── Quiet-moment notice scheduling ──────────────────────────────────────────────────────────
 
-  private queueNotice(text: string, ignoreUserBusy = false): void {
+  private queueNotice(text: string, ignoreUserBusy = false, silent = false): void {
     if (this.finalized || this.closing) {
       return
     }
@@ -1143,7 +1145,16 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       this.noticesSince = Date.now()
     }
 
-    this.pendingNotices.push({ ignoreUserBusy, text })
+    // Only the newest status matters: an older one still queued is stale.
+    if (silent) {
+      const stale = this.pendingNotices.findIndex(entry => entry.silent)
+
+      if (stale >= 0) {
+        this.pendingNotices.splice(stale, 1)
+      }
+    }
+
+    this.pendingNotices.push({ ignoreUserBusy, silent, text })
     this.scheduleNotices(0)
   }
 
@@ -1181,20 +1192,39 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       return
     }
 
-    const text = this.pendingNotices
-      .splice(0, this.pendingNotices.length)
+    const notices = this.pendingNotices.splice(0, this.pendingNotices.length)
+    const context = notices.filter(entry => entry.silent).map(entry => entry.text)
+    const text = notices
+      .filter(entry => !entry.silent)
       .map(entry => entry.text)
       .join('\n\n')
 
-    this.send({ realtimeInput: { text } })
+    // Context first, so a result spoken right after it already knows the latest status.
+    if (context.length > 0) {
+      this.send({
+        clientContent: { turnComplete: false, turns: [{ parts: [{ text: context.join('\n') }], role: 'user' }] }
+      })
+    }
+
+    if (text) {
+      this.send({ realtimeInput: { text } })
+    }
   }
 
   // ── Public VoiceLiveTransport commands ──────────────────────────────────────────────────────
 
-  /** Progress updates are not sent to Gemini: every realtimeInput text starts a model turn, and
-   *  with "stay silent while Hermes works" it fills that turn with a spoken "<no speech>" token or
-   *  "I'm still looking that up". Only results and system instructions reach the model. */
-  think(_delegationId: null | string, _content: string): void {}
+  /** Quiet progress, so Gemini can answer "how's it going?". Not `realtimeInput` text: that starts a
+   *  model turn, which Gemini filled with a spoken "<no speech>" token or a guessed result. A
+   *  `clientContent` turn with `turnComplete: false` is appended to the context without asking for a
+   *  response (https://ai.google.dev/gemini-api/docs/live-session#context-updates); it interrupts a
+   *  generation in progress, so it waits for a quiet moment like every other notice. */
+  think(_delegationId: null | string, content: string): void {
+    const text = content.replace(/\s+/g, ' ').trim().slice(0, APPEND_CHAR_LIMIT)
+
+    if (text) {
+      this.queueNotice(`[Hermes status] ${text}`, false, true)
+    }
+  }
 
   /** A result Gemini should paraphrase aloud once there is a quiet moment. */
   speak(_delegationId: null | string, content: string): void {

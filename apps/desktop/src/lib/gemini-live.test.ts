@@ -272,7 +272,7 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
-  it('queues results during an active turn, flushes after turnComplete, and never sends progress', async () => {
+  it('queues results during an active turn, flushes after turnComplete, and never speaks progress', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()
 
@@ -297,6 +297,35 @@ describe('GeminiLiveSession', () => {
     // A progress line would start its own spoken turn ("<no speech>", "still looking").
     expect(text).not.toContain('Running tests')
     expect(text).toContain('All 12 tests passed.')
+
+    session.close()
+  })
+
+  it('progress is silent context: clientContent without turnComplete, held while the model speaks', async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const context = () => ws.parsedSent().filter(frame => 'clientContent' in frame)
+
+    ws.receive({ serverContent: { modelTurn: { parts: [] } } })
+    session.think('call-1', 'Hermes is searching the web. Not done yet.')
+    session.think('call-1', 'Hermes is reading a web page. Not done yet.')
+    await vi.advanceTimersByTimeAsync(1_000)
+    // clientContent interrupts a generation in progress.
+    expect(context()).toHaveLength(0)
+
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.advanceTimersByTimeAsync(400)
+
+    // Only the newest status, appended without asking for a response, and nothing for the model to say.
+    expect(context()).toEqual([
+      {
+        clientContent: {
+          turnComplete: false,
+          turns: [{ parts: [{ text: '[Hermes status] Hermes is reading a web page. Not done yet.' }], role: 'user' }]
+        }
+      }
+    ])
+    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual([])
 
     session.close()
   })

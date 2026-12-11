@@ -302,15 +302,15 @@ describe('deleting a provisional row', () => {
   })
 })
 
-describe('a draft tab row is filed by the folder the tab was opened in (HADESK-705)', () => {
+describe('a draft tab row is filed by the folder the tab was asked to use (HADESK-705)', () => {
   it("does not take the gateway's fallback folder for a Home tab", () => {
     const opened = (id: string, cwd: string) => {
       setUnlistedSessionOwnerRows([
         ...$unlistedSessionOwnerRows.get(),
         makeSessionInfo({ cwd: '/work/atlas/launch-dir', id, profile: 'default' })
       ])
-      $sessionTiles.set([...$sessionTiles.get(), { storedSessionId: id }])
-      noteDraftTabFolder(id, cwd)
+      $sessionTiles.set([...$sessionTiles.get(), { runtimeId: `rt-${id}`, storedSessionId: id }])
+      noteDraftTabFolder(`rt-${id}`, cwd)
     }
 
     opened('home-tab', '')

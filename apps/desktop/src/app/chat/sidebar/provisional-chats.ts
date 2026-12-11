@@ -11,7 +11,7 @@ import { runtimeTranslations } from '@/i18n/runtime'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { confirm } from '@/store/confirm'
 import { $activeConnectionId } from '@/store/connections'
-import { draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
+import { $draftTabFolders, draftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import {
   $activeGatewayProfile,
   $newChatConnectionId,
@@ -71,6 +71,8 @@ interface ProvisionalChatInput {
   realIds: ReadonlySet<string>
   removed: ReadonlySet<string>
   stubs: readonly SessionInfo[]
+  /** The folder the client last asked each tab to use, by runtime id (`$draftTabFolders`). */
+  tabFolders: Readonly<Record<string, string>>
   tiles: readonly SessionTile[]
   /** The localized "Untitled chat" copy for this shell. */
   untitledLabel: string
@@ -102,6 +104,7 @@ function ownerFromRoute(route: AgentProfileRoute | null, fallbackProfile: null |
 export function collectProvisionalChats(input: ProvisionalChatInput): SessionInfo[] {
   const rows: SessionInfo[] = []
   const openTileIds = new Set(input.tiles.map(tile => tile.storedSessionId))
+  const runtimeOf = new Map(input.tiles.map(tile => [tile.storedSessionId, tile.runtimeId]))
   const now = Date.now() / 1000
 
   if (input.mainDraft) {
@@ -148,11 +151,11 @@ export function collectProvisionalChats(input: ProvisionalChatInput): SessionInf
       continue
     }
 
-    // File the row by the folder the tab was opened in: a Home tab's stub carries
-    // the gateway's fallback folder, which can sit inside a project.
+    // File the row by the folder the client asked the tab to use: a Home tab's
+    // stub carries the gateway's fallback folder, which can sit inside a project.
     rows.push({
       ...stub,
-      cwd: draftTabFolder(stub.id) ?? stub.cwd,
+      cwd: draftTabFolder(runtimeOf.get(stub.id), input.tabFolders) ?? stub.cwd,
       preview: null,
       provisional: true,
       title: input.untitledLabel
@@ -190,6 +193,7 @@ export function collectCurrentProvisionalChats(untitledLabel: string): SessionIn
     ),
     removed: $removedSessionIds.get(),
     stubs: $unlistedSessionOwnerRows.get(),
+    tabFolders: $draftTabFolders.get(),
     tiles: $sessionTiles.get(),
     untitledLabel
   })
@@ -240,6 +244,7 @@ export function useProvisionalChats(): SessionInfo[] {
   const draftOwner = useDraftOwner()
   const draftCwd = useFreshDraftCwd()
   const stubs = useStore($unlistedSessionOwnerRows)
+  const tabFolders = useStore($draftTabFolders)
   const tiles = useStore($sessionTiles)
   const sessions = useStore($sessions)
   const cron = useStore($cronSessions)
@@ -269,6 +274,7 @@ export function useProvisionalChats(): SessionInfo[] {
       realIds: new Set([...sessions, ...cron, ...messaging].map(row => row.id)),
       removed,
       stubs,
+      tabFolders,
       tiles,
       untitledLabel
     })
@@ -285,6 +291,7 @@ export function useProvisionalChats(): SessionInfo[] {
     selectedStoredSessionId,
     sessions,
     stubs,
+    tabFolders,
     tiles,
     untitledLabel,
     workspaceIsPage

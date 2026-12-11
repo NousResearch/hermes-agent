@@ -67,8 +67,8 @@ function ownedByDefault(routes: AgentProfileRoute[], legacyProfile: string): boo
 }
 
 // The project a folder belongs to; Home (no folder) and folders outside every
-// project are no project. A tab is judged by the folder it was opened in: its
-// live cwd for a Home tab is the gateway's fallback folder, not ''.
+// project are no project. A tab is judged by the folder the client last asked
+// it to use: a Home tab's live cwd is the gateway's fallback folder, not ''.
 const projectOf = (cwd: string): null | string => (cwd.trim() ? projectIdForCwd(cwd) : null)
 
 /**
@@ -100,7 +100,7 @@ export function isUntouchedDraftTile(tile: SessionTile): boolean {
     !state.busy &&
     ownedByDefault(getSessionOwnerHints(tile.storedSessionId), tile.ownerProfile || 'default') &&
     inNewChatProject(
-      draftTabFolder(tile.storedSessionId) ?? state.cwd ?? '',
+      draftTabFolder(tile.runtimeId) ?? state.cwd ?? '',
       tile.ownerRoute?.profile || tile.ownerProfile
     ) &&
     !$sessions.get().some(session => sessionMatchesStoredId(session, tile.storedSessionId)) &&

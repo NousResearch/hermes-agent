@@ -7,6 +7,7 @@ import * as model from '@/components/pane-shell/tree/model'
 import * as tree from '@/components/pane-shell/tree/store'
 import { registry } from '@/contrib/registry'
 import { clearSessionDraft, freshDraftScope, onComposerDraftSyncRequest, stashSessionDraft } from '@/store/composer'
+import { $projectTree } from '@/store/project-tree'
 import * as session from '@/store/session'
 import * as states from '@/store/session-states'
 import type { SessionInfo } from '@/types/hermes'
@@ -41,14 +42,24 @@ beforeAll(() => {
 
 const TILE_IDS = ['draft-a', 'used-b', 'bot-c']
 
-function idleState(messages = 0): ClientSessionState {
-  return { busy: false, messages: Array.from({ length: messages }, (_, i) => ({ id: `m${i}` })) } as ClientSessionState
+function idleState(messages = 0, cwd = ''): ClientSessionState {
+  return {
+    busy: false,
+    cwd,
+    messages: Array.from({ length: messages }, (_, i) => ({ id: `m${i}` }))
+  } as ClientSessionState
 }
 
-function openTile(id: string, runtimeId: string, messages = 0, workspaceMode: 'bots' | 'sessions' = 'sessions') {
+function openTile(
+  id: string,
+  runtimeId: string,
+  messages = 0,
+  workspaceMode: 'bots' | 'sessions' = 'sessions',
+  cwd = ''
+) {
   states.openSessionTile(id, 'center', 'workspace', undefined, { workspaceMode })
   states.patchSessionTile(id, { runtimeId })
-  states.$sessionStates.set({ ...states.$sessionStates.get(), [runtimeId]: idleState(messages) })
+  states.$sessionStates.set({ ...states.$sessionStates.get(), [runtimeId]: idleState(messages, cwd) })
   // The create path fronts what it opened; the user is now looking at this tab.
   states.focusOpenSession(id, { workspaceMode })
 }
@@ -64,6 +75,9 @@ function reset() {
   session.$selectedStoredSessionId.set(null)
   session.$activeSessionId.set(null)
   session.setSessions([])
+  session.setNewChatWorkspaceTarget(undefined)
+  session.setCurrentCwd('')
+  $projectTree.set([])
   clearSessionDraft(freshDraftScope())
   $workspaceIsPage.set(false)
   window.localStorage.clear()
@@ -142,5 +156,41 @@ describe('the tab-strip "+" reuses an untouched New session draft (#145594)', ()
     states.openSessionTile('draft-a', 'center', 'workspace', undefined, { workspaceMode: 'sessions' })
 
     expect(frontUntouchedDraftTab()).toBe(false)
+  })
+})
+
+describe('the tab-strip "+" starts in Home, not in a blank project draft', () => {
+  const ATLAS = '/work/atlas'
+
+  beforeEach(() => {
+    reset()
+    tree.declareDefaultTree(model.group(['workspace'], { active: 'workspace', id: 'main' }))
+    $projectTree.set([{ id: 'p_atlas', label: 'Atlas', path: ATLAS, repos: [], sessionCount: 0 }])
+  })
+
+  afterEach(reset)
+
+  it('does not front main\'s blank draft from a project\'s "+"', () => {
+    session.setNewChatWorkspaceTarget(ATLAS)
+    session.setCurrentCwd(ATLAS)
+
+    expect(frontUntouchedDraftTab()).toBe(false)
+
+    // Back in Home, the same blank main draft is the new chat again.
+    session.setNewChatWorkspaceTarget(null)
+    expect(frontUntouchedDraftTab()).toBe(true)
+  })
+
+  it('passes over a blank project tab but fronts a blank Home tab, whatever folder the gateway gave it', () => {
+    session.$selectedStoredSessionId.set('loaded-chat')
+    openTile('draft-a', 'rt-a', 0, 'sessions', `${ATLAS}/src`)
+
+    expect(frontUntouchedDraftTab()).toBe(false)
+
+    // A Home tab reports the gateway's fallback folder, which belongs to no project.
+    openTile('used-b', 'rt-b', 0, 'sessions', '/home/user')
+    openTile('bot-c', 'rt-c', 1)
+    expect(frontUntouchedDraftTab()).toBe(true)
+    expect(activePane()).toBe('session-tile:used-b')
   })
 })

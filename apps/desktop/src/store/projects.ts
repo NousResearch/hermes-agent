@@ -44,8 +44,10 @@ import {
 import { $projectScope } from '@/store/project-scope'
 import {
   $currentCwd,
+  $newChatWorkspaceTarget,
   $selectedStoredSessionId,
   $sessions,
+  type NewChatWorkspaceTarget,
   sessionMatchesStoredId,
   setCurrentCwd,
   setSessions,
@@ -189,6 +191,28 @@ export function resolveNewSessionCwd(profile?: string): string {
 
   return workspaceCwdForNewSession(owner)
 }
+
+// The folder main's sessionless draft is in: the cwd its first send creates the
+// session with. A one-shot target wins (null = Home, a string = that folder),
+// Home scope stays detached, else the live workspace, else the new-chat default.
+// Inputs default to the live atoms; a subscribed hook passes its own snapshot.
+export function resolveFreshDraftCwd(
+  target: NewChatWorkspaceTarget = $newChatWorkspaceTarget.get(),
+  liveCwd: string = $currentCwd.get(),
+  scope: string = $projectScope.get(),
+  profile?: string
+): string {
+  if (target === null || (target === undefined && scope === NO_PROJECT_ID)) {
+    return ''
+  }
+
+  if (typeof target === 'string') {
+    return target.trim()
+  }
+
+  return liveCwd.trim() || resolveNewSessionCwd(profile)
+}
+
 
 // Entering a project moves the live workspace only when main holds a fresh
 // draft: the draft has no folder of its own yet, and the project root is where

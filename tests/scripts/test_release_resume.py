@@ -256,8 +256,11 @@ def test_test_overlay_pushes_a_retest_tag_install_e2e_can_take(repo, tmp_path_fa
     _git(path, "remote", "add", "origin", str(remote))
     _git(path, "tag", f"retest-{release[:12]}-1", release)
     _git(path, "push", "-q", "origin", f"refs/tags/retest-{release[:12]}-1")
+    # The test fix is merged: it is on the remote's default branch.
+    _git(path, "push", "-q", "origin", "HEAD:refs/heads/main")
     monkeypatch.setattr(entrypoint, "_command_repository", lambda args: (path, "origin", "o/r"))
-    args = SimpleNamespace(commit=release[:12], test_ref="HEAD", test_path=None, remote="origin")
+    args = SimpleNamespace(commit=release[:12], test_ref="HEAD", test_path=None, remote="origin",
+                           allow_unmerged_test_ref=False)
     entrypoint.cmd_test_overlay(args)
 
     ref = f"retest-{release[:12]}-2"
@@ -266,6 +269,28 @@ def test_test_overlay_pushes_a_retest_tag_install_e2e_can_take(repo, tmp_path_fa
     assert _git(path, "show", f"{overlay}:tests/test_b.py") == "fixed"
     assert resume.validate_overlay(release, overlay, _run_in(path)) == overlay
     assert f"-f commit={release} -f tested-commit={overlay}" in capsys.readouterr().out
+
+
+def test_only_a_test_ref_on_the_default_branch_feeds_an_overlay(repo, tmp_path_factory, monkeypatch):
+    """Only reviewed code can feed a release run: an unmerged --test-ref is refused unless a
+    maintainer passes --allow-unmerged-test-ref."""
+    from types import SimpleNamespace
+
+    from scripts.releases import entrypoint
+
+    path, release = repo
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    _git(remote.parent, "init", "-q", "--bare", str(remote))
+    _git(path, "remote", "add", "origin", str(remote))
+    _git(path, "push", "-q", "origin", f"{release}:refs/heads/main")
+    monkeypatch.setattr(entrypoint, "_command_repository", lambda args: (path, "origin", "o/r"))
+    args = SimpleNamespace(commit=release[:12], test_ref="HEAD", test_path=None, remote="origin",
+                           allow_unmerged_test_ref=False)
+    with pytest.raises(entrypoint.ReleaseRefused, match="not on origin/main: only reviewed code"):
+        entrypoint.cmd_test_overlay(args)
+    assert not _git(remote, "tag", "-l", "retest-*")
+    entrypoint.cmd_test_overlay(SimpleNamespace(**{**vars(args), "allow_unmerged_test_ref": True}))
+    assert _git(remote, "tag", "-l", "retest-*") == f"retest-{release[:12]}-1"
 
 
 def test_a_job_that_never_ran_runs_fresh_instead_of_refusing_the_retry():

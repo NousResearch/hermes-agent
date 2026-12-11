@@ -287,8 +287,14 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
   // full-duplex live branches (gpt-live and gemini-live, delegating to Hermes).
-  'voice.voice_chat_mode': ['chained', 'gpt-live', 'gemini-live'],
-  'voice.gemini_live.model': ['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'],
+  'voice.voice_chat_mode': ['auto', 'chained', 'gpt-live', 'grok-live', 'gemini-live'],
+  'voice.gemini_live.model': [
+    'gemini-3.8-live',
+    'gemini-4-live',
+    'gemini-3.1-flash-live-preview',
+    'gemini-2.5-flash-native-audio-latest'
+  ],
+  'voice.grok_live.voice': ['eve', 'ara', 'rex', 'sal', 'leo'],
   'voice.gemini_live.voice': GEMINI_VOICES,
   'voice.gpt_live.voice': [
     'marin',
@@ -398,6 +404,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
 export const FREE_INPUT_KEYS = new Set([
   'tts.edge.voice',
   'voice.gpt_live.voice',
+  'voice.grok_live.model',
+  'voice.grok_live.voice',
   'voice.gemini_live.model',
   'voice.gemini_live.voice',
   'tts.openai.model',
@@ -489,10 +497,15 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxRecordingSeconds: 'Max Recording Length',
     autoTts: 'Read Responses Aloud',
     voiceChatMode: 'Voice Chat Mode',
+    greeting: 'Greet on Connect',
     gptLive: {
       voice: 'GPT-Live Voice',
-      greeting: 'Greeting message',
       instructions: 'GPT-Live Persona'
+    },
+    grokLive: {
+      model: 'Grok Voice Model',
+      voice: 'Grok Voice Voice',
+      instructions: 'Grok Voice Persona'
     },
     geminiLive: {
       model: 'Gemini Live Model',
@@ -686,19 +699,25 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   voice: {
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — needs an OpenAI API key ($0.05/min). gemini-live: Google Gemini Live native-audio voice model delegates real requests to Hermes — needs a Gemini API key.',
+      'auto: the first live voice below whose key is set (GPT-Live, then Grok Voice, then Gemini Live), else chained. chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live / grok-live / gemini-live: one full-duplex voice model listens and talks, answers simple things itself and hands real work to Hermes — needs an OpenAI ($0.05/min), xAI or Gemini API key.',
+    greeting: 'The live voice says a short hello ("Hey, what can I do?") as soon as a call connects.',
     gptLive: {
       voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
-      greeting: 'Said as soon as a live call connects. Leave empty for no greeting.',
       instructions:
         'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+    },
+    grokLive: {
+      model: 'xAI realtime voice model used for full-duplex voice chat.',
+      voice: 'Voice for Grok Voice mode.',
+      instructions:
+        'Extra sentences for the Grok Voice persona (tone, pace, language). Hermes keeps its own system prompt.'
     },
     geminiLive: {
       model: 'Gemini Live native-audio model used for full-duplex voice chat.',
       voice: 'Voice for Gemini Live mode.',
       instructions:
         'Extra sentences for the Gemini Live voice persona (tone, pace, language). Hermes keeps its own system prompt.',
-      googleSearch: 'Allow Gemini Live to ground quick spoken answers with Google Search.',
+      googleSearch: 'Let Gemini Live answer current questions with its own Google Search instead of asking Hermes.',
       turnDetection: 'Voice activity detection sensitivity for Gemini Live turns.'
     }
   },
@@ -819,9 +838,12 @@ export const SECTIONS: DesktopConfigSection[] = [
     icon: Mic,
     keys: [
       'voice.voice_chat_mode',
+      'voice.greeting',
       'voice.gpt_live.voice',
       'voice.gpt_live.instructions',
-      'voice.gpt_live.greeting',
+      'voice.grok_live.model',
+      'voice.grok_live.voice',
+      'voice.grok_live.instructions',
       'voice.gemini_live.model',
       'voice.gemini_live.voice',
       'voice.gemini_live.instructions',

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 
-import { float32ToPcm16, GeminiLiveSession, resampleLinear } from './gemini-live'
+import { GeminiLiveSession } from './gemini-live'
+import { float32ToPcm16, resampleLinear } from './live-pcm'
 import type { VoiceLiveHandlers } from './voice-live'
 
 class FakeWebSocket {
@@ -168,13 +169,48 @@ describe('GeminiLiveSession', () => {
 
     expect(session.connected).toBe(true)
     expect(api).toHaveBeenCalledTimes(1)
-    const req = api.mock.calls[0][0] as { connectionId?: string; path: string; profile?: string }
-    expect(req.path).toBe('/api/audio/voice-live/gemini/session')
+    const req = api.mock.calls[0][0] as {
+      body?: Record<string, unknown>
+      connectionId?: string
+      path: string
+      profile?: string
+    }
+    expect(req.path).toBe('/api/audio/voice-live/session')
+    expect(req.body?.engine).toBe('gemini-live')
     expect(req.connectionId).toBe('gw-bots')
     expect(req.profile).toBe('bot-gemini')
 
     expect(ws.url).toBe('wss://generativelanguage.googleapis.com/ws/live?access_token=tok-0')
     expect(ws.parsedSent()[0]).toEqual({ setup: { model: 'models/gemini-3.1-flash-live-preview' } })
+    session.close()
+  })
+
+  it('says the greeting once on the first connect, as a quiet-moment system notice', async () => {
+    installSessionApi(index => ({
+      greeting: 'Hey, what can I do?',
+      model: 'gemini-3.8-live',
+      ok: true,
+      token: `tok-${index}`,
+      voice: 'Aoede',
+      ws_url: 'wss://generativelanguage.googleapis.com/ws/live'
+    }))
+    const { session, ws } = await startLiveSession()
+
+    await vi.waitFor(() => expect(ws.parsedSent().some(frame => 'realtimeInput' in frame)).toBe(true))
+    const notices = ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    expect(notices).toHaveLength(1)
+    expect((notices[0].realtimeInput as { text: string }).text).toContain('Hey, what can I do?')
+    session.close()
+  })
+
+  it('says nothing on connect when the greeting is off', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const { session, ws } = await startLiveSession()
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual(
+      []
+    )
     session.close()
   })
 

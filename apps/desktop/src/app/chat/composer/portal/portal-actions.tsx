@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { recordAction } from '@/store/desktop-metrics'
 
 import { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '../control-classes'
+import { useVoiceLivePrewarm } from '../hooks/use-voice-live-prewarm'
 import { sendButtonDisabled } from '../paused-reply'
 
 import { PORTAL_TIP_DELAY } from './tip'
@@ -52,6 +53,8 @@ export function PortalPrimaryActions({
 }: PortalPrimaryActionsProps) {
   const { t } = useI18n()
   const c = t.composer
+  // Mint the live engine's session grant while the user reaches for Talk.
+  const prewarmVoice = useVoiceLivePrewarm(!disabled && !busy)
 
   return (
     <>
@@ -138,6 +141,8 @@ export function PortalPrimaryActions({
               recordAction('composer.voice', 'click')
               onStartConversation()
             }}
+            onFocus={prewarmVoice}
+            onPointerEnter={prewarmVoice}
             type="button"
           >
             <AudioLines className={iconSize.sm} />

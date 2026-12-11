@@ -2,15 +2,15 @@ import { atom, type WritableAtom } from 'nanostores'
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { useI18n } from '@/i18n'
-import { GeminiLiveSession } from '@/lib/gemini-live'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
+  type LiveEngineMode,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
   type VoiceLiveHandlers,
-  VoiceLiveSession,
   type VoiceLiveTransport
 } from '@/lib/voice-live'
+import { LIVE_ENGINES } from '@/lib/voice-live-engines'
 import { isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 
@@ -34,7 +34,10 @@ interface PendingVoiceResponse {
 interface VoiceLiveConversationOptions {
   busy: boolean
   enabled: boolean
-  mode?: 'gpt-live' | 'gemini-live'
+  /** Which live engine to mount (latched at conversation start). */
+  mode?: LiveEngineMode
+  /** Redirect the Hermes turn already running (`session.redirect`); false when refused. */
+  onSteer?: (text: string) => Promise<boolean> | boolean
   onFatalError?: () => void
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
@@ -127,8 +130,11 @@ export function liveEndedMessage(
 }
 
 /**
- * GPT-Live conversation engine — same public shape as `useVoiceConversation`
- * so the composer can mount either from `voice.voice_chat_mode`.
+ * Live voice conversation engine (GPT-Live, Grok Voice or Gemini Live, from
+ * `LIVE_ENGINES`) — same public shape as `useVoiceConversation` so the
+ * composer can mount either from `voice.voice_chat_mode`. Hanging up closes
+ * the vendor session only: a delegated Hermes turn still running finishes in
+ * the chat.
  *
  * Status mapping: `listening` = session up, voice idle; `speaking` = the
  * remote track is producing audio; `thinking` = a delegation is in flight in
@@ -140,6 +146,7 @@ export function useVoiceLiveConversation({
   mode = 'gpt-live',
   onFatalError,
   onInterrupt,
+  onSteer,
   onStopWord,
   onSubmit,
   pendingResponse,
@@ -164,7 +171,7 @@ export function useVoiceLiveConversation({
   // restart the feed loop, and a ref write alone does not re-render.
   const [activeDelegation, setActiveDelegation] = useState<null | string>(null)
   const sessionRef = useRef<null | VoiceLiveTransport>(null)
-  const modeRef = useRef<'gpt-live' | 'gemini-live'>(mode)
+  const modeRef = useRef<LiveEngineMode>(mode)
   modeRef.current = mode
   // The scope's session owner (a Bot's own connection + profile) picks the
   // GPT-Live backend and voice; a ref keeps the long-lived start closures
@@ -197,6 +204,7 @@ export function useVoiceLiveConversation({
     beforeMicOpen,
     onFatalError,
     onInterrupt,
+    onSteer,
     onStopWord,
     onSubmit,
     pendingResponse,
@@ -209,6 +217,7 @@ export function useVoiceLiveConversation({
     beforeMicOpen,
     onFatalError,
     onInterrupt,
+    onSteer,
     onStopWord,
     onSubmit,
     pendingResponse,
@@ -360,26 +369,47 @@ export function useVoiceLiveConversation({
           return
         }
 
-        // A newer request supersedes an in-flight turn: stop it so the answer
-        // the voice speaks is for what the user asked last.
-        if (busyRef.current) {
-          void latest.current.onInterrupt?.()
+        const submit = () => {
+          // A newer request supersedes an in-flight turn: stop it so the answer
+          // the voice speaks is for what the user asked last.
+          if (busyRef.current) {
+            void latest.current.onInterrupt?.()
+          }
+
+          setDelegation(delegationId)
+          spokenResponseIdRef.current = null
+          spokenLengthRef.current = 0
+          lastToolLabelRef.current = null
+          turnObservedRef.current = false
+          submittedAtRef.current = Date.now()
+          latest.current.consumePendingResponse()
+          refreshStatus()
+          void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
+            notifyError(error, voiceCopy.liveDelegationFailed)
+            session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
+            setDelegation(null)
+            refreshStatus()
+          })
         }
 
-        setDelegation(delegationId)
-        spokenResponseIdRef.current = null
-        spokenLengthRef.current = 0
-        lastToolLabelRef.current = null
-        turnObservedRef.current = false
-        submittedAtRef.current = Date.now()
-        latest.current.consumePendingResponse()
-        refreshStatus()
-        void Promise.resolve(latest.current.onSubmit(prompt, voiceContext)).catch(error => {
-          notifyError(error, voiceCopy.liveDelegationFailed)
-          session.speak(delegationId, 'Sorry, I could not reach Hermes for that request.')
-          setDelegation(null)
-          refreshStatus()
-        })
+        // A steer redirects the turn already running (its reply keeps streaming
+        // into this call); with nothing running, or when the gateway refuses,
+        // it is a fresh request.
+        const onSteer = latest.current.onSteer
+
+        if (options?.action === 'steer' && busyRef.current && onSteer) {
+          void Promise.resolve(onSteer(prompt))
+            .catch(() => false)
+            .then(accepted => {
+              if (!accepted && sessionRef.current === session) {
+                submit()
+              }
+            })
+
+          return
+        }
+
+        submit()
       },
       onError: (message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
@@ -391,10 +421,7 @@ export function useVoiceLiveConversation({
       }
     }
 
-    const session: VoiceLiveTransport =
-      modeRef.current === 'gemini-live'
-        ? new GeminiLiveSession(handlers, ownerRef.current)
-        : new VoiceLiveSession(handlers, ownerRef.current)
+    const session = LIVE_ENGINES[modeRef.current].create(handlers, ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false

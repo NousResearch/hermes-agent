@@ -254,3 +254,69 @@ describe('Gemini Live mode in useVoiceLiveConversation', () => {
     expect(hook.result.current.status).toBe('listening')
   })
 })
+
+describe('Live engine work outlives the call', () => {
+  beforeEach(resetToasts)
+  afterEach(cleanup)
+
+  it('hanging up closes the voice only: a delegated Hermes turn still running is not interrupted', async () => {
+    const onInterrupt = vi.fn()
+    const onSubmit = vi.fn()
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        onInterrupt,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    act(() => {
+      transport.handlers[0].onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'refactor the repo' }])
+    })
+    hook.rerender({ busy: true })
+
+    await act(async () => {
+      await hook.result.current.end()
+    })
+
+    expect(onSubmit).toHaveBeenCalledWith('refactor the repo', 'User: refactor the repo')
+    expect(onInterrupt).not.toHaveBeenCalled()
+  })
+
+  it('a steer redirects the running turn instead of interrupting it and starting over', async () => {
+    const onInterrupt = vi.fn()
+    const onSteer = vi.fn(async () => true)
+    const onSubmit = vi.fn()
+    const hook = renderHook(() =>
+      useVoiceLiveConversation({
+        busy: true,
+        consumePendingResponse: vi.fn(),
+        enabled: true,
+        mode: 'gemini-live',
+        onInterrupt,
+        onSteer,
+        onSubmit,
+        pendingResponse: () => null,
+        seedHistory: () => []
+      })
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    await act(async () => {
+      transport.geminiHandlers[0].onDelegation('d1', [], { action: 'steer', request: 'make it Thursday' })
+    })
+
+    expect(onSteer).toHaveBeenCalledWith('make it Thursday')
+    expect(onSubmit).not.toHaveBeenCalled()
+    expect(onInterrupt).not.toHaveBeenCalled()
+  })
+})

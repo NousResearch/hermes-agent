@@ -19,9 +19,19 @@ import { hermesApi } from '@/hermes'
  * https://developers.openai.com/api/docs/guides/live-delegation
  */
 
-export type VoiceChatMode = 'chained' | 'gpt-live' | 'gemini-live'
+/** The live (speech-to-speech) engines — `speech/voice/live_engines.py::LIVE_ENGINES`. */
+export const LIVE_ENGINE_MODES = ['gpt-live', 'grok-live', 'gemini-live'] as const
 
-export interface VoiceLiveProviderStatus {
+export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
+
+/** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
+export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
+
+export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
+  return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
+}
+
+export interface LiveEngineStatus {
   available: boolean
   reason: null | string
   model: string
@@ -29,13 +39,19 @@ export interface VoiceLiveProviderStatus {
 }
 
 export interface VoiceLiveStatus {
-  mode: VoiceChatMode
+  /** What config says (`auto` stays `auto`). */
+  selected: VoiceChatMode
+  /** What the next conversation mounts: `auto` resolved, never `auto`. */
+  mode: Exclude<VoiceChatMode, 'auto'>
+  /** Readiness of `mode`'s engine. */
   available: boolean
   reason: null | string
   model: string
   voice: string
-  gpt_live?: VoiceLiveProviderStatus
-  gemini_live?: VoiceLiveProviderStatus
+  /** `voice.greeting`: the voice greets on connect. */
+  greeting: boolean
+  /** Every engine the backend knows, under the talked-to profile's keys. */
+  engines: Partial<Record<LiveEngineMode, LiveEngineStatus>>
 }
 
 export interface LiveHistoryMessage {
@@ -98,7 +114,9 @@ export interface VoiceLiveHandlers {
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
-const ICE_GATHER_TIMEOUT_MS = 10_000
+// Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor
+// answers with what it got, so never hold the call for a full gather.
+export const ICE_GATHER_TIMEOUT_MS = 400
 // Vendor cap: 500 tokens per append. ~4 chars/token, keep headroom.
 const APPEND_CHAR_LIMIT = 1_400
 // How much conversation the backend receives per delegation.
@@ -108,7 +126,7 @@ const CONTEXT_WINDOW_MS = 5 * 60_000
 // voice_context limit (which keeps the newest tail).
 const CONTEXT_MAX_CHARS = 6_000
 
-function parseProviderStatus(raw: unknown): undefined | VoiceLiveProviderStatus {
+function parseEngineStatus(raw: unknown): LiveEngineStatus | undefined {
   if (!raw || typeof raw !== 'object') {
     return undefined
   }
@@ -123,35 +141,85 @@ function parseProviderStatus(raw: unknown): undefined | VoiceLiveProviderStatus 
   }
 }
 
+function parseMode(raw: unknown): VoiceChatMode {
+  return raw === 'auto' || isLiveEngineMode(raw) ? raw : 'chained'
+}
+
+/** The status route's answer, parsed where it enters. An older backend sends only
+ *  `mode`/`available` for GPT-Live: that row is synthesized so the menu still offers it. */
+export function parseVoiceLiveStatus(response: Record<string, unknown>): VoiceLiveStatus {
+  const resolved = parseMode(response.mode)
+  const mode = resolved === 'auto' ? 'chained' : resolved
+  const rawEngines = response.engines && typeof response.engines === 'object' ? response.engines : {}
+  const engines: VoiceLiveStatus['engines'] = {}
+
+  for (const engine of LIVE_ENGINE_MODES) {
+    const parsed = parseEngineStatus((rawEngines as Record<string, unknown>)[engine])
+
+    if (parsed) {
+      engines[engine] = parsed
+    }
+  }
+
+  const top = parseEngineStatus(response) ?? { available: false, model: '', reason: null, voice: '' }
+
+  if (!response.engines) {
+    engines['gpt-live'] = top
+  }
+
+  return {
+    ...top,
+    engines,
+    greeting: response.greeting === true,
+    mode,
+    selected: response.selected === undefined ? mode : parseMode(response.selected)
+  }
+}
+
 export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
   try {
-    const response = await hermesApi<{ ok: boolean } & VoiceLiveStatus>({
+    const response = await hermesApi<{ ok: boolean } & Record<string, unknown>>({
       ...profileScoped(),
       path: '/api/audio/voice-live/status'
     })
 
-    if (!response?.ok) {
-      return null
-    }
-
-    const mode: VoiceChatMode =
-      response.mode === 'gpt-live' || response.mode === 'gemini-live' ? response.mode : 'chained'
-    const gptLive = parseProviderStatus(response.gpt_live)
-    const geminiLive = parseProviderStatus(response.gemini_live)
-
-    return {
-      available: Boolean(response.available),
-      mode,
-      model: response.model,
-      reason: response.reason ?? null,
-      voice: response.voice,
-      ...(gptLive ? { gpt_live: gptLive } : {}),
-      ...(geminiLive ? { gemini_live: geminiLive } : {})
-    }
+    return response?.ok ? parseVoiceLiveStatus(response) : null
   } catch {
     // Older backend without the endpoint → chained.
     return null
   }
+}
+
+/** The recent conversation a delegation carries, oldest first, bounded by time and total
+ *  characters (newest kept). Shared by every engine's transcript. */
+export function transcriptWindow(transcript: LiveTranscriptFragment[]): LiveTranscriptFragment[] {
+  const last = transcript.at(-1)
+
+  if (!last) {
+    return []
+  }
+
+  const floor = last.endMs - CONTEXT_WINDOW_MS
+  const kept: LiveTranscriptFragment[] = []
+  let chars = 0
+
+  for (let i = transcript.length - 1; i >= 0; i--) {
+    const fragment = transcript[i]
+
+    if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
+      break
+    }
+
+    chars += fragment.text.length
+    kept.push(fragment)
+  }
+
+  return kept.reverse()
+}
+
+/** What a model-voiced engine is told when the call connects (`voice.greeting`'s line as the model). */
+export function greetingInstruction(greeting: string): string {
+  return `The call just connected. Greet the user now with one short line in your own words, like "${greeting}", then listen.`
 }
 
 /** Split a reply into append-sized chunks on sentence boundaries. */
@@ -239,7 +307,6 @@ async function waitForIceGathering(connection: RTCPeerConnection): Promise<void>
   await new Promise<void>((resolve, reject) => {
     const timeout = window.setTimeout(() => {
       connection.removeEventListener('icegatheringstatechange', onState)
-      // Trickle is fine: the vendor answers with the candidates it has.
       resolve()
     }, ICE_GATHER_TIMEOUT_MS)
 
@@ -276,7 +343,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private closeTimer: null | number = null
   private finalized = false
   private started = false
-  /** `voice.gpt_live.greeting` from the session response; said once on the first `session.started`. */
+  /** `voice.greeting` from the session response; said once on the first `session.started`. */
   private greeting = ''
   private eventCounter = 0
   private transcript: LiveTranscriptFragment[] = []
@@ -316,30 +383,9 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     return true
   }
 
-  /** Recent conversation, oldest first, bounded by time and total characters (newest kept). */
+  /** Recent conversation, oldest first (see `transcriptWindow`). */
   contextWindow(): LiveTranscriptFragment[] {
-    const last = this.transcript.at(-1)
-
-    if (!last) {
-      return []
-    }
-
-    const floor = last.endMs - CONTEXT_WINDOW_MS
-    const kept: LiveTranscriptFragment[] = []
-    let chars = 0
-
-    for (let i = this.transcript.length - 1; i >= 0; i--) {
-      const fragment = this.transcript[i]
-
-      if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
-        break
-      }
-
-      chars += fragment.text.length
-      kept.push(fragment)
-    }
-
-    return kept.reverse()
+    return transcriptWindow(this.transcript)
   }
 
   async start(history: LiveHistoryMessage[]): Promise<void> {
@@ -404,7 +450,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
       transport?: { sdp: string; type: string }
     }>({
       ...ownerScoped(this.owner ?? undefined),
-      body: { history, sdp },
+      body: { engine: 'gpt-live', history, sdp },
       method: 'POST',
       path: '/api/audio/voice-live/session',
       timeoutMs: 45_000

@@ -81,3 +81,26 @@ def test_a_plugin_the_user_linked_into_the_app_root_is_never_stamped(tmp_path):
     assert reconcile_desktop_halves(root, app_root) == []
     assert not (own / PACKAGE_MARKER).exists()
     assert (app_root / "pkg").is_symlink()
+
+
+def test_a_linked_checkout_that_repoints_plugin_js_at_another_build_is_recopied(tmp_path):
+    root = tmp_path / "hermes"
+    checkout = tmp_path / "src" / "media"
+    (checkout / "builds").mkdir(parents=True)
+    (checkout / "desktop").mkdir()
+    (checkout / "plugin.yaml").write_text("name: media\n", encoding="utf-8")
+    for build in ("a", "b"):
+        (checkout / "builds" / f"{build}.js").write_text(f'export default "{build}"', encoding="utf-8")
+    entry = checkout / "desktop" / "plugin.js"
+    entry.symlink_to(checkout / "builds" / "a.js")
+    (root / "plugins").mkdir(parents=True)
+    (root / "plugins" / "media").symlink_to(checkout, target_is_directory=True)
+    app_root = root / "desktop-plugins"
+    reconcile_desktop_halves(root, app_root)
+    assert reconcile_desktop_halves(root, app_root) == []
+
+    entry.unlink()
+    entry.symlink_to(checkout / "builds" / "b.js")
+
+    assert reconcile_desktop_halves(root, app_root) == [str(app_root / "media")]
+    assert (app_root / "media" / "plugin.js").read_text(encoding="utf-8") == 'export default "b"'

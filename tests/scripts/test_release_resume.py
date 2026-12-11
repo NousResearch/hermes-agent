@@ -242,6 +242,29 @@ def test_admission_refuses_an_overlay_that_changes_product_code(repo):
         resume.overlay_paths(["app.py"])
 
 
+def test_test_overlay_pushes_a_retest_tag_install_e2e_can_take(repo, tmp_path_factory, monkeypatch, capsys):
+    from types import SimpleNamespace
+
+    from scripts.releases import entrypoint
+
+    path, release = repo
+    remote = tmp_path_factory.mktemp("remote") / "origin.git"
+    _git(remote.parent, "init", "-q", "--bare", str(remote))
+    _git(path, "remote", "add", "origin", str(remote))
+    _git(path, "tag", f"retest-{release[:12]}-1", release)
+    _git(path, "push", "-q", "origin", f"refs/tags/retest-{release[:12]}-1")
+    monkeypatch.setattr(entrypoint, "_command_repository", lambda args: (path, "origin", "o/r"))
+    args = SimpleNamespace(commit=release[:12], test_ref="HEAD", test_path=None, remote="origin")
+    entrypoint.cmd_test_overlay(args)
+
+    ref = f"retest-{release[:12]}-2"
+    overlay = _git(remote, "rev-parse", f"refs/tags/{ref}")
+    assert _git(path, "show", f"{overlay}:app.py") == "release"
+    assert _git(path, "show", f"{overlay}:tests/test_b.py") == "fixed"
+    assert resume.validate_overlay(release, overlay, _run_in(path)) == overlay
+    assert f"-f commit={release} -f tested-commit={overlay}" in capsys.readouterr().out
+
+
 def test_retest_refs_count_per_claim():
     assert resume.retest_ref(CLAIM, [f"retest-{CLAIM}-1", f"retest-{CLAIM}-3", "retest-rc.1-v1.0.2-9"]) \
         == f"retest-{CLAIM}-4"

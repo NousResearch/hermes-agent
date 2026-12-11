@@ -35,6 +35,11 @@ def test_an_active_context_engine_keeps_its_tools_whatever_an_old_toggle_saved(s
     assert "context_engine" not in _enabled({**stale_off}, "cli")
 
 
+@pytest.mark.parametrize("engine", ["compressor", "default", "Default", "", None])
+def test_the_built_in_engine_and_its_legacy_aliases_add_no_engine_tools(engine):
+    assert "context_engine" not in _enabled({"context": {"engine": engine}}, "cli")
+
+
 def test_a_discord_session_keeps_the_discord_toolsets_it_opted_into_through_a_checklist_save():
     config = {"platform_toolsets": {"discord": ["hermes-discord"]}}
     assert {"discord", "discord_admin"} <= _enabled(config, "discord")

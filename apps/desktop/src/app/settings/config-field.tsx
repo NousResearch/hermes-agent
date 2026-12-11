@@ -13,7 +13,7 @@ import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
-import { schemaSelectOptions } from './helpers'
+import { fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
 
@@ -53,7 +53,7 @@ export function parseListFieldDraft(raw: string): string[] {
 export function ConfigField({
   schemaKey,
   schema,
-  value,
+  value: storedValue,
   enumOptions,
   disabled,
   disabledOptions,
@@ -65,6 +65,7 @@ export function ConfigField({
   segmented = false
 }: ConfigFieldProps) {
   const { t } = useI18n()
+  const value = fieldDisplayValue(schemaKey, storedValue)
   const c = t.settings.config
 
   const label =
@@ -333,8 +334,7 @@ function EnumControl({
 
   const label = (option: string) =>
     option
-      ? (optionLabels?.[option] ??
-        (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
+      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
       : schemaKey === 'display.personality'
         ? c.none
         : schemaKey === 'memory.provider'

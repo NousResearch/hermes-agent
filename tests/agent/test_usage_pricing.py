@@ -255,8 +255,8 @@ def test_bedrock_versioned_inference_profile_resolves_to_bare_pricing():
 
 
 @pytest.mark.parametrize(("bedrock_id", "rates", "threshold", "input_above"), [
-    # AWS bills GPT-5.6 below OpenAI's own row, so borrowing the native row would overcharge.
-    ("global.openai.gpt-5.6-sol", ("4.00", "20.00", "0.40", "5.00"), 272_000, "8.00"),
+    # OpenAI's rates, plus the long-context tier the native row lacks.
+    ("global.openai.gpt-5.6-sol", ("5.00", "30.00", "0.50", "6.25"), 272_000, "10.00"),
     ("global.openai.gpt-6.1-terra", ("1.00", "5.00", "0.05", "1.25"), 272_000, "2.00"),
     ("global.anthropic.claude-haiku-5-5", ("0.10", "0.50", "0.01", "0.125"), 100_000, "0.50"),
     ("global.anthropic.claude-sonnet-5-5", ("2.00", "10.00", "0.10", "2.50"), None, None),

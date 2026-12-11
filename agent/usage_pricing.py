@@ -347,14 +347,15 @@ for _slug, (_inp, _out, _read, _write) in {
     )
 del _slug, _inp, _out, _read, _write
 
-# Bedrock ids that AWS bills below the native row (GPT-5.6: Sol is 4/20 on Bedrock, 5/30 on OpenAI) or
-# that have no native row (GPT-6.1 Terra, Claude Haiku 5.5). AWS Price List API, global cross-Region
-# on-demand SKUs, identical in eu-central-1, us-east-1 and us-west-2 on 2026-12-01; the OpenAI cache
+# Bedrock ids whose AWS row differs from the native row: GPT-5.6 Terra and Luna bill below OpenAI's own
+# rates, GPT-5.6 Sol bills OpenAI's rates plus a 272K long-context tier its native row lacks, and GPT-6.1
+# Terra and Claude Haiku 5.5 have no native row. AWS Price List API, global cross-Region on-demand SKUs,
+# identical in eu-central-1, us-east-1 and us-west-2 (publication 2026-12-08); the OpenAI cache
 # write is the 30-minute SKU. Above the threshold the long-context rates bill the whole request: 272K
 # for OpenAI, 100K for Haiku 5.5 (Anthropic's threshold; AWS lists the SKUs without it). The native-row
 # borrowing below never replaces these.
 for _model, _threshold, _inp, _out, _read, _write, _inp_above, _out_above, _read_above, _write_above in (
-    ("openai.gpt-5.6-sol", 272_000, "4.00", "20.00", "0.40", "5.00", "8.00", "30.00", "0.80", "10.00"),
+    ("openai.gpt-5.6-sol", 272_000, "5.00", "30.00", "0.50", "6.25", "10.00", "45.00", "1.00", "12.50"),
     ("openai.gpt-5.6-terra", 272_000, "2.00", "12.00", "0.20", "2.50", "4.00", "18.00", "0.40", "5.00"),
     ("openai.gpt-5.6-luna", 272_000, "0.20", "1.20", "0.02", "0.25", "0.40", "1.80", "0.04", "0.50"),
     ("openai.gpt-6.1-terra", 272_000, "1.00", "5.00", "0.05", "1.25", "2.00", "7.50", "0.10", "2.50"),

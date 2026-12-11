@@ -327,3 +327,29 @@ class TestReinjectionBoundsAndRedaction:
         secret = "ghp_" + "a1B2" * 6
         out = _reinject_pruned_skill_markers("body", [f"x {secret}"])
         assert secret not in out
+
+    def test_reloaded_skill_in_tail_neutralizes_stale_pruned_markers(self):
+        from agent.context_compressor_tail import demote_stale_tail_tools, with_skill_safety_rule
+
+        stale_stub = (
+            "[skill_view output demoted at compaction — 5,400 chars preserved in session history] "
+            + _skill_pruned_marker("ehr-kanban-orchestration")
+        )
+        msgs = [
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call_old", "function": {"name": "skill_view", "arguments": '{"name": "ehr-kanban-orchestration"}'}}
+            ]},
+            {"role": "tool", "tool_call_id": "call_old", "tool_name": "skill_view", "content": stale_stub},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call_new", "function": {"name": "skill_view", "arguments": '{"name": "ehr-kanban-orchestration"}'}}
+            ]},
+            {"role": "tool", "tool_call_id": "call_new", "tool_name": "skill_view", "content": "# Live Skill Body\n" + "x" * 2000},
+        ]
+        demoted_msgs, count = demote_stale_tail_tools(msgs, 0, "sid-1")
+        assert count == 1
+        assert _skill_pruned_marker("ehr-kanban-orchestration") not in demoted_msgs[1]["content"]
+
+        summary_with_pruned = _reinject_pruned_skill_markers("## Goal\nFix.", ["ehr-kanban-orchestration"])
+        cleaned_summary, _, cleaned_tail = with_skill_safety_rule(summary_with_pruned, [], demoted_msgs)
+        assert _skill_pruned_marker("ehr-kanban-orchestration") not in cleaned_summary
+        assert _skill_pruned_marker("ehr-kanban-orchestration") not in cleaned_tail[1]["content"]

@@ -1111,7 +1111,7 @@ Each agent has its own `.bundled_manifest` under its own `HERMES_HOME`, so `herm
 
 ### Skills that leave the bundle
 
-When a release moves a bundled skill to the official optional catalog, or stops shipping it, Hermes keeps your local copy and its manifest entry, so the copy still counts as a built-in. It no longer receives bundled updates. On each update while such a copy remains, `hermes update` lists it under "moved to optional" or "removed from the bundle". Archived copies and copies managed by the Skills Hub are not listed. The notice only reports: it doesn't delete, overwrite, or install anything.
+When a release moves a bundled skill to the official optional catalog, or stops shipping it, Hermes keeps your local copy and its manifest entry, so the copy still counts as a built-in. It no longer receives bundled updates. On each update while such a copy remains, `hermes update` lists it under "moved to optional" or "removed from the bundle". Archived copies and copies managed by the Skills Hub are not listed. The notice only reports: it doesn't delete, overwrite, or install anything. Agents that opted out of bundled skills (see [Starting with a blank slate](#starting-with-a-blank-slate)) don't get the notice, and the manifest cleanup described below doesn't run for them.
 
 Run these commands in the profile the notice came from. `-p` applies only to the command it's passed to, so after `hermes -p coder update`, use `hermes -p coder skills ...`.
 

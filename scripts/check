@@ -132,6 +132,7 @@ _GUARDS = {
 # Guards that judge a diff, not a tree: they get the same base/head as the ratchet
 # (the blob-size step of repo-guards.yml and the blocking ty new-error gate of lint.yml).
 _DIFF_GUARDS = {
+    "warning-notices": ["scripts/check_warning_notices.py"],
     "blob-size": ["scripts/ci/check_blob_size.py"],
     "ty": ["scripts/ci/lint_baseline.py", "ty-gate"],
 }

@@ -1,0 +1,19 @@
+name: footbridge
+title: Footbridge
+repo: https://github.com/mrahmadt/footbridge
+sha: 298fc810118e24e20912bf609edc7b5022576dd5
+subdir: integrations/hermes
+version: "0.1.0"
+description: "Apple apps on your Mac through the Footbridge menu-bar app: SMS and iMessage in Messages, iCloud Drive, Reminders, Notes, Mail, Calendar, Contacts, Shortcuts, Maps, Location and Weather (75 tools). Agent Plugins v1 package (plugin.json + mcp.json + skills/) with one workflow skill, configuration only. Needs the free Footbridge app (Apple silicon, macOS 14+) installed and running, and a per-client key from its Settings > Clients. Disclosure: mcp.json starts bin/footbridge-mcp, a short shell script that runs footbridge-engine stdio from /Applications/Footbridge.app or ~/Applications/Footbridge.app, a relay to the running app over loopback. The plugin ships no binary and downloads nothing, and the app updates itself separately. FOOTBRIDGE_API_KEY is read through Hermes's secret scope and passed to the relay as an environment variable. Footbridge limits each key to the apps the user switched on and never retries a write that timed out. Tools can send messages, write mail drafts, and create, change or delete reminders, notes, calendar events and iCloud Drive files. Maps and Weather requests go to Apple, and nothing else leaves the Mac unless the user turns on a webhook or remote access in Footbridge. No telemetry."
+maintainer: mrahmadt
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/mrahmadt/footbridge/tree/main/integrations/hermes
+platforms: [macos]
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - FOOTBRIDGE_API_KEY

@@ -24,7 +24,7 @@ from agent.model_metadata_llamacpp import _apply_llamacpp_props, llamacpp_contex
 from agent.model_metadata_memo_bounds import MEMO_LOCK, bound_codex_caches, remember_endpoint_models as _remember_endpoint_models
 from agent.process_transport import is_local_server as _is_local_server
 from agent.model_metadata_auth import probe_api_key, probe_headers, probe_memo_key
-from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot
+from agent.model_metadata_memo_keys import endpoint_disk_slot as _endpoint_disk_slot, match_catalog_model
 
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 
@@ -1060,8 +1060,8 @@ def _resolve_endpoint_context_length(model: str, base_url: str, api_key: str = "
     matched = endpoint_metadata.get(model)
     if not matched and len(endpoint_metadata) == 1:
         matched = next(iter(endpoint_metadata.values()))
-    elif not matched and model:  # substring match; "" would match EVERY key and poison the window
-        matched = next((entry for key, entry in endpoint_metadata.items() if model in key or key in model), None)
+    elif not matched and model:  # "" would match EVERY key and poison the window
+        matched = match_catalog_model(model, endpoint_metadata)
     context_length = matched.get("context_length") if matched else None
     return context_length if isinstance(context_length, int) else None
 

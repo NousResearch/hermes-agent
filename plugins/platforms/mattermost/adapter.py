@@ -10,14 +10,16 @@ Environment variables:
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import logging
 import mimetypes
 import os
 import re
+from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import unquote as _unquote
-from typing import Any, Dict, List, Optional, Tuple
+from urllib.request import url2pathname
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 
 from gateway.config import Platform, PlatformConfig
 from gateway.platforms.helpers import MessageDeduplicator
@@ -25,7 +27,8 @@ from gateway.platforms.helpers import cancel_task
 from gateway.platforms.base import gateway_trust_env, BasePlatformAdapter, SendResult
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.platforms._shared import (
-    apply_yaml_bridge as _apply_yaml_bridge, env_is_connected as _env_is_connected,
+    NONE, PARTIAL, UNCERTAIN, DeliveryOutcome, apply_yaml_bridge as _apply_yaml_bridge,
+    env_is_connected as _env_is_connected,
     extra_or_secret as _extra_or_secret, get_scoped_secret as _get_scoped_secret,
     send_error
 )
@@ -36,6 +39,33 @@ _Metadata = Optional[dict[str, Any]]
 
 # Server default is 16383, but 4000 is the practical limit for readable messages.
 MAX_POST_LENGTH = 4000
+_MIN_POST_LENGTH, _SERVER_POST_LENGTH = 500, 16383
+
+
+def _resolve_max_post_length(extra: Optional[dict[str, Any]] = None) -> int:
+    """The profile's ``mattermost.max_post_length`` (config.yaml only, never env): 500..16383 are
+    used, larger values clamp to 16383, anything else (invalid, below 500) falls back to 4000."""
+    raw = (extra or {}).get("max_post_length")
+    if isinstance(raw, bool) or not isinstance(raw, (int, str)):
+        return MAX_POST_LENGTH
+    try:
+        limit = int(raw)
+    except ValueError:
+        return MAX_POST_LENGTH
+    return min(limit, _SERVER_POST_LENGTH) if limit >= _MIN_POST_LENGTH else MAX_POST_LENGTH
+
+
+def _source_slices(text: str, limit: int) -> list[str]:
+    """Undecorated slices of ``text`` of at most ``limit`` chars (cut after a newline, else a space,
+    in the window's second half). They concatenate to ``text``, so any receipt prefix is a prefix
+    of the caller's source."""
+    slices = []
+    while len(text) > limit:
+        cut = text.rfind("\n", limit // 2, limit)
+        cut = (cut if cut >= 0 else text.rfind(" ", limit // 2, limit)) + 1 or limit
+        slices.append(text[:cut])
+        text = text[cut:]
+    return [*slices, text]
 
 # Channel type codes returned by the Mattermost API ("P" private → treat as group).
 _CHANNEL_TYPE_MAP = {"D": "dm", "G": "group", "P": "group", "O": "channel"}
@@ -45,6 +75,8 @@ _MATTERMOST_DISABLE_MENTIONS_PROPS = {"disable_mentions": True}
 _RECONNECT_BASE_DELAY, _RECONNECT_MAX_DELAY, _RECONNECT_JITTER = 2.0, 60.0, 0.2  # exponential backoff
 
 _POST_WITH_FILE_ERROR = "Failed to post with file"
+_POST_DELIVERY_UNCERTAIN = "Mattermost post delivery uncertain (no acknowledgement)"
+_THREAD_FALLBACK_WARNING = "⚠️ Mattermost thread delivery failed; posting final reply in channel.\n\n"
 _MEDIA_MSG_TYPES = (("image/", MessageType.PHOTO), ("audio/", MessageType.VOICE))  # first match wins
 _INBOUND_CACHE_EXT = {"image/": ".png", "audio/": ".ogg"}  # mime prefix → default extension for cached media
 
@@ -62,10 +94,134 @@ def _channel_id_set(raw: Any) -> set:
     return {str(c).strip() for c in items if str(c).strip()}
 
 
+@dataclass(frozen=True)
+class _PostAck:
+    """One ``POST /posts`` outcome. ``ok``: a usable post id. ``uncertain``: a 5xx, a 2xx without a
+    usable id, or a lost response — the post may exist, so it is never sent again. ``rejected``: a
+    4xx (the request's own status/body decide a thread fallback). ``not_sent``: the connection
+    never opened."""
+    state: Literal["ok", "uncertain", "rejected", "not_sent"]
+    post_id: str = ""
+    status: Optional[int] = None
+    body: str = ""
+
+    def as_data(self) -> dict[str, Any]:
+        """The adapter's post-data shape: ``id`` on success, else one failure marker."""
+        if self.state == "rejected":
+            return {"_rejected": True, "_post_rejection_status": self.status,
+                    "_post_broken_thread_root": _is_broken_thread_root(self.status, self.body)}
+        return {"ok": {"id": self.post_id}, "uncertain": {"_delivery_uncertain": True},
+                "not_sent": {"_not_sent": True}}[self.state]
+
+
+def _usable_post_id(data: Any) -> str:
+    post_id = data.get("id") if isinstance(data, dict) else None
+    return post_id if isinstance(post_id, str) and post_id.strip() else ""
+
+
+async def _post_ack(request: Callable[[], Any]) -> _PostAck:
+    """Classify one ``POST /posts``; ``request()`` returns the unentered aiohttp request context.
+    The single classifier for gateway, direct and scheduled sends."""
+    import aiohttp
+    status, data = None, None
+    try:
+        async with request() as resp:
+            status = resp.status
+            if status >= 500:
+                return _PostAck("uncertain", status=status)
+            if status >= 400:
+                return _PostAck("rejected", status=status, body=await resp.text() or "")
+            data = await resp.json()
+    except asyncio.CancelledError:
+        raise
+    except aiohttp.ClientConnectorError:
+        return _PostAck("not_sent")
+    except Exception as exc:  # health: allow BLE001 -- any transport/body error after the request left
+        logger.warning("Mattermost post acknowledgement lost (status=%s): %s", status, type(exc).__name__)
+        if not _usable_post_id(data):
+            known_rejection = status is not None and 400 <= status < 500
+            return _PostAck("rejected" if known_rejection else "uncertain", status=status)
+    post_id = _usable_post_id(data)
+    return _PostAck("ok", post_id=post_id, status=status) if post_id else _PostAck("uncertain", status=status)
+
+
+def _is_broken_thread_root(status: Optional[int], body: str) -> bool:
+    """True only for a clear invalid/missing thread root in THIS request's own 400/404 body."""
+    body = (body or "").lower()
+    if status not in {400, 404} or not body:
+        return False
+    return (any(marker in body for marker in ("root_id", "rootid", "root id", "thread", "post"))
+            and any(marker in body for marker in ("invalid", "not found", "does not exist", "missing")))
+
+
+def _data_ids(data: dict[str, Any]) -> list[str]:
+    return list(data.get("message_ids") or ([str(data["id"])] if data.get("id") else []))
+
+
 def _post_result(data: dict[str, Any], error: str) -> SendResult:
-    if not data or "id" not in data:
-        return SendResult(success=False, error=error)
-    return SendResult(success=True, message_id=data["id"])
+    """One logical post's SendResult with every acknowledged id (``message_id`` is the last). A failure
+    carries the classifier's ``raw_response["delivery"]`` (``gateway.platforms._shared`` states), which
+    send_message projects like the standalone sender's: refused or never opened = nothing sent."""
+    data = data or {}
+    ids, ok, uncertain = _data_ids(data), bool(data.get("id")), bool(data.get("_delivery_uncertain"))
+    known = PARTIAL if ids else UNCERTAIN if uncertain else NONE if data.get("_rejected") or data.get("_not_sent") else ""
+    return SendResult(
+        success=ok, message_id=ids[-1] if ids else None, continuation_message_ids=tuple(ids[:-1]),
+        error=None if ok else (_POST_DELIVERY_UNCERTAIN if uncertain else error),
+        raw_response=None if ok else {"message_ids": ids, **({"delivery_uncertain": True} if uncertain else {}),
+                                      **({"delivery": known} if known else {})},
+        retryable=not ok and not ids and bool(data.get("_not_sent")))
+
+
+def _post_was_rejected(data: dict[str, Any]) -> bool:
+    """Only a response-bound rejection with no acknowledged or uncertain content permits recovery."""
+    return (data.get("_post_rejection_status") in {400, 403, 404, 413, 422}
+            and not data.get("id") and not data.get("message_ids") and not data.get("_delivery_uncertain"))
+
+
+def _visible_file_post_name(name: Any, max_len: int = 160) -> str:
+    """Compact filename label that cannot create an accidental mention."""
+    label = re.sub(r"\s+", " ", str(name or "")).strip().replace("@", "@\u200b")
+    return label if len(label) <= max_len else f"{label[:max_len - 3]}..."
+
+
+def _file_post_message(caption: Optional[str], filenames: list[str]) -> str:
+    """Preserve explicit captions; only fallback filenames are normalized."""
+    if caption:
+        return caption
+    # Five generated labels must fit even the smallest supported post budget (500).
+    # A fixed floor keeps file delivery independent of configurable-limit support.
+    name_budget = min(160, 501 // max(1, len(filenames)) - 3)
+    labels = [_visible_file_post_name(name, name_budget) for name in filenames]
+    return "\n".join(f"📎 {label}" for label in labels if label) or "📎 Attachment"
+
+
+def _media_delivery_receipt(chat_id, total, delivered, message_ids, error=None):
+    """Direct-send success requires all requested work and an acknowledged post."""
+    if delivered != total and not error:
+        error = "Not all requested Mattermost media were delivered"
+    if not message_ids and not error:
+        error = "No deliverable Mattermost media"
+    result = {"success": not error, "platform": "mattermost", "chat_id": chat_id,
+              "message_id": message_ids[-1] if message_ids else None,
+              "message_ids": list(message_ids), "total_media": total, "delivered_media": delivered,
+              "failed_media": total - delivered,
+              "media_delivered": bool(delivered), "partial_failure": bool(error and message_ids)}
+    if error:
+        outcome = DeliveryOutcome()
+        for post_id in message_ids:
+            outcome.landed(post_id)
+        result.update(outcome.failure(send_error(error), never_sent=True))
+        result.pop("retryable", None)
+    return result
+
+
+def _media_path(descriptor):
+    if isinstance(descriptor, dict):
+        return descriptor.get("path")
+    if isinstance(descriptor, (tuple, list)):
+        return descriptor[0] if descriptor else None
+    return descriptor
 
 
 def _url_filename(url: str, fallback: str) -> str:
@@ -104,11 +260,18 @@ def validate_mattermost_config(config: PlatformConfig) -> bool:
 class MattermostAdapter(BasePlatformAdapter):
     """Gateway adapter for Mattermost (self-hosted or cloud)."""
 
-    splits_long_messages = True  # send() chunks via truncate_message(MAX_POST_LENGTH)
+    MAX_MESSAGE_LENGTH = MAX_POST_LENGTH  # safe default for lightweight/test instances that bypass __init__
+    splits_long_messages = True  # send()/edit_message() slice at the profile's max_post_length
     serial_receive_loop = True  # the WebSocket loop awaits each event before reading the next
+    # A stream send whose acknowledgement was lost owns exactly its attempted text (see
+    # StreamFallbackMixin._continuation_text): only later text follows, a rewrite is labelled.
+    SUFFIX_ONLY_AFTER_UNCERTAIN_SEND = True
+    # Posts may be as short as 500: a streamed frame keeps room for its cursor and closing fence.
+    STREAM_FRAME_FITS_SMALL_LIMIT = True
 
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.MATTERMOST)
+        self.MAX_MESSAGE_LENGTH = _resolve_max_post_length(config.extra)
         self._base_url, self._token = _url_and_token(config)
         self._base_url = self._base_url.rstrip("/")
         self._bot_user_id = self._bot_username = ""
@@ -120,8 +283,6 @@ class MattermostAdapter(BasePlatformAdapter):
         # Reply mode: "thread" to nest replies, "off" for flat messages.
         self._reply_mode: str = (
             config.extra.get("reply_mode", "") or _get_scoped_secret("MATTERMOST_REPLY_MODE", "off")).lower()
-        self._last_post_status: Optional[int] = None  # POST-only, read by the broken-thread-root fallback
-        self._last_post_error: str = ""
         self._dedup = MessageDeduplicator()
 
     def _is_configured_bot_user(self, user_id: str) -> bool:
@@ -143,34 +304,30 @@ class MattermostAdapter(BasePlatformAdapter):
         return {"Authorization": f"Bearer {self._token}"}
 
     async def _api(self, method: str, path: str, payload: Optional[dict[str, Any]] = None) -> dict[str, Any]:
-        """{method} /api/v4/{path}; POST also records _last_post_status/_last_post_error."""
+        """{method} /api/v4/{path}; ``POST posts`` returns its own request's ``_PostAck.as_data()``."""
         import aiohttp
         if ".." in path:
             logger.error("MM API path traversal blocked: %s", path)
             return {}
         url = f"{self._base_url}/api/v4/{path.lstrip('/')}"
-        is_post = method == "POST"
-        if is_post:
-            self._last_post_status, self._last_post_error = None, ""
         kwargs: dict[str, Any] = {"headers": self._headers()}
         if payload is not None:
             kwargs["json"] = payload
         if method != "PUT":  # PUT relies on the session default timeout
             kwargs["timeout"] = aiohttp.ClientTimeout(total=30)
+        if method == "POST" and path == "posts":
+            ack = await _post_ack(functools.partial(self._session.post, url, **kwargs))
+            if ack.state != "ok":
+                logger.error("MM API POST posts → %s (status %s): %s", ack.state, ack.status, ack.body[:200])  # health: allow HX017 -- server error body, not a message
+            return ack.as_data()
         try:
             async with getattr(self._session, method.lower())(url, **kwargs) as resp:
-                if is_post:
-                    self._last_post_status = resp.status
                 if resp.status >= 400:
                     body = await resp.text()
-                    if is_post:
-                        self._last_post_error = body or ""
                     logger.error("MM API %s %s → %s: %s", method, path, resp.status, body[:200])  # health: allow HX017 -- server error body, not a message
                     return {}
                 return await resp.json()
         except aiohttp.ClientError as exc:
-            if is_post:
-                self._last_post_error = str(exc)
             logger.error("MM API %s %s network error: %s", method, path, exc)
             return {}
 
@@ -180,42 +337,88 @@ class MattermostAdapter(BasePlatformAdapter):
     async def _api_post(self, path: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._api("POST", path, payload)
 
-    def _last_post_failure_is_broken_thread_root(self) -> bool:
-        """Return True only for clear invalid/missing Mattermost thread roots."""
-        body = (self._last_post_error or "").lower()
-        if self._last_post_status not in {400, 404} or not body:
-            return False
-        return (any(marker in body for marker in ("root_id", "rootid", "root id", "thread", "post"))
-                and any(marker in body for marker in ("invalid", "not found", "does not exist", "missing")))
+    def _send_retry_is_final(self, result: SendResult) -> bool:
+        """A post whose acknowledgement was lost may already be in the channel: never retried."""
+        raw = result.raw_response
+        return isinstance(raw, dict) and bool(raw.get("delivery_uncertain"))
 
     async def _post_preserving_thread(
         self, chat_id: str, payload: dict[str, Any], metadata: _Metadata) -> dict[str, Any]:
-        """Post once, optionally falling back flat for final notify content."""
+        """Post one slice; a notify-worthy post refused for ITS OWN broken thread root falls back
+        flat. Returns the post data with every acknowledged id (a separate warning's too)."""
         data = await self._api_post("posts", payload)
-        if (data or "root_id" not in payload or not (isinstance(metadata, dict) and metadata.get("notify"))
-                or not self._last_post_failure_is_broken_thread_root()):
+        broken_root = data.pop("_post_broken_thread_root", False)
+        if (data.get("id") or not broken_root or "root_id" not in payload
+                or not (isinstance(metadata, dict) and metadata.get("notify"))):
             return data
-        flat_payload = {k: v for k, v in payload.items() if k != "root_id"}
-        body = str(flat_payload.get("message") or "")
-        flat_payload["message"] = self.warning_text(
-            ("⚠️ Mattermost thread delivery failed; posting final reply in channel.\n\n" + body).strip(), body)
+        flat = {k: v for k, v in payload.items() if k != "root_id"}
+        warning, message = self.warning_text(_THREAD_FALLBACK_WARNING) or "", str(flat.get("message") or "")
         logger.warning("Mattermost: falling back to flat channel delivery for notify-worthy post in %s", chat_id)
-        return await self._api_post("posts", flat_payload)
+        if not warning.strip() or len(warning) + len(message) <= self.MAX_MESSAGE_LENGTH:
+            return await self._api_post("posts", {**flat, "message": (warning if warning.strip() else "") + message})
+        # The slice already fills the post: the warning goes first, on its own, files stay with the slice.
+        # The refused content is not in the channel, so it goes out once even when the warning is not
+        # acknowledged; the content's own outcome decides the result, the warning keeps only its id.
+        notice = await self._api_post("posts", _with_mentions_disabled({"channel_id": chat_id, "message": warning.rstrip()}))
+        data = await self._api_post("posts", flat)
+        return {**data, "message_ids": [*_data_ids(notice), *_data_ids(data)]}
+
+    async def _thread_root(self, reply_to: Optional[str], metadata: _Metadata) -> Optional[str]:
+        """Thread mode: reply_to, else metadata thread_id/root_id, resolved to the true thread root."""
+        if (self._reply_mode != "thread" and not (metadata or {}).get("explicit_thread")
+                and not (metadata or {}).get("mattermost_explicit_thread")):
+            return None
+        candidate = reply_to or (isinstance(metadata, dict) and (metadata.get("thread_id") or metadata.get("root_id")))
+        return await self._resolve_root_id(str(candidate)) if candidate else None
+
+    async def _post_slices(self, chat_id: str, slices: list[str], root_id: Optional[str], metadata: _Metadata,
+                           file_ids: Optional[list[str]] = None) -> tuple[list[str], int, dict[str, Any]]:
+        """POST ``slices`` in order (files ride on the last), stopping at the first one not acknowledged:
+        (every acknowledged id, acknowledged slice count, the stopping post's data or ``{}``)."""
+        ids: list[str] = []
+        for index, message in enumerate(slices):
+            payload = _with_mentions_disabled({"channel_id": chat_id, "message": message})
+            if file_ids is not None and index == len(slices) - 1:
+                payload["file_ids"] = file_ids
+            if root_id:
+                payload["root_id"] = root_id
+            data = await self._post_preserving_thread(chat_id, payload, metadata)
+            ids.extend(_data_ids(data))
+            if not data.get("id"):
+                return ids, index, data
+        return ids, len(slices), {}
+
+    def _send_slices(self, content: str) -> list[str]:
+        """``content`` whole when its rendering fits one post, else undecorated source slices."""
+        if len(self.format_message(content)) <= self.MAX_MESSAGE_LENGTH:
+            return [content]
+        return _source_slices(content, self.MAX_MESSAGE_LENGTH)
+
+    @staticmethod
+    def _slices_result(slices: list[str], ids: list[str], done: int, stop: dict[str, Any], error: str) -> SendResult:
+        """SendResult of a sliced send. One stopped after any acknowledged post (a slice, or a thread
+        fallback's separate warning) is a partial overflow whose ``delivered_prefix`` is exact source:
+        it includes a slice whose acknowledgement was lost (marked ``delivery_uncertain``, so nothing
+        re-sends it) and excludes a rejected one (its tail may follow), so a lone warning claims none."""
+        if done == len(slices):
+            return SendResult(success=True, message_id=ids[-1] if ids else None,
+                              continuation_message_ids=tuple(ids[:-1]))
+        result = _post_result({**stop, "message_ids": ids}, error)
+        if ids:
+            lost = bool(stop.get("_delivery_uncertain"))
+            result.raw_response.update(
+                partial_overflow=True, last_message_id=ids[-1], delivered_chunks=done, total_chunks=len(slices),
+                delivered_prefix="".join(slices[:done + lost]))
+        return result
 
     async def _post_message(self, chat_id: str, message: str, reply_to: Optional[str], metadata: _Metadata,
                             file_ids: Optional[list[str]] = None) -> dict[str, Any]:
-        """Build a mentions-disabled post payload (+ optional root_id) and post it."""
-        base: dict[str, Any] = {"channel_id": chat_id, "message": message}
-        if file_ids is not None:
-            base["file_ids"] = file_ids
-        payload = _with_mentions_disabled(base)
-        if self._reply_mode == "thread":
-            # root_id from reply_to, else metadata["thread_id"]/["root_id"], resolved to the true thread root.
-            candidate = reply_to or (
-                isinstance(metadata, dict) and (metadata.get("thread_id") or metadata.get("root_id")))
-            if candidate:
-                payload["root_id"] = await self._resolve_root_id(str(candidate))
-        return await self._post_preserving_thread(chat_id, payload, metadata)
+        """Post ``message`` (a caption: never reformatted) in bounded slices with the files on the last;
+        the whole send's data with every acknowledged id."""
+        root_id = await self._thread_root(reply_to, metadata)
+        slices = _source_slices(message, self.MAX_MESSAGE_LENGTH)
+        ids, done, stop = await self._post_slices(chat_id, slices, root_id, metadata, file_ids)
+        return {"id": ids[-1], "message_ids": ids} if done == len(slices) else {**stop, "message_ids": ids}
 
     async def _post_with_file(self, chat_id: str, file_id: str, caption: Optional[str], reply_to: Optional[str],
                               metadata: _Metadata) -> SendResult:
@@ -277,20 +480,23 @@ class MattermostAdapter(BasePlatformAdapter):
         """Resolve a post_id to its thread root_id (a reply's own ID causes "Invalid RootId parameter")."""
         if not post_id:
             return post_id
-        data = await self._api_get(f"posts/{post_id}")
+        try:
+            data = await self._api_get(f"posts/{post_id}")
+        except TimeoutError:
+            logger.warning("Mattermost thread root lookup timed out; replying to the original post")
+            return post_id
         return data["root_id"] if data and data.get("root_id") else post_id
 
     async def send(
         self, chat_id: str, content: str, reply_to: Optional[str] = None, metadata: _Metadata = None) -> SendResult:
-        """Send a message (or multiple chunks) to a channel; reply_to / metadata["thread_id"] is the root post."""
+        """Send a message in posts of at most ``max_post_length`` (every acknowledged id is kept);
+        reply_to / metadata["thread_id"] is the root post."""
         if not content:
             return SendResult(success=True)
-        result = SendResult(success=True)
-        for chunk in self.truncate_message(self.format_message(content), MAX_POST_LENGTH):
-            result = _post_result(await self._post_message(chat_id, chunk, reply_to, metadata), "Failed to create post")
-            if not result.success:
-                break
-        return result
+        root_id = await self._thread_root(reply_to, metadata)
+        slices = self._send_slices(content)
+        ids, done, stop = await self._post_slices(chat_id, [self.format_message(s) for s in slices], root_id, metadata)
+        return self._slices_result(slices, ids, done, stop, "Failed to create post")
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         data = await self._api_get(f"channels/{chat_id}")
@@ -304,9 +510,19 @@ class MattermostAdapter(BasePlatformAdapter):
     async def send_typing(self, chat_id: str, metadata: _Metadata = None) -> None:
         await self._api_post(f"users/{self._bot_user_id}/typing", {"channel_id": chat_id})
 
-    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False) -> SendResult:
-        payload = _with_mentions_disabled({"message": self.format_message(content)})
-        return _post_result(await self._api("PUT", f"posts/{message_id}/patch", payload), "Failed to edit post")
+    async def edit_message(self, chat_id: str, message_id: str, content: str, *, finalize: bool = False,
+                           metadata: _Metadata = None) -> SendResult:
+        """Edit a post; an oversized edit keeps its first slice in the post and sends the rest as
+        continuation posts (every acknowledged id returned, ``message_id`` the last)."""
+        slices = self._send_slices(content)
+        payload = _with_mentions_disabled({"message": self.format_message(slices[0])})
+        data = await self._api("PUT", f"posts/{message_id}/patch", payload) or {}
+        if not data.get("id") or len(slices) == 1:
+            return _post_result({"id": data["id"]} if data.get("id") else {}, "Failed to edit post")
+        root_id = await self._thread_root(message_id, metadata)
+        ids, done, stop = await self._post_slices(
+            chat_id, [self.format_message(s) for s in slices[1:]], root_id, metadata)
+        return self._slices_result(slices, [str(data["id"]), *ids], done + 1, stop, "Failed to post edit continuation")
 
     async def send_image(self, chat_id: str, image_url: str, caption: Optional[str] = None,
                          reply_to: Optional[str] = None, metadata: _Metadata = None) -> SendResult:
@@ -375,8 +591,10 @@ class MattermostAdapter(BasePlatformAdapter):
             await asyncio.sleep(1.5 * (attempt + 1))
         if file_data is None:
             return await fallback()
-        file_id = await self._upload_file(chat_id, file_data, _url_filename(url, f"{kind}.png"), ct)
-        return await self._post_with_file(chat_id, file_id, caption, reply_to, metadata) if file_id else await fallback()
+        filename = _url_filename(url, f"{kind}.png")
+        file_id = await self._upload_file(chat_id, file_data, filename, ct)
+        return await self._post_with_file(
+            chat_id, file_id, _file_post_message(caption, [filename]), reply_to, metadata) if file_id else await fallback()
 
     async def _send_local_file(
         self, chat_id: str, file_path: str, caption: Optional[str], reply_to: Optional[str],
@@ -385,19 +603,21 @@ class MattermostAdapter(BasePlatformAdapter):
         p = Path(file_path)
         if not p.exists():
             logger.warning("Mattermost: local file not found, skipping: %s", file_path)
-            return SendResult(success=True, message_id=None)
+            return SendResult(success=False, error="Local file not found")
         fname = file_name or p.name
         file_id = await self._upload_file(chat_id, p.read_bytes(), fname,
                                           mimetypes.guess_type(fname)[0] or "application/octet-stream")
         if not file_id:
             return SendResult(success=False, error="File upload failed")
-        return await self._post_with_file(chat_id, file_id, caption, reply_to, metadata)
+        return await self._post_with_file(chat_id, file_id, _file_post_message(caption, [fname]), reply_to, metadata)
 
     async def _load_batch_image(self, image_url: str, index: int) -> Optional[tuple[bytes, str, str]]:
         """Read a file:// or remote image for a batch post → (data, filename, content_type), or None to skip."""
         import aiohttp
-        if image_url.startswith("file://"):
-            local_path = _unquote(image_url[7:])
+        if not image_url:
+            return None
+        if "://" not in image_url or image_url.startswith("file://"):
+            local_path = url2pathname(image_url[5:]) if image_url.startswith("file://") else image_url
             p = Path(local_path)
             if not p.exists():
                 logger.warning("Mattermost: skipping missing image %s", local_path)
@@ -422,48 +642,135 @@ class MattermostAdapter(BasePlatformAdapter):
             return None
         return file_data, _url_filename(image_url, f"image_{index}.png"), ct
 
-    async def send_multiple_images(self, chat_id: str, images: list[tuple[str, str]],
-                                   metadata: _Metadata = None, human_delay: float = 0.0) -> SendResult:
-        """Send a batch of images as one post; chunked at Mattermost's 5-``file_ids`` cap, each chunk
-        falling back to the base per-image loop on failure."""
-        if not images:
-            return SendResult(success=False, error="no images to send")
-        chunks = [images[i:i + 5] for i in range(0, len(images), 5)]  # Mattermost post file_ids cap
-        delivered = False
-        for chunk_idx, chunk in enumerate(chunks):
-            if human_delay > 0 and chunk_idx > 0:
+    async def _retry_rejected_image_batch(self, chat_id: str, file_ids: list[str], names: list[str],
+                                          caption: str, metadata: _Metadata, human_delay: float,
+                                          message_ids: list[str]) -> tuple[int, Optional[str]]:
+        """Retry only an authoritative rejection, reusing uploaded IDs and caption once."""
+        delivered = 0
+        for file_id, name in zip(file_ids, names):
+            if human_delay > 0:
                 await asyncio.sleep(human_delay)
-            file_ids, caption_parts, retry = [], [], list(chunk)  # retry: refused links already went out
+            single = await self._post_message(
+                chat_id, _file_post_message(caption, [name]), None, metadata, [file_id])
+            message_ids.extend(single.get("message_ids") or
+                               ([str(single["id"])] if single.get("id") else []))
+            if not single.get("id"):
+                delivery_uncertain = bool(single.get("_delivery_uncertain"))
+                if caption and not message_ids and _post_was_rejected(single):
+                    # Both attachment attempts were rejected: preserve prose once.
+                    text = await self._post_message(chat_id, caption, None, metadata)
+                    message_ids.extend(text.get("message_ids") or
+                                       ([str(text["id"])] if text.get("id") else []))
+                    delivery_uncertain = delivery_uncertain or bool(text.get("_delivery_uncertain"))
+                return delivered, (_POST_DELIVERY_UNCERTAIN if delivery_uncertain
+                                   else "Mattermost single image post was not acknowledged")
+            delivered += 1
+            caption = ""
+        return delivered, None
+
+    async def _upload_image_batch(self, chat_id: str, images: list[tuple[str, str]], offset: int,
+                                  pending_captions: list[str]) -> tuple[list[str], list[str], Optional[str]]:
+        """Collect one batch; preserve every alt text if upload stops early."""
+        file_ids, names = [], []
+        for image_index, (image_url, alt_text) in enumerate(images[offset:offset + 5], start=offset):
+            if alt_text:
+                pending_captions.append(alt_text)
+            loaded = None
             try:
-                for image_url, alt_text in chunk:
-                    loaded = await self._load_batch_image(image_url, len(file_ids))
-                    if loaded is None and not image_url.startswith("file://"):
-                        # Refused/failed remote image already left the reply text: keep the link.
-                        await self.send(chat_id, f"{alt_text}\n{image_url}" if alt_text else image_url,
-                                        metadata=metadata)
-                        retry.remove((image_url, alt_text))
-                        continue
-                    if alt_text:
-                        caption_parts.append(alt_text)
-                    if loaded is not None and (fid := await self._upload_file(chat_id, *loaded)):
-                        file_ids.append(fid)
+                loaded = await self._load_batch_image(image_url, len(file_ids))
+                if loaded is None:
+                    if "://" in image_url and not image_url.startswith("file://"):
+                        # Keep a refused remote link with its caption, without counting it as media.
+                        pending_captions.append(image_url)
+                    continue
+                fid = await self._upload_file(chat_id, *loaded)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # health: allow BLE001 -- plugin upload failures stop the batch; preserve traceback
+                logger.exception("Mattermost image upload failed")
+                fid = None
+            if not fid or loaded is None:
+                pending_captions.extend(text for _, text in images[image_index + 1:] if text)
+                return file_ids, names, "Mattermost file upload failed"
+            file_ids.append(fid)
+            names.append(loaded[1])
+        return file_ids, names, None
+
+    async def send_multiple_images(self, chat_id: str, images: list[tuple[str, str]],
+                                   metadata: _Metadata = None, human_delay: float = 0.0,
+                                   *, caption: Optional[str] = None) -> SendResult:
+        """Post up to five files per batch, retaining receipts without replaying uncertain POSTs."""
+        message_ids: list[str] = []
+        delivered = 0
+        delivery_uncertain = False
+        error = None
+        upload_error = None
+        caption_pending = caption
+        pending_captions: list[str] = []
+        try:
+            for offset in range(0, len(images), 5):
+                if human_delay > 0 and offset:
+                    await asyncio.sleep(human_delay)
+                file_ids, names = [], []
+                file_ids, names, upload_error = await self._upload_image_batch(
+                    chat_id, images, offset, pending_captions)
+                if upload_error:
+                    # No current-batch POST was attempted; preserve pending prose below.
+                    break
                 if not file_ids:
                     continue
-                logger.info("Mattermost: sending %d image(s) as single post (chunk %d/%d)",
-                            len(file_ids), chunk_idx + 1, len(chunks))
-                data = await self._post_message(chat_id, "\n".join(caption_parts), None, metadata, file_ids)
-                if data and "id" in data:
-                    delivered = True
-                else:
-                    logger.warning("Mattermost: multi-image post failed, falling back")
-                    fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                    delivered = delivered or fallback.success
-            except Exception as e:
-                logger.warning("Mattermost: multi-image send failed (chunk %d/%d), falling back: %s",
-                               chunk_idx + 1, len(chunks), e, exc_info=True)
-                fallback = await super().send_multiple_images(chat_id, retry, metadata, human_delay=human_delay)
-                delivered = delivered or fallback.success
-        return SendResult(success=delivered, error=None if delivered else "all images failed to send")
+                explicit_caption = "\n".join(([caption_pending] if caption_pending else []) + pending_captions)
+                body = _file_post_message(explicit_caption, names)
+                data = await self._post_message(chat_id, body, None, metadata, file_ids)
+                if data:
+                    message_ids.extend(data.get("message_ids") or ([str(data["id"])] if data.get("id") else []))
+                if not data or not data.get("id"):
+                    if _post_was_rejected(data):
+                        # Reuse the uploaded files through the native bounded post path.
+                        # Do not download/upload again or replay an acknowledged caption.
+                        count, error = await self._retry_rejected_image_batch(
+                            chat_id, file_ids, names, explicit_caption, metadata,
+                            human_delay, message_ids)
+                        delivered += count
+                        delivery_uncertain = error == _POST_DELIVERY_UNCERTAIN
+                        if count:
+                            caption_pending = None
+                            pending_captions.clear()
+                        if not error:
+                            continue
+                    else:
+                        delivery_uncertain = bool(data and data.get("_delivery_uncertain"))
+                        error = "Mattermost image post was not acknowledged"
+                    break
+                delivered += len(file_ids)
+                caption_pending = None
+                pending_captions.clear()
+            caption_pending = "\n".join(([caption_pending] if caption_pending else []) + pending_captions)
+            if caption_pending and not error:
+                # Text still belongs to the delivery when every image was missing.
+                data = await self._post_message(chat_id, caption_pending, None, metadata)
+                if data:
+                    message_ids.extend(data.get("message_ids") or ([str(data["id"])] if data.get("id") else []))
+                if not data or not data.get("id"):
+                    delivery_uncertain = bool(data.get("_delivery_uncertain"))
+                    error = "Mattermost caption post was not acknowledged"
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # health: allow BLE001 -- batch transport boundary catches plugin errors; preserve receipt and traceback
+            logger.exception("Mattermost image batch delivery failed")
+            delivery_uncertain = bool(delivered)
+            error = "Mattermost image batch delivery failed"
+        if upload_error:
+            error = f"{upload_error}; {error}" if error else upload_error
+        receipt = _media_delivery_receipt(chat_id, len(images), delivered, message_ids, error)
+        if delivery_uncertain:
+            receipt.update(_delivery_uncertain=True, delivery_uncertain=True,
+                           delivery=PARTIAL if message_ids else UNCERTAIN)
+        # Definite partials retain the gateway's any-image contract; a lost
+        # acknowledgement cannot count the later batch as delivered.
+        return SendResult(success=bool(delivered) and not delivery_uncertain, message_id=receipt["message_id"],
+                          continuation_message_ids=tuple(message_ids[:-1]),
+                          error=receipt.get("error"), raw_response=receipt)
 
     # --- WebSocket ---
 
@@ -638,60 +945,144 @@ class MattermostAdapter(BasePlatformAdapter):
 
 # --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---
 
+def _read_standalone_file(file_path):
+    """Open an attachment off the event loop; retain the ordinary open() failure boundary."""
+    with open(file_path, "rb") as fh:
+        return fh.read()
+
+
+# --- Plugin standalone-send (out-of-process cron delivery via Mattermost REST) ---
+
+async def _standalone_upload_batch(session, batch, chat_id, base_url, upload_headers, req_kw):
+    """Upload each file once; on failure leave unpublished IDs with the caller."""
+    import aiohttp
+    file_ids, names = [], []
+    for descriptor in batch:
+        file_path = _media_path(descriptor)
+        if not isinstance(file_path, (str, os.PathLike)) or not file_path:
+            continue
+        filename = os.path.basename(file_path)
+        try:
+            file_data = await asyncio.to_thread(_read_standalone_file, file_path)
+        except OSError:
+            # Includes disappearance between path validation and opening the file.
+            continue
+        form = aiohttp.FormData()
+        form.add_field("channel_id", chat_id)
+        form.add_field("files", file_data, filename=filename)
+        try:
+            async with session.post(f"{base_url}/api/v4/files", data=form, headers=upload_headers,
+                                    **req_kw) as upload_resp:
+                if upload_resp.status not in {200, 201}:
+                    return file_ids, names, f"Mattermost file upload failed ({upload_resp.status})"
+                infos = (await upload_resp.json()).get("file_infos", [])
+                if not infos or not infos[0].get("id"):
+                    return file_ids, names, "Mattermost file upload returned no file ID"
+                file_ids.append(infos[0]["id"])
+                names.append(filename)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # health: allow BLE001 -- plugin upload failures stop the batch; preserve traceback
+            logger.exception("Mattermost file upload failed")
+            return file_ids, names, f"Mattermost file upload failed: {exc}"
+    return file_ids, names, None
+
+
+def _standalone_failure(outcome: DeliveryOutcome, ack: _PostAck, chat_id: str) -> dict[str, Any]:
+    """Failure envelope keeping every landed id; only a refused or never-opened request proves the
+    unsent slice is not in the channel (``gateway.platforms._shared`` delivery contract)."""
+    error = {"not_sent": "Mattermost connection failed before sending",
+             "rejected": f"Mattermost API error ({ack.status}): {ack.body[:400]}",
+             "uncertain": _POST_DELIVERY_UNCERTAIN}[ack.state]
+    result = outcome.failure(send_error(error), never_sent=ack.state != "uncertain")
+    return {**result, "platform": "mattermost", "chat_id": chat_id,
+            "message_id": outcome.message_ids[-1] if outcome.message_ids else None}
+
+
+def _standalone_post_payload(chat_id, caption, names, file_ids, thread_id):
+    payload = _with_mentions_disabled({
+        "channel_id": chat_id, "message": _file_post_message(caption, names) if file_ids else caption,
+    })
+    if thread_id:
+        payload["root_id"] = thread_id
+    if file_ids:
+        payload["file_ids"] = file_ids
+    return payload
+
+
 async def _standalone_send(pconfig, chat_id: str, message: str, *, thread_id: Optional[str] = None,
                            media_files: Optional[list] = None, force_document: bool = False) -> dict[str, Any]:
-    """Send via the Mattermost v4 REST API without a live gateway adapter (out-of-process cron).
+    """Standalone REST delivery, split before upload, keeping every acknowledgement on failure."""
+    media_files = media_files or []
+    message_ids: list[str] = []
+    delivered = 0
+    upload_error = None
 
-    Token/URL: ``pconfig`` with env fallback. ``media_files`` upload via ``POST /files`` and attach by
-    file_id; ``thread_id`` becomes ``root_id``. ``force_document`` is signature parity only (unused).
-    """
+    def receipt(error=None):
+        if upload_error:
+            error = f"{upload_error}; {error}" if error else upload_error
+        if not media_files and not error:
+            return {"success": True, "platform": "mattermost", "chat_id": chat_id,
+                    "message_id": message_ids[-1] if message_ids else None,
+                    **({"delivered_message_ids": list(message_ids)} if len(message_ids) > 1 else {})}
+        return _media_delivery_receipt(chat_id, len(media_files), delivered, message_ids, error)
+
     try:
         import aiohttp
     except ImportError:
-        return send_error("aiohttp not installed. Run: pip install aiohttp")
-
+        return receipt("aiohttp not installed. Run: pip install aiohttp")
     base_url, token = _url_and_token(pconfig)
     base_url, token = base_url.rstrip("/"), token.strip()
     if not base_url or not token:
-        return send_error("Mattermost standalone send: MATTERMOST_URL and MATTERMOST_TOKEN must both be set")
+        return receipt("Mattermost standalone send: MATTERMOST_URL and MATTERMOST_TOKEN must both be set")
     upload_headers = {"Authorization": f"Bearer {token}"}
     headers = {**upload_headers, "Content-Type": "application/json"}
     from gateway.platforms.base import describe_proxy_error, resolve_proxy_url, proxy_kwargs_for_aiohttp
     proxy = resolve_proxy_url(platform_env_var="MATTERMOST_PROXY")
-    try:  # one ClientSession (with proxy) covers the optional uploads + final post
+    try:
         _sess_kw, _req_kw = proxy_kwargs_for_aiohttp(proxy)
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60), **_sess_kw) as session:
-            file_ids: list[str] = []
-            for media in media_files or []:
-                file_path = media.get("path") if isinstance(media, dict) else media
-                if not file_path or not os.path.exists(file_path):
+            caption_pending = message
+            batches = [media_files[i:i + 5] for i in range(0, len(media_files), 5)] or [[]]
+            for index, batch in enumerate(batches):
+                file_ids, names = [], []
+                file_ids, names, upload_error = await _standalone_upload_batch(
+                    session, batch, chat_id, base_url, upload_headers, _req_kw)
+                if upload_error:
+                    # Discard unpublished uploads; only still-pending explicit text may be posted.
+                    file_ids, names = [], []
+                    if not caption_pending:
+                        return receipt()
+                # Keep the caption for the first actual post, even if the first batch vanished.
+                if not file_ids and not upload_error and (index < len(batches) - 1 or not caption_pending):
                     continue
-                form = aiohttp.FormData()
-                form.add_field("channel_id", chat_id)  # required so the server can attribute the upload
-                form.add_field("files", await asyncio.to_thread(Path(file_path).read_bytes),
-                               filename=os.path.basename(file_path))
-                async with session.post(f"{base_url}/api/v4/files", data=form, headers=upload_headers,
-                                        **_req_kw) as upload_resp:
-                    if upload_resp.status not in {200, 201}:
-                        body = await upload_resp.text()
-                        return send_error(f"Mattermost file upload failed ({upload_resp.status}): {body[:400]}")
-                    upload_data = await upload_resp.json()
-                    file_ids.extend(info["id"] for info in upload_data.get("file_infos", []) if info.get("id"))
-            payload: dict[str, Any] = {"channel_id": chat_id, "message": message}
-            if thread_id:
-                payload["root_id"] = thread_id
-            if file_ids:
-                payload["file_ids"] = file_ids
-            async with session.post(f"{base_url}/api/v4/posts", headers=headers, json=payload, **_req_kw) as resp:
-                if resp.status not in {200, 201}:
-                    body = await resp.text()
-                    return send_error(f"Mattermost API error ({resp.status}): {body[:400]}")
-                data = await resp.json()
-            return {"success": True, "platform": "mattermost", "chat_id": chat_id, "message_id": data.get("id")}
-    except aiohttp.ClientError as exc:  # the text may echo the proxy URL: it reaches the model
-        return send_error(f"Mattermost send failed (network): {describe_proxy_error(exc, proxy) or exc}")
+                payload = _standalone_post_payload(chat_id, caption_pending, names, file_ids, thread_id)
+                limit = _resolve_max_post_length(getattr(pconfig, "extra", None))
+                body = payload["message"]
+                chunks = _source_slices(body, limit)
+                for chunk_index, chunk in enumerate(chunks):
+                    chunk_payload = {**payload, "message": chunk}
+                    if chunk_index < len(chunks) - 1:
+                        chunk_payload.pop("file_ids", None)
+                    ack = await _post_ack(functools.partial(
+                        session.post, f"{base_url}/api/v4/posts", headers=headers, json=chunk_payload, **_req_kw))
+                    if ack.state != "ok":
+                        outcome = DeliveryOutcome()
+                        for post_id in message_ids:
+                            outcome.landed(post_id)
+                        failure = _standalone_failure(outcome, ack, chat_id)
+                        return {**receipt(failure["error"]), **{k: v for k, v in failure.items() if k != "error"},
+                                **({"_delivery_uncertain": True} if ack.state == "uncertain" else {})}
+                    message_ids.append(ack.post_id)
+                    delivered += len(chunk_payload.get("file_ids", []))
+                caption_pending = ""
+                if upload_error:
+                    return receipt()
+        return receipt()
+    except asyncio.CancelledError:
+        raise
     except Exception as exc:
-        return send_error(f"Mattermost send failed: {describe_proxy_error(exc, proxy) or exc}")
+        return receipt(f"Mattermost send failed: {describe_proxy_error(exc, proxy) or exc}")
 
 
 # --- Interactive setup wizard ---
@@ -756,8 +1147,12 @@ _YAML_BRIDGE = (  # (yaml key, env var, kind) for apply_yaml_bridge; allowed_cha
 
 def _apply_yaml_config(yaml_cfg: dict, mattermost_cfg: dict) -> dict | None:
     """``apply_yaml_config_fn`` (#24836 / #25443): ``config.yaml`` ``mattermost:`` keys → env vars (env wins;
-    skipped under a multiplexed secondary profile) + ``PlatformConfig.extra`` (extra-first readers)."""
-    return _apply_yaml_bridge(mattermost_cfg, _YAML_BRIDGE)
+    skipped under a multiplexed secondary profile) + ``PlatformConfig.extra`` (extra-first readers).
+    ``max_post_length`` is YAML-only: validated into ``extra``, never bridged to env."""
+    seeded = _apply_yaml_bridge(mattermost_cfg, _YAML_BRIDGE) or {}
+    if "max_post_length" in mattermost_cfg:
+        seeded["max_post_length"] = _resolve_max_post_length(mattermost_cfg)
+    return seeded or None
 
 
 
@@ -776,6 +1171,7 @@ _PLATFORM_HINT = (
 
 def register(ctx) -> None:
     """Plugin entry point — called by the Hermes plugin system."""
+    from gateway.platforms.send_targets import StandaloneSendPolicy
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
     ctx.register_platform(
         name="mattermost", label="Mattermost", adapter_factory=MattermostAdapter,
@@ -787,8 +1183,11 @@ def register(ctx) -> None:
         install_hint="pip install aiohttp", setup_fn=interactive_setup,
         apply_yaml_config_fn=_apply_yaml_config,  # YAML→env bridge (see _YAML_BRIDGE)
         cron_deliver_env_var="MATTERMOST_HOME_CHANNEL",
-        standalone_sender_fn=_standalone_send,  # out-of-process cron; without it `deliver=mattermost` fails
-        max_message_length=MAX_POST_LENGTH, emoji="💬", allow_update_command=True,
+        standalone_sender_fn=_standalone_send,
+        standalone_send=StandaloneSendPolicy(media_via_adapter=True),
+        # No max_message_length: send_message hands over the whole text and the adapter and
+        # standalone sender slice it at the profile's own mattermost.max_post_length.
+        emoji="💬", allow_update_command=True,
         platform_hint=_PLATFORM_HINT,
         display_tier="medium",
         env_overrides=gateway_env.ENV_OVERRIDES,

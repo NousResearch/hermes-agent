@@ -5,6 +5,9 @@ import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiohttp
+import pytest
+
 # ``_send_matrix`` moved into its bundled plugin
 # (``plugins/platforms/<x>/adapter.py::_standalone_send``) in #41112. Keep
 # thin pre-migration-shaped shims so existing test bodies work unchanged.
@@ -86,8 +89,63 @@ class TestSendMattermost:
         call_kwargs = session.post.call_args
         assert call_kwargs[0][0] == "https://mm.example.com/api/v4/posts"
         assert call_kwargs[1]["headers"]["Authorization"] == "Bearer tok-abc"
-        assert call_kwargs[1]["json"] == {"channel_id": "channel1", "message": "hello"}
+        assert call_kwargs[1]["json"] == {"channel_id": "channel1", "message": "hello",
+                                         "props": {"disable_mentions": True}}
 
+    @staticmethod
+    def _send_long(first, second=None):
+        """A 1000-char message at max_post_length 500: two posts with the given outcomes."""
+        def post(url, **kwargs):
+            outcome = (first, second)[session.post.call_count - 1]
+            if isinstance(outcome, BaseException):
+                raise outcome
+            status, body, failure = outcome
+            resp = _make_aiohttp_resp(status, json_data=body)
+            if failure:
+                resp.json.side_effect = failure
+            ctx = MagicMock()
+            ctx.__aenter__ = AsyncMock(return_value=resp)
+            ctx.__aexit__ = AsyncMock(return_value=False)
+            return ctx
+        session_ctx, session = _make_aiohttp_session(None)
+        session.post = MagicMock(side_effect=post)
+        with patch("aiohttp.ClientSession", return_value=session_ctx):
+            extra = {"url": "https://mm.example.com", "max_post_length": 500}
+            result = asyncio.run(_send_mattermost("tok", extra, "channel1", "a" * 500 + "b" * 500))
+        return result, [c.kwargs["json"] for c in session.post.call_args_list]
+
+    @pytest.mark.parametrize("first", [
+        pytest.param((500, {}, None), id="server-error"),
+        pytest.param((503, {"id": "unconfirmed"}, None), id="proxy-error-with-id"),
+        pytest.param((201, {}, None), id="missing-id"),
+        pytest.param((201, {"id": " \t"}, None), id="blank-id"),
+        pytest.param((201, {"id": 7}, None), id="numeric-id"),
+        pytest.param((201, None, TimeoutError()), id="lost-body"),
+        pytest.param((201, None, ValueError("invalid JSON")), id="malformed-json"),
+    ])
+    def test_unacknowledged_post_is_uncertain_and_stops(self, first):
+        """Direct and cron standalone sends share the adapter's classifier: never replayable."""
+        result, posts = self._send_long(first)
+        assert not result.get("success") and result["delivery"] == "uncertain"
+        assert "retryable" not in result and result["message_id"] is None
+        assert [p["message"] for p in posts] == ["a" * 500]
+
+    @pytest.mark.parametrize("first, error", [
+        ((400, {}, None), "Mattermost API error (400)"),
+        (aiohttp.ClientConnectorError(SimpleNamespace(host="mm", port=443, ssl=True), OSError("refused")),
+         "Mattermost connection failed before sending"),
+    ], ids=["rejected", "connector"])
+    def test_rejection_and_connector_failure_stay_distinct(self, first, error):
+        result, posts = self._send_long(first)
+        assert result["delivery"] == "none" and result["retryable"] is True
+        assert result["error"].startswith(error) and len(posts) == 1
+
+    def test_later_lost_acknowledgement_keeps_landed_receipt(self):
+        result, posts = self._send_long((201, {"id": "prefix"}, None), (201, None, TimeoutError()))
+        assert result["delivery"] == "partial" and result["delivered_message_ids"] == ["prefix"]
+        assert result["message_id"] == "prefix" and "retryable" not in result
+        assert [p["message"] for p in posts] == ["a" * 500, "b" * 500]
+        assert all(p["props"] == {"disable_mentions": True} for p in posts)
 
     def test_env_var_fallback(self):
         resp = _make_aiohttp_resp(200, json_data={"id": "p99"})

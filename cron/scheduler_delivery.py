@@ -1385,24 +1385,23 @@ def _live_send_text(
             logger.warning("Job '%s': %s, falling back to standalone", job["id"], msg)
             target_errors.append(msg)
             return False, False, None
-        logger.warning(
-            "Job '%s': live adapter send to %s:%s timed out "
-            "after 60s; already dispatched (in flight), "
-            "assuming delivered (skipping standalone fallback "
-            "to avoid duplicate)",
-            job["id"], t.platform_name, t.chat_id)
+        logger.warning("Job '%s': live adapter send to %s:%s timed out after 60s; already dispatched (in "
+                       "flight), assuming delivered (skipping standalone fallback to avoid duplicate)",
+                       job["id"], t.platform_name, t.chat_id)
         return True, True, None
-    except PartialDeliveryError as ex:
-        # The head of a split send is already on screen: a standalone resend would duplicate it.
-        raw = getattr(ex.result, "raw_response", None) or {}
-        _note_target_error(
-            job, f"live adapter send to {t.where} delivered {raw.get('delivered_chunks', '?')} of "
-            f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
-        return True, False, None
     except Exception as ex:
-        # Real send error (not a slow confirmation): fall through to standalone. The router raises
-        # a failed SendResult's error string, so this is where send_path_degraded arrives. The
-        # adapter's retryable verdict rides DeliverySendError.send_retryable (None if it didn't).
+        raw = _result_field(getattr(ex, "result", None), "raw_response") or {}
+        if isinstance(ex, PartialDeliveryError) or raw.get("delivery_uncertain"):
+            # A landed head or a lost acknowledgement may be on screen: a standalone resend would
+            # duplicate it. Attachments still go (the caller); an unacknowledged send stays unverified.
+            unverified_targets.extend([t.where] if raw.get("delivery_uncertain") else [])
+            _note_target_error(
+                job, f"live adapter send to {t.where} delivered {raw.get('delivered_chunks', '?')} of "
+                f"{raw.get('total_chunks', '?')} chunks, then failed: {ex}", delivery_errors)
+            return True, False, None
+        # Real send error (not a slow confirmation, nothing possibly delivered): fall through to standalone.
+        # The router raises a failed SendResult's error string, so this is where send_path_degraded
+        # arrives. The adapter's retryable verdict rides DeliverySendError.send_retryable.
         t.live_error = str(ex)
         t.live_retryable = getattr(ex, "send_retryable", None)
         target_errors.append(f"live adapter send failed: {ex}")

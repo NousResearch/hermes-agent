@@ -304,3 +304,105 @@ def test_declared_target_syntax_and_standalone_policy_drive_send_routing():
         platform_registry.unregister(name)
     assert result == {"success": True}
     assert calls == [{"chat_id": "room-1", "message": "", "thread_id": None, "media_files": media, "caption": "hi"}]
+
+
+@pytest.mark.parametrize("third", [None, TimeoutError()], ids=["acknowledged", "lost-ack"])
+def test_live_plugin_adapter_owns_splitting_and_every_receipt(third):
+    """Mattermost declares no registry max_message_length: send_message hands the live adapter the
+    whole text, which it slices at the profile's own limit; every acknowledged id is kept."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    from gateway.config import PlatformConfig
+    from gateway.outbound.send import _send_to_platform, prepare_send_message_platforms
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+
+    prepare_send_message_platforms()
+    config = PlatformConfig(token="fixture-token", extra={"url": "https://mm.example", "max_post_length": 500})
+    adapter, posts = MattermostAdapter(config), []
+
+    def post(url, **kwargs):
+        posts.append(kwargs["json"]["message"])
+        response = AsyncMock()
+        response.__aenter__.return_value, response.status = response, 201
+        response.json.return_value = {"id": f"post-{len(posts)}"}
+        if len(posts) == 3 and third is not None:
+            response.json.side_effect = third
+        return response
+
+    adapter._session = MagicMock()
+    adapter._session.post.side_effect = post
+    adapter.send = AsyncMock(wraps=adapter.send)
+    with patch("gateway.outbound.send._live_adapter", return_value=(None, adapter)):
+        result = asyncio.run(_send_to_platform(Platform.MATTERMOST, config, "channel", "x" * 1300))
+    adapter.send.assert_awaited_once()
+    assert adapter.send.await_args.kwargs["content"] == "x" * 1300
+    assert posts == ["x" * 500, "x" * 500, "x" * 300]
+    if third is None:
+        assert result["success"] and result["message_id"] == "post-3"
+        assert result["delivered_message_ids"] == ["post-1", "post-2", "post-3"]
+    else:
+        assert result["error"] and result["delivery"] == "partial" and "retryable" not in result
+        assert result["delivered_message_ids"] == ["post-1", "post-2"]
+
+
+@pytest.mark.parametrize(("outcomes", "expected"), [
+    pytest.param({1: "connector"}, ("none", True, []), id="connector-failure"),
+    pytest.param({1: 400}, ("none", True, []), id="rejection"),
+    pytest.param({1: {}}, ("uncertain", None, []), id="missing-id"),
+    pytest.param({1: TimeoutError()}, ("uncertain", None, []), id="lost-body"),
+    pytest.param({2: TimeoutError()}, ("partial", None, ["post-1"]), id="partial-ack"),
+])
+def test_live_and_standalone_sends_classify_acknowledgements_alike(outcomes, expected):
+    """A live Mattermost adapter and the standalone (cron) sender answer the same POST outcomes with
+    the same delivery classification: known-not-sent stays replayable, a possibly landed post never."""
+    import asyncio
+    from unittest.mock import AsyncMock, MagicMock
+    import aiohttp
+    from gateway.config import PlatformConfig
+    from gateway.outbound.send import _send_to_platform, prepare_send_message_platforms
+    from plugins.platforms.mattermost.adapter import MattermostAdapter
+
+    prepare_send_message_platforms()
+    config = PlatformConfig(token="fixture-token", extra={"url": "https://mm.example", "max_post_length": 500})
+
+    def session():
+        posts = []
+
+        def post(url, **kwargs):
+            posts.append(kwargs["json"]["message"])
+            outcome = outcomes.get(len(posts))
+            if outcome == "connector":
+                raise aiohttp.ClientConnectorError(SimpleNamespace(host="mm", port=443, ssl=True), OSError("refused"))
+            response = AsyncMock()
+            response.__aenter__.return_value, response.__aexit__.return_value = response, False
+            response.status, response.text.return_value = 201, "post rejected"
+            response.json.return_value = {"id": f"post-{len(posts)}"}
+            if isinstance(outcome, int):
+                response.status = outcome
+            elif isinstance(outcome, dict):
+                response.json.return_value = outcome
+            elif isinstance(outcome, BaseException):
+                response.json.side_effect = outcome
+            return response
+
+        fake = MagicMock()
+        fake.__aenter__ = AsyncMock(return_value=fake)
+        fake.__aexit__ = AsyncMock(return_value=False)
+        fake.post.side_effect = post
+        return fake, posts
+
+    def classification(result):
+        return result.get("delivery"), result.get("retryable"), result.get("delivered_message_ids", [])
+
+    adapter = MattermostAdapter(config)
+    adapter._session, live_posts = session()
+    with patch("gateway.outbound.send._live_adapter", return_value=(None, adapter)):
+        live = asyncio.run(_send_to_platform(Platform.MATTERMOST, config, "channel", "a" * 500 + "b" * 500))
+    standalone_session, standalone_posts = session()
+    with patch("gateway.outbound.send._live_adapter", return_value=(None, None)), \
+            patch.object(aiohttp, "ClientSession", return_value=standalone_session):
+        standalone = asyncio.run(_send_to_platform(Platform.MATTERMOST, config, "channel", "a" * 500 + "b" * 500))
+
+    assert live["error"] and standalone["error"]
+    assert classification(live) == classification(standalone) == expected
+    assert live_posts == standalone_posts == ["a" * 500, "b" * 500][:max(outcomes)]

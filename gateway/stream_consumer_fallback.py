@@ -15,6 +15,9 @@ from gateway.stream_consumer_fences import ensure_closed_code_fences, open_code_
 
 logger = logging.getLogger("gateway.stream_consumer")
 
+# Heads the one full resend of a final that rewrote text a lost-acknowledgement send may have shown.
+_UNCERTAIN_CORRECTION = "Correction: Earlier text may appear again because delivery was not confirmed.\n\n"
+
 
 def _edit_skipped(result: Any) -> bool:
     raw = getattr(result, "raw_response", None)
@@ -38,18 +41,10 @@ class StreamFallbackMixin:
         except Exception as e:
             logger.error("Stream send chunk error: %s", e, exc_info=True)
             if await self._uncertain_send_fully_shown(e):
-                self._ceiling_note_unknown()
-                self._already_sent = True
-                self._last_sent_text = text
-                return "__no_edit__"
+                return self._hold_uncertain_head(text)
             return reply_to_id
         if not result.success and await self._uncertain_send_fully_shown(result):
-            self._ceiling_note_unknown()
-            # The head may be visible without a message id. Do not send it again
-            # inside the whole answer; the split loop must send only its unseen tail.
-            self._already_sent = True
-            self._last_sent_text = text
-            return "__no_edit__"
+            return self._hold_uncertain_head(text)
         if first and not result.success and self._adopt_partial_head(result, text):
             return "__partial__"
         if not (result.success and result.message_id):
@@ -61,6 +56,18 @@ class StreamFallbackMixin:
         self._last_sent_text = text
         self._notify_new_message()
         return str(result.message_id)
+
+    def _hold_uncertain_head(self, text: str) -> str:
+        """The head may be visible without a message id: it is never sent again inside the whole
+        answer (the split loop sends only its unseen tail). An adapter opted in to
+        ``SUFFIX_ONLY_AFTER_UNCERTAIN_SEND`` owns it like an uncertain preview, so a final that
+        rewrites it gets the one labelled correction (``_adopt_final_text``)."""
+        self._ceiling_note_unknown()  # ty: ignore[missing-attribute]  # GatewayStreamConsumer mixin
+        self._already_sent = True
+        self._last_sent_text = text
+        if getattr(type(self.adapter), "SUFFIX_ONLY_AFTER_UNCERTAIN_SEND", False) is True:  # ty: ignore[missing-attribute]
+            self._preview_uncertain = True
+        return "__no_edit__"
 
     def _adopt_partial_head(self, result: Any, text: str) -> bool:
         """A head send whose first parts landed (``partial_overflow`` naming a ``delivered_prefix``
@@ -92,17 +99,30 @@ class StreamFallbackMixin:
                 prefix = ensure_closed_code_fences(raw)
         return self._clean_for_display(prefix)
 
+    def _uncertain_prefix_owned(self) -> bool:
+        """The shown prefix came from a send whose acknowledgement was lost and the adapter opted in
+        (``SUFFIX_ONLY_AFTER_UNCERTAIN_SEND``): that exact text is never sent again or replayed whole."""
+        return self._preview_uncertain and getattr(  # ty: ignore[missing-attribute]  # GatewayStreamConsumer mixin
+            type(self.adapter), "SUFFIX_ONLY_AFTER_UNCERTAIN_SEND", False) is True  # ty: ignore[missing-attribute]
+
+    @property
+    def owns_uncertain_final(self) -> bool:
+        """The turn's final was settled around an unconfirmed prefix; the gateway must not replay it."""
+        return self._uncertain_prefix_owned() and self._final_content_delivered
+
     def _continuation_text(self, final_text: str) -> str:
         """Return only the part of final_text the user has not already seen."""
         # A segment after a tool call streams with the separator's leading newlines; the final is
         # stripped. Leading whitespace never renders, so it must not make shown text read as unseen.
         prefix = (self._fallback_prefix or self._visible_prefix()).lstrip()
         lead = len(final_text) - len(final_text.lstrip())
+        # An unconfirmed prefix is cut exactly: backing up to a word or line start re-sends it.
+        exact = self._uncertain_prefix_owned()
         if prefix and final_text[lead:].startswith(prefix):
             cut = lead + len(prefix)
             span = open_code_fence_span(final_text, cut)
             if span is None:
-                resume = self._prose_resume_point(final_text, cut)
+                resume = cut if exact else self._prose_resume_point(final_text, cut)
                 if resume <= lead:
                     # The whole answer replaces the fragment only when the fragment can be deleted:
                     # a preview whose send timed out has no id, an adapter without a real
@@ -121,10 +141,13 @@ class StreamFallbackMixin:
             # neither message would hold the complete line. A tail that is only the closing
             # fence adds nothing the closed preview did not already show.
             start, end = span
-            if cut > end and "\n" not in (final_text[cut - 1], final_text[cut:cut + 1] or "\n"):
+            if not exact and cut > end and "\n" not in (final_text[cut - 1], final_text[cut:cut + 1] or "\n"):
                 cut = final_text.rfind("\n", 0, cut) + 1
             tail = final_text[max(cut, end):].lstrip("\n")
             return f"{final_text[start:end]}\n{tail}" if tail.replace("```", "").strip() else ""
+        if prefix and exact:
+            # The final rewrote text that may already be on screen: one labelled full correction.
+            return _UNCERTAIN_CORRECTION + final_text
         return final_text
 
     async def _delete_fragment_preview(self, message_id: str) -> bool:
@@ -248,6 +271,7 @@ class StreamFallbackMixin:
         last_message_id: Optional[str] = None
         last_successful_chunk = ""
         sent_any_chunk = False
+        confirmed = True  # every chunk acknowledged, none merely counted as shown
         # Thread only a FULL resend (it replaces the preview); a tail continuation
         # keeps its existing unthreaded delivery on every platform.
         anchor = self._initial_reply_to_id if continuation == final_text else None
@@ -269,9 +293,16 @@ class StreamFallbackMixin:
                 # This chunk may be on screen: count it, so neither it nor the whole answer is
                 # sent again; later chunks still go out and must land on their own.
                 self._ceiling_note_unknown()
-                sent_any_chunk = True
+                sent_any_chunk, confirmed = True, False
                 last_successful_chunk = chunk
                 continue
+            if (not result or not result.success) and self._uncertain_prefix_owned():
+                # A gateway full send would replay the unconfirmed prefix: the turn stays settled,
+                # uncertain (the delivery ledger owns any marked redelivery).
+                self._delivery_uncertain = self._already_sent = True
+                self._mark_final_delivered(record=final_text)  # ty: ignore[missing-attribute]  # GatewayStreamConsumer mixin
+                self._fallback_prefix = ""
+                return
             if not result or not result.success:
                 # Partial continuation landed: do NOT set _final_response_sent (the
                 # gateway must still deliver the full answer); _already_sent only
@@ -306,6 +337,8 @@ class StreamFallbackMixin:
         self._already_sent = True
         # Recorder substitutes the unsplit ledger on a split turn.
         self._mark_final_delivered(record=final_text)
+        if confirmed and continuation.startswith(_UNCERTAIN_CORRECTION) and self._uncertain_prefix_owned():
+            self._delivery_uncertain = False  # the whole corrected answer is now acknowledged
         self._last_sent_text = chunks[-1]
         self._fallback_prefix = ""
         self._fallback_preserve_partial_messages = False

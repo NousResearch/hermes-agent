@@ -45,7 +45,8 @@ from tools.skill_manager_scan import (
     _background_origin, _introduced_findings, _replaying_background_write, _scan_baseline)
 from tools.skill_linter import _BODY_SOFT_BUDGET_CHARS as BODY_BUDGET_CHARS
 from tools.skill_linter import introduced_state_rules
-from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+from tools.skill_provenance import (
+    BACKGROUND_REVIEW, record_curator_archive, reset_current_write_origin, set_current_write_origin)
 from tools.skills_guard import scan_skill, should_allow_install, format_scan_report
 from tools.skills_tool import _skills_dir
 from tools.skill_usage import _held_locks, skill_file_lock
@@ -722,6 +723,7 @@ def _delete_skill(name: str, absorbed_into: Optional[str] = None) -> dict[str, A
             return _err(f"failed to archive '{name}': {e}")
         if not ok:
             return _err(archive_msg)
+        record_curator_archive(name, absorbed_target)
         return {"success": True,
                 "message": f"Skill '{name}' archived ({archive_msg}).{absorbed_note}",
                 "_archived": True}

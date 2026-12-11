@@ -23,6 +23,7 @@ from hermes_constants import get_hermes_home
 from agent.skill_utils import get_disabled_skill_names
 from agent.thread_scoped_output import thread_scoped_silence
 from tools import skill_usage
+from tools.skill_provenance import capture_curator_archives
 from utils import atomic_json_write
 
 
@@ -642,15 +643,25 @@ class _RunDiff(NamedTuple):
     pruned: list[dict[str, Any]]
 
 
-def _diff_and_classify(before_names: set[str], after_names: set[str], tool_calls: list[dict[str, Any]], model_final: str) -> _RunDiff:
+def _diff_and_classify(
+    before_names: set[str], after_names: set[str], tool_calls: list[dict[str, Any]], model_final: str,
+    *, archives: dict[str, str] | None = None,
+) -> _RunDiff:
     """Diff the before/after skill sets and classify every removal: the model's YAML block carries intent + rationale,
     the tool-call heuristic audits for hallucinated umbrellas/omissions, per-delete ``absorbed_into`` beats both."""
-    removed, added = sorted(before_names - after_names), sorted(after_names - before_names)
+    missing, added = before_names - after_names, sorted(after_names - before_names)
+    if archives is None:
+        declarations = _extract_absorbed_into_declarations(tool_calls)
+    else:
+        missing.intersection_update(archives)
+        destinations = _surviving_umbrellas(archives, after_names)
+        declarations = {name: {"into": destinations.get(name, ""), "declared": True} for name in missing}
+    removed = sorted(missing)
     classification = _reconcile_classification(
         removed=removed,
         heuristic=_classify_removed_skills(removed=removed, added=added, after_names=after_names, tool_calls=tool_calls),
         model_block=_parse_structured_summary(model_final), destinations=set(after_names) | set(added),
-        absorbed_declarations=_extract_absorbed_into_declarations(tool_calls),
+        absorbed_declarations=declarations,
     )
     return _RunDiff(after_names, removed, added, classification["consolidated"], classification["pruned"])
 
@@ -659,14 +670,19 @@ def _by_name(report: list[dict[str, Any]]) -> dict[Any, dict[str, Any]]:
     return {r.get("name"): r for r in report if isinstance(r, dict)}
 
 
-def _build_rename_summary(*, before_names: set[str], after_report: list[dict[str, Any]], tool_calls: list[dict[str, Any]], model_final: str) -> str:
+def _build_rename_summary(
+    *, before_names: set[str], after_report: list[dict[str, Any]], tool_calls: list[dict[str, Any]],
+    model_final: str, archives: dict[str, str] | None = None,
+) -> str:
     """The "where did my skills go?" lines appended to the user-visible ``final_summary``; "" when nothing was archived.
     Capped at 10 entries so a big consolidation doesn't flood agent.log (full list is in REPORT.md); the pin hint
     appears only when a consolidation produced an umbrella."""
     after_names = set(_by_name(after_report))
     if not before_names - after_names:
         return ""
-    diff = _diff_and_classify(before_names, after_names, tool_calls, model_final)
+    diff = _diff_and_classify(before_names, after_names, tool_calls, model_final, archives=archives)
+    if not diff.removed:
+        return ""
     SHOW = 10
     total = len(diff.consolidated) + len(diff.pruned)
     entries = [f"  • {e.get('name', '?')} → {e.get('into', '?')}" for e in diff.consolidated]
@@ -681,15 +697,24 @@ def _build_rename_summary(*, before_names: set[str], after_report: list[dict[str
     return "\n".join(lines)
 
 
-def _rewrite_cron_refs(consolidated: list[dict[str, Any]], pruned: list[dict[str, Any]]) -> dict[str, Any]:
-    """Point cron jobs at the umbrella when the curator consolidated a skill they list — otherwise the scheduler fails to
-    load it and the job runs without its instructions. Best-effort: a cron-module issue never breaks the curator."""
+def _surviving_umbrellas(archives: dict[str, str], after: set[str]) -> dict[str, str]:
+    destinations: dict[str, str] = {}
+    # A target can itself be archived into another umbrella later in the same pass.
+    for source, target in reversed(archives.items()):
+        surviving = target if target in after else destinations.get(target)
+        if surviving and source not in after:
+            destinations[source] = surviving
+    return destinations
+
+
+def _rewrite_cron_refs(archives: dict[str, str], before: set[str], after: set[str]) -> dict[str, Any]:
+    """Repair cron references using successful archives and surviving umbrellas."""
+    destinations = _surviving_umbrellas(archives, after)
+    consolidated = {source: target for source, target in destinations.items() if source in before}
     try:
-        consolidated_map = {e["name"]: e["into"] for e in consolidated if isinstance(e, dict) and e.get("name") and e.get("into")}
-        pruned_names = [e["name"] for e in pruned if isinstance(e, dict) and e.get("name")]
-        if consolidated_map or pruned_names:
+        if consolidated:
             from cron.jobs import rewrite_skill_refs
-            return rewrite_skill_refs(consolidated=consolidated_map, pruned=pruned_names)
+            return rewrite_skill_refs(consolidated=consolidated)
         return {"rewrites": [], "jobs_updated": 0, "jobs_scanned": 0}
     except Exception as e:
         logger.debug("Curator cron skill rewrite failed: %s", e, exc_info=True)
@@ -741,11 +766,14 @@ def _write_run_report(
     if dry_run:
         after_report = before_report
     after_by_name, before_by_name = _by_name(after_report), _by_name(before_report)
-    diff = _diff_and_classify(before_names, set(after_by_name), tool_calls, llm_meta.get("final", "") or "")
+    archives = llm_meta.get("archives")
+    diff = _diff_and_classify(
+        before_names, set(after_by_name), tool_calls, llm_meta.get("final", "") or "", archives=archives,
+    )
     states = ((n, (before_by_name.get(n) or {}).get("state"), (after_by_name.get(n) or {}).get("state")) for n in sorted(diff.after_names & before_names))
     transitions = [{"name": n, "from": b, "to": a} for n, b, a in states if b and a and b != a]
     tc_counts: dict[str, int] = dict(Counter(tc.get("name", "unknown") for tc in tool_calls))
-    cron_rewrites = _rewrite_cron_refs(diff.consolidated, diff.pruned)
+    cron_rewrites = _rewrite_cron_refs(archives or {}, before_names, diff.after_names)
     jobs_updated = int(cron_rewrites.get("jobs_updated", 0))
     payload = {
         "started_at": started_at.isoformat(), "duration_seconds": round(elapsed_seconds, 2), "dry_run": dry_run,
@@ -902,7 +930,7 @@ def _render_candidate_list() -> str:
 
 def _llm_meta(summary: str, error: Optional[str] = None) -> dict[str, Any]:
     """Structured result of an LLM pass that did not run (skipped or failed)."""
-    return {"final": "", "summary": summary, "model": "", "provider": "", "tool_calls": [], "error": error}
+    return {"final": "", "summary": summary, "model": "", "provider": "", "tool_calls": [], "archives": {}, "error": error}
 
 
 def _notify(on_summary: Optional[Callable[[str], None]], message: str) -> None:
@@ -934,7 +962,9 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
             if dry_run:
                 llm_meta = _run_llm_review(f"{CURATOR_DRY_RUN_BANNER}\n\n{prompt}", preview=True)
             else:
-                llm_meta = _run_llm_review(prompt)
+                with capture_curator_archives() as archives:
+                    llm_meta = _run_llm_review(prompt)
+                llm_meta["archives"] = dict(archives)
             final_summary = f"{prefix}{auto_summary}; llm: {llm_meta.get('summary', 'no change')}"
     except Exception as e:
         logger.debug("Curator LLM pass failed: %s", e, exc_info=True)
@@ -946,6 +976,7 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
         rename_lines = _build_rename_summary(
             before_names=before_names, after_report=skill_usage.curated_report(),
             tool_calls=llm_meta.get("tool_calls", []) or [], model_final=llm_meta.get("final", "") or "",
+            archives=llm_meta.get("archives"),
         )
         if rename_lines:
             final_summary = f"{final_summary}\n{rename_lines}"
@@ -1069,7 +1100,10 @@ def _record_run_metric(trigger, dry_run, counts, before_report, after_report, ll
 
     def what_changed() -> dict[str, int]:
         before, after = _by_name(before_report), _by_name(after_report)
-        diff = _diff_and_classify(set(before), set(after), llm_meta.get("tool_calls") or [], llm_meta.get("final") or "")
+        diff = _diff_and_classify(
+            set(before), set(after), llm_meta.get("tool_calls") or [], llm_meta.get("final") or "",
+            archives=llm_meta.get("archives"),
+        )
         patched = sum(int(after[n].get("patch_count") or 0) > int(before[n].get("patch_count") or 0)
                       for n in diff.after_names & set(before))
         return {"archived": int(counts.get("archived", 0)) + len(diff.removed), "created": len(diff.added),

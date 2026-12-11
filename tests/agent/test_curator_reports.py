@@ -7,6 +7,7 @@ the standard log dir, not inside the user's ``skills/`` data directory.
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone, UTC
 from pathlib import Path
 
@@ -133,40 +134,54 @@ def curator_env_with_cron(curator_env, monkeypatch):
     return {**curator_env, "jobs": jobs_mod}
 
 
-def test_dry_run_does_not_rewrite_cron_after_concurrent_skill_removal(curator_env_with_cron, monkeypatch):
+def _write_managed_skill(env, name):
+    skill = env["home"] / "skills" / name
+    skill.mkdir()
+    (skill / "SKILL.md").write_text(f"---\nname: {name}\ndescription: example\n---\n", encoding="utf-8")
+    env["skill_usage"].mark_agent_created(name)
+    return skill
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_curator_does_not_rewrite_cron_after_concurrent_skill_removal(curator_env_with_cron, monkeypatch, dry_run):
     curator = curator_env_with_cron["curator"]
     jobs = curator_env_with_cron["jobs"]
     home = curator_env_with_cron["home"]
-    skill = home / "skills" / "foo"
-    skill.mkdir()
-    (skill / "SKILL.md").write_text("---\nname: foo\ndescription: example\n---\n", encoding="utf-8")
-    curator_env_with_cron["skill_usage"].mark_agent_created("foo")
+    skill = _write_managed_skill(curator_env_with_cron, "foo")
+    _write_managed_skill(curator_env_with_cron, "foo-umbrella")
     job = jobs.create_job(prompt="", schedule="every 1h", skills=["foo"], name="foo-watcher")
 
     def review(_prompt, **_kwargs):
         skill.rename(home / "moved-by-another-writer")
-        return _make_llm_meta(final="Keep foo.")
+        return _make_llm_meta(
+            final="Consolidated foo into foo-umbrella.",
+            tool_calls=[{"name": "skill_manage", "arguments": {
+                "action": "delete", "name": "foo", "absorbed_into": "foo-umbrella",
+            }}],
+        )
 
     monkeypatch.setattr(curator, "_run_llm_review", review)
-    curator.run_curator_review(synchronous=True, dry_run=True, consolidate=True)
+    curator.run_curator_review(synchronous=True, dry_run=dry_run, consolidate=True)
 
     assert jobs.get_job(job["id"])["skills"] == ["foo"]
     run_dir = Path(curator.load_state()["last_report_path"])
     payload = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
-    assert payload["dry_run"] is True
+    assert payload["dry_run"] is dry_run
     assert payload["archived"] == []
     assert payload["counts"]["cron_jobs_rewritten"] == 0
     assert not (run_dir / "cron_rewrites.json").exists()
 
 
-def test_curator_rewrites_cron_skills_when_skill_consolidated(curator_env_with_cron):
-    """A skill consolidated into an umbrella should be rewritten in any
-    cron job's skills list; the rewrite should be visible in run.json
-    and cron_rewrites.json."""
+def test_curator_rewrites_cron_after_successful_archives(curator_env_with_cron, monkeypatch):
+    from model_tools import handle_function_call
+    from tools.context import propagate_context_to_thread
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+
     curator = curator_env_with_cron["curator"]
     jobs = curator_env_with_cron["jobs"]
 
-    # Create a cron job that depends on a soon-to-be-consolidated skill
+    for name in ("foo", "intermediate", "foo-umbrella", "unrelated"):
+        _write_managed_skill(curator_env_with_cron, name)
     job = jobs.create_job(
         prompt="",
         schedule="every 1h",
@@ -174,33 +189,30 @@ def test_curator_rewrites_cron_skills_when_skill_consolidated(curator_env_with_c
         name="foo-watcher",
     )
 
-    # Simulate a curator pass that consolidated `foo` → `foo-umbrella`
-    before = [{"name": "foo", "state": "active", "pinned": False}]
-    after = [{"name": "foo-umbrella", "state": "active", "pinned": False}]
+    def archive_skills():
+        token = set_current_write_origin(BACKGROUND_REVIEW)
+        try:
+            for name, target in (("foo", "intermediate"), ("intermediate", "foo-umbrella")):
+                result = json.loads(handle_function_call("skill_manage", {
+                    "action": "delete", "name": name, "absorbed_into": target,
+                }))
+                assert result["success"], result
+        finally:
+            reset_current_write_origin(token)
 
-    run_dir = curator._write_run_report(
-        started_at=datetime.now(UTC),
-        elapsed_seconds=3.0,
-        auto_counts={"checked": 1, "marked_stale": 0, "archived": 0, "reactivated": 0},
-        auto_summary="no changes",
-        before_report=before,
-        before_names={"foo"},
-        after_report=after,
-        llm_meta=_make_llm_meta(
-            final="Consolidated foo into foo-umbrella.",
-            tool_calls=[
-                {
-                    "name": "skill_manage",
-                    "arguments": json.dumps({
-                        "action": "write_file",
-                        "name": "foo-umbrella",
-                        "file_path": "references/foo.md",
-                        "file_content": "from foo",
-                    }),
-                },
-            ],
-        ),
-    )
+    def review(_prompt):
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            worker.submit(propagate_context_to_thread(archive_skills)).result(timeout=10)
+        return _make_llm_meta(
+            final="Consolidated foo into unrelated.",
+            tool_calls=[{"name": "skill_manage", "arguments": {
+                "action": "delete", "name": "foo", "absorbed_into": "unrelated",
+            }}],
+        )
+
+    monkeypatch.setattr(curator, "_run_llm_review", review)
+    curator.run_curator_review(synchronous=True, consolidate=True)
+    run_dir = Path(curator.load_state()["last_report_path"])
 
     # Cron job is rewritten on disk
     loaded = jobs.get_job(job["id"])
@@ -210,6 +222,9 @@ def test_curator_rewrites_cron_skills_when_skill_consolidated(curator_env_with_c
     # Rewrite is recorded in run.json
     payload = json.loads((run_dir / "run.json").read_text())
     assert payload["cron_rewrites"]["jobs_updated"] == 1
+    assert {entry["name"]: entry["into"] for entry in payload["consolidated"]} == {
+        "foo": "foo-umbrella", "intermediate": "foo-umbrella",
+    }
     assert payload["counts"]["cron_jobs_rewritten"] == 1
     rewrites = payload["cron_rewrites"]["rewrites"]
     assert len(rewrites) == 1

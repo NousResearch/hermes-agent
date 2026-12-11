@@ -143,9 +143,10 @@ async def _owned_mutation(authority, actor, ref, params):
     # Prepared policy/route publication is inseparable from its durable commit
     # for admission and claim: neither may observe a half-published policy.
     if params.get('operation') == 'compress':
-        # The summarization (an LLM call) runs outside the session gate, so a submit or metadata
-        # edit is not parked behind it; the commit is revision/generation-fenced against anything
-        # that lands meanwhile. Claims wait on ``claim_gate``, so no turn runs under it.
+        # LOCAL summarization (an LLM call) runs outside the session gate, so a submit or metadata
+        # edit is not parked behind it; the commit is revision/generation-fenced under ``commit_lock``.
+        # Messaging /compress holds ``commit_lock`` across its write because its transcript rewrite
+        # cannot be rolled back before ``commit_chat_pick``. Claims wait on ``claim_gate`` either way.
         async with live.claim_gate:
             result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
     else:

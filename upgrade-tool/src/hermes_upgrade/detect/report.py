@@ -4,6 +4,7 @@ from contextlib import closing
 from dataclasses import dataclass
 
 from hermes_upgrade import RELEASES
+from hermes_upgrade.detect.files import PROMPT
 from hermes_upgrade.detect.markers import Scan
 from hermes_upgrade.detect.shapes import BASE, CACHE
 from hermes_upgrade.engine.home import Installation
@@ -39,6 +40,10 @@ class Detection:
     conflicts: tuple[Key, ...]
     no_evidence: bool
     allowed: bool
+
+    def status(self, home: str, datum: str) -> str:
+        """A missing managed path is not a damaged or unversioned one."""
+        return next((d.status for d in self.data if d.key == (home, datum)), "absent")
 
     def level(self, home: str, datum: str) -> str | None:
         return next((d.level for d in self.data if d.key == (home, datum)), None)
@@ -85,9 +90,23 @@ def _rows(view: Scan) -> list[Datum]:
 
 
 def _source(rows: list[Datum]) -> str:
-    first = min((index_of(d.next_change) for d in rows if d.next_change), default=len(RELEASES))
-    witnessed = {BASE, *(m.partition(":")[0] for d in rows for m in d.markers)}
-    return max((r for r in witnessed if index_of(r) < first), key=index_of)
+    latest = max((d.level for d in rows if d.level), key=index_of, default=BASE)
+    # A lagging store may also need unversioned work in the gap before its
+    # next milestone. Don't borrow an intermediate witness from a sibling.
+    levels = {d.path: d.level for d in rows}
+    source = latest
+    for datum in rows:
+        if not datum.next_change or index_of(datum.next_change) > index_of(latest):
+            continue
+        bound = datum.level or BASE
+        # A projection inside a pre-change store is already compatible with
+        # that store. Only rewind it independently if the store outran it.
+        store = datum.path.partition("#")[0].removesuffix(":delivery_obligations")
+        parent = levels.get(store)
+        if parent and index_of(bound) < index_of(parent) < index_of(datum.next_change):
+            bound = parent
+        source = min(source, bound, key=index_of)
+    return source
 
 
 def detect(
@@ -106,7 +125,7 @@ def detect(
     sources = []
     conflicts = []
     for home in installation.homes:
-        with closing(Scan(home, installation.root / '.upgrade')) as view:
+        with closing(Scan(home, installation.root / ".upgrade")) as view:
             local = _rows(view)
         rows.extend(local)
         if not any(d.level or d.next_change for d in local):
@@ -122,11 +141,13 @@ def detect(
     start = requested or min((detected, target), key=index_of)
     floor = max((d.level for d in rows if d.level), key=index_of, default=None)
     below = tuple(d.key for d in rows if d.status == "older")
-    newer = tuple(d.key for d in rows if d.status == "newer" and not d.path.startswith(
-        ("state.db#", "shared-state.db#")
-    ))
+    newer = tuple(
+        d.key
+        for d in rows
+        if d.status == "newer" and not d.path.startswith(("state.db#", "shared-state.db#"))
+    )
     unknown = tuple(d.key for d in rows if d.status == "unknown")
-    no_evidence = not any(d.level and d.path != CACHE for d in rows)
+    no_evidence = not any(d.level and d.path not in (CACHE, PROMPT) for d in rows)
     allowed = not (no_evidence or newer or conflicts or (below and not force_older_data))
     return Detection(
         tuple(rows),

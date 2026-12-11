@@ -89,25 +89,17 @@ def number(value) -> int | None:
     return None
 
 
-def _pending(doc: dict) -> int:
-    """Earliest contradicting structural residue (config.md §3).
+def _pending(doc: dict, stamp: int) -> int:
+    """Reject structural contradictions, not re-authored preferences.
 
-    Don't date preferences: even a fresh 1.0.2 can contain clarify_timeout: 3600,
-    and #57 permits a re-pinned 250. Only check obsolete representations.
+    config.md §3: a current-stamp save does NOT run the numbered ladder.
+    Even a 57 writer can preserve nemo_relay, bfl, old cron keys, node24
+    and browser overrides. Only from 51 are #46 and #50 reselected.
     """
     if "max_async_children" in mapping(doc.get("delegation")):
         return 34
-    enabled = mapping(doc.get("plugins")).get("enabled")
-    if isinstance(enabled, list) and any(x in enabled for x in ("nemo_relay", "observability/nemo_relay")):
-        return 38
-    for name in ("platform_toolsets", "known_builtin_toolsets"):
-        if any(isinstance(v, list) and "bfl" in v for v in mapping(doc.get(name)).values()):
-            return 39
-    cron = mapping(doc.get("cron"))
-    if cron.get("model_drift_guard") is not None:
-        return 42
-    if "multiplex_profile_allowlist" in mapping(doc.get("gateway")):
-        return 43
+    if stamp < 51:
+        return 58
     for server in mapping(doc.get("mcp_servers")).values():
         flag = mapping(server).get("disabled")
         if (isinstance(flag, int | float) and flag) or str(flag).strip().lower() in (
@@ -117,8 +109,7 @@ def _pending(doc: dict) -> int:
             "on",
         ):
             return 46
-    if mapping(doc.get("terminal")).get("vercel_runtime") == "node24":
-        return 49
+
     if mapping(doc.get("security")).keys() & {
         "tirith_enabled",
         "tirith_path",
@@ -126,10 +117,7 @@ def _pending(doc: dict) -> int:
         "tirith_fail_open",
     }:
         return 50
-    if "bot_chat_delivery_timeout_seconds" in cron:
-        return 51
-    if mapping(doc.get("browser")).keys() & {"backend", "extension_control"}:
-        return 52
+
     return 58
 
 
@@ -145,7 +133,7 @@ def config(text: str) -> tuple[Shape, str | None]:
         return Shape(status="older"), custom
     if stamp > 57:
         return Shape(status="newer"), custom
-    bound = min(stamp, _pending(doc) - 1)
+    bound = min(stamp, _pending(doc, stamp) - 1)
     return dated(max((r for r, n in STAMPS.items() if n <= bound), key=index_of), STAMPS), custom
 
 

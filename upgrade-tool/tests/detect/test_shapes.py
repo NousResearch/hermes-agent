@@ -33,7 +33,7 @@ def test_board_and_room_members(tmp_path):
     assert result.level("root", board) == "0.20.1"
     assert result.level("root", "state.db#fixture") == "0.23.1"
     assert result.level("root", "state.db#earlier") == "0.21.0"
-    assert result.detected == "0.21.0"
+    assert result.detected == "0.20.1"
 
 
 def test_other_stamps_and_unknown_ddl(tmp_path):
@@ -52,6 +52,16 @@ def test_other_stamps_and_unknown_ddl(tmp_path):
     result = detect(discover(root), force_older_data=True)
     assert set(result.too_new) == {("root", path) for path in changes}
     assert not result.allowed
+
+
+def test_dormant_ledger(tmp_path):
+    root = stage("0.20.0", "1.0.2", tmp_path)
+    with closing(sqlite3.connect(root / "state.db", autocommit=True)) as db:
+        db.execute("ALTER TABLE delivery_obligations DROP COLUMN adapter_profile")
+    result = detect(discover(root))
+    assert result.level("root", "state.db") == "1.0.1"
+    assert result.level("root", "state.db:delivery_obligations") == "0.20.0"
+    assert result.start == "0.20.0"
 
 
 def test_optional_receipts(tmp_path):

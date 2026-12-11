@@ -47,7 +47,7 @@ def _store(home: HomeView, path: str, kind: str) -> dict[str, s.Shape]:
         if any(f.exists() and f.stat().st_size for f in (Path(f"{main}-wal"), Path(f"{main}-journal"))):
             # Resolve against the installation, not the physical profile:
             # a profile may itself be a symlink to another directory.
-            root = home.work.parent if home.work.name == '.upgrade' else home.work
+            root = home.work.parent if home.work.name == ".upgrade" else home.work
             if root.parent == root:
                 raise ValueError("no external probe location")
             with TemporaryDirectory(dir=root.parent) as tmp, closing(reader(main, Path(tmp))) as db:
@@ -149,7 +149,7 @@ def markers(target: str) -> tuple[Marker, ...]:
                 s.CACHE,
             )
         )
-    if target in _SQL_TARGETS or target in {"0.22.5", "0.23.4", "1.0.1"}:
+    if target in _SQL_TARGETS or target in {"0.20.4", "0.21.3", "0.22.5", "0.23.4", "1.0.1"}:
         result.append(
             Marker(
                 "members",

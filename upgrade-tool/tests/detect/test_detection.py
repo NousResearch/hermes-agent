@@ -61,7 +61,7 @@ def test_mixed(tmp_path):
     installation = discover(root)
     before = tree(root)
     result = detect(installation)
-    assert result.allowed and result.start == "0.22.1" and result.floor == "1.0.0"
+    assert result.allowed and result.start == "0.22.1" and result.floor == "1.0.1"
     assert result.level("profile:older", "state.db") == "0.22.1"
     assert result.later_than("root", "config.yaml", "0.22.1")
     assert result.later_than("root", "state.db", "0.22.1")
@@ -80,6 +80,20 @@ def test_no_config_is_normal(tmp_path):
     assert result.allowed and not result.below_floor
     assert result.level("root", "config.yaml") is None
     assert result.level("root", "state.db") == "0.20.0"
+
+
+def test_nearly_empty(tmp_path):
+    (tmp_path / "SOUL.md").write_text("custom")
+    (tmp_path / "auth.json").write_text("{")
+    result = detect(discover(tmp_path))
+    assert result.no_evidence and not result.allowed and not result.below_floor
+    assert result.status("root", "state.db") == "absent"
+    assert result.status("root", "auth.json") == "unknown"
+    assert result.status("root", "SOUL.md") == "undated"
+    (tmp_path / "auth.json").unlink()
+    (tmp_path / "config.yaml").write_text("_config_version: 33")
+    result = detect(discover(tmp_path))
+    assert result.allowed and result.status("root", "config.yaml") == "known"
 
 
 def test_wal_and_force(tmp_path):

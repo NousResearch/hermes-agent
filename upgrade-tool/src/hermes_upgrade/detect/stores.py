@@ -257,6 +257,11 @@ class Schema:
         return dated(level, ladder) if level else Shape()
 
     def hosted(self, path: str) -> Iterator[tuple[str, Shape]]:
+        if path == STATE and "delivery_obligations" in self.sql:
+            # Gateway sweeps are independent of core state migrations. A
+            # current session schema says nothing about a dormant ledger.
+            level = "0.20.6" if self.has("delivery_obligations.adapter_profile") else BASE
+            yield "state.db:delivery_obligations", dated(level, (BASE, "0.20.6"))
         policy = "hosted_room_policy_transcript_state"
         if self.has(f"{policy}.room_id {policy}.schema_version"):
             for room, raw in self.db.execute(f"SELECT room_id,schema_version FROM {policy}"):

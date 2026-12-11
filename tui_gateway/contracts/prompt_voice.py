@@ -434,16 +434,20 @@ class WakeStartParams(Params):
     profile: str | None = None
 
 
-class WakeUnspellablePhrase(Result):
-    """``speech/wake_word/listener.py::unspellable_phrases`` — an agent's wake phrase the armed
-    engine's keyword model cannot spell, so it is never heard."""
+class WakeUnheardPhrase(Result):
+    """``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will
+    not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or
+    ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword)."""
 
     phrase: str
     profile: str
+    reason: str
+    taken_by: str | None = None
 
 
 class WakeStartResult(Result):
-    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned);
+    """``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned /
+    unheard: no phrase can be heard, each listed in ``unheard``);
     ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects."""
 
     started: bool
@@ -456,7 +460,7 @@ class WakeStartResult(Result):
     capture: str | None = None
     sample_rate: int | None = None
     frame_length: int | None = None
-    unspellable: list[WakeUnspellablePhrase] | None = None
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.start", params=WakeStartParams, result=WakeStartResult,
@@ -541,7 +545,7 @@ class WakeStatusResult(Result):
     local_input_available: bool
     sample_rate: int
     frame_length: int
-    unspellable: list[WakeUnspellablePhrase] | None = None
+    unheard: list[WakeUnheardPhrase] | None = None
 
 
 method("wake.status", params=WakeStatusParams, result=WakeStatusResult,

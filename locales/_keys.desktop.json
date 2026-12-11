@@ -1239,6 +1239,7 @@
     "composer.wakeWordListening",
     "composer.wakeWordOff",
     "composer.wakeWordPausedVoice",
+    "composer.wakeWordPhraseTaken",
     "composer.wakeWordUnspellable",
     "composer.willSendTo",
     "connectorOffer.body",

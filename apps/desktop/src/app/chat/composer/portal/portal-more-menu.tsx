@@ -58,7 +58,7 @@ export function PortalMoreMenu({
   // On only while the ear listens; a wake word that could not arm reads off and says why.
   const wakeOn = wake.listening
   const unheard = useWakeUnheardNotice()
-  const wakeProblem = wakeWordProblem(wake) || unheard
+  const wakeProblem = unheard || wakeWordProblem(wake)
   const phrase = wake.phrase || 'hey hermes'
 
   return (

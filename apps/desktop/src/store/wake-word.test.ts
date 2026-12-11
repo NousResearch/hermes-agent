@@ -23,21 +23,29 @@ beforeEach(() => {
 })
 
 describe('phrases the armed ear cannot hear', () => {
-  const jose = [{ phrase: 'hey josé', profile: 'default' }]
+  const jose = [{ phrase: 'hey josé', profile: 'default', reason: 'cannot_spell' }]
 
   it('carries the dropped phrases from wake.start and wake.status while listening', () => {
-    applyWakeStartResult({ phrase: 'hey worker', started: true, unspellable: jose })
+    applyWakeStartResult({ phrase: 'hey worker', started: true, unheard: jose })
     expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
 
-    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unspellable: [] })
+    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unheard: [] })
     expect(wakeWordUnheard($wakeWord.get())).toEqual([])
 
-    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unspellable: jose })
+    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unheard: jose })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
+  })
+
+  it('keeps the list from a start refused because no phrase can be heard', () => {
+    applyWakeStartResult({ reason: 'unheard', started: false, unheard: jose })
+    applyWakeStatus({ available: true, enabled: true, listening: false, phrase: 'hey hermes' })
+
+    expect($wakeWord.get()).toMatchObject({ listening: false, notice: '' })
     expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
   })
 
   it('reports nothing once the ear is off', () => {
-    applyWakeStartResult({ phrase: 'hey worker', started: true, unspellable: jose })
+    applyWakeStartResult({ phrase: 'hey worker', started: true, unheard: jose })
     applyWakeStopResult({ stopped: true })
 
     expect(wakeWordUnheard($wakeWord.get())).toEqual([])

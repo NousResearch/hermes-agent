@@ -3,7 +3,8 @@
 import types
 
 from speech.wake_word import listener as wake_word
-from tui_gateway import methods_voice, server
+from speech.wake_word.phrases import NoHearablePhrase, UnheardPhrase
+from tui_gateway import server
 from tui_gateway.transport import bind_transport, reset_transport
 
 
@@ -12,7 +13,8 @@ class _DeafToJose:
 
     frame_length = 1280
     last_match = None
-    unspellable = (("hey josé", "default"),)
+    unheard = (UnheardPhrase("hey josé", "default", "cannot_spell"),
+               UnheardPhrase("hey team", "b", "taken_by", "a"))
 
     def process(self, frame) -> bool:
         return False
@@ -33,24 +35,48 @@ def _call(method: str, transport) -> dict:
         reset_transport(token)
 
 
-def test_wake_start_and_status_name_the_phrase_nobody_will_hear(monkeypatch):
+def _ready(monkeypatch):
     monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: {
         "enabled": True, "phrase": "hey worker", "surface": "auto", "capture": "client",
         "start_new_session": True})
     monkeypatch.setattr(wake_word, "check_wake_word_requirements", lambda _cfg: {
         "available": True, "phrase": "hey worker", "provider": "sherpa", "hint": "", "capture": "client"})
+
+
+def test_wake_start_and_status_name_the_phrases_nobody_will_hear(monkeypatch):
+    _ready(monkeypatch)
     monkeypatch.setattr(wake_word, "_build_engine", lambda _cfg: _DeafToJose())
     transport = types.SimpleNamespace(_closed=False, write=lambda _obj: True, close=lambda: None)
-    methods_voice._wake_owner_transport, methods_voice._wake_owner_surface = None, ""
+    server._wake_owner_transport, server._wake_owner_surface = None, ""
     try:
         started = _call("wake.start", transport)
         status = _call("wake.status", transport)
     finally:
         wake_word.stop_listening(owner=transport)
-        methods_voice._wake_owner_transport, methods_voice._wake_owner_surface = None, ""
+        server._wake_owner_transport, server._wake_owner_surface = None, ""
 
-    dropped = [{"phrase": "hey josé", "profile": "default"}]
+    dropped = [{"phrase": "hey josé", "profile": "default", "reason": "cannot_spell"},
+               {"phrase": "hey team", "profile": "b", "reason": "taken_by", "taken_by": "a"}]
     assert started["started"] is True
-    assert started["unspellable"] == dropped
+    assert started["unheard"] == dropped
     assert status["listening"] is True
-    assert status["unspellable"] == dropped
+    assert status["unheard"] == dropped
+
+
+def test_a_listener_that_can_hear_no_phrase_refuses_with_the_list(monkeypatch):
+    _ready(monkeypatch)
+    unheard = (UnheardPhrase("hey josé", "default", "cannot_spell"),)
+
+    def deaf(_cfg):
+        raise NoHearablePhrase(unheard)
+
+    monkeypatch.setattr(wake_word, "_build_engine", deaf)
+    transport = types.SimpleNamespace(_closed=False, write=lambda _obj: True, close=lambda: None)
+    server._wake_owner_transport, server._wake_owner_surface = None, ""
+    try:
+        started = _call("wake.start", transport)
+    finally:
+        server._wake_owner_transport, server._wake_owner_surface = None, ""
+
+    assert started == {"started": False, "reason": "unheard",
+                       "unheard": [{"phrase": "hey josé", "profile": "default", "reason": "cannot_spell"}]}

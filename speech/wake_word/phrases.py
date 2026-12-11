@@ -60,6 +60,40 @@ class WakeAgent:
     enabled: bool
     #: Its own layer sets ``enabled`` to a value read as off: an explicit opt-out (unset is not).
     opted_out: bool
+    #: Its own layer sets the phrase (else it is the default "hey <name>" / "hey hermes").
+    phrase_set: bool = False
+
+
+@dataclass(frozen=True)
+class UnheardPhrase:
+    """An agent's phrase the listener will not answer to, and why: ``cannot_spell`` (the keyword
+    model has no pieces for it) or ``taken_by`` (another agent's claim on the same keyword won)."""
+
+    phrase: str
+    profile: str
+    reason: str
+    taken_by: str | None = None
+
+    def wire(self) -> dict[str, str]:
+        out = {"phrase": self.phrase, "profile": self.profile, "reason": self.reason}
+        return {**out, "taken_by": self.taken_by} if self.taken_by else out
+
+
+class NoHearablePhrase(RuntimeError):
+    """The engine can answer to none of the phrases it was given; ``unheard`` says why for each."""
+
+    def __init__(self, unheard: Iterable[UnheardPhrase]):
+        self.unheard = tuple(unheard)
+        super().__init__("no wake phrase the keyword model can spell")
+
+
+@dataclass(frozen=True)
+class WakeRoutes:
+    """What one listener spots: ``routes`` maps ``wake_phrase_key -> profile``; ``taken`` lists the
+    claims a contested keyword's winner pushed out."""
+
+    routes: dict[str, str]
+    taken: tuple[UnheardPhrase, ...] = ()
 
 
 def active_profile_name() -> str:
@@ -95,7 +129,7 @@ def read_wake_agent(name: str, home: Path) -> WakeAgent | None:
     phrase = str(own.get("phrase") or "").strip()
     enabled = _wake_on(own.get("enabled"))  # unset is off, as in the config defaults
     return WakeAgent(name=name, phrase=phrase or _default_phrase(name), enabled=enabled,
-                     opted_out="enabled" in own and not enabled)
+                     opted_out="enabled" in own and not enabled, phrase_set=bool(phrase))
 
 
 def _profile_homes() -> list[tuple[str, Path]]:
@@ -114,44 +148,58 @@ def enrolled_profile_phrases() -> dict[str, str]:
     return {agent.name: agent.phrase for agent in agents if agent and agent.enabled}
 
 
-def _unique_routes(claims: Iterable[tuple[str, str]]) -> dict[str, str]:
-    """``(phrase, profile)`` claims in precedence order -> ``wake_phrase_key -> profile``, one route
-    per engine keyword: a later claim on a taken keyword is dropped."""
+def _unique_routes(claims: Iterable[WakeAgent], profile_order: list[str]) -> WakeRoutes:
+    """One route per engine keyword. A contested keyword goes to the same agent whichever listener
+    builds the routes: a phrase the agent set beats a defaulted one, then profile order with the
+    default agent first. Every loser is reported (and logged) as taken by the winner."""
+    def rank(agent: WakeAgent) -> tuple[int, int]:
+        place = 0 if agent.name == "default" else 1 + (
+            profile_order.index(agent.name) if agent.name in profile_order else len(profile_order))
+        return (0 if agent.phrase_set else 1, place)
+
     routes: dict[str, str] = {}
-    taken: set[str] = set()
-    for phrase, profile in claims:
-        key, display = wake_phrase_key(phrase), wake_display_key(phrase)
-        if key and display not in taken:
-            taken.add(display)
-            routes[key] = profile
-    return routes
+    winners: dict[str, str] = {}
+    taken: list[UnheardPhrase] = []
+    for agent in sorted(claims, key=rank):
+        key, display = wake_phrase_key(agent.phrase), wake_display_key(agent.phrase)
+        if not key:
+            continue
+        if display in winners:
+            logger.warning("wake word: phrase %r for agent %r is also set for %r, which keeps it",
+                           agent.phrase, agent.name, winners[display])
+            taken.append(UnheardPhrase(key, agent.name, "taken_by", winners[display]))
+            continue
+        winners[display] = agent.name
+        routes[key] = agent.name
+    return WakeRoutes(routes, tuple(taken))
 
 
-def wake_phrase_routes(cfg: dict[str, Any]) -> dict[str, str]:
-    """``wake_phrase_key(phrase) -> profile``: what the listener spots and which agent each phrase
-    wakes. The listener answers to its own agent's phrase. With profile routing on, every other
-    wake-enabled agent answers to its own phrase too, wherever the listener was armed (Desktop arms
-    one listener under whichever agent is on screen), and the default agent (Hermes) answers to its
-    phrase unless its own layer sets ``enabled`` off: unset (the wake word was only ever turned on
-    with another agent on screen) still reaches Hermes. Precedence on a keyword two agents claim:
-    the other enrolled agents in profile order, then Hermes, then the listener's own agent."""
+def wake_phrase_routes(cfg: dict[str, Any]) -> WakeRoutes:
+    """What the listener spots and which agent each phrase wakes. The listener answers to its own
+    agent's phrase. With profile routing on, every other wake-enabled agent answers to its own
+    phrase too, wherever the listener was armed (Desktop arms one listener under whichever agent is
+    on screen), and the default agent (Hermes) answers to its phrase unless its own layer sets
+    ``enabled`` off: unset (the wake word was only ever turned on with another agent on screen)
+    still reaches Hermes. A keyword two agents claim is settled by :func:`_unique_routes`, never
+    by which agent armed the listener."""
     from hermes_constants import get_hermes_home
     from hermes_cli.profiles import get_profile_dir
     own_home = get_hermes_home()
     own_name = active_profile_name()
     own = read_wake_agent(own_name, own_home) or WakeAgent(own_name, _default_phrase(own_name), False, False)
+    homes = _profile_homes()
+    order = [name for name, _ in homes]
     if not bool(cfg.get("profile_routing", True)):
-        return _unique_routes([(own.phrase, own.name)])
-    claims: list[tuple[str, str]] = []
-    for name, home in _profile_homes():
+        return _unique_routes([own], order)
+    claims: dict[str, WakeAgent] = {own.name: own}
+    for name, home in homes:
         if home.resolve() == own_home.resolve():
-            continue  # the listener's own agent claims last, under its own name
+            continue  # read once, from the listener's real home
         agent = read_wake_agent(name, home)
         if agent and agent.enabled:
-            claims.append((agent.phrase, agent.name))
+            claims.setdefault(agent.name, agent)
     hermes_home = Path(get_profile_dir("default"))
     hermes = own if hermes_home.resolve() == own_home.resolve() else read_wake_agent("default", hermes_home)
     if hermes and not hermes.opted_out:
-        claims.append((hermes.phrase, "default"))
-    claims.append((own.phrase, own.name))
-    return _unique_routes(claims)
+        claims.setdefault("default", hermes)
+    return _unique_routes(claims.values(), order)

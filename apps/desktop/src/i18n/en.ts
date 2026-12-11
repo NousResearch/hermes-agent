@@ -3568,6 +3568,7 @@ export const en: Translations = {
     wakeWordLabel: 'Wake word',
     wakeWordHint: phrase => `Say "${phrase}" to start`,
     wakeWordUnspellable: phrases => `The wake model can't recognise ${phrases}; pick a phrase in plain letters`,
+    wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} is also set for ${agent}; it opens ${winner}`,
     wakeWordListening: phrase => `Wake word: "${phrase}" — listening`,
     wakeWordOff: phrase => `Wake word: "${phrase}" — off`,
     wakeWordPausedVoice: phrase => `Wake word: "${phrase}" — paused during voice chat`,

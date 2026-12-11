@@ -887,12 +887,12 @@ def get_last_match() -> Optional[tuple[str, str]]:
     return None if (det := _current_detector()) is None else getattr(det.engine, "last_match", None)
 
 
-def unspellable_phrases() -> list[dict[str, str]]:
-    """``[{phrase, profile}]`` the armed engine dropped because its keyword model cannot spell
-    them: those agents' phrases are never heard, so the surfaces say so."""
+def unheard_phrases() -> list[dict[str, str]]:
+    """``[{phrase, profile, reason, taken_by?}]``: agents' phrases the armed listener will not
+    answer to (``phrases.UnheardPhrase``), so the surfaces can say so."""
     if (det := _current_detector()) is None:
         return []
-    return [{"phrase": phrase, "profile": profile} for phrase, profile in det.engine.unspellable]
+    return [entry.wire() for entry in det.engine.unheard]
 
 
 def feed_audio(*, owner: object, pcm_int16) -> bool:

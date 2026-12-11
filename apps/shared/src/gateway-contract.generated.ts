@@ -3295,7 +3295,7 @@ export interface WakeStartParams {
   session_id?: string | null
   profile?: string | null
 }
-/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
+/** ``started: false`` carries ``reason`` (unavailable / disabled / disabled_for_surface / owned / unheard: no phrase can be heard, each listed in ``unheard``); ``sample_rate`` / ``frame_length`` describe the PCM frames the armed detector expects. */
 export interface WakeStartResult {
   started: boolean
   reason?: string | null
@@ -3307,12 +3307,14 @@ export interface WakeStartResult {
   capture?: string | null
   sample_rate?: number | null
   frame_length?: number | null
-  unspellable?: WakeUnspellablePhrase[] | null
+  unheard?: WakeUnheardPhrase[] | null
 }
-/** ``speech/wake_word/listener.py::unspellable_phrases`` — an agent's wake phrase the armed engine's keyword model cannot spell, so it is never heard. */
-export interface WakeUnspellablePhrase {
+/** ``speech/wake_word/phrases.py::UnheardPhrase`` — an agent's wake phrase the listener will not answer to. ``reason``: ``cannot_spell`` (the keyword model has no pieces for it) or ``taken_by`` (another agent, named in ``taken_by``, keeps the same keyword). */
+export interface WakeUnheardPhrase {
   phrase: string
   profile: string
+  reason: string
+  taken_by?: string | null
 }
 export interface WakeStopParams {
   persist?: boolean | null
@@ -3356,7 +3358,7 @@ export interface WakeStatusResult {
   local_input_available: boolean
   sample_rate: number
   frame_length: number
-  unspellable?: WakeUnspellablePhrase[] | null
+  unheard?: WakeUnheardPhrase[] | null
 }
 /** ``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
 export interface WakeInputDevice {

@@ -25,6 +25,8 @@ export interface PortalComposerCopy {
   wakeWordHint: (phrase: string) => string
   /** The ear listens but cannot hear these agents' phrases, e.g. "'Hey José' (Hermes)". */
   wakeWordUnspellable: (phrases: string) => string
+  /** Two agents set one phrase; e.g. "'Hey Team' is also set for b; it opens a". */
+  wakeWordPhraseTaken: (phrase: string, agent: string, winner: string) => string
   addFilesOrLinks: string
   filesAndPhotos: string
   link: string

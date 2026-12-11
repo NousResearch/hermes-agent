@@ -1,0 +1,30 @@
+name: longstories
+title: LongStories
+repo: https://github.com/LongStories/hermes-plugin
+sha: e64714cf60ddbaa26b6b6c2340dd7667e44c05a5
+description: >-
+  Create and edit AI videos up to 15 minutes long in LongStories via its hosted
+  MCP server (Streamable HTTP, OAuth 2.1 with PKCE) and bundled workflow skill.
+  Config-only Agent Plugins v1 package (no local code). Disclosure: tool calls
+  go to longstories.ai under your account, and tool results enter chat context
+  (reaching your model provider). New videos require a paid plan. Tools can
+  spend credits, post to connected social accounts, delete videos, manage plans,
+  and charge a saved card up to $500/30 days. Sign-in sets per-action and daily
+  credit limits, and sensitive actions require chat confirmation. Marked
+  trust: untrusted so Hermes prompts before tool calls (kept after `hermes mcp
+  add` unless overridden with `trust: full`). Hermes stores and refreshes OAuth
+  tokens; the tool list is loaded from the server at runtime.
+maintainer: LongStories
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://longstories.ai/resources/guides/longstories-for-agents
+version: "1.0.0"
+readme: true
+known_issues:
+  - "Sign in once after installing: hermes mcp add longstories --url https://longstories.ai/api/mcp --auth oauth"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

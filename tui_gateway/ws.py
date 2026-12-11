@@ -114,7 +114,8 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # ``session.control.read`` is NOT one: the legacy snapshot asks the goal manager whether a loop is
 # blocked, which clears an expired wait by saving the whole goal it loaded. On the session authority it
 # only projects stored state and has its own place (``_WS_CONTROLS``).
-_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
+_WS_CONCURRENT_READ_METHODS = frozenset({
+    "session.context_breakdown", "session.context_inspect", "session.transcript", "session.account_usage"})
 # Desktop's post-create burst. These qualify only on the session authority, whose handlers were read
 # as pure projections (gateway/session_ancillary.py, session_config.py, session_discovery.py,
 # session_complete_path.py, session_active_list.py); the legacy handlers are a different

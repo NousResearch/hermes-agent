@@ -11,6 +11,7 @@ import type { CommandCenterSection } from '@/app/command-center'
 import { $terminalOnScreen, toggleTerminalPane } from '@/app/right-sidebar/terminal/reveal-focus'
 import { useApprovalModeStatusbarItem } from '@/app/shell/approval-mode-menu'
 import { useFocusedApprovalOwner } from '@/app/shell/approval-owner'
+import { useOpenContextInspect } from '@/app/shell/context-inspect-dialog'
 import { ContextMeterDetail, ContextUsagePanel } from '@/app/shell/context-usage-panel'
 import { GatewayMenuPanel } from '@/app/shell/gateway-menu-panel'
 import { useCompactConversation } from '@/app/shell/hooks/use-compact-conversation'
@@ -420,6 +421,7 @@ export function useStatusbarItems({
   })
 
   const compactConversation = useCompactConversation({ busy, sessionId: contextSessionId })
+  const inspectContext = useOpenContextInspect(contextSessionId, requestGateway)
 
   // Stored totals merge into `$currentUsage` and can leave another chat's
   // context fields behind. Only the focused runtime can bridge a pending
@@ -795,6 +797,7 @@ export function useStatusbarItems({
             breakdown={contextBreakdown}
             compact={compactConversation}
             loading={contextBreakdownLoading}
+            onInspect={inspectContext}
             routeCatalog={cachedModelOptions}
             usage={gaugeUsage}
           />
@@ -890,6 +893,7 @@ export function useStatusbarItems({
       copy,
       currentUsage.compressions,
       gaugeUsage,
+      inspectContext,
       sessionStartedAt,
       gatewayState,
       planGauge,

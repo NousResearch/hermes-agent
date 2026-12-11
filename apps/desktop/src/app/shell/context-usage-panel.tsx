@@ -28,6 +28,8 @@ interface ContextUsagePanelProps {
   loading: boolean
   /** The focused chat's cached model catalog; its route's plan allowance is drawn from it. */
   routeCatalog?: ModelOptionsResult | null
+  /** Opens the system prompt and tool definitions viewer; omitted where no session is focused. */
+  onInspect?: () => void
   usage: UsageStats
 }
 
@@ -36,7 +38,7 @@ interface ContextUsagePanelProps {
  *  popover opens with its numbers already in hand. `usage` is the gauge's
  *  merged figure — measured occupancy when the backend has it, the estimate
  *  otherwise — so the header and the bar can never disagree. */
-export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, usage }: ContextUsagePanelProps) {
+export function ContextUsagePanel({ breakdown, compact, loading, onInspect, routeCatalog, usage }: ContextUsagePanelProps) {
   const { allowance, nowMs } = useLiveRouteAllowance(routeCatalog)
   const { t } = useI18n()
   const copy = t.shell.statusbar.contextUsagePanel
@@ -99,6 +101,8 @@ export function ContextUsagePanel({ breakdown, compact, loading, routeCatalog, u
       {loading && !categories.length && <p className="text-[0.6875rem] text-muted-foreground">{copy.loading}</p>}
 
       {!loading && !categories.length && <p className="text-[0.6875rem] text-muted-foreground">{copy.empty}</p>}
+
+      {onInspect && <InspectContextRow onInspect={onInspect} />}
 
       {compact && <CompactConversationRow compact={compact} />}
 
@@ -195,6 +199,28 @@ function StaleAllowanceNote({
     <p className="text-[0.6875rem] text-muted-foreground" data-slot="context-allowance-stale">
       {staleAllowanceNote(t.shell.statusbar.contextUsagePanel.allowance, allowance, nowMs, locale)}
     </p>
+  )
+}
+
+function InspectContextRow({ onInspect }: { onInspect: () => void }) {
+  const { t } = useI18n()
+  const closeMenu = useContext(StatusbarMenuCloseContext)
+
+  return (
+    <Button
+      className="w-full justify-start"
+      data-testid="context-inspect-open"
+      onClick={() => {
+        closeMenu()
+        onInspect()
+      }}
+      size="xs"
+      type="button"
+      variant="ghost"
+    >
+      <Codicon name="eye" size="0.75rem" />
+      {t.shell.statusbar.contextUsagePanel.inspect.action}
+    </Button>
   )
 }
 

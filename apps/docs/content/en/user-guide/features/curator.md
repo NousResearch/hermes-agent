@@ -41,6 +41,8 @@ cron, including paused and disabled jobs.
 The curator can then review one skill using captured observations, patch churn, growth, or
 lint findings. A rewrite must account for existing rules and pass conflict and regression
 checks before it can be applied or queued for approval.
+The same revision can repair a stale Markdown reference. It accounts for every rule in
+the rewritten reference, and the approval diff shows the reference's old and new contents.
 
 With `curator.consolidate: true` or `hermes curator run --consolidate`, the auxiliary model
 also inspects the library for overlap. It may nominate one eligible skill for the same

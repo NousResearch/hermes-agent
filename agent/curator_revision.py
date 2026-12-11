@@ -407,14 +407,15 @@ def _revision_prompt(candidate: Candidate, inputs: ReviewInputs, book: RuleBook)
         'the wording of directly stated user rules. '
         'If revising, return only JSON with "body", "references", and "dispositions". '
         '"body" is the complete replacement Markdown body without YAML, at most 24000 characters. '
-        '"references" maps new references/topic.md paths to content, or {} if none. Link any '
-        'new references in the body. Give exactly one disposition for each ID in body_rules: '
-        '{"id":"R1","action":"kept","target":1,"reason":"why"}. Body blocks are separated by '
+        '"references" maps new references/topic.md paths or changed existing Markdown references '
+        'to complete replacement contents, or {} if none. Link any new references in the body. '
+        'Give exactly one disposition for each ID in body_rules and in each changed reference: '
+        '{"id":"R1","action":"kept","target":1,"reason":"why"}. Blocks are separated by '
         'blank lines outside fenced code. For kept, merged or superseded, target is a 1-based '
-        'block number in the new body. Kept blocks must be verbatim. For moved, target is a new '
-        'reference path containing the original block verbatim. For split, target is an array '
-        'of replacement block numbers. For retired or dropped, target is null. The plan leaves '
-        'existing reference files in place, so account for what they still tell the agent. '
+        'block number in the replacement of the original document. Kept blocks must be verbatim. '
+        'For moved, target is another reference in the proposal containing the original block '
+        'verbatim. For split, target is an array of replacement block numbers within the original '
+        'document. For retired or dropped, target is null. Preserve unedited references. '
         'Never infer permissions from observations. ' + demotion_instruction + '\n\n' + json.dumps(request)
     )
 
@@ -427,8 +428,8 @@ def _validate_revision(payload: dict, candidate: Candidate, inputs: ReviewInputs
         return None
     if not isinstance(refs, dict) or len(refs) > 5 or not isinstance(rows, list):
         return None
-    if any(not _REFERENCE.fullmatch(path) or path in inputs.references or not isinstance(text, str)
-           or not 0 < len(text.strip()) <= 24_000 or path not in body for path, text in refs.items()):
+    if any(not isinstance(text, str) or not 0 < len(text.strip()) <= 24_000
+           or not _editable_reference(path, inputs.references, body) for path, text in refs.items()):
         return None
     if sum(map(len, (inputs.references | refs).values())) > _MAX_SKILL_CHARS:
         return None
@@ -442,11 +443,17 @@ def _validate_revision(payload: dict, candidate: Candidate, inputs: ReviewInputs
         return None
     prefix = candidate.content[:-len(candidate.body)].rstrip("\r\n")
     content = f"{prefix}\n\n{body.strip()}\n"
-    plan = parse_dispositions(rows, book)
+    plan = parse_dispositions(rows, book, frozenset(refs))
     if plan is None:
         return None
     result = revise_rules(book, body, inputs.references, refs, plan)
     return Draft(content, refs, result[0], result[1]) if result is not None else None
+
+
+def _editable_reference(path: str, existing: dict[str, str], body: str) -> bool:
+    if path in existing:
+        return path.endswith(".md")
+    return bool(_REFERENCE.fullmatch(path) and path in body)
 
 
 def _valid_demotion(candidate: Candidate, book: RuleBook, draft: Draft) -> bool:
@@ -577,6 +584,8 @@ def _apply_receipt(receipt: Receipt, path: Path) -> dict:
     try:
         _reset_background_review_read_marks()
         mark_background_review_skill_read(path)
+        for reference in record.get("previous_references", {}):
+            mark_background_review_skill_read(path.parent / reference)
         result = json.loads(skill_manage("batch", "", operations=receipt.operations()))
     finally:
         _skill_gate_bypass.reset(bypass)
@@ -623,7 +632,9 @@ def _write_revision(
             "base": _binding(candidate.path, latest, rule_digest),
             "observations": [asdict(o) for o in candidate.observations], "used_observations": sorted(used),
             "dispositions": draft.dispositions, "rule_evidence": draft.attributions,
-            "references": draft.references, "regression_cases": [asdict(case) for case in cases],
+            "references": draft.references,
+            "previous_references": {name: inputs.references[name] for name in draft.references if name in inputs.references},
+            "regression_cases": [asdict(case) for case in cases],
             "demotion_rule": next((row["id"] for row in draft.dispositions if row["action"] == "moved"), None)
             if candidate.demotion_rules else None,
             "rule_snapshot": {
@@ -674,8 +685,9 @@ def _recover_applied(receipt: Receipt, path: Path, inputs: ReviewInputs) -> bool
         if current[key] != expected[key]:
             return False
     original_refs = {name: value for name, value in expected["documents"].items() if name != BODY_FILE}
+    unchanged = original_refs.keys() - record["references"].keys()
     return (set(inputs.references) == (set(original_refs) | set(record["references"]))
-            and all(inputs.documents[name] == value for name, value in original_refs.items())
+            and all(inputs.documents[name] == original_refs[name] for name in unchanged)
             and all(inputs.references[name] == text.replace("\r\n", "\n").replace("\r", "\n")
                     for name, text in record["references"].items()))
 
@@ -742,8 +754,11 @@ def _review_proposal(candidate: Candidate, inputs: ReviewInputs, review: Callabl
     if draft is None:
         return ReviewOutcome("invalid revision or incomplete dispositions", candidate.content)
     revised_body = parse_frontmatter(draft.content)[1]
-    if state_rules := introduced_state_rules(candidate.body, revised_body):
-        return ReviewOutcome(f"revision adds project state ({', '.join(state_rules)})", candidate.content)
+    state_rules = set(introduced_state_rules(candidate.body, revised_body))
+    for name, text in draft.references.items():
+        state_rules.update(introduced_state_rules(inputs.references.get(name, ""), text))
+    if state_rules:
+        return ReviewOutcome(f"revision adds project state ({', '.join(sorted(state_rules))})", candidate.content)
     if candidate.demotion_rules and not _valid_demotion(candidate, book, draft):
         return ReviewOutcome("invalid optional rule move", candidate.content)
     if revised_body.strip() == candidate.body.strip() and not draft.references:

@@ -147,9 +147,11 @@ def index_rules(body: str, references: dict[str, str], snapshot: dict, fingerpri
     return RuleBook(tuple(rules), next_id)
 
 
-def parse_dispositions(rows: list, old: RuleBook) -> tuple[Disposition, ...] | None:
-    """Only the model-editable body needs explicit dispositions. Existing references remain in place."""
-    required = {rule.id for rule in old.rules if rule.file == BODY_FILE}
+def parse_dispositions(
+    rows: list, old: RuleBook, edited_references: frozenset[str] = frozenset(),
+) -> tuple[Disposition, ...] | None:
+    """Require a disposition for every rule in a document the proposal rewrites."""
+    required = {rule.id for rule in old.rules if rule.file == BODY_FILE or rule.file in edited_references}
     dispositions = []
     for row in rows:
         if not isinstance(row, dict) or set(row) != {"id", "action", "target", "reason"}:
@@ -166,7 +168,7 @@ def parse_dispositions(rows: list, old: RuleBook) -> tuple[Disposition, ...] | N
     return None if required else tuple(dispositions)
 
 
-def _body_targets(disposition: Disposition, original: Rule, body: list[str]) -> tuple[int, ...] | None:
+def _document_targets(disposition: Disposition, original: Rule, body: list[str]) -> tuple[int, ...] | None:
     number = disposition.target
     if disposition.action == "split":
         if not isinstance(number, list) or len(number) < 2:
@@ -185,10 +187,10 @@ def _body_targets(disposition: Disposition, original: Rule, body: list[str]) -> 
 
 
 def _destinations(
-    plan: tuple[Disposition, ...], old_by_id: dict[str, Rule], body: list[str], new_references: dict[str, str],
+    plan: tuple[Disposition, ...], old_by_id: dict[str, Rule], body: list[str], references: dict[str, str],
 ) -> dict[str, list[tuple[str, int]]] | None:
-    assigned = {(rule.file, rule.block) for rule in old_by_id.values() if rule.file != BODY_FILE}
-    reference_blocks = {path: blocks(text) for path, text in new_references.items()}
+    documents = {BODY_FILE: body, **{path: blocks(text) for path, text in references.items()}}
+    assigned = {(rule.file, rule.block) for rule in old_by_id.values() if rule.file not in documents}
     destinations = {}
     for disposition in plan:
         original = old_by_id[disposition.id]
@@ -198,18 +200,18 @@ def _destinations(
             targets = []
         elif disposition.action == "moved":
             path = disposition.target
-            if not isinstance(path, str) or path not in reference_blocks:
+            if not isinstance(path, str) or path not in references or path == original.file:
                 return None
-            position = next((number for number, text in enumerate(reference_blocks[path], start=1)
+            position = next((number for number, text in enumerate(documents[path], start=1)
                              if text == original.text and (path, number) not in assigned), None)
             if position is None:
                 return None
             targets = [(path, position)]
         else:
-            numbers = _body_targets(disposition, original, body)
+            numbers = _document_targets(disposition, original, documents[original.file])
             if numbers is None:
                 return None
-            targets = [(BODY_FILE, number) for number in numbers]
+            targets = [(original.file, number) for number in numbers]
         if disposition.action in ("kept", "moved"):
             if any(target in assigned for target in targets):
                 return None
@@ -219,15 +221,16 @@ def _destinations(
 
 
 def revise_rules(
-    old: RuleBook, body: str, references: dict[str, str], new_references: dict[str, str],
+    old: RuleBook, body: str, references: dict[str, str], reference_edits: dict[str, str],
     plan: tuple[Disposition, ...],
 ) -> tuple[RuleBook, list[dict]] | None:
     """Preserve kept or moved IDs and record a tombstone for each replaced unit."""
     prior = {rule.id: rule for rule in old.rules}
-    targets = _destinations(plan, prior, blocks(body), new_references)
+    targets = _destinations(plan, prior, blocks(body), reference_edits)
     if targets is None:
         return None
-    carry = {(rule.file, rule.block): rule for rule in old.rules if rule.file != BODY_FILE}
+    unchanged = [rule for rule in old.rules if rule.file != BODY_FILE and rule.file not in reference_edits]
+    carry = {(rule.file, rule.block): rule for rule in unchanged}
     for item in plan:
         if item.action in ("kept", "moved"):
             carry[targets[item.id][0]] = prior[item.id]
@@ -235,7 +238,7 @@ def revise_rules(
     now = datetime.now(UTC).isoformat()
     next_id = old.next_id
     current = {}
-    for path, number, text in _locations(body, references | new_references):
+    for path, number, text in _locations(body, references | reference_edits):
         if len(current) >= MAX_RULES:
             return None
         key = (path, number)
@@ -257,5 +260,5 @@ def revise_rules(
     decisions.extend({
         "id": rule.id, "action": "kept", "target": rule.file, "reason": "Existing reference preserved.",
         "status": "active", "replacement_ids": [rule.id],
-    } for rule in old.rules if rule.file != BODY_FILE)
+    } for rule in unchanged)
     return RuleBook(tuple(current.values()), next_id), decisions

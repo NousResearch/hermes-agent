@@ -83,6 +83,7 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
 
     revised = _TRIGGER + "\n\n" + _NEW_RULE
     gates = []
+    rewrite_reference = False
 
     def model(prompt, *, read_only):
         assert read_only
@@ -107,7 +108,7 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
             return _reply({"answers": {"local": True, "near-miss": near_miss["scenario"] == _CASES[1]["scenario"],
                                        "counts": "A"}})
         assert "body_rules" in data and data["body_rules"]["R2"] == _OLD_RULE
-        return _reply({
+        plan = {
             "body": revised,
             "references": {},
             "dispositions": [
@@ -115,7 +116,15 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
                 {"id": "R2", "action": "superseded", "target": 2, "reason": "Require source verification."},
                 {"id": "R3", "action": "retired", "target": None, "reason": "Remove an incident date."},
             ],
-        })
+        }
+        if rewrite_reference:
+            assert data["existing_references"][_REFERENCE].strip() == _OLD_RULE
+            rule = data["reference_rules"][0]
+            plan["references"] = {_REFERENCE: _NEW_RULE}
+            plan["dispositions"].append({
+                "id": rule["id"], "action": "superseded", "target": 1, "reason": "Align with verified counts.",
+            })
+        return _reply(plan)
 
     monkeypatch.setattr(curator, "_run_llm_review", model)
     curator.run_curator_review(synchronous=True, consolidate=False)
@@ -125,11 +134,13 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     (question_path,) = (root / "questions").glob("*.json")
     assert json.loads(question_path.read_text(encoding="utf-8"))["questions"][0]["files"] == ["SKILL.md", _REFERENCE]
 
-    reference.write_text(_NEW_RULE, encoding="utf-8")
+    rewrite_reference = True
+    reference.write_text(_OLD_RULE + "\n", encoding="utf-8")
     curator.run_curator_review(synchronous=True, consolidate=False)
     assert gates == ["conflict", "conflict", "eval"]
     assert "regression in near-miss" in curator.load_state()["last_run_summary"]
     assert skill.read_text(encoding="utf-8") == original
+    assert reference.read_text(encoding="utf-8") == _OLD_RULE + "\n"
 
     revised_cases = [case | {"scenario": "Prepare a report for public distribution."}
                      if case["id"] == "near-miss" else case for case in _CASES]
@@ -140,6 +151,7 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     def edit_reference_after_write(*args, **kwargs):
         outcome = write_revision(*args, **kwargs)
         if outcome.status == "applied":
+            assert reference.read_text(encoding="utf-8") == _NEW_RULE
             reference.write_text(edited_reference, encoding="utf-8")
         return outcome
 
@@ -153,6 +165,7 @@ def test_revision_waits_for_reference_conflict_and_near_miss_regression(tmp_path
     assert record["status"] == "applied"
     disposition = next(row for row in record["dispositions"] if row["id"] == "R2")
     assert disposition["status"] == "retired" and disposition["replacement_ids"] == ["R5"]
+    assert next(row for row in record["dispositions"] if row["id"] == "R4")["replacement_ids"] == ["R6"]
 
     def review_edited_reference(prompt, *, read_only):
         assert read_only
@@ -330,7 +343,9 @@ def test_curator_approval_replays_only_the_frozen_revision(tmp_path, monkeypatch
     skill_dir = tmp_path / "skills" / "reporting"
     reference = skill_dir / _REFERENCE
     reference.parent.mkdir(parents=True)
-    reference.write_text("Retain a copy of report inputs.", encoding="utf-8")
+    prior_reference = "Retain a copy of report inputs."
+    revised_reference = "Keep a copy of the report inputs."
+    reference.write_text(prior_reference, encoding="utf-8")
     original = _PREFIX + "\n\n".join((_TRIGGER, _OLD_RULE, _STATE)) + "\n"
     skill = skill_dir / "SKILL.md"
     skill.write_text(original, encoding="utf-8")
@@ -347,18 +362,20 @@ def test_curator_approval_replays_only_the_frozen_revision(tmp_path, monkeypatch
         data = json.loads(raw)
         if instruction.startswith("Validate evidence"):
             return _reply({"rules": [
-                {"id": key, "prior_rules": ["R2"], "observations": []} for key in data["proposed_rules"]
+                {"id": key, "prior_rules": ["R4" if text == revised_reference else "R2"], "observations": []}
+                for key, text in data["proposed_rules"].items()
             ]})
         if instruction.startswith("Check the proposed skill"):
             return _reply({"checked_files": list(data["proposed"]), "conflicts": []})
         if instruction.startswith("Run simulated skill regression"):
             return _reply({"answers": {"local": True, "near-miss": False, "counts": "A"}})
         return _reply({
-            "body": revised, "references": {moved: _OLD_RULE},
+            "body": revised, "references": {moved: _OLD_RULE, _REFERENCE: revised_reference},
             "dispositions": [
                 {"id": "R1", "action": "kept", "target": 1, "reason": "Preserve scope."},
                 {"id": "R2", "action": "moved", "target": moved, "reason": "Keep the procedure in its reference."},
                 {"id": "R3", "action": "retired", "target": None, "reason": "Remove session history."},
+                {"id": "R4", "action": "superseded", "target": 1, "reason": "Use consistent wording."},
             ],
         })
 
@@ -369,7 +386,9 @@ def test_curator_approval_replays_only_the_frozen_revision(tmp_path, monkeypatch
     payload = pending["payload"]
     preview = handle_pending_subcommand("skills", ["diff", pending_id])
     assert preview is not None and f"-{_STATE}" in preview and f"+++ b/{moved}" in preview
+    assert f"-{prior_reference}" in preview and f"+{revised_reference}" in preview
     assert skill.read_text(encoding="utf-8") == original
+    assert reference.read_text(encoding="utf-8") == prior_reference
     assert not (skill_dir / moved).exists()
     root = tmp_path / ".curator_revisions"
     receipt_path = root / "history" / f"{payload['curator_receipt']['id']}.json"
@@ -402,13 +421,16 @@ def test_curator_approval_replays_only_the_frozen_revision(tmp_path, monkeypatch
         receipt_path.write_text(json.dumps({**receipt, "status": "applying"}), encoding="utf-8")
         skill.write_text(committed, encoding="utf-8")
         (skill_dir / moved).write_text(_OLD_RULE, encoding="utf-8")
+        reference.write_text(revised_reference, encoding="utf-8")
 
     before_approval = skill.read_bytes()
+    before_reference = reference.read_bytes()
     result = handle_pending_subcommand("skills", ["approve", pending_id])
     if changed in {None, "interrupted"}:
         assert result is not None and "Approved 1 skills write(s)" in result
         assert skill.read_text(encoding="utf-8") == committed
         assert (skill_dir / moved).read_text(encoding="utf-8") == _OLD_RULE
+        assert reference.read_text(encoding="utf-8") == revised_reference
         assert json.loads(receipt_path.read_text(encoding="utf-8"))["status"] == "applied"
         assert not approval.list_pending(approval.SKILLS)
         patches = skill_usage.get_record("reporting")["patch_count"]
@@ -421,6 +443,7 @@ def test_curator_approval_replays_only_the_frozen_revision(tmp_path, monkeypatch
         error = "receipt is missing or changed" if changed == "receipt" else "reviewed revision has changed"
         assert error in result
         assert skill.read_bytes() == before_approval
+        assert reference.read_bytes() == before_reference
         assert not (skill_dir / moved).exists()
         assert approval.get_pending(approval.SKILLS, pending_id) is not None
         if changed == "body":

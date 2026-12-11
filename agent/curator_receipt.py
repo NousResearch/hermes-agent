@@ -73,7 +73,8 @@ def pending_diff(payload: dict) -> str:
         return _INVALID_RECEIPT
     record = receipt.record
     changes = [("SKILL.md", record["before"], record["after"])]
-    changes.extend((name, "", text) for name, text in record["references"].items())
+    previous_references = record.get("previous_references", {})
+    changes.extend((name, previous_references.get(name, ""), text) for name, text in record["references"].items())
     return "".join(
         line if line.endswith("\n") else line + "\n\\ No newline at end of file\n"
         for name, before, after in changes

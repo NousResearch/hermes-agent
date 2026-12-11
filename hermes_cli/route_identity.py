@@ -50,7 +50,9 @@ def normalize_route_base_url(base_url: Any) -> str:
     return normalized
 
 
-def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Optional[bool]:
+def provider_owns_route(
+    provider: Any, base_url: Any, config: Any = None, *, metadata: bool = True
+) -> Optional[bool]:
     """Whether ``model.base_url`` is *provider*'s own endpoint.
 
     ``True``: the host is the provider's registry/plugin endpoint or the endpoint of a
@@ -60,6 +62,7 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     host (a proxy, a LAN server) — nothing here can say whose it is. Offline: the registry lookup
     never fetches the models.dev catalog. *config* is the one whose entries define ownership;
     ``None`` reads the active profile's, else a user entry's name would own every host.
+    Set *metadata* to false to ignore catalog-only host claims without suppressing inference claims.
     """
     from hermes_cli.providers import (
         get_provider, normalize_host_provider, normalize_provider, resolve_custom_provider, resolve_user_provider)
@@ -89,7 +92,7 @@ def provider_owns_route(provider: Any, base_url: Any, config: Any = None) -> Opt
     if pdef is None and user_pdef is None:
         return True
     from agent.model_metadata import _infer_provider_from_url
-    inferred = _infer_provider_from_url(str(base_url))
+    inferred = _infer_provider_from_url(str(base_url), metadata=metadata)
     if inferred is None:
         return None
     # The typed name counts too: a legacy typed ``openai`` normalizes to OpenRouter yet runs as

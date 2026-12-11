@@ -499,8 +499,9 @@ export const bulkTasks = (ids: string[], patch: Record<string, unknown>) =>
     })
   )
 
+// No `author`: the server names the person (verified login, else the gateway host's account).
 export const addComment = (id: string, body: string) =>
-  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { author: 'desktop', body } })
+  call(withBoard(`/tasks/${id}/comments`), { method: 'POST', body: { body } })
 
 export const reassignTask = (id: string, profile: string) =>
   nudged(call(withBoard(`/tasks/${id}/reassign`), { method: 'POST', body: { profile, reclaim_first: true } }))

@@ -4,6 +4,7 @@ import { applyAccountConnectionUpdate } from '@/app/capabilities/connectors/data
 import { abortPreviewTyping } from '@/app/chat/right-rail/preview-typing-abort'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
 import { connectionRequestToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-connection'
+import { abortPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { settlePendingClarifyToolCall, textPart } from '@/lib/chat-messages'
 import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
@@ -200,6 +201,7 @@ export function handleInputRequestEvent(ctx: GatewayEventContext): boolean {
   // preview.act has no card. A timeout or interrupt still has to stop keystrokes
   // already queued for that type.
   abortPreviewTyping(id, typeof payload?.reason === 'string' ? payload.reason : 'interrupted')
+  abortPluginRequest(id)
 
   forgetServerRequest(id)
 

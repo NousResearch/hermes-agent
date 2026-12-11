@@ -499,7 +499,15 @@ class PluginHost:
     def _context_for_origin(self, origin: Optional[int]) -> contextvars.Context:
         channel = self._channel
         caller = channel.context_of(origin) if channel is not None else None
-        return (caller or self._base_context).copy()
+        context = (caller or self._base_context).copy()
+        sender = channel.thread_of(origin) if channel is not None else None
+        if sender is not None:
+            # The host call is served on a fresh thread while the tool's own thread waits on the plugin:
+            # a Stop aimed at that thread must reach waits inside it (``ctx.request_client``).
+            from tools.context import acting_for_tid
+            if context.run(acting_for_tid.get) is None:
+                context.run(acting_for_tid.set, sender)
+        return context
 
     def _handle(self, method: str, params: dict[str, Any], _origin: Optional[int]) -> Any:
         if method == "ctx":

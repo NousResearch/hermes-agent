@@ -22,7 +22,6 @@ import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router'
 
 import {
-  STATUSBAR_WAITING,
   StatusbarControls,
   StatusbarDragHostContext,
   type StatusbarItem,
@@ -164,8 +163,10 @@ export function statusBarItems(
   const shown = items.filter(
     item =>
       !item.hidden &&
-      (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id)) &&
-      item.label !== STATUSBAR_WAITING
+      (item.lockedVisible || !item.toggleLabel || !hiddenIds.includes(item.id))
+    // No label filter: a readout the user switched on keeps its slot and shows the waiting
+    // placeholder until its first value arrives. Dropping it here made an enabled toggle look
+    // like "another item took its spot" (context-usage / cache-hit-rate / tokens-per-second).
   )
 
   const leading = leadingItems(shown, contributed)

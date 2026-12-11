@@ -58,28 +58,47 @@ function productInputs(product) {
   ]
 }
 
+const webappSkippedDesktopDirs = new Set(['e2e', 'docs', 'pr-assets', 'packaging'])
+
 function skipInput(product) {
   return name => {
     // Build scripts are inputs; workspace build directories are outputs.
     const parts = name.split('/')
     return (!name.startsWith('scripts/') && parts.some(part => generated.has(part)))
-      || (product === 'tui' && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
+      || ((product === 'tui' || product === 'webapp') && (parts.includes('__tests__') || /\.(test|spec)(-d)?\.[cm]?[jt]sx?$/.test(name)))
+      || (product === 'webapp' && parts[0] === 'apps' && parts[1] === 'desktop' && webappSkippedDesktopDirs.has(parts[2]))
       || parts.some(part => part.startsWith('.dist-') || part.startsWith('.staging-') || part === '__pycache__')
       || name.endsWith('.tsbuildinfo') || name.endsWith('.pyc')
   }
 }
 
 // Pre-order walk: a directory is reported before its sorted children.
+// Uses Dirent types from readdirSync to avoid redundant existsSync/statSync
+// syscalls on regular files and subdirectories, falling back to statSync for
+// top-level inputs and symlinks.
 function walkTree(root, inputs, skip, onEntry) {
-  function visit(name) {
-    if (osMetadata(name) || skip(name)) return
-    const file = join(root, name)
+  function visitDir(name, dirPath) {
+    onEntry(name, 'directory')
+    const children = readdirSync(dirPath, { withFileTypes: true })
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    for (const child of children) {
+      const childName = `${name}/${child.name}`
+      if (osMetadata(childName) || skip(childName)) continue
+      const childPath = join(dirPath, child.name)
+      if (child.isDirectory()) visitDir(childName, childPath)
+      else if (child.isFile()) onEntry(childName, 'file')
+      else visitStat(childName, childPath)
+    }
+  }
+  function visitStat(name, file) {
     if (!existsSync(file)) return onEntry(name, 'missing')
     if (!statSync(file).isDirectory()) return onEntry(name, 'file')
-    onEntry(name, 'directory')
-    for (const child of readdirSync(file).sort()) visit(`${name}/${child}`)
+    visitDir(name, file)
   }
-  for (const input of inputs) visit(input)
+  for (const input of inputs) {
+    if (osMetadata(input) || skip(input)) continue
+    visitStat(input, join(root, input))
+  }
 }
 
 function treeHash(root, inputs, skip, contents = () => true) {

@@ -77,7 +77,7 @@ export async function buildWebapp({ source, workspace, out }) {
   ]))
   const inputs = buildInputs(source, 'webapp')
   // The workspace is what compiles; a stale mirror must not publish under a current receipt.
-  if (sourceHash(workspace, 'webapp') !== inputs.sourceHash) {
+  if (workspace !== source && sourceHash(workspace, 'webapp') !== inputs.sourceHash) {
     throw new Error(`Prepared Webapp workspace ${workspace} does not match ${source}; prepare it again`)
   }
   const { build } = await import(pathToFileURL(workspaceTool(workspace, app, 'vite')).href)
@@ -89,7 +89,7 @@ export async function buildWebapp({ source, workspace, out }) {
       configLoader: 'runner',
       cacheDir: join(scratch, 'vite-cache'),
       plugins: [preloadMainBundle()],
-      build: { outDir: product, emptyOutDir: true, manifest: manifestName },
+      build: { outDir: product, emptyOutDir: true, manifest: manifestName, reportCompressedSize: false },
     })
     if (!existsSync(join(product, 'index.html'))) throw new Error('Webapp build did not produce index.html')
     // Before the receipt, whose output hash covers the kept files too.

@@ -2,9 +2,10 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
 
-import { withCompilerCache } from './compiler-cache.mjs'
+import { createReactCompilerPool, withCompilerCache } from './compiler-cache.mjs'
 
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'compiler-cache-'))
@@ -80,6 +81,12 @@ test('closing a build keeps only the entries and generation it used; watch build
     await watch.closeBundle.call({ meta: { watchMode: true } })
     assert.equal(t.entries().length, 3) // a partial watch graph prunes nothing
 
+    const failed = t.cached()
+    await failed.transform.handler('<A/>', a)
+    await failed.buildEnd.call({ meta: {} }, new Error('compile failed'))
+    await failed.closeBundle.call({ meta: {} })
+    assert.equal(t.entries().length, 3) // a failed build prunes nothing
+
     const second = t.cached()
     await second.transform.handler('<A/>', a)
     await second.closeBundle.call({ meta: {} })
@@ -91,4 +98,63 @@ test('closing a build keeps only the entries and generation it used; watch build
     assert.equal(plain.closeBundle, undefined)
     assert.equal(fs.existsSync(path.join(t.root, 'never')), false)
   } finally { t.cleanup() }
+})
+
+test('withCompilerCache delegates misses to a custom compile hook and disposes once on buildEnd/closeBundle', async () => {
+  const t = setup()
+  try {
+    const compiled = []
+    let disposed = 0
+    const plugin = t.cached({
+      compile: async (code, id) => {
+        compiled.push(id)
+        return { code: `pool(${code})`, map: null }
+      },
+      dispose: async () => { disposed += 1 },
+    })
+    const id = path.join(t.root, 'src/Pool.tsx')
+    const first = await plugin.transform.handler('<Pool/>', id)
+    const second = await plugin.transform.handler('<Pool/>', id)
+    assert.deepEqual(first, { code: 'pool(<Pool/>)', map: null })
+    assert.deepEqual(second, first)
+    assert.equal(compiled.length, 1)
+    assert.equal(t.calls.length, 0)
+    await plugin.buildEnd.call({ meta: { watchMode: true } })
+    await plugin.closeBundle.call({ meta: { watchMode: true } })
+    assert.equal(disposed, 0)
+    await plugin.buildEnd.call({ meta: {} })
+    await plugin.closeBundle.call({ meta: {} })
+    assert.equal(disposed, 1)
+    // map: null entries are stored as raw .js files (no JSON overhead) and pruned like .json entries
+    const jsEntries = fs.readdirSync(path.join(t.root, 'cache'), { recursive: true }).filter(name => String(name).endsWith('.js'))
+    assert.equal(jsEntries.length, 1)
+    const empty = t.cached({ compile: async () => ({ code: 'unused', map: null }) })
+    await empty.closeBundle.call({ meta: {} })
+    assert.equal(fs.readdirSync(path.join(t.root, 'cache'), { recursive: true }).filter(name => String(name).endsWith('.js')).length, 0)
+  } finally { t.cleanup() }
+})
+
+const desktopDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+const poolCwd = fs.existsSync(path.join(desktopDir, 'node_modules/@babel/core/package.json'))
+  ? desktopDir
+  : path.resolve(desktopDir, '../../.build/webapp-workspace/apps/desktop')
+const hasBabelDeps = fs.existsSync(path.join(poolCwd, 'node_modules/@babel/core/package.json'))
+
+test.skipIf(!hasBabelDeps)('createReactCompilerPool compiles TSX in worker threads and surfaces syntax errors cleanly', async () => {
+  const pool = createReactCompilerPool({ cwd: poolCwd, sourceMap: false, maxWorkers: 2 })
+  try {
+    const [a, b] = await Promise.all([
+      pool.compile('export function Greeting({ name }: { name: string }) { return <div>{name}</div> }', path.join(poolCwd, 'src/Greeting.tsx')),
+      pool.compile('export const double = (n: number) => n * 2', path.join(poolCwd, 'src/math.ts')),
+    ])
+    assert.match(a.code, /react\/compiler-runtime/)
+    assert.equal(a.map, null)
+    assert.match(b.code, /double/)
+    await assert.rejects(
+      () => pool.compile('export function Broken( { return <div/> }', path.join(poolCwd, 'src/Broken.tsx')),
+      /\[BabelError\]/,
+    )
+  } finally {
+    await pool.dispose()
+  }
 })

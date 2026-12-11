@@ -14,18 +14,55 @@ function compilerPreset() {
   return preset
 }
 
-/** The production renderer build memoizes this pass on disk (scripts/compiler-cache.mjs); the
- *  lockfile and this config (the preset and its filter) pin the toolchain it keys on. The
- *  cache lives under node_modules: ignored, and outside every freshness hash. */
+/** Resolve the shared `.cache/hermes-react-compiler` directory outside `node_modules` so
+ *  unrelated lockfile reinstalls never wipe the cache, and Desktop + `.build/webapp-workspace`
+ *  builds share compiled React Compiler entries. */
+function compilerCacheRoot() {
+  const workspaceRoot = path.resolve(__dirname, '../..')
+  const sharedRoot =
+    path.basename(workspaceRoot) === 'webapp-workspace' && path.basename(path.dirname(workspaceRoot)) === '.build'
+      ? path.resolve(workspaceRoot, '../..')
+      : workspaceRoot
+  return path.join(sharedRoot, '.cache/hermes-react-compiler')
+}
+
+/** Pin the exact packages that affect React Compiler output rather than the whole monorepo
+ *  `pnpm-lock.yaml`, so bumping unrelated deps (vitest, oxlint, web, ui-tui, electron) keeps
+ *  the compiler cache warm. */
+function compilerToolchain(workerPath: string) {
+  const babelPkg = requireFromApp.resolve('@babel/core/package.json')
+  const requireFromBabel = createRequire(babelPkg)
+  return [
+    babelPkg,
+    requireFromBabel.resolve('@babel/parser/package.json'),
+    requireFromBabel.resolve('@babel/traverse/package.json'),
+    requireFromBabel.resolve('@babel/generator/package.json'),
+    requireFromBabel.resolve('@babel/types/package.json'),
+    requireFromBabel.resolve('@babel/template/package.json'),
+    requireFromBabel.resolve('@babel/helpers/package.json'),
+    requireFromApp.resolve('babel-plugin-react-compiler/package.json'),
+    fileURLToPath(import.meta.url),
+    workerPath
+  ]
+}
+
+/** The production renderer build memoizes this pass on disk (scripts/compiler-cache.mjs) and
+ *  fans cache misses across worker threads. The cache lives under `.cache/` (gitignored and
+ *  outside every freshness hash and `node_modules`). */
 async function cachedCompilerPass(command: string) {
   // Babel resolves the compiler preset's plugin from its cwd. Pin it here: the
   // Webapp build runs Vite from the checkout root, which a fresh clone leaves
   // without node_modules (its dependencies live in the private workspace).
-  return withCompilerCache(await babel({ cwd: __dirname, presets: [compilerPreset()] }), {
+  const plugin = await babel({ cwd: __dirname, presets: [compilerPreset()], sourceMap: command !== 'build' })
+  if (command !== 'build') return plugin
+  const pool = createReactCompilerPool({ cwd: __dirname, sourceMap: false })
+  return withCompilerCache(plugin, {
     command,
-    cacheRoot: path.join(__dirname, 'node_modules/.cache/hermes-react-compiler'),
+    cacheRoot: compilerCacheRoot(),
     base: __dirname,
-    toolchain: [path.resolve(__dirname, '../../pnpm-lock.yaml'), fileURLToPath(import.meta.url)]
+    toolchain: compilerToolchain(pool.workerPath),
+    compile: pool.compile,
+    dispose: pool.dispose
   })
 }
 
@@ -36,7 +73,8 @@ import { fileURLToPath } from 'url'
 
 import tailwindcss from '@tailwindcss/vite'
 
-import { withCompilerCache } from './scripts/compiler-cache.mjs'
+import { createReactCompilerPool, withCompilerCache } from './scripts/compiler-cache.mjs'
+import { directIconImports } from './scripts/direct-icon-imports.mjs'
 
 // The runner loads this as ESM without the default bundler's CJS globals.
 const __dirname: string = path.dirname(fileURLToPath(import.meta.url))
@@ -137,7 +175,7 @@ const emojibaseAssets = () => ({
 
 export default defineConfig(({ command }) => ({
   base: './',
-  plugins: [react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
+  plugins: [directIconImports({ cwd: __dirname }), react(), cachedCompilerPass(command), tailwindcss(), emojibaseAssets()],
   css: {
     // Pin an explicit (empty) PostCSS config. Tailwind is handled entirely by
     // `@tailwindcss/vite`, so the renderer needs no PostCSS plugins — and
@@ -258,7 +296,9 @@ export default defineConfig(({ command }) => ({
       'react/jsx-dev-runtime': path.join(reactDir, 'jsx-dev-runtime.js'),
       'react/jsx-runtime': path.join(reactDir, 'jsx-runtime.js')
     },
-    dedupe: ['react', 'react-dom', 'react-router', '@tanstack/react-query']
+    // `@streamdown/code` brings in shiki@3 (`^3.19.0`) while `apps/desktop` and `react-shiki` use shiki@4.
+    // Without deduping `shiki`, both full language/theme sets (~10 MB + 300 chunks each) get bundled.
+    dedupe: ['react', 'react-dom', 'react-router', '@tanstack/react-query', 'shiki']
   },
   server: {
     host: '127.0.0.1',

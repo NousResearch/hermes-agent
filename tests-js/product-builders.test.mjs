@@ -419,8 +419,12 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
   await build()
   expect(current()).toBe(true)
   expect(readFileSync(path.join(out, 'index.html'), 'utf8')).toContain('<script')
-  // Other products' sources, native outputs and release metadata never rebuild the renderer.
-  for (const name of ['web/src/unrelated.ts', 'pyproject.toml', 'assets/icon.svg', 'apps/desktop/dist/index.html', 'scripts/build/tui.mjs']) {
+  // Other products' sources, native outputs, desktop tests/docs and release metadata never rebuild the renderer.
+  for (const name of [
+    'web/src/unrelated.ts', 'pyproject.toml', 'assets/icon.svg', 'apps/desktop/dist/index.html', 'scripts/build/tui.mjs',
+    'apps/desktop/src/unrelated.test.ts', 'apps/desktop/src/__tests__/helper.ts',
+    'apps/desktop/e2e/helpers.ts', 'apps/desktop/docs/guide.md', 'apps/desktop/pr-assets/shot.png', 'apps/desktop/packaging/linux.desktop',
+  ]) {
     put(source, name, 'not a Webapp input')
     expect(current(), name).toBe(true)
   }
@@ -441,6 +445,24 @@ test('the Webapp receipt certifies its checkout inputs, not the workspace it com
   // A workspace that no longer mirrors the checkout must not publish under a current receipt.
   put(workspace, 'apps/desktop/src/main.ts', 'document.body.textContent = "stale mirror";')
   await expect(buildWebapp({ source, workspace, out })).rejects.toThrow(/does not match/)
+  expect(current()).toBe(true)
+  // A fresh file mirrored in the same timestamp tick as a same-size edit must still recopy
+  // once wall time moves >2s ahead (simulated by shifting both mtimes back equally).
+  const { statSync, utimesSync } = await import('node:fs')
+  const mainSrc = path.join(source, 'apps/desktop/src/main.ts')
+  const mainDst = path.join(workspace, 'apps/desktop/src/main.ts')
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "tick-A";')
+  mirrorWebappInputs(source, workspace)
+  const srcMtime = statSync(mainSrc).mtimeMs
+  const dstMtime = statSync(mainDst).mtimeMs
+  put(source, 'apps/desktop/src/main.ts', 'document.body.textContent = "tick-B";')
+  // Same-tick edit on source, then advance "now" by 10s (shift both mtimes back by 10s).
+  utimesSync(mainSrc, (srcMtime - 10_000) / 1000, (srcMtime - 10_000) / 1000)
+  utimesSync(mainDst, (dstMtime - 10_000) / 1000, (dstMtime - 10_000) / 1000)
+  mirrorWebappInputs(source, workspace)
+  expect(readFileSync(mainDst, 'utf8')).toBe('document.body.textContent = "tick-B";')
+  // And restore current build before damaging output.
+  await build()
   expect(current()).toBe(true)
   writeFileSync(path.join(out, 'index.html'), 'damaged output')
   expect(current()).toBe(false)

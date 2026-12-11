@@ -13,7 +13,7 @@ import json
 import logging
 import os
 import shlex
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 
 from agent.i18n import t
 from agent.session_activity import compaction_persists_session_activity
@@ -216,7 +216,32 @@ def discard_command_for(source) -> str:
 class ManualCompressionOutcome:
     """Result of a gateway manual ``/compress`` run: user-facing reply text and outcome status."""
     text: str
-    status: str  # "compressed", "noop", "no_provider", "failed"
+    status: Literal["compressed", "noop", "no_provider", "failed"]
+    message_count: Optional[int] = None
+
+
+async def _compress_codex_app_server_outcome(
+    runner, session_key: str, session_id: str, trigger: Optional[str] = None
+) -> ManualCompressionOutcome:
+    """Codex /compress: compact the LIVE cached agent's app-server thread (``force=True`` bypasses
+    the ``codex_app_server_auto`` gate), keeping it cached; a temporary agent cannot shrink the
+    server-side thread (#73503). ``trigger`` keeps background compaction off durable recency."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    agent = runner._cached_agent_for(session_key, lockless_fallback=True)
+    if agent is None or agent is _AGENT_PENDING_SENTINEL or getattr(agent, "_codex_session", None) is None:
+        return ManualCompressionOutcome(t("gateway.compress.codex_nothing"), "noop")
+    compressor = getattr(agent, "context_compressor", None)
+    count_before = getattr(compressor, "compression_count", 0)
+    try:
+        await runner._run_in_executor_with_context(
+            lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
+    except Exception as exc:
+        logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
+        return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
+    if getattr(compressor, "compression_count", 0) > count_before:
+        return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
+    return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
 
 
 class GatewaySessionCommandsMixin:
@@ -819,32 +844,9 @@ class GatewaySessionCommandsMixin:
         with _profile_runtime_scope(self._resolve_profile_home_for_source(event.source)):
             return await self._handle_compress_command_inner(event)
 
-    async def _compress_codex_app_server_session_outcome(
-        self, session_key: str, session_id: str, trigger: Optional[str] = None
-    ) -> ManualCompressionOutcome:
-        """Codex /compress: compact the LIVE cached agent's app-server thread (``force=True`` bypasses
-        the ``codex_app_server_auto`` gate), keeping it cached; a temporary agent cannot shrink the
-        server-side thread (#73503). ``trigger`` keeps background compaction off durable recency."""
-        from gateway.run import _AGENT_PENDING_SENTINEL
-
-        agent = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-        if agent is None or agent is _AGENT_PENDING_SENTINEL or getattr(agent, "_codex_session", None) is None:
-            return ManualCompressionOutcome(t("gateway.compress.codex_nothing"), "noop")
-        compressor = getattr(agent, "context_compressor", None)
-        count_before = getattr(compressor, "compression_count", 0)
-        try:
-            await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
-                lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
-        except Exception as exc:
-            logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
-            return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
-        if getattr(compressor, "compression_count", 0) > count_before:
-            return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
-        return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
-
     async def _compress_codex_app_server_session(self, session_key: str, session_id: str,
                                                  trigger: Optional[str] = None) -> str:
-        return (await self._compress_codex_app_server_session_outcome(session_key, session_id, trigger=trigger)).text
+        return (await _compress_codex_app_server_outcome(self, session_key, session_id, trigger=trigger)).text
 
     async def _handle_compress_command_inner(self, event: MessageEvent) -> str:
         """Handle /compress -- manually compress conversation context; ``/compress <focus>`` tells
@@ -893,8 +895,8 @@ class GatewaySessionCommandsMixin:
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
             # has none (and finally-eviction would destroy the real context).
-            return await self._compress_codex_app_server_session_outcome(
-                session_key, session_entry.session_id, trigger=trigger)
+            return await _compress_codex_app_server_outcome(
+                self, session_key, session_entry.session_id, trigger=trigger)
         if not runtime_kwargs.get("api_key"):
             return ManualCompressionOutcome(t("gateway.compress.no_provider"), "no_provider")
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
@@ -922,8 +924,11 @@ class GatewaySessionCommandsMixin:
             if result.status != "compressed":
                 return ManualCompressionOutcome("\n".join(render_compress_result(result)), "noop")
             compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
-            await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages,
-                                                   touch_activity=compaction_persists_session_activity(tmp_agent, trigger))
+            adopted = await self._persist_manual_compression(
+                tmp_agent, session_entry, source, result.after_messages,
+                touch_activity=compaction_persists_session_activity(tmp_agent, trigger))
+            if not adopted:
+                return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
             compressor = tmp_agent.context_compressor
             # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
@@ -932,6 +937,7 @@ class GatewaySessionCommandsMixin:
                 tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
                                                        tmp_agent, result.after_messages, session_agent)
             summary = result.summary
+            after_count = len([m for m in result.after_messages if m.get("role") in {"user", "assistant", "tool"}])
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
             cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
@@ -944,7 +950,10 @@ class GatewaySessionCommandsMixin:
             await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                                                          session_key=session_key)
         return ManualCompressionOutcome(
-            "\n".join(_manual_compression_reply_lines(summary, compressor, request.focus_topic)), "compressed")
+            "\n".join(_manual_compression_reply_lines(summary, compressor, request.focus_topic)),
+            "compressed",
+            message_count=after_count,
+        )
 
     async def _build_manual_compression_agent(self, session_id: str, model, runtime_kwargs: dict):
         """Build the throwaway AIAgent that performs a manual /compress rewrite of *session_id*."""
@@ -987,17 +996,22 @@ class GatewaySessionCommandsMixin:
         tmp_agent._end_session_on_close = False
         return tmp_agent
 
-    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> None:
+    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> bool:
         """Commit a manual /compress result to the session store.  Rotation (new continuation id)
         makes the NEW session durable (already published, else rewritten) so the original stays searchable;
         persist BEFORE repointing so a failed write is fatal and old history stays reachable.
         In-place compaction already archived + inserted rows, and a rewrite would DELETE the
-        archive; an unchanged id without in-place means rotation FAILED."""
+        archive; an unchanged id without in-place means rotation FAILED.
+        Returns True when adopted/committed, False when an attached route moved on mid-summary."""
         from gateway.session_detached import detached_route_of
 
         new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         detached = detached_route_of(source) is not None
         if new_session_id != session_entry.session_id:
+            if detached:
+                # Register the owner hint BEFORE persisting so secondary-profile by-id writes/reads
+                # resolve to the secondary profile's store rather than the launch home.
+                self.session_store._lazy("_session_owner_hints", dict)[new_session_id] = session_entry.session_key  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Published child is already durable; a rewrite would drop rows cloned at publish.
             if not await sessions.persist_rotated_compression_child(
                     session_entry.session_id, new_session_id, compressed):
@@ -1014,7 +1028,7 @@ class GatewaySessionCommandsMixin:
                     # it would undo that switch (the next message's binding heal follows the binding).
                     logger.info("Manual /compress: route %s moved off %s during compaction; child %s not adopted",
                                 session_entry.session_key, session_entry.session_id, new_session_id)
-                    return
+                    return False
                 session_entry.session_id = new_session_id
                 await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
                                         reason="compress-command")
@@ -1025,6 +1039,7 @@ class GatewaySessionCommandsMixin:
         if not detached:
             await sessions.update_session(session_entry.session_key, last_prompt_tokens=0, touch_activity=touch_activity,
                                           expected_session_id=session_entry.session_id)
+        return True
 
     # ------------------------------------------------------------------------ /topic
 

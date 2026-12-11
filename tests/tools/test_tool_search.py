@@ -14,6 +14,9 @@ from typing import Dict, Any
 
 import pytest
 
+from tools import deferral
+from tools.deferral import ToolSearchConfig
+from tools.registry import registry
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 if _REPO_ROOT not in sys.path:
@@ -989,3 +992,125 @@ class TestDeferredCallSchemaProbe:
         }, calls)
 
         assert validate_deferred_call_args(name, {"payload": {"anything": True}}) is None
+
+
+# ---------------------------------------------------------------------------
+# Edge cases of the config, the catalog and the three bridge tools (#36596)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def add_tool():
+    """Register tools for one test; returns each one's tool def."""
+    names = []
+
+    def _add(name, description="", properties=None, *, toolset):
+        definition = _td(name, description, properties)
+        registry.register(name=name, toolset=toolset, schema=definition["function"], handler=lambda args, **_kw: "{}")
+        names.append(name)
+        return definition
+
+    yield _add
+    for name in names:
+        registry.deregister(name)
+
+
+class TestBridgeEdgeCases:
+    @pytest.mark.parametrize("value,state", [
+        ("true", "on"), ("1", "on"), (" YES ", "on"), ("false", "off"), ("0", "off"), ("no", "off"),
+        ("sometimes", "auto"),
+    ])
+    def test_flag_aliases(self, value, state):
+        config = ToolSearchConfig.from_raw({"enabled": value, "listing": value})
+        assert (config.enabled, config.listing) == (state, state)
+
+    def test_a_config_that_is_no_mapping_uses_the_defaults(self):
+        assert ToolSearchConfig.from_raw("just a string") == ToolSearchConfig.from_raw(None)
+
+    @pytest.mark.parametrize("raw,limit,threshold", [
+        ({"search_default_limit": "abc", "threshold_pct": "abc"}, 5, 5.0),
+        ({"search_default_limit": "7", "threshold_pct": "2.5"}, 7, 2.5),
+        ({"search_default_limit": -3, "threshold_pct": -1}, 1, 0.0),
+        ({"search_default_limit": 100, "max_search_limit": 10, "threshold_pct": 500}, 10, 100.0),
+    ])
+    def test_unusable_config_numbers_fall_back_or_clamp(self, raw, limit, threshold):
+        config = ToolSearchConfig.from_raw(raw)
+        assert (config.search_default_limit, config.threshold_pct) == (limit, threshold)
+
+    def test_catalog_names_each_tools_source_and_skips_nameless_ones(self, add_tool):
+        catalog = deferral.build_catalog([
+            add_tool("mcp__edge__ping", toolset="mcp-edge"),
+            add_tool("edge_plugin_ping", toolset="edgeplugin"),
+            _td("edge_unregistered_ping"),
+            _td(""),
+        ])
+        assert [(entry.name, entry.source, entry.source_name) for entry in catalog] == [
+            ("mcp__edge__ping", "mcp", "mcp-edge"),
+            ("edge_plugin_ping", "plugin", "edgeplugin"),
+            ("edge_unregistered_ping", "other", ""),
+        ]
+
+    @pytest.mark.parametrize("query,limit", [("", 5), ("   ", 5), ("---", 5), ("weather", 0)])
+    def test_a_search_that_cannot_match_returns_nothing(self, query, limit):
+        catalog = deferral.build_catalog([_td("weather_forecast", "Weather for a city")])
+        assert [hit.name for hit in deferral.search_catalog(catalog, "weather", limit=5)] == ["weather_forecast"]
+        assert deferral.search_catalog(catalog, query, limit=limit) == []
+
+    @pytest.mark.parametrize("requested,matches", [({}, 1), ({"limit": 2}, 2), ({"limit": 99}, 3), ({"limit": 0}, 1)])
+    def test_search_caps_matches_and_clips_descriptions(self, add_tool, requested, matches):
+        defs = [add_tool(f"mcp__edge__weather_{i}", "weather " + "x" * 600, toolset="mcp-edge") for i in range(4)]
+        config = ToolSearchConfig.from_raw({"search_default_limit": 1, "max_search_limit": 3})
+
+        payload = json.loads(deferral.dispatch_tool_search(
+            {"queries": ["weather"], **requested}, current_tool_defs=defs, config=config))
+
+        assert len(payload["results"][0]["matches"]) == matches
+        assert set(payload["tools"]) == set(payload["results"][0]["matches"])
+        for record in payload["tools"].values():
+            assert record["description"].endswith("…")
+            assert len(record["description"]) < 600
+
+    def test_describe_serves_session_tools_only(self, add_tool):
+        properties = {"city": {"type": "string"}}
+        here = add_tool("mcp__edge__here", "In this session", properties, toolset="mcp-edge")
+        add_tool("mcp__edge__elsewhere", "Registered, not in this session", toolset="mcp-edge")
+
+        payload = json.loads(deferral.dispatch_tool_describe(
+            {"names": ["mcp__edge__here", "mcp__edge__elsewhere"]}, current_tool_defs=[here]))
+
+        assert payload["tools"] == {"mcp__edge__here": {
+            "description": "In this session", "parameters": {"type": "object", "properties": properties}}}
+        assert payload["not_found"] == ["mcp__edge__elsewhere"]
+
+    @pytest.mark.parametrize("args,reason", [
+        ({}, "requires 'calls'"),
+        ({"name": "  "}, "requires 'calls'"),
+        ({"calls": []}, "non-empty array"),
+        ({"calls": "[{"}, "not valid JSON"),
+        ({"calls": ["mcp__edge__ping"]}, "must be an object"),
+        ({"calls": [{"arguments": {}}]}, "requires a 'name'"),
+        ({"name": "mcp__edge__ping", "arguments": "{"}, "not valid JSON"),
+        ({"name": "mcp__edge__ping", "arguments": [1, 2]}, "must be an object"),
+    ])
+    def test_a_malformed_tool_call_names_the_mistake(self, args, reason):
+        name, call_args, error = deferral.resolve_underlying_call(args)
+        assert (name, call_args) == (None, {})
+        assert error is not None
+        assert reason in error
+
+    def test_activated_assembly_swaps_the_deferred_tools_for_the_bridge(self, add_tool):
+        core = _td("terminal", "Run shell")
+        deferred = [add_tool(f"mcp__edge__tool_{i}", "Edge tool.", toolset="mcp-edge") for i in range(3)]
+        config = ToolSearchConfig.from_raw({"enabled": "on", "threshold_pct": 10, "listing_max_tokens": 300})
+
+        result = deferral.assemble_tool_defs([core, *deferred], context_length=200_000, config=config)
+
+        assert result.activated
+        assert result.deferred_count == len(deferred)
+        assert {t["function"]["name"] for t in result.tool_defs} == {"terminal", *deferral.BRIDGE_TOOL_NAMES}
+        # The listing budget is the smaller of the token cap and the share of the context.
+        assert result.threshold_tokens == 300
+        assert deferral.listing_token_budget(config, 1_000) == 100
+
+    def test_token_estimate_survives_a_schema_json_cannot_encode(self):
+        assert deferral.estimate_tokens_from_schemas([{"function": {"name": "odd", "description": object()}}]) > 0

@@ -277,9 +277,13 @@ async def forward_secondary_plugin_request(request, name: str) -> Optional[Respo
 
     def call(timeout: float) -> dict[str, Any]:
         from hermes_cli.plugin_isolation import requested_plugin_host
+        from hermes_cli.plugins_revision import source_digest
         host = requested_plugin_host()  # the active (secondary) profile's own host
+        # This profile's own copy has no mount in this process to record a revision at, so its code
+        # as it is now is sent: the host re-imports the API on the request after an update.
         return host.asgi_request(name, str(plugin["_dir"]), str(plugin["_api_file"]), request.method, path,
-                                 query, headers, body, timeout=timeout, authenticated=authenticated)
+                                 query, headers, body, timeout=timeout, authenticated=authenticated,
+                                 revision=source_digest(plugin["_dir"]))
 
     try:
         return await run_hosted_request(home, name, call)

@@ -363,13 +363,52 @@ class HostRuntime:
         args, kwargs = self._decode_args(params)
         return encode(self._run(target(*args, **kwargs)))
 
-    def op_asgi(self, params: dict[str, Any]) -> Any:
-        """Serve one dashboard API request with the plugin's FastAPI ``router`` (loaded once)."""
-        api_path = Path(str(params["dashboard_dir"])) / str(params["api_file"])
-        app = self.asgi_apps.get(str(api_path))
-        if app is None:
-            from fastapi import FastAPI
-            module_name = f"hermes_dashboard_plugin_{params['plugin']}"
+    # Serializes a dashboard API's cache check, import and publication: requests are served on several
+    # threads, and two of them importing one revision would each publish an app with its own module state.
+    _asgi_lock = threading.Lock()
+
+    def _asgi_app(self, params: dict[str, Any], *, strict: bool = False) -> Any:
+        """The plugin's FastAPI ``router`` as an app, imported once per code ``revision`` (what the
+        dashboard mounted, or the requesting profile's copy as it is now; none sent: loaded once) and
+        shared by every request for it. An updated plugin is re-imported with the sibling modules its
+        API loaded; when that import fails, the app already loaded keeps serving. ``strict`` (the
+        dashboard validating an update before it commits to it): the failure is raised instead, and
+        the loaded app stays published under the revision it was loaded from."""
+        key = str(Path(str(params["dashboard_dir"])) / str(params["api_file"]))
+        revision = str(params.get("revision") or "")
+
+        def current() -> Any:
+            cached = self.asgi_apps.get(key)
+            return cached[1] if cached is not None and (not revision or cached[0] == revision) else None
+
+        if (app := current()) is not None:  # the steady state never waits behind another plugin's import
+            return app
+        with self._asgi_lock:
+            if (app := current()) is not None:  # loaded while this request waited
+                return app
+            cached = self.asgi_apps.get(key)
+            try:
+                app = self._import_asgi_app(params)
+            except Exception:
+                if cached is None or strict:
+                    raise
+                logger.warning("Updated dashboard api %s failed to load; the previous one keeps serving",
+                               key, exc_info=True)
+                return cached[1]
+            self.asgi_apps[key] = (revision, app)
+            return app
+
+    def _import_asgi_app(self, params: dict[str, Any]) -> Any:
+        """Import the API file afresh (its own module and the siblings it loaded evicted first) and
+        wrap its ``router``. When it raises, the modules evicted are back in ``sys.modules``."""
+        from fastapi import FastAPI
+        from hermes_cli.web_server_plugin_remount import api_module_names
+        plugin, dashboard_dir = str(params["plugin"]), params["dashboard_dir"]
+        api_path = Path(str(dashboard_dir)) / str(params["api_file"])
+        module_name = f"hermes_dashboard_plugin_{plugin}"
+        previous = {name: sys.modules.pop(name) for name in api_module_names(plugin, dashboard_dir)
+                    if name in sys.modules}
+        try:
             spec = importlib.util.spec_from_file_location(module_name, api_path)
             if spec is None or spec.loader is None:
                 raise ImportError(f"cannot load dashboard api {api_path}")
@@ -381,7 +420,23 @@ class HostRuntime:
                 raise AttributeError(f"dashboard api {api_path.name} has no 'router'")
             app = FastAPI()
             app.include_router(router)
-            self.asgi_apps[str(api_path)] = app
+        except BaseException:
+            for name in api_module_names(plugin, dashboard_dir):
+                sys.modules.pop(name, None)
+            sys.modules.pop(module_name, None)
+            sys.modules.update(previous)
+            raise
+        return app
+
+    def op_asgi_load(self, params: dict[str, Any]) -> Any:
+        """Load the plugin's dashboard API at ``revision`` now, raising when it does not import: the
+        dashboard asks before it reports an update as live. A failure leaves the loaded app serving."""
+        self._asgi_app(params, strict=True)
+        return encode(True)
+
+    def op_asgi(self, params: dict[str, Any]) -> Any:
+        """Serve one dashboard API request with the plugin's FastAPI ``router``."""
+        app = self._asgi_app(params)
 
         async def request() -> dict[str, Any]:
             import httpx
@@ -478,7 +533,7 @@ class HostRuntime:
 
 _HANDLERS: dict[str, Callable[[HostRuntime, dict[str, Any]], Any]] = {
     "hello": HostRuntime.op_hello, "load": HostRuntime.op_load, "load_instance": HostRuntime.op_load_instance,
-    "asgi": HostRuntime.op_asgi, "profile_call": HostRuntime.op_profile_call,
+    "asgi": HostRuntime.op_asgi, "asgi_load": HostRuntime.op_asgi_load, "profile_call": HostRuntime.op_profile_call,
     "invoke": HostRuntime.op_invoke,
     "obj_invoke": HostRuntime.op_obj_invoke, "obj_getattr": HostRuntime.op_obj_getattr,
     "obj_setattr": HostRuntime.op_obj_setattr, "unload": HostRuntime.op_unload,

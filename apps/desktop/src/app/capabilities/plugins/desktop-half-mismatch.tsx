@@ -62,6 +62,10 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
   const [busy, setBusy] = useState(false)
   const mismatch = desktopHalfMismatch(agent, desktop)
   const adopt = window.hermesDesktop?.adoptDesktopHalf
+  const adoptProfile = normalizeProfileKey(profile ?? windowProfile)
+  const refusal = useDesktopHalfRefusal(agent, desktop)
+  // This agent's package is the one the app just refused: copying it would only be refused again.
+  const refusedHere = refusal?.profile && normalizeProfileKey(refusal.profile) === adoptProfile ? refusal.reason : null
 
   if (!mismatch || !desktop?.packageName) {
     return null
@@ -77,7 +81,7 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
     setBusy(true)
 
     try {
-      await adopt({ name: packageName, profile: normalizeProfileKey(profile ?? windowProfile) })
+      await adopt({ name: packageName, profile: adoptProfile })
       // Loaded on use: the loader's module graph is the app's plugin host, not this row's.
       const { discoverRuntimePlugins } = await import('@/contrib/runtime-loader')
       await discoverRuntimePlugins()
@@ -99,6 +103,14 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
         <Tip label={p.desktopHalfRemoteTip}>
           <span className="text-(--ui-text-tertiary)">{p.desktopHalfRemote}</span>
         </Tip>
+      ) : refusedHere ? (
+        <Tip label={p.desktopHalfRefused(desktop.name, refusedHere)}>
+          <span>
+            <Button disabled size="xs" variant="outline">
+              {p.useDesktopHalfInApp(mismatch.agent)}
+            </Button>
+          </span>
+        </Tip>
       ) : (
         <Button disabled={busy} onClick={() => void run()} size="xs" variant="outline">
           {p.useDesktopHalfInApp(mismatch.agent)}
@@ -108,27 +120,26 @@ export function DesktopHalfMismatchNotice({ agent, agentLabel, desktop, profile 
   )
 }
 
-/** Why the app's copy of a package did not take that package's update, for the detail sheet: a copy
- *  whose new half is refused stays as it is (ENGINEERING.md § Plugin scoping), so the refusal is the only
- *  sign the package moved on. Asked for by the same reconcile an install runs, when the sheet opens and
- *  again whenever either side moves (an update or rescan changes the agent's package or the app's copy),
- *  so a new refusal shows and a repaired package's warning goes while the sheet stays open. */
-export function DesktopHalfRefusalNotice({
-  agent,
-  desktop
-}: {
-  agent?: AgentPluginRow | null
+interface DesktopHalfRefusal {
+  profile?: string
+  reason: string
+}
+
+/** The refusal the same reconcile an install runs names for this package, if any: asked when the sheet
+ *  opens and again whenever either side moves (an update or rescan changes the agent's package or the
+ *  app's copy), so a new refusal shows and a repaired package's goes while the sheet stays open. */
+function useDesktopHalfRefusal(
+  agent: AgentPluginRow | null | undefined,
   desktop: null | PluginRecord | undefined
-}) {
-  const { t } = useI18n()
+): DesktopHalfRefusal | null {
   const packageName = desktop?.packageName
-  const [reason, setReason] = useState<null | string>(null)
+  const [refusal, setRefusal] = useState<DesktopHalfRefusal | null>(null)
   const sides = [agent?.version, agent?.installed_sha, desktop?.packageVersion, desktop?.packageOrigin?.sha].join('\n')
 
   useEffect(() => {
     const report = window.hermesDesktop?.reconcileDesktopPluginsReport
 
-    setReason(null)
+    setRefusal(null)
 
     if (!packageName || !report) {
       return
@@ -137,7 +148,7 @@ export function DesktopHalfRefusalNotice({
     let live = true
 
     report().then(
-      ({ refused }) => live && setReason(refused.find(entry => entry.name === packageName)?.reason ?? null),
+      ({ refused }) => live && setRefusal(refused.find(entry => entry.name === packageName) ?? null),
       () => undefined
     )
 
@@ -146,17 +157,33 @@ export function DesktopHalfRefusalNotice({
     }
   }, [packageName, sides])
 
-  if (!reason || !desktop) {
+  return refusal
+}
+
+/** Why the app's copy of a package did not take that package's update, for the detail sheet: a copy
+ *  whose new half is refused stays as it is (ENGINEERING.md § Plugin scoping), so the refusal is the only
+ *  sign the package moved on. */
+export function DesktopHalfRefusalNotice({
+  agent,
+  desktop
+}: {
+  agent?: AgentPluginRow | null
+  desktop: null | PluginRecord | undefined
+}) {
+  const { t } = useI18n()
+  const refusal = useDesktopHalfRefusal(agent, desktop)
+
+  if (!refusal || !desktop) {
     return null
   }
 
   return (
     <span
       className="mt-1 block text-[length:var(--conversation-caption-font-size)] text-(--ui-text-secondary)"
-      data-testid={`desktop-half-refused-${packageName}`}
+      data-testid={`desktop-half-refused-${desktop.packageName}`}
       role="status"
     >
-      {t.skills.plugins.desktopHalfRefused(desktop.name, reason)}
+      {t.skills.plugins.desktopHalfRefused(desktop.name, refusal.reason)}
     </span>
   )
 }

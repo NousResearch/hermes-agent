@@ -305,6 +305,12 @@ def _source_gone(name: str, entry: Path) -> bool:
     return False
 
 
+def _package_profile(hermes_root: Path, package_dir: Path) -> str:
+    """The agent a package under ``<home>/plugins/<name>`` belongs to (``default`` for the root home)."""
+    home = package_dir.parent.parent
+    return "default" if home == hermes_root else home.name
+
+
 def _homes(hermes_root: Path) -> list[Path]:
     return [hermes_root, *(hermes_root / "profiles" / name for name in _list_dirs(hermes_root / "profiles"))]
 
@@ -380,7 +386,7 @@ def reconcile_desktop_halves_report(hermes_root: Path, app_root: Path) -> dict:
             except OSError as exc:
                 # One unreadable or refused package must not stop every other half from loading.
                 logger.warning("desktop-plugins: skipping package %s: %s", name, exc)
-                refused.append({"name": name, "reason": str(exc)})
+                refused.append({"name": name, "reason": str(exc), "profile": _package_profile(hermes_root, package_dir)})
                 if (name, package_dir) in followed:
                     held.add(name)
                 continue

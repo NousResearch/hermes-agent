@@ -598,12 +598,12 @@ declare global {
       /** The same refresh, also naming each package whose desktop half it refused and why. */
       reconcileDesktopPluginsReport?: () => Promise<{
         published: string[]
-        refused: { name: string; reason: string }[]
+        refused: { name: string; profile?: string; reason: string }[]
       }>
       /** Make the app's copy of package `name` the desktop half from `profile`'s installed package. */
       adoptDesktopHalf?: (payload: { name: string; profile: string }) => Promise<{
         published: string[]
-        refused: { name: string; reason: string }[]
+        refused: { name: string; profile?: string; reason: string }[]
       }>
       /** LOCAL `<HERMES_HOME>/logs` of `profile` (default: the active Desktop
        *  profile) — error card "Open Logs". */

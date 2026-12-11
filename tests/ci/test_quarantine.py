@@ -535,6 +535,40 @@ def test_runner_accumulates_intermediate_retry_failures_across_multiple_attempts
     assert len(f2) == 1 and "attempt-2 flake" in (f2[0].attrib.get("message", "") + (f2[0].text or ""))
 
 
+@pytest.mark.parametrize("mode", ["--no-pooled", "--pooled"])
+def test_recovered_case_keeps_its_failure_when_a_sibling_fails_the_retry(tmp_path, mode):
+    root = _build_mini_runner_repo(tmp_path)
+    (root / "tests/test_mixed.py").write_text(
+        "from pathlib import Path\n"
+        "marker = Path(__file__).with_suffix('.retried')\n"
+        "retry = marker.exists()\n"
+        "marker.touch()\n"
+        "def test_recovers(): assert retry, 'first attempt'\n"
+        "def test_skips():\n"
+        "    import pytest\n"
+        "    if retry: pytest.skip('not a pass')\n"
+        "    assert False\n"
+        "def test_breaks(): assert not retry, 'last attempt'\n",
+        encoding="utf-8",
+    )
+    # Two files are needed to enter the pooled dispatcher.
+    (root / "tests/test_other.py").write_text("def test_other(): pass\n", encoding="utf-8")
+    xml = tmp_path / "mixed.xml"
+    env = {k: v for k, v in os.environ.items() if not k.startswith("HERMES_TEST_")}
+    env["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+    proc = subprocess.run(
+        [sys.executable, "scripts/run_tests_parallel.py", "-j", "1", mode, "--file-retries", "1",
+         "--junit-xml", str(xml), "tests/test_mixed.py", "tests/test_other.py"],
+        cwd=root, env=env, capture_output=True, text=True, timeout=120, check=False,
+    )
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    cases = SafeET.fromstring(xml.read_bytes()).findall(".//testcase")
+    assert sorted(c.get("name") for c in cases) == ["test_breaks", "test_other", "test_recovers", "test_skips"]
+    assert [c.get("name") for c in cases if c.find("skipped") is not None] == ["test_skips"]
+    assert {c.get("name") for c in cases if c.find("failure") is not None} == {"test_breaks"}
+    assert [c.get("name") for c in cases if c.find("flakyFailure") is not None] == ["test_recovers"]
+
+
 def test_identical_failures_on_two_attempts_are_both_recorded():
     """Two attempts failing with the same text are two failures, not one."""
     failed = (

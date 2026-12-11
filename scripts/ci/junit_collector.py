@@ -97,7 +97,7 @@ def annotate_retry_flakes(
     *,
     default_file: str = "",
 ) -> list[ET.Element]:
-    """Merge all failed prior attempts with a passing retry, attaching ``<flakyFailure>``."""
+    """Attach ``<flakyFailure>`` to each passing case that failed a prior attempt."""
     prior_list = (
         [prior_attempts_xml] if isinstance(prior_attempts_xml, str) else list(prior_attempts_xml)
     )
@@ -111,7 +111,7 @@ def annotate_retry_flakes(
     retry_cases = parse_junit_cases(retry_xml, default_file=default_file)
     for elem in retry_cases:
         entries = failed_by_key.get(_case_key(elem))
-        if not entries or _failed_message(elem) is not None:
+        if not entries or _failed_message(elem) is not None or elem.find("skipped") is not None:
             continue
         # One element per recorded failure: identical text from two attempts is still two failures.
         for message, detail in entries:

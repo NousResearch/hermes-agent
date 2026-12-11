@@ -440,7 +440,7 @@ def _handle_failed_batch_files(
                 junit_collector=solo_collector,
             )
             rel = _rel_posix(fpath, repo_root)
-            if solo_rc == 0 and batch_junit_xml:
+            if batch_junit_xml:
                 first_xml = filter_junit_xml_for_files(batch_junit_xml, {rel})
                 junit_collector.add_retry_healed(first_xml, solo_collector.to_xml(), default_file=rel)
             else:

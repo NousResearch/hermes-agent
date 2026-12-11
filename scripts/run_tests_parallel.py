@@ -638,7 +638,6 @@ def _run_one_file(
     # relaunching it doubles the damage while the first tree is still being reaped.
     if rc < 0 or rc == 124:
         retries = 0
-    healed_on_retry = False
     while rc != 0 and attempt < retries:
         attempt += 1
         first_output = output
@@ -650,7 +649,6 @@ def _run_one_file(
         if retry_junit:
             attempt_junits.append(retry_junit[-1])
         if rc == 0:
-            healed_on_retry = True
             output = (
                 f"⚠ FLAKY: failed on attempt 1, passed on retry "
                 f"(attempt {attempt + 1}). Fix the flake — do not ignore this.\n"
@@ -665,7 +663,8 @@ def _run_one_file(
                       "passed on its in-job retry; the first attempt's output is in the job log", flush=True)
     if junit_collector is not None and attempt_junits:
         rel_file = _format_file(file, repo_root).replace("\\", "/")
-        if healed_on_retry and len(attempt_junits) >= 2:
+        # A case can recover even when a different case fails the final attempt.
+        if len(attempt_junits) >= 2:
             junit_collector.add_retry_healed(
                 attempt_junits[:-1], attempt_junits[-1], default_file=rel_file,
             )

@@ -73,12 +73,35 @@ describe('applyPreviewGuestAttachPrefs', () => {
 
     expect(prefs).toEqual({ preload: '/preload.js', backgroundThrottling: true })
   })
+
+  it('installs the permission policy on preview-family jars only', () => {
+    const preview = previewSession()
+
+    applyPreviewGuestAttachPrefs({}, PREVIEW_GUEST_PARTITION, '/preload.js', () => preview)
+
+    expect(vi.mocked(preview.setPermissionRequestHandler)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(preview.setPermissionCheckHandler)).toHaveBeenCalledTimes(1)
+
+    const other = previewSession()
+
+    applyPreviewGuestAttachPrefs({}, 'persist:other', '/preload.js', () => other)
+
+    expect(vi.mocked(other.setPermissionRequestHandler)).not.toHaveBeenCalled()
+    expect(vi.mocked(other.setPermissionCheckHandler)).not.toHaveBeenCalled()
+  })
 })
+
+function previewSession() {
+  return {
+    setPermissionRequestHandler: vi.fn(),
+    setPermissionCheckHandler: vi.fn()
+  } as unknown as Session
+}
 
 function contents(
   type: 'window' | 'webview',
   owner?: WebContents,
-  session = {} as Session,
+  session = previewSession(),
   { registerPreview = true }: { registerPreview?: boolean } = {}
 ) {
   const emitter = new EventEmitter()
@@ -191,7 +214,7 @@ describe('preview script activity', () => {
   // fail with "does not belong to this window". Pre-fix the gate compared against the default jar only.
   it('admits a named-profile guest riding a sibling preview partition', () => {
     const { owner, hold } = ownerFixture()
-    const siblingSession = {} as Session
+    const siblingSession = previewSession()
     // The sibling jar is admitted by the attach gate exactly as a real named-profile webview would be.
     applyPreviewGuestAttachPrefs({}, previewPartitionForProfile('work'), '/preload.js', () => siblingSession)
     expect(isPreviewGuestSession(siblingSession)).toBe(true)

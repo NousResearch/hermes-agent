@@ -10,6 +10,7 @@ import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
+import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { agentSidebarKey, type AgentSidebarOwner } from '@/store/agent-sidebar-preferences'
@@ -356,7 +357,7 @@ function ProjectRowHeader({
           }}
           onChange={event => onDraftChange(event.target.value)}
           onKeyDown={event => {
-            if (event.key === 'Enter') {
+            if (isSubmitEnter(event)) {
               event.preventDefault()
               onCommitRename()
             } else if (event.key === 'Escape') {

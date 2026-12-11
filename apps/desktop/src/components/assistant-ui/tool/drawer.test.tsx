@@ -247,11 +247,11 @@ describe('ToolDrawerBody', () => {
 
 describe('DrawerSummary', () => {
   it('crossfades from the old text to the new text over 160ms', async () => {
-    const { rerender } = render(<DrawerSummary instant={false} live={false} text="Running 2 commands" />)
+    const { rerender } = render(<DrawerSummary instant={false} text="Running 2 commands" />)
 
     expect(screen.getByText('Running 2 commands')).toBeTruthy()
 
-    rerender(<DrawerSummary instant={false} live={false} text="Ran 2 commands" />)
+    rerender(<DrawerSummary instant={false} text="Ran 2 commands" />)
     expect(screen.getByText('Running 2 commands')).toBeTruthy()
 
     await act(() => vi.advanceTimersByTime(TOOL_DRAWER_SUMMARY_CROSSFADE_MS / 2))
@@ -259,9 +259,17 @@ describe('DrawerSummary', () => {
   })
 
   it('swaps instantly under reduced motion', async () => {
-    const { rerender } = render(<DrawerSummary instant live={false} text="Running 2 commands" />)
+    const { rerender } = render(<DrawerSummary instant text="Running 2 commands" />)
 
-    rerender(<DrawerSummary instant live={false} text="Ran 2 commands" />)
+    rerender(<DrawerSummary instant text="Ran 2 commands" />)
     expect(screen.getByText('Ran 2 commands')).toBeTruthy()
+  })
+
+  // HADESK-597: the sweeping highlight competed with the spinners beside the
+  // running command, so the summary reads at a steady contrast.
+  it('paints the summary at a steady contrast with no light sweep', () => {
+    const { container } = render(<DrawerSummary instant={false} text="Running 2 commands" />)
+
+    expect(container.querySelector('.shimmer')).toBeNull()
   })
 })

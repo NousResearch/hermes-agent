@@ -461,6 +461,25 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   return true
 }
 
+// Config belongs to one agent (connection, profile), and session.info also
+// arrives for background sessions. Only an active-session event from the
+// currently active gateway may reconcile, under the agent it names. Requiring
+// the renderer's source tag prevents an event queued before a profile swap
+// from being attributed to the newly active agent.
+function reconcileSessionInfoApprovalMode({
+  event,
+  fromActiveSource,
+  isActiveEvent,
+  payload
+}: GatewayEventContext): void {
+  if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
+    reconcileApprovalModeForOwner(
+      { connectionId: event.connectionId ?? activeGatewayConnectionId(), profile: event.profile },
+      payload.approval_mode
+    )
+  }
+}
+
 /** session.info / session.usage / session.title. */
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
@@ -495,17 +514,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     const { hasStatePatch, holdModel, invalidateModelOptions, staleRevision, statePatch } =
       resolveSessionInfoModelPatch(ctx, knownState)
 
-    // Config belongs to one agent (connection, profile), and session.info also
-    // arrives for background sessions. Only an active-session event from the
-    // currently active gateway may reconcile, under the agent it names.
-    // Requiring the renderer's source tag prevents an event queued before a
-    // profile swap from being attributed to the newly active agent.
-    if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
-      reconcileApprovalModeForOwner(
-        { connectionId: event.connectionId ?? activeGatewayConnectionId(), profile: event.profile },
-        payload.approval_mode
-      )
-    }
+    reconcileSessionInfoApprovalMode(ctx)
 
     if (apply) {
       // Do not call setCurrentModel / setCurrentProvider here. Composer

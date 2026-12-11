@@ -1,9 +1,12 @@
 """Exercise the installed module and the in-process CLI against disposable installations."""
 
+import io
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing, contextmanager, redirect_stdout
 from dataclasses import replace
 from pathlib import Path
 
@@ -46,11 +49,12 @@ def invoke(capsys, root):
             assert len(events) == 1
             return events[0]
         assert 'Traceback' not in err
-        if code:
+        if code and code != 8:
             assert err
             return err
         assert not err
-        return out
+        return out.replace('\r\n', '\n')
+
     return call
 
 
@@ -61,7 +65,7 @@ def test_upgrade(invoke, root):
     assert [m['steps'] for m in plan['migrations']] == [2, 2]
     assert plan['migrations'][0]['needed'] == [['root', 'counter'], ['profile:work', 'counter']]
     assert tree(root) == before
-    assert '0.20.0 → 0.20.1: 2 steps (2 needed)' in invoke('plan')
+    assert '0.20.0 → 0.20.1: 2 steps (2 needed, 0 not-needed, 0 level, 0 held)' in invoke('plan')
     out = invoke('run', '--no-color')
     assert '[migration 1/2] 0.20.0 → 0.20.1  (0 done, 1 left after this one)' in out
     assert '  [step 2/2] counter (profile: work)  63%' in out
@@ -75,7 +79,9 @@ def test_upgrade(invoke, root):
     assert 'Retained baseline: 2 bytes' in invoke('status')
     assert len(invoke('status', '--json')['committed']) == 2
     assert tree(root) == updated
-    assert invoke('rollback', '--json')['outcome'] == 'rolled-back'
+    locations = invoke('status', '--json')['backup_locations']
+    result = invoke('rollback', '--json')
+    assert result['outcome'] == 'rolled-back' and result['backup_locations'] == locations
     assert tree(root, data_only=True) == original
 
 
@@ -85,7 +91,13 @@ def test_json_and_finalize(invoke, root):
     assert (first['steps_done'], first['steps_left']) == (0, 1)
     assert next(e for e in events if e['event'] == 'run_finished')['owed']
     assert events[-1]['backups']
-    assert invoke('finalize', '--json')['outcome'] == 'finalized'
+    assert events[-1]['complete'] and events[-1]['notices']
+    locations = invoke('status', '--json')['backup_locations']
+    assert locations and all(Path(name).exists() for name in locations)
+    assert locations[0] in invoke('status')
+    result = invoke('finalize', '--json')
+    assert result['outcome'] == 'finalized' and result['backup_locations'] == locations
+    assert not any(Path(name).exists() for name in locations)
     assert not list((root / '.upgrade').glob('txn-*/backup'))
     assert not invoke('status', '--json')['committed']
     assert 'No retained baseline' in invoke('rollback', code=3)
@@ -101,9 +113,20 @@ def test_force_rollback(invoke, root):
 
 
 def crash(root, **env):
-    process = subprocess.run([sys.executable, str(Path(__file__).with_name('toy_cli.py')), 'run',
-                              '--home', str(root), '--to', '0.20.2'], env=os.environ | env,
-                             capture_output=True, check=False)
+    process = subprocess.run(
+        [
+            sys.executable,
+            str(Path(__file__).with_name('toy_cli.py')),
+            'run',
+            '--home',
+            str(root),
+            '--to',
+            '0.20.2',
+        ],
+        env=os.environ | env,
+        capture_output=True,
+        check=False,
+    )
     assert process.returncode == 70, process
 
 
@@ -164,7 +187,10 @@ def test_floor(invoke, root):
     assert 'config.yaml' in invoke('run', '--force-older-data')
 
 
-def test_late_missing_pass_prevents_earlier_commit(invoke, root, monkeypatch):
+@pytest.mark.parametrize(
+    'options', [(), ('--from', '0.20.0', '--to', '0.20.2'), ('--from', '0.20.1', '--to', '0.20.2')]
+)
+def test_late_missing_pass_prevents_earlier_commit(invoke, root, monkeypatch, options):
     # The first migration is complete, the second is the real, unimplemented target.
     actual = cli.registry.coverage()
     second = actual['0.20.2']
@@ -172,12 +198,28 @@ def test_late_missing_pass_prevents_earlier_commit(invoke, root, monkeypatch):
         pytest.skip('the real second target is now implemented')
     original_coverage = TOY.coverage()
     monkeypatch.setattr(TOY, 'coverage', lambda: {**original_coverage, '0.20.2': second})
-    monkeypatch.setattr(migrations, 'MIGRATIONS', tuple(
-        replace(m, steps=cli.registry.steps(m.target)) if m.target == '0.20.2' else m
-        for m in migrations.MIGRATIONS
-    ))
+    monkeypatch.setattr(
+        migrations,
+        'MIGRATIONS',
+        tuple(
+            replace(m, steps=cli.registry.steps(m.target)) if m.target == '0.20.2' else m
+            for m in migrations.MIGRATIONS
+        ),
+    )
+    if options:
+        # The first migration's only unit in each home is skipped by level.
+        for path in (root, root / 'profiles/work'):
+            (path / 'config.yaml').write_text('_config_version: 37')
+        first = migrations.MIGRATIONS[0]
+        step = replace(first.steps[0], datum='config.yaml')
+        monkeypatch.setattr(
+            migrations, 'MIGRATIONS', (replace(first, steps=(step,)), *migrations.MIGRATIONS[1:])
+        )
+        if options[1] == '0.20.0':
+            assert invoke('plan', *options, '--json')['migrations'][0]['counts']['level'] == 2
     before = tree(root)
-    assert f'0.20.1 → 0.20.2: {len(second.missing_passes)} passes missing' in invoke('run', code=5)
+    err = invoke('run', *options, code=5)
+    assert f'0.20.1 → 0.20.2: {len(second.missing_passes)} passes missing' in err
     assert tree(root) == before
 
 
@@ -185,9 +227,11 @@ def test_era_gate(invoke, root, monkeypatch):
     (root / 'config.yaml').write_text('_config_version: 37')
     first = next(m for m in migrations.MIGRATIONS if m.target == '0.20.1')
     step = replace(first.steps[0], datum='config.yaml')
-    monkeypatch.setattr(migrations, 'MIGRATIONS', tuple(
-        replace(m, steps=(step,)) if m == first else m for m in migrations.MIGRATIONS
-    ))
+    monkeypatch.setattr(
+        migrations,
+        'MIGRATIONS',
+        tuple(replace(m, steps=(step,)) if m == first else m for m in migrations.MIGRATIONS),
+    )
     first_item = invoke('plan', '--json')['migrations'][0]
     assert first_item['needed'] == [['profile:work', 'counter']]
     assert first_item['needed_count'] == 1
@@ -203,7 +247,7 @@ def test_failed_step_keeps_previous_commit(invoke, root, monkeypatch):
         return replace(m, steps=(replace(m.steps[0], apply=fail),)) if m.target == '0.20.2' else m
 
     monkeypatch.setattr(migrations, 'MIGRATIONS', tuple(map(modified, migrations.MIGRATIONS)))
-    assert 'rolled back' in invoke('run', code=1)
+    assert '0.20.1__0.20.2 rolled back: bad step' in invoke('run', code=1)
     assert (root / 'counter').read_bytes() == b'1'
     assert invoke('status', '--json')['committed'] == [['0.20.0', '0.20.1']]
 
@@ -215,7 +259,7 @@ def test_internal_and_access_errors(invoke, root, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(cli, 'detect', fail)
         assert 'unexpected error' in invoke('plan', '--json', code=7)['error']
-    monkeypatch.setattr(os, 'access', lambda path, mode: path != root)
+    monkeypatch.setattr(os, 'access', lambda path, mode: path != root / '.upgrade/lock')
     assert 'not-writable' in invoke('run', code=3)
 
 
@@ -251,8 +295,16 @@ def test_corruption(invoke, root):
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    for key in ('HOME', 'USERPROFILE', 'LOCALAPPDATA', 'TMPDIR', 'TEMP', 'TMP',
-                'HERMES_GATEWAY_LOCK_DIR', 'XDG_STATE_HOME'):
+    for key in (
+        'HOME',
+        'USERPROFILE',
+        'LOCALAPPDATA',
+        'TMPDIR',
+        'TEMP',
+        'TMP',
+        'HERMES_GATEWAY_LOCK_DIR',
+        'XDG_STATE_HOME',
+    ):
         monkeypatch.setenv(key, str(tmp_path))
     monkeypatch.setenv('HERMES_HOME', str(tmp_path / 'unused'))
     for key in ('HERMES_DATA_DIR_SUFFIX', 'HERMES_UPGRADE_CRASH_AFTER', 'HERMES_UPGRADE_CRASH_IN_OP'):
@@ -272,11 +324,134 @@ def tree(root, *, data_only=False):
 
 
 def module(root, *args, code=0):
-    result = subprocess.run([sys.executable, '-W', 'error::DeprecationWarning', '-m', 'hermes_upgrade',
-                             *args, '--home', str(root)], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-W',
+            'error::DeprecationWarning',
+            '-m',
+            'hermes_upgrade',
+            *args,
+            '--home',
+            str(root),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == code, result
     assert not result.stderr
     return json.loads(result.stdout)
+
+
+@pytest.mark.parametrize('encoding', ['cp1252', 'ascii'])
+def test_legacy_console(root, encoding):
+    with io.TextIOWrapper(io.BytesIO(), encoding=encoding, newline='\r\n') as stream, redirect_stdout(stream):
+        for command in ('plan', 'run'):
+            assert cli.main([command, '--home', str(root), '--to', '0.20.2'], coverage=TOY.coverage) == 0
+        stream.flush()
+        lines = stream.buffer.getvalue().decode(encoding).splitlines()
+    assert any('0.20.0 -> 0.20.1: 2 steps' in line for line in lines)
+    assert any('[migration 1/2] 0.20.0 -> 0.20.1' in line for line in lines)
+
+
+def test_read_only_wal(invoke, root, tmp_path, monkeypatch):
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir()
+    # Copy a live writer's committed but not checkpointed WAL. No writer remains on the test tree.
+    src = tmp_path / 'original'
+    with closing(sqlite3.connect(src, autocommit=True)) as db:
+        db.execute('pragma journal_mode=wal')
+        db.execute('create table schema_version(version integer)')
+        db.execute('insert into schema_version values(25)')
+        for suffix in ('', '-wal'):
+            (root / ('state.db' + suffix)).write_bytes(Path(f'{src}{suffix}').read_bytes())
+    before = tree(root)
+    assert 'outside' in invoke('plan', '--tmp-dir', str(root), code=3)
+    seen = []
+    original = sqlite3.connect
+
+    def connect(database, *args, **kwargs):
+        if isinstance(database, Path):
+            seen.append(database)
+        return original(database, *args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, 'connect', connect)
+    for cmd in ('plan', 'status'):
+        seen.clear()
+        invoke(cmd, '--tmp-dir', str(scratch), '--json')
+        assert seen and all(p.is_relative_to(scratch) for p in seen)
+        assert tree(root) == before
+        assert not list(scratch.iterdir())
+
+
+@pytest.mark.parametrize('damaged,held', [(True, False), (False, True), (True, True)])
+def test_left_behind(invoke, root, damaged, held):
+    profile = root / 'profiles/work'
+    if held:
+        (profile / 'config.yaml').write_bytes(b'[')
+    if damaged:
+        (root / 'broken.json').write_bytes(b'{')
+    before = tree(profile)
+    plan = invoke('plan', '--json')
+    for item in plan['migrations']:
+        assert item['counts'] == {'needed': 1 if held else 2, 'not-needed': 0, 'level': 0, 'held': int(held)}
+        assert item['held'] == (['profile:work'] if held else [])
+    assert 'lower bounds' in invoke('plan')
+    out = invoke('run', code=8)
+    assert 'NOTICES' in out and ('HELD' in out) == held and ('DAMAGED' in out) == damaged
+    if held:
+        assert tree(profile) == before
+        assert 'still at its old release' in out and 'config.yaml' in out and 'run again' in out
+    if damaged:
+        assert 'broken.json' in out and (root / 'broken.json').read_bytes() == b'{'
+    assert (root / 'counter').read_bytes() == b'2'
+    invoke('rollback')
+    summary = invoke('run', '--json', code=8)[-1]
+    assert summary['complete'] is False and summary['notices']
+    assert bool(summary['damaged']) == damaged and bool(summary['held']) == held
+    if held:
+        assert 'config.yaml' in summary['held'][0]['message']
+        assert 'run again' in summary['held'][0]['action']
+
+
+def test_root_held(invoke, root):
+    (root / 'config.yaml').write_bytes(b'[')
+    for cmd in ('plan', 'run'):
+        assert 'cannot upgrade root: config.yaml: invalid YAML' in invoke(cmd, code=3)
+    assert (root / 'counter').read_bytes() == b'0'
+
+
+def test_session_and_recheck(invoke, root, monkeypatch):
+    original = cli.runner.session
+    modes = []
+
+    @contextmanager
+    def opening(installation, *, create, probe_dir):
+        modes.append(create)
+        with original(installation, create=create, probe_dir=probe_dir) as session:
+            if create and len(modes) == 3:
+                # State changed after the pristine look; do not use that stale evidence.
+                (root / 'config.yaml').write_text('_config_version: 99')
+            yield session
+
+    monkeypatch.setattr(cli.runner, 'session', opening)
+    invoke('plan')
+    invoke('status')
+    assert 'too-new' in invoke('run', code=3)
+    assert (root / 'counter').read_bytes() == b'0'
+    (root / 'config.yaml').write_text('_config_version: 33')
+    for cmd in ('run', 'recover', 'rollback', 'run', 'finalize'):
+        invoke(cmd)
+    assert modes == [False, False, True, True, True, True, True, True]
+
+
+def test_recovery_before_replanning(invoke, root):
+    (root / 'profiles/work/config.yaml').write_bytes(b'[')
+    crash(root, HERMES_UPGRADE_CRASH_IN_OP='0')
+    result = invoke('recover', '--json', code=8)
+    assert result['held'][0]['home'] == 'profile:work' and not result['complete']
+    assert (root / 'profiles/work/counter').read_bytes() == b'0'
 
 
 def test_golden(tmp_path):

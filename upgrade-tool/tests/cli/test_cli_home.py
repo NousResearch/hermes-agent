@@ -2,6 +2,7 @@
 
 import os
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,7 @@ def sandbox(tmp_path, monkeypatch):
         monkeypatch.setenv(key, str(tmp_path / key))
         (tmp_path / key).mkdir()
     monkeypatch.setenv('HERMES_DATA_DIR_SUFFIX', '-dev')
+    monkeypatch.setattr(tempfile, 'tempdir', str(tmp_path / 'TMPDIR'))
     monkeypatch.chdir(tmp_path)
 
 

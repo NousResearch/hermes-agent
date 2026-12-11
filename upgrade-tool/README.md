@@ -23,6 +23,13 @@ hermes-upgrade rollback [--home PATH] [--force] [--json]
 hermes-upgrade finalize [--home PATH] [--json]
 ```
 
+All commands accept `--tmp-dir PATH` (default: the system temporary directory). Select an existing
+writable directory outside the installation and its profiles. Read-only checks briefly place copies
+of stores with pending journal data there, readable only by the user. `plan` and `status` never
+write inside the installation. Each invocation uses one engine session; a pristine read-only
+inspection is a snapshot, not a lock against the first writer. Mutating commands recheck the
+installation under the writer lock and actively test writability before changing data.
+
 `--version` prints the tool version, `--help` lists commands, and `--debug` enables tracebacks.
 `--home` must name the **root**, never `profiles/<name>`. All profiles are included. Otherwise
 `HERMES_HOME` wins, then `~/.hermes` on Linux, macOS and Termux, or `%LOCALAPPDATA%\hermes`
@@ -35,15 +42,25 @@ hermes-upgrade finalize [--home PATH] [--json]
    contradictory evidence blocks `run`. Automatic selection uses the earliest needed step. Where
    predicates are missing, the marker-based start is conservative; needed counts are lower bounds.
    Steps are counted per home for each-home passes. Planning evaluates today's data, not simulated
-   output from earlier migrations. A completed plan can report blockers and still exit 0.
+   output from earlier migrations, so later needed counts are lower bounds. `needed` means a step
+   would run; `not-needed` means its predicate found no work; `level` means newer data rules it
+   out; `held` means the home is withheld. Missing passes have no predicates and are counted
+   separately. A completed plan can report blockers and still exit 0.
 2. `run` checks liveness, SQLite support, disk space, access and data evidence. `--assume-stopped`
    skips only liveness checks. `--force-older-data` risks proceeding on recognized shapes below
    0.20.0; those paths are reported again as not upgraded. Neither flag allows newer data or a
    complete lack of supported evidence. Progress uses plain lines on pipes or with `--no-color`,
-   otherwise terminal updates. The final report lists completed migrations and work owed by Hermes
-   by migration and home, including notices even if no conversion was needed.
+   otherwise terminal updates. The final report groups entries by migration and home:
+   - **NOTICES**: work only Hermes can do, even if no conversion was needed. Notices alone exit 0.
+   - **DAMAGED**: the named input was left unchanged. Repair it and rerun.
+   - **HELD**: the named profile remains at its old release while other eligible homes upgrade.
+     Repair the named file and run again. A root hold blocks the migration entirely (exit 3).
+
+   Damaged or held data means the run completed but the installation is **not fully upgraded**
+   (exit 8). Do not finalize until you have checked what was left behind.
 3. `status` reads the journal without changing it: pending transaction, committed pairs since the
-   baseline and retained bytes. If interrupted, `plan` asks for `recover` instead of inspecting a
+   baseline, retained bytes and backup locations. `rollback` and `finalize` list their backups
+   before acting, without prompting. If interrupted, `plan` asks for `recover` instead of inspecting a
    half-written tree. Mutating commands recover first. Before commit intent the stage is discarded;
    after intent the commit finishes unless you choose `recover --rollback` to undo that pending
    migration. Interrupted undos resume. A failed step rolls back only its own migration; earlier
@@ -62,16 +79,20 @@ Errors use `event: "error"`, `exit_code`, `error` and `problems`. Human errors g
 - `plan`: `root`, `homes`, `floor`, `detected` (marker start), `start` (selected), `target`,
   `data` (rows with `home`, `path`, `status`, `level`, `next_change`, `markers`), `below_floor`,
   `too_new`, `unknown`, `conflicts` (each a list of `[home, path]`), `no_evidence`, `allowed`,
-  `migrations` and `problems`. Each migration has `source`, `target`, `steps` (unit count),
-  `missing_passes` (pass count), `needed_count` and `needed` (known `[home, step]` pairs). Problems have `code`,
+  `estimate` (planning caveat), `migrations` and `problems`. Each migration has `source`, `target`,
+  `steps` (unit count), `missing_passes` (pass count), `needed_count`, `needed` (known `[home, step]`
+  pairs), `counts` (`needed`, `not-needed`, `level`, `held`) and `held` (home IDs). Problems have `code`,
   `message`, `paths` and `overridable_by` (null when not overridable). Check `allowed`, not just
   the exit code.
 - `run`: `event` identifies progress, including `migration_started` (`migrations_done`,
   `migrations_left`), `step_started` (`steps_done`, `steps_left`), `run_finished` (`completed`,
-  `total`, `owed`) and `summary` (`backups`, `baseline_size`, `not_upgraded`). Recovered work
-  appears in `recovered`. Owed entries have `migration`, `home`, `kind`, `message`.
-- `status`: `pending`, `committed`, `baseline_size` (bytes). `recover`, `rollback` and `finalize`
-  return `outcome`; recovery includes the affected pair and `owed` when applicable.
+  `total`, `owed`) and `summary` (`backups`, `backup_locations`, `baseline_size`, `not_upgraded`,
+  `notices`, `damaged`, `held`, `complete`, `exit_code`). Each report entry has `migration`, `home`,
+  `kind` and `message`; held entries also have `action`. `complete: false` and `exit_code: 8` mean
+  damaged or held data. Recovered work appears in `recovered`.
+- `status`: `pending`, `committed`, `baseline_size` (bytes), `backup_locations` (path strings).
+  `rollback` and `finalize` include the pre-action `backup_locations` and `baseline_size` alongside
+  `outcome`. `recover` returns `outcome`, report sections and the affected pair and `owed` if known.
 
 ### Exit codes
 
@@ -85,3 +106,4 @@ Errors use `event: "error"`, `exit_code`, `error` and `problems`. Human errors g
 | 5 | Incomplete conversion implementation |
 | 6 | Unfinished transaction; resolve any reported obstruction and run `recover` |
 | 7 | Internal error; use `--debug` for a traceback |
+| 8 | Completed with data left behind: damaged input or held homes |

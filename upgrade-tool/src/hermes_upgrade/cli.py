@@ -1,32 +1,30 @@
-"""Offline command line. Inspect without opening a writable engine workspace."""
+"""Offline command line. One installation session owns each invocation."""
 
 import argparse
 import json
 import os
 import sys
 import traceback
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import ExitStack
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from enum import IntEnum
 from pathlib import Path
-from tempfile import TemporaryDirectory
 from typing import NoReturn
 
-from hermes_upgrade import RELEASES, __version__, migrations
+from hermes_upgrade import RELEASES, __version__, migrations, preflight
 from hermes_upgrade.detect import Detection, detect
-from hermes_upgrade.engine import runner, versions
+from hermes_upgrade.engine import probes, runner, versions
 from hermes_upgrade.engine.api import Migration, Owed, UpgradeError
-from hermes_upgrade.engine.home import Installation, ReadOnlyViews, View, discover
+from hermes_upgrade.engine.home import Installation, discover
 from hermes_upgrade.engine.journal import JournalCorruptError
 from hermes_upgrade.engine.lock import LockHeldError
 from hermes_upgrade.engine.progress import NullReporter, PlainReporter, make_reporter
 from hermes_upgrade.engine.recovery import ChangedPathError
-from hermes_upgrade.engine.txn import Context
 from hermes_upgrade.passes import registry
 from hermes_upgrade.passes.api import Coverage
 from hermes_upgrade.passes.plan import PASSES
-from hermes_upgrade.preflight import Problem, check_all, liveness
+from hermes_upgrade.preflight import Problem, liveness
 
 
 class Exit(IntEnum):
@@ -38,6 +36,7 @@ class Exit(IntEnum):
     INCOMPLETE = 5
     RECOVER = 6
     INTERNAL = 7
+    LEFT_BEHIND = 8
 
 
 _EXITS = 'Exit codes: ' + '; '.join(
@@ -51,9 +50,21 @@ _EXITS = 'Exit codes: ' + '; '.join(
         Exit.INCOMPLETE: 'incomplete implementation',
         Exit.RECOVER: 'unfinished transaction; run recover',
         Exit.INTERNAL: 'internal error',
+        Exit.LEFT_BEHIND: 'completed with data left behind',
     }.items()
 )
-_CAPABILITIES = frozenset({'json', 'fts5', 'trigram', 'writable-schema'})
+_PROBES = (
+    'Copies of stores with pending journal data are placed here briefly, readable only by the user '
+    '(default: system temporary directory, outside the installation).'
+)
+_ESTIMATE = (
+    'Plans use the data as it is now, without simulating earlier migrations. '
+    'Needed counts after the first migration are lower bounds.'
+)
+_ACTION = (
+    'This home is still at its old release while the other eligible homes were upgraded. '
+    'Repair the named file and run again.'
+)
 type CoverageSource = Callable[[], Mapping[str, Coverage]]
 
 
@@ -92,8 +103,8 @@ class Parser(argparse.ArgumentParser):
 
 
 def _parser() -> Parser:
-    default = '$LOCALAPPDATA/hermes (fallback ~/AppData/Local/hermes)' if sys.platform == 'win32' else (
-        '~/.hermes'
+    default = (
+        '$LOCALAPPDATA/hermes (fallback ~/AppData/Local/hermes)' if sys.platform == 'win32' else '~/.hermes'
     )
     home = f'Installation root (default: $HERMES_HOME, else {default} with $HERMES_DATA_DIR_SUFFIX).'
     parser = Parser(
@@ -101,7 +112,7 @@ def _parser() -> Parser:
         allow_abbrev=False,
         color=False,
         epilog=_EXITS,
-        description=f'Upgrade offline Hermes data. Stop Hermes first. {home}',
+        description=f'Upgrade offline Hermes data. Stop Hermes first. {home} --tmp-dir PATH: {_PROBES}',
     )
     parser.add_argument('--version', action='version', version=f'%(prog)s {__version__}')
     parser.add_argument('--debug', action='store_true', help='include tracebacks on failure')
@@ -116,6 +127,7 @@ def _parser() -> Parser:
     }.items():
         sub = commands.add_parser(name, help=help_text, allow_abbrev=False, color=False, epilog=_EXITS)
         sub.add_argument('--home', metavar='PATH', help=home)
+        sub.add_argument('--tmp-dir', type=Path, metavar='PATH', help=_PROBES)
         sub.add_argument('--json', action='store_true', help='JSON (JSON Lines for run)')
         sub.add_argument('--debug', action='store_true', default=argparse.SUPPRESS, help='include tracebacks')
         if name in ('plan', 'run'):
@@ -137,7 +149,7 @@ def _parser() -> Parser:
             )
         if name == 'rollback':
             sub.add_argument('--force', action='store_true', help='discard changes made since the upgrade')
-    parser.set_defaults(assume_stopped=False, force_older_data=False)
+    parser.set_defaults(assume_stopped=False, force_older_data=False, source=None, target=RELEASES[-1])
     return parser
 
 
@@ -151,15 +163,23 @@ def _installation(home: str | None) -> Installation:
     return discover(path)
 
 
-def _preflight(inst: Installation, args: argparse.Namespace) -> list[Problem]:
-    # Adapter: migrations don't yet declare the SQLite capabilities they require.
-    problems = check_all(inst, required_capabilities=_CAPABILITIES, assume_stopped=args.assume_stopped)
-    work = inst.root / '.upgrade'
-    paths = [h.path for h in inst.homes] + [work, work / 'journal.jsonl', work / 'lock']
-    blocked = tuple(str(p) for p in paths if p.exists() and not os.access(p, os.W_OK))
-    if blocked:
-        problems.append(Problem('not-writable', 'Installation is not writable.', blocked))
-    return problems
+def _outside(inst: Installation, directory: Path | None) -> Path:
+    try:
+        path = probes.outside(inst, directory)
+        if not path.is_dir():
+            raise ValueError(f'not a directory: {path}')
+        return path
+    except (ValueError, OSError) as exc:
+        raise Failure(Exit.REFUSED, f'--tmp-dir: {exc}') from exc
+
+
+def _detect(inst: Installation, args: argparse.Namespace, directory: Path) -> Detection:
+    # Adapter until detect accepts probe_dir. Scan uses installation.root ONLY as the parent
+    # of .upgrade, placing hot-store probes in its sibling directory. Keep all real Home objects.
+    scan = replace(inst, root=directory / 'hermes-upgrade-scan')
+    return detect(
+        scan, from_release=args.source, to_release=args.target, force_older_data=args.force_older_data
+    )
 
 
 def _findings(inst: Installation, evidence: Detection, force: bool) -> list[Problem]:
@@ -192,58 +212,46 @@ class Planned:
     steps: int
     missing_passes: int
     needed: tuple[tuple[str, str], ...]
-
-
-# Adapter until the runner exposes read-only unit planning. Keep any hot-store probes outside
-# the installation; readonly_views() otherwise creates .upgrade/probe even during a dry run.
-def _views(inst: Installation, stack: ExitStack) -> ReadOnlyViews:
-    if inst.root.parent == inst.root:
-        raise Failure(Exit.REFUSED, 'Cannot place read-only probes outside a filesystem root')
-    tmp = stack.enter_context(TemporaryDirectory(dir=inst.root.parent))
-    return stack.enter_context(ReadOnlyViews(View(h, Path(tmp)) for h in inst.homes))
-
-
-def _inspect(inst: Installation, migration: Migration, evidence: Detection, coverage: Coverage) -> Planned:
-    total = sum(
-        len(inst.homes) if PASSES[name].scope == 'each-home' else 1 for name in coverage.missing_passes
-    )
-    needed = []
-    if tuple(s.id for s in migration.steps) != coverage.implemented_passes:
-        raise RuntimeError(f'Pass registry disagrees with migration {migration.target}')
-    with ExitStack() as stack:
-        views = _views(inst, stack) if migration.steps else ()
-        for step in migration.steps:
-            for view in views if step.scope == 'each-home' else views[:1]:
-                total += 1
-                if step.datum and evidence.later_than(view.id, step.datum, migration.target):
-                    continue
-                ctx = Context(
-                    view,
-                    views,
-                    migration.source,
-                    migration.target,
-                    evidence,
-                    NullReporter().step_progress,
-                    None,
-                )
-                if step.needed(ctx):
-                    needed.append((view.id, step.id))
-    return Planned(migration.source, migration.target, total, len(coverage.missing_passes), tuple(needed))
+    counts: dict[str, int]
+    held: list[str]
 
 
 def _plan(
-    inst: Installation, evidence: Detection, source: str | None, coverage: CoverageSource
+    session: runner.Session, evidence: Detection, source: str | None, coverage: CoverageSource
 ) -> tuple[tuple[Migration, ...], list[Planned]]:
     chain = migrations.between(source or RELEASES[0], evidence.target)
     reports = coverage()
-    items = [_inspect(inst, m, evidence, reports[m.target]) for m in chain]
-    # Missing predicates cannot prove a no-op. Use the detector's conservative start in that case,
-    # but include earlier work found by any implemented predicate (even for an undated datum).
+    items = []
+    for migration, plan in zip(chain, session.plan(chain, evidence=evidence), strict=True):
+        report = reports[migration.target]
+        if tuple(s.id for s in migration.steps) != report.implemented_passes:
+            raise RuntimeError(f'Pass registry disagrees with migration {migration.target}')
+        missing = sum(
+            len(session.installation.homes) if PASSES[name].scope == 'each-home' else 1
+            for name in report.missing_passes
+        )
+        counts: Counter[str] = Counter({'needed': 0, 'not-needed': 0, 'level': 0, 'held': 0})
+        counts.update(u.reason for u in plan.units)
+        needed = tuple((u.home, u.step) for u in plan.units if u.needed)
+        items.append(
+            Planned(
+                plan.source,
+                plan.target,
+                len(plan.units) + missing,
+                len(report.missing_passes),
+                needed,
+                dict(counts),
+                sorted(plan.held),
+            )
+        )
+    # A hold must be replayed even if the first needed step is later, or a later step could
+    # write to the withheld home. Missing predicates cannot establish that a migration is a no-op.
     start = next(
         (
             i
             for i, item in enumerate(items)
             if source
+            or item.held
             or item.needed
             or (item.missing_passes and versions.index_of(item.source) >= versions.index_of(evidence.start))
         ),
@@ -262,8 +270,11 @@ def _print(text: str, *, error: bool = False) -> None:
     stream = sys.stderr if error else sys.stdout
     line = text.replace('\n', r'\n').replace('\r', r'\r')
     if stream.encoding:
-        line = line.encode(stream.encoding, 'backslashreplace').decode(stream.encoding)
-    print(line, file=stream)
+        try:
+            line.encode(stream.encoding)
+        except UnicodeEncodeError:
+            line = line.replace('→', '->').encode(stream.encoding, 'backslashreplace').decode(stream.encoding)
+    print(line, file=stream, flush=True)
 
 
 def _show_plan(
@@ -279,6 +290,7 @@ def _show_plan(
                     'homes': [h.id for h in inst.homes],
                     'start': start,
                     'allowed': not problems,
+                    'estimate': _ESTIMATE,
                     'migrations': [dict(asdict(m), needed_count=len(m.needed)) for m in items],
                     'problems': [asdict(p) for p in problems],
                 }
@@ -292,32 +304,55 @@ def _show_plan(
             if d.home == home.id:
                 _print(f'  {d.path}: {d.level or d.status}')
     _print(f'Detected: {evidence.detected}; start: {start}; target: {evidence.target}')
+    if items:
+        _print(_ESTIMATE)
     for m in items:
-        count = (
-            f'{len(m.needed)} known needed, {m.missing_passes} passes missing'
-            if m.missing_passes
-            else (f'{len(m.needed)} needed')
-        )
-        _print(f'  {m.source} → {m.target}: {m.steps} steps ({count})')
+        counts = ', '.join(f'{count} {key}' for key, count in m.counts.items())
+        if m.missing_passes:
+            counts = f'{m.missing_passes} passes missing; known units: {counts}'
+        _print(f'  {m.source} → {m.target}: {m.steps} steps ({counts})')
+        for home in m.held:
+            _print(f'    HELD: {home} will not be upgraded.')
         for home, step in m.needed:
             _print(f'    {home}: {step}')
     for p in problems:
         _print(_problem(p))
     if not problems:
-        _print('No blockers detected. Keep Hermes stopped.' if items else 'Nothing to do.')
+        if any(m.held for m in items):
+            _print('Only eligible homes can proceed. Repair the held homes and run again.')
+        else:
+            _print('No blockers detected. Keep Hermes stopped.' if items else 'Nothing to do.')
 
 
-def _upgrade(inst: Installation, args: argparse.Namespace, coverage: CoverageSource) -> None:
-    problems = _preflight(inst, args)
-    evidence = detect(
-        inst, from_release=args.source, to_release=args.target, force_older_data=args.force_older_data
+def _check_write(inst: Installation) -> None:
+    if problems := preflight.writability(inst):
+        raise Failure(Exit.REFUSED, 'Cannot write installation', *problems)
+
+
+def _upgrade(
+    session: runner.Session,
+    args: argparse.Namespace,
+    coverage: CoverageSource,
+    evidence: Detection,
+    recovered: tuple[Owed, ...],
+    writable: bool,
+) -> Exit:
+    inst = session.installation
+    findings = _findings(inst, evidence, args.force_older_data)
+    if findings and args.command == 'run':
+        # Do not evaluate conversion predicates on unsupported input. Still collect all refusals.
+        chain, items = migrations.between(evidence.start, evidence.target), []
+    else:
+        chain, items = _plan(session, evidence, args.source, coverage)
+    problems = preflight.check_all(
+        inst,
+        required_capabilities=preflight.required_capabilities(chain),
+        assume_stopped=args.assume_stopped,
+        probe_dir=session.probe_dir,
     )
-    problems.extend(_findings(inst, evidence, args.force_older_data))
-    if evidence.no_evidence and not (evidence.below_floor or evidence.too_new):
-        raise Failure(Exit.REFUSED, f'Not a recognized Hermes installation: {inst.root}', *problems)
-    if problems and args.command == 'run':
+    problems.extend(findings)
+    if args.command == 'run' and problems:
         raise Failure(Exit.REFUSED, 'Preflight refused', *problems)
-    chain, items = _plan(inst, evidence, args.source, coverage)
     for item in items:
         if item.missing_passes:
             problems.append(
@@ -328,36 +363,100 @@ def _upgrade(inst: Installation, args: argparse.Namespace, coverage: CoverageSou
             break
     if args.command == 'plan':
         _show_plan(inst, evidence, items, problems, args.json)
-    elif problems:
+        return Exit.OK
+    if problems:
         raise Failure(Exit.INCOMPLETE, 'Incomplete implementation', *problems)
+    if not writable:
+        raise Failure(Exit.REFUSED, 'Installation changed during inspection; retry the command.')
+    _check_write(inst)
+    start = chain[0].source if chain else evidence.target
+    skipped = migrations.between(args.source or RELEASES[0], start)
+    notices = session.evaluate_notices(skipped, evidence=evidence)
+    reporter = _Report(args, recovered + notices)
+    if chain:
+        result = session.run(chain, reporter=reporter, evidence=evidence)
+        owed = result.owed
     else:
-        _run(inst, args, evidence, chain)
+        if not args.json:
+            _print('Nothing to do.')
+        reporter.run_finished(0, 0, ())
+        owed = ()
+    status = session.status()
+    entries = _sections((*recovered, *notices, *owed))
+    code = _completion(entries)
+    backups = str(inst.root / '.upgrade') if status.committed else None
+    if args.json:
+        print(
+            json.dumps(
+                {
+                    'event': 'summary',
+                    'backups': backups,
+                    'not_upgraded': evidence.below_floor,
+                    'baseline_size': status.baseline_size,
+                    'backup_locations': _locations(status),
+                    'complete': code == Exit.OK,
+                    'exit_code': code,
+                    **entries,
+                }
+            )
+        )
+    else:
+        for home, path in evidence.below_floor:
+            _print(f'Not upgraded (below floor): {home}: {path}')
+        if backups:
+            _print(
+                f'Retained baseline: {backups} ({status.baseline_size} bytes). See status for paths. '
+                'rollback restores the baseline; finalize removes backups.'
+            )
+    return code
 
 
-def _notices(inst: Installation, evidence: Detection, skipped: Sequence[Migration]) -> tuple[Owed, ...]:
-    # Adapter for migrations omitted by automatic start selection. The engine already evaluates
-    # notices on every submitted migration, but has no read-only notice-only entry point.
-    owed = []
-    with ExitStack() as stack:
-        views = _views(inst, stack) if any(m.notices for m in skipped) else ()
-        for m in skipped:
-            for notice in m.notices:
-                for home in views if notice.scope == 'each-home' else views[:1]:
-                    ctx = Context(
-                        home, views, m.source, m.target, evidence, NullReporter().step_progress, None
-                    )
-                    if notice.entries:
-                        entries = notice.entries(ctx)
-                    elif notice.applies and notice.applies(home):
-                        entries = [(notice.kind, notice.message)]
-                    else:
-                        continue
-                    owed.extend(Owed(versions.pair_id(m.source, m.target), home.id, k, v) for k, v in entries)
-    return tuple(dict.fromkeys(owed))
+type Sections = dict[str, list[dict[str, str]]]
+
+
+def _sections(owed: Sequence[Owed]) -> Sections:
+    sections: Sections = {'notices': [], 'damaged': [], 'held': []}
+    groups = {}
+    for entry in dict.fromkeys(owed):
+        groups.setdefault((entry.migration, entry.home), []).append(entry)
+    for group in groups.values():
+        for entry in group:
+            key = entry.kind if entry.kind in ('held', 'damaged') else 'notices'
+            row = asdict(entry)
+            if key == 'held':
+                row['action'] = _ACTION
+            sections[key].append(row)
+    return sections
+
+
+def _completion(entries: Sections) -> Exit:
+    return Exit.LEFT_BEHIND if entries['damaged'] or entries['held'] else Exit.OK
+
+
+def _show_sections(entries: Sections) -> None:
+    for key, title in [
+        ('notices', 'NOTICES — work for Hermes'),
+        ('damaged', 'DAMAGED — input left unchanged'),
+        ('held', 'HELD — homes not upgraded'),
+    ]:
+        if not entries[key]:
+            continue
+        _print(title)
+        previous = None
+        for row in entries[key]:
+            if row['migration'] != previous:
+                previous = row['migration']
+                _print(f'  {previous}:')
+            kind = f'{row["kind"]}: ' if key == 'notices' else ''
+            _print(f'    {row["home"]}: {kind}{row["message"]}')
+            if key == 'held':
+                _print(f'      {row["action"]}')
+    if _completion(entries):
+        _print('Installation NOT fully upgraded: data left behind.')
 
 
 class _Report:
-    """Adapter: distinguish a failed migration from an engine error and group the final obligations."""
+    """Keep the engine progress protocol, but separate each kind of outstanding work."""
 
     def __init__(self, args: argparse.Namespace, notices: tuple[Owed, ...]):
         self.machine = args.json
@@ -367,7 +466,6 @@ class _Report:
             else make_reporter(sys.stdout, json=args.json)
         )
         self.notices = notices
-        self.failed = False
         self.run_started = self.renderer.run_started
         self.migration_started = self.renderer.migration_started
         self.step_started = self.renderer.step_started
@@ -378,171 +476,194 @@ class _Report:
         self.recovered = self.renderer.recovered
 
     def migration_failed(self, index: int, total: int, error: str) -> None:
-        self.failed = True
         if self.machine:
             self.renderer.migration_failed(index, total, error)
 
     def run_finished(self, completed: int, total: int, owed: Sequence[Owed]) -> None:
-        groups = {}
-        for entry in dict.fromkeys((*self.notices, *owed)):
-            groups.setdefault((entry.migration, entry.home), []).append(entry)
-        self.renderer.run_finished(completed, total, [item for group in groups.values() for item in group])
+        combined = tuple(dict.fromkeys((*self.notices, *owed)))
+        self.renderer.run_finished(completed, total, combined if self.machine else ())
+        if not self.machine:
+            _show_sections(_sections(combined))
 
 
-def _run(
-    inst: Installation, args: argparse.Namespace, evidence: Detection, chain: Sequence[Migration]
-) -> None:
-    start = chain[0].source if chain else evidence.target
-    skipped = migrations.between(args.source or RELEASES[0], start)
-    reporter = _Report(args, _notices(inst, evidence, skipped))
-    if chain:
-        try:
-            runner.run(inst, chain, reporter=reporter, evidence=evidence)
-        except LockHeldError, JournalCorruptError:
-            raise
-        except Exception as exc:
-            if runner.status(inst).pending:
-                raise Failure(Exit.RECOVER, f'Unfinished transaction; run recover: {exc}') from exc
-            if reporter.failed:
-                raise Failure(
-                    Exit.ROLLED_BACK, f'Migration rolled back; earlier commits remain: {exc}'
-                ) from exc
-            raise
+def _locations(status: runner.Status) -> list[str]:
+    return [str(path) for path in status.backup_locations]
+
+
+def _status(status: runner.Status, machine: bool) -> None:
+    if machine:
+        print(json.dumps({**asdict(status), 'backup_locations': _locations(status)}))
+        return
+    _print(f'Retained baseline: {status.baseline_size} bytes, {len(status.committed)} migrations')
+    for source, target in status.committed:
+        _print(f'  {source} → {target}')
+    for path in status.backup_locations:
+        _print(f'  Backup: {path}')
+    if status.pending:
+        _print(f'Unfinished transaction {status.pending}; run recover.')
+
+
+def _maintenance(
+    session: runner.Session,
+    args: argparse.Namespace,
+    status: runner.Status,
+    recovered: runner.RecoveryOutcome | None,
+) -> Exit:
+    if args.command == 'recover':
+        if recovered is None:
+            _check_write(session.installation)
+            recovered = session.recover(rollback=args.rollback, reporter=NullReporter())
+        entries = _sections(recovered.owed if recovered and recovered.owed else ())
+        code = _completion(entries)
+        if args.json:
+            data = asdict(recovered) if recovered else {'outcome': 'nothing-to-do'}
+            print(json.dumps({**data, **entries, 'complete': code == Exit.OK, 'exit_code': code}))
+        elif not recovered:
+            _print('Nothing to recover.')
+        return code
+    restore = args.command == 'rollback'
+    if restore and (problems := liveness.check(session.installation, probe_dir=session.probe_dir)):
+        raise Failure(Exit.REFUSED, 'Stop Hermes before rollback', *problems)
+    _check_write(session.installation)
+    paths = _locations(status)
+    if not args.json:
+        action = 'Restoring from' if restore else 'Removing'
+        _print(f'{action} retained backups ({status.baseline_size} bytes):')
+        for path in paths:
+            _print(f'  {path}')
+    if restore:
+        session.rollback(force=args.force, reporter=NullReporter())
+        outcome, message = 'rolled-back', 'Baseline restored.'
     else:
-        if not args.json:
-            _print('Nothing to do.')
-        reporter.run_finished(0, 0, ())
-    status = runner.status(inst)
-    backups = str(inst.root / '.upgrade') if status.committed else None
+        session.finalize()
+        outcome, message = 'finalized', 'Backups removed; rollback is no longer available.'
     if args.json:
         print(
             json.dumps(
                 {
-                    'event': 'summary',
-                    'backups': backups,
-                    'not_upgraded': evidence.below_floor,
+                    'outcome': outcome,
+                    'recovery': asdict(recovered) if recovered else None,
+                    'backup_locations': paths,
                     'baseline_size': status.baseline_size,
                 }
             )
         )
-        return
-    for home, path in evidence.below_floor:
-        _print(f'Not upgraded (below floor): {home}: {path}')
-    if backups:
-        _print(
-            f'Retained baseline: {backups} ({status.baseline_size} bytes); external backups sit beside '
-            'their files. rollback restores the baseline; finalize removes backups.'
-        )
-
-
-def _recover(inst: Installation, args: argparse.Namespace) -> runner.RecoveryOutcome | None:
-    try:
-        result = runner.recover(inst, rollback=getattr(args, 'rollback', False), reporter=NullReporter())
-    except LockHeldError, JournalCorruptError:
-        raise
-    except (OSError, UpgradeError) as exc:
-        raise Failure(
-            Exit.RECOVER, f'Recovery blocked; resolve the problem and retry recover: {exc}'
-        ) from exc
-    if result and not args.json:
-        report = PlainReporter(sys.stdout)
-        report.recovered(result.source, result.target, result.outcome)
-        if result.owed is None:
-            _print('Older journal: owed work unknown.')
-        elif result.owed:
-            report.run_finished(1, 1, result.owed)
-    if args.json and args.command == 'run' and result:
-        print(json.dumps({'event': 'recovered', **asdict(result)}))
-    return result
-
-
-def _maintenance(inst: Installation, args: argparse.Namespace, status: runner.Status) -> None:
-    recovered = None
-    if status.pending or args.command == 'recover':
-        recovered = _recover(inst, args)
-        if args.command == 'recover':
-            if args.json:
-                print(json.dumps(asdict(recovered) if recovered else {'outcome': 'nothing-to-do'}))
-            elif not recovered:
-                _print('Nothing to recover.')
-            return
-        inst = discover(inst.root)
-        status = runner.status(inst)
-    if args.command == 'rollback':
-        # Adapter: runner.rollback silently succeeds on an empty/finalized baseline.
-        if not status.committed:
-            raise Failure(Exit.REFUSED, 'No retained baseline; rollback is unavailable after finalize.')
-        if problems := liveness.check(inst):
-            raise Failure(Exit.REFUSED, 'Stop Hermes before rollback', *problems)
-        try:
-            runner.rollback(inst, force=args.force, reporter=NullReporter())
-        except ChangedPathError as exc:
-            if runner.status(inst).pending:
-                raise Failure(Exit.RECOVER, f'Undo interrupted; run recover: {exc}') from exc
-            raise Failure(Exit.REFUSED, f'{exc}; --force discards later changes.') from exc
-        outcome, message = 'rolled-back', 'Baseline restored.'
-    else:
-        runner.finalize(inst)
-        outcome, message = 'finalized', 'Backups removed; rollback is no longer available.'
-    if args.json:
-        print(json.dumps({'outcome': outcome, 'recovery': asdict(recovered) if recovered else None}))
     else:
         _print(message)
+    return Exit.OK
 
 
-def _dispatch(args: argparse.Namespace, coverage: CoverageSource) -> None:
-    if args.command in ('plan', 'run'):
-        try:
-            versions.chain_between(RELEASES[0] if args.source is None else args.source, args.target)
-        except UpgradeError as exc:
-            raise Failure(Exit.USAGE, str(exc)) from exc
-    inst = _installation(args.home)
-    status = runner.status(inst)
-    if args.command not in ('plan', 'run') and not (status.pending or status.committed):
-        evidence = detect(inst)
-        if evidence.no_evidence and not (evidence.below_floor or evidence.too_new):
-            raise Failure(Exit.REFUSED, f'Not a recognized Hermes installation: {inst.root}')
+def _recognized(evidence: Detection) -> bool:
+    return not evidence.no_evidence or bool(evidence.below_floor or evidence.too_new)
+
+
+def _needs_writer(
+    inst: Installation, args: argparse.Namespace, directory: Path, coverage: CoverageSource
+) -> bool:
+    # Creating the lock itself changes a pristine tree. A read-only look can rule out a write,
+    # never authorize one. Recheck all decisions inside the single invocation session.
+    if args.command in ('plan', 'status'):
+        return False
+    if (inst.root / '.upgrade/journal.jsonl').exists():
+        return True
+    evidence = _detect(inst, args, directory)
+    if not _recognized(evidence):
+        return False
+    if args.command == 'run':
+        reports = coverage()
+        return not any(
+            reports[m.target].missing_passes for m in migrations.between(evidence.start, evidence.target)
+        )
+    return True
+
+
+def _locked(
+    session: runner.Session, args: argparse.Namespace, coverage: CoverageSource, writable: bool
+) -> Exit:
+    inst = session.installation = discover(session.installation.root)
+    directory = _outside(inst, session.probe_dir)
+    status = session.status()
+    if args.command == 'status' and (status.pending or status.committed):
+        _status(status, args.json)
+        return Exit.OK
+    recovered = None
+    if status.pending:
+        if not writable:
+            raise runner.RecoveryRequiredError('Unfinished transaction')
+        _check_write(inst)
+        recovered = session.recover(rollback=getattr(args, 'rollback', False), reporter=NullReporter())
+        inst = session.installation = discover(inst.root)
+        directory = _outside(inst, directory)
+        status = session.status()
+        if recovered and args.json and args.command == 'run':
+            print(json.dumps({'event': 'recovered', **asdict(recovered)}))
+        elif recovered and not args.json:
+            PlainReporter(sys.stdout).recovered(recovered.source, recovered.target, recovered.outcome)
+            if recovered.owed is None:
+                _print('Older journal: owed work unknown.')
+            elif args.command != 'run':
+                _show_sections(_sections(recovered.owed))
+    if args.command in ('plan', 'run') or not (recovered or status.committed):
+        evidence = _detect(inst, args, directory)
+        if not _recognized(evidence):
+            raise Failure(
+                Exit.REFUSED,
+                f'Not a recognized Hermes installation: {inst.root}',
+                *_findings(inst, evidence, args.force_older_data),
+            )
+        if args.command in ('plan', 'run'):
+            owed = recovered.owed if recovered else ()
+            return _upgrade(session, args, coverage, evidence, owed or (), writable)
     if args.command == 'status':
-        if args.json:
-            print(json.dumps(asdict(status)))
-        else:
-            _print(f'Retained baseline: {status.baseline_size} bytes, {len(status.committed)} migrations')
-            for source, target in status.committed:
-                _print(f'  {source} → {target}')
-            if status.pending:
-                _print(f'Unfinished transaction {status.pending}; run recover.')
-        return
-    if args.command == 'plan' and status.pending:
-        raise Failure(Exit.RECOVER, f'Unfinished transaction {status.pending}; run recover before planning.')
-    if args.command in ('plan', 'run'):
-        if status.pending:
-            _recover(inst, args)
-            inst = discover(inst.root)
-        _upgrade(inst, args, coverage)
-    else:
-        _maintenance(inst, args, status)
+        _status(status, args.json)
+        return Exit.OK
+    if not writable:
+        raise Failure(Exit.REFUSED, 'Installation changed during inspection; retry the command.')
+    return _maintenance(session, args, status, recovered)
+
+
+def _dispatch(args: argparse.Namespace, coverage: CoverageSource) -> Exit:
+    try:
+        versions.chain_between(RELEASES[0] if args.source is None else args.source, args.target)
+    except UpgradeError as exc:
+        raise Failure(Exit.USAGE, str(exc)) from exc
+    inst = _installation(args.home)
+    directory = _outside(inst, args.tmp_dir)
+    writable = _needs_writer(inst, args, directory, coverage)
+    with runner.session(inst, create=writable, probe_dir=directory) as session:
+        return _locked(session, args, coverage, writable)
+
+
+def _failure(exc: Exception) -> Failure:
+    if isinstance(exc, Failure):
+        return exc
+    if isinstance(exc, runner.MigrationRolledBackError):
+        return Failure(Exit.ROLLED_BACK, f'{exc}; earlier commits remain.')
+    if isinstance(exc, runner.RecoveryRequiredError):
+        return Failure(Exit.RECOVER, f'{exc}; run recover.')
+    if isinstance(exc, runner.NoBaselineError):
+        return Failure(Exit.REFUSED, 'No retained baseline; rollback is unavailable after finalize.')
+    if isinstance(exc, ChangedPathError):
+        return Failure(Exit.REFUSED, f'{exc}; --force discards later changes.')
+    if isinstance(exc, JournalCorruptError):
+        return Failure(Exit.JOURNAL, f'Unrecoverable journal: {exc}')
+    if isinstance(exc, LockHeldError):
+        return Failure(Exit.REFUSED, f'Upgrade lock held: {exc}')
+    if isinstance(exc, (PermissionError, FileNotFoundError, UpgradeError)):
+        return Failure(Exit.REFUSED, str(exc))
+    return Failure(Exit.INTERNAL, f'{type(exc).__name__}: {exc}')
 
 
 def main(argv: Sequence[str] | None = None, *, coverage: CoverageSource = registry.coverage) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     try:
-        _dispatch(_parser().parse_args(args), coverage)
-        return Exit.OK
+        return _dispatch(_parser().parse_args(args), coverage)
     except SystemExit as exc:  # argparse help/version
         return int(exc.code or 0)
     except Exception as exc:
         if '--debug' in args:
             traceback.print_exc()
-        if isinstance(exc, Failure):
-            failure = exc
-        elif isinstance(exc, JournalCorruptError):
-            failure = Failure(Exit.JOURNAL, f'Unrecoverable journal: {exc}')
-        elif isinstance(exc, LockHeldError):
-            failure = Failure(Exit.REFUSED, f'Upgrade lock held: {exc}')
-        elif isinstance(exc, (OSError, UpgradeError)):
-            failure = Failure(Exit.REFUSED, str(exc))
-        else:
-            failure = Failure(Exit.INTERNAL, f'{type(exc).__name__}: {exc}')
+        failure = _failure(exc)
         if '--json' in args:
             print(
                 json.dumps(

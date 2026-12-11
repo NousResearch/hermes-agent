@@ -145,6 +145,23 @@ def outbound_image_block_limit(many_image_safe: bool) -> int:
     return OUTBOUND_IMAGE_HARD_LIMIT if many_image_safe else OUTBOUND_IMAGE_LIMIT
 
 
+def configured_outbound_image_limit(many_image_safe: bool) -> Optional[int]:
+    """``vision.outbound_image_limit`` from config.yaml, capped at the request's block ceiling, or None.
+
+    Lets a user LOWER the ceiling, never raise it past what the provider accepts. Local vision
+    models pay for every resent screenshot in context and prefill time rather than in a provider
+    image cap, so a computer-use loop on a 128K local model runs out of context on stale frames
+    long before 20 images. Unset or 0 keeps the request-derived default. Read per request, so an
+    edit applies to the next call; a broken config never breaks eviction.
+    """
+    try:
+        from hermes_cli.config import cfg_get, load_config
+        value = int(cfg_get(load_config(), "vision", "outbound_image_limit", default=0) or 0)
+    except (OSError, RuntimeError, TypeError, ValueError):  # unreadable/invalid config, or a non-number
+        return None
+    return min(value, outbound_image_block_limit(many_image_safe)) if value > 0 else None
+
+
 def outbound_image_retire_count(
     carrier_blocks_newest_first: Sequence[int],
     reserved_blocks: int,
@@ -163,7 +180,8 @@ def outbound_image_retire_count(
     newest first; ``reserved_blocks`` counts images the pass must never rewrite (user
     uploads). The byte dimension is active only when ``carrier_bytes_newest_first`` is
     given. ``limit`` defaults to :func:`outbound_image_block_limit` of ``many_image_safe``,
-    so both passes pick the same ceiling from the same per-request classification.
+    lowered by ``vision.outbound_image_limit`` when set, so both passes pick the same ceiling
+    from the same per-request classification.
 
     The retire count must be a STEP FUNCTION of the overshoot, because the pass is recomputed
     on every request: an exact ``count - limit`` target moves the frontier on every new image,
@@ -185,7 +203,7 @@ def outbound_image_retire_count(
     cached prefix is rewritten once per quantum rather than on every new image.
     """
     if limit is None:
-        limit = outbound_image_block_limit(many_image_safe)
+        limit = configured_outbound_image_limit(many_image_safe) or outbound_image_block_limit(many_image_safe)
     total = len(carrier_blocks_newest_first)
     sizes = carrier_bytes_newest_first
     return max(

@@ -151,11 +151,13 @@ _SECRET_KEY_CORE = (
     r"access[_-]?token|refresh[_-]?token|id[_-]?token|auth[_-]?token|session[_-]?token|"
     r"api[_-]?key|private[_-]?key)"
 )
+# A quoted value runs to its OWN closing quote (the other quote and backslash escapes inside it are
+# part of the value: ``password="can't guess"``); an unterminated one is masked to the line end.
 _SECRET_ASSIGN_RE = re.compile(
     r"(?<![A-Za-z0-9_.\-])(?P<kq>[\"']?)"
     rf"(?P<key>(?:[A-Za-z0-9]+[_.\-])*{_SECRET_KEY_CORE})(?![A-Za-z0-9_])(?P=kq)"
     r"(?P<sep>[ \t]*[:=][ \t]*)"
-    r"(?:(?P<vq>[\"'])(?P<qvalue>[^\"'\r\n]*)(?P=vq)|(?P<value>[^\s,;&}\]\"']+))",
+    r"(?:(?P<vq>[\"'])(?P<qvalue>(?:\\.|(?!(?P=vq))[^\\\r\n])*)(?P=vq)|(?P<value>[\"'][^\r\n]*|[^\s,;&}\]\"']+))",
     re.IGNORECASE,
 )
 # A value that names no secret: empties, null-likes, an already-masked value, a parenthesised

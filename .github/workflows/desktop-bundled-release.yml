@@ -1089,12 +1089,16 @@ jobs:
     environment: release-signing
     cache-mode: write
     timeout-minutes: 360
+    outputs:
+      stage-artifact-id: ${{ steps.stage_artifact.outputs.artifact-id || steps.stage_artifact_retry.outputs.artifact-id }}
     strategy: &darwin-strategy
       fail-fast: false
       matrix:
         target:
           - label: darwin-arm64
-            runner: blacksmith-12vcpu-macos-15
+            # Repository variable MACOS_BUILD_RUNNER moves every darwin build leg to another
+            # runner (e.g. GitHub-hosted macos-15) while Blacksmith macOS is unhealthy.
+            runner: ${{ vars.MACOS_BUILD_RUNNER || 'blacksmith-12vcpu-macos-15' }}
     env: &darwin-env
       CHANNEL_BUILD: ${{ needs.validate.outputs.channel-build }}
       HERMES_DESKTOP_VARIANT: bundled
@@ -1333,6 +1337,10 @@ jobs:
 
       # Holds the production R2 writer: trusted release builds only, like the save.
       - name: Restore verified macOS payload signatures from R2
+        # Best effort: a miss only means re-signing. Bounded so a dead link cannot eat the
+        # job (this step took 50 min in run 48690596348 attempt 1).
+        timeout-minutes: 5
+        continue-on-error: true
         if: ${{ inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
         shell: bash
         env:
@@ -1415,6 +1423,8 @@ jobs:
           key: mac-signatures-v1-${{ matrix.target.label }}-${{ hashFiles('.cache/mac-payload-signatures/**') }}
 
       - name: Save verified macOS payload signatures to R2
+        timeout-minutes: 5
+        continue-on-error: true
         if: ${{ success() && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && (inputs.upload_release == true || inputs.release-phase == 'candidate') && inputs.disposable_run == '' && inputs.disposable_channel == '' && vars.CLOUDFLARE_R2_BUCKET != '' }}
         shell: bash
         env:
@@ -1470,29 +1480,42 @@ jobs:
           python -m scripts.releases.handoff stage --channel-request "$RUNNER_TEMP/channel-request.json" \
             --name "$TARGET" --root "$root" --include '*.dmg' --include '*.zip' --include '*.blockmap' --include 'metadata-*.json'
 
+      # The codesign checks in `record` need this Mac; the R2 upload below does not.
+      - name: Record macOS release metadata
+        if: needs.validate.outputs.channel-build == '' && !(inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.')) && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '') && (inputs.release-phase == 'candidate' || startsWith(inputs.tag, 'canary.'))
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target.label }}
+          RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+        run: |
+          root="$GITHUB_WORKSPACE/apps/desktop/release"
+          python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
+            -m scripts.bundles.release_artifacts record --platform macos --arch "${TARGET##*-}" \
+            --root "$root" --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" \
+            --out "$root/metadata-macos-${TARGET##*-}.json"
+
       - name: Stage macOS packages and feed inputs to R2
+        id: stage_direct
         # Channel dispatches stage through the pinned request step above; commit
         # claims stage on a fresh controller-only runner.
         if: needs.validate.outputs.channel-build == '' && !(inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.')) && (inputs.upload_release == true || inputs.release-phase == 'candidate' || inputs.build_commit != '')
+        # A release candidate keeps its signed packages when this Mac's network fails: they go
+        # up as an artifact and stage-darwin-arm64-release uploads them from Linux, so a rerun
+        # repeats only that job, never the build and notarization.
+        continue-on-error: ${{ inputs.release-phase == 'candidate' && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') }}
+        timeout-minutes: 10
         shell: bash
         env:
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
           TARGET: ${{ matrix.target.label }}
-          RELEASE_PHASE: ${{ inputs.release-phase }}
           RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
         # The feed input stays in the tag archive until the leg and its smoke pass.
         run: |
           root="$GITHUB_WORKSPACE/apps/desktop/release"
           args=(--include '*.dmg' --include '*.zip' --include '*.blockmap' --include '*-mac.yml')
-          if [ "$RELEASE_PHASE" = candidate ] || { [ "$HERMES_DESKTOP_VARIANT" = bundled ] && [[ "$HERMES_PAYLOAD_TAG" == canary.* ]]; }; then
-            python -m scripts.ci.python_packages ruamel.yaml==0.18.17 -- \
-              -m scripts.bundles.release_artifacts record --platform macos --arch "${TARGET##*-}" \
-              --root "$root" --tag "$HERMES_PAYLOAD_TAG" --commit "$RELEASE_COMMIT" \
-              --out "$root/metadata-macos-${TARGET##*-}.json"
-            args+=(--include 'metadata-*.json')
-          fi
+          if [ -f "$root/metadata-macos-${TARGET##*-}.json" ]; then args+=(--include 'metadata-*.json'); fi
           if [ -n "$HERMES_BUILD_COMMIT" ] && [ -z "$HERMES_PAYLOAD_TAG" ]; then
             # Commit-only mode: binaries only — no feed yml exists without a tag.
             python -m scripts.releases.handoff stage --commit-build "$HERMES_BUILD_COMMIT" \
@@ -1503,6 +1526,30 @@ jobs:
             python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
               --name "$TARGET" --root "$root" "${args[@]}"
           fi
+
+      - name: Upload macOS packages for off-runner staging
+        id: stage_artifact
+        if: steps.stage_direct.outcome == 'failure' && inputs.release-phase == 'candidate' && inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.')
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: &mac-stage-artifact
+          name: mac-stage-${{ matrix.target.label }}-${{ github.run_id }}
+          path: |
+            apps/desktop/release/*.dmg
+            apps/desktop/release/*.zip
+            apps/desktop/release/*.blockmap
+            apps/desktop/release/*-mac.yml
+            apps/desktop/release/metadata-*.json
+          if-no-files-found: error
+          compression-level: 0
+          overwrite: true
+          retention-days: 7
+
+      - name: Retry the macOS package artifact upload
+        id: stage_artifact_retry
+        if: steps.stage_artifact.outcome == 'failure'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with: *mac-stage-artifact
 
       - name: Upload commit claim artifacts for staging
         id: commit_artifact
@@ -1537,6 +1584,56 @@ jobs:
     env: *darwin-env
     steps: *darwin-steps
 
+  # Runs only when the build Mac could not stage to R2 itself: uploads the signed packages from
+  # its artifact on a Linux runner. "Re-run failed jobs" repeats this job alone.
+  stage-darwin-arm64-release:
+    name: stage darwin-arm64 packages
+    needs: [validate, build-darwin-arm64-release]
+    if: >-
+      !cancelled() && needs.build-darwin-arm64-release.result == 'success'
+      && needs.build-darwin-arm64-release.outputs.stage-artifact-id != ''
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release-signing
+    cache-mode: read
+    permissions: { contents: read }
+    timeout-minutes: 30
+    env:
+      TARGET: darwin-arm64
+      HERMES_PAYLOAD_TAG: ${{ inputs.tag }}
+      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ needs.validate.outputs.public-root }}
+    steps:
+      # The admitted commit's own handoff, exactly as the build Mac would have run it.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: ./.github/actions/setup-pm
+        with:
+          toolchain: python
+          archive-inputs: false
+          cache-python: false
+          cache-node: false
+          save-tools-cache: false
+      - name: Download the signed macOS packages
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c  # v8.0.1
+        with:
+          artifact-ids: ${{ needs.build-darwin-arm64-release.outputs.stage-artifact-id }}
+          path: staged-artifacts
+      - name: Stage macOS packages and feed inputs to R2
+        shell: bash
+        env:
+          CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+          CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+          CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          python -m scripts.releases.handoff stage --tag "${HERMES_ARCHIVE_TAG:-$HERMES_PAYLOAD_TAG}" --commit "$RELEASE_COMMIT" \
+            --name "$TARGET" --root "$GITHUB_WORKSPACE/staged-artifacts" \
+            --include '*.dmg' --include '*.zip' --include '*.blockmap' --include '*-mac.yml' --include 'metadata-*.json'
+
   stage-commit-darwin-arm64:
     name: stage darwin-arm64 commit claim
     needs: [validate, build-darwin-arm64-commit]
@@ -1563,13 +1660,13 @@ jobs:
       always() && needs.validate.outputs.darwin-arm64 == 'true'
       && (inputs.release-phase == '' || inputs.release-phase == 'candidate')
       && needs.validate.result == 'success'
-    needs: [validate, build-darwin-arm64-release, build-darwin-arm64-commit, stage-commit-darwin-arm64]
+    needs: [validate, build-darwin-arm64-release, stage-darwin-arm64-release, build-darwin-arm64-commit, stage-commit-darwin-arm64]
     runs-on: blacksmith-4vcpu-ubuntu-2404
     permissions: {}
     timeout-minutes: 5
     env:
       SELECTED_BUILD_SUCCEEDED: >-
-        ${{ (inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && needs.build-darwin-arm64-release.result == 'success' && needs.build-darwin-arm64-commit.result == 'skipped' && needs.stage-commit-darwin-arm64.result == 'skipped')
+        ${{ (inputs.build_commit == '' && inputs.channel == '' && !startsWith(inputs.tag, 'commit.') && !startsWith(inputs.tag, 'channel.') && needs.build-darwin-arm64-release.result == 'success' && needs.stage-darwin-arm64-release.result == (needs.build-darwin-arm64-release.outputs.stage-artifact-id != '' && 'success' || 'skipped') && needs.build-darwin-arm64-commit.result == 'skipped' && needs.stage-commit-darwin-arm64.result == 'skipped')
           || ((inputs.build_commit != '' || inputs.channel != '' || startsWith(inputs.tag, 'commit.') || startsWith(inputs.tag, 'channel.')) && needs.build-darwin-arm64-release.result == 'skipped' && needs.build-darwin-arm64-commit.result == 'success' && needs.stage-commit-darwin-arm64.result == ((inputs.release-phase == 'candidate' && startsWith(inputs.tag, 'commit.')) && 'success' || 'skipped')) }}
     steps: *native-build-result-steps
 

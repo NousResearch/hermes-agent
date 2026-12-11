@@ -128,6 +128,9 @@ def test_release_and_canary_tags_keep_write_mode_native_and_termux_legs(trusted_
             legs[(target, "commit")]: {"result": "skipped"},
             stagers[target]: {"result": "skipped"},
         }
+        if target == "darwin-arm64":
+            # The build Mac staged to R2 itself, so the off-runner stager was skipped.
+            gate_needs["stage-darwin-arm64-release"] = {"result": "skipped"}
         assert evaluate(jobs[gates[target]]["env"]["SELECTED_BUILD_SUCCEEDED"],
                         inputs, gate_needs, job_if=False) is True
 
@@ -695,3 +698,19 @@ def test_commit_policy_runs_bundles_and_smoke_only_and_never_touches_release_or_
     assert not any("commit_build receipt" in step.get("run", "")
                    for step in desktop["commit-builds-summary"]["steps"])
     assert desktop["stage-receipt-darwin-arm64"]["cache-mode"] == "read"
+
+
+@pytest.mark.parametrize("stager_result, selected", [("success", True), ("failure", False), ("skipped", False)])
+def test_a_mac_build_that_handed_its_packages_to_the_linux_stager_needs_that_stager(stager_result, selected):
+    jobs = _workflow("desktop-bundled-release.yml")["jobs"]
+    inputs = _candidate_dispatch("v0.33.0")
+    gate = jobs[selection_gates(jobs)["darwin-arm64"]]
+    assert "stage-darwin-arm64-release" in gate["needs"]
+    needs = {
+        **admitted(["validate"]),
+        "build-darwin-arm64-release": {"result": "success", "outputs": {"stage-artifact-id": "42"}},
+        "stage-darwin-arm64-release": {"result": stager_result},
+        "build-darwin-arm64-commit": {"result": "skipped"},
+        "stage-commit-darwin-arm64": {"result": "skipped"},
+    }
+    assert evaluate(gate["env"]["SELECTED_BUILD_SUCCEEDED"], inputs, needs, job_if=False) is selected

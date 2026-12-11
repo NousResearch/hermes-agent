@@ -93,13 +93,20 @@ def _without_images(msg: dict[str, Any], limit: int) -> Optional[dict[str, Any]]
     return None if stripped is None else _rewritten(msg, stripped)
 
 
-def strip_images_to_count_limit(api_messages: list[dict[str, Any]], limit: int) -> int:
+def strip_images_to_count_limit(
+    api_messages: list[dict[str, Any]], limit: int, boundary: Optional[dict[str, int]] = None
+) -> int:
     """Retire the oldest image-bearing rows of the per-call copy until at most ``limit`` images remain.
 
     The newest user message is reserved wherever it sits (after a tool round it precedes the
     assistant/tool rows). Returns how many images were removed; 0 when the request already fits or
     when the reserved message alone exceeds the ceiling (no retirement can help — the caller surfaces
     the rejection). Rows are replaced, never mutated, so history sharing the row dicts is untouched.
+
+    ``boundary`` is the route's retirement record (``retired`` oldest carriers out of ``seen``). While
+    history only grows the boundary never moves back, so a text-only turn followed by an image turn
+    cannot bring an older image back and rewrite the cached prefix. A shorter carrier list (history
+    was compacted) starts a fresh boundary.
     """
     from agent.image_eviction_policy import outbound_image_retire_count  # health: allow PLC0415 -- classifier imports this module
 
@@ -117,6 +124,10 @@ def strip_images_to_count_limit(api_messages: list[dict[str, Any]], limit: int) 
         and (n := _image_count(api_messages[i].get("content")))
     ]
     retire = outbound_image_retire_count([n for _, n in carriers], reserved, limit=limit, floor=0)
+    if boundary is not None:
+        if len(carriers) >= boundary.get("seen", 0):
+            retire = max(retire, min(boundary.get("retired", 0), len(carriers)))
+        boundary.update(retired=retire, seen=len(carriers))
     removed = 0
     for i, n in carriers[len(carriers) - retire:]:
         new_msg = _without_images(api_messages[i], limit)
@@ -126,31 +137,41 @@ def strip_images_to_count_limit(api_messages: list[dict[str, Any]], limit: int) 
     return removed
 
 
+def _route_boundary(agent: Any, key: Any) -> dict[str, int]:
+    return vars(agent).setdefault("_image_count_boundaries", {}).setdefault(key, {})
+
+
 def apply_learned_image_count_limit(agent: Any, api_messages: Any) -> int:
     """Send-path cap for a route that already rejected an image count this session."""
     from agent.vision_message_prep import _provider_model_key  # health: allow PLC0415 -- classifier imports this module
 
-    limit = getattr(agent, "_image_count_limits", {}).get(_provider_model_key(agent))
+    key = _provider_model_key(agent)
+    limit = getattr(agent, "_image_count_limits", {}).get(key)
     if limit is None or not isinstance(api_messages, list):
         return 0
-    return strip_images_to_count_limit(api_messages, limit)
+    return strip_images_to_count_limit(api_messages, limit, _route_boundary(agent, key))
 
 
 def learn_image_count_limit(agent: Any, api_error: Exception, api_messages: Any) -> tuple[int, int]:
     """Record the route's ceiling from a count rejection and apply it to this attempt's copy.
 
     Returns ``(removed, limit)``; nothing is recorded when nothing could be removed, so a rejection
-    the newest message causes on its own is not mistaken for a learnable ceiling.
+    the newest message causes on its own is not mistaken for a learnable ceiling. A body that states
+    no ceiling gets a guess (half of what was sent) that never goes below the newest message's own
+    images: that message is the one thing that must fit, so retiring older ones is tried first.
     """
     from agent.vision_message_prep import _provider_model_key  # health: allow PLC0415 -- classifier imports this module
 
     if not isinstance(api_messages, list):
         return 0, 0
-    sent = sum(_image_count(m.get("content")) for m in api_messages if isinstance(m, dict))
-    limit = image_count_limit_from_error(api_error) or max(1, sent // 2)
-    removed = strip_images_to_count_limit(api_messages, limit)
+    key = _provider_model_key(agent)
+    limit = image_count_limit_from_error(api_error)
+    if limit is None:
+        latest = next((m for m in reversed(api_messages) if isinstance(m, dict) and m.get("role") == "user"), {})
+        sent = sum(_image_count(m.get("content")) for m in api_messages if isinstance(m, dict))
+        limit = max(1, sent // 2, _image_count(latest.get("content")))
+    removed = strip_images_to_count_limit(api_messages, limit, _route_boundary(agent, key))
     if removed:
         limits = vars(agent).setdefault("_image_count_limits", {})  # per agent, so per session
-        key = _provider_model_key(agent)
         limits[key] = min(limit, limits.get(key, limit))
     return removed, limit

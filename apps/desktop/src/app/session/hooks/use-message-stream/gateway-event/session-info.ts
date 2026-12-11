@@ -7,7 +7,6 @@ import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
-import { activeGatewayConnectionId } from '@/store/gateway'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
@@ -43,6 +42,7 @@ import {
   noteHeldConfirmedPolicy,
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
+import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -470,11 +470,12 @@ function reconcileSessionInfoApprovalMode({
   event,
   fromActiveSource,
   isActiveEvent,
-  payload
+  payload,
+  sessionId
 }: GatewayEventContext): void {
   if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
     reconcileApprovalModeForOwner(
-      { connectionId: event.connectionId ?? activeGatewayConnectionId(), profile: event.profile },
+      sessionInfoApprovalOwner(sessionId, event.connectionId, event.profile),
       payload.approval_mode
     )
   }

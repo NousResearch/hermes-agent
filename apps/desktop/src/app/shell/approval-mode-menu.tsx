@@ -26,6 +26,7 @@ import {
   $approvalModes,
   type ApprovalMode,
   approvalModeIn,
+  approvalModeRead,
   type ApprovalOwner,
   setApprovalModeForOwner
 } from '@/store/approval-mode'
@@ -107,7 +108,10 @@ export function useApprovalModeStatusbarItem(
   // that early rejects with "Hermes gateway unavailable", leaving the chip on its optimistic
   // 'smart' default until some later session event reconciles it. Gate on the open socket and
   // re-run when it opens (or a reconnect lands), the same way useStatusSnapshot does.
-  useApprovalOwnerSync(owner, gatewayState === 'open', routeIdentity)
+  const ownerOpen = useApprovalOwnerSync(owner, gatewayState === 'open', routeIdentity)
+  // The safety indicator never shows a mode it has not read: while the owner's gateway is down, or
+  // before its first read lands, it says so instead of a cached or assumed mode.
+  const read = ownerOpen && approvalModeRead(modes, owner)
 
   if (!hasProfileTarget) {
     return {
@@ -122,6 +126,46 @@ export function useApprovalModeStatusbarItem(
     }
   }
 
+  const menu = (
+    <>
+      <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
+      {!read && (
+        <DropdownMenuLabel className="whitespace-normal font-normal text-(--ui-text-tertiary)">
+          {copy.unreadDescription}
+        </DropdownMenuLabel>
+      )}
+      <DropdownMenuSeparator />
+      <DropdownMenuRadioGroup
+        onValueChange={value => {
+          void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
+        }}
+        value={read ? mode : ''}
+      >
+        {(['manual', 'smart', 'off'] as const).map(value => (
+          <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
+            <span className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-xs text-foreground">{labels[value]}</span>
+              <span className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</span>
+            </span>
+          </DropdownMenuRadioItem>
+        ))}
+      </DropdownMenuRadioGroup>
+    </>
+  )
+
+  if (!read) {
+    return {
+      icon: <Shield className="size-3.5 opacity-40" />,
+      id: 'approval-mode',
+      label: copy.unread,
+      menuAlign: 'end',
+      menuClassName: 'w-72 p-1',
+      menuContent: menu,
+      title: copy.ariaLabel(copy.unread),
+      variant: 'menu'
+    }
+  }
+
   return {
     // `approval-mode-off` is the redesign bar's hook: its chip rule restyles every chip alike (portal-status-bar.css).
     className: mode === 'off' ? 'approval-mode-off bg-(--chrome-action-hover) text-foreground' : undefined,
@@ -130,27 +174,7 @@ export function useApprovalModeStatusbarItem(
     label: labels[mode],
     menuAlign: 'end',
     menuClassName: 'w-72 p-1',
-    menuContent: (
-      <>
-        <DropdownMenuLabel>{copy.title}</DropdownMenuLabel>
-        <DropdownMenuSeparator />
-        <DropdownMenuRadioGroup
-          onValueChange={value => {
-            void setApprovalModeForOwner(requestGateway, owner, value as ApprovalMode).catch(() => undefined)
-          }}
-          value={mode}
-        >
-          {(['manual', 'smart', 'off'] as const).map(value => (
-            <DropdownMenuRadioItem className="items-start gap-2" key={value} value={value}>
-              <span className="flex min-w-0 flex-col gap-0.5">
-                <span className="text-xs text-foreground">{labels[value]}</span>
-                <span className="text-[0.6875rem] leading-snug text-(--ui-text-tertiary)">{descriptions[value]}</span>
-              </span>
-            </DropdownMenuRadioItem>
-          ))}
-        </DropdownMenuRadioGroup>
-      </>
-    ),
+    menuContent: menu,
     title: copy.ariaLabel(labels[mode]),
     variant: 'menu'
   }

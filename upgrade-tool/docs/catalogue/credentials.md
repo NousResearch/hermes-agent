@@ -44,6 +44,10 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### dotenv-seed-profile
 
+Blocked input (A01): Do not let the header writer occupy an unresolved old pathname. Establish historical roster, inherited source and target era first. Do not skip copying in a proved old variant; owed: Resolve the profile secret source before dependent conversions; no root credentials were copied by inference.
+
+Fresh branch (FRESH.md §3, Files and directories): Freeze sibling eligibility and original root source before sanitation or skeleton changes. Create the private parent and seed only a qualifying missing named file as specified in FRESH.md §6.
+
 - Datum/scope: `profiles/<name>/.env` / root roster; update tail, **before** root sanitation. Introduced before 0.20.0; last carried 1.0.2.
 
 |First|Last|Behaviour / source|
@@ -61,6 +65,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### dotenv-normalize-lines
 
+Blocked input (A02): Keep the raw file. Run safe encoding repairs first. Exclude dependent keys from both writers and removals, including TOML activation. Stop if a joint rewrite cannot preserve them; owed: Recover the original profile environment before dependent edits.
+
 - Datum `.env`; update tail, config-pass entry; before numbered config edits. Introduced before 0.20.0; last carried 1.0.2. Not rung 13 or 49.
 
 |First|Last|Behaviour / source|
@@ -76,6 +82,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### dotenv-repair-encoding
 
+Blocked input (A02): Keep the raw file. Run safe encoding repairs first. Exclude dependent keys from both writers and removals, including TOML activation. Stop if a joint rewrite cannot preserve them; owed: Recover the original profile environment before dependent edits.
+
 - Datum `.env`; start of credential-loading surface, independent of config-pass eligibility. Introduced before 0.20.0; last carried 1.0.2.
 
 |First|Last|Behaviour / source|
@@ -88,6 +96,14 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 - Absorbs: `1.0.0__1.0.1.files.md:L109`, `0.20.0__0.20.1.files.md:L159,L183`.
 
 ### auth-normalize-envelope
+
+Blocked input (A03): Do not treat corruption as empty. Exclude all participating stores from join, winner selection and pruning until repaired. Preserve bytes independently of any diagnostic sidecar; owed: Repair the unreadable credential store before grant or pool work; preserve its original copy.
+
+Left for Hermes (A23): Leave the unowned Google Chat token at its legacy path outside auth consolidation. Only anonymous lookup finds it; named discovery uses per-user pending and token paths after explicit sign-in.
+
+Left for Hermes (A06): Keep source and Nous mirror distinct. Do not broadcast guest identity or invent a current login. On demand an eligible profile can adopt or publish to an empty mirror.
+
+Fresh branch (FRESH.md §3, Files and directories): Only a proved authenticated save with concrete provider or pool material permits creating the private parent and file. Absence alone never creates a grant or an empty legacy store.
 
 - Datum `auth.json`; open of auth store, persisted on next save. Introduced before 0.20.0; last carried 1.0.2. Before every other auth projection.
 
@@ -131,10 +147,16 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### nous-grandfather-welcome-guest
 
+Left for Hermes (H30): Keep the actual guest flag and reservation. Desktop can settle interruption only with true `welcome_claim` on a current or shared guest plus `trial_reserved()`. Do not infer this from a missing flag or write an OS record.
+
 - H owning `auth.json` plus R `shared/nous_auth.json`, Desktop **local backend** startup. 0.22.0–0.22.4 including branch order 0.22.2 then 0.22.1; dropped at 0.22.5. Coordinate with credentials, one write sequence only. (1) Require known local Desktop launch; resolve effective Nous state and actual source (launch first, root fallback; not a shared-only grant). `auth_method=='anonymous'`, `welcome_claim` key absent, including false/null **not eligible**. (2) Search launch then root DB, de-duplicated: `SELECT 1 FROM sessions s WHERE s.model=? AND EXISTS(SELECT 1 FROM messages m WHERE m.session_id=s.id) LIMIT 1`, binding `nous/welcome`; missing or unreadable DB → no. (3) Recheck identity with shared store; different guest/account wins, no write. (4) Set `welcome_claim:true` at source; publish only permitted schema-1 projection with real timestamp, not a clone of auth. Never mint a grant, fabricate history or mark machine-used outside home. Treat auth/shared locks as stopped, preserve transaction order. Unknown launch/override → owe without stamping every profile. Fixture guest plus positive conversation plus same shared identity → true at source and qualifying mirror; shared mismatch or no messages → unchanged. Neither `true` nor `false` alone proves grandfathering (new guests also carry the key).
 - Single variant: `v0.22.0:hermes_cli/welcome_trial.py:132–168`, `hermes_cli/anon_auth.py:995–1023`, `hermes_cli/auth_nous.py:435–498`; removal `git diff v0.22.4 v0.22.5 -- hermes_cli/{welcome_trial,free_tier_bootstrap}.py`. Absorbs `0.21.7__0.22.0.md:L28`, `0.22.2__0.22.1.files.md:L80`.
 
 ### pool-merge-custom-key
+
+Blocked input (C12): Translate literal known entries; freeze only the unresolved owner, including its legacy key, suppressions and candidates. Stop before a whole-map save that would erase it; owed: Withhold ambiguous pool adoption and report provider mapping unresolved; review legacy provider names and addresses.
+
+Left for Hermes (A11): Keep the old list and blanks without the applicable auth add or entry-scoped use. Only the actual unambiguous owner can bind manual rows; withhold rather than delete for shared or missing addresses.
 
 - Datum `auth.json`; on `auth add` before adding the new credential, not ordinary `load_pool`. Introduced 0.20.6; last carried 1.0.2.
 
@@ -147,6 +169,12 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 - Absorbs: `1.0.1__1.0.2.md:L270`.
 
 ### oauth-consolidate-forks
+
+Blocked input (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution; owed: Verify provider ownership before consolidating or removing borrowed credentials.
+
+Blocked input (A03): Do not treat corruption as empty. Exclude all participating stores from join, winner selection and pruning until repaired. Preserve bytes independently of any diagnostic sidecar; owed: Repair the unreadable credential store before grant or pool work; preserve its original copy.
+
+Left for Hermes (A07): Leave unproved clean signatures stale or absent. Never publish staged fingerprints or skip a grant based on them, since a cache miss forces authoritative rescan.
 
 - Datum `auth.json` and optionally `.anthropic_oauth.json` in named and root homes; each-home (skip root itself); open of single-use provider pool **before** reading pool rows. Introduced 0.21.1; last carried 1.0.2. Root and profile writes must be one transaction.
 
@@ -198,6 +226,10 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### pool-reconcile-seeds
 
+Blocked input (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution; owed: Verify provider ownership before consolidating or removing borrowed credentials.
+
+Left for Hermes (A10): Preserve source references, suppressions, unknown-backed rows and fingerprints rather than borrowed plaintext. Real sessions can rehydrate or withhold seeds; missing values do not prove opt-out.
+
 - Datum `auth.json`; open of noncustom pool; singleton then env then stale prune then priority. Introduced before 0.20.0; last carried 1.0.2. Needed iff at least one **determinate** allowed source contributes a disk-different row, duplicate of same source, or explicit deletion under singleton rules below. A missing process secret cannot be used to prove a deletion.
 
 |First|Last|Behaviour / source|
@@ -223,6 +255,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### pool-seed-custom
 
+Blocked input (C12): Translate literal known entries; freeze only the unresolved owner, including its legacy key, suppressions and candidates. Stop before a whole-map save that would erase it; owed: Withhold ambiguous pool adoption and report provider mapping unresolved; review legacy provider names and addresses.
+
 - Datum `auth.json`; open `custom:` pool, alternative to noncustom seed; introduced before 0.20.0; last carried 1.0.2. Shares source upsert/status rules of preceding routine at same target (not a second upsert implementation).
 
 |First|Last|Behaviour / source|
@@ -242,6 +276,10 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 - Absorbs: `0.22.1__0.22.3.files.md:L85`.
 
 ### pool-prune-borrowed-grants
+
+Blocked input (A09): Freeze only the affected provider across root, profile and singleton files. Do not prune or generate a clean signature. Revisit owner seeds after resolution; owed: Verify provider ownership before consolidating or removing borrowed credentials.
+
+Blocked input (A03): Do not treat corruption as empty. Exclude all participating stores from join, winner selection and pruning until repaired. Preserve bytes independently of any diagnostic sidecar; owed: Repair the unreadable credential store before grant or pool work; preserve its original copy.
 
 - Datum `auth.json`; pool open, after applicable seed(s). Introduced before 0.20.0; last carried 1.0.2. This removes obsolete *source representations*, not expired tokens.
 
@@ -274,6 +312,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### pool-bind-custom-address
 
+Left for Hermes (A11): Keep the old list and blanks without the applicable auth add or entry-scoped use. Only the actual unambiguous owner can bind manual rows; withhold rather than delete for shared or missing addresses.
+
 - Datum `auth.json`, read config; open selected custom endpoint, **after** ordinary pool reconciliation. Introduced 0.23.2; last carried 1.0.2.
 
 |First|Last|Behaviour / source|
@@ -286,6 +326,10 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### pairing-merge-directories
 
+Left for Hermes (A13): Keep both directories and active values. A valid profile open can merge direct maps again with active values winning and no marker. Reject path-like overrides under the 1.0.0 guard.
+
+Fresh branch (FRESH.md §3, Files and directories): Resolve the active side against the original layout. Create that directory with its parents on construction even without merge candidates, then merge. A missing active directory alone qualifies on this branch. Never seed grants.
+
 - Datum pairing JSON family; start of gateway/PairingStore constructor. Introduced before 0.20.0; last carried 1.0.2. No dependency on provider auth.
 
 |First|Last|Behaviour / source|
@@ -296,7 +340,7 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 |0.21.6|0.23.6|Accept UTF-8 BOM on both sides (`v0.21.6:gateway/pairing.py:259–265,292–312`).|
 |1.0.0|1.0.2|Explicit name now validated via `get_profile_dir`: invalid path-like name rejected before I/O, default canonicalized; valid existing reserved names still recognized. `v1.0.0:gateway/pairing.py:345–355`; `v1.0.0:hermes_cli/profiles.py:443–455`.|
 
-1. Resolve active via `get_hermes_dir('platforms/pairing','pairing',home=...)`: legacy with content wins even if new also has content; empty legacy stub doesn't shadow new. Alternate is opposite resolved location. Skip absent alternate or equal resolved dirs. Earlier implicit import/override under unknown launch home → owe, never guess outside profile. `F:hermes_constants.py:247–282`.
+1. Resolve active via `get_hermes_dir('platforms/pairing','pairing',home=...)`: legacy with content wins even if new also has content; empty legacy stub doesn't shadow new. Alternate is opposite resolved location. Skip only the merge for absent alternate or equal resolved directories. Earlier implicit import/override under unknown launch home → owe, never guess outside profile. `F:hermes_constants.py:247–282`.
 2. For direct regular `*.json` of alternate: load dict or `{}`, skip empty. Active basename map (missing/nonmapping/bad parse read by Hermes as `{}`); `merged=dict(alt);merged.update(active)`. Needed if merged differs. Private write only then; never remove source or deep-merge values. Do not treat denied read as safe overwrite. Directory-lock or pending code age is not a merge prerequisite. Marker: alternate contributes no absent key; no random salt/code generation or clock for this operation.
 3. Fixtures: alt `{a:1,x:{left:1}}`, active `{x:{right:2}}` → `{a:1,x:{right:2}}`; source unchanged. BOM alternate accepted from 0.21.6. Aliased dirs → no-op; explicit `../x` refused at 1.0.0. An override or import-time scope changing active side affects which conflicting value survives.
 - Absorbs: `0.20.0__0.20.1.files.md:L167`, `0.20.5__0.20.6.files.md:L54`, `0.21.2__0.21.3.md:L73`, `0.21.5__0.21.6.files.md:L70`, `0.22.0__0.22.2.md:L148`, `0.22.2__0.22.1.files.md:L58`, `0.22.1__0.22.3.files.md:L47`, `0.22.3__0.22.4.md:L201`, `0.22.4__0.22.5.md:L112`, `0.22.5__0.22.6.files.md:L57`, `0.23.6__1.0.0.files.md:L41,L49`, `1.0.1__1.0.2.md:L253`.
@@ -306,6 +350,10 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 - Sources and absorbed entries: `v2026.8.3:gateway/pairing.py:340-376`; `v2026.8.27:gateway/pairing.py:80-86,451-477`; `v0.21.6:gateway/pairing.py:252-275`; `v2026.8.3:gateway/pairing.py:340-396`; `v2026.8.27:gateway/pairing.py:80-86,396-407,451-477`; `v0.21.6:gateway/pairing.py:252-275,292-312`.
 
 ### mcp-capture-client-evidence
+
+Left for Hermes (A18): Preserve unresolved client, token, metadata, CIMD refusal and evidence. Capture before destructive handling and never fabricate or replace a binding, since an existing bad binding also suppresses capture. Actual discovery checks issuer and can demand login.
+
+Fresh branch (FRESH.md §3, Files and directories): On a proved binding save create the private parent as needed, using only existing client and issuer evidence. Do not register or mint a grant.
 
 - Datum `mcp-tokens/<safe>.client-binding.json`; start of configured OAuth provider, **before** preregistration/wipe could destroy old evidence. Introduced 1.0.1; last carried 1.0.2.
 
@@ -335,6 +383,8 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 
 ### mcp-bind-refresh-issuer
 
+Left for Hermes (A17): Preserve the original mtime of every unchanged relative-only token file through staging, no-op publication and rollback. Without absolute expiry, Hermes computes expiry from mtime plus duration. A genuine issuer stamp or strip may change mtime; never infer issuance from it.
+
 - Datum `mcp-tokens/<safe>.json`; start of OAuth surface after tokens + metadata restored, before refresh decision. Introduced 0.21.3; last carried 1.0.2.
 
 |First|Last|Behaviour / source|
@@ -344,10 +394,12 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 |1.0.1|1.0.2|Metadata provenance/re-discovery can require fresh server evidence before deciding a conflict; do not decide ownership by hostname or stale cache. `v1.0.1:tools/mcp/auth/coordinator.py:127–139,346–414`; `git show 63430f5e845 -- tools/mcp/auth`.|
 
 1. Only activated identified storage with SDK-acceptable current token, truthy refresh, effective valid metadata issuer. Normalize both issuer strings by removing trailing slashes (`or None`). Need iff current issuer known and stampable missing issuer or unequal nonempty stored issuer. No rewrite for equivalent strings. No eligible context → owed discovery if a grant awaits use. Do not infer server issuer from endpoint, ID, JWT, or metadata belonging to another resource.
-2. Missing: re-read raw object, bail for truthy old stamp even if slash-only; otherwise add only `hermes_issuer` as normalized current string. Different: re-read, remove `refresh_token` **and** `hermes_issuer`; preserve access/expiry/unknown keys. Never refresh to check. Completion matching issuer or missing refresh after conflict; authentic stamped token suggests ≥0.21.3. No timestamp or expiry rewrite; private write, skip refresh fence (no POST).
+2. Missing: re-read raw object, bail for truthy old stamp even if slash-only; otherwise add only `hermes_issuer` as normalized current string. Different: re-read, remove `refresh_token` **and** `hermes_issuer`; preserve access/expiry/unknown keys. Never refresh to check. Completion matching issuer or missing refresh after conflict; authentic stamped token suggests ≥0.21.3. Do not edit timestamp or expiry fields. Preserve original file mtime on unchanged images, including restore, but use genuine writer timing on a real rewrite; private write, skip refresh fence (no POST).
 3. Fixtures: `{access_token:PLACEHOLDER,refresh_token:PLACEHOLDER}` + verified issuer `https://a.invalid/s/` → add `hermes_issuer:https://a.invalid/s`. Verified different issuer → remove only both keys above; path/case differences count, a trailing slash alone doesn't. Unverified conflict under new evidence rule → owe. Absorbs: `0.21.2__0.21.3.md:L52–59`, `1.0.1__1.0.2.md:L289,L320`.
 
 ### vault-file-key-mode
+
+Left for Hermes (A20): Preserve file key, ciphertext and reference. The reader prefers the file and may repoint a moved keychain vault only after successful adoption.
 - datum / scope: `vault/vault.key` / each-home; POSIX permission bits of the existing key only.
 - trigger: use of existing encrypted vault that reaches the file-key reader; not mere existence of the home. Introduced: 0.21.2. Last carried: 1.0.2.
 - needed: known eligible file-key access, existing readable regular key and effective mode differs from 0600; never create a vault just to exercise the reader. A broken link/unreadable file or unknown target mode is not authorization to create a key. On a non-POSIX installation whose effective mode semantics are not established report, do not project Linux bits.
@@ -366,16 +418,18 @@ There is **no positive pre-floor discriminator** for these unversioned/independe
 - fixtures: existing 0644 readable key → same bytes, 0600; already 0600 unchanged; absent file plus keyref → no file created. Old unreadable file: don't apply a later reader's chmod ordering. New readable file plus keyref: unchanged keyref. Membership follows the two spans above. Engine gap: need overlay stat/chmod that preserves file/link identity and journals metadata (DESIGN §5 HomeView has no chmod).
 
 ### proxy-directory-mode
-- datum / scope: `proxy/` directory metadata / each-home; trigger: existing Iron Proxy data opened via the state-directory helper (including reading existing mappings); not a status-only probe. Introduced: before 0.20.0. Last carried: 1.0.2.
-- needed: extant eligible proxy directory on a target with POSIX mode semantics and actual mode other than 0700. Completion marker: directory mode 0700; neither its existence nor the mode dates the installation.
+
+Fresh branch (FRESH.md §3, Files and directories): Create the private directory on actual state-helper access, not on a status probe or merely because it is absent.
+- datum / scope: `proxy/` directory metadata / each-home; trigger: Iron Proxy state opened via the state-directory helper (including reading existing mappings); not a status-only probe. Introduced: before 0.20.0. Last carried: 1.0.2.
+- needed: missing directory on eligible helper access, or an extant eligible proxy directory on a target with POSIX mode semantics and actual mode other than 0700. Completion marker: directory mode 0700; neither its existence nor the mode dates the installation.
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
 |0.20.0|1.0.2|Best-effort chmod 0700 on the actual directory; the read-only path resolver does not tighten. No recursive chmod.|`v2026.8.3:agent/proxy_sources/iron_proxy.py:365–395,1423–1426`; `v1.0.2` same `:149–160,526–528`|
 
-1. Enumerate existing H `proxy/` without reading secret values. Where used and target policy/physical target are established, compare original directory mode. Preserve every child and the directory identity; do not generate CA, create a missing directory, edit the mapping or start the proxy.
-2. Apply only the directory-mode effect through transaction metadata support. Unsupported or unauthorized chmod is tolerated by the real helper; report unresolved protection without marking it complete.
-- order: before proxy mapping access; independent of .env normalization. Stopped-means-stale: none. Never-guess: if mode/link/OS semantics cannot be represented, leave/report. Non-determinism: none. Markers: no release marker. Absorbs: no directly named spec entry found. Verified: `git grep -nF 'd.chmod(0o700)' TAG -- agent/proxy_sources/iron_proxy.py` across the chain; pre-floor `v2026.7.30:agent/proxy_sources/iron_proxy.py:377–389`. Fixtures: existing 0755 proxy directory containing untouched mapping → 0700, identical content; 0700 → no-op; absent → do not create. Membership: 0.20.0 in all 32 target cells. Same engine metadata gap as the vault entry.
+1. Enumerate existing H `proxy/` without reading secret values. Where used and target policy/physical target are established, compare original directory mode. Preserve every child and the directory identity; do not generate CA, edit the mapping or start the proxy.
+2. Apply the eligible directory creation or mode effect through transaction metadata support. Unsupported or unauthorized chmod is tolerated by the real helper; report unresolved protection without marking it complete.
+- order: before proxy mapping access; independent of .env normalization. Stopped-means-stale: none. Never-guess: if mode/link/OS semantics cannot be represented, leave/report. Non-determinism: none. Markers: no release marker. Absorbs: no directly named spec entry found. Verified: `git grep -nF 'd.chmod(0o700)' TAG -- agent/proxy_sources/iron_proxy.py` across the chain; pre-floor `v2026.7.30:agent/proxy_sources/iron_proxy.py:377–389`. Fixtures: existing 0755 proxy directory containing untouched mapping → 0700, identical content; 0700 → no-op; absent on helper access → create private directory; absent on probe → no change. Membership: 0.20.0 in all 32 target cells. Same engine metadata gap as the vault entry.
 
 ## 4. Order within the area
 

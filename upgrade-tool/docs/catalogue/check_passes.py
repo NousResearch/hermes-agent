@@ -37,6 +37,10 @@ def membership(directory, problems):
 def parse(text, problems):
     defs = re.findall(rf'(?m)^### Pass `({ID})`$', text)
     if len(set(defs)) != len(defs): problems.append('duplicate pass definition')
+    for name, body in re.findall(rf'(?ms)^### Pass `({ID})`\n(.*?)(?=^##|\Z)', text):
+        if (not re.match(r'Datum: (fixed|family|tree) \S[^\n]*\n', body)
+                or len(re.findall(r'(?m)^Datum:', body)) != 1):
+            problems.append(f'{name}: expected exactly one datum directly below the heading')
     seq = defaultdict(dict); orders = {}; seen = set(); pending = None
     for n, line in enumerate(text.splitlines(), 1):
         if pending is None:

@@ -25,6 +25,8 @@ def test_sequences() -> None:
         for name, slots in passes.items():
             assert slots and len(set(slots)) == len(slots)
             assert plan.PASSES[name].scope in ('each-home', 'root')
+            assert plan.PASSES[name].datum_kind in ('fixed', 'family', 'tree')
+            assert plan.PASSES[name].datum
             for slot in slots:
                 assert owners.setdefault(slot.routine, name) == name
                 assert RELEASES.index(slot.since) <= RELEASES.index(target)

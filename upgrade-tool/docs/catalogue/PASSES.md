@@ -2,13 +2,16 @@
 
 ## 1. Pass list
 
-Normative input: the ten **current** catalogue membership tables (§5), not historical ORDER.md IDs. Slot presence describes TO code, not permission to run it. Test each real datum/member against its own later-level evidence, then each slot against its own predicate. A missing optional store is not a request to create it. A pass has one overlay owner and publishes at most one final image per changed datum; internal SQLite commits/savepoints and intermediate logical text saves are not commits to the live installation. See DESIGN.md §1 rule 6, §5 rules 8–9 and `engine/api.py:189–211,237–267`. Keep parsed target content and significant key order; preserve user layout where possible. Apply file modes to staged **inodes**, never to live originals.
+Normative input: the ten **current** catalogue membership tables (§5), not historical ORDER.md IDs. Slot presence describes TO code, not permission to run it. Test each real datum/member against its own later-level evidence, then each slot against its own predicate. A missing datum is required if the target creates it during update, boot, surface startup or a supported dependent open. Apply FRESH.md §§1–3. Absence alone does not enable a feature or imply a user action. A pass has one overlay owner and publishes at most one final image per changed datum; internal SQLite commits/savepoints and intermediate logical text saves are not commits to the live installation. See DESIGN.md §1 rule 6, §5 rules 8–9 and `engine/api.py:189–211,237–267`. Keep parsed target content and significant key order; use the tagged writer in WRITERS.md even when it discards user layout. Apply file modes to staged **inodes**, never to live originals.
 
-Read this list together with the linked §3 entries: their variant-specific inputs, outputs, guards, external input policy and completion tests are part of each pass contract. For a single slot retain its original file/row plus that variant’s working state. For a group retain all first-add flags, original stamp and current staged rows until the entire group finishes. Ordinary passes finish when the single tagged traversal/initializer returns and its eligible output predicates hold. No commit for an unchanged image. For families, finish **each eligible member**, not just the first; missing evidence is owed, not successful conversion. Mode, clock/zone, randomness, cwd, machine, environment, client and actor values come only from the variant’s explicit data/evidence policy, never from the machine running this tool. No network, servers, keychains, peers, notifier/worker claims or model calls. Multiple files participate only if each path and level can be admitted to the same engine transaction: preflight all, stage all, verify all, commit or recover as one migration. Otherwise leave all dependent writes owed. No path outside the installation may be staged.
+Read this list together with the linked §3 entries: their variant-specific inputs, outputs, guards, external input policy and completion tests are part of each pass contract. For a single slot retain its original file/row plus that variant’s working state. For a group retain all first-add flags, original stamp and current staged rows until the entire group finishes. Ordinary passes finish when the single tagged traversal/initializer returns and its eligible output predicates hold. No commit for an unchanged image. For families, finish **each eligible member**, not just the first; missing evidence is owed, not successful conversion. Mode, clock/zone, randomness, cwd, machine, environment, client and actor values come only from the variant’s explicit data/evidence policy, never from the machine running this tool. No network, servers, keychains, peers, notifier/worker claims or model calls. Multiple files participate only if each path and level can be admitted to the same engine transaction: preflight all, stage all, verify all, commit or recover as one migration. Otherwise leave all dependent writes owed. No path outside the installation may be staged. Enumerate missing eligible destinations as well as existing files. Complete each required empty initializer, including parents, persistent headers, modes, seed rows and settlement; a touched path is not a completed store. Freeze the original live roster, identity, modes and legacy evidence before staging parents or markers. Apply FRESH.md §6 independently in each admitted home.
+
+The `Datum:` line identifies a fixed home-relative path, a family enumeration rule or a tree directory. Family and tree bindings enumerate independently level-checked members. For a fixed primary with companion writes, check all participant levels before applying the pass.
 
 Source notation below: anchor rows identify a real matching tagged symbol, not proof it is safe to invoke an entire service. “Not carried” at the floor means no matching routine **in the floor code** when known; otherwise use UNKNOWN. The golden recipes in §5 are separate from implementation witnesses.
 
 ### Pass `left-core`
+Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
 **Trigger:** source-build/update; eligible startup retry. Read original per-profile plugin inventory, .env, auth, cron/provider selections before marking anything installed. Both slots share one raw config image.
 
@@ -17,6 +20,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/left_core_migration.py:42` (`_read_config`); `v1.0.2:hermes_cli/left_core_migration/migrate.py:211` (`_record_migration`).
 
 ### Pass `plugin-receipts`
+Datum: fixed plugins/.install-metadata.json
 **each-home** · json document · plugins/.install-metadata.json  
 **Trigger:** catalog lookup. 
 
@@ -25,6 +29,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/plugins_cmd_git.py:37` (`_read_install_metadata`); `v1.0.2:hermes_cli/plugins_cmd_git.py:38` (`_read_install_metadata`).
 
 ### Pass `skills-stock`
+Datum: fixed skills/.bundled_manifest
 **each-home** · file tree · skills/.bundled_manifest  
 **Trigger:** update bundled sync. Read proven release stock names; absent stock is not an empty set.
 
@@ -33,6 +38,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:tools/skills_sync.py:113` (`_read_manifest`); `v0.22.0:tools/skills_sync.py:113` (`_read_manifest`); `v1.0.2:tools/skills_sync.py:116` (`_read_manifest`).
 
 ### Pass `seed-profile-env`
+Datum: family profiles/<valid-name>/.env; enumerate real direct profile dirs per TO regex, exclude default. Key relative path.
 **root** · file tree · FAMILY profiles/<valid-name>/.env; enumerate real direct profile dirs per TO regex, exclude default. Key relative path.  
 **Trigger:** update sibling sweep. Read root .env BEFORE its sanitizer. Write only qualifying missing sibling files; no ambient secrets.
 
@@ -41,22 +47,25 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/profiles.py:1229` (`backfill_profile_envs`); `v0.22.0:hermes_cli/profiles.py:1563` (`backfill_profile_envs`); `v1.0.2:hermes_cli/profiles.py:1489` (`backfill_profile_envs`).
 
 ### Pass `config-backups`
+Datum: family config.yaml legacy backup siblings and backups/config/ as selected by config-backups-relocate; key relative file path.
 **each-home** · file tree · FAMILY config.yaml legacy backup siblings and backups/config/ as selected by config-backups-relocate; key relative file path.  
-**Trigger:** backup encountered on effective load/save. Read nonempty config, compare same reason and mode; move and secure only tagged families.
+**Trigger:** backup encountered on effective load/save. Read nonempty config, ensure the parent, move and secure only tagged families, then compare the same reason before copying. Include good loads from 0.21.3 (FRESH.md §3, Backups).
 
 **Operations / exact per-variant input, side effects and termination:** [config-backups-relocate](config.md#config-backups-relocate), [config-backups-permissions](config.md#config-backups-permissions).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/config_backups.py:45` (`backup_config`); `v1.0.2:hermes_cli/config_backups.py:46` (`backup_config`).
 
 ### Pass `config-migration`
+Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
-**Trigger:** update config tail / boot config migration. Original stamp, explicit keys, merged view, raw YAML, deferred successful effects, failure prefix. Stage .env (sanitizer, 13,49; 52 only reads it), roster SOUL files (41), split-use evidence/notices and browser binding (first stamp,52,55); read plugin inventory, provider secrets and managed policy. Never use another home’s config to decide eligibility. See config §3 for exact ancillary paths and guards.
+**Trigger:** update config tail / boot config migration. Original stamp, explicit keys, merged view, raw YAML, deferred successful effects, failure prefix. Stage .env (sanitizer, 13,49; 52 only reads it), roster SOUL files (41), split-use evidence/notices and browser binding (first stamp,52,55); read plugin inventory, provider secrets and managed policy. Never use another home’s config to decide eligibility. See config §3 for exact ancillary paths and guards. Include actual first writers and independent enabled OTLP saves. Re-evaluate each writer against staged YAML. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [config-first-stamp](config.md#config-first-stamp), [dotenv-normalize-lines](credentials.md#dotenv-normalize-lines), [config-rung-12](config.md#config-rung-12), [config-rung-13](config.md#config-rung-13), [config-rung-14](config.md#config-rung-14), [config-rung-15](config.md#config-rung-15), [config-rung-16](config.md#config-rung-16), [config-rung-17](config.md#config-rung-17), [config-rung-21](config.md#config-rung-21), [config-rung-23](config.md#config-rung-23), [config-rung-25](config.md#config-rung-25), [config-rung-29](config.md#config-rung-29), [config-rung-31](config.md#config-rung-31), [config-rung-32](config.md#config-rung-32), [config-rung-33](config.md#config-rung-33), [config-rung-34](config.md#config-rung-34), [config-rung-35](config.md#config-rung-35), [config-rung-36](config.md#config-rung-36), [config-rung-37](config.md#config-rung-37), [config-rung-38](config.md#config-rung-38), [config-rung-39](config.md#config-rung-39), [config-rung-40](config.md#config-rung-40), [config-rung-41](config.md#config-rung-41), [config-rung-42](config.md#config-rung-42), [config-rung-43](config.md#config-rung-43), [config-rung-44](config.md#config-rung-44), [config-rung-45](config.md#config-rung-45), [config-rung-46](config.md#config-rung-46), [config-rung-47](config.md#config-rung-47), [config-rung-48](config.md#config-rung-48), [config-rung-49](config.md#config-rung-49), [config-rung-50](config.md#config-rung-50), [config-rung-51](config.md#config-rung-51), [config-rung-52](config.md#config-rung-52), [config-rung-53](config.md#config-rung-53), [config-rung-54](config.md#config-rung-54), [config-rung-55](config.md#config-rung-55), [config-rung-56](config.md#config-rung-56), [config-rung-57](config.md#config-rung-57), [config-mcp-disable-suspicious](config.md#config-mcp-disable-suspicious), [config-stamp-advance](config.md#config-stamp-advance), [config-turns-canonicalize](config.md#config-turns-canonicalize), [config-model-canonicalize](config.md#config-model-canonicalize).
 
 **Anchor witnesses:** `v2026.8.3:hermes_cli/config.py:2150` (`migrate_config`); `v0.22.0:hermes_cli/config.py:1289` (`migrate_config`); `v1.0.2:hermes_cli/config.py:1160` (`migrate_config`).
 
 ### Pass `protected-model`
+Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
 **Trigger:** update snapshot restore. Read only attributable pre-update snapshot, after all config passes; never select newest arbitrary backup.
 
@@ -65,6 +74,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/backup.py:2005` (`restore_config_model_settings_if_rewritten`); `v1.0.2:hermes_cli/backup.py:1706` (`restore_config_model_settings_if_rewritten`).
 
 ### Pass `plugin-defaults`
+Datum: fixed config.yaml
 **each-home** · yaml document · config.yaml  
 **Trigger:** update tail/boot. 
 
@@ -73,6 +83,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:hermes_cli/default_plugins.py:103` (`default_entries`).
 
 ### Pass `multiplex-summary`
+Datum: fixed .multiplex_opt_out_rewritten
 **root** · file tree · .multiplex_opt_out_rewritten  
 **Trigger:** update summary. 
 
@@ -81,6 +92,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/gateway_multiplex_mode.py:208` (`consume_rewritten_notice`); `v1.0.2:hermes_cli/gateway_multiplex_mode.py:233` (`consume_rewritten_notice`).
 
 ### Pass `relay-exporters`
+Datum: fixed relay-plugins.toml
 **each-home** · file tree · relay-plugins.toml  
 **Trigger:** post-update. Read and comment .env only after validating staged TOML; absent compatible validator leave both and owe.
 
@@ -89,6 +101,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/relay_plugin_migrate.py:152` (`migrate_profile_relay_env`); `v1.0.2:hermes_cli/relay_plugin_migrate.py:147` (`migrate_profile_relay_env`).
 
 ### Pass `dotenv-start`
+Datum: fixed .env
 **each-home** · dotenv lines · .env  
 **Trigger:** credential startup. 
 
@@ -97,14 +110,16 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/env_loader.py:355` (`_sanitize_env_file_if_needed`); `v0.22.0:hermes_cli/env_loader.py:384` (`_sanitize_env_file_if_needed`); `v1.0.2:hermes_cli/env_loader.py:800` (`_sanitize_env_file_if_needed`).
 
 ### Pass `stock-persona`
+Datum: fixed SOUL.md
 **each-home** · file tree · SOUL.md  
-**Trigger:** ensure home. 
+**Trigger:** ensure home. Seed missing SOUL.md as well as replacing known stock. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [soul-replace-stock](home-layout.md#soul-replace-stock).
 
 **Anchor witnesses:** `v2026.8.3:hermes_cli/config.py:840` (`_ensure_default_soul_md`); `v0.22.0:hermes_cli/config.py:526` (`_ensure_default_soul_md`); `v1.0.2:hermes_cli/config.py:511` (`_ensure_default_soul_md`).
 
 ### Pass `skill-sync`
+Datum: fixed skills/.sync_state
 **each-home** · json document · skills/.sync_state  
 **Trigger:** local sync state read. Read old skills/.sync_manifest; destination wins.
 
@@ -113,14 +128,16 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:tools/skills_sync_client.py:954` (`read_sync_state`); `v0.22.0`: not carried; `v1.0.2`: not carried.
 
 ### Pass `checkpoint-open`
+Datum: tree checkpoints
 **each-home** · file tree · checkpoints/  
-**Trigger:** checkpoint manager open. 
+**Trigger:** checkpoint manager open. Inspect and archive original children before creating any eligible store parents. Do not close an unresolved archive gate. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [checkpoints-archive-legacy](home-layout.md#checkpoints-archive-legacy), [checkpoints-refresh-excludes](home-layout.md#checkpoints-refresh-excludes).
 
 **Anchor witnesses:** `v2026.8.3:tools/checkpoint_manager.py:373` (`_migrate_legacy_store`); `v0.22.0:tools/checkpoint_manager.py:461` (`_migrate_legacy_store`); `v1.0.2`: no verified floor entry (not evidence it existed).
 
 ### Pass `container-intent`
+Datum: fixed gateway_state.json
 **root** · json document · gateway_state.json  
 **Trigger:** supervised container boot. 
 
@@ -129,6 +146,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/container_boot.py:214` (`_maybe_migrate_legacy_gateway_run_state`); `v0.22.0:hermes_cli/container_boot.py:157` (`_maybe_migrate_legacy_gateway_run_state`); `v1.0.2:hermes_cli/container_boot.py:175` (`_maybe_migrate_legacy_gateway_run_state`).
 
 ### Pass `gateway-intent`
+Datum: fixed gateway_state.json
 **each-home** · json document · gateway_state.json  
 **Trigger:** gateway start, selected slot. 
 
@@ -137,6 +155,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/container_boot.py:374` (`_read_desired_state`); `v0.22.0`: not carried; `v1.0.2:hermes_cli/container_boot.py:305` (`_read_desired_state`).
 
 ### Pass `multiplex-default`
+Datum: fixed config.yaml
 **root** · yaml document · config.yaml  
 **Trigger:** gateway multiplex selection. 
 
@@ -145,6 +164,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/gateway_multiplex_mode.py:124` (`implicit_multiplex_blocker`); `v1.0.2:hermes_cli/gateway_multiplex_mode.py:147` (`implicit_multiplex_blocker`).
 
 ### Pass `auth-open`
+Datum: fixed auth.json
 **each-home** · json document · auth.json  
 **Trigger:** auth load/mutation. 
 
@@ -153,6 +173,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/auth.py:1172` (`_load_auth_store`); `v0.22.0:hermes_cli/auth.py:739` (`_load_auth_store`); `v1.0.2:hermes_cli/auth.py:720` (`_load_auth_store`).
 
 ### Pass `custom-pool-key`
+Datum: fixed auth.json
 **each-home** · json document · auth.json  
 **Trigger:** bound custom credential access. Read selected provider/address after config rungs.
 
@@ -161,6 +182,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/auth_commands.py:94` (`_migrate_legacy_custom_pool_key`); `v1.0.2:hermes_cli/auth_commands.py:144` (`_migrate_legacy_custom_pool_key`).
 
 ### Pass `pool-open`
+Datum: family auth.json#<provider>; enumerate existing provider pools and proven seed source providers, preserve ownership.
 **root** · json document · FAMILY auth.json#<provider>; enumerate existing provider pools and proven seed source providers, preserve ownership.  
 **Trigger:** credential_pool.load_pool(provider). Original raw owner rows, disk ids and token types; recompute root singleton seed view after cross-profile single-use OAuth consolidation. Do not copy root fallback into a profile. Read config, root/sibling auth files and known file-backed seed sources; stage all changed grant owners together.
 
@@ -169,6 +191,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:agent/credential_pool.py:2960` (`load_pool`); `v0.22.0:agent/credential_pool.py:3064` (`load_pool`); `v1.0.2:agent/credential_pool.py:2778` (`load_pool`).
 
 ### Pass `custom-address`
+Datum: fixed auth.json
 **each-home** · json document · auth.json  
 **Trigger:** bound endpoint access. 
 
@@ -177,14 +200,16 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:agent/custom_entry_pool.py:42` (`entry_scoped_pool`).
 
 ### Pass `pairing-open`
+Datum: family pairing/ and platforms/pairing/; direct regular JSON children keyed by basename.
 **each-home** · file tree · pairing/ and platforms/pairing/; direct regular JSON children keyed by basename  
-**Trigger:** gateway pairing store. 
+**Trigger:** gateway pairing store. Create the resolved active directory before merging, even without candidates. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [pairing-merge-directories](credentials.md#pairing-merge-directories).
 
 **Anchor witnesses:** `v2026.8.3:gateway/pairing.py:366` (`_migrate_split_pairing_dirs`); `v0.22.0:gateway/pairing.py:292` (`_migrate_split_pairing_dirs`); `v1.0.2:gateway/pairing.py:293` (`_migrate_split_pairing_dirs`).
 
 ### Pass `capture-client-evidence-open`
+Datum: family mcp-tokens/<safe>.client-binding.json; enumerate actual enabled configured server and matching cache; key relative path.
 **each-home** · json document · FAMILY mcp-tokens/<safe>.client-binding.json; enumerate actual enabled configured server and matching cache; key relative path.  
 **Trigger:** MCP OAuth cache access. Read original registration/token/issuer evidence for this configured server only; do not register or refresh.
 
@@ -193,6 +218,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:tools/mcp/auth/storage.py:493` (`HermesTokenStorage.record_configured_client_evidence`).
 
 ### Pass `normalize-client-method-open`
+Datum: family mcp-tokens/<safe>.client.json; enumerate actual enabled configured server and matching cache; key relative path.
 **each-home** · json document · FAMILY mcp-tokens/<safe>.client.json; enumerate actual enabled configured server and matching cache; key relative path.  
 **Trigger:** MCP OAuth cache access. Read original registration/token/issuer evidence for this configured server only; do not register or refresh.
 
@@ -201,6 +227,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:tools/mcp_oauth.py:517` (`HermesTokenStorage.get_client_info`); `v0.22.0:tools/mcp_oauth.py:548` (`HermesTokenStorage.get_client_info`); `v1.0.2:tools/mcp/auth/storage.py:254` (`HermesTokenStorage`).
 
 ### Pass `bind-refresh-issuer-open`
+Datum: family mcp-tokens/<safe>.json; enumerate actual enabled configured server and matching cache; key relative path.
 **each-home** · json document · FAMILY mcp-tokens/<safe>.json; enumerate actual enabled configured server and matching cache; key relative path.  
 **Trigger:** MCP OAuth cache access. Read original registration/token/issuer evidence for this configured server only; do not register or refresh.
 
@@ -209,6 +236,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:tools/mcp_oauth.py:376` (`_read_json`); `v0.22.0:tools/mcp_oauth_provider.py:400` (`HermesProviderMixin._initialize`); `v1.0.2:tools/mcp/auth/coordinator.py:127` (`_metadata_issuer`).
 
 ### Pass `vault-key`
+Datum: fixed vault/vault.key
 **each-home** · file tree · vault/vault.key  
 **Trigger:** existing encrypted vault key read. 
 
@@ -217,6 +245,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:agent/vault_store.py:247` (`VaultStore._fernet`); `v1.0.2:agent/vault_store.py:305` (`VaultStore._fernet`).
 
 ### Pass `proxy-mode`
+Datum: fixed proxy
 **each-home** · file tree · proxy/  
 **Trigger:** proxy state-directory access. 
 
@@ -225,54 +254,61 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:agent/proxy_sources/iron_proxy.py:365` (`_proxy_state_dir_ro`); `v0.22.0:agent/proxy_sources/iron_proxy.py:149` (`_proxy_state_dir_ro`); `v1.0.2:agent/proxy_sources/iron_proxy.py:149` (`_proxy_state_dir_ro`).
 
 ### Pass `state-open`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** writable SessionDB/conversation store open. Original schema/version, observed header, capability, column inventory, fresh branch, FTS stale/high-water and unique-index collision. Read configured journal mode and provable installation filesystem policy. Keep one staged main and its private sidecars. UID and refusal scans drain candidates per their cursor/done protocol; no speculative resets.
+**Trigger:** writable SessionDB/conversation store open. Original schema/version, observed header, capability, column inventory, fresh branch, FTS stale/high-water and unique-index collision. Read configured journal mode and provable installation filesystem policy. Keep one staged main and its private sidecars. UID and refusal scans drain candidates per their cursor/done protocol; no speculative resets. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row. Include the schema reference cache on a miss from 0.20.1. Complete fresh seeds and reopen for empty FTS settlement as needed. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [state-file-mode](state-schema.md#state-file-mode), [state-journal-mode](state-schema.md#state-journal-mode), [state-declared-schema](state-schema.md#state-declared-schema), [fts-retire-cjk](state-fts.md#fts-retire-cjk), [routing-heal-primary-key](gateway.md#routing-heal-primary-key), [state-usage-primary-key](state-schema.md#state-usage-primary-key), [sessions-reset-delegate-heal](state-backfills.md#sessions-reset-delegate-heal), [messages-null-active](state-backfills.md#messages-null-active), [fts-reconcile-search-schema](state-fts.md#fts-reconcile-search-schema), [state-fresh-version](state-schema.md#state-fresh-version), [state-rung-33](state-schema.md#state-rung-33), [state-rung-34](state-schema.md#state-rung-34), [state-rung-35](state-schema.md#state-rung-35), [messages-uid-backfill](state-backfills.md#messages-uid-backfill), [state-rung-30](state-schema.md#state-rung-30), [state-version-advance](state-schema.md#state-version-advance), [state-title-unique](state-schema.md#state-title-unique), [sessions-duplicate-titles](state-backfills.md#sessions-duplicate-titles), [fts-bound-tool-output](state-fts.md#fts-bound-tool-output), [fts-align-word-source](state-fts.md#fts-align-word-source), [fts-reconcile-cjk](state-fts.md#fts-reconcile-cjk), [fts-narrow-update-triggers](state-fts.md#fts-narrow-update-triggers), [fts-stamp-layout](state-fts.md#fts-stamp-layout), [messages-refusal-tail](state-backfills.md#messages-refusal-tail), [state-file-generation](state-schema.md#state-file-generation), [fts-finish-rebuild](state-fts.md#fts-finish-rebuild), [fts-finish-cjk-rebuild](state-fts.md#fts-finish-cjk-rebuild).
 
 **Anchor witnesses:** `v2026.8.3:hermes_state.py:1791` (`SessionDB`); `v0.22.0:hermes_state.py:460` (`SessionDB`); `v1.0.2:persistence/sqlite/_holder.py:246` (`StoreHolder`).
 
 ### Pass `board-open`
-**root** · sqlite connection · FAMILY existing kanban.db or kanban/boards/<actual-slug>/kanban.db; key = relative database path, not untrusted CLI overrides.  
-**Trigger:** Kanban owner/dashboard board open. Capture exactly which columns were added on this connection before filling them. Never fill merely because destination is NULL.
+Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
+**root** · sqlite connection · FAMILY existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
+**Trigger:** Kanban owner/dashboard board open. Capture exactly which columns were added on this connection before filling them. Never fill merely because destination is NULL. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row.
 
 **Operations / exact per-variant input, side effects and termination:** [kanban-declared-schema](kanban.md#kanban-declared-schema), [kanban-copy-failure-count](kanban.md#kanban-copy-failure-count), [kanban-copy-failure-error](kanban.md#kanban-copy-failure-error), [kanban-scheduled-deadlines](kanban.md#kanban-scheduled-deadlines), [kanban-notify-delivery-mode](kanban.md#kanban-notify-delivery-mode), [kanban-synthesize-running-run](kanban.md#kanban-synthesize-running-run), [kanban-event-kind-rename](kanban.md#kanban-event-kind-rename), [kanban-rebuild-drifted-ids](kanban.md#kanban-rebuild-drifted-ids), [kanban-non-heartbeat-index](kanban.md#kanban-non-heartbeat-index).
 
 **Anchor witnesses:** `v2026.8.3:hermes_cli/kanban_db.py:2149` (`connect`); `v0.22.0:hermes_cli/kanban_db_connect.py:716` (`connect`); `v1.0.2:hermes_cli/kanban_db_connect.py:737` (`connect`).
 
 ### Pass `projects-open`
+Datum: fixed projects.db
 **each-home** · sqlite connection · projects.db  
-**Trigger:** projects registry open. 
+**Trigger:** projects registry open. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row.
 
 **Operations / exact per-variant input, side effects and termination:** [projects-declared-schema](kanban.md#projects-declared-schema).
 
 **Anchor witnesses:** `v2026.8.3:hermes_cli/projects_db.py:155` (`connect`); `v0.22.0:hermes_cli/projects_db.py:114` (`connect`); `v1.0.2:hermes_cli/projects_db.py:114` (`connect`).
 
 ### Pass `executions-open`
+Datum: fixed cron/executions.db
 **each-home** · sqlite connection · cron/executions.db  
-**Trigger:** execution ledger / incidents opens. Retain table SQL and PRAGMA columns. Incidents initializer on same file is independent; do not create unused feature.
+**Trigger:** execution ledger / incidents opens. Retain table SQL and PRAGMA columns. Incidents initializer on same file is independent; do not create unused feature. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row.
 
 **Operations / exact per-variant input, side effects and termination:** [executions-declared-schema](cron.md#executions-declared-schema), [executions-widen-status](cron.md#executions-widen-status), [executions-handoff-columns](cron.md#executions-handoff-columns), [executions-delivery-outcome](cron.md#executions-delivery-outcome), [executions-occurrence-column](cron.md#executions-occurrence-column), [executions-progress-column](cron.md#executions-progress-column).
 
 **Anchor witnesses:** `v2026.8.3:cron/executions.py:32` (`_initialize_schema`); `v0.22.0:cron/executions.py:56` (`_initialize_schema`); `v1.0.2:cron/executions.py:69` (`_initialize_schema`).
 
 ### Pass `deliveries-open`
+Datum: fixed cron/deliveries.db
 **each-home** · sqlite connection · cron/deliveries.db  
-**Trigger:** delivery queue open. 
+**Trigger:** delivery queue open. An idle start alone does not create this family. Include the nested J15 transaction from 1.0.0, not a speculative queue creation before disposition.
 
 **Operations / exact per-variant input, side effects and termination:** [deliveries-widen-status](cron.md#deliveries-widen-status), [delivery-tombstones-widen-status](cron.md#delivery-tombstones-widen-status), [deliveries-declared-schema](cron.md#deliveries-declared-schema).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:cron/delivery_queue.py:89` (`_initialize_schema`); `v1.0.2:cron/delivery_queue.py:89` (`_initialize_schema`).
 
 ### Pass `notepad-open`
+Datum: fixed cron/notepad.db
 **each-home** · sqlite connection · cron/notepad.db  
-**Trigger:** cron notepad open. 
+**Trigger:** cron notepad open. An idle start alone does not create this family.
 
 **Operations / exact per-variant input, side effects and termination:** [notepad-declared-schema](cron.md#notepad-declared-schema).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:cron/notepad.py:48` (`_initialize_schema`); `v1.0.2:cron/notepad.py:48` (`_initialize_schema`).
 
 ### Pass `api-compaction`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** API start/terminal settlement. 
 
@@ -281,38 +317,43 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:gateway/session_api_media.py:70` (`compact_settled_api_payloads`).
 
 ### Pass `responses-open`
+Datum: fixed response_store.db
 **each-home** · sqlite connection · response_store.db  
-**Trigger:** API responses store open. Read terminal admissions/tombstones in same-home state.db AFTER schema, replay before admission repair.
+**Trigger:** API responses store open. Read terminal admissions/tombstones in same-home state.db AFTER schema, replay before admission repair. Include a proven enabled constructor or startup probe, not just historical use; credentials or config alone do not prove a successful remote action.
 
 **Operations / exact per-variant input, side effects and termination:** [response-schema](other-stores.md#response-schema), [response-replay-settlement](other-stores.md#response-replay-settlement), [response-admission-settlement](other-stores.md#response-admission-settlement).
 
 **Anchor witnesses:** `v2026.8.3:gateway/platforms/api_server.py:768` (`ResponseStore`); `v0.22.0:gateway/platforms/api_server.py:695` (`ResponseStore`); `v1.0.2:gateway/platforms/api_server_response_store.py:33` (`ResponseStore`).
 
 ### Pass `idempotency-open`
+Datum: fixed runs_idempotency.db
 **each-home** · sqlite connection · runs_idempotency.db  
-**Trigger:** API idempotency access. 
+**Trigger:** API idempotency access. Include a proven enabled constructor or startup probe, not just historical use; credentials or config alone do not prove a successful remote action.
 
 **Operations / exact per-variant input, side effects and termination:** [runs-idempotency-schema](other-stores.md#runs-idempotency-schema).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/platforms/api_server_run_idempotency.py:65` (`RunIdempotencyStore.__init__`); `v1.0.2:gateway/platforms/api_server_run_idempotency.py:69` (`RunIdempotencyStore.__init__`).
 
 ### Pass `verification-open`
+Datum: fixed verification_evidence.db
 **each-home** · sqlite connection · verification_evidence.db  
-**Trigger:** verification evidence ledger open. 
+**Trigger:** verification evidence ledger open. An idle start alone does not create this family.
 
 **Operations / exact per-variant input, side effects and termination:** [verification-schema](other-stores.md#verification-schema).
 
 **Anchor witnesses:** `v2026.8.3:agent/verification_evidence.py:101` (`_ensure_schema`); `v0.22.0:agent/verification_evidence.py:142` (`_ensure_schema`); `v1.0.2:agent/verification_evidence.py:149` (`_ensure_schema`).
 
 ### Pass `discord-open`
+Datum: fixed gateway/discord_message_recovery.db
 **each-home** · sqlite connection · gateway/discord_message_recovery.db  
-**Trigger:** Discord recovery ledger open. 
+**Trigger:** Discord recovery ledger open. Include a proven enabled constructor or startup probe, not just historical use; credentials or config alone do not prove a successful remote action.
 
 **Operations / exact per-variant input, side effects and termination:** [discord-recovery-schema](other-stores.md#discord-recovery-schema).
 
 **Anchor witnesses:** `v2026.8.3:plugins/platforms/discord/recovery.py:55` (`DiscordRecoveryStore._initialize`); `v0.22.0:plugins/platforms/discord/recovery.py:55` (`DiscordRecoveryStore._initialize`); `v1.0.2:plugins/platforms/discord/recovery.py:53` (`DiscordRecoveryStore._initialize`).
 
 ### Pass `holographic-open`
+Datum: family memory_store.db or proven configured in-home db_path.
 **each-home** · sqlite connection · memory_store.db or proven configured in-home db_path  
 **Trigger:** bundled memory plugin open. 
 
@@ -321,6 +362,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:plugins/memory/holographic/store.py:170` (`MemoryStore._init_db`); `v0.22.0`: not carried; `v1.0.2`: not carried.
 
 ### Pass `retain-open`
+Datum: fixed retaindb_queue.db
 **each-home** · sqlite connection · retaindb_queue.db  
 **Trigger:** bundled memory queue open. 
 
@@ -329,14 +371,16 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:plugins/memory/retaindb/__init__.py:359` (`_WriteQueue.__init__`); `v0.22.0:plugins/memory/retaindb/__init__.py:187` (`_WriteQueue.__init__`); `v1.0.2`: not carried.
 
 ### Pass `metrics-open`
+Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 **each-home** · sqlite connection · telemetry/shared_metrics/metrics.sqlite3  
-**Trigger:** shared metrics store open. 
+**Trigger:** shared metrics store open. Include a proven enabled constructor or startup probe, not just historical use; credentials or config alone do not prove a successful remote action.
 
 **Operations / exact per-variant input, side effects and termination:** [metrics-schema](other-stores.md#metrics-schema), [metrics-counter-resource-key](other-stores.md#metrics-counter-resource-key).
 
 **Anchor witnesses:** `v2026.8.3:hermes_cli/observability/shared_metrics.py:197` (`SharedMetricsStore._ensure_schema`); `v0.22.0:hermes_cli/observability/shared_metrics.py:503` (`SharedMetricsStore._ensure_schema`); `v1.0.2:hermes_cli/observability/shared_metrics.py:547` (`SharedMetricsStore._ensure_schema`).
 
 ### Pass `metrics-compact`
+Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 **each-home** · sqlite connection · telemetry/shared_metrics/metrics.sqlite3  
 **Trigger:** telemetry post-export retention. 
 
@@ -345,6 +389,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/observability/shared_metrics.py:119` (`SharedMetricsStore.create_and_export_package_if_due`); `v0.22.0:hermes_cli/observability/shared_metrics.py:448` (`SharedMetricsStore.create_and_export_package_if_due`); `v1.0.2:hermes_cli/observability/shared_metrics.py:492` (`SharedMetricsStore.create_and_export_package_if_due`).
 
 ### Pass `metrics-latch`
+Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 **each-home** · sqlite connection · telemetry/shared_metrics/metrics.sqlite3  
 **Trigger:** telemetry activity day latch. 
 
@@ -353,6 +398,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:hermes_cli/observability/shared_metrics.py:352` (`SharedMetricsStore.record_counter_once_per_day`).
 
 ### Pass `welcome-guest`
+Datum: fixed auth.json
 **each-home** · json document · auth.json  
 **Trigger:** local Desktop welcome probe. Read eligible root/profile session history and write shared/nous_auth.json alongside owning auth only when proven. No machine trial identity fabricated.
 
@@ -361,6 +407,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/welcome_trial.py:132` (`grandfather_existing_guest`); `v1.0.2`: not carried.
 
 ### Pass `resume-import`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** TUI resume miss on known request. Read donor session graph and destination lookup; copy only proven requested lineage, destination projects.db if required, stage donor retirement fences in same transaction. Read-only if recipient or original caller unknown.
 
@@ -369,6 +416,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:tui_gateway/methods_session.py:15` (`_`); `v0.22.0:tui_gateway/methods_session.py:485` (`_`); `v1.0.2:tui_gateway/methods_session.py:385` (`_`).
 
 ### Pass `owner-boot`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** Desktop enumeration; later gateway authority initialization. Read serving identity, scoped routing and verified local ownership receipt. Do not clear an ended root or invent an identity.
 
@@ -377,6 +425,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:gateway/config.py:272` (`Platform`); `v0.22.0:hermes_state_sessions.py:330` (`SessionSessionsMixin._own_profile_name`); `v1.0.2:gateway/session_authority.py:1824` (`backfill_legacy_session_owners`).
 
 ### Pass `reset-reopen`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** session reopen before parent marker can disappear. 
 
@@ -385,14 +434,16 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_state.py:3510` (`SessionDB.reopen_session`); `v0.22.0:hermes_state_sessions.py:562` (`SessionSessionsMixin.reopen_session`); `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506` (`reopen_session`).
 
 ### Pass `route-load`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** gateway SessionStore hydration. Read sessions/sessions.json and current DB before merge, retain held routes, original keys, captures and fences. Same snapshot for normalize/origin; write eligible routing rows and stripped mirror together.
+**Trigger:** gateway SessionStore hydration under the startup caller’s lock. Read sessions/sessions.json and current DB before merge, retain held routes, original keys, captures and fences. Same snapshot for normalize/origin; write eligible routing rows and stripped mirror together.
 
 **Operations / exact per-variant input, side effects and termination:** [routing-import-mirror](gateway.md#routing-import-mirror), [routing-normalize-entry](gateway.md#routing-normalize-entry), [routing-restore-origin](gateway.md#routing-restore-origin), [routing-restore-captured-owner](gateway.md#routing-restore-captured-owner), [routing-heal-ended-peer](gateway.md#routing-heal-ended-peer), [routing-strip-retired-mirror](gateway.md#routing-strip-retired-mirror).
 
 **Anchor witnesses:** `v2026.8.3:gateway/session.py:1284` (`SessionStore._routing_scope`); `v0.22.0:gateway/session_persistence.py:214` (`SessionPersistenceMixin._ensure_loaded`); `v1.0.2:gateway/session_persistence.py:392` (`SessionPersistenceMixin._ensure_loaded`).
 
 ### Pass `slack-adoption`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** proven Slack route access. 
 
@@ -401,6 +452,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:gateway/session.py:1734` (`SessionStore._legacy_slack_session_key`); `v0.22.0:gateway/session_recovery.py:237` (`SessionRecoveryMixin._recover_session_from_db`); `v1.0.2:gateway/session_recovery.py:298` (`SessionRecoveryMixin._recover_session_from_db`).
 
 ### Pass `native-adoption`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** proven native actor access. 
 
@@ -409,31 +461,35 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:gateway/session_local_migration.py:286` (`adopt_legacy_session`).
 
 ### Pass `telegram-open`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** Telegram topic binding access. 
+**Trigger:** Telegram topic binding access. An idle start alone does not create this family.
 
 **Operations / exact per-variant input, side effects and termination:** [telegram-topics-v2](gateway.md#telegram-topics-v2), [telegram-topics-v3](gateway.md#telegram-topics-v3).
 
 **Anchor witnesses:** `v2026.8.3:hermes_state.py:8468` (`SessionDB.apply_telegram_topic_migration`); `v0.22.0:hermes_state_telegram.py:92` (`SessionTelegramTopicsMixin`); `v1.0.2:persistence/sqlite/gateway/_routes.py:364` (`apply_telegram_topic_migration`).
 
 ### Pass `delivery-ledger`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** delivery feature/adapter open. 
+**Trigger:** delivery feature/adapter open. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row. Run base DDL on a reached enabled startup sweep, without claiming deliveries. See FRESH.md §3.
 
-**Operations / exact per-variant input, side effects and termination:** [delivery-add-adapter-profile](gateway.md#delivery-add-adapter-profile).
+**Operations / exact per-variant input, side effects and termination:** [delivery-create-base](gateway.md#delivery-create-base), [delivery-add-adapter-profile](gateway.md#delivery-add-adapter-profile).
 
 **Anchor witnesses:** `v2026.8.3:gateway/delivery_ledger.py:78` (`_connect`); `v0.22.0:gateway/delivery_ledger.py:179` (`_connect`); `v1.0.2:persistence/sqlite/gateway/_delivery_ledger.py:33` (`_ensure_obligations_table`).
 
 ### Pass `room-open`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
-**Trigger:** room repository open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**Trigger:** room repository open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row. Include router claims DDL only at a real router operation. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-reconcile-authority](gateway.md#rooms-reconcile-authority), [rooms-import-pre-isolation](gateway.md#rooms-import-pre-isolation).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_rooms.py:373` (`_initialize_schema`); `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_schema.py:256` (`_initialize_store`).
 
 ### Pass `room-handoff`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** root gateway authority handoff. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-handoff-standalone](gateway.md#rooms-handoff-standalone).
@@ -441,7 +497,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:gateway/hosted_rooms_gateway_import.py:89` (`import_standalone_rooms`).
 
 ### Pass `room-driver`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** driver verb. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-driver-schema](gateway.md#rooms-driver-schema).
@@ -449,7 +506,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_room_driver.py:216` (`_initialize_schema`); `v1.0.2:persistence/sqlite/gateway/hosted_room_driver.py:154` (`_initialize_schema`).
 
 ### Pass `room-replica`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** replica access. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-replica-schema](gateway.md#rooms-replica-schema).
@@ -457,15 +515,17 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_room_replicas.py:37` (`_initialize_replica_schema`); `v1.0.2:persistence/sqlite/gateway/hosted_room_replicas.py:50` (`_initialize_replica_schema`).
 
 ### Pass `room-policy`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
-**Trigger:** policy service open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**Trigger:** policy service open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-policy-schema](gateway.md#rooms-policy-schema).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_room_policy_checkpoint.py:106` (`HostedRoomPolicyCheckpoint.__init__`); `v1.0.2:gateway/hosted_room_policy_checkpoint.py:23` (`HostedRoomPolicyCheckpoint.__init__`).
 
 ### Pass `room-replay`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** eligible policy synchronization. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-policy-replay](gateway.md#rooms-policy-replay).
@@ -473,7 +533,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_room_policy_checkpoint.py:282` (`HostedRoomPolicyCheckpoint.sync`); `v1.0.2:gateway/hosted_room_policy_checkpoint.py:30` (`HostedRoomPolicyCheckpoint.sync`).
 
 ### Pass `room-attachments`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** attachment feature open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-attachment-schema](gateway.md#rooms-attachment-schema).
@@ -481,7 +542,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:persistence/sqlite/gateway/hosted_room_attachments.py:62` (`_initialize`).
 
 ### Pass `room-work`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** work capture/consumption. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-work-source-schema](gateway.md#rooms-work-source-schema), [rooms-work-pending-schema](gateway.md#rooms-work-pending-schema), [rooms-work-authority-v3](gateway.md#rooms-work-authority-v3).
@@ -489,7 +551,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:persistence/sqlite/gateway/_hosted_work.py:46` (`initialize`).
 
 ### Pass `room-adopt`
-**root** · sqlite connection · FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.  
+Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
+**root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **Trigger:** matching room create request. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-adopt-legacy-authority](gateway.md#rooms-adopt-legacy-authority).
@@ -497,22 +560,25 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_rooms.py:857` (`create_room`); `v1.0.2:gateway/hosted_rooms.py:380` (`create_room`).
 
 ### Pass `mail-drain`
+Datum: family cron/bot_chat_pending/*.json; key relative record path.
 **each-home** · file tree · FAMILY cron/bot_chat_pending/*.json; key relative record path.  
-**Trigger:** cron pre-dispatch housekeeping. Read target warning policy, state.db existence, bound delivery/evidence; write proven outcome to cron/executions.db only where variant requires. Do not contact a live owner.
+**Trigger:** cron pre-dispatch housekeeping. Read target warning policy, state.db existence, bound delivery/evidence; from 1.0.0 settle each newly suppressed record immediately before the next file, consulting the queue owner’s deliveries and tombstones, updating eligible execution outcomes and loading and saving guarded jobs. Do not contact a live owner.
 
-**Operations / exact per-variant input, side effects and termination:** [cron-mail-disposition](cron.md#cron-mail-disposition).
+**Operations / exact per-variant input, side effects and termination:** [cron-mail-disposition](cron.md#cron-mail-disposition), [cron-mail-settle-suppression](cron.md#cron-mail-settle-suppression).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/warning_notifications.py:90` (`warning_notifications_enabled`); `v1.0.2:cron/bot_chat_legacy.py:138` (`drain_legacy_pending`).
 
 ### Pass `jobs-load`
+Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
-**Trigger:** jobs loader. 
+**Trigger:** jobs loader. Ensure cron/output independently before reading; do not seed JSON. See FRESH.md §3.
 
 **Operations / exact per-variant input, side effects and termination:** [jobs-container](cron.md#jobs-container), [jobs-repeat-completed](cron.md#jobs-repeat-completed).
 
 **Anchor witnesses:** `v2026.8.3:cron/jobs.py:1013` (`load_jobs`); `v0.22.0:cron/jobs.py:1356` (`load_jobs`); `v1.0.2:cron/jobs.py:1386` (`load_jobs`).
 
 ### Pass `jobs-scan`
+Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
 **Trigger:** cron due scan without dispatch. Preserve raw and normalized record, stable clock/zone, mutually exclusive early-returns. No live dispatch.
 
@@ -521,6 +587,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:cron/jobs.py:2173` (`_get_due_jobs_locked`); `v0.22.0:cron/jobs.py:3319` (`_get_due_jobs_locked`); `v1.0.2:cron/jobs.py:3272` (`_get_due_jobs_locked`).
 
 ### Pass `jobs-desktop`
+Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
 **Trigger:** Desktop jobs list. 
 
@@ -529,6 +596,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:cron/jobs.py:1608` (`pause_job`); `v0.22.0:cron/jobs.py:2153` (`pause_job`); `v1.0.2:cron/jobs.py:2148` (`pause_job`).
 
 ### Pass `jobs-redact`
+Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
 **Trigger:** progressive jobs save. 
 
@@ -537,6 +605,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:agent/redact.py:659` (`redact_sensitive_text`); `v0.22.0`: not carried; `v1.0.2:cron/jobs.py:2523` (`mark_job_run.apply`).
 
 ### Pass `suggestions-save`
+Datum: fixed cron/suggestions.json
 **each-home** · json document · cron/suggestions.json  
 **Trigger:** progressive mutation save. 
 
@@ -545,7 +614,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:cron/suggestions.py:76` (`_load_raw`); `v0.22.0:cron/suggestions.py:55` (`_load_raw`); `v1.0.2:cron/suggestions.py:55` (`_load_raw`).
 
 ### Pass `notify-identity`
-**root** · sqlite connection · FAMILY existing kanban.db or kanban/boards/<actual-slug>/kanban.db; key = relative database path, not untrusted CLI overrides.  
+Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
+**root** · sqlite connection · FAMILY existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
 **Trigger:** matching platform subscription. 
 
 **Operations / exact per-variant input, side effects and termination:** [kanban-notify-identity-fill](kanban.md#kanban-notify-identity-fill).
@@ -553,7 +623,8 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_cli/kanban_db.py:9615` (`add_notify_sub`); `v0.22.0:hermes_cli/kanban_db_notify.py:67` (`add_notify_sub`); `v1.0.2:hermes_cli/kanban_db_notify.py:67` (`add_notify_sub`).
 
 ### Pass `tui-reclaim`
-**root** · sqlite connection · FAMILY existing kanban.db or kanban/boards/<actual-slug>/kanban.db; key = relative database path, not untrusted CLI overrides.  
+Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
+**root** · sqlite connection · FAMILY existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
 **Trigger:** TUI notification initialization. 
 
 **Operations / exact per-variant input, side effects and termination:** [kanban-tui-subscription-reclaim](kanban.md#kanban-tui-subscription-reclaim).
@@ -561,6 +632,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:tui_gateway/session_notifications.py:475` (`_kb_board_key`).
 
 ### Pass `worker-retag`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** worker spawn preparation. 
 
@@ -569,6 +641,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:hermes_state.py:8433` (`SessionDB.retag_kanban_worker_sessions`); `v0.22.0:hermes_cli/kanban_db_dispatch.py:2828` (`_default_spawn`); `v1.0.2`: not carried.
 
 ### Pass `acp-cwd`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** ACP session manager open. 
 
@@ -577,6 +650,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:acp_adapter/session.py:390` (`SessionManager._get_db`); `v0.22.0:hermes_state_sessions.py:959` (`SessionSessionsMixin.backfill_acp_session_cwd`); `v1.0.2:acp_adapter/session.py:392` (`SessionManager._get_db`).
 
 ### Pass `project-roots`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** writable projects refresh. 
 
@@ -585,6 +659,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3:tui_gateway/git_probe.py:137` (`common_repo_root`); `v0.22.0:tui_gateway/git_probe.py:101` (`common_repo_root`); `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:612` (`backfill_repo_roots`).
 
 ### Pass `display-read`
+Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
 **Trigger:** writable paged history read. 
 
@@ -593,6 +668,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_state_messages.py:1184` (`SessionMessagesMixin._display_dedupe_key`); `v1.0.2:persistence/sqlite/conversation/_store/messages.py:1261` (`_ensure_display_order`).
 
 ### Pass `setup-adopt`
+Datum: fixed profiles/hermes-setup/profile.yaml
 **root** · file tree · profiles/hermes-setup/profile.yaml  
 **Trigger:** Desktop onboarding ensure. 
 
@@ -601,6 +677,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2`: not carried.
 
 ### Pass `returning-user`
+Datum: fixed config.yaml
 **each-home** · file tree · config.yaml  
 **Trigger:** Desktop onboarding state. 
 
@@ -609,6 +686,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2`: not carried.
 
 ### Pass `desktop-lift`
+Datum: tree desktop-plugins
 **root** · file tree · desktop-plugins/  
 **Trigger:** Desktop plugin-root discovery. 
 
@@ -617,14 +695,16 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: no verified floor entry (not evidence it existed); `v1.0.2`: no verified floor entry (not evidence it existed).
 
 ### Pass `model-files`
+Datum: tree models
 **root** · file tree · models/ and models/assets/  
-**Trigger:** enabled local runtime. 
+**Trigger:** enabled local runtime. Include a proven enabled constructor or startup probe, not just historical use; credentials or config alone do not prove a successful remote action. Ensure the model root on the actual startup branch; adopt GGUF files only from 0.21.6. See FRESH.md §3.
 
-**Operations / exact per-variant input, side effects and termination:** [models-adopt-profile-ggufs](home-layout.md#models-adopt-profile-ggufs).
+**Operations / exact per-variant input, side effects and termination:** [models-create-root](home-layout.md#models-create-root), [models-adopt-profile-ggufs](home-layout.md#models-adopt-profile-ggufs).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:hermes_cli/local_runtime/bootstrap.py:92` (`adopt_legacy_models`); `v1.0.2:hermes_cli/local_runtime/bootstrap.py:93` (`adopt_legacy_models`).
 
 ### Pass `dashboard-scan-snapshot`
+Datum: fixed plugin-data/hermes-achievements/scan_snapshot.json
 **each-home** · json document · plugin-data/hermes-achievements/scan_snapshot.json  
 **Trigger:** dashboard first access. Read legacy plugins/hermes-achievements/scan_snapshot.json only if destination absent.
 
@@ -633,6 +713,7 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:plugins/hermes-achievements/dashboard/plugin_api.py:161` (`_data_file`); `v1.0.2:plugins/hermes-achievements/dashboard/plugin_api.py:161` (`_data_file`).
 
 ### Pass `dashboard-scan-checkpoint`
+Datum: fixed plugin-data/hermes-achievements/scan_checkpoint.json
 **each-home** · json document · plugin-data/hermes-achievements/scan_checkpoint.json  
 **Trigger:** dashboard first access. Read legacy plugins/hermes-achievements/scan_checkpoint.json only if destination absent.
 
@@ -641,12 +722,58 @@ Source notation below: anchor rows identify a real matching tagged symbol, not p
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:plugins/hermes-achievements/dashboard/plugin_api.py:161` (`_data_file`); `v1.0.2:plugins/hermes-achievements/dashboard/plugin_api.py:161` (`_data_file`).
 
 ### Pass `dashboard-state`
+Datum: fixed plugin-data/hermes-achievements/state.json
 **each-home** · json document · plugin-data/hermes-achievements/state.json  
 **Trigger:** dashboard first access. Read legacy plugins/hermes-achievements/state.json only if destination absent.
 
 **Operations / exact per-variant input, side effects and termination:** [achievements-relocate-state](home-layout.md#achievements-relocate-state).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:plugins/hermes-achievements/dashboard/plugin_api.py:161` (`_data_file`); `v1.0.2:plugins/hermes-achievements/dashboard/plugin_api.py:161` (`_data_file`).
+
+### Pass `home-ensure`
+Datum: tree .
+**each-home** · file tree · .
+**Trigger:** An admitted home reaches ordinary home initialization. Use the consumer’s original evidence. Ensure only the durable home, cron, sessions, memories, hooks, pairing and skills directories. Respect shared policy and managed provisioning failures. Do not create logs or media caches.
+
+**Operations / exact per-variant input, side effects and termination:** [home-create-skeleton](home-layout.md#home-create-skeleton).
+
+**Anchor witnesses:** `v2026.8.3:hermes_cli/config.py:867–934`. See FRESH.md §3, Files and directories.
+
+### Pass `install-identity`
+Datum: fixed install_id
+**root** · file tree · install_id
+**Trigger:** The dashboard or another supported consumer actually requests installation identity. Use the consumer’s original evidence. Reuse a valid ID. On a proved mint branch publish the target private UUID file and reread it. Do not replace unreadable evidence or use a new ID to establish historical ownership.
+
+**Operations / exact per-variant input, side effects and termination:** [install-create-id](home-layout.md#install-create-id).
+
+**Anchor witnesses:** `v2026.8.18:hermes_cli/web_server.py:3337–3368`. See FRESH.md §3, Files and directories.
+
+### Pass `prompt-index`
+Datum: fixed .skills_prompt_snapshot.json
+**each-home** · json document · .skills_prompt_snapshot.json
+**Trigger:** Prompt construction reaches a snapshot write with a known inventory. Use the consumer’s original evidence. Use the actual manifest, description limit and entries. Do not replace unknown stock with an empty manifest.
+
+**Operations / exact per-variant input, side effects and termination:** [skills-create-index](home-layout.md#skills-create-index).
+
+**Anchor witnesses:** `v2026.8.3:agent/prompt_builder.py:1352–1447`. See FRESH.md §3, Files and directories.
+
+### Pass `channel-index`
+Datum: fixed channel_directory.json
+**each-home** · json document · channel_directory.json
+**Trigger:** Gateway discovery reaches publication with resolved adapter lists, sessions and labels. Use the consumer’s original evidence. Build the directory from actual discovery results. Unavailable remote lists are unknown, not empty.
+
+**Operations / exact per-variant input, side effects and termination:** [gateway-create-directory](gateway.md#gateway-create-directory).
+
+**Anchor witnesses:** `v2026.8.3:gateway/channel_directory.py:142–209`. See FRESH.md §3, Files and directories.
+
+### Pass `boot-record`
+Datum: family installs/<key>/bootstrap/<profile>.json for each admitted installation and profile.
+**root** · json document · installs/<key>/bootstrap/<profile>.json
+**Trigger:** Installation bootstrap has produced actual results for the resolved installation and profile. Use the consumer’s original evidence. Enumerate admitted installation/profile pairs. Persist the real identity and results only inside the root. Never impersonate a successful application bootstrap or close a pending retry.
+
+**Operations / exact per-variant input, side effects and termination:** [bootstrap-record-result](home-layout.md#bootstrap-record-result).
+
+**Anchor witnesses:** `v0.21.6:hermes_cli/boot_bootstrap.py:105–134`. See FRESH.md §3, Files and directories.
 
 ### Companion data and retained state by trigger
 
@@ -655,12 +782,12 @@ The default for a slot is **no outside write**; a read-only selector does not ac
 | Pass(es) | Other reads, ordered inputs, and published output |
 |---|---|
 | `config-migration`, `config-backups`, `protected-model` | Select active home, managed backend, original explicit paths and TO defaults. #13/#49 may edit `.env`; #52 reads it without deleting browser assignments. Historical #23 creates `logs/curator` when eligible. #41 uses roster-wide SOUL, **not** just the iterated profile. #52/first stamp can append `cache/left-core-notices.jsonl`. #55 records use on the YAML candidate itself. Backups and protected values depend on this update’s preimage; no backup search across unrelated runs. See config §1/§3 and `v1.0.2:hermes_cli/config_migrations.py:249–265,408–425,607–634,731–752`. |
-| `seed-profile-env`, `auth-open`, `pool-open`, `custom-address`, `custom-pool-key` | Enumerate only bound/actual home and provider; keep root read fallback distinct from the writable owner. A profile heal may replace root **and** profile `auth.json` and each `.anthropic_oauth.json`, plus a signature/clean mark per variant; deduplicate same-file identities. The coordinator revisits root seeding when adoption changes effective root evidence. Endpoint and eligibility use settled config; only captured external seed input is allowed. No grant refresh. Credentials §3 `oauth-consolidate-forks`, `pool-reconcile-seeds`. |
+| `seed-profile-env`, `auth-open`, `pool-open`, `custom-address`, `custom-pool-key` | Enumerate only bound/actual home and provider; keep root read fallback distinct from the writable owner. A profile heal may replace root **and** profile `auth.json` and each `.anthropic_oauth.json`, plus a signature/clean mark only for proved committed identities (A07); deduplicate same-file identities. The coordinator revisits root seeding when adoption changes effective root evidence. Endpoint and eligibility use settled config; only captured external seed input is allowed. No grant refresh. Credentials §3 `oauth-consolidate-forks`, `pool-reconcile-seeds`. |
 | `room-open`, `room-handoff` | Root `shared-state.db` forward import reads sibling `state.db` **read only**, captures existing target room IDs, receipting even legitimate zero; handoff is a different direction and writes the source fence and receipt **and** destination claimed-event/ownership. Need `install_id` and actual destination service readiness. Never synthesize an installation ID to make it work. `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_schema.py:249–263`; `v1.0.2:gateway/hosted_rooms_gateway_import.py:53–144`. |
-| `room-driver`, `room-replica`, `room-policy`, `room-replay`, `room-attachments`, `room-work`, `room-adopt` | Same actual DB placement, existing room identity/features, events, projection cursor or matching actor request. No attachment-file write, remote claims/leases or synthetic events. For work/replay do not carry a cursor across rooms. Gateway §3, particularly `rooms-policy-replay` and `rooms-work-pending-schema`. |
+| `room-driver`, `room-replica`, `room-policy`, `room-replay`, `room-attachments`, `room-work`, `room-adopt` | Use the actual DB placement. Child DDL follows its own opener even without rooms. Row work needs real identity, events, projection cursor or a matching actor request. No attachment-file write, remote claims/leases or synthetic events. For work/replay do not carry a cursor across rooms. Gateway §3, particularly `rooms-policy-replay` and `rooms-work-pending-schema`. |
 | `route-load`, `owner-boot`, `slack-adoption`, `native-adoption`, `reset-reopen` | Use scoped original persisted routes/held map, message origins, ownership receipts, retired fences and target profile identity. Capture old parent marker before clearing on reopen. No other home’s directory is proof of ownership. Actual routing reads can themselves hydrate; where pre/post views differ see §6. |
 | `board-open`, `notify-identity`, `tui-reclaim`, `worker-retag` | Root board discovery: default first, sorted normalized validated slugs, skip `_archived`, duplicate normalized IDs and unsupported/unused paths under TO’s opener gate. Never adopt JSON `db_path` or a caller’s ambient cwd. `tui-reclaim` reads lineage from **all** existing home stores before a board update; `notify-identity` needs bound originating identity; worker retag reads proven workspace prefix, writes only owning `state.db`. Kanban §1/§4. |
-| `jobs-load`, `jobs-scan`, `jobs-desktop`, `jobs-redact`, `mail-drain` | Carry stable raw-id→row correspondence, target-local timezone/clock, interval anchor and actual control context. Unknown live route, warning policy, clock/zone, managed redaction or desktop state is not a fallback to runner values. Mail may record outcome to executions DB; consume only on proven offline disposition. Other jobs passes write only jobs.json; no drift or catch-up journal from a fabricated fire. Cron §3/§6. |
+| `jobs-load`, `jobs-scan`, `jobs-desktop`, `jobs-redact`, `mail-drain` | Carry stable raw-id→row correspondence, target-local timezone/clock, interval anchor and actual control context. Unknown live route, warning policy, clock/zone, managed redaction or desktop state is not a fallback to runner values. From 1.0.0, after each proved suppression, apply J15 with current parked siblings and nested jobs-load effects in the same staged set. With both IDs the status lookup reaches the queue opener even on a miss; an idle drain does not. The loader also ensures directories; other jobs passes write only jobs.json; no drift or catch-up journal from a fabricated fire. Cron §3/§6. |
 | `project-roots`, `acp-cwd`, `display-read`, `api-compaction`, `responses-open` | ACP writes cwd only when proven. Project roots use externally established cwd→root mapping, not a join on projects.db. Display retains the actual per-session page boundary; no read-only renderer write. API compaction leaves retained media files and digests untouched; response settlement reads same-home session admissions / tombstones and writes only the response store. |
 | `setup-adopt`, `returning-user`, `welcome-guest`, `desktop-lift`, `model-files` | Use actual root/profile roster, role/identity and known original Desktop or enabled runtime; only guest reads history from H/R and writes shared auth. No machine trial record, Electron keychain, generated preset or downloaded model. Root movers enumerate recorded local children; collisions and source retention follow their separate §3 variants. |
 | `metrics-open`, `metrics-compact`, `metrics-latch`, `holographic-open`, `retain-open`, `verification-open` | Read proven selector/usage and bound in-home `db_path` or effective config when applicable. Telemetry counter migration reads the entry metadata version; compaction must not manufacture an exported package file; latch cleanup uses only legitimate day context. No token exchange, telemetry send, memory upload, or verification run. Other-stores §3. |
@@ -672,11 +799,11 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 | Pass | Phase semantics |
 |---|---|
 | config-migration | `entry` handles missing config and pre-stamp evidence; `outgoing` runs only on the first actually stamped outgoing document. `qualify` captures eligibility at the original rung; `effect` applies its successful side effect inline through 1.0.0, or drains it from the queued successful effects before stamp from 1.0.1. `save-N` means apply canonicalization **only if** rung N would persist; represent sparse reread on the staged working document before the next rung. `final` applies only to a real final save. This does not manufacture a YAML write for a file-only rung. |
-| state-open | `before/sidecars` secure actual files before/after journal choice. `base/columns/deferred` are initial tables, column reconciliation and final triggers/indexes. `detach/ensure` are the incapable/stale and capable FTS arms. `attempt/retry` bracket conditional title-conflict repair. Fresh seed and existing ladder are exclusive. `initial` stamps in the tagged ladder or post-init slot; `reprobe` only after a claimed rebuild whose completion makes the post-init settlement predicate true. Drain UID, refusal, W/T and optional native C progress to done, never reset existing markers. Generation records holder initialization, not queue completion. |
+| state-open | `before/sidecars` secure actual files before/after journal choice. `base/columns/deferred` are initial tables, column reconciliation and final triggers/indexes. `detach/ensure` are the incapable/stale and capable FTS arms. `attempt/retry` bracket conditional title-conflict repair. Fresh seed and existing ladder are exclusive. `initial` stamps in the tagged ladder or post-init slot; `reprobe` follows a claimed rebuild whose completion enables post-init settlement. Where the initial stamp belongs to the existing-version ladder, repeat the open on the newly initialized image to settle empty FTS, without reseeding fresh markers. Drain UID, refusal, W/T and optional native C progress to done, never reset existing markers. Generation records holder initialization, not queue completion. |
 | board-open | `base`, `worker-pid`, `tasks`, `indexes-notify`, `rest` partition TO declarations at actual first-add fills. Keep which columns this connection added. No fill on a previously existing NULL/default. |
 | executions-open | `base` first CREATE, `indexes` post-widen indexes, `tail` dependent indexes only after the relevant columns, `incidents` separate incidents initializer on the same staged DB if used. Not a second widen. |
 | metrics-open | `bootstrap` creates telemetry_state and reads entry version; `finish` applies remaining declarations and final stamp after the counter rung. |
-| route-load | `early` before stale evaluation through 1.0.0. From 1.0.1 choose exactly one: `locked` (compatibility access), `unlocked` (normal unlocked cold-load). All import/normalize/origin slots share DB, held rows and the same mirror snapshot. |
+| route-load | `early` before stale evaluation through 1.0.0. From 1.0.1 use `locked` before stale evaluation. Gateway startup owns the store lock. For each stale entry the captured-owner slot excludes local receipt targets; use the receipt verdict before testing capture, then generic peer fallback (§6). All import/normalize/origin slots share DB, held rows and the same mirror snapshot. |
 | room-handoff | `start` fences/copies/receipts eligible root rooms; `ready` repeats only unresolved work after the destination is ready. Both use the same staged source/destination pair, not two copies of a room (`v0.22.6:gateway/hosted_rooms_gateway_import.py:49–97,120–183`). |
 | room-attachments | `columns` installs declarations remembering whether catalog_name was added; `first-add-fill` folds names in 512-row pages only on that addition; `indexes` installs the remaining indexes (`v0.22.1:gateway/hosted_room_attachments.py:354–414`). |
 | pool-open | `probe` detects bad ranks without losing original raw type or token; `persist` densely ranks the final owner set after pruning, conditional on actual target save. |
@@ -912,7 +1039,7 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 0.22.3..0.22.5: routing-import-mirror routing-normalize-entry routing-strip-retired-mirror/early routing-heal-ended-peer
 0.22.6..0.23.5: routing-import-mirror routing-normalize-entry routing-restore-origin routing-strip-retired-mirror/early routing-heal-ended-peer
 0.23.6..1.0.0: routing-import-mirror routing-normalize-entry routing-restore-origin routing-strip-retired-mirror/early routing-restore-captured-owner routing-heal-ended-peer
-1.0.1..1.0.2: routing-import-mirror routing-normalize-entry routing-restore-origin routing-strip-retired-mirror/locked routing-restore-captured-owner routing-heal-ended-peer routing-strip-retired-mirror/unlocked
+1.0.1..1.0.2: routing-import-mirror routing-normalize-entry routing-restore-origin routing-strip-retired-mirror/locked routing-restore-captured-owner routing-heal-ended-peer
 ```
 
 ```sequence pass=slack-adoption
@@ -929,7 +1056,8 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 ```
 
 ```sequence pass=delivery-ledger
-0.20.6..1.0.2: delivery-add-adapter-profile
+0.20.1..0.20.5: delivery-create-base
+0.20.6..1.0.2: delivery-create-base delivery-add-adapter-profile
 ```
 
 ```sequence pass=room-open
@@ -971,7 +1099,8 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 ```
 
 ```sequence pass=mail-drain
-0.21.4..1.0.2: cron-mail-disposition
+0.21.4..0.23.6: cron-mail-disposition
+1.0.0..1.0.2: cron-mail-disposition cron-mail-settle-suppression
 ```
 
 ```sequence pass=jobs-load
@@ -1033,7 +1162,8 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 ```
 
 ```sequence pass=model-files
-0.21.6..1.0.2: models-adopt-profile-ggufs
+0.21.1..0.21.5: models-create-root
+0.21.6..1.0.2: models-create-root models-adopt-profile-ggufs
 ```
 
 ```sequence pass=dashboard-scan-snapshot
@@ -1048,37 +1178,64 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 0.20.4..1.0.2: achievements-relocate-state
 ```
 
+```sequence pass=home-ensure
+0.20.1..1.0.2: home-create-skeleton
+```
+
+```sequence pass=install-identity
+0.20.4..1.0.2: install-create-id
+```
+
+```sequence pass=prompt-index
+0.20.1..1.0.2: skills-create-index
+```
+
+```sequence pass=channel-index
+0.20.1..1.0.2: gateway-create-directory
+```
+
+```sequence pass=boot-record
+0.21.6..1.0.2: bootstrap-record-result
+```
+
 ## 3. Pass order
 
 Step-major order across homes: finish all selected homes for A before B. Root-scoped coordinators traverse only the named family, once; root first, then sorted named homes when the target resolver does not specify another order. Independent accesses have no real global scheduler; their ordering here breaks ties, not proof Hermes starts every surface. `each-home` includes root; do not visit the root shared DB again for each profile. Before targeting a multi-datum pass with a later-level input, test **each output**; reading an ahead datum is not permission to rewrite it.
 
 ```order
-0.20.1: skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open jobs-load jobs-scan suggestions-save notify-identity worker-retag project-roots
-0.20.2: skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open jobs-load jobs-scan suggestions-save notify-identity worker-retag project-roots
-0.20.3: skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots
-0.20.4..0.20.5: skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.20.6: skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.0: skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.1: skills-stock seed-profile-env config-migration protected-model dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.2: skills-stock seed-profile-env config-backups config-migration protected-model dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots display-read desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.3: skills-stock seed-profile-env config-backups config-migration protected-model dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots display-read desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.4: skills-stock seed-profile-env config-backups config-migration protected-model relay-exporters dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.5: skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona skill-sync checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read setup-adopt desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.6: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read returning-user desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.21.7: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read returning-user desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.22.0..0.22.2: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact welcome-guest resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.22.1..0.22.4: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact welcome-guest resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.22.5: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.22.6..0.23.0: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.23.1: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.23.2..0.23.5: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-0.23.6: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent gateway-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-1.0.0: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent gateway-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open metrics-open metrics-compact metrics-latch resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
-1.0.1..1.0.2: left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent gateway-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open capture-client-evidence-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open metrics-open metrics-compact metrics-latch resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state
+0.20.1: home-ensure skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open delivery-ledger jobs-load jobs-scan suggestions-save notify-identity worker-retag project-roots prompt-index channel-index
+0.20.2: home-ensure skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open delivery-ledger jobs-load jobs-scan suggestions-save notify-identity worker-retag project-roots prompt-index channel-index
+0.20.3: home-ensure skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open normalize-client-method-open proxy-mode state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open delivery-ledger jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots prompt-index channel-index
+0.20.4..0.20.5: home-ensure skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open pool-open pairing-open normalize-client-method-open proxy-mode install-identity state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open reset-reopen route-load slack-adoption telegram-open delivery-ledger jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index
+0.20.6: home-ensure skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open proxy-mode install-identity state-open board-open projects-open executions-open notepad-open responses-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index
+0.21.0: home-ensure skills-stock seed-profile-env config-migration dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open proxy-mode install-identity state-open board-open projects-open executions-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index
+0.21.1: home-ensure skills-stock seed-profile-env config-migration protected-model dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state model-files prompt-index channel-index
+0.21.2: home-ensure skills-stock seed-profile-env config-backups config-migration protected-model dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots display-read desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state model-files prompt-index channel-index
+0.21.3: home-ensure skills-stock seed-profile-env config-backups config-migration protected-model dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag project-roots display-read desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state model-files prompt-index channel-index
+0.21.4: home-ensure skills-stock seed-profile-env config-backups config-migration protected-model relay-exporters dotenv-start stock-persona skill-sync checkpoint-open container-intent auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state model-files prompt-index channel-index
+0.21.5: home-ensure skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona skill-sync checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read setup-adopt desktop-lift dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state model-files prompt-index channel-index
+0.21.6: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open holographic-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read returning-user desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.21.7: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read returning-user desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.22.0..0.22.2: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact welcome-guest resume-import owner-boot reset-reopen route-load slack-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity worker-retag acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.22.1..0.22.4: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact welcome-guest resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.22.5: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.22.6..0.23.0: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.23.1: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.23.2..0.23.5: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open retain-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+0.23.6: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent gateway-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open metrics-open metrics-compact resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+1.0.0: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent gateway-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open metrics-open metrics-compact metrics-latch resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
+1.0.1..1.0.2: home-ensure left-core plugin-receipts skills-stock seed-profile-env config-backups config-migration protected-model plugin-defaults multiplex-summary relay-exporters dotenv-start stock-persona checkpoint-open container-intent gateway-intent multiplex-default auth-open custom-pool-key pool-open custom-address pairing-open capture-client-evidence-open normalize-client-method-open bind-refresh-issuer-open vault-key proxy-mode install-identity state-open board-open projects-open executions-open deliveries-open notepad-open api-compaction responses-open idempotency-open verification-open discord-open metrics-open metrics-compact metrics-latch resume-import owner-boot reset-reopen route-load slack-adoption native-adoption telegram-open delivery-ledger room-open room-handoff room-driver room-replica room-policy room-replay room-attachments room-work room-adopt mail-drain jobs-load jobs-scan jobs-desktop jobs-redact suggestions-save notify-identity tui-reclaim acp-cwd project-roots display-read desktop-lift model-files dashboard-scan-snapshot dashboard-scan-checkpoint dashboard-state prompt-index channel-index boot-record
 ```
 
 ### Constraints and input timing
 
+- **delivery-ledger** — Run the enabled sweep initializer after the state and optional Telegram opens, before the additive profile repair. A sweep does not require existing obligations (`v2026.8.3:gateway/run.py:10242`, `v2026.8.3:gateway/delivery_ledger.py:92–114,259`, `v2026.8.27:gateway/delivery_ledger.py:113–136`).
+- **model-files** — Resolve enabled runtime before ensuring directories. Only the later adoption branch moves files (`v2026.9.7:hermes_cli/local_runtime/bootstrap.py:181–234`, `v0.21.6:hermes_cli/local_runtime/bootstrap.py:408–455`).
+- **boot-record** — Run last, after both derived indexes, and attest only work actually completed. `v0.21.6:hermes_cli/boot_bootstrap.py:105–134`.
+- **channel-index** — Run after route resolution and prompt-index, before any final receipt. Prompt completion is a tie-breaker, not a source of channel data. `v2026.8.3:gateway/channel_directory.py:142–209`.
+- **prompt-index** — Run after stock and legacy sync so the manifest reflects staged skills. `v2026.8.3:agent/prompt_builder.py:1352–1447`.
+- **install-identity** — Capture historical identity first and publish immediately before state-open, not after room decisions. `v2026.8.18:hermes_cli/web_server.py:3337–3368`.
+- **home-ensure** — Freeze the original roster and legacy paths before ensuring directories; run this before update writers. `v2026.8.3:hermes_cli/config.py:867–934`.
 - **config-migration** — config-first-stamp, config-rung-52, config-rung-55: credentials dotenv, gateway platform config; split-use registry | After appropriate dotenv preparation; read original config/eligibility **before** publishing a stamp, not result of left-core installation. `v0.22.6:hermes_cli/config_migrations_browser.py:12–201`; `v1.0.2:hermes_cli/left_core_migration/migrate.py:130–143`. ([config §4](config.md)).
 - **config-migration** — config-rung-13, config-rung-49, config-stamp-advance: credentials dotenv | After dotenv-normalize-lines at the tagged migration-entry position. #13 empties, #49 deletes; #49 effects precede final commit from 1.0.1. `v2026.8.3:hermes_cli/config_migrations.py:146–163`; `v1.0.2` same `:731–752`; `v1.0.1:hermes_cli/config.py:1218–1226`. ([config §4](config.md)).
 - **config-migration** — config-rung-21, config-rung-45: home-layout discovered plugin trees/toolsets | Use known original installed metadata; never run third-party code or seed plugins. `v2026.8.3:hermes_cli/config_migrations.py:311–380`; `v1.0.1:hermes_cli/config_migrations.py:637ff`. ([config §4](config.md)).
@@ -1088,7 +1245,7 @@ Step-major order across homes: finish all selected homes for A before B. Root-sc
 - **welcome-guest** — nous-grandfather-welcome-guest: sessions/messages H and R; auth authority | After base/auth-normalize-envelope, preserving true source and shared identity; no generic session backfill needed merely to find a prior message. `v0.22.0:hermes_cli/welcome_trial.py:132–168`. ([credentials §4](credentials.md)).
 - **custom-address, custom-pool-key, pool-open** — pool-merge-custom-key, pool-seed-custom, pool-bind-custom-address: config provider identity/URL | After eligible config-rung-12 and config-model-canonicalize; address binding after ordinary pool reconciliation; no implicit operator auth-add. `v1.0.2:agent/credential_pool.py:2730–2810`; `git grep -nE 'def (_migrate_legacy_custom_pool_key\ | entry_scoped_pool)' v1.0.2 -- '*.py'`. ([credentials §4](credentials.md)).
 - **bind-refresh-issuer-open, capture-client-evidence-open, normalize-client-method-open** — mcp-capture-client-evidence, mcp-normalize-client-method, mcp-bind-refresh-issuer: config OAuth server selection or client settings | After config-rung-46 / config-mcp-disable-suspicious for configured enabled servers; capture original client evidence before any registration/wipe of that file. No network. `v1.0.1:tools/mcp/auth/storage.py:276–296,472–542`; `v1.0.2:tools/mcp/auth/storage.py:272–332`. ([credentials §4](credentials.md)).
-- **mail-drain** — cron-mail-disposition: config warning policy of target home, existence of its S | After target config pass, no need to initialize missing S. Execution-outcome columns before recording any proven outcome. `v1.0.2:cron/bot_chat_legacy.py:87–115`; `v1.0.2:gateway/warning_notifications.py:95`; `v1.0.0:cron/bot_chat_legacy.py:138–162`. ([cron §4](cron.md)).
+- **mail-drain** — cron-mail-disposition: config warning policy of target home, existence of its S | After target configuration and required state opens, test actual state existence. Never create state solely to resolve mail. Execution-outcome columns before recording any proven outcome. `v1.0.2:cron/bot_chat_legacy.py:87–115`; `v1.0.2:gateway/warning_notifications.py:95`; `v1.0.0:cron/bot_chat_legacy.py:138–162`. ([cron §4](cron.md)).
 - **multiplex-default** — multiplex-persist-default: config: raw root topology setting and per-profile settings; credentials: override evidence | Use effective home roster and config pass before deciding. Never turn unknown service/override status into authorization to write the default. `v1.0.2:hermes_cli/gateway_multiplex_mode.py:61–75,147–243,253–283`. ([gateway §4](gateway.md)).
 - **gateway-intent** — gateway-persist-run-intent: config: multiplex and standalone topology | After applicable root seed and known topology; never synthesize an s6 slot. `v0.23.6:hermes_cli/container_boot.py:105–157,314–348`. ([gateway §4](gateway.md)).
 - **route-load** — routing-restore-captured-owner: state-backfills and ladder session provenance in routed home | After sessions-owner-profile, sessions-reset-child-marker where reopening, state-rung-34 handoff marker, mirror import and origin restore; before generic peer fallback. `v0.23.6:gateway/session.py:1012–1039,1142–1160`; `v1.0.2:gateway/session_recovery.py:38–94`. ([gateway §4](gateway.md)).
@@ -1122,7 +1279,7 @@ Step-major order across homes: finish all selected homes for A before B. Root-sc
 - `state-open < owner-boot < route-load` and `reset-reopen < route-load`: read settled session identity/lineage, but capture parents before clearing markers (`v1.0.2:gateway/session_authority.py:1885–1892`; `v1.0.2:gateway/session_recovery.py:38–94`). Use read-only original routed identity where authority startup itself needs routing. Do not infer identity circularly from a repair.
 - `state-open < tui-reclaim` and `owner-boot < tui-reclaim` for **every** home before **any** board: ambiguous cross-home claims cannot be made unique by processing profiles one at a time (`v0.23.1:tui_gateway/session_notifications.py:452–505`).
 - `room-open < room-handoff < room-replay`: make both used placements ready, import original rows before fencing/handoff; replay from actual recipient events. `v0.22.6:gateway/hosted_rooms_gateway_import.py:49–97`; gateway §3.
-- `executions-open < mail-drain < jobs-scan`: prepare outcome column, drain proven local dispositions, scan jobs without firing (`v1.0.2:cron/scheduler_tick.py:83–97,133–140`).
+- `executions-open` and applicable `deliveries-open` precede `mail-drain < jobs-load < jobs-scan`: prepare outcome column, drain proven local dispositions, scan jobs without firing (`v1.0.2:cron/scheduler_tick.py:83–97,133–140`).
 - `acp-cwd < project-roots` because known cwd can make another repo mapping eligible, not because projects.db is queried (`v1.0.2:tui_gateway/methods_projects.py:303–339`).
 
 ## 4. Notices
@@ -1131,37 +1288,66 @@ Read-only post-step notices, evaluated even when an owner pass has no sequence a
 
 | Related pass | Candidate targets (DATA order) | Read-only evidence → owed action | Catalogue |
 |---|---|---|---|
-| config-migration | 0.20.1..1.0.2 | Missing config AND explicitly established target template provisioning → release-files, not forced seeding. | [config:427](config.md) |
-| config-migration | 0.20.1..1.0.2 | Eligible rung depends on unknown managed leaf, installed plugin, secret, launch env, PM/cwd → config-input for that key. | [config:428](config.md) |
-| auth-open | 0.20.1..1.0.2 | Evidence of an affected Desktop connection whose secret is external → original client/keychain. | [credentials:440](credentials.md) |
-| pool-open | 0.20.1..1.0.2 | Selected provider or actual client refers to external CLI, vault, command, refresh or plugin-owned secret → external-credential-source. | [credentials:441](credentials.md) |
-| bind-refresh-issuer-open | 0.20.1..1.0.2 | Enabled OAuth server needs discovery/registration or local issuer proof is absent/conflicting → reconnect; do not bind. | [credentials:442](credentials.md) |
-| vault-key | 0.21.2..1.0.2 | Existing encrypted vault/keyref requiring keychain adoption/recovery → vault-keychain; never query it. | [credentials:480](credentials.md) |
-| auth-open | 0.20.1..1.0.2 | Actual unresolved external connection cache or adapter auth/subscription artifacts needing owner → import through original client or verify via integration. | [credentials:482](credentials.md) |
-| plugin-receipts / plugin-defaults | 0.21.6..1.0.2 | Installed candidate with unknown target catalog provenance/default, no trustworthy inventory → plugin-catalog. | [home-layout:327](home-layout.md) |
-| left-core | 0.21.6..1.0.2 | Proven split-feature use and no eligible installed replacement → plugin-install. | [home-layout:330](home-layout.md) |
-| left-core | 0.20.1..1.0.2 | Configured provider no longer bundled at this target and no verified install → memory-plugin. | [home-layout:331](home-layout.md) |
-| skills-stock | 0.20.1..1.0.2 | Existing stock manifest/optional release material needs reconciliation and authoritative stock not available → skills-stock. | [home-layout:332](home-layout.md) |
-| skill-sync | 0.20.1..0.21.5 | Evidence of remote sync opt-in requiring server manifest → skills-sync. | [home-layout:333](home-layout.md) |
-| relay-exporters | 0.21.4..1.0.2 | Eligible legacy exporter bindings but compatible validator/defaults unavailable → relay-validation; never comment source. | [home-layout:334](home-layout.md) |
-| model-files | 0.21.6..1.0.2 | Proven enabled local runtime, installed models needing hardware-specific presets → local-presets. | [home-layout:335](home-layout.md) |
-| desktop-lift | 0.20.1..1.0.2 | Known affected Desktop install with client-owned preferences, storage or secret migration → desktop-client. | [home-layout:336](home-layout.md) |
-| desktop-lift | 0.20.1..1.0.2 | Installed unified extension needing release-provided Desktop half → desktop-plugin-materialize. | [home-layout:337](home-layout.md) |
-| welcome-guest | 0.22.0..0.22.4 | Bound local welcome-trial grandfather decision requires machine record → machine-state. | [home-layout:338](home-layout.md) |
-| jobs-scan | 0.20.1..1.0.2 | Target no longer pins an unpinned creation snapshot AND one remains → cron-route-changed. | [cron:408](cron.md) |
-| mail-drain | 0.20.1..1.0.2 | Existing valid deliverable queued output without proven local suppression/completion → cron-live-delivery. Claimed uncertain never replay. | [cron:410](cron.md) |
-| jobs-scan | 0.20.1..1.0.2 | Otherwise eligible job lacks reliable clock/zone, managed warning policy, remote context/redaction policy, or malformed retryable data → cron-context. | [cron:411](cron.md) |
-| route-load / native-adoption | 0.20.1..1.0.2 | Ambiguous old main namespace, native actor, unsigned owner or deployment mode would affect eligible row → retain, request original scope/actor. | [gateway:551](gateway.md) |
-| resume-import / project-roots / owner-boot | 0.20.1..1.0.2 | Recipient, checkout or serving identity missing for eligible row → ask original profile/client; no donor or git inference. | [state-backfills:298](state-backfills.md) |
-| board-open / tui-reclaim / notify-identity / worker-retag | 0.20.1..1.0.2 | Board row requires unknown naive-time zone, absolute workspace prefix, subscriber or cross-home owner → defer corresponding conversion. | [kanban:243](kanban.md) |
-| state-open | 0.20.1..0.23.0 | Existing eligible CJK feature/claim, native release binary unavailable → native C rebuild owed; unrelated search not blocked. | [state-fts:216](state-fts.md) |
-| auth-open (Matrix boundary) | 0.20.1..1.0.2 | Used Matrix E2EE crypto/legacy pickle store; external mautrix and device key required → needs-plugins. | [other-stores:247](other-stores.md) |
-| holographic-open | 0.20.1..1.0.2 | Used Holographic store/shard requiring nonbundled provider → needs-plugins. | [other-stores:248](other-stores.md) |
-| retain-open | 0.20.1..1.0.2 | Actual pending retained messages → restore provider and replay online, never dequeue. | [other-stores:249](other-stores.md) |
-| left-core (Honcho) | 0.20.1..1.0.2 | Legacy Honcho setup pin/config or known old owner transfer → provider review; no clone. | [other-stores:250](other-stores.md) |
-| left-core (Honcho) | 0.20.1..1.0.2 | Actual local history or pending memory-file transfer, provider owner required → needs-network; never upload. | [other-stores:251](other-stores.md) |
-| left-core (Hindsight) | 0.20.1..1.0.2 | Known Hindsight config relying on external mode/source → verify with installed provider. | [other-stores:252](other-stores.md) |
-| left-core (opaque plugin) | 0.20.1..1.0.2 | Actual plugin-owned data with unknown schema → owning plugin, not core DDL. | [other-stores:253](other-stores.md) |
+| config-migration | 0.20.1..1.0.2 | Missing config AND explicitly established target template provisioning → release-files, not forced seeding. | [config:457](config.md) |
+| config-migration | 0.20.1..1.0.2 | Eligible rung depends on unknown managed leaf, installed plugin, secret, launch env, PM/cwd → config-input for that key. | [config:458](config.md) |
+| auth-open | 0.20.1..1.0.2 | Evidence of an affected Desktop connection whose secret is external → original client/keychain. | [credentials:494](credentials.md) |
+| pool-open | 0.20.1..1.0.2 | Selected provider or actual client refers to external CLI, vault, command, refresh or plugin-owned secret → external-credential-source. | [credentials:495](credentials.md) |
+| bind-refresh-issuer-open | 0.20.1..1.0.2 | Enabled OAuth server needs discovery/registration or local issuer proof is absent/conflicting → reconnect; do not bind. | [credentials:496](credentials.md) |
+| vault-key | 0.21.2..1.0.2 | Existing encrypted vault/keyref requiring keychain adoption/recovery → vault-keychain; never query it. | [credentials:534](credentials.md) |
+| auth-open | 0.20.1..1.0.2 | Actual unresolved external connection cache or adapter auth/subscription artifacts needing owner → import through original client or verify via integration. | [credentials:536](credentials.md) |
+| plugin-receipts / plugin-defaults | 0.21.6..1.0.2 | Installed candidate with unknown target catalog provenance/default, no trustworthy inventory → plugin-catalog. | [home-layout:480](home-layout.md) |
+| left-core | 0.21.6..1.0.2 | Proven split-feature use and no eligible installed replacement → plugin-install. | [home-layout:483](home-layout.md) |
+| left-core | 0.20.1..1.0.2 | Configured provider no longer bundled at this target and no verified install → memory-plugin. | [home-layout:484](home-layout.md) |
+| skills-stock | 0.20.1..1.0.2 | Existing stock manifest/optional release material needs reconciliation and authoritative stock not available → skills-stock. | [home-layout:485](home-layout.md) |
+| skill-sync | 0.20.1..0.21.5 | Evidence of remote sync opt-in requiring server manifest → skills-sync. | [home-layout:486](home-layout.md) |
+| relay-exporters | 0.21.4..1.0.2 | Eligible legacy exporter bindings but compatible validator/defaults unavailable → relay-validation; never comment source. | [home-layout:487](home-layout.md) |
+| model-files | 0.21.6..1.0.2 | Proven enabled local runtime, installed models needing hardware-specific presets → local-presets. | [home-layout:488](home-layout.md) |
+| desktop-lift | 0.20.1..1.0.2 | Known affected Desktop install with client-owned preferences, storage or secret migration → desktop-client. | [home-layout:489](home-layout.md) |
+| desktop-lift | 0.20.1..1.0.2 | Installed unified extension needing release-provided Desktop half → desktop-plugin-materialize. | [home-layout:490](home-layout.md) |
+| welcome-guest | 0.22.0..0.22.4 | Bound local welcome-trial grandfather decision requires machine record → machine-state. | [home-layout:491](home-layout.md) |
+| jobs-scan | 0.20.1..1.0.2 | Target no longer pins an unpinned creation snapshot AND one remains → cron-route-changed. | [cron:475](cron.md) |
+| mail-drain | 0.21.4..1.0.2 | Existing valid deliverable queued output without proven local suppression/completion → cron-live-delivery. Claimed uncertain never replay. | [cron:478](cron.md) |
+| jobs-scan | 0.20.1..1.0.2 | Otherwise eligible job lacks reliable clock/zone, managed warning policy, remote context/redaction policy, or malformed retryable data → cron-context. | [cron:479](cron.md) |
+| route-load / native-adoption | 0.20.1..1.0.2 | Ambiguous old main namespace, native actor, unsigned owner or deployment mode would affect eligible row → retain, request original scope/actor. | [gateway:656](gateway.md) |
+| resume-import / project-roots / owner-boot | 0.20.1..1.0.2 | Recipient, checkout or serving identity missing for eligible row → ask original profile/client; no donor or git inference. | [state-backfills:328](state-backfills.md) |
+| board-open / tui-reclaim / notify-identity / worker-retag | 0.20.1..1.0.2 | Board row requires unknown naive-time zone, absolute workspace prefix, subscriber or cross-home owner → defer corresponding conversion. | [kanban:255](kanban.md) |
+| state-open | 0.20.1..0.23.0 | Existing eligible CJK feature/claim, native release binary unavailable → native C rebuild owed; unrelated search not blocked. | [state-fts:242](state-fts.md) |
+| auth-open (Matrix boundary) | 0.20.1..1.0.2 | Used Matrix E2EE crypto/legacy pickle store; external mautrix and device key required → needs-plugins. | [other-stores:263](other-stores.md) |
+| holographic-open | 0.20.1..1.0.2 | Used Holographic store/shard requiring nonbundled provider → needs-plugins. | [other-stores:264](other-stores.md) |
+| retain-open | 0.20.1..1.0.2 | Actual pending retained messages → restore provider and replay online, never dequeue. | [other-stores:265](other-stores.md) |
+| left-core (Honcho) | 0.20.1..1.0.2 | Legacy Honcho setup pin/config or known old owner transfer → provider review; no clone. | [other-stores:266](other-stores.md) |
+| left-core (Honcho) | 0.20.1..1.0.2 | Actual local history or pending memory-file transfer, provider owner required → needs-network; never upload. | [other-stores:267](other-stores.md) |
+| left-core (Hindsight) | 0.20.1..1.0.2 | Known Hindsight config relying on external mode/source → verify with installed provider. | [other-stores:268](other-stores.md) |
+| left-core (opaque plugin) | 0.20.1..1.0.2 | Actual plugin-owned data with unknown schema → owning plugin, not core DDL. | [other-stores:269](other-stores.md) |
+| mail-drain | 1.0.0..1.0.2 | J16: If suppression landed without provable settlement, compare the run and delivery histories; a completed handoff may still show as queued. Do not resend from status alone. | LEFT-TO-HERMES.md §2 |
+
+### Blocked inputs
+
+Before a destructive or gate-closing step compute holds across homes and files. Holds are not persisted Hermes markers. Complete independent deterministic work, preserve genuine progress and report the ID and scope through `ctx.owe` or a read-only notice without raw identifiers, errors or payloads. Refuse the pair before commit if a shared write cannot preserve an affected row or later steps would corrupt it. No successful cumulative result may include an unresolved fatal hold. Preserve originals and the transaction journal. See LEFT-TO-HERMES.md §§2,4, except that gateway startup determines the load path for G04 (§6).
+
+| Related pass | Blocked input | Owed text |
+|---|---|---|
+| config-migration | C01 | Repair YAML before dependent passes; do not promote a backup implicitly. |
+| config-migration / pool-open | C12 | Withhold ambiguous pool adoption and report provider mapping unresolved; review legacy provider names and addresses. |
+| config-migration / left-core | C55 | Verify original split-feature use, install and set scope manually if proof was unavailable. |
+| seed-profile-env | A01 | Resolve the profile secret source before dependent conversions; no root credentials were copied by inference. |
+| dotenv-start / config-migration / relay-exporters | A02 | Recover the original profile environment before dependent edits. |
+| auth-open / pool-open | A03 | Repair the unreadable credential store before grant or pool work; preserve its original copy. |
+| pool-open | A09 | Verify provider ownership before consolidating or removing borrowed credentials. |
+| jobs-load / mail-drain / jobs-scan | J14 | Repair the affected schedule or jobs document; conversion and automatic execution were not certified. |
+| mail-drain | J17 | Repair the pending mail records before draining; no delivery order was inferred. |
+| route-load | G04 | Recover original sessions scope before replacing routing data; ambiguous keys were retained. |
+| owner-boot | G09 | Load the owning messaging integration and review the retained handoff, route and title together. |
+| room-open / room-handoff / room-replay | G11 | Repair access to the original room store before handoff; no import receipt was inferred. |
+| room-replay | G15 | Repair the room event gap; policy replay remains incomplete. |
+| board-open | K01 | Stop this upgrade before destructive board work; preserve files for repair. |
+| worker-retag / state-open | S01 | Establish the historical worker workspace and dispatcher before refusal repair; ambiguous CLI histories were not rewritten. |
+| state-open | S07 | Repair UID progress first; no artificial done key or cursor reset. |
+| display-read / state-open | S09 | Repair ambiguous message identifiers before display or refusal updates; history was not renumbered. |
+| state-open / route-load | S11 | Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred. |
+| state-open / resume-import | Q01 | This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading. |
+| state-open | F04 | Repair the affected search store before migration; no rebuild or coverage stamp was assumed. |
+| state-open | F06 | Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved. |
 
 ## 5. Golden driver entry points
 
@@ -1255,10 +1441,12 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.20.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `agent/proxy_sources/iron_proxy.py:_proxy_state_dir_ro()`; not authorization to call the enclosing service. `v2026.8.13:agent/proxy_sources/iron_proxy.py:365`; `v1.0.2:agent/proxy_sources/iron_proxy.py:149`
 
 ### state-open
+- **0.20.1..1.0.2** — Also exercise a missing writable destination, then reopen until settled. Compare state markers, modes, journal and schema cache with FRESH.md §3, not session fixture traffic.
 - **0.20.1..0.23.2** — UNKNOWN exact isolated recipe. Narrow source witness `hermes_state.py:SessionDB()`; not authorization to call the enclosing service. `v2026.8.13:hermes_state.py:2682`; `v0.23.2:hermes_state.py:476`
 - **0.23.3..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `persistence/sqlite/_holder.py:StoreHolder()`; not authorization to call the enclosing service. `v0.23.3:persistence/sqlite/_holder.py:233`; `v1.0.2:persistence/sqlite/_holder.py:246`
 
 ### board-open
+- **0.20.1..1.0.2** — Also exercise the matching owner opener on a proved startup-selected absent destination. Verify the complete empty schema and first-add effects in FRESH.md §3, Boards and projects.
 - **0.20.1..0.21.0** — VERIFIED BY READING: `hermes_cli/kanban_db.py:connect(db_path=path).close()` on a healthy existing, unfenced, owner-opened fixture; fresh process per board. `v2026.8.13:hermes_cli/kanban_db.py:2307`; `v2026.8.31:hermes_cli/kanban_db.py:2338`
 - **0.21.1..1.0.2** — VERIFIED BY READING: `hermes_cli/kanban_db_connect.py:connect(db_path=path).close()` on a healthy existing, unfenced, owner-opened fixture; fresh process per board. `v2026.9.7:hermes_cli/kanban_db_connect.py:667`; `v1.0.2:hermes_cli/kanban_db_connect.py:737`
 
@@ -1327,8 +1515,9 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.23.3..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `persistence/sqlite/conversation/_store/sessions.py:reopen_session(holder: StoreHolder, session_id: str)`; not authorization to call the enclosing service. `v0.23.3:persistence/sqlite/conversation/_store/sessions.py:460`; `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:506`
 
 ### route-load
+- **1.0.1..1.0.2** — For gateway startup call `SessionPersistenceMixin._ensure_loaded_locked` under the fixture store lock, not the public first-touch loader. See `v1.0.1:gateway/session_persistence.py:752–794`, `v1.0.2:gateway/session_persistence.py:752–794`.
 - **0.20.1..0.21.0** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session.py:SessionStore._routing_scope(self)`; not authorization to call the enclosing service. `v2026.8.13:gateway/session.py:1324`; `v2026.8.31:gateway/session.py:1441`
-- **0.21.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session_persistence.py:SessionPersistenceMixin._ensure_loaded(self)`; not authorization to call the enclosing service. `v2026.9.7:gateway/session_persistence.py:207`; `v1.0.2:gateway/session_persistence.py:392`
+- **0.21.1..1.0.0** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session_persistence.py:SessionPersistenceMixin._ensure_loaded(self)`; not authorization to call the enclosing service. `v2026.9.7:gateway/session_persistence.py:207`; `v1.0.2:gateway/session_persistence.py:392`
 
 ### slack-adoption
 - **0.20.1..0.21.0** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session.py:SessionStore._legacy_slack_session_key(self, source: SessionSource)`; not authorization to call the enclosing service. `v2026.8.13:gateway/session.py:1831`; `v2026.8.31:gateway/session.py:2019`
@@ -1343,6 +1532,7 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.23.3..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `persistence/sqlite/gateway/_routes.py:apply_telegram_topic_migration(holder)`; not authorization to call the enclosing service. `v0.23.3:persistence/sqlite/gateway/_routes.py:318`; `v1.0.2:persistence/sqlite/gateway/_routes.py:364`
 
 ### delivery-ledger
+- **0.20.1..0.20.5** — Exercise `gateway.delivery_ledger._initialize_schema(conn)` on the fixture state connection, not a delivery. See `v2026.8.3:gateway/delivery_ledger.py:97,259,339`.
 - **0.20.6..0.23.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/delivery_ledger.py:_connect()`; not authorization to call the enclosing service. `v2026.8.27:gateway/delivery_ledger.py:94`; `v0.23.2:gateway/delivery_ledger.py:179`
 - **0.23.3..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `persistence/sqlite/gateway/_delivery_ledger.py:_ensure_obligations_table(conn)`; not authorization to call the enclosing service. `v0.23.3:persistence/sqlite/gateway/_delivery_ledger.py:33`; `v1.0.2:persistence/sqlite/gateway/_delivery_ledger.py:33`
 
@@ -1386,6 +1576,7 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.23.3..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/hosted_rooms.py:create_room(store: Persistence, *, placement: HostedPlacement, room_id: Any, name: Any, members: Any, authority_gateway_id: Any, now: float | None=None, owner: HostedOwnerClaim | None=None)`; not authorization to call the enclosing service. `v0.23.3:gateway/hosted_rooms.py:826`; `v1.0.2:gateway/hosted_rooms.py:380`
 
 ### mail-drain
+- **1.0.0..1.0.2** — For a fixture containing only provable suppressions, exercise the per-record call to `settle_quietly` with a staged queue, executions and jobs. Never transfer. See `v1.0.0:cron/bot_chat_legacy.py:138–162`.
 - **0.21.4..0.22.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/warning_notifications.py:warning_notifications_enabled(platform, user_config=None)`; not authorization to call the enclosing service. `v2026.9.21:gateway/warning_notifications.py:90`; `v0.22.2:gateway/warning_notifications.py:90`
 - **0.22.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `cron/bot_chat_legacy.py:drain_legacy_pending()`; not authorization to call the enclosing service. `v0.22.1:cron/bot_chat_legacy.py:103`; `v1.0.2:cron/bot_chat_legacy.py:138`
 
@@ -1438,6 +1629,7 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.21.2..1.0.2** — UNKNOWN callable. Use the individual tagged variants linked in §1, not a guessed modern import. 
 
 ### model-files
+- **0.21.1..0.21.5** — Isolate the directory branch of `ensure_local_runtime` with fixture configuration. Do not launch an engine. See `v2026.9.7:hermes_cli/local_runtime/bootstrap.py:175–234`.
 - **0.21.6..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `hermes_cli/local_runtime/bootstrap.py:adopt_legacy_models()`; not authorization to call the enclosing service. `v0.21.6:hermes_cli/local_runtime/bootstrap.py:92`; `v1.0.2:hermes_cli/local_runtime/bootstrap.py:93`
 
 ### dashboard-scan-snapshot
@@ -1449,13 +1641,30 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 ### dashboard-state
 - **0.20.4..1.0.2** — VERIFIED BY READING: `plugins/hermes-achievements/dashboard/plugin_api.py:_data_file('state.json')`; return without starting its surface `v2026.8.18:plugins/hermes-achievements/dashboard/plugin_api.py:164`; `v1.0.2:plugins/hermes-achievements/dashboard/plugin_api.py:161`
 
+### home-ensure
+- **0.20.1..1.0.2** — Call `hermes_cli.config.ensure_hermes_home()` in the fixture and compare only the durable directory projection. See `v2026.8.3:hermes_cli/config.py:867–934`.
+
+### install-identity
+- **0.20.4..1.0.2** — Use `hermes_cli.web_server._read_or_create_install_id()` through 0.20.6 and `hermes_cli.install_identity.read_or_create_install_id(root)` thereafter. See `v2026.8.18:hermes_cli/web_server.py:3337–3368`.
+
+### prompt-index
+- **0.20.1..1.0.2** — Exercise `agent.prompt_builder.build_skills_system_prompt` with a fixture inventory and compare only the snapshot. See also `v1.0.2:agent/prompt_builder.py:1245,1458–1462`. See `v2026.8.3:agent/prompt_builder.py:1352–1447`.
+
+### channel-index
+- **0.20.1..1.0.2** — Await `gateway.channel_directory.build_channel_directory` with offline fixture adapters and known sessions. See `v2026.8.3:gateway/channel_directory.py:142–209`.
+
+### boot-record
+- **0.21.6..1.0.2** — Use `hermes_cli.boot_bootstrap._write_record(path, identity, results)` with known fixture results, not the bootstrap runner. See `v0.21.6:hermes_cli/boot_bootstrap.py:105–134`.
+
 ## 6. What does not fit
 
 - **One ID can describe multiple Hermes entries.** `executions-declared-schema` includes independent incident and execution constructors on the same DB. The phase list composes them on the staged file; it does not assert one calls the other. `state-open` includes resumed maintenance and a later settlement probe. Likewise `config-first-stamp` can be reached from migration entry and an outgoing save. These are grouped by datum and ownership, not a single Python call.
-- **Runtime choice is observable.** Cold route paths strip the retired mirror at different points (`v1.0.2:gateway/session_persistence.py:407–413,435–495,775–794`). Select unlocked for a known ordinary cold load; locked for the compatibility caller. If the choice is unknown, compare both on private snapshots; publish only identical logical rows/files, otherwise owe. There is no proven blanket commutativity. Similarly preserve the config stamp/effect schedule and the pre/post-init FTS stamp; all three earlier ORDER.md conflicts are explicit slots above.
+- **Gateway startup fixes the load path.** Use the lock-held path at every target. Before adapters connect, both clean marker discard and crash-ledger recovery load under the store lock (`v1.0.2:gateway/run_startup.py:731–759,1696–1705`, `v1.0.2:gateway/session_lifecycle.py:237–242,335–343`). A public method can instead be first outside startup (`v1.0.2:gateway/session_persistence.py:407–413,435–495,775–794`); that is not this pass. At `v1.0.1:gateway/session_persistence.py:752–794` and `v1.0.2:gateway/session_persistence.py:752–794`, ensure the sessions directory, load scoped DB rows and retain success and entry presence, import the legacy mirror, set loaded and DB-success flags, heal missing origins, then clear the fallback baseline on success or capture healed data on failure. If retired mirror entries were skipped and DB load succeeded, save now and strip directly if mirror writes are disabled. Only then prune stale sessions. For each ended entry check the local receipt first, then delegate capture with immediate owner reopen, then generic peer healing. Save again for pruned or recovered entries (`v1.0.1:gateway/session_persistence.py:902–960`, `v1.0.2:gateway/session_persistence.py:902–960`). A subsequent loaded call reconciles recovered routing, promotes held routes and saves if owed or due for retry. G04 concerns unresolved original scope, not loader choice. Preserve the config stamp/effect schedule and the pre/post-init FTS stamp separately.
 - **Progressive work.** For a fresh state DB seed only tagged markers. For an existing DB, loop UID/refusal/FTS work on the staged image using target cursors, committing intermediate batches to the staged DB if required. Stop at durable done/no eligible candidate; unchanged progress with obligations is owed/failure, not convergence. Native C/FTS absence is not a reason to synthesize tables or markers. For room replay keep the persisted per-room upper cursor, drain pages without fabricating events; for catalog-name folds use only newly added column and real rows (`gateway.md` §3).
 - **Cross-store barriers.** A transfer can create new destination rows after the initial open. Execute TO’s real insert/import hooks on those rows and recheck affected owner/UID/display/lineage predicates without resetting global done flags. The repeated predicate belongs to the original owner, not a second membership assignment. Unknown destination → leave all participants unchanged.
-- **Multi-datum writes (owner → operation):** `seed-profile-env` → root read, per-profile seeds; `config-migration` → dotenv sanitizer, #13/#49 and browser config and split-use/notification data plus roster SOUL cleanup; `relay-exporters` → TOML and env; `pool-open` → cross-owner OAuth forks; `welcome-guest` → scoped auth plus root shared auth; `route-load` → DB rows and mirror; `room-open` → rooms-import-pre-isolation reads root state and writes shared DB; `room-handoff` → source fence/receipt and destination copy; `resume-import` → donor/recipient state and applicable destination projects; `mail-drain` → queued file plus outcome ledger. File-family moves: `config-backups`, `pairing-open`, `skill-sync`, `checkpoint-open`, the three `dashboard-*` copy owners, `desktop-lift`, `model-files`. Check independent levels before touching any member. A read of another datum is not a write: e.g. API response settlement reads same-home state, and projects refresh writes state, not projects.db.
+- **Multi-datum writes (owner → operation):** `home-ensure` → durable directories; `state-open` → state and eligible schema cache; `jobs-load` → cron directories and eligible job repair; `metrics-open` → private store parents and only proved save receipts; `boot-record` → actual results per installation/profile; `seed-profile-env` → root read, per-profile seeds; `config-migration` → dotenv sanitizer, #13/#49 and browser config and split-use/notification data plus roster SOUL cleanup; `relay-exporters` → TOML and env; `pool-open` → cross-owner OAuth forks; `welcome-guest` → scoped auth plus root shared auth; `route-load` → DB rows and mirror; `room-open` → rooms-import-pre-isolation reads root state and writes shared DB; `room-handoff` → source fence/receipt and destination copy; `resume-import` → donor/recipient state and applicable destination projects; `mail-drain` → queued file plus delivery schema, outcome ledger and guarded jobs document. File-family moves: `config-backups`, `pairing-open`, `skill-sync`, `checkpoint-open`, the three `dashboard-*` copy owners, `desktop-lift`, `model-files`. Check independent levels before touching any member. A read of another datum is not a write: e.g. API response settlement reads same-home state, and projects refresh writes state, not projects.db.
+
+Missing required outputs are transaction participants. Unknown inventory, identity, modes, parent staging, external plugin material or boot results leave their dependent writes owed, not empty defaults. Runtime-only siblings are excluded.
 
 ### CATALOGUE ISSUES
 
@@ -1467,45 +1676,45 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 ### UNKNOWNS
 
 - UNKNOWN exact side-effect-free golden driver wherever §5 identifies only a source witness. This includes branches requiring actual clients, an SDK, a scoped live request, native CJK extension, identity, release manifests or host evidence; the target sequence is not a recipe to start those systems.
-- UNKNOWN that the two route-load paths always converge, or that unrecorded clocks/zone, repository roots, serving identities, backend capabilities and remote provenance can be reconstructed. Preserve and report rather than synthesize evidence.
+- UNKNOWN whether unrecorded clocks/zone, repository roots, serving identities, backend capabilities and remote provenance can be reconstructed. Preserve and report rather than synthesize evidence.
 - UNKNOWN safe atomic application where a later-level ancillary datum would need modification, a directory mode cannot be staged, or a required driver would publish outside the installation. Membership coverage does not settle these cases.
 
 ### Mechanical validation
 
-`python3 -B upgrade-tool/docs/catalogue/check_passes.py` (target order is data order):
+`python3 docs/catalogue/check_passes.py` from `upgrade-tool/` (target order is data order):
 
 ```text
-0.20.1: 33 passes, 126 slots
-0.20.2: 34 passes, 136 slots
-0.20.3: 35 passes, 137 slots
-0.20.4: 38 passes, 140 slots
-0.20.5: 38 passes, 143 slots
-0.20.6: 42 passes, 148 slots
-0.21.0: 49 passes, 155 slots
-0.21.1: 51 passes, 170 slots
-0.21.2: 55 passes, 178 slots
-0.21.3: 56 passes, 187 slots
-0.21.4: 59 passes, 196 slots
-0.21.5: 62 passes, 184 slots
-0.21.6: 65 passes, 203 slots
-0.21.7: 64 passes, 202 slots
-0.22.0: 64 passes, 202 slots
-0.22.2: 64 passes, 202 slots
-0.22.1: 67 passes, 213 slots
-0.22.3: 67 passes, 217 slots
-0.22.4: 67 passes, 217 slots
-0.22.5: 66 passes, 216 slots
-0.22.6: 67 passes, 227 slots
-0.22.7: 67 passes, 227 slots
-0.23.0: 67 passes, 228 slots
-0.23.1: 68 passes, 233 slots
-0.23.2: 71 passes, 238 slots
-0.23.3: 71 passes, 241 slots
-0.23.4: 71 passes, 241 slots
-0.23.5: 71 passes, 241 slots
-0.23.6: 71 passes, 249 slots
-1.0.0: 72 passes, 256 slots
-1.0.1: 73 passes, 200 slots
-1.0.2: 73 passes, 200 slots
+0.20.1: 37 passes, 130 slots
+0.20.2: 38 passes, 140 slots
+0.20.3: 39 passes, 141 slots
+0.20.4: 43 passes, 145 slots
+0.20.5: 43 passes, 148 slots
+0.20.6: 46 passes, 153 slots
+0.21.0: 53 passes, 160 slots
+0.21.1: 56 passes, 176 slots
+0.21.2: 60 passes, 184 slots
+0.21.3: 61 passes, 193 slots
+0.21.4: 64 passes, 202 slots
+0.21.5: 67 passes, 190 slots
+0.21.6: 70 passes, 210 slots
+0.21.7: 69 passes, 209 slots
+0.22.0: 69 passes, 209 slots
+0.22.2: 69 passes, 209 slots
+0.22.1: 72 passes, 220 slots
+0.22.3: 72 passes, 224 slots
+0.22.4: 72 passes, 224 slots
+0.22.5: 71 passes, 223 slots
+0.22.6: 72 passes, 234 slots
+0.22.7: 72 passes, 234 slots
+0.23.0: 72 passes, 235 slots
+0.23.1: 73 passes, 240 slots
+0.23.2: 76 passes, 245 slots
+0.23.3: 76 passes, 248 slots
+0.23.4: 76 passes, 248 slots
+0.23.5: 76 passes, 248 slots
+0.23.6: 76 passes, 256 slots
+1.0.0: 77 passes, 264 slots
+1.0.1: 78 passes, 207 slots
+1.0.2: 78 passes, 207 slots
 no problems
 ```

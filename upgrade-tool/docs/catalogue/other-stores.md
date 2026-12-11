@@ -58,10 +58,12 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 
 ## 3. Routines
 
-**Conventions for every entry:** Scope H; `datum` is the exact path of its §1 id. A predicate on missing schema is evaluated on a recognized existing datum (or a proved, newly reached durable constructor as expressly indicated), never on arbitrary plugin data. Read `needed` through `store_reader`; apply to `store` only. Require compatible same-name objects: no opportunistic destructive type repair. Future/unknown stamps: don't down-stamp. `completion` is both persisted marker and verify condition; where it existed at floor it cannot date subsequent releases. `stopped-means-stale: none` for all (no conversion below consults a holder, incl. I). `never-guess: none` and `non-determinism: none` unless overridden. Never enter an event loop, start an adapter, load provider SDKs, mint dummy observations or take over a lease. DDL references include exact PKs, defaults, uniqueness and declaration order; keep unknown columns and unrelated rows. `verified` for all: compared per-tag `git show TAG:owner` SQL literal sets (including multiline strings), ADD declarations, stamp setters, predicates and call sites; §1 census and §4 spec concordance. Former WAL requests use target's filesystem-aware fallback on the real medium, not an unconditional WAL pragma (`0.21.2__0.21.3.md:L65–66`).
+**Conventions for every entry:** Scope H; `datum` is the exact path of its §1 id. A predicate on missing schema is evaluated on a recognized existing datum (or a proved, newly reached durable constructor as expressly indicated), never on arbitrary plugin data. Check for a required missing destination before using `store_reader` for existing schema. Apply to `store` only. Require compatible same-name objects: no opportunistic destructive type repair. Future/unknown stamps: don't down-stamp. `completion` is both persisted marker and verify condition; where it existed at floor it cannot date subsequent releases. `stopped-means-stale: none` for all (no conversion below consults a holder, incl. I). `never-guess: none` and `non-determinism: none` unless overridden. Never enter an event loop, start an adapter, load provider SDKs, mint dummy observations or take over a lease. DDL references include exact PKs, defaults, uniqueness and declaration order; keep unknown columns and unrelated rows. `verified` for all: compared per-tag `git show TAG:owner` SQL literal sets (including multiline strings), ADD declarations, stamp setters, predicates and call sites; §1 census and §4 spec concordance. Former WAL requests use target's filesystem-aware fallback on the real medium, not an unconditional WAL pragma (`0.21.2__0.21.3.md:L65–66`).
 
 ### response-schema
-- Datum / trigger: R / API-store open. Introduced before 0.20.0; last carried 1.0.2. Needed: one of the variant's required objects or additive columns missing. Completion: all exist; later superset valid.
+
+Fresh branch (FRESH.md §3, Other store opens): On the configured adapter’s actual response constructor, initialize an absent store in its routed home with the same DDL. Never invent requests.
+- Datum / trigger: R / API-store open. Introduced before 0.20.0; last carried 1.0.2. Needed: the configured response constructor has no file, or a required object or additive column is missing. Completion: all exist; later superset valid.
 
 |First|Last|Behaviour / source|
 |---|---|---|
@@ -82,6 +84,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 2. Marker: qualified keys now have non-NULL timestamp; structural release marker is settlement columns. Fixture: equal-key `{"response":{"id":"a"}}` → `(now,'a')`, `{"response":{}}` → `(now,NULL)`, `{"response":null}`, broken JSON, missing body unchanged. Already-settled unchanged. Non-determinism: compare timestamp within the run interval, not exact. Absorbs `0.22.2__0.22.1.stores.md:L123`, `0.22.1__0.22.3.stores.md:L127`.
 
 ### response-admission-settlement
+
+Left for Hermes (O02): Keep queued identity, admission and tombstone evidence. Reopen can settle once terminal; without proof leave unsettled.
 - Datum / trigger: R / open after replay and same-home S authority work. Introduced 0.22.1; last carried 1.0.2. Needed: still-unsettled key in the admission map **proved** terminal by same-home S. Completion: no such key remains. Not every null-settled key is work.
 
 |First|Last|Behaviour / source|
@@ -92,6 +96,8 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 2. Open pass has `at=None`: `settled_at=COALESCE(?,created_at)`, `response_id=COALESCE(response_id,?)` where request_key matches and settled_at NULL. Fallback ID = `'resp_'+sha256(request_key.encode()).hexdigest()[:28]` (`v0.22.1:gateway/platforms/api_server_response_identity.py:12–15`). Later live recheck with wall clock before retention is not a second conversion. Never guess terminality from pid/age/another profile. Marker as above. Fixture: same-home live terminal and tombstone each settle at **key creation**, preserve non-NULL id; queued/missing/nonmatching home stay NULL. Absorbs `0.22.2__0.22.1.stores.md:L123`, `0.22.3__0.22.4.md:L178`, `0.22.4__0.22.5.md:L158`, `0.22.5__0.22.6.stores.md:L116`.
 
 ### runs-idempotency-schema
+
+Fresh branch (FRESH.md §3, Other store opens): Initialize the absent ledger on its distinct runs constructor or a proved lazy group RPC open, never merely from a response-store open.
 - Datum / trigger: I / API adapter construction. Introduced 0.21.0; last carried 1.0.2. Needed: existing ledger, or durable API constructor demonstrably reached and ledger absent; missing table, one of four ADDs or unique index. Missing unrelated profile DB does not start a migration.
 
 |First|Last|Behaviour / source|
@@ -104,7 +110,11 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 - Absorbs: `0.22.1__0.22.3.stores.md:L118`; `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
 
 ### verification-schema
-- Datum / trigger: V / ledger open. Introduced before 0.20.0; last carried 1.0.2. Needed: reached V missing a declared object or missing stamp in recognizable V. Completion: all four objects + text `'1'`. No version ladder, no data rewrite. Never reset an unknown future value because target blindly uses REPLACE.
+
+Left for Hermes (O04): Preserve the gated store or its absence. Disabled verification or denied hosted artifacts may skip opening it, and real permitted use initializes schema and reads prior events.
+
+Fresh branch (FRESH.md §3, Other store opens): On a permitted first ledger open create parents under target permissions and seed meta schema_version 1. Apply the ledger and hosted artifact gates; do not run verification or activate plugins.
+- Datum / trigger: V / ledger open. Introduced before 0.20.0; last carried 1.0.2. Needed: a permitted first open has no file, or reached V is missing a declared object or missing stamp in recognizable V. Completion: all four objects + text `'1'`. No version ladder, no data rewrite. Never reset an unknown future value because target blindly uses REPLACE.
 
 |First|Last|Behaviour / source|
 |---|---|---|
@@ -118,7 +128,11 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 - Absorbs: `0.22.1__0.22.3.stores.md:L118`; `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
 
 ### discord-recovery-schema
-- Datum / trigger: D / recovery store open. Introduced before 0.20.0; last carried 1.0.2. Needed: existing/reached D missing one of its three tables. Completion: all three, no stamp. Independent of V and M.
+
+Left for Hermes (O08): Leave the separate Matrix database, account and device untouched. Its SDK tries current then legacy keys and writes sessions before account. Unknown keys can retry and no core recovery step consumes these records.
+
+Fresh branch (FRESH.md §3, Other store opens): Initialize an absent store on a proven enabled missed-message startup probe even before the empty-channel check. Do not scan or seed a recovery record.
+- Datum / trigger: D / recovery store open. Introduced before 0.20.0; last carried 1.0.2. Needed: an enabled probe has no file, or existing/reached D lacks one of its three tables. Completion: all three, no stamp. Independent of V and M.
 
 |First|Last|Behaviour / source|
 |---|---|---|
@@ -161,7 +175,9 @@ Use `0.20.0__0.20.1.stores.md:L176–193,L206` and the tagged ranges here. Absen
 - Absorbs: `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
 
 ### metrics-schema
-- Datum / trigger: M / constructor after v1 rung when applicable. Introduced before 0.20.0; last carried 1.0.2. Needed: reached recognized M missing object, ADD column or current stamp; skip objects superseded by later PK. No backfill based on actual sending history. Completion: target DDL and valid stamp.
+
+Fresh branch (FRESH.md §3, Other store opens): On actual collection initialization create the required parents, keeping shared_metrics and outbox private (0700). Seed telemetry_state schema_version 1 at the floor and 2 thereafter. Only a proved real metric save permits the recorded_installs receipt from 0.21.6 (FRESH.md §3, Receipts). Do not activate plugins or send data.
+- Datum / trigger: M / constructor after v1 rung when applicable. Introduced before 0.20.0; last carried 1.0.2. Needed: missing store on a reached constructor or recognized M missing object, ADD column or current stamp; skip objects superseded by later PK. No backfill based on actual sending history. Completion: target DDL and valid stamp.
 
 |First|Last|Behaviour / source|
 |---|---|---|

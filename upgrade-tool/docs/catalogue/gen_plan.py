@@ -61,7 +61,8 @@ def generate() -> str:
     blocks = spans(text, list(cells))
     orders = blocks.pop('@order')
     descriptions = re.findall(
-        rf'(?m)^### Pass `({ID})`\n\*\*(root|each-home)\*\* · (.+?) · (.+?) *$', text
+        rf'(?m)^### Pass `({ID})`\nDatum: (fixed|family|tree) (\S[^\n]*?) *\n'
+        r'\*\*(root|each-home)\*\* · (.+?) · .+$', text
     )
     if sorted(row[0] for row in descriptions) != sorted(blocks):
         raise ValueError('pass descriptions differ from sequence blocks')
@@ -70,8 +71,9 @@ def generate() -> str:
         '# Do not edit by hand.',
         'from hermes_upgrade.passes.api import Pass, Slot', '', 'PASSES = {',
     ]
-    for name, scope, kind, datum in descriptions:
+    for name, datum_kind, datum, scope, kind in descriptions:
         lines.append(f'    {name!r}: Pass({name!r}, {scope!r}, {kind!r},')
+        lines.append(f'        {datum_kind!r},')
         for chunk in wrap(datum, width=92, drop_whitespace=False, break_on_hyphens=False):
             lines.append(f'        {chunk!r}')
         lines.append('    ),')

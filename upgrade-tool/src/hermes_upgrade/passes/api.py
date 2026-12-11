@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import AbstractContextManager
 from dataclasses import dataclass, field
+from typing import Literal
 
 from hermes_upgrade.engine.api import HomeView, Scope, Step, StepContext, UpgradeError
 
@@ -23,6 +24,7 @@ class Pass:
     id: str
     scope: Scope
     kind: str
+    datum_kind: Literal['fixed', 'family', 'tree']
     datum: str
 
 
@@ -85,8 +87,7 @@ class Binding[W, E]:
 
     def step(self, target: str, spec: Pass, actions: tuple[tuple[Variant[W, E], _Action[W, E]], ...]) -> Step:
         """Bind resolved slots once, before the engine evaluates any predicates."""
-        if self.members is None and (spec.datum.startswith('FAMILY ') or ' and ' in spec.datum
-                                     or ' or ' in spec.datum):
+        if self.members is None and spec.datum_kind in ('family', 'tree'):
             raise UpgradeError(f'{spec.id}: supply members for {spec.datum}')
 
         def later(ctx: StepContext, member: Member) -> bool:
@@ -124,7 +125,7 @@ class Binding[W, E]:
                         action(work, state)
 
         # A multi-output step must get to apply to report a veto, even on its primary path.
-        datum = spec.datum if self.members is None and self.writes is None else None
+        datum = spec.datum if spec.datum_kind == 'fixed' and self.writes is None else None
         return Step(spec.id, spec.id, spec.scope, needed, apply, self.verify, datum)
 
 

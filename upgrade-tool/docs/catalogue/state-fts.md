@@ -35,6 +35,8 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 
 ### fts-retire-cjk
 
+Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+
 - Introduced 0.23.1; last carried 1.0.2. Needed: **any** `sqlite_master.name` in `{C,C_src,C_insert,C_delete,C_update,C_content,C_data,C_docsize,C_idx,C_config}` (C = full table name above). No type condition in initial probe; keys alone, `.so` or trash alone are false. Completion: no such object; after actual retirement no three C keys. Marker: specifically named demoted C shadows are evidence of retirement, absence alone proves nothing.
 
 |First|Last|Behaviour|Source|
@@ -47,6 +49,8 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 
 ### fts-bound-tool-output
 
+Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty store as needed to settle the tagged layout under the actual capability gates. Accept `fts_tool_full_content_high_water='0'` only as a fresh seed for 0.21.1–0.21.3. Let SQLite initialize native shadows; do not invent postings, CJK support or rebuild work.
+
 - Introduced 0.21.1; last carried 0.21.3. 0.21.4 stops writing the id threshold; external W is realigned based on SQL, inline is not forced into v3. Needed: FTS-capable, not `fts_stale`, no **row** for `fts_tool_full_content_high_water`, no later evidence, W-present guard below. Completion/marker: text MAX id at transition; presence not value. Order: in FTS init before trigger-gap bootstrap; retain pre-change gap information across the two steps.
 
 |First|Last|Behaviour|Source|
@@ -58,6 +62,8 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 2. `CASE WHEN role='tool' AND id > boundary THEN substr(COALESCE(content,''),1,8192) ELSE content END`, same old/new projection, names/calls intact, legacy concatenates coalesced strings. Exact expressions/default for absent threshold: `v2026.9.7:hermes_state_common.py:216-236,553-623,758-815`. Fixture long tool at ID 5, threshold absent: key `'5'`, suffix searchable in old row, not newly inserted long tool 6, canonical text unchanged. Empty → `'0'`; existing marker → no rewrite. Absorbs `0.21.0__0.21.1.state.md:L36,L53,L58`; `0.21.1__0.21.2.md:L90,L99`; `0.21.3__0.21.4.stores.md:L85`.
 
 ### fts-align-word-source
+
+Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
 
 - Introduced 0.21.4; last carried 1.0.2. Needed: FTS5, non-stale, known nonlegacy W and (raw W or existing stale W view or retired marker), with span-specific restrictions below. W absent → bootstrap; W pointing to correct view with view absent is not *stale view* in this test (normal DDL creates missing view). Completion: correct W primary declaration + `messages_fts_src` SQL, no retired key following successful alignment. A matched W/view proves ≥0.21.4, not the latest alignment variant. Order: before base DDL/trigger-gap measurement.
 
@@ -74,6 +80,8 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 - Absorbs: `0.22.0__0.22.2.md:L72`; `0.22.1__0.22.3.stores.md:L55`; `0.22.3__0.22.4.md:L99`; `0.22.4__0.22.5.md:L78`; `0.22.5__0.22.6.stores.md:L26`.
 
 ### fts-reconcile-search-schema
+
+Blocked input (F04): Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified; owed: Repair the affected search store before migration; no rebuild or coverage stamp was assumed.
 
 - Introduced before 0.20.0; last carried 1.0.2. Needed: eligible W or T table/source view missing or sync-trigger name missing on a usable family, or no FTS5 and active W/T sync triggers (remove, not create). Use target's existing-layout branch, not exact-trigger-body drift as a blanket repair. `fts_stale` is handled by recovery, never blindly reattach. Completion: selected declarations exist and the warranted population pass finished; optional family may be absent. Layout-specific DDL is evidence per §2; trigger completeness alone is not release evidence.
 
@@ -126,6 +134,16 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 
 ### fts-stamp-layout
 
+Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+
+Blocked input (F04): Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified; owed: Repair the affected search store before migration; no rebuild or coverage stamp was assumed.
+
+Blocked input (S07): Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity; owed: Repair UID progress first; no artificial done key or cursor reset.
+
+Left for Hermes (F02): Retain trash and withhold the layout stamp while it remains. The optimizer drains historical and retired C shadows independently of ordinary search.
+
+Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty store as needed to settle the tagged layout under the actual capability gates. Accept `fts_tool_full_content_high_water='0'` only as a fresh seed for 0.21.1–0.21.3. Let SQLite initialize native shadows; do not invent postings, CJK support or rebuild work.
+
 - Introduced before 0.20.0; last carried 1.0.2. Needed: FTS5 and eligible settled layout per variant, different/missing `fts_storage_version` (never lower later evidence). Completion: text `'1'`, `'2'`, or `'3'`; excluded layout retains previous value, including absent. This is bookkeeping, not a conversion of postings. Release markers: `'2'` from .21.1, `'3'` from .21.4; no finer-grained inference.
 
 |First|Last|Behaviour|Source|
@@ -141,6 +159,10 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 - Absorbs: `0.22.0__0.22.2.md:L72`; `0.22.1__0.22.3.stores.md:L55`; `0.22.3__0.22.4.md:L99`; `0.22.4__0.22.5.md:L78`; `0.22.5__0.22.6.stores.md:L26`.
 
 ### fts-finish-rebuild
+
+Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+
+Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty store as needed to settle the tagged layout under the actual capability gates. Accept `fts_tool_full_content_high_water='0'` only as a fresh seed for 0.21.1–0.21.3. Let SQLite initialize native shadows; do not invent postings, CJK support or rebuild work.
 
 - Trigger: progressive, **already claimed** external backfill only. Introduced before 0.20.0; last carried 1.0.2. Needed: eligible external W + existing `fts_rebuild_high_water` and runnable integer cursor or a finishable zero/terminal frontier for that span. No timer is required or implied; the task requests completion of pending index population, **not** initiation/completion of the surrounding opt-in storage optimizer. Actual normal missing-trigger bootstrap is synchronous, not chunked. Source/callers `git grep -n 'fts_rebuild_step' <tag> -- '*.py' ':!tests'`; `v2026.8.3:hermes_state.py:2809-2817`; `v1.0.2:persistence/sqlite/admin/_maintenance.py:144-165,180-245,565-632`. Completion: both shared keys absent *after* finish, or cleared by appropriate full rebuild. No release marker.
 
@@ -158,6 +180,10 @@ DDL authority: `v2026.8.3:hermes_state_common.py:402-452,466-521,549-610`; `v202
 4. Fixture: split history ids 1,3,2000,2002; H=2000,P=1; id 1 indexed; maybe post-boundary 2002 missing. Finish indexes 3 and 2000, sweep restores eligible 2002 once; preexisting indexed 1 not inserted twice. Use roles tool and cron to distinguish each projection; `H=P=0` leaves old keys vs clears from .21.1. Order after synchronous bootstrap/alignment (they may already clear keys); settlement can then recheck. Absorbs `0.20.0__0.20.1.stores.md:L123,L129,L200`; `0.23.0__0.23.1.stores.md:L116`.
 
 ### fts-finish-cjk-rebuild
+
+Blocked input (F06): Keep original names and last genuine progress, stop the stalled loop, do not overwrite trash. Hold layout settlement and any gated schema step until conflict resolution; owed: Inspect the search cursor or conflicting retired table before proceeding; original coverage evidence was preserved.
+
+Fresh branch (FRESH.md §3, State: one open, then settlement): Reopen the empty store as needed to settle the tagged layout under the actual capability gates. Accept `fts_tool_full_content_high_water='0'` only as a fresh seed for 0.21.1–0.21.3. Let SQLite initialize native shadows; do not invent postings, CJK support or rebuild work.
 
 - Trigger progressive; introduced before 0.20.0; last carried 0.23.0. Needed in Hermes: W enabled, custom tokenizer loaded, C high-water present and runnable cursor; **not executable offline**. When capability unavailable, return false, retain cursor and C, owe eligible work instead; never replay with trigram. At 0.23.1 retirement supersedes, not a reason to synthesize C postings. Completion: own two keys deleted by finish; no release marker. Order after C ensure/shared population; never share its frontier.
 

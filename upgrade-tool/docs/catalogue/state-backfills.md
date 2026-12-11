@@ -2,7 +2,7 @@
 
 ## 1. Data in this area
 
-`state.db`, **each-home**, present before 0.20.0 through 1.0.2. One main file per root or profile; no recursive discovery of backups, JSONL exports or other SQLite files. Work on existing session stores only. Enumerate `sessions.id`, the session's `messages`, and the particular `state_meta` keys identified below, not just sessions exposed by the picker. For cross-store work, the launch store, owning store and recipient need not be the same. `v2026.8.3:hermes_state.py:244–268`; `v1.0.2:tui_gateway/methods_session.py:631–658`; `v1.0.2:gateway/session_recovery.py:38–94`. The optional `sessions/sessions.json` mirror is a gateway input/output, not the transcript.
+`state.db`, **each-home**, present before 0.20.0 through 1.0.2. One main file per root or profile; no recursive discovery of backups, JSONL exports or other SQLite files. Work on existing stores and required fresh destinations initialized by state-schema (FRESH.md §3, State: one open, then settlement). Enumerate `sessions.id`, the session's `messages`, and the particular `state_meta` keys identified below, not just sessions exposed by the picker. For cross-store work, the launch store, owning store and recipient need not be the same. `v2026.8.3:hermes_state.py:244–268`; `v1.0.2:tui_gateway/methods_session.py:631–658`; `v1.0.2:gateway/session_recovery.py:38–94`. The optional `sessions/sessions.json` mirror is a gateway input/output, not the transcript.
 
 `sessions-captured-route` is owned by gateway as `routing-restore-captured-owner`; no standalone step here.
 
@@ -14,7 +14,7 @@
 
 ## 3. Routines
 
-**Fields common to every entry:** datum / scope = `state.db` / `each-home`; last carried = **1.0.2**, except the Kanban retag dropped after 0.22.2. In the variant tables “floor” means present before 0.20.0; use `0.20.0` as the variant identifier. Order = §4 plus local qualifications. Stopped-means-stale = none, never-guess = no external input, non-determinism = none, unless specified. In `needed`, require an existing supported store and respect the engine's *per-datum* higher-level skip. Test on a reader; use the overlay for verification and application. A canonical marker below describes completion, **not** release evidence unless expressly indicated. Ordinary row values are generally indistinguishable from user or new-session writes. Never invent a second done key. Strip RPC, retry sleeps, locks protecting live threads, watchdog, logging and UI callbacks, not data guards or transaction boundaries. Fixtures use the first-tag declarations of the variant (`hermes_state_common.py` or `persistence/sqlite/_schema_ddl.py`) with only the stated drift. Source ranges in the tables are also the copy units. Verification method for each entry is given in §4.
+**Fields common to every entry:** datum / scope = `state.db` / `each-home`; last carried = **1.0.2**, except the Kanban retag dropped after 0.22.2. In the variant tables “floor” means present before 0.20.0; use `0.20.0` as the variant identifier. Order = §4 plus local qualifications. Stopped-means-stale = none, never-guess = no external input, non-determinism = none, unless specified. In `needed`, admit an existing supported store or the required fresh branch of state-open and respect the engine's *per-datum* higher-level skip. Test on a reader; use the overlay for verification and application. A canonical marker below describes completion, **not** release evidence unless expressly indicated. Ordinary row values are generally indistinguishable from user or new-session writes. Never invent a second done key. Strip RPC, retry sleeps, locks protecting live threads, watchdog, logging and UI callbacks, not data guards or transaction boundaries. Fixtures use the first-tag declarations of the variant (`hermes_state_common.py` or `persistence/sqlite/_schema_ddl.py`) with only the stated drift. Source ranges in the tables are also the copy units. Verification method for each entry is given in §4.
 
 ### sessions-reset-delegate-heal
 
@@ -42,6 +42,10 @@
 - Absorbs: `0.22.0__0.22.2.md:L72`; `0.22.3__0.22.4.md:L84`; `0.22.4__0.22.5.md:L78`; `0.22.5__0.22.6.stores.md:L26`.
 
 ### messages-uid-backfill
+
+Blocked input (S07): Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity; owed: Repair UID progress first; no artificial done key or cursor reset.
+
+Fresh branch (FRESH.md §3, State: one open, then settlement): Accept the fresh `message_uid_backfill='1'` seed from 0.21.6 without manufacturing a scan, revision or cursor. Recheck genuinely imported rows under the target insert and repair rules.
 
 - Trigger: progressive, existing-version branch of writable open; introduced: 0.21.6. `needed`: **no row** for `state_meta.key='message_uid_backfill'`, even on an empty messages table. The existence of a row (even value `'0'`, or SQL NULL on a permissive schema) skips without inspecting holes or clearing a leftover cursor. `v1.0.2:persistence/sqlite/_schema.py:56–62,1148–1160,1351–1380`.
 
@@ -74,6 +78,14 @@
 
 ### messages-refusal-tail
 
+Blocked input (S09): Block writes by the ambiguous ID across all matching sessions. Do not advance the refusal queue past unrepresented work. Retain active rows and counts together; owed: Repair ambiguous message identifiers before display or refusal updates; history was not renumbered.
+
+Blocked input (S01): Resolve historical dispatcher and exact prefix before last carrier. Otherwise keep source and receipt untouched. Exclude possible workers from chat repair, retain resumable pending evidence and withhold global done. If no safe resumable representation exists, stop before scanning. Do not retag on a post-drop target; owed: Establish the historical worker workspace and dispatcher before refusal repair; ambiguous CLI histories were not rewritten.
+
+Left for Hermes (S08): On failure leave done absent and retain last committed pending, cursor and scanned state. Writable open retries after commit; malformed input may require repair. Display must use actual active rows. Time budgets never justify stopping. S01 and S09 take precedence.
+
+Fresh branch (FRESH.md §3, State: one open, then settlement): Accept the fresh `legacy_refusal_repair='1'` seed from 0.23.1 without manufacturing a scan, revision or cursor. Recheck genuinely imported rows under the target insert and repair rules.
+
 - Trigger: progressive, **after schema commit**, writable open; introduced: 0.23.1. Needed: non-fresh store with `SELECT value FROM state_meta WHERE key='legacy_refusal_repair'` absent or SQL NULL (any non-NULL value means skip). Fresh branch seeds done, never queue all rows because the store version moved. Requires target state-schema message display and session count/rewind columns and `idx_messages_session_id`.
 
 | First | Last | Behaviour | Source |
@@ -87,6 +99,8 @@
 5. Fixtures: chat user id1 + matching failed boundary id2, no prior tool/answer → both inactive, user compacted with exact notice, counts 0, rewind +1, done and no auxiliary keys. Same tail on cron or followed by ordinary answer → unchanged, scan still finishes. Resume from scanned+pending with one target; malformed candidate id `'x'` → no final marker, last queue survives. Markers: genuine progress/done ≥0.23.1. No clock persisted by the loop itself. Absorbs `0.23.0__0.23.1.stores.md:L69`, `0.23.4__0.23.5.md:L119`, `1.0.1__1.0.2.md:L189`.
 
 ### sessions-owner-profile
+
+Left for Hermes (S02): Keep NULL or SQLite-blank profile_name and preserve foreign stamps. Owner boot fills only blanks from canonical root or valid direct profile. Unknown ownership cannot default for captured routes.
 
 - Trigger: desktop enumeration, also gateway authority startup; introduced: 0.20.6. Needed: known eligible store/serving identity AND at least one `profile_name IS NULL OR TRIM(profile_name)=''` (SQLite single-argument TRIM; not all Python whitespace).
 
@@ -103,6 +117,8 @@
 
 ### sessions-compression-source
 
+Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+
 - Trigger: start of gateway after owner stamp; introduced: 0.22.3. Needed: the candidate SELECT finds a concrete child of an unset compression parent **and** the preferred-edge check below admits a change; a nonpreferred sibling alone is not pending work.
 
 | First | Last | Behaviour | Source |
@@ -118,6 +134,8 @@
 
 ### sessions-reset-child-marker
 
+Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+
 - Trigger: session reopen; introduced: 0.20.1. Needed: at least one convertible child matching the target predicate below. Materialize all such children before evidence on their parents can be cleared; **do not reopen all parents**.
 
 | First | Last | Behaviour | Source |
@@ -130,6 +148,8 @@
 3. Completion: recognized children carry marker with real parent ID. Fixture: matching child `NULL` config → `{"_reset_from":"p"}`, parent unchanged; same key with `_branched_from` → first variant adds reset, second preserves branch only. Marker first written at 0.20.1 (also written by live resets). Absorbs `0.20.0__0.20.1.stores.md:L31`, `0.21.3__0.21.4.stores.md:L80,L86`.
 
 ### admissions-compact-api-payload
+
+Left for Hermes (S19): Preserve unresolved admission payload, digest, media and status. Restart or terminal hooks can compact once eligible. Response settlement uses authority status, not an invented compact body.
 
 - Datum / scope: `state.db` / each-home, only authorities serving API; trigger: start of API surface and terminal settlement. Introduced 0.22.1 (after 0.22.2 in data order); last carried 1.0.2. Needed: a `terminal`/`api` admission matches the tagged SQL prefilter **and** the pure transform below changes it. No status, age, PID or receipt repair. Completion marker = transformed payload bytes/shape on the qualifying row; never write a new global marker. No positive release marker from absence of candidates.
 
@@ -146,6 +166,10 @@
 - Verified: Across every release in `src/hermes_upgrade/__init__.py:8–33`, compare `git show TAG:<path>` for the named functions and callees, including absent files. AST comparisons of `compact_settled_api_payloads`, `release_handed_off_receipts`, and `release_superseded_bot_chat_at_boot` first find them at 0.22.1/0.22.6/0.22.6; all switch owner code at 0.23.3. Compare `git diff v0.23.2 v0.23.3 -- gateway/session_{api_media,local_recovery,bot}.py persistence/sqlite session_rules/api_payloads.py`; `git diff v0.23.5 v0.23.6 -- persistence/sqlite/authority/{_admission_owner,_runtime}.py`; `git diff v0.23.6 v1.0.0 -- persistence/sqlite/{authority/_runtime,gateway/_local_lineage}.py`. Do not treat type hints, log wording, indexed vs unindexed equivalent lookups or a storage API move alone as different encoded data.
 
 ### sessions-stranded-lineage
+
+Blocked input (Q01): Quarantine logically, not by moving live files. Refuse state-dependent changes, including imports and absence-based decisions in sibling stores. Require operator-validated image and epoch; owed: This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading.
+
+Left for Hermes (S03): Keep donor and destination miss without false retirement. Exact authorized resume can import eligible segments with inactive rows and count checks under current retirement, project and control guards. Recheck owner, UID and display on real imports only.
 
 - Trigger: profile-scoped TUI session.resume miss; introduced: 0.20.6. Needed: evidence of the **specific requested ID, serving donor and recipient**, missing in recipient after its normal lookup (including title/live fallback), donor exact ID unarchived, distinct stores. Never infer a recipient by matching title or by enumerating every donor ID against every home. No release marker.
 
@@ -179,6 +203,8 @@
 
 ### sessions-project-root
 
+Left for Hermes (S05): Keep cwd, blank root and eligible nonarchived seed. Own writable refresh resolves top-level and common directories and fills matching blanks including archived siblings. Archived-only and foreign browse do not supply a seed.
+
 - `state.db` / projects view explicit refresh; introduced before 0.20.0. Needed = writable owner, at least one selectable cwd for which a **proven** target common-root mapping exists and any row with that exact cwd and `COALESCE(git_repo_root,'')=''`. Unresolvable mappings reported separately, no endless retry in `needed`. Completion = actual root value; never upgrade an already recorded root. No release marker. Order after session declaration; independent of project registry DDL (not a write to `projects.db`).
 
 |First|Last|Behaviour|Source|
@@ -194,6 +220,8 @@
 
 ### sessions-kanban-worker-source
 
+Blocked input (S01): Resolve historical dispatcher and exact prefix before last carrier. Otherwise keep source and receipt untouched. Exclude possible workers from chat repair, retain resumable pending evidence and withhold global done. If no safe resumable representation exists, stop before scanning. Do not retag on a post-drop target; owed: Establish the historical worker workspace and dispatcher before refusal repair; ambiguous CLI histories were not rewritten.
+
 - Trigger: Kanban worker-spawn setup; introduced: before 0.20.0; **last carried: 0.22.2**. In the next chain target (0.22.1), `_default_spawn` stopped calling `_retag_legacy_worker_sessions`; its definition remains, not an automatic conversion. Verified `git grep -n '_retag_legacy_worker_sessions(' v0.22.2 v0.22.1 v1.0.2 -- '*.py' ':!tests'`: actual call `v0.22.2:hermes_cli/kanban_db_dispatch.py:2923`, definition only from 0.22.1. Do not write missing receipts after this drop. Kanban supplies the dispatcher context only. Needed: known target board workspace prefix (trim trailing `/` and `\`), nonempty, `state_meta['kanban_worker_source_retagged:'+prefix]` not exactly `'1'`. Even a board with no matching worker needs its receipt. This is a session-store **row** repair, not a board DB migration.
 
 | First | Last | Behaviour | Source |
@@ -208,6 +236,8 @@
 - Sources and absorbed entries: `git diff v0.22.2 v0.22.1 -- hermes_cli/kanban_db_dispatch.py`; `git grep -n '_retag_legacy_worker_sessions' v0.22.1 v1.0.2 -- '*.py' ':!tests'`; `v2026.8.3:hermes_cli/kanban_db.py:8956–8983,9074–9077`; `v0.21.6:hermes_cli/kanban_db_dispatch.py:2718–2740,2926`.
 
 ### messages-display-slots
+
+Blocked input (S09): Block writes by the ambiguous ID across all matching sessions. Do not advance the refusal queue past unrepresented work. Retain active rows and counts together; owed: Repair ambiguous message identifiers before display or refusal updates; history was not renumbered.
 
 - Trigger: every writable compacted-history/paged display read; introduced: 0.21.2. Needed: both declared columns exist and a session contains `(active=1 OR compacted=1) AND (display_order IS NULL OR display_identity IS NULL)`. Not a test for wrong-but-non-NULL digest, duplicate order, missing page cache or selected visible role. Enumerate **every** affected session incl hidden/archived, not only latest page. Completion is per-session absence of this predicate, not a state_meta flag. Read-only legacy paging computes an answer without any write.
 

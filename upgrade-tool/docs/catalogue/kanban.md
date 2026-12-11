@@ -12,7 +12,7 @@
 |`projects.db`|each-home|0.20.0 → 1.0.2|Each profile's own project registry/cache. `v2026.8.3:hermes_cli/projects_db.py:43–50`; `v1.0.2:hermes_cli/projects_db.py:23–28`.|
 |`state.db`|each-home|0.20.0 → 1.0.2|Read-only input to TUI reclaim; project-root and historical worker retag writes are owned by state-backfills (`sessions-project-root`, `sessions-kanban-worker-source`). `v2026.8.3:hermes_state.py:3606–3625,8433–8466`; `v0.23.1:tui_gateway/session_notifications.py:462–505`.|
 
-**Enumeration and open eligibility.** Use the target's resolver, not the latest list for the entire chain. For discovery, insert `default` first even without metadata; visit only direct directories sorted by lowercase name; strip/lower, validate `^[a-z0-9][a-z0-9\-_]{0,63}$`, skip invalid/empty/already seen, resolve the **normalized slug**, not a `db_path` supplied by JSON. Named metadata over synthesized defaults; directory overrides JSON slug; `db_path` derived. Malformed JSON, non-object or missing metadata supplies defaults, not a file to write. `list_boards(include_archived=False)` excludes truthy `archived` for named entries, not the unconditional default. `include_archived=True` can show tombstones; it does not enumerate archive contents. Probe with `store_exists` before staging. Missing optional DBs, metadata-only entries and deleted slugs carry no old DB data; do not seed them merely because a real interactive open *could* create them. See `v2026.8.3:hermes_cli/kanban_db.py:399–416,684–720,808–849`; `v1.0.2:hermes_cli/kanban_db_boards.py:19–30,38–66,122–143`.
+**Enumeration and open eligibility.** Use the target's resolver, not the latest list for the entire chain. For discovery, insert `default` first even without metadata; visit only direct directories sorted by lowercase name; strip/lower, validate `^[a-z0-9][a-z0-9\-_]{0,63}$`, skip invalid/empty/already seen, resolve the **normalized slug**, not a `db_path` supplied by JSON. Named metadata over synthesized defaults; directory overrides JSON slug; `db_path` derived. Malformed JSON, non-object or missing metadata supplies defaults, not a file to write. `list_boards(include_archived=False)` excludes truthy `archived` for named entries, not the unconditional default. `include_archived=True` can show tombstones; it does not enumerate archive contents. Probe with `store_exists` before staging. Create startup-selected missing destinations, including eligible metadata-only boards, under the gates below and FRESH.md §3. Do not resurrect deleted slugs or infer an interactive open. See `v2026.8.3:hermes_cli/kanban_db.py:399–416,684–720,808–849`; `v1.0.2:hermes_cli/kanban_db_boards.py:19–30,38–66,122–143`.
 
 |From (until superseded)|What changes for a real open; what the offline pass must do|
 |---|---|
@@ -23,7 +23,7 @@
 |0.21.6|Named discovery and `board_exists` now require **board.json**, not DB-only stub. Metadata reader now `utf-8-sig`; archive leaves tombstone after moving tree; explicit creation clears it first. Missing DB + explicit named slug: reject archived or absent metadata; implicit path: reject readable adjacent dict with truthy `archived`, otherwise usual creation. Existing DB passes low-level guard even if archived or metadata missing: distinguish explicit direct open, discovered active board, and archived listing with counts. Dashboard explicit unknown/archived → 404; counts can inspect an existing file on `include_archived=True`. Never resurrect a tombstone. Explicit user intent can outrank env pin; fenced machine/worker enumeration retains pin. `v0.21.6:hermes_cli/kanban_db_boards.py:19–30,38–66,102–193`; `v0.21.6:hermes_cli/kanban_db.py:530–593`; `v0.21.6:hermes_cli/kanban_db_connect.py:668–735,807–813`; `v0.21.6:plugins/kanban/dashboard/plugin_api.py:66–91,1369–1382`. A DB-only dir should settle in earlier eligible targets, not be manufactured into a named board in later ones. Keep undiscoverable DBs intact; distinguish a known explicit pin from an inferred board.|
 |1.0.0|Cache additionally compares device/inode/SQLite schema cookie **and** `tasks`; stale identity reruns normal init. Dashboard no longer forces `init_db` on every request: normal `connect` catches up on first eligible open. No independent dashboard schema/receipt. `v1.0.0:hermes_cli/kanban_db_connect.py:634–652,764–807`; `v1.0.0:plugins/kanban/dashboard/plugin_api.py:89–105,1372–1382`; `git tag --contains ce2d516bf65`.|
 
-**Family level rule:** enumerate independently for each target, resolve aliases to one physical staged DB, evaluate the schema markers in §3 *on each candidate* (including for detection, not only after discovering work). Key evidence by `(root, concrete POSIX relative main-file path)`; skip only that store when its level is later in **data** order. Cache hits, JSON, current selection, one board's schema and the highest home-wide level prove nothing about a sibling. For TUI restrict to nonarchived listed boards; for owner reconciliation include extant boards the owner actually enumerates/opens (including count reads if archived metadata and extant DB). Neither scans `_archived/`. Use `ctx.homes` only where specified. No use of the tool process's `HERMES_KANBAN_*`. `v1.0.2:hermes_cli/kanban_db.py:401–423,494–502,541–575`; `v1.0.2:tui_gateway/session_notifications.py:475–483,573–598`; `engine/api.py:131–133,169–193`.
+**Family level rule:** enumerate independently for each target, resolve aliases to one physical staged DB, evaluate the schema markers in §3 *on each candidate* (including for detection, not only after discovering work). Key evidence by `(root, concrete POSIX relative main-file path)`; skip only that store when its level is later in **data** order. Cache hits, JSON, current selection, one board's schema and the highest home-wide level prove nothing about a sibling. For TUI restrict to nonarchived listed boards; for owner reconciliation include startup-selected destinations and extant boards the owner actually enumerates/opens (including count reads if archived metadata and extant DB). Neither scans `_archived/`. Use `ctx.homes` only where specified. No use of the tool process's `HERMES_KANBAN_*`. `v1.0.2:hermes_cli/kanban_db.py:401–423,494–502,541–575`; `v1.0.2:tui_gateway/session_notifications.py:475–483,573–598`; `engine/api.py:131–133,169–193`.
 
 **A poll is not a full owner open.** Already at the floor the gateway and TUI enumerate nonarchived boards, deduplicate resolved paths and do a cheap read-only subscription count before opening writable; the TUI requires `platform='tui'` (case-insensitive comparison) and its own exact chat ID. Missing table/file counts as zero, a probe error falls back to a real open. Gateway ownership filters (including eligibility of unowned subscriptions) are not a schema predicate. At 0.23.1 the TUI also checks its stray delegate IDs before the normal own-ID probe. Do not copy poller caches or restrict an owner's schema pass to boards with subscribers. `v2026.8.3:gateway/kanban_watchers.py:237–285`; `v2026.8.3:tui_gateway/server.py:8900–8942`; `v0.23.1:tui_gateway/session_notifications.py:482–525`; `v1.0.2:gateway/kanban_watchers_notifier.py:280–311`.
 
@@ -40,7 +40,11 @@
 
 ### kanban-declared-schema
 
-- K / owner open; introduced **before 0.20.0**. Needed: eligible recognized existing file missing an unconditional target table/index or an addable column of an existing table, **excluding** additions delegated below. Inspect `sqlite_schema` and `pragma_table_info`, not all-column SQL string equality. No renaming extra columns, changing PKs/CHECKs by fiat or replacing equivalent indexes. Completion = actual required objects. No application schema_version, trigger or CHECK ladder.
+Blocked input (K01): Skip unsafe rebuild and version assertions for that board. Preserve original image and sidecars. Do not let absence of this board prove uniqueness elsewhere; owed: Stop this upgrade before destructive board work; preserve files for repair.
+
+Fresh branch (FRESH.md §3, Other store opens): Initialize the startup-selected default and eligible named boards. Apply dispatcher, notifier (from 0.21.3), pin and archive/deletion guards before creation. Complete post-CREATE declarations and preserve actual first-add flags. Do not seed metadata or tasks.
+
+- K / owner open; introduced **before 0.20.0**. Needed: startup-selected absent file or eligible recognized existing file missing an unconditional target table/index or an addable column of an existing table, **excluding** additions delegated below. Inspect `sqlite_schema` and `pragma_table_info`, not all-column SQL string equality. No renaming extra columns, changing PKs/CHECKs by fiat or replacing equivalent indexes. Completion = actual required objects. No application schema_version, trigger or CHECK ladder.
 
 |First|Last|Declaration/change and marker|Source|
 |---|---|---|---|
@@ -122,6 +126,8 @@
 
 ### kanban-rebuild-drifted-ids
 
+Blocked input (K01): Skip unsafe rebuild and version assertions for that board. Preserve original image and sidecars. Do not let absence of this board prove uniqueness elsewhere; owed: Stop this upgrade before destructive board work; preserve files for repair.
+
 - K / owner open; introduced before 0.20.0. Needed: among four existing tables with relevant column present, event/comment/run `upper(type)!='INTEGER' OR NOT pk` for `id`, or subscription `upper(last_event_id.type)!='INTEGER'`. No AUTOINCREMENT SQL-text, cursor-nullability, PK-order or existing NULL-data check in this predicate. Completion = predicate false; target DDL/indexes restored. No separate positive marker; later subscription/run fields give lower bounds as in declaration.
 
 |First|Last|Canonical rebuild delta|Source|
@@ -146,7 +152,9 @@
 
 ### projects-declared-schema
 
-- P / open of projects store; introduced before 0.20.0. Needed = recognized existing DB lacks declared table/path index or one of four optional projects columns. Completion = all objects/columns; no post-floor marker.
+Fresh branch (FRESH.md §3, Other store opens): Include the first TUI lookup of a nonblank cwd. Create the complete empty registry without project or discovery rows.
+
+- P / open of projects store; introduced before 0.20.0. Needed = eligible initial cwd or project open has no store, or a recognized existing DB lacks declared table/path index or one of four optional projects columns. Completion = all objects/columns; no post-floor marker.
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
@@ -157,6 +165,8 @@
 - Absorbs: `0.22.1__0.22.3.stores.md:L118`; `0.22.2__0.22.1.stores.md:L109`; `0.22.3__0.22.4.md:L167`; `0.22.4__0.22.5.md:L140`; `0.22.5__0.22.6.stores.md:L124`.
 
 ### kanban-notify-identity-fill
+
+Left for Hermes (K07): Keep blank IDs and original composite key until authoritative subscribe. Hermes fills missing identity fields only, with last-write chat type. TUI reclaim collisions prefer destination rather than merging identities.
 
 - K / progressive on a matching subscriber registration, not a table-wide update. Introduced before 0.20.0. Needed = a matching PK, a field eligible in variant still SQL NULL or `''`, and a truthy incoming value whose identity is provably that subscriber's. Missing fields with no proven live input are **owed**, not inferred. Completion = field no longer blank for resolvable row, no time stamp/era marker. After subscription schema and drift repair.
 
@@ -169,6 +179,8 @@
 1. Match task_id, platform, chat_id, thread_id (missing incoming thread normalizes to `''`); only update the named blank column on that PK, preserving unrelated routing and cursors. Don't perform registration, creation-time MAX(id), metadata merge, explicit mode changes or normal chat_type updates. Never use user_id as alt ID, current profile as owner, or a guessed sender. Where missing input matters owe `kanban-subscriber-identity` with board and row identifier; replay only when actual subscriber returns. Test matched supplied identity vs unknown/conflicting sender, empty vs filled, different thread; filled identity always unchanged. No clock for this update. Absorbs `1.0.1__1.0.2.md:L223`.
 
 ### kanban-tui-subscription-reclaim
+
+Left for Hermes (K08): Keep stray subscription and all candidate histories without an invented active owner. Poll reclaims recognized paths before claim and existing destination keys win.
 
 - K / TUI notification poll; introduced 0.23.1. Read every home's S via overlay, **write only the concrete root board**. Needed = an extant listed nonarchived board has a case-insensitive `tui` chat_id that maps to a distinct unambiguous owner session ID by the variant below. After target's state/delegate retags and board init; `plan` must account for lineage that earlier steps will make visible. Completion = no movable old chat_id; no separate receipt, date marker or cursor change. Reclaim is not event delivery.
 

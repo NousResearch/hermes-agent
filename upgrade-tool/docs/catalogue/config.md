@@ -52,6 +52,16 @@ Evidence: for each of the 33 tags in data order, `git grep -nE '^ +"_config_vers
 
 ### config-first-stamp
 
+Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+
+Blocked input (C01): Isolate the whole unreadable mapping. Run only passes shown independent of it. Do not advance its stamp or seed a replacement; owed: Repair YAML before dependent passes; do not promote a backup implicitly.
+
+Left for Hermes (C53): Keep unmanaged missing config absent and retain original dotenv until actual browser moves justify creation. The next eligible bootstrap or real first stamped save can still adopt them.
+
+Left for Hermes (C05): Keep missing YAML absent unless a real first writer creates it. Merge explicit changes rather than dumping a template, since setup seeds only an absent file and defaults work without it.
+
+Fresh branch (FRESH.md §3, Files and directories): An absent read never dumps defaults. On actual first save use the target YAML writer and re-evaluate later writers against the staged mapping. From 0.22.6 require real browser moves for unmanaged missing-file adoption; do not infer Labs use from 0.23.6. Coordinate real onboarding and plugin publication from 1.0.1. Require actual topology for multiplex saves.
+
 - Datum: missing or never-stamped `config.yaml`; startup/migration entry or save about to write first explicit stamp. Introduced 0.22.6; through 1.0.2. Not a reason to create a YAML for every home.
 
 |First|Last|Behaviour and source|
@@ -68,7 +78,9 @@ Use the tagged `record_core_use` on the same candidate, before stamp. No second 
 
 ### config-backups-relocate
 
-- Each-home; first backup of nonempty file including a successful effective load from 0.21.3. Introduced 0.21.2; through 1.0.2. Needed: eligible triggering source plus a regular non-symlink loose sibling matching exactly `config.yaml.bak.[0-9]*`, `config.yaml.corrupt.*.bak`, `config.yaml.bak-pre-migrate-*`. Move via **replace** under `backups/config/`, unchanged basename/content, before deduplication of the new backup; skip OSError per file. No global migration of backups of backups. A collision replaces, not suffixes; do not follow a planted source link. Fixture: `config.yaml.bak.123` moves, `config.yaml.bak-my-note` and Docker `config.yaml.bak-20260803T120000Z` stay. No stamp/date inference.
+Fresh branch (FRESH.md §3, Files and directories): On a qualifying nonempty source, ensure the parent before sweeping, apply the carried permission and deduplication rules, then create the actual reason copy once, including good loads from 0.21.3. Recheck permissions before publication (`v2026.9.11:hermes_cli/config_backups.py:45–63`, `v1.0.2:hermes_cli/config_backups.py:46–86`).
+
+- Each-home; first backup of nonempty file including a successful effective load from 0.21.3. Introduced 0.21.2; through 1.0.2. A missing parent or an eligible new reason copy qualifies even without loose siblings. Relocation requires an eligible triggering source plus a regular non-symlink loose sibling matching exactly `config.yaml.bak.[0-9]*`, `config.yaml.corrupt.*.bak`, `config.yaml.bak-pre-migrate-*`. Move via **replace** under `backups/config/`, unchanged basename/content, before deduplication of the new backup; skip OSError per file. No global migration of backups of backups. A collision replaces, not suffixes; do not follow a planted source link. Fixture: `config.yaml.bak.123` moves, `config.yaml.bak-my-note` and Docker `config.yaml.bak-20260803T120000Z` stay. No stamp/date inference.
 
 |First|Last|Delta/source|
 |---|---|---|
@@ -80,9 +92,13 @@ Absorbs `0.21.1__0.21.2.md:L37,87,100`; `0.22.0__0.22.2.md:L40`; `0.22.2__0.22.1
 
 ### config-backups-permissions
 
-0.23.2–1.0.2, each-home, same backup trigger. After relocation and **before** equal-bytes shortcut, enumerate `list_config_backups(config_path)` and drop only other/world bits on every non-symlink (preserve shared-group access on existing copies); secure new copy and newly relocated legacy files via target secure-file policy. `v0.23.2:B:44–85,111–121`; `Z:B:46–86`. Fixture existing `0644` → `0640` on world-bit sweep, unaffected link; secure-new policy may differ from existing-file sweep. Needed: eligible old mode/trigger. Completion = actual mode, not release evidence. Platform/mode support §7.
+Fresh branch (FRESH.md §3, Files and directories): On a qualifying nonempty source, ensure the parent before sweeping, apply the carried permission and deduplication rules, then create the actual reason copy once, including good loads from 0.21.3. Recheck permissions before publication (`v2026.9.11:hermes_cli/config_backups.py:45–63`, `v1.0.2:hermes_cli/config_backups.py:46–86`).
+
+0.23.2–1.0.2, each-home, same backup trigger. After relocation and **before** equal-bytes shortcut, enumerate `list_config_backups(config_path)` and drop only other/world bits on every non-symlink (preserve shared-group access on existing copies); secure new copy and newly relocated legacy files via target secure-file policy. `v0.23.2:B:44–85,111–121`; `Z:B:46–86`. Fixture existing `0644` → `0640` on world-bit sweep, unaffected link; secure-new policy may differ from existing-file sweep. Needed: eligible old mode or a qualifying copy requiring secure publication. Completion = actual mode, not release evidence. Platform/mode support §7.
 
 ### config-rung-12
+
+Blocked input (C12): Translate literal known entries; freeze only the unresolved owner, including its legacy key, suppressions and candidates. Stop before a whole-map save that would erase it; owed: Withhold ambiguous pool adoption and report provider mapping unresolved; review legacy provider names and addresses.
 
 Before 0.20.0–1.0.2; below floor for stamped input, **still relevant to unstamped**. Nonempty `custom_providers` list → `providers` map. Iterate dictionaries with URL, slugify string name (lower, spaces to hyphens, remove parentheses, collapse repeats, trim hyphens), else hostname dots→hyphens or `endpoint`; on collisions suffix starting at migrated count, never overwrite. Target converter determines copied fields, transport aliases, placeholder API key removal; drop entire old list only if ≥1 translated; mixed invalid entries then disappear. `v2026.8.3:M:76–143`; `Z:M:192–246`. Variants include transport canonicalization at 0.20.2 (`0.20.1__0.20.2.files.md:L50`); retained fields at 0.20.5, 0.21.2, 0.21.4 (non-string name fallback; `catalog_provider`, `session_affinity_header`), use TO's `_custom_provider_entry_to_provider_config` not an allowlist from the last release. `0.20.4__0.20.5.md:L59`; `0.21.1__0.21.2.md:L114`; `0.21.3__0.21.4.files.md:L41`. Not a sweep of already-modern providers.
 
@@ -239,6 +255,8 @@ Completion is transformed content; an unterminated heading at EOF can survive th
 
 ### config-rung-52
 
+Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+
 0.22.6–1.0.2. Datum `config.yaml`, reads home dotenv, former platform settings and environment-specific evidence. `needed`: either retired browser key, admissible env move, or newly provable Camofox use, within gate. `v0.22.6:hermes_cli/config_migrations_browser.py:12–201`; `Z:same:12–208`; `0.22.5__0.22.6.files.md:L38–51`.
 
 1. Work with raw `browser` map else `{}`. Pop `backend`, `extension_control` by membership. `backend:false`/trimmed case-insensitive `off` queues notice to disable `browser` toolset, does **not** auto-disable it. No arbitrary replacement `cloud_provider`.
@@ -261,6 +279,8 @@ Use the tagged `record_core_use` on the same candidate, before stamp. No second 
 
 ### config-rung-55
 
+Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+
 0.23.6–1.0.2. For **stamped** eligible home, visit target's three `left_at=55` rows: DingTalk, WeCom bot, WeCom callback. Use target's home-local effective platform mapping/legacy gateway.json and dotenv; disabled core plugin aliases veto. Evaluate the exact platform use predicates, not mere presence of credentials. New qualifying plugin → `_left_core_used=sorted(set(map(str,existing_list)) | {plugin})`; nonlist treated empty on marking, no reset when no match. Both WeCom rows mark `wecom` only once. No installation or network; an undetermined secret or managed overlay is owed, not affirmative use. Fixture disabled platform with stale credentials → no mark absent other qualifying evidence; two qualifying WeCom rows → `['wecom']`. `v0.23.6:M:816–829; hermes_cli/left_core_migration/rows.py:237–267; hermes_cli/left_core_migration/platform_use.py:44–79,152–182`; `0.23.5__0.23.6.files.md:L32–38`.
 
 Use the tagged `record_core_use` on the same candidate, before stamp. No second save or installation; first stamp is not evidence for the 55 rows.
@@ -281,7 +301,17 @@ Before 0.20.0–1.0.2; actual migration pass epilogue, not versioned, **not** pa
 
 ### config-stamp-advance
 
-Before 0.20.0–1.0.2. Existing admissible raw document, current below latest or no key → write target stamp after the eligible pass. Do not create merely because missing; first-stamp exception above. Checking after an earlier rung failed differs by release. Stamp identifies schema **not proof** that a skipped transformation happened.
+Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+
+Blocked input (C01): Isolate the whole unreadable mapping. Run only passes shown independent of it. Do not advance its stamp or seed a replacement; owed: Repair YAML before dependent passes; do not promote a backup implicitly.
+
+Left for Hermes (C56): On a prefix-stopping failure retain unstamped status or the last successful prefix, not 57. Withhold dependent effects and any false boot receipt so a supported migration or owed boot retry can resume. Earlier continue-and-stamp failures are distinct.
+
+Independent writer (FRESH.md §3, YAML): when the enabled OTLP exporter actually invokes policy, reload the staged mapping and save a missing monitoring ID using the target writer. This is not a stamp bump or the root file identity. Recheck even without ladder work. See `v2026.8.3:agent/monitoring/policy.py:35` and `v1.0.2:agent/monitoring/otlp_exporter.py:118–145`.
+
+Fresh branch (FRESH.md §3, Files and directories): An absent read never dumps defaults. On actual first save use the target YAML writer and re-evaluate later writers against the staged mapping. From 0.22.6 require real browser moves for unmanaged missing-file adoption; do not infer Labs use from 0.23.6. Coordinate real onboarding and plugin publication from 1.0.1. Require actual topology for multiplex saves.
+
+Before 0.20.0–1.0.2. Existing admissible raw document, current below latest or no key → write target stamp after the eligible pass. Do not create merely because missing; the first-stamp and independent writer branches above still apply. Checking after an earlier rung failed differs by release. Stamp identifies schema **not proof** that a skipped transformation happened.
 
 |First|Last|Behaviour in addition to §2 target value|
 |---|---|---|
@@ -324,7 +354,7 @@ Fixture `{model:{provider:auto,name:{provider:p,model:' M '}}}` → `{model:{pro
 ## 4. Order within the area
 
 1. Pre-update quick snapshots as configured; Docker/boot preimages only on the actual entry path. Backup encounters run `config-backups-relocate`, then `config-backups-permissions` before comparison/copy. Successful effective loads can occur before, between and after conversions; no unconditional one-backup-per-rung rule.
-2. Active home first. `config-first-stamp` missing-home special case before stamp shortcut; strict raw validation as applicable; credentials area's `.env` sanitizer on migration entry. Check explicit floor/newer/ignore conditions. Run `config-rung-12,13,14,(15),16,17,21,23,25,29,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57` in this order, only target's eligible members. #15 dropped before 1.0.2. Then `config-mcp-disable-suspicious`, successful deferred effects, `config-stamp-advance`. `config-turns-canonicalize` then `config-model-canonicalize` on every persisting save; not an extra dump when nothing changed. An outgoing first stamped save uses `config-first-stamp` before serialization. Prior to 1.0.1 perform canonicalization/sparse-save between individual persisting rungs; later use private working states and one physical save.
+2. Active home first. `config-first-stamp` missing-home special case before stamp shortcut; strict raw validation as applicable; credentials area's `.env` sanitizer on migration entry. Check explicit floor/newer/ignore conditions. Run `config-rung-12`, `config-rung-13`, `config-rung-14`, `config-rung-15`, `config-rung-16`, `config-rung-17`, `config-rung-21`, `config-rung-23`, `config-rung-25`, `config-rung-29`, `config-rung-31`, `config-rung-32`, `config-rung-33`, `config-rung-34`, `config-rung-35`, `config-rung-36`, `config-rung-37`, `config-rung-38`, `config-rung-39`, `config-rung-40`, `config-rung-41`, `config-rung-42`, `config-rung-43`, `config-rung-44`, `config-rung-45`, `config-rung-46`, `config-rung-47`, `config-rung-48`, `config-rung-49`, `config-rung-50`, `config-rung-51`, `config-rung-52`, `config-rung-53`, `config-rung-54`, `config-rung-55`, `config-rung-56`, `config-rung-57` in this order, only target's eligible members. #15 dropped before 1.0.2. Then `config-mcp-disable-suspicious`, successful deferred effects, `config-stamp-advance`. `config-turns-canonicalize` then `config-model-canonicalize` on every persisting save; not an extra dump when nothing changed. An outgoing first stamped save uses `config-first-stamp` before serialization. Prior to 1.0.1 perform canonicalization/sparse-save between individual persisting rungs; later use private working states and one physical save.
 3. Sibling sweep **introduced 0.20.6**, not before. Through 0.21.5 enumerate named profile dirs, skip active/current/missing config, noninteractive quiet scoped pass, isolate exceptions; from 0.21.6 also visit root default if invoked from named, skip resolved active, sort valid named dirs except `default`. Missing sibling config not a reason for sweep to create one. Through 1.0.0 ordinary sibling gate requires behind; 1.0.1 equality probe as described. Reset override in finally, never share active profile's env. Data-tool each-home scope models all surfaces, not a pre-0.20.6 claim of fleet update. `v2026.8.27:hermes_cli/update_cmd.py:229ff`; `v0.21.6:U:31–68; hermes_cli/backup.py:1892–1923`; `Z:U:31–80,170–293`. After both passes `config-model-snapshot-restore` for active and corresponding siblings, not just active.
 4. Boot-specific `step_migrate_config` from 0.21.6: skip current/below-Hermes-floor, later allow unstamped with provably movable browser env (0.22.6), later probe current (1.0.1). On actual pass copy existing config + `.env` via UTC loose family; restore on exception/nonadvance, but from 0.23.2 keep prefix on reported failed rung and remove unchanged retry preimages. `v0.21.6:hermes_cli/post_update.py:28–102`; `Z:hermes_cli/post_update.py:28–151`. Docker historically skips unstamped, then 0.21.5 explicitly supports unversioned via its own gate. Entry paths are alternatives, not a mandate to generate multiple sets of preimages after already settled.
 
@@ -421,7 +451,7 @@ Each cell holds the first release of the variant that the migration to that targ
 |---|---|
 |Recovery / **pull in** `config-model-snapshot-restore`|Ordinarily safety-net recovery is left; here an actual protected-value restore after #56 reverses a legitimate conversion. Only model-setting delta from this run's known snapshot needed. Missing snapshot does not block readers; arbitrary historical snapshot must not be used. `Z:hermes_cli/backup.py:1706–1787`.|
 |Recovery / **leave**|Last-known-good on broken config: effective read uses memory cache or newest `good` parseable mapping (no scan backwards through stale backups); warn, do not overwrite live YAML from defaults. Still accepts old copy; no successful parse-dependent conversion can run until repaired. `Z:C:1912–1937; B:130–153`.|
-|Recovery / **leave**|Snapshot creation, dedup and pruning are not themselves conversions. On triggers reproduce backup preimages as side effects: `B:46–86` first move loose copies, then skip missing/empty/equal-newest or occupied same-second destination; copy2, reason-local five limit. From 0.22.3 compare bytes, not filecmp's mtime cache. Since 1.0.1 on `good` spare largest stale backup ≥max(1024, twice largest kept), tie lexically latest; `pre-shrink` when original ≥1024 and drops any of model/plugins/delegation or at least half the top-level keys. `Z:B:96–127`. Regular startup and user-requested backup still understand existing bytes. Do not manufacture old snapshots or delete all archives merely to enforce a limit.|
+|Recovery / **leave**|Snapshot creation, dedup and pruning are not themselves conversions. On triggers reproduce backup preimages as side effects: `B:46–86` skip missing or empty source, ensure the destination directory, move loose copies, then skip equal-newest or occupied same-second destination; copy2, reason-local five limit. From 0.22.3 compare bytes, not filecmp's mtime cache. Since 1.0.1 on `good` spare largest stale backup ≥max(1024, twice largest kept), tie lexically latest; `pre-shrink` when original ≥1024 and drops any of model/plugins/delegation or at least half the top-level keys. `Z:B:96–127`. Regular startup and user-requested backup still understand existing bytes. Do not manufacture old snapshots or delete all archives merely to enforce a limit.|
 |Recovery / **leave**|Full quick-snapshot retention/explicit restore and boot restore after failure, `Z:hermes_cli/backup.py:1133–1150,1422ff,1859ff; hermes_cli/post_update.py:51–59,105–150`. No dependency on recreating an old run's recovery metadata.|
 |Opt-in / **leave**|Explicit xAI replacement/doctor action; not a blanket rename of user-selected primary/fallback/auxiliary ids. Current report and optional `apply_migration` still support their own retired model table; a stale selection can fail inference but no catalogue step needs a guessed model/plan. `Z:hermes_cli/xai_retirement.py:52ff,127–169; hermes_cli/doctor_config.py:814–839`.|
 |Release files / **notice**|Template seeding/edit/setup, `Z:C:495–509`: if explicitly needed report `release-files: seed missing config.yaml from this release's example`; not a reason to create missing config in every home. Runtime defaults work with no file.|

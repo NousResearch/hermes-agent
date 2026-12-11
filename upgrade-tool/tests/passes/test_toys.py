@@ -21,9 +21,9 @@ from hermes_upgrade.passes.api import Binding, Member, Pass, PassState, Registry
 
 OLD, NEW = '0.20.1', '0.20.2'
 DESCRIPTIONS = {
-    'yaml': Pass('yaml', 'each-home', 'yaml document', 'toy.yaml'),
-    'sql': Pass('sql', 'each-home', 'sqlite connection', 'toy.db'),
-    'family': Pass('family', 'each-home', 'yaml document', 'FAMILY boards/*.yaml'),
+    'yaml': Pass('yaml', 'each-home', 'yaml document', 'fixed', 'toy.yaml'),
+    'sql': Pass('sql', 'each-home', 'sqlite connection', 'fixed', 'toy.db'),
+    'family': Pass('family', 'each-home', 'yaml document', 'family', 'boards/*.yaml'),
 }
 
 
@@ -167,6 +167,16 @@ def test_no_phase_or_span_fallback() -> None:
         registry.resolve(OLD, Slot('yaml', 'unknown', '0.20.0'))
     with pytest.raises(UpgradeError, match=r'yaml/start@0\.20\.1 for target 0\.20\.2'):
         registry.resolve(NEW, Slot('yaml', 'start', OLD))
+
+
+def test_datum_kind_controls_member_enumeration() -> None:
+    fixed = Pass('yaml', 'each-home', 'yaml document', 'fixed', 'this and that.yaml')
+    assert Binding(document).step(OLD, fixed, ()).datum == fixed.datum
+    assert Binding(document, writes=lambda ctx, m: ()).step(OLD, fixed, ()).datum is None
+    for spec in (DESCRIPTIONS['family'], Pass('tree', 'root', 'file tree', 'tree', 'boards')):
+        with pytest.raises(UpgradeError, match='supply members'):
+            Binding(document).step(OLD, spec, ())
+        assert Binding(document, members=lambda ctx: ()).step(OLD, spec, ()).datum is None
 
 
 def test_second_datum_veto(tmp_path: Path) -> None:

@@ -4,273 +4,377 @@ from hermes_upgrade.passes.api import Pass, Slot
 
 PASSES = {
     'left-core': Pass('left-core', 'each-home', 'yaml document',
+        'fixed',
         'config.yaml'
     ),
     'plugin-receipts': Pass('plugin-receipts', 'each-home', 'json document',
+        'fixed',
         'plugins/.install-metadata.json'
     ),
     'skills-stock': Pass('skills-stock', 'each-home', 'file tree',
+        'fixed',
         'skills/.bundled_manifest'
     ),
     'seed-profile-env': Pass('seed-profile-env', 'root', 'file tree',
-        'FAMILY profiles/<valid-name>/.env; enumerate real direct profile dirs per TO regex, exclude '
+        'family',
+        'profiles/<valid-name>/.env; enumerate real direct profile dirs per TO regex, exclude '
         'default. Key relative path.'
     ),
     'config-backups': Pass('config-backups', 'each-home', 'file tree',
-        'FAMILY config.yaml legacy backup siblings and backups/config/ as selected by '
+        'family',
+        'config.yaml legacy backup siblings and backups/config/ as selected by '
         'config-backups-relocate; key relative file path.'
     ),
     'config-migration': Pass('config-migration', 'each-home', 'yaml document',
+        'fixed',
         'config.yaml'
     ),
     'protected-model': Pass('protected-model', 'each-home', 'yaml document',
+        'fixed',
         'config.yaml'
     ),
     'plugin-defaults': Pass('plugin-defaults', 'each-home', 'yaml document',
+        'fixed',
         'config.yaml'
     ),
     'multiplex-summary': Pass('multiplex-summary', 'root', 'file tree',
+        'fixed',
         '.multiplex_opt_out_rewritten'
     ),
     'relay-exporters': Pass('relay-exporters', 'each-home', 'file tree',
+        'fixed',
         'relay-plugins.toml'
     ),
     'dotenv-start': Pass('dotenv-start', 'each-home', 'dotenv lines',
+        'fixed',
         '.env'
     ),
     'stock-persona': Pass('stock-persona', 'each-home', 'file tree',
+        'fixed',
         'SOUL.md'
     ),
     'skill-sync': Pass('skill-sync', 'each-home', 'json document',
+        'fixed',
         'skills/.sync_state'
     ),
     'checkpoint-open': Pass('checkpoint-open', 'each-home', 'file tree',
-        'checkpoints/'
+        'tree',
+        'checkpoints'
     ),
     'container-intent': Pass('container-intent', 'root', 'json document',
+        'fixed',
         'gateway_state.json'
     ),
     'gateway-intent': Pass('gateway-intent', 'each-home', 'json document',
+        'fixed',
         'gateway_state.json'
     ),
     'multiplex-default': Pass('multiplex-default', 'root', 'yaml document',
+        'fixed',
         'config.yaml'
     ),
     'auth-open': Pass('auth-open', 'each-home', 'json document',
+        'fixed',
         'auth.json'
     ),
     'custom-pool-key': Pass('custom-pool-key', 'each-home', 'json document',
+        'fixed',
         'auth.json'
     ),
     'pool-open': Pass('pool-open', 'root', 'json document',
-        'FAMILY auth.json#<provider>; enumerate existing provider pools and proven seed source '
-        'providers, preserve ownership.'
+        'family',
+        'auth.json#<provider>; enumerate existing provider pools and proven seed source providers, '
+        'preserve ownership.'
     ),
     'custom-address': Pass('custom-address', 'each-home', 'json document',
+        'fixed',
         'auth.json'
     ),
     'pairing-open': Pass('pairing-open', 'each-home', 'file tree',
-        'pairing/ and platforms/pairing/; direct regular JSON children keyed by basename'
+        'family',
+        'pairing/ and platforms/pairing/; direct regular JSON children keyed by basename.'
     ),
     'capture-client-evidence-open': Pass('capture-client-evidence-open', 'each-home', 'json document',
-        'FAMILY mcp-tokens/<safe>.client-binding.json; enumerate actual enabled configured server and'
-        ' matching cache; key relative path.'
-    ),
-    'normalize-client-method-open': Pass('normalize-client-method-open', 'each-home', 'json document',
-        'FAMILY mcp-tokens/<safe>.client.json; enumerate actual enabled configured server and '
+        'family',
+        'mcp-tokens/<safe>.client-binding.json; enumerate actual enabled configured server and '
         'matching cache; key relative path.'
     ),
-    'bind-refresh-issuer-open': Pass('bind-refresh-issuer-open', 'each-home', 'json document',
-        'FAMILY mcp-tokens/<safe>.json; enumerate actual enabled configured server and matching '
+    'normalize-client-method-open': Pass('normalize-client-method-open', 'each-home', 'json document',
+        'family',
+        'mcp-tokens/<safe>.client.json; enumerate actual enabled configured server and matching '
         'cache; key relative path.'
     ),
+    'bind-refresh-issuer-open': Pass('bind-refresh-issuer-open', 'each-home', 'json document',
+        'family',
+        'mcp-tokens/<safe>.json; enumerate actual enabled configured server and matching cache; key '
+        'relative path.'
+    ),
     'vault-key': Pass('vault-key', 'each-home', 'file tree',
+        'fixed',
         'vault/vault.key'
     ),
     'proxy-mode': Pass('proxy-mode', 'each-home', 'file tree',
-        'proxy/'
+        'fixed',
+        'proxy'
     ),
     'state-open': Pass('state-open', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'board-open': Pass('board-open', 'root', 'sqlite connection',
-        'FAMILY existing kanban.db or kanban/boards/<actual-slug>/kanban.db; key = relative database '
-        'path, not untrusted CLI overrides.'
+        'family',
+        'existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only'
+        ' in board-open); key = relative database path, not untrusted CLI overrides.'
     ),
     'projects-open': Pass('projects-open', 'each-home', 'sqlite connection',
+        'fixed',
         'projects.db'
     ),
     'executions-open': Pass('executions-open', 'each-home', 'sqlite connection',
+        'fixed',
         'cron/executions.db'
     ),
     'deliveries-open': Pass('deliveries-open', 'each-home', 'sqlite connection',
+        'fixed',
         'cron/deliveries.db'
     ),
     'notepad-open': Pass('notepad-open', 'each-home', 'sqlite connection',
+        'fixed',
         'cron/notepad.db'
     ),
     'api-compaction': Pass('api-compaction', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'responses-open': Pass('responses-open', 'each-home', 'sqlite connection',
+        'fixed',
         'response_store.db'
     ),
     'idempotency-open': Pass('idempotency-open', 'each-home', 'sqlite connection',
+        'fixed',
         'runs_idempotency.db'
     ),
     'verification-open': Pass('verification-open', 'each-home', 'sqlite connection',
+        'fixed',
         'verification_evidence.db'
     ),
     'discord-open': Pass('discord-open', 'each-home', 'sqlite connection',
+        'fixed',
         'gateway/discord_message_recovery.db'
     ),
     'holographic-open': Pass('holographic-open', 'each-home', 'sqlite connection',
-        'memory_store.db or proven configured in-home db_path'
+        'family',
+        'memory_store.db or proven configured in-home db_path.'
     ),
     'retain-open': Pass('retain-open', 'each-home', 'sqlite connection',
+        'fixed',
         'retaindb_queue.db'
     ),
     'metrics-open': Pass('metrics-open', 'each-home', 'sqlite connection',
+        'fixed',
         'telemetry/shared_metrics/metrics.sqlite3'
     ),
     'metrics-compact': Pass('metrics-compact', 'each-home', 'sqlite connection',
+        'fixed',
         'telemetry/shared_metrics/metrics.sqlite3'
     ),
     'metrics-latch': Pass('metrics-latch', 'each-home', 'sqlite connection',
+        'fixed',
         'telemetry/shared_metrics/metrics.sqlite3'
     ),
     'welcome-guest': Pass('welcome-guest', 'each-home', 'json document',
+        'fixed',
         'auth.json'
     ),
     'resume-import': Pass('resume-import', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'owner-boot': Pass('owner-boot', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'reset-reopen': Pass('reset-reopen', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'route-load': Pass('route-load', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'slack-adoption': Pass('slack-adoption', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'native-adoption': Pass('native-adoption', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'telegram-open': Pass('telegram-open', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'delivery-ledger': Pass('delivery-ledger', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'room-open': Pass('room-open', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-handoff': Pass('room-handoff', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-driver': Pass('room-driver', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-replica': Pass('room-replica', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-policy': Pass('room-policy', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-replay': Pass('room-replay', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-attachments': Pass('room-attachments', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-work': Pass('room-work', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'room-adopt': Pass('room-adopt', 'root', 'sqlite connection',
-        'FAMILY used hosted placements: root state.db (early), root shared-state.db once, and each '
-        'eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file '
-        'path for DDL.'
+        'family',
+        'used or startup-opened hosted placements (child gates independent): root state.db (early), '
+        'root shared-state.db once, and each eligible canonical home state.db. Key '
+        '<home-relative-db>#<room-id> for per-room work; file path for DDL.'
     ),
     'mail-drain': Pass('mail-drain', 'each-home', 'file tree',
-        'FAMILY cron/bot_chat_pending/*.json; key relative record path.'
+        'family',
+        'cron/bot_chat_pending/*.json; key relative record path.'
     ),
     'jobs-load': Pass('jobs-load', 'each-home', 'json document',
+        'fixed',
         'cron/jobs.json'
     ),
     'jobs-scan': Pass('jobs-scan', 'each-home', 'json document',
+        'fixed',
         'cron/jobs.json'
     ),
     'jobs-desktop': Pass('jobs-desktop', 'each-home', 'json document',
+        'fixed',
         'cron/jobs.json'
     ),
     'jobs-redact': Pass('jobs-redact', 'each-home', 'json document',
+        'fixed',
         'cron/jobs.json'
     ),
     'suggestions-save': Pass('suggestions-save', 'each-home', 'json document',
+        'fixed',
         'cron/suggestions.json'
     ),
     'notify-identity': Pass('notify-identity', 'root', 'sqlite connection',
-        'FAMILY existing kanban.db or kanban/boards/<actual-slug>/kanban.db; key = relative database '
-        'path, not untrusted CLI overrides.'
+        'family',
+        'existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only'
+        ' in board-open); key = relative database path, not untrusted CLI overrides.'
     ),
     'tui-reclaim': Pass('tui-reclaim', 'root', 'sqlite connection',
-        'FAMILY existing kanban.db or kanban/boards/<actual-slug>/kanban.db; key = relative database '
-        'path, not untrusted CLI overrides.'
+        'family',
+        'existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only'
+        ' in board-open); key = relative database path, not untrusted CLI overrides.'
     ),
     'worker-retag': Pass('worker-retag', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'acp-cwd': Pass('acp-cwd', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'project-roots': Pass('project-roots', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'display-read': Pass('display-read', 'each-home', 'sqlite connection',
+        'fixed',
         'state.db'
     ),
     'setup-adopt': Pass('setup-adopt', 'root', 'file tree',
+        'fixed',
         'profiles/hermes-setup/profile.yaml'
     ),
     'returning-user': Pass('returning-user', 'each-home', 'file tree',
+        'fixed',
         'config.yaml'
     ),
     'desktop-lift': Pass('desktop-lift', 'root', 'file tree',
-        'desktop-plugins/'
+        'tree',
+        'desktop-plugins'
     ),
     'model-files': Pass('model-files', 'root', 'file tree',
-        'models/ and models/assets/'
+        'tree',
+        'models'
     ),
     'dashboard-scan-snapshot': Pass('dashboard-scan-snapshot', 'each-home', 'json document',
+        'fixed',
         'plugin-data/hermes-achievements/scan_snapshot.json'
     ),
     'dashboard-scan-checkpoint': Pass('dashboard-scan-checkpoint', 'each-home', 'json document',
+        'fixed',
         'plugin-data/hermes-achievements/scan_checkpoint.json'
     ),
     'dashboard-state': Pass('dashboard-state', 'each-home', 'json document',
+        'fixed',
         'plugin-data/hermes-achievements/state.json'
     ),
+    'home-ensure': Pass('home-ensure', 'each-home', 'file tree',
+        'tree',
+        '.'
+    ),
+    'install-identity': Pass('install-identity', 'root', 'file tree',
+        'fixed',
+        'install_id'
+    ),
+    'prompt-index': Pass('prompt-index', 'each-home', 'json document',
+        'fixed',
+        '.skills_prompt_snapshot.json'
+    ),
+    'channel-index': Pass('channel-index', 'each-home', 'json document',
+        'fixed',
+        'channel_directory.json'
+    ),
+    'boot-record': Pass('boot-record', 'root', 'json document',
+        'family',
+        'installs/<key>/bootstrap/<profile>.json for each admitted installation and profile.'
+    ),
 }
+
+_HOME_ENSURE_0_20_1 = (
+    Slot('home-create-skeleton', None, '0.20.0'),
+)
 
 _SKILLS_STOCK_0_20_1 = (
     Slot('skills-clean-bundled-provenance', None, '0.20.0'),
@@ -468,6 +572,10 @@ _TELEGRAM_OPEN_0_20_1 = (
     Slot('telegram-topics-v2', None, '0.20.0'),
 )
 
+_DELIVERY_LEDGER_0_20_1 = (
+    Slot('delivery-create-base', None, '0.20.0'),
+)
+
 _JOBS_LOAD_0_20_1 = (
     Slot('jobs-container', None, '0.20.1'),
 )
@@ -495,6 +603,14 @@ _WORKER_RETAG_0_20_1 = (
 
 _PROJECT_ROOTS_0_20_1 = (
     Slot('sessions-project-root', None, '0.20.1'),
+)
+
+_PROMPT_INDEX_0_20_1 = (
+    Slot('skills-create-index', None, '0.20.0'),
+)
+
+_CHANNEL_INDEX_0_20_1 = (
+    Slot('gateway-create-directory', None, '0.20.0'),
 )
 
 _CONFIG_MIGRATION_0_20_2 = (
@@ -584,6 +700,10 @@ _STATE_OPEN_0_20_2 = (
 
 _JOBS_DESKTOP_0_20_3 = (
     Slot('jobs-pause-legacy-bot-routines', None, '0.20.3'),
+)
+
+_INSTALL_IDENTITY_0_20_4 = (
+    Slot('install-create-id', None, '0.20.4'),
 )
 
 _ROUTE_LOAD_0_20_4 = (
@@ -784,6 +904,7 @@ _ROUTE_LOAD_0_20_6 = (
 )
 
 _DELIVERY_LEDGER_0_20_6 = (
+    Slot('delivery-create-base', None, '0.20.6'),
     Slot('delivery-add-adapter-profile', None, '0.20.6'),
 )
 
@@ -820,6 +941,10 @@ _POOL_OPEN_0_21_0 = (
     Slot('pool-seed-custom', None, '0.21.0'),
     Slot('pool-prune-borrowed-grants', None, '0.20.0'),
     Slot('pool-normalize-priorities', None, '0.20.0'),
+)
+
+_INSTALL_IDENTITY_0_21_0 = (
+    Slot('install-create-id', None, '0.21.0'),
 )
 
 _STATE_OPEN_0_21_0 = (
@@ -977,6 +1102,10 @@ _NORMALIZE_CLIENT_METHOD_OPEN_0_21_1 = (
     Slot('mcp-normalize-client-method', None, '0.21.1'),
 )
 
+_INSTALL_IDENTITY_0_21_1 = (
+    Slot('install-create-id', None, '0.21.1'),
+)
+
 _STATE_OPEN_0_21_1 = (
     Slot('state-journal-mode', None, '0.20.1'),
     Slot('state-declared-schema', 'base', '0.21.1'),
@@ -1055,6 +1184,10 @@ _JOBS_SCAN_0_21_1 = (
     Slot('jobs-missing-next-slot', None, '0.21.0'),
     Slot('jobs-offset-reanchor', None, '0.21.1'),
     Slot('jobs-expression-reanchor', None, '0.21.1'),
+)
+
+_MODEL_FILES_0_21_1 = (
+    Slot('models-create-root', None, '0.21.1'),
 )
 
 _CONFIG_BACKUPS_0_21_2 = (
@@ -1298,6 +1431,10 @@ _NORMALIZE_CLIENT_METHOD_OPEN_0_21_3 = (
 
 _BIND_REFRESH_ISSUER_OPEN_0_21_3 = (
     Slot('mcp-bind-refresh-issuer', None, '0.21.3'),
+)
+
+_INSTALL_IDENTITY_0_21_3 = (
+    Slot('install-create-id', None, '0.21.3'),
 )
 
 _STATE_OPEN_0_21_3 = (
@@ -1675,6 +1812,10 @@ _SETUP_ADOPT_0_21_5 = (
     Slot('setup-adopt-named-profile', None, '0.21.5'),
 )
 
+_PROMPT_INDEX_0_21_5 = (
+    Slot('skills-create-index', None, '0.21.5'),
+)
+
 _LEFT_CORE_0_21_6 = (
     Slot('left-core-preserve-scope', None, '0.21.6'),
     Slot('left-core-record-existing-install', None, '0.21.6'),
@@ -1881,6 +2022,7 @@ _RETURNING_USER_0_21_6 = (
 )
 
 _MODEL_FILES_0_21_6 = (
+    Slot('models-create-root', None, '0.21.1'),
     Slot('models-adopt-profile-ggufs', None, '0.21.6'),
 )
 
@@ -1894,6 +2036,14 @@ _DASHBOARD_SCAN_CHECKPOINT_0_21_6 = (
 
 _DASHBOARD_STATE_0_21_6 = (
     Slot('achievements-relocate-state', None, '0.21.6'),
+)
+
+_PROMPT_INDEX_0_21_6 = (
+    Slot('skills-create-index', None, '0.21.6'),
+)
+
+_BOOT_RECORD_0_21_6 = (
+    Slot('bootstrap-record-result', None, '0.21.6'),
 )
 
 _LEFT_CORE_0_21_7 = (
@@ -2349,6 +2499,10 @@ _JOBS_SCAN_0_22_6 = (
     Slot('jobs-missing-next-slot', None, '0.22.6'),
     Slot('jobs-offset-reanchor', None, '0.22.6'),
     Slot('jobs-expression-reanchor', None, '0.22.6'),
+)
+
+_PROMPT_INDEX_0_22_6 = (
+    Slot('skills-create-index', None, '0.22.6'),
 )
 
 _ROOM_OPEN_0_22_7 = (
@@ -3306,6 +3460,7 @@ _NATIVE_ADOPTION_1_0_0 = (
 
 _MAIL_DRAIN_1_0_0 = (
     Slot('cron-mail-disposition', None, '1.0.0'),
+    Slot('cron-mail-settle-suppression', None, '1.0.0'),
 )
 
 _JOBS_REDACT_1_0_0 = (
@@ -3392,7 +3547,6 @@ _ROUTE_LOAD_1_0_1 = (
     Slot('routing-strip-retired-mirror', 'locked', '0.22.3'),
     Slot('routing-restore-captured-owner', None, '0.23.6'),
     Slot('routing-heal-ended-peer', None, '0.22.3'),
-    Slot('routing-strip-retired-mirror', 'unlocked', '0.22.3'),
 )
 
 _NATIVE_ADOPTION_1_0_1 = (
@@ -3406,6 +3560,7 @@ _ROOM_WORK_1_0_1 = (
 
 PLANS = {
     '0.20.1': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_20_1,
         'config-migration': _CONFIG_MIGRATION_0_20_1,
@@ -3433,14 +3588,18 @@ PLANS = {
         'route-load': _ROUTE_LOAD_0_20_1,
         'slack-adoption': _SLACK_ADOPTION_0_20_1,
         'telegram-open': _TELEGRAM_OPEN_0_20_1,
+        'delivery-ledger': _DELIVERY_LEDGER_0_20_1,
         'jobs-load': _JOBS_LOAD_0_20_1,
         'jobs-scan': _JOBS_SCAN_0_20_1,
         'suggestions-save': _SUGGESTIONS_SAVE_0_20_1,
         'notify-identity': _NOTIFY_IDENTITY_0_20_1,
         'worker-retag': _WORKER_RETAG_0_20_1,
         'project-roots': _PROJECT_ROOTS_0_20_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.20.2': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_20_1,
         'config-migration': _CONFIG_MIGRATION_0_20_2,
@@ -3469,14 +3628,18 @@ PLANS = {
         'route-load': _ROUTE_LOAD_0_20_1,
         'slack-adoption': _SLACK_ADOPTION_0_20_1,
         'telegram-open': _TELEGRAM_OPEN_0_20_1,
+        'delivery-ledger': _DELIVERY_LEDGER_0_20_1,
         'jobs-load': _JOBS_LOAD_0_20_1,
         'jobs-scan': _JOBS_SCAN_0_20_1,
         'suggestions-save': _SUGGESTIONS_SAVE_0_20_1,
         'notify-identity': _NOTIFY_IDENTITY_0_20_1,
         'worker-retag': _WORKER_RETAG_0_20_1,
         'project-roots': _PROJECT_ROOTS_0_20_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.20.3': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_20_1,
         'config-migration': _CONFIG_MIGRATION_0_20_2,
@@ -3505,6 +3668,7 @@ PLANS = {
         'route-load': _ROUTE_LOAD_0_20_1,
         'slack-adoption': _SLACK_ADOPTION_0_20_1,
         'telegram-open': _TELEGRAM_OPEN_0_20_1,
+        'delivery-ledger': _DELIVERY_LEDGER_0_20_1,
         'jobs-load': _JOBS_LOAD_0_20_1,
         'jobs-scan': _JOBS_SCAN_0_20_1,
         'jobs-desktop': _JOBS_DESKTOP_0_20_3,
@@ -3512,8 +3676,11 @@ PLANS = {
         'notify-identity': _NOTIFY_IDENTITY_0_20_1,
         'worker-retag': _WORKER_RETAG_0_20_1,
         'project-roots': _PROJECT_ROOTS_0_20_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.20.4': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_20_1,
         'config-migration': _CONFIG_MIGRATION_0_20_2,
@@ -3527,6 +3694,7 @@ PLANS = {
         'pairing-open': _PAIRING_OPEN_0_20_1,
         'normalize-client-method-open': _NORMALIZE_CLIENT_METHOD_OPEN_0_20_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_20_4,
         'state-open': _STATE_OPEN_0_20_2,
         'board-open': _BOARD_OPEN_0_20_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3542,6 +3710,7 @@ PLANS = {
         'route-load': _ROUTE_LOAD_0_20_4,
         'slack-adoption': _SLACK_ADOPTION_0_20_1,
         'telegram-open': _TELEGRAM_OPEN_0_20_1,
+        'delivery-ledger': _DELIVERY_LEDGER_0_20_1,
         'jobs-load': _JOBS_LOAD_0_20_1,
         'jobs-scan': _JOBS_SCAN_0_20_1,
         'jobs-desktop': _JOBS_DESKTOP_0_20_3,
@@ -3552,8 +3721,11 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.20.5': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_5,
         'seed-profile-env': _SEED_PROFILE_ENV_0_20_1,
         'config-migration': _CONFIG_MIGRATION_0_20_5,
@@ -3567,6 +3739,7 @@ PLANS = {
         'pairing-open': _PAIRING_OPEN_0_20_1,
         'normalize-client-method-open': _NORMALIZE_CLIENT_METHOD_OPEN_0_20_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_20_4,
         'state-open': _STATE_OPEN_0_20_2,
         'board-open': _BOARD_OPEN_0_20_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3582,6 +3755,7 @@ PLANS = {
         'route-load': _ROUTE_LOAD_0_20_4,
         'slack-adoption': _SLACK_ADOPTION_0_20_1,
         'telegram-open': _TELEGRAM_OPEN_0_20_1,
+        'delivery-ledger': _DELIVERY_LEDGER_0_20_1,
         'jobs-load': _JOBS_LOAD_0_20_1,
         'jobs-scan': _JOBS_SCAN_0_20_1,
         'jobs-desktop': _JOBS_DESKTOP_0_20_3,
@@ -3592,8 +3766,11 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.20.6': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_5,
         'seed-profile-env': _SEED_PROFILE_ENV_0_20_1,
         'config-migration': _CONFIG_MIGRATION_0_20_6,
@@ -3608,6 +3785,7 @@ PLANS = {
         'pairing-open': _PAIRING_OPEN_0_20_6,
         'normalize-client-method-open': _NORMALIZE_CLIENT_METHOD_OPEN_0_20_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_20_4,
         'state-open': _STATE_OPEN_0_20_6,
         'board-open': _BOARD_OPEN_0_20_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3636,8 +3814,11 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.0': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_20_5,
         'seed-profile-env': _SEED_PROFILE_ENV_0_21_0,
         'config-migration': _CONFIG_MIGRATION_0_20_6,
@@ -3652,6 +3833,7 @@ PLANS = {
         'pairing-open': _PAIRING_OPEN_0_20_6,
         'normalize-client-method-open': _NORMALIZE_CLIENT_METHOD_OPEN_0_20_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_0,
         'state-open': _STATE_OPEN_0_21_0,
         'board-open': _BOARD_OPEN_0_20_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3687,8 +3869,11 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.1': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_21_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_21_0,
         'config-migration': _CONFIG_MIGRATION_0_21_1,
@@ -3704,6 +3889,7 @@ PLANS = {
         'pairing-open': _PAIRING_OPEN_0_20_6,
         'normalize-client-method-open': _NORMALIZE_CLIENT_METHOD_OPEN_0_21_1,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_1,
         'state-open': _STATE_OPEN_0_21_1,
         'board-open': _BOARD_OPEN_0_21_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3740,8 +3926,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'model-files': _MODEL_FILES_0_21_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.2': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_21_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_21_0,
         'config-backups': _CONFIG_BACKUPS_0_21_2,
@@ -3759,6 +3949,7 @@ PLANS = {
         'normalize-client-method-open': _NORMALIZE_CLIENT_METHOD_OPEN_0_21_1,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_1,
         'state-open': _STATE_OPEN_0_21_2,
         'board-open': _BOARD_OPEN_0_21_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3797,8 +3988,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'model-files': _MODEL_FILES_0_21_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.3': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_21_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_21_0,
         'config-backups': _CONFIG_BACKUPS_0_21_3,
@@ -3817,6 +4012,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_3,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_3,
         'board-open': _BOARD_OPEN_0_21_1,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3855,8 +4051,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'model-files': _MODEL_FILES_0_21_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.4': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_21_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_21_4,
         'config-backups': _CONFIG_BACKUPS_0_21_3,
@@ -3876,6 +4076,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_3,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_4,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3916,8 +4117,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'model-files': _MODEL_FILES_0_21_1,
+        'prompt-index': _PROMPT_INDEX_0_20_1,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.5': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'skills-stock': _SKILLS_STOCK_0_21_1,
         'seed-profile-env': _SEED_PROFILE_ENV_0_21_4,
         'config-backups': _CONFIG_BACKUPS_0_21_3,
@@ -3939,6 +4144,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_3,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_5,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -3980,8 +4186,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_20_4,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_20_4,
         'dashboard-state': _DASHBOARD_STATE_0_20_4,
+        'model-files': _MODEL_FILES_0_21_1,
+        'prompt-index': _PROMPT_INDEX_0_21_5,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
     },
     '0.21.6': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_21_6,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4004,6 +4214,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4047,8 +4258,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.21.7': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_21_7,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4071,6 +4286,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4113,8 +4329,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.0': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4137,6 +4357,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4179,8 +4400,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.2': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4203,6 +4428,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_21_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4245,8 +4471,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.1': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4269,6 +4499,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_1,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4314,8 +4545,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.3': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4338,6 +4573,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4383,8 +4619,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.4': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4407,6 +4647,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4452,8 +4693,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.5': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_5,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4476,6 +4721,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_21_2,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4520,8 +4766,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_21_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.6': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_6,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4544,6 +4794,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4589,8 +4840,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.22.7': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_6,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4613,6 +4868,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4658,8 +4914,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.0': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_22_6,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4682,6 +4942,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_22_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4727,8 +4988,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.1': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_23_1,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4751,6 +5016,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_23_1,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4797,8 +5063,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.2': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_23_1,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4823,6 +5093,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_23_2,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4870,8 +5141,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.3': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_23_1,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4896,6 +5171,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_23_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -4943,8 +5219,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.4': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_23_1,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_21_6,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -4969,6 +5249,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_23_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5016,8 +5297,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.5': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_23_5,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_23_5,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -5042,6 +5327,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_23_3,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5089,8 +5375,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '0.23.6': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_0_23_6,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_23_5,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -5116,6 +5406,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_0_23_6,
         'board-open': _BOARD_OPEN_0_21_4,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5162,8 +5453,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '1.0.0': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_1_0_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_23_5,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -5189,6 +5484,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_0_21_6,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_1_0_0,
         'board-open': _BOARD_OPEN_1_0_0,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5236,8 +5532,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '1.0.1': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_1_0_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_23_5,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -5264,6 +5564,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_1_0_1,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_1_0_0,
         'board-open': _BOARD_OPEN_1_0_0,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5311,8 +5612,12 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
     '1.0.2': {
+        'home-ensure': _HOME_ENSURE_0_20_1,
         'left-core': _LEFT_CORE_1_0_0,
         'plugin-receipts': _PLUGIN_RECEIPTS_0_23_5,
         'skills-stock': _SKILLS_STOCK_0_21_6,
@@ -5339,6 +5644,7 @@ PLANS = {
         'bind-refresh-issuer-open': _BIND_REFRESH_ISSUER_OPEN_1_0_1,
         'vault-key': _VAULT_KEY_0_22_6,
         'proxy-mode': _PROXY_MODE_0_20_1,
+        'install-identity': _INSTALL_IDENTITY_0_21_3,
         'state-open': _STATE_OPEN_1_0_0,
         'board-open': _BOARD_OPEN_1_0_0,
         'projects-open': _PROJECTS_OPEN_0_20_1,
@@ -5386,5 +5692,8 @@ PLANS = {
         'dashboard-scan-snapshot': _DASHBOARD_SCAN_SNAPSHOT_0_21_6,
         'dashboard-scan-checkpoint': _DASHBOARD_SCAN_CHECKPOINT_0_21_6,
         'dashboard-state': _DASHBOARD_STATE_0_21_6,
+        'prompt-index': _PROMPT_INDEX_0_22_6,
+        'channel-index': _CHANNEL_INDEX_0_20_1,
+        'boot-record': _BOOT_RECORD_0_21_6,
     },
 }

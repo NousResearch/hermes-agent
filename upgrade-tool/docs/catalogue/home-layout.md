@@ -19,7 +19,7 @@ H = each-home (including root); R = installation root, not the current launch pr
 |12345|home-layout|`SOUL.md`, `skills/`, `skill-bundles/`, `memories/`, `checkpoints/`, `profiles/` R, `plugins/`, `pets/`, `skins/`, `hooks/`, `scripts/`, `session-exports/`, `backups/`, `images/`, `pastes/`, `pending/`, `sandboxes/`, `modal_snapshots.json`, `.hermes_history`, `telemetry/` (outbox exception to logs), `state/` (mixed; host rendezvous is runtime)|
 |2345; 345|home-layout|`plugin-data/`, `.curator_backups/`, `browser-profile/`, `terminal-sessions/`; `a2a_conversations/`, `archive/`, `bot-desktop/`, `google_chat_bot_id.json`, `relay-plugins.toml`, `vercel_sandbox_snapshots.json`|
 |12345; 1234; 123; 12; 2|home-layout|`google_chat_thread_counts.json`; `byterover/`, `feishu_comment_rules.json`; `singularity_snapshots.json`, `browser_recordings/`; `hindsight/`; `profile-exports/` R (helper at Z)|
-|various|derived/runtime|Runtime/install exceptions, listed once: pid/token/lock/socket/lease/singleton files, `gateway.pid`, `gateway-starts.log`, `locks/`, `.backup.lock`, `.clean_shutdown`, `.container-mode`, `.gateway-launchd-unsupported`, `.mcp-discovery.lock`, `.restart_*`, `.update_{check,output.txt,exit_code,pending.json,pending.claimed.json,prompt.json,response}`, `.codex_gpt55_autoraise_notice`, `.skills_prompt_snapshot.json`, `channel_directory.json`, `sticker_cache.json`, `feishu_seen_message_ids.json`, `logs/` except update receipts, `moa-traces/`, `a2a_audit.jsonl`, `perf.log`, `interrupt_debug.log`, `processes.json`, `spawn-trees/`, `spawn-ledger.json`, `cache/` except installer records, `tmp/`, `runtime/`, `chrome-debug/` diagnostics, `browser_screenshots/`, `context_length_cache.yaml`, `models_dev_cache.{json,etag}`, `{provider,ollama_cloud}_models_cache.json`, `.managed`, `.install_method`, managed `hermes-agent/`, `bin/`, `lib/`, `lsp/`, `node/`, `node_modules/`, `npmrc`, `optional-mcps/`, `optional-skills/`, `mcp-installs/`, `photon/` sidecar, `installs/`, `tools/`, `environments/`, `runtimes/`, `serve_restart_pending/`, `source-checks/`, `desktop-build-stamp.json`, `web-ui-build-stamp.json`, `disk-cleanup/` runtime artifacts. Do not treat generated presets or installer checksums as a release stamp. See Z:`hermes_cli/home_data_layout.py:10–55`, F:`hermes_cli/profiles.py:44–125` and the anchor search. Browser credentials are not disposable.|
+|various|derived/runtime|Runtime/install exceptions, listed once: pid/token/lock/socket/lease/singleton files, `gateway.pid`, `gateway-starts.log`, `locks/`, `.backup.lock`, `.clean_shutdown`, `.container-mode`, `.gateway-launchd-unsupported`, `.mcp-discovery.lock`, `.restart_*`, `.update_{check,output.txt,exit_code,pending.json,pending.claimed.json,prompt.json,response}`, `.codex_gpt55_autoraise_notice`, `sticker_cache.json`, `feishu_seen_message_ids.json`, `logs/` except update receipts, `moa-traces/`, `a2a_audit.jsonl`, `perf.log`, `interrupt_debug.log`, `processes.json`, `spawn-trees/`, `spawn-ledger.json`, `cache/` except installer records and `schema_columns.json`, `tmp/`, `runtime/`, `chrome-debug/` diagnostics, `browser_screenshots/`, `context_length_cache.yaml`, `models_dev_cache.{json,etag}`, `{provider,ollama_cloud}_models_cache.json`, `.managed`, `.install_method`, managed `hermes-agent/`, `bin/`, `lib/`, `lsp/`, `node/`, `node_modules/`, `npmrc`, `optional-mcps/`, `optional-skills/`, `mcp-installs/`, `photon/` sidecar, `installs/` except keyed bootstrap records, `tools/`, `environments/`, `runtimes/`, `serve_restart_pending/`, `source-checks/`, `desktop-build-stamp.json`, `web-ui-build-stamp.json`, `disk-cleanup/` runtime artifacts. Do not treat generated presets or installer checksums as a release stamp. See Z:`hermes_cli/home_data_layout.py:10–55`, F:`hermes_cli/profiles.py:44–125` and the anchor search. Browser credentials are not disposable.|
 
 **Nested families and helper crosswalk** (release spans inclusive; `?` = exact first/last not established; absence on another anchor is not proof of removal):
 
@@ -36,7 +36,7 @@ H = each-home (including root); R = installation root, not the current launch pr
 |home-layout R|0.21.6+ shared adoption|`models/*.gguf`, `models/assets/*.gguf`; same subtrees formerly in each profile, `runtimes/llamacpp/presets.ini` generated on host. No recursive glob.|`v0.21.6:hermes_cli/local_runtime/bootstrap.py:92–133`; `v0.22.2:hermes_cli/local_runtime/bootstrap.py:234–258`|
 |home-layout H|0.21.4–Z|`relay-plugins.toml` plus selector in `.env`; `config.yaml:plugins.enabled` independent. No deletion of `plugins/nemo_relay` or `plugins/observability/nemo_relay` by the list migration.|`v2026.9.21:hermes_cli/relay_plugin_migrate.py:160–210`; Z:`hermes_cli/config_migrations.py:560`|
 |home-layout H|0.21.6–Z with row-specific introductions|`_left_core_{used,scoped,installed}`, `known_plugin_toolsets` in raw config; `cache/left-core-notices.jsonl`, `cache/left-core*.failed`, `cache/left-core.{placed,installing}-<plugin>` plus default-installer equivalents are not installation success. `import-sync.json` is importer data, not a feature marker for all plugins.|Z:`hermes_cli/left_core_migration/{migrate.py:118–168,homes.py:176–214,notices.py:26}`, `hermes_cli/memory_provider_migration.py:54–65`|
-|home-layout R / H|?–Z|`install_id` stable installation ID; `log_hash_salt` H (0.23.2+); root and older H `logs/update_receipts/{latest.json,latest-update.json,update_*.json}` including PM receipts; `backend_migration.json`, `backend_migration/` H (0.23.4+, backups may contain secrets). No scan of backup contents. |Z:`hermes_cli/install_identity.py:16,55–85`, `gateway/platforms/helpers.py:502`, `hermes_cli/update_receipt.py:234–261,360`, `hermes_cli/backend_migration_marker.py:3–20`|
+|home-layout R / H|0.20.4–Z for identity|`install_id` stable installation ID; `log_hash_salt` H (0.23.2+); root and older H `logs/update_receipts/{latest.json,latest-update.json,update_*.json}` including PM receipts; `backend_migration.json`, `backend_migration/` H (0.23.4+, backups may contain secrets). No scan of backup contents. |Z:`hermes_cli/install_identity.py:16,55–85`, `gateway/platforms/helpers.py:502`, `hermes_cli/update_receipt.py:234–261,360`, `hermes_cli/backend_migration_marker.py:3–20`|
 |home-layout R / H|0.22.6+ prefs; 0.23.1+ connections|`ui-preferences.json` R; `gateway-connections.json` R and `gateway-connection-tokens.json` R (credential sidecar); Electron `userData` and keychain are **not** children of R. Home registry does not authorize upgrading an external one.|Z:`hermes_cli/ui_preferences.py:3–24,337`, `hermes_cli/gateway_connections.py:4–23,186,358`|
 |home-layout H / R|F or ?–Z|`workspace/`, `plans/`, `state-snapshots/<id>/manifest.json` and snapshots, `shell-hooks-allowlist.json`, `pets/<slug>/pet.json` and sprites, `bot_relay/{roster.json,outbox/,claimed/,replies/}` R, `telemetry/shared_metrics/outbox/<package_id>.json`, `gateway_voice_mode.json`, platform conversation state and rules; no recursive transformation.|F:`agent/shell_hooks.py:140`, `agent/pet/store.py:58`, `hermes_cli/observability/shared_metrics.py:51–53,433`; Z:`bots/relay.py:35,86,293,376,429`|
 |credentials H / R|F or ?–Z|`.op.env`, `auth.json.corrupt`, `shared/nous_auth.json` R, `.copilot_jwt.json`, `mcp-tokens/<safe>.{json,client.json,meta.json,cimd-off,client-binding.json}` (last suffix 1.0.1+), `pairing/` and `platforms/pairing/`, `matrix/store/` and `platforms/matrix/store/`, `platforms/whatsapp/session/`, `vault/`, provider `auth/`, `webapp/{sign-in-registration,native-sign-in-tokens}.json`, `workspace/meetings/{auth,nodes,node_token}.json`, `weixin/accounts/`, `teams_pipeline_store.json`, `webhook_subscriptions.json`, `{browser-profile,browser-profiles,browser_profiles,browser_auth}/`; browser archives can contain logins. Scope secrets to their actual owner.|F:`gateway/pairing.py:340–376`, `tools/mcp_oauth.py:429–512`; Z:`hermes_cli/home_data_layout.py:32–55`, `hermes_cli/profiles.py:166–187`, `tools/mcp/auth/storage.py:255–332`|
@@ -80,13 +80,13 @@ H = each-home (including root); R = installation root, not the current launch pr
 |1.0.1|`installs`|—|
 |1.0.2|—|—|
 
-**Additional ownership from helper lookups.** H `home/` (subprocess HOME), `desktop-ssh/`, `mem0_qdrant/`, `slack-manifest.json`, `buzz/channel-cursors.json`, `.auto_prune_prompt.json` (0.22.3+ snooze) and `.codex_gpt55_autoraise_notice` (durable notice receipt rather than disposable temp): home-layout. `hosted-room-attachments/` (0.22.1+): gateway, beside actual database. H `telemetry/shared_metrics/pending_updates/*.json` (pending export; no transmission), `skills/.curator_ledger.jsonl`, `plugins/<id>/.hermes-catalog.json` (untrusted convenience copy); H `vault/vault.{key,json.enc,keyref}` → credentials, `keyref` 0.22.6+. R `free_tier/{sign_in_offer,connector_offer}.json` belongs to home-layout (first-task clock and prior offers, not the anonymous guest credentials): single record at 0.21.6, split kinds at 0.22.5. R `desktop-installed-apps.json` is an install receipt. H `<install-state>/bootstrap/<profile>.json` is boot/install state; not a data level. Sources: F:`hermes_cli/profiles.py:38–69`; Z:`hermes_cli/{slack_cli.py:131,free_tier_offer.py:29–55,boot_bootstrap.py:128–133,gui_uninstall.py:52,prune_advisor.py:35–39}`, `plugins/platforms/buzz/buzz_cursors.py:10–64`, `gateway/hosted_room_attachments.py:52`, `agent/vault_store.py:250–259`, `tools/skill_ledger.py:85`, `agent/agent_init_compression_notice.py:38`. H `gateway-connection-tokens.json` is **root-scoped credentials** (R), not a portable per-profile store. `gateway-connections.json` remains home-layout; secrets contained in it must be preserved.
+**Additional ownership from helper lookups.** H `home/` (subprocess HOME), `desktop-ssh/`, `mem0_qdrant/`, `slack-manifest.json`, `buzz/channel-cursors.json`, `.auto_prune_prompt.json` (0.22.3+ snooze) and `.codex_gpt55_autoraise_notice` (durable notice receipt rather than disposable temp): home-layout. `hosted-room-attachments/` (0.22.1+): gateway, beside actual database. H `telemetry/shared_metrics/pending_updates/*.json` (pending export; no transmission), `skills/.curator_ledger.jsonl`, `plugins/<id>/.hermes-catalog.json` (untrusted convenience copy); H `vault/vault.{key,json.enc,keyref}` → credentials, `keyref` 0.22.6+. R `free_tier/{sign_in_offer,connector_offer}.json` belongs to home-layout (first-task clock and prior offers, not the anonymous guest credentials): single record at 0.21.6, split kinds at 0.22.5. R `desktop-installed-apps.json` is an install receipt. R `<install-state>/bootstrap/<profile>.json` records per-profile results under the installation key, not a data level. Sources: F:`hermes_cli/profiles.py:38–69`; Z:`hermes_cli/{slack_cli.py:131,free_tier_offer.py:29–55,boot_bootstrap.py:128–133,gui_uninstall.py:52,prune_advisor.py:35–39}`, `plugins/platforms/buzz/buzz_cursors.py:10–64`, `gateway/hosted_room_attachments.py:52`, `agent/vault_store.py:250–259`, `tools/skill_ledger.py:85`, `agent/agent_init_compression_notice.py:38`. H `gateway-connection-tokens.json` is **root-scoped credentials** (R), not a portable per-profile store. `gateway-connections.json` remains home-layout; secrets contained in it must be preserved.
 
 **Writer and helper checks on the five anchors.** A second pass over the matching tagged Python blobs followed local path variables and small path-returning helpers to `write_text`, `write_bytes`, `mkdir`, `unlink`, `chmod` and atomic text/JSON writers (209 candidate relative patterns; lexical aliases are candidates, not proof). Additional H paths: `supermemory.json` (provider settings), `bundled-plugins/` (plugin-dev install material), `gateway-service/` (Windows launcher installation), `hook_outputs/<id>/…` (tool spill); `google_chat_user_token.json`, `google_client_secret.json`, `google_oauth_pending.json` belong to credentials, not model state. Evidence `git grep -nE 'supermemory\.json|bundled-plugins|gateway-service|hook_outputs|google_chat_user_token\.json|google_client_secret\.json|google_oauth_pending\.json' TAG -- '*.py' ':!tests'`. Non-test Electron: `.hermes-update-in-progress`, `.hermes-update-result.json` at R are update-handoff/receipt files, not a Hermes release stamp (Z:`apps/desktop/electron/{update-marker.ts:67,handoff-result.ts:81}`); `bootstrap-cache/` is derived. Keep transient update-result handoff separate from historical `logs/update_receipts/`.
 
 `git grep -nF 'get_hermes_dir(' TAG -- '*.py' ':!tests'` adds both aliases (current / legacy): `cache/audio` / `audio_cache`, `cache/delegation` / `delegation_cache`, `cache/documents` / `document_cache`, `cache/images` / `image_cache`, `cache/piper-voices` / `piper_voices_cache`, `cache/screenshots` / `browser_screenshots`, `cache/videos` / `video_cache`, `cache/web` / `web_cache` (all five); `cache/exec` / `exec_spill` (②–⑤); `cache/computer_use` / `computer_use_cache` (②); `cache/video` / `temp_video_files` and `cache/vision` / `temp_vision_images` (①②); all derived/runtime. `platforms/whatsapp_cloud/media` / `whatsapp_cloud/media` (all five) are adapter media. Occupied legacy directories can remain authoritative in place; *do not bulk move*. F:`hermes_constants.py:247–282`; Z:`plugins/platforms/whatsapp_cloud/adapter.py:161`. These alias hits are not exact dates of creation.
 
-**Identity and deletion detail.** `install_id` first appears in 0.21.0 (`v2026.8.31:hermes_cli/install_identity.py:16,74–111`); do not copy F's distinct config `monitoring.install_id` (`v2026.8.3:agent/monitoring/policy.py:18–41`). Update receipts begin at 0.20.5 under the launch home (`v2026.8.19:hermes_cli/update_receipt.py:126–129,197–200`); root writer at `v0.21.6:hermes_cli/update_receipt.py:229–236` does not bulk-move past history. `profiles/.deleted/<name>` changes at 0.23.4 from a presence marker to `incomplete\n`/`deleted\n`; read the directory and its identity markers before interpreting the bytes. A surviving home with identity still counts as incomplete with a legacy marker; for a remaining shell only a finished record establishes completion. No automatic sweep rewrites all old tombstones. `v0.23.4:hermes_constants.py:455ff`, Z:same:497–526. Z's stricter **servable** identity excludes an empty regular `.env` as sole evidence, not used as a substitute for the GGUF adopter's identity test (Z:same:463–497).
+**Identity and deletion detail.** `install_id` first appears in dashboard lookup at 0.20.4 (`v2026.8.18:hermes_cli/web_server.py:3337–3368`) and moves to the shared helper in 0.21.0 (`v2026.8.31:hermes_cli/install_identity.py:16,74–111`); do not copy F's distinct config `monitoring.install_id` (`v2026.8.3:agent/monitoring/policy.py:18–41`). Update receipts begin at 0.20.5 under the launch home (`v2026.8.19:hermes_cli/update_receipt.py:126–129,197–200`); root writer at `v0.21.6:hermes_cli/update_receipt.py:229–236` does not bulk-move past history. `profiles/.deleted/<name>` changes at 0.23.4 from a presence marker to `incomplete\n`/`deleted\n`; read the directory and its identity markers before interpreting the bytes. A surviving home with identity still counts as incomplete with a legacy marker; for a remaining shell only a finished record establishes completion. No automatic sweep rewrites all old tombstones. `v0.23.4:hermes_constants.py:455ff`, Z:same:497–526. Z's stricter **servable** identity excludes an empty regular `.env` as sole evidence, not used as a substitute for the GGUF adopter's identity test (Z:same:463–497).
 
 `relay-remove-legacy-enable` is owned by config as `config-rung-38`; no standalone step here.
 
@@ -102,6 +102,16 @@ Credentials owns `nous-grandfather-welcome-guest`; the external machine record r
 |H `telephony_state.json`|F|Optional skill state, not a credential pool or generic cache. `v2026.8.3:optional-skills/productivity/telephony/scripts/telephony.py:84,145–165`; `v0.22.0` same `:85`; `v1.0.2` same `:85,148–167`.|
 |R `.hermes-update-paused-gateways.<install-key>.json`|0.21.6|Nothing beyond runtime inventory; updater recovery, not data to replay. `v0.21.6:hermes_cli/update_pause_record.py:53–71`; `v1.0.2` same `:444–468,1070`.|
 |H `workspace/meetings/.active.json`|F|Session-scoped process pointer, not a durable credential record. Leave untouched; no migration or bot launch. `v2026.8.3:plugins/google_meet/process_manager.py:4,28–44`; `v0.22.0` same `:22–32`.|
+
+`.` (each-home, 0.20.0–1.0.2) belongs to `home-ensure`. An admitted home reaches ordinary home initialization. See `v2026.8.3:hermes_cli/config.py:867–934`.
+
+`install_id` (root, 0.20.4–1.0.2) belongs to `install-identity`. A dashboard lookup or another supported consumer actually requests installation identity. See `v2026.8.18:hermes_cli/web_server.py:3337–3368`.
+
+`models/` (root, 0.21.1–1.0.2) belongs to `model-files`. Enabled local runtime reaches directory creation or a supported move needs its destination. See `v2026.9.7:hermes_cli/local_runtime/bootstrap.py:181–234`.
+
+`.skills_prompt_snapshot.json` (each-home, 0.20.0–1.0.2) belongs to `prompt-index`. Prompt construction reaches a snapshot write with a known inventory. See `v2026.8.3:agent/prompt_builder.py:1352–1447`.
+
+`installs/<key>/bootstrap/<profile>.json` (root, 0.21.6–1.0.2) belongs to `boot-record`. Installation bootstrap has produced actual results for the resolved installation and profile. See `v0.21.6:hermes_cli/boot_bootstrap.py:105–134`.
 
 ## 2. Floor
 
@@ -120,7 +130,27 @@ No affirmative below-floor test was found for these unversioned paths. A missing
 
 Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic fields, no safe positive release marker beyond the first possible **Hermes-written** output described. Absence of work is not evidence of version. For every step verify `needed` again against the overlay, including a second pass with byte-identical result. Never reset a missing file just because the current reader has defaults. Specs are named relative to `docs/research/`. Verification method: `git show TAG:PATH` at every tag in data order; compared `ast.dump` of named functions and constants (docstrings elided), reviewed changed definitions and callers using `git diff A B -- PATH`. No Hermes imports or live installation probes.
 
+### home-create-skeleton
+
+- Datum / scope: `.` / each-home. Trigger: An admitted home reaches ordinary home initialization.
+- Introduced: 0.20.0. Last carried: 1.0.2. Needed: the trigger is proved and the eligible durable set is incomplete or requires the target’s directory security operation. A clock change alone never qualifies.
+- Fresh content and generator: FRESH.md §3, Files and directories. Freeze the original roster and legacy paths before ensuring directories; run this before update writers.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.20.0|1.0.2|Ensure private durable directories.|`v2026.8.3:hermes_cli/config.py:867–934`|
+
+1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
+2. Ensure only the durable home, cron, sessions, memories, hooks, pairing and skills directories. Respect shared policy and managed provisioning failures. Do not create logs or media caches.
+3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
+
+Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `.`. Verify the spans with `git show TAG:hermes_cli/config.py` at the cited generators.
+
 ### left-core-preserve-scope
+
+Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+
+Left for Hermes (H03): Preserve settings, proved `_left_core_used` for threshold rows, placement and disable evidence. Do not mark installation until scope is kept. Startup rechecks use, age, backoff and catalog.
 
 - Datum/trigger: `config.yaml` H, source-build update tail, retried at gateway/agent start. Introduced 0.21.6; last carried 1.0.2. This and the next step share one raw write in Hermes. Evaluate both from the same **pre-write** state: setting installed first must not suppress a still-owed scope conversion.
 - Needed: eligible feature is demonstrably in use in this home, not already `_left_core_installed`, feature has toolsets and is not `_left_core_scoped`, and `_predates_split` if applicable. `marked` is a list containing the plugin name after `str` conversion, never a scalar. Unknown external overlay/secret → owe that row, do not import provider code or read process env. An absent plugin **does not** prevent the scope write.
@@ -137,6 +167,12 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 - Fixtures/markers: HASS_TOKEN with no selected platform lists and no plugin → `known_plugin_toolsets.acp` and `.webhook` each contain `homeassistant`; scoped contains it, installed absent. Already marked installed → do **not** fix a missing scoped mark. A pure Yuanbao own-row mention must not enable an unused platform. `0.21.5__0.21.6.files.md:L28`, `0.21.7__0.22.0.md:L52`, `0.22.4__0.22.5.md:L24`, `0.22.5__0.22.6.files.md:L26`, `0.23.0__0.23.1.files.md:L19,L45`, `0.23.5__0.23.6.files.md:L58`.
 
 ### left-core-record-existing-install
+
+Blocked input (C55): Evaluate use before stamp or external effects. Carry proved use only. Where stamping destroys the only evidence, withhold that stamp and dependent scope/receipt writes; if inseparable stop the pair. Never mark Labs by absence; owed: Verify original split-feature use, install and set scope manually if proof was unavailable.
+
+Left for Hermes (H04): Keep `memory.provider` and choice metadata, not a generic installed marker. Agent initialization retries supported former builtins under lazy-install policy, backoff and lock.
+
+Left for Hermes (H03): Preserve settings, proved `_left_core_used` for threshold rows, placement and disable evidence. Do not mark installation until scope is kept. Startup rechecks use, age, backoff and catalog.
 
 - Datum/trigger: `config.yaml` H; same sweep, 0.21.6–1.0.2. One predicate/output per registry row (WeCom and callback share one plugin). Mark **only** when TO would consider the plugin installed for good. Not the `plugins/.install-metadata.json` installer receipt. No new plugin tree, grant or marker for a failed download.
 - Algorithm: (1) Skip marked `_left_core_installed`, unused or post-split rows. Read inputs scoped as in preceding step. (2) Require `plugins/<id>` directory; apply TO's handling of leftover placed/unfinished copies. In Z a tree owed by either installer counts only with an explicit tree enable/disable. Keep deliberate disable/removal; do not wind back `_default_plugins_installed`. (3) Union ID into raw `_left_core_installed`, sorted unique string list; stamp config if the writer creates it. No toolset marker for empty toolsets. Z:`hermes_cli/left_core_migration/{homes.py:176–214,migrate.py:211–269,273–331}`.
@@ -157,6 +193,8 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 
 ### plugins-record-settled-defaults
 
+Left for Hermes (H02): Leave unresolved entries unsettled and retain both marker lists and exclusions. Boot rechecks defaults even for a known revision and respects intentional removal.
+
 - H `config.yaml`, update tail / startup. 0.23.2–1.0.2. Distinct from left-core: mark **settled default policy**, not necessarily a currently installed tree. (1) Require TO's allowed fetch policy and a trustworthy TO default entry meeting `default`, tier `official|verified` and actual target OS/version compatibility. Use already-known authoritative catalog inputs only. Unknown policy/catalog/platform → notice; no network and no implied consent. (2) Exclude already recorded names per TO. Resolve installed directory by the install row's `catalog.name` or flat `catalog_name` (only when no nested dict) first, else `plugins/<entry.name>`; apply `_settled`, below. (3) Union settled names only into `_default_plugins_installed` (stringify list members, otherwise empty, sort). On creation stamp raw config via target's `_stamp_created`, never materialize defaults. No installer subprocess, metadata for imaginary code or `cache/default-plugins.settled` success for an unperformed fetch. No random/clock fields; installer locks are not proof a tree was settled. Completion = ID in the list. Z:`hermes_cli/default_plugins.py:97–124,127–161,165–224,315–384`.
 
 |First|Last|Delta/source|
@@ -169,6 +207,8 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 
 ### plugins-nest-catalog-record
 
+Left for Hermes (H01): Keep the installer record and sidecar without fabricating even an empty catalog mapping. Lookup prefers nested metadata before legacy name or validated pin and handoff, not tree presence.
+
 - Datum/scope: H `plugins/.install-metadata.json` keyed by plugin directory name; on catalog lookup of a home plugin. 0.21.6–1.0.2. This data-only path needs **neither** `.hermes-catalog.json` nor a catalog lookup. It is not plugin extraction, self-clone adoption or an update of the pinned revision.
 - Needed: an installed/discovered plugin directly under the home plugins root, its installer-owned record is a mapping, `catalog` is **not** a mapping (even an empty mapping wins), `catalog_name` truthy. No reconstruction from a repo-controlled file. (1) Read installer object strictly; malformed input → report, not replacement with `{}`. (2) Construct `name=str(catalog_name)`, `repo=str(source or '').split('#',1)[0]`, `tier=str(catalog_tier or 'community')`, `pin=sha=str(revision or '').lower()`; intentionally **no** full-SHA test. (3) On the current row only add `catalog` mapping and pop `catalog_name,catalog_tier`. Other records, keys including original revision and source, and plugin tree unchanged. Verify nested equality and old keys gone. No time, no new install date, no shared config markers. Stopped installer lock means no competing writer. `v1.0.2:hermes_cli/plugins_cmd_git.py:38–91`.
 
@@ -180,6 +220,10 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 - Fixture: row `{"source":"o/r#tag","revision":"ABC","catalog_name":"n","x":0}` → retain source/revision/x, replace name key with `catalog:{name:n,repo:o/r,tier:community,pin:abc,sha:abc}`. Same row with `catalog:{}` → no change. Sibling manual tree does not create its own record. A nested block can also be from a new install or the earlier sidecar branch (already in 0.21.5), not proof this migration ran. Absorbs `0.21.6__0.21.7.md:L144`, `0.23.2__0.23.3.files.md:L78`, `1.0.1__1.0.2.md:L271`.
 
 ### relay-convert-exporters
+
+Blocked input (A02): Keep the raw file. Run safe encoding repairs first. Exclude dependent keys from both writers and removals, including TOML activation. Stop if a joint rewrite cannot preserve them; owed: Recover the original profile environment before dependent edits.
+
+Left for Hermes (H08): Retain active legacy assignments and absent selector without partial TOML if validation is unavailable. Runtime ignores the flags; only explicit relay migration still validates and converts them.
 
 - H `.env` + `relay-plugins.toml`; post-update. 0.21.4–1.0.2. There are **two** authorizations: table serialization and commenting the old configuration depend on successful target Relay validation; never turn off exporters just to make a local marker converge. No plugin imports by the tool. A missing independent contract for exact target serializer/validator means **owe both writes together**.
 - (1) Parse last assignment wins; skip empty/comment/no `=` lines, strip optional `export `, trim key/value and exterior quotes as target. Require recognized nonblank legacy assignments, empty or absent `HERMES_NEMO_RELAY_PLUGINS_TOML`, nonblank true ATIF or ATOF enable (`1,true,yes,on`, casefolded and trimmed). (2) Build `version=1,components=[…]` using defaults: ATIF `agent_name="Hermes Agent"`, `model_name="unknown"`, `filename_template="hermes-atif-{session_id}.json"`, optional `output_directory,agent_version`; ATOF file sink `hermes-atof.jsonl`, append unless explicitly overwrite; output directory optional. (3) Validate before either write; on error leave both old files. (4) Write TOML header/payload then prefix every defined legacy assignment with `# migrated to relay-plugins.toml: `; append quoted **actual home path** selector only if no selector assignment exists, adding missing newline. Blank existing selector is not replaced! Completion: active legacy lines no longer qualify; don't invent a second selector. Fixture invalid payload → byte-identical `.env`; nonempty selector → skip even if legacy flags remain. Absolute path and serializer choice vary; compare parsed TOML, actual selector, untouched unrelated lines. Z:`hermes_cli/relay_plugin_migrate.py:44–76,119–200`.
@@ -194,7 +238,9 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 
 ### soul-replace-stock
 
-- H `SOUL.md`; home ensure, before session uses persona. Before 0.20.0–1.0.2. Needed only an **existing** readable persona exactly matching one of the target legacy templates after CRLF/CR→LF, removing leading BOM, trimming exterior whitespace. First-run seeding is provisioning, not a migration. (1) Compare complete strings, not words or headings. (2) Write exact target `DEFAULT_SOUL_MD` with no appended newline. Preserve all customized content including a single character added to a scaffold. Reader skips decode/IO errors. (3) Verify target bytes/encoding; no global completion flag. Fixture both historical comment templates → stock; stock + one user sentence → unchanged. Source F:`hermes_cli/config.py:840–857`; Z:`hermes_cli/config.py:511–538` (broken-link replacement is a separate boot recovery).
+Fresh branch (FRESH.md §3, Files and directories): Use the corresponding one of the two stock spans below, not a profile creation fixture.
+
+- H `SOUL.md`; home ensure, before session uses persona. Before 0.20.0–1.0.2. Needed for missing SOUL.md or a readable persona exactly matching one of the target legacy templates after CRLF/CR→LF, removing leading BOM, trimming exterior whitespace. For a missing file skip comparison and seed the applicable stock version. (1) Compare complete strings, not words or headings. (2) Write exact target `DEFAULT_SOUL_MD` with no appended newline. Preserve all customized content including a single character added to a scaffold. Reader skips decode/IO errors. (3) Verify target bytes/encoding; no global completion flag. Fixture both historical comment templates → stock; stock + one user sentence → unchanged. Source F:`hermes_cli/config.py:840–857`; Z:`hermes_cli/config.py:511–538` (broken-link replacement is a separate boot recovery).
 
 |First|Last|Delta/source|
 |---|---|---|
@@ -204,6 +250,8 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 - Absorbs `0.20.6__0.21.0.files.md:L43`. Never use stock text alone to establish the age of an arbitrary user-written file.
 
 ### skills-clean-bundled-provenance
+
+Left for Hermes (H05): Preserve unresolved manifest entries, edits, archives and hub lock. Actual stock sync runs independently of boot receipts and optional backfill requires provenance. Essential-only sync cannot certify full cleanup.
 
 - H `skills/.bundled_manifest`, update-tail bundled sync, before 0.20.0–1.0.2. **Only the name-removal pass is data-only**, conditional on a proven complete TO stock-name set. An empty set from a missing checkout is *not* an empty bundle. Source of truth is the package's selected bundle (`HERMES_BUNDLED_SKILLS` override possible); for the stock release derive names at implementation time from the tagged tree and TO's `_discover_bundled_skills`, not from a user's current `skills/` or a newer release. A nonstandard or unidentified package for which the set is not available is owed; do not strip provenance. Never delete a skill directory. Do not mix in installation of optional skills or baseline adoption by content comparison.
 - Needed: eligible full sync (no `.no-bundled-skills`), existing parseable manifest, complete authoritative name set, and nonempty `cleaned` below. (1) Strip/skip empty lines; split on first colon, trim name/hash, name-only = empty hash, later duplicates win. (2) `removed = manifest.keys() − bundled_names`; from 0.21.6 subtract `present` = active skill names per `_iter_active_skill_mds()` (frontmatter, directory basename fallback) union direct **directory basenames** in `skills/.archive/`. No timestamp/age test. (3) Remove exactly those keys, write sorted `name:hash\n` lines with TO's empty-output behavior. Completion is no qualifying keys, not absence of manifest. Do not create a manifest just to run cleanup. Order after sync rename/classification and before optional provenance backfill; external state means report instead of claiming a synthetic full sync. Absorbs `0.21.5__0.21.6.files.md:L79`; core name discovery `v2026.8.3:tools/skills_sync.py:198–240`, Z:`tools/skills_sync.py:162–185`.
@@ -223,7 +271,11 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 
 ### checkpoints-archive-legacy
 
-- H `checkpoints/`; first init/open only while `store/` **does not exist**. Before 0.20.0–1.0.2. Needed if at least one direct child not named `store`, `.last_prune`, or prefixed `legacy-`. No `HEAD` or repo validity test on source. (1) Snapshot direct children. (2) On first eligible child create `legacy-` + local `strftime('%Y%m%d-%H%M%S')`, `exist_ok=True`; move children individually preserving full trees including strays. On mkdir failure leave originals; per-child move errors do not discard remaining work. No Git init/import or pruning as part of this conversion. (3) Completion = eligible children gone, archive preserved. Fixture `foo/HEAD`, plain `stray`, `.last_prune`, `legacy-old/` → one same-home timestamped directory containing only `foo/HEAD` and `stray`; existing empty `store/` → **nothing moves**. Assert format/content, not clock value. Collision with an existing archive member → do not overwrite blindly; owe if overlay cannot reproduce safely.
+Left for Hermes (H16): Leave `store/` absent and original children pending when archival cannot proceed. Any store blocks first-init retry; after partial initialization preserve remaining children for manual recovery.
+
+Fresh branch (FRESH.md §3, Files and directories): Inspect original children before creating any store parents. On a proved initialization ensure the required directories only after archival, even if no legacy child existed. Do not create a store that would suppress a pending retry or fabricate Git content.
+
+- H `checkpoints/`; first init/open only while `store/` **does not exist**. Before 0.20.0–1.0.2. Archival is needed if at least one direct child not named `store`, `.last_prune`, or prefixed `legacy-`. No `HEAD` or repo validity test on source. (1) Snapshot direct children. (2) On first eligible child create `legacy-` + local `strftime('%Y%m%d-%H%M%S')`, `exist_ok=True`; move children individually preserving full trees including strays. On mkdir failure leave originals; per-child move errors do not discard remaining work. No Git init/import or pruning as part of this conversion. (3) Completion = eligible children gone, archive preserved. Fixture `foo/HEAD`, plain `stray`, `.last_prune`, `legacy-old/` → one same-home timestamped directory containing only `foo/HEAD` and `stray`; existing empty `store/` → **nothing moves**. Assert format/content, not clock value. Collision with an existing archive member → do not overwrite blindly; owe if overlay cannot reproduce safely.
 
 |First|Last|Delta/source|
 |---|---|---|
@@ -238,13 +290,19 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 
 ### achievements-relocate-snapshot
 
+Left for Hermes (H17): Keep the failed source and corresponding destination absent. Dashboard retries each UTF-8 text copy independently only when its destination is absent. Invalid JSON is not a decode failure.
+
 - H `plugin-data/hermes-achievements/scan_snapshot.json`, dashboard first access. 0.20.4–1.0.2. Apply shared Achievements algorithm below for `scan_snapshot.json` only; no scanning sessions or refreshing snapshot. Source `v2026.8.18:plugins/hermes-achievements/dashboard/plugin_api.py:164–181,214–224`. Absorbs `0.20.3__0.20.4.md:L60`.
 
 ### achievements-relocate-checkpoint
 
+Left for Hermes (H17): Keep the failed source and corresponding destination absent. Dashboard retries each UTF-8 text copy independently only when its destination is absent. Invalid JSON is not a decode failure.
+
 - H `plugin-data/hermes-achievements/scan_checkpoint.json`, dashboard first access. 0.20.4–1.0.2. Same algorithm for `scan_checkpoint.json` only. Do not normalize its checkpoint schema, run a rescan or reset progress in the file-copy step. Source `v2026.8.18:plugins/hermes-achievements/dashboard/plugin_api.py:164–185,233–247`. Absorbs `0.20.3__0.20.4.md:L64`.
 
 ### achievements-relocate-state
+
+Left for Hermes (H17): Keep the failed source and corresponding destination absent. Dashboard retries each UTF-8 text copy independently only when its destination is absent. Invalid JSON is not a decode failure.
 
 - H `plugin-data/hermes-achievements/state.json`, dashboard first access. 0.20.4–1.0.2. Same algorithm for `state.json` only. Do not synthesize `unlocks:{}`. Source `v2026.8.18:plugins/hermes-achievements/dashboard/plugin_api.py:164–177,188–201`. Absorbs `0.20.3__0.20.4.md:L68`.
 - **Algorithm and variants for each of the three independent steps:** (1) Require destination absent and readable same-name file under `plugins/hermes-achievements/`. Existing destination always wins, even if unreadable or malformed. (2) Read **text**, write UTF-8 (universal newline semantics, not JSON round trip); retain old source. Missing/decode failure: leave unchanged. (3) Verify complete text per encoding variant. No stamp, lock, time, randomness, or cross-file dependency. Fixture BOM + `{ "extra":null }\r\n` → equivalent whitespace-preserving LF text on POSIX; BOM retained before 0.21.6, removed from 0.21.6. Invalid *JSON* but valid UTF-8 still copied by Hermes; see §7.
@@ -255,6 +313,20 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 |0.21.6|1.0.2|Read `utf-8-sig`, write `utf-8`; check `_data_file` not downstream JSON reader. `git show v0.21.6:plugins/hermes-achievements/dashboard/plugin_api.py`; Z:`plugins/hermes-achievements/dashboard/plugin_api.py:159–173`|
 
 ### desktop-lift-profile-plugins
+
+Left for Hermes (D11): Preserve unresolved directories and collision losers at source without invented destinations or provenance. Discovery skips existing names and, from 0.23.4, launched roots. Unified halves require real eligible release material.
+
+Left for Hermes (D10): Keep missing synced preferences absent and existing values intact. The client seeds only missing keys and an empty seed creates no store.
+
+Left for Hermes (D09): Keep renderer today/pending aggregates and existing day keys separate from home metrics. The client preserves modern days and removes the aggregate only after day and metadata readback.
+
+Left for Hermes (D07): Keep the legacy collapsed-workspace array and do not manufacture a modern key. The renderer consults the array only when the new preference is absent.
+
+Left for Hermes (D05): Leave the Desktop journal aggregate, migration key and per-session keys untouched. The client splits an unclaimed aggregate into unexpired entries under remaining quota, protecting existing keys.
+
+Left for Hermes (D02): Leave Desktop secret policy, profile override, headers and encrypted blobs unchanged. The client rewrites only an opted-out, not-yet-migrated store on startup.
+
+Left for Hermes (D01): Leave Desktop v1 data, envelopes, registry, tokens and `importedFrom` untouched. The client imports only a missing userDataKey, merges into the registry and writes tokens before the receipt.
 
 - R `profiles/*/desktop-plugins/` → R `desktop-plugins/`, Desktop root discovery. 0.21.2–1.0.2. (1) Enumerate **actual directory entries** (Node Dirent, not symlinks) in profile roots then child dirs, not just valid active profiles. Only where app root resolves inside installation. From 0.23.4 exclude launched/sandbox-owned profiles; this is a trust boundary, **not** simply “all processes stopped”. (2) If destination exists skip; otherwise rename entire directory, never copy across filesystems, ignore failed rename. (3) Remove now-empty scoped directory; file-only and colliding roots remain. Needed = eligible move or empty source root. Completion fixture: `p/desktop-plugins/a` moves intact, colliding `b` and loose notes stay; no global mark. If duplicate source IDs with no destination and enumeration winner unknowable, owe conflict rather than choosing alphabetically.
 
@@ -267,22 +339,98 @@ Unless overridden: scope H, no liveness/locks to reproduce, no nondeterministic 
 
 ### setup-adopt-named-profile
 
+Left for Hermes (D04): Preserve root `active_profile` and external choice. Startup seeds only missing choices or repairs heuristic `_migrated` selections. Explicit selection wins and does not prove session ownership.
+
 - R `profiles/hermes-setup/profile.yaml`; Desktop onboarding ensure. 0.21.5 only. Needed when none of the profiles returned by TO's `list_profiles(lazy_skill_count=True)` has role `setup` **and** the literal named profile exists. (1) Return existing role owner (first by name) without any write. (2) Only for existing `hermes-setup`, write metadata with `role: setup`, preserving other keys. Do not clone or overwrite guide SOUL, memory or history. Malformed metadata → owe, not permission to erase user bytes. Completion/fixture: `{description:x}` → `{description:x,role:setup}`; if another profile already has role, no change. `v2026.9.24:hermes_cli/setup_profile.py:52–78`, `0.21.4__0.21.5.md:L56`. At 0.21.6 matching name alone is no longer evidence; `.setup-profile.json` is identity. No retrospective adoption of later ordinary same-name profiles.
 
 ### setup-latch-returning-user
 
 - H launch `config.yaml`; onboarding.state RPC. 0.21.6–0.21.7 only. (1) Skip if setup profile found or latch set. (2) Check any ordinary named profile without `.setup-profile.json`, else if launch `state.db` exists test ≥1 session row (messages **not** required). (3) Only if positive mark `onboarding.seen.setup_intro` through TO's `mark_seen`; no guide creation, chat or reset. Do not treat a fresh empty DB, SOUL or anonymous auth as proof of prior use. Fixture launch home with one zero-message session and no guide → latch; no session and just empty skeleton → unchanged. Variant `v0.21.6:hermes_cli/setup_profile.py` (`git grep -n 'settle_returning_user\|_install_has_history' v0.21.6`); `v0.21.7:hermes_cli/setup_profile.py:146–188`. Cannot guess launch home from machine preference. 0.22.0 ignores latch; don't translate it into `onboarding.run`. Absorbs `0.21.6__0.21.7.md:L143`, `0.21.7__0.22.0.md:L58`.
 
+### install-create-id
+
+- Datum / scope: `install_id` / root. Trigger: A dashboard lookup or another supported consumer actually requests installation identity.
+- Introduced: 0.20.4. Last carried: 1.0.2. Needed: the trigger is proved and the target reader authorizes minting after a missing or malformed ID, not after a read error. A clock change alone never qualifies.
+- Fresh content and generator: FRESH.md §3, Files and directories. Capture historical identity first and publish immediately before state-open, not after room decisions.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.20.4|0.20.6|Use the dashboard reader and temporary replacement.|`v2026.8.18:hermes_cli/web_server.py:3337–3368`|
+|0.21.0|0.21.0|Use the shared reader and recheck under the publication locks. Hosted bindings can now request identity (`v2026.8.31:tui_gateway/hosted_room_service.py:161`).|`v2026.8.31:hermes_cli/install_identity.py:74–127`|
+|0.21.1|0.21.2|Use `_read_existing` before and under publication locks. Mint only on a missing or malformed ID, never on a read error.|`v2026.9.7:hermes_cli/install_identity.py:66–110`|
+|0.21.3|1.0.2|Use atomic text replacement with directory sync.|`v2026.9.14:hermes_cli/install_identity.py:50–83`|
+
+1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
+2. Reuse a valid ID. On a proved mint branch publish the target private UUID file and reread it. Do not replace unreadable evidence or use a new ID to establish historical ownership.
+3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
+
+Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `install_id`. Verify the spans with `git show TAG:hermes_cli/web_server.py` at the cited generators.
+
+### models-create-root
+
+- Datum / scope: `models/` / root. Trigger: Enabled local runtime reaches directory creation or a supported move needs its destination.
+- Introduced: 0.21.1. Last carried: 1.0.2. Needed: the trigger is proved and a directory required at this point is missing. A clock change alone never qualifies.
+- Fresh content and generator: FRESH.md §3, Files and directories. Resolve enabled runtime first and ensure needed parents before eligible moves.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.21.1|1.0.2|Ensure the model directory on actual use.|`v2026.9.7:hermes_cli/local_runtime/bootstrap.py:181–234`|
+
+1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
+2. Create only required directories, including assets only when needed. Evaluate the original candidates before staging: a move needs its parent before publication, whereas the separate engine path can return before mkdir when nothing is staged. Enabling the runtime alone is not enough. Never download or generate a preset (`v1.0.2:hermes_cli/local_runtime/bootstrap.py:114–121,422–427,462–463`).
+3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
+
+Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `models/`. Verify the spans with `git show TAG:hermes_cli/local_runtime/bootstrap.py` at the cited generators.
+
 ### models-adopt-profile-ggufs
+
+Left for Hermes (H10): Keep old files and identity on collision or cross-device failure. Never overwrite shared namesakes. Enabled startup retries sorted adoption before checking staged models.
 
 - R `models/` and `models/assets/`; startup of **enabled** local runtime. 0.21.6–1.0.2. (1) In sorted named profiles skip dot-prefixed names, missing old models directory or missing `named_profile_has_identity`. Don't use a stricter deletion/name filter than this caller. (2) Visit old `models/` then `models/assets/`, sorted direct `*.gguf` only (not recursive; no completeness test). Rename by basename to corresponding shared directory iff destination absent. Never overwrite, download, hash for equivalence, or fall back to copy on EXDEV. Errors leave source. (3) Best-effort rmdir empty old assets then old models. Needed is an eligible same-device move or removable empty directory. Fixture profiles a,b with same basename: a wins by sort; b's stays; loose sidecars stay. No durable level mark. Compare bytes even for split parts. Never guess launch policy if not recoverable. `v0.21.6:hermes_cli/local_runtime/bootstrap.py:92–133,402–419`, `hermes_constants.py:318–327`; 0.21.7 type annotation only. Absorbs `0.21.5__0.21.6.files.md:L55`.
 
+### skills-create-index
+
+- Datum / scope: `.skills_prompt_snapshot.json` / each-home. Trigger: Prompt construction reaches a snapshot write with a known inventory.
+- Introduced: 0.20.0. Last carried: 1.0.2. Needed: the trigger is proved and the target snapshot reader rejects a missing, invalid, wrong-version or stale snapshot. Compare the manifest and, where checked, the description limit (`v2026.8.3:agent/prompt_builder.py:1415–1433`, `v1.0.2:agent/prompt_builder.py:1130–1141`). A clock change alone never qualifies.
+- Fresh content and generator: FRESH.md §3, Files and directories. Run after stock and legacy sync so the manifest reflects staged skills.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.20.0|0.21.4|Use snapshot version 2.|`v2026.8.3:agent/prompt_builder.py:1352–1447`|
+|0.21.5|0.21.5|Use snapshot version 3.|`v2026.9.24:agent/prompt_builder.py:1122`|
+|0.21.6|0.22.5|Use snapshot version 4.|`v0.21.6:agent/prompt_builder.py:1211`|
+|0.22.6|1.0.2|Use snapshot version 5.|`v0.22.6:agent/prompt_builder.py:1082`|
+
+1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
+2. Use the actual manifest, description limit and entries. Do not replace unknown stock with an empty manifest.
+3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
+
+Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `.skills_prompt_snapshot.json`. Verify the spans with `git show TAG:agent/prompt_builder.py` at the cited generators.
+
+### bootstrap-record-result
+
+- Datum / scope: `installs/<key>/bootstrap/<profile>.json` / root. Trigger: Installation bootstrap has produced actual results for the resolved installation and profile.
+- Introduced: 0.21.6. Last carried: 1.0.2. Needed: the trigger is proved and a genuine bootstrap or retry produced an unpublished identity or result. Resolve the profile name or `default` via the installation record selector and preserve failed-step evidence (`v1.0.2:hermes_cli/boot_bootstrap.py:128–180`). A clock change alone never qualifies.
+- Fresh content and generator: FRESH.md §3, Files and directories. Run last, after both derived indexes, and attest only work actually completed.
+
+|First|Last|Behaviour|Source|
+|---|---|---|---|
+|0.21.6|1.0.2|Write the keyed bootstrap result.|`v0.21.6:hermes_cli/boot_bootstrap.py:105–134`|
+
+1. Test the original inputs and each member’s level before staging. Treat locks as stale; report unknown inputs instead of substituting defaults.
+2. Enumerate admitted installation/profile pairs. Select the key using `install_state_dir(project_root)` and the filename using `get_active_profile_name() or "default"` in the bound profile, not the upgrader process (`v0.21.6:hermes_cli/boot_bootstrap.py:105–112`). Persist the real identity and results only inside the root. Never impersonate a successful application bootstrap or close a pending retry.
+3. Reopen and verify the specified content, mode and any indexes. The output itself is the completion marker, not an installation version. Compare generated times or IDs by format and stability on reread, not by fixture value.
+
+Fixture: with the stated trigger and no output, expect the matching image from FRESH.md §3 (Files and directories) and no second write. Without the trigger expect no creation. This absorbs the FRESH.md §2 inventory entry for `installs/<key>/bootstrap/<profile>.json`. Verify the spans with `git show TAG:hermes_cli/boot_bootstrap.py` at the cited generators.
+
 ## 4. Order within the area
 
+0. Freeze the original roster before `home-create-skeleton`.
 1. Source build/update retries: `left-core-preserve-scope`, `left-core-record-existing-install` (same preimage, registry order). Catalog lookup on already-installed plugins: `plugins-nest-catalog-record` where invoked. Full bundle sync: `skills-clean-bundled-provenance` on the active home then the applicable profile sweep. `v1.0.2:hermes_cli/{source_build.py:297–310,left_core_migration/migrate.py:273–326,515–549,update_cmd_maint.py:1290–1300}`.
 2. Config pass (coordinate original stamp with config catalogue): config-owned `config-rung-38`, `config-rung-41`, config-owned split-use helper (first stamp, 52/55); from 1.0.1 apply successful deferred effects before YAML commit. Then `plugins-record-settled-defaults`, then post-update notices including `relay-convert-exporters` after dotenv handling. `v1.0.2:hermes_cli/{config_migrations.py:560,607–635,update_cmd_maint.py:1196–1204,1300–1320,relay_plugin_migrate.py:232}`.
 3. Independent home/store starts: `soul-replace-stock`; historic `skills-import-sync-state`; `checkpoints-archive-legacy` before `checkpoints-refresh-excludes`. Dashboard: `achievements-relocate-snapshot`, `achievements-relocate-checkpoint`, `achievements-relocate-state` (actual calls on access; this is a valid linearization, not a mandatory cross-file barrier).
-4. Desktop: `desktop-lift-profile-plugins`; historic `setup-adopt-named-profile`, `setup-latch-returning-user` belong at their respective onboarding/guest starts. Enabled runtime: `models-adopt-profile-ggufs` **before** preset generation. Separate surfaces do not have a global Hermes scheduler ordering.
+4. Desktop: `desktop-lift-profile-plugins`; historic `setup-adopt-named-profile`, `setup-latch-returning-user` belong at their respective onboarding/guest starts. Before state opens run `install-create-id` on a proved lookup. Enabled runtime: `models-create-root` then `models-adopt-profile-ggufs` **before** preset generation. Separate surfaces do not have a global Hermes scheduler ordering.
+5. After sync run `skills-create-index`. After both derived indexes run `bootstrap-record-result` only for real results.
 
 Cross-area prerequisites (base = target state declarations before their deferred indexes; a dependency never authorizes creating an unused store):
 
@@ -314,6 +462,11 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |plugins-record-settled-defaults|||||||||||||||||||||||||0.23.2|0.23.2|0.23.2|0.23.5|0.23.6|0.23.6|0.23.6|0.23.6|
 |plugins-nest-catalog-record|||||||||||||0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.23.5|0.23.5|0.23.5|0.23.5|0.23.5|
 |skills-clean-bundled-provenance|0.20.0|0.20.0|0.20.0|0.20.0|0.20.5|0.20.5|0.20.5|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
+|home-create-skeleton|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
+|install-create-id||||0.20.4|0.20.4|0.20.4|0.21.0|0.21.1|0.21.1|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|0.21.3|
+|models-create-root||||||||0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|
+|skills-create-index|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.21.5|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|0.22.6|
+|bootstrap-record-result|||||||||||||0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
 
 ## 6. Left to Hermes
 
@@ -339,7 +492,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |leave · normal use / provisioning|User-authored memory, skills, plans, instructions, channel history, exports, backups: neither missing directories nor an export allowlist authorizes seeding or moving content. Built-in memory reader still consumes floor text at Z:`tools/memory_tool.py` (`git grep -nF § v1.0.2 -- tools/memory_tool.py`). Z:`hermes_cli/profiles.py:270–278`. No later step depends on reseeding.|
 |leave · operator action|Profile delete/rename creates/takes down tombstones; no scanning filesystem to *synthesize* a deletion from a missing profile. Z:`hermes_constants.py:447–526`. Preserve tombstones; resurrecting invalid profile directories would misroute writes.|
 |leave · recovery/in-flight|Host `<OS-user lock dir>/host-<role>.json` plus token/locks are process rendezvous, **not install identity**. This is not a normal `state/` file in a profile: `host_state_dir()` delegates to `_get_lock_dir`, honoring `HERMES_GATEWAY_LOCK_DIR`, else an OS-user XDG state directory. Even if redirected into the supplied home, the role record remains runtime. Z:`gateway/host_rendezvous.py:164–169`, `gateway/status.py:320–338`. `bootEpoch` added 0.22.2, optional missing→empty on parse; new publisher writes its own epoch. Do not add investigator's boot time to an old record. `v0.22.2:gateway/host_rendezvous.py:120,151,247–306`; Z:same:122,153,218–229,249–308,637. No conversion depends on republishing dead roles.|
-|leave · identity|`install_id` generated when identity is requested, not converted from another persistent representation. Retain valid ID; never align a cloned home with researcher host. Z:`hermes_cli/install_identity.py:55–85`. Same caution for `log_hash_salt`, Z:`gateway/platforms/helpers.py:502`. Spec: `0.22.1__0.22.3.files.md:L100`, `0.22.3__0.22.4.md:L77`, `0.22.4__0.22.5.md:L118`.|
+|pull in · installation identity; leave log salt|`install-create-id` generates `install_id` when identity is requested, not converted from another persistent representation. Retain valid ID; never align a cloned home with researcher host. Z:`hermes_cli/install_identity.py:55–85`. Same caution for `log_hash_salt`, Z:`gateway/platforms/helpers.py:502`. Spec: `0.22.1__0.22.3.files.md:L100`, `0.22.3__0.22.4.md:L77`, `0.22.4__0.22.5.md:L118`.|
 |leave · receipts/recovery|`logs/update_receipts/`: root plus profile fallback for historical receipts, legacy kind accepted; do not replay an update, copy historical receipts into R, finalize pending fleet restarts or infer successful PM operations. Z:`hermes_cli/update_receipt.py:234–261,1131–1159,1222–1253`. No data routine requires a fabricated success.|
 |leave · opt-in / sensitive backups|`backend_migration.json` plus `backend_migration/`: only actual `gateway migrate --backends --apply` and recovery/rollback may advance this manifest, not an ordinary upgrade. Z:`hermes_cli/backend_migration_marker.py:3–20`, `hermes_cli/gateway_migrate_backends_apply.py:229`. No backend launch or backup conversion.|
 |leave · retention|Archive/checkpoint GC, `clear-legacy`, skill backup pruning, receipt rotation are not conversions. Z:`agent/checkpoints/maintenance.py:590`, `hermes_cli/update_receipt.py:1131`, `agent/curator_backup.py:142`. Old archives accepted; leaving a history file does not prevent §3.|

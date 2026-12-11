@@ -2,7 +2,7 @@
 
 ## 1. Data in this area
 
-`state.db`, **each-home**, present before 0.20.0 through 1.0.2. Enumerate `ctx.homes` (root and each named profile), test `store_exists('state.db')` individually. Not a recursive search for backups, snapshots, arbitrary SQLite files or SQLite files named in source code. `v2026.8.3:hermes_state.py:244–268`; `v1.0.2:persistence/sqlite/_holder.py:545–582`. `state.db-wal`, `state.db-shm`, `state.db-journal` are parts of the same store, not independent data or era markers; the permission routine touches the first two, not the rollback journal. Stage and checkpoint as one store (DESIGN §4.2). No absent store is created just to run these conversions.
+`state.db`, **each-home**, present before 0.20.0 through 1.0.2. Enumerate `ctx.homes` (root and each named profile), record `store_exists('state.db')` individually and admit the required absent writable destination. From 0.20.1 the same home also owns `cache/schema_columns.json` (`v2026.8.13:hermes_state_schema.py:467–526`). This is not a recursive search for backups, snapshots, arbitrary SQLite files or SQLite files named in source code. `v2026.8.3:hermes_state.py:244–268`; `v1.0.2:persistence/sqlite/_holder.py:545–582`. `state.db-wal`, `state.db-shm`, `state.db-journal` are parts of the same store, not independent data or era markers; the permission routine touches the first two, not the rollback journal. Stage and checkpoint as one store (DESIGN §4.2). A required writable startup open creates a missing store; a read-only probe does not.
 
 ## 2. Floor
 
@@ -12,7 +12,7 @@
 
 ## 3. Routines
 
-Shared fields for every entry: **datum/scope** `state.db` / each-home; **trigger** writable store open; **last carried** 1.0.2; **order** §4. `needed` presupposes recognized, present datum, supported level, not past this target. Markers are positive lower bounds for this file, not completion of every step. No locks, leases, liveness probes, clock, randomness, environment dependencies or owed work unless the entry says otherwise. Do not copy startup watchdogs, logging, connection caches or IPC. **Verification method for all entries:** in `hermes_upgrade.RELEASES` order read `git show $(git_tag R):path`; compare AST bodies/IF tests and all SQL declarations, then inspect changed statements with `git diff A B -- <owners>`. For the table deltas compare SCHEMA_SQL, DEFERRED_INDEX_SQL, SESSIONS_LIST_REVISION_SQL, their interpolations and out-of-script CREATEs, not just version constants. Source abbreviations below: `D` = `hermes_state_common.py`, `S` = `hermes_state_schema.py`, `H` = `hermes_state.py`, `W` = `hermes_state_wal.py`; from 0.23.3 `D` = `persistence/sqlite/_schema_ddl.py`, `S` = `persistence/sqlite/_schema.py`, `H` = `persistence/sqlite/_holder.py`. Every abbreviated pointer expands using its own tag. Fixtures are expected logical results, not byte comparisons.
+Shared fields for every entry: **datum/scope** `state.db` / each-home; **trigger** writable store open; **last carried** 1.0.2; **order** §4. `needed` admits a required fresh writable destination or a recognized present datum at a supported level not past this target. Test absence before opening a reader. Markers are positive lower bounds for this file, not completion of every step. No locks, leases, liveness probes, clock, randomness, environment dependencies or owed work unless the entry says otherwise. Do not copy startup watchdogs, logging, connection caches or IPC. **Verification method for all entries:** in `hermes_upgrade.RELEASES` order read `git show $(git_tag R):path`; compare AST bodies/IF tests and all SQL declarations, then inspect changed statements with `git diff A B -- <owners>`. For the table deltas compare SCHEMA_SQL, DEFERRED_INDEX_SQL, SESSIONS_LIST_REVISION_SQL, their interpolations and out-of-script CREATEs, not just version constants. Source abbreviations below: `D` = `hermes_state_common.py`, `S` = `hermes_state_schema.py`, `H` = `hermes_state.py`, `W` = `hermes_state_wal.py`; from 0.23.3 `D` = `persistence/sqlite/_schema_ddl.py`, `S` = `persistence/sqlite/_schema.py`, `H` = `persistence/sqlite/_holder.py`. Every abbreviated pointer expands using its own tag. Fixtures are expected logical results, not byte comparisons.
 
 ### state-file-mode
 
@@ -27,6 +27,8 @@ Shared fields for every entry: **datum/scope** `state.db` / each-home; **trigger
 2. Fixture: 0644 main, 0660 WAL, 0600 SHM → three 0600s, then no work; same inputs Windows unchanged; main link fixture as above; sidecar link skipped early/rejected late. Sidecars disappear at commit, not part of final-file mode assertions. Absorbs `0.21.2__0.21.3.md:L44`.
 
 ### state-journal-mode
+
+Left for Hermes (Q04): Keep current persistent mode including inherited WAL when policy is unknown. A real open re-evaluates settings and filesystem, but an imposed WAL switch may not reverse.
 
 - Introduced before 0.20.0. Needed: observed persistent main-header mode differs from the *attainable* result of the following decision for this file; never use immutable connection's reported mode as evidence of its original header. Completion: that header, not sidecars or a config stamp. No dating marker. Lock-free offline store only.
 
@@ -45,6 +47,10 @@ Shared fields for every entry: **datum/scope** `state.db` / each-home; **trigger
 - Absorbs: `0.22.0__0.22.2.md:L72`; `0.22.3__0.22.4.md:L84`; `0.22.4__0.22.5.md:L78`; `0.22.5__0.22.6.stores.md:L26`.
 
 ### state-declared-schema
+
+Blocked input (Q01): Quarantine logically, not by moving live files. Refuse state-dependent changes, including imports and absence-based decisions in sibling stores. Require operator-validated image and epoch; owed: This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading.
+
+Fresh branch (FRESH.md §3, State: one open, then settlement): Create the missing admitted writable destination under the applicable mode and journal policy. Finish deferred objects. From 0.20.1 include `cache/schema_columns.json` on a schema reference miss, even when the schema itself needs no repair (FRESH.md §3, Schema cache; `v2026.8.13:hermes_state_schema.py:467–526`).
 
 - Introduced before 0.20.0. Needed: missing target ordinary table, named column, ordinary index, or absent/obsolete managed trigger body. Compare catalog/`PRAGMA table_info` to **this target**, not latest schema or column ordinals. Completed when declared names and managed trigger bodies are present. Same-name incompatible ordinary indexes/column declarations aren't automatically rebuilt; report unsupported drift rather than drop user data. No implicit data initialization beyond declared defaults and trigger installation. PK repair and unique-title conflict repair below; this manifest applies the gateway fragment once (routing PK repair is separate). No core CHECK-only rebuild found: checks introduced on NEW tables are not an ALTER on old tables.
 
@@ -101,7 +107,9 @@ Gateway fragment of the same manifest (no second invocation):
 
 ### state-fresh-version
 
-- Introduced before 0.20.0. Needed: recognized existing store, **no row** after table creation, not merely absent provenance/done keys. Empty-version branch is not subject to FTS5 veto. It bypasses the numbered data ladder. A missing file or an unauthenticated fragment alone is not consent to mint a store. Completion a row with TO constant; optional keys only as below. No retroactive provenance on already stamped stores.
+Fresh branch (FRESH.md §3, State: one open, then settlement): Use the cumulative seed table below on the no-row branch only. Apply target file mode and journal policy, and run independent state-file-generation from 0.21.1. Never retroactively seed old store identity.
+
+- Introduced before 0.20.0. Needed: admitted fresh or recognized existing store, **no row** after table creation, not merely absent provenance/done keys. Empty-version branch is not subject to FTS5 veto. It bypasses the numbered data ladder. A missing file or an unauthenticated fragment alone is not consent to mint a store. Completion a row with TO constant; optional keys only as below. No retroactive provenance on already stamped stores.
 
 |first|last|insert version; extra INSERT OR IGNORE keys (cumulative)|source|
 |---|---|---|---|
@@ -122,6 +130,8 @@ Gateway fragment of the same manifest (no second invocation):
 
 ### state-rung-33
 
+Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+
 - Introduced 0.23.1. Needed for supported stamped `25 <= v < 33` when a qualifying row exists; with zero matches the shared final stamp still has work. Completion = qualified JSON changes and conditional final stamp, not a per-rung key. Once v≥33 never reapply on row appearance.
 
 |first|last|behaviour delta|source|
@@ -136,6 +146,8 @@ Gateway fragment of the same manifest (no second invocation):
 
 ### state-rung-34
 
+Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+
 - Introduced 0.23.6. Needed: `25 <= v < 34` and eligible row as below. Completion/marker shared final stamp ≥34 on success, not a receipt for individual rows.
 
 |first|last|behaviour|source|
@@ -147,6 +159,8 @@ Gateway fragment of the same manifest (no second invocation):
 
 ### state-rung-35
 
+Blocked input (S11): Preserve raw JSON and all involved edges. Withhold affected numbered stamp if it closes an eligible repair; do not cross the edge in dependent predicates. Do not reopen an existing 35 stamp; owed: Repair affected lineage metadata before dependent conversions; no parent or adoption was inferred.
+
 - Introduced 1.0.0. Needed: `25 <= v < 35` and proof below. Completion/marker shared final stamp ≥35, no private done key.
 
 |first|last|behaviour|source|
@@ -157,6 +171,8 @@ Gateway fragment of the same manifest (no second invocation):
 2. Fixture: P and S different named workers, S names ancestor A → set S marker to P; same/missing worker IDs without segment proof → unchanged. Named later compression segment of P qualifies independently; invalid JSON doesn't prove anything. Absorbs `0.23.6__1.0.0.stores.md:L50`.
 
 ### state-rung-30
+
+Blocked input (F04): Distinguish ordinary tagged fail-open from structural corruption. Keep authoritative messages and old shadows; no destructive DDL, fake coverage or dependent rung if reconstruction cannot be verified; owed: Repair the affected search store before migration; no rebuild or coverage stamp was assumed.
 
 - Introduced 0.21.1. Single combined 29/30 rung, **after** the newer JSON rungs and independent bounded UID pass. Needed for existing supported 25 ≤ v < 30 with FTS5 and external current projection trigram present; inline/old tool_calls projection or absent trigram = no rebuild, but permit stamp. If present but unreadable/ensure fails do not claim stamp. Completion: body succeeds or recognized skip, then `state-version-advance`; no independent marker. This rung owns the filtered view/trigger DDL and conditional rebuild; the ordinary FTS opener is separate.
 
@@ -179,6 +195,8 @@ In the following FTS checks W = word index, T = trigram index, C = CJK index.
 - Absorbs: `0.22.0__0.22.2.md:L72`; `0.22.3__0.22.4.md:L84`; `0.22.4__0.22.5.md:L78`; `0.22.5__0.22.6.stores.md:L26`.
 
 ### state-version-advance
+
+Blocked input (S07): Keep any real committed chunks. Stop before advancing dependent schema or layout; do not coerce a corrupt cursor to zero or manufacture identity; owed: Repair UID progress first; no artificial done key or cursor reset.
 
 - Introduced before 0.20.0. This is the **one shared stamp advance of all the numbered rungs above** and the entire body of the stamp-only bumps. No intermediate commits/versions, including 27–29. Needed: established `25 <= first_version < TO constant`, FTS5 available and applicable `<30` rung permits stamping. Verify stamp even when every row body matched zero rows; body predicates are independent of whether the final stamp can advance. Do not confuse `fts_storage_version` settlement with permission to stamp. Marker: persisted integer ≥ N proves at least the first release shipping N (but not DDL completeness).
 
@@ -299,7 +317,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |---|---|---|
 |Damaged schema quarantine, backup, salvage/reopen — recovery|Yes, writable open still catches malformed-schema errors and attempts guarded repair (`v1.0.2:H:450–469`); trigger is damage, not old DDL.|Healthy upgraded DB needs none. Damaged input fails integrity preflight, never stamp it as repaired. **leave**|
 |Connection-time lock/backoff, read pools, pragma tuning, close/checkpoint — runtime|Yes; works with either journal mode, not a versioned row format (`v1.0.2:H:545–610`; `git grep -n wal_checkpoint v1.0.2 -- persistence/sqlite/_holder.py`).|No required persisted conversion lost. Engine checkpoints staged DB per DESIGN; no live-pool simulation. **leave**|
-|Parsed reference schema JSON cache / read probe — derived|Yes, cache missing/stale/corrupt recomputes from canonical DDL (`v1.0.2:S:220–258,796–842`).|Neither cache nor a probe result proves conversion; no schema or surface needs prebuilt cache. **leave**|
+|Parsed reference schema JSON cache / read probe — derived|Yes, cache missing/stale/corrupt recomputes from canonical DDL (`v1.0.2:S:220–258,796–842`).|Neither cache nor a probe result proves conversion. **Pull in** the reached cache writer from 0.20.1 under `state-declared-schema`; **leave** runtime probing to Hermes.|
 |Actual admissions/worker execution transitions, generation increments — runtime/in-flight|Yes; tables and constraints present even empty (`v1.0.2:D:311–366,397–405`; `git grep -n 'INSERT INTO runtime_epoch\|INSERT INTO conversation_generations' v1.0.2 -- persistence`).|Missing live work is normal; don't seed an epoch, replay a worker, increment a generation or manufacture a receipt. **leave** Spec: `0.22.1__0.22.3.stores.md:L64`, `0.22.2__0.22.1.stores.md:L40`.|
 |Recovery: updater's post-update snapshot selection and epoch-safe restore (distinct from SQLite holder salvage)|`v1.0.2:hermes_cli/update_cmd_maint.py:592–657` still checks damaged SQLite but **no** longer restores the newest valid *historical* snapshot: requires verified same-run, same-home image, skips unreadable/unproven damage. `git diff v0.23.5 v0.23.6 -- hermes_cli/update_cmd_maint.py`. A damaged image can block later store steps; stop instead of reporting migration success or rolling valid later rows back.|**notice** `state-snapshot-recovery`: “This state database is damaged. No verified snapshot from this update was established; preserve the database and review its backups before upgrading.” Never reintroduce automatic rollback to an arbitrary old snapshot. Spec: `0.22.0__0.22.2.md:L26`, `0.22.1__0.22.3.stores.md:L27`, `0.22.3__0.22.4.md:L40`, `0.22.4__0.22.5.md:L39`.|
 

@@ -37,6 +37,7 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
     monkeypatch.setenv("ProgramFiles", r"C:\Program Files")
     monkeypatch.setattr("sys.executable", PAYLOAD_PYTHON)
     monkeypatch.setattr(release, "_process_exe", exes.get)
+    monkeypatch.setattr(release, "_process_started", lambda pid: 1000.0 + pid)
     monkeypatch.setattr(hermes_cli.gateway, "find_profile_gateway_processes", lambda: [
         _gateway(41, "default", tmp_path / "default"),
         _gateway(42, "work", tmp_path / "work"),
@@ -52,7 +53,7 @@ def test_pause_asks_only_this_packages_gateways_to_drain_and_records_them_for_th
     assert json.loads(record.read_text(encoding="utf-8")) == {
         "owner_pid": 4242,
         "package": OLD,
-        "gateways": [{"pid": 41, "profile": "default", "home": str(tmp_path / "default"),
+        "gateways": [{"pid": 41, "started": 1041.0, "profile": "default", "home": str(tmp_path / "default"),
                       "paused": True, "waiting_on": 1}],
     }
 
@@ -127,3 +128,33 @@ def test_cancel_starts_again_a_gateway_whose_stop_had_already_begun(tmp_path, mo
     ]}
     assert ensured == ["default"]
     assert not record.exists()
+
+
+def test_cancel_does_not_wait_on_a_process_that_reused_the_gateways_pid(tmp_path, monkeypatch):
+    import psutil
+
+    import hermes_cli.gateway_runtime
+
+    record = tmp_path / "pause.json"
+    record.write_text(json.dumps({"owner_pid": 1, "gateways": [
+        {"pid": 41, "started": 1000.0, "home": str(tmp_path / "default"), "paused": True},
+    ]}), encoding="utf-8")
+    monkeypatch.setattr(gateway.control_socket, "cancel_gateway_update_pause", lambda home, **_: {"cancelled": False})
+
+    class Stranger:  # pid 41 now belongs to a long-lived process started after the gateway exited
+        def __init__(self, pid):
+            self.pid = pid
+
+        def create_time(self):
+            return 5000.0
+
+        def wait(self, timeout=None):
+            raise psutil.TimeoutExpired(timeout)
+
+    ensured = []
+    monkeypatch.setattr(psutil, "Process", Stranger)
+    monkeypatch.setattr(hermes_cli.gateway_runtime, "ensure_gateway_runtime",
+                        lambda home, **_: ensured.append(Path(home).name) or SimpleNamespace(state="ready"))
+
+    assert release.cancel(record) == {"gateways": [{"pid": 41, "cancelled": False, "restarted": True}]}
+    assert ensured == ["default"]

@@ -34,6 +34,8 @@ def _load_auxiliary_client() -> None:
         extract_content_or_reasoning = extract_content_or_reasoning or _aux.extract_content_or_reasoning
 
 
+import hermes_cli.config
+from agent import secret_scope
 from hermes_constants import get_hermes_dir
 from tools.debug_helpers import DebugSession
 from tools.website_policy import check_website_access
@@ -1013,7 +1015,6 @@ def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
     """First non-empty ``auxiliary.<section>.model`` from config.yaml, else the first non-empty
     env var (legacy override), else None. Env vars resolve through the active profile secret scope,
     so a served profile without its own value never inherits the launch profile's override."""
-    from agent.secret_scope import UnscopedSecretError, get_secret
     for section in sections:
         _vmodel = _cfg_auxiliary(section, "model")
         if _vmodel:
@@ -1022,8 +1023,8 @@ def _configured_aux_model(sections: tuple, env_vars: tuple) -> Optional[str]:
             break
     for env_var in env_vars:
         try:
-            _val = (get_secret(env_var, "") or "").strip()
-        except UnscopedSecretError:
+            _val = (secret_scope.get_secret(env_var, "") or "").strip()
+        except secret_scope.UnscopedSecretError:
             return None
         if _val:
             return _val
@@ -1065,7 +1066,11 @@ def check_vision_ocr_requirements() -> bool:
     """``vision_ocr`` gate: an OCR model is configured AND the OCR task's own route resolves to a
     client (probed under ``aux_probe_mode``). Independent of the vision route, so an OCR-only setup
     advertises the tool; the handler fails closed with guidance otherwise."""
-    from agent.auxiliary_client import _try_configured_fallback_chain, aux_probe_mode, get_text_auxiliary_client
+    from agent.auxiliary_client import (  # health: allow PLC0415 -- agent.auxiliary_client costs ~50 ms cold; only check_fn needs it
+        _try_configured_fallback_chain,
+        aux_probe_mode,
+        get_text_auxiliary_client,
+    )
     if _configured_aux_model(("ocr",), ("AUXILIARY_OCR_MODEL",)) is None:
         return False
     with aux_probe_mode():
@@ -1123,6 +1128,19 @@ VISION_OCR_SCHEMA = {
 _OCR_CONTEXT_MAX_CHARS = 4000
 
 
+def _read_ocr_context_model() -> Optional[str]:
+    """Return configured ``auxiliary.ocr.model`` if ``auxiliary.vision.ocr_context`` is enabled."""
+    try:
+        cfg = hermes_cli.config.load_config()
+        if not hermes_cli.config.cfg_get(cfg, "auxiliary", "vision", "ocr_context"):
+            return None
+        omodel = hermes_cli.config.cfg_get(cfg, "auxiliary", "ocr", "model")
+        return str(omodel).strip() or None if omodel else None
+    except Exception:
+        logger.info("vision_analyze: unable to read OCR context config, proceeding without", exc_info=True)
+        return None
+
+
 async def _maybe_ocr_context(
     image_url: str,
     *,
@@ -1140,17 +1158,7 @@ async def _maybe_ocr_context(
     returns "" and vision proceeds as before. The native fast path does not
     use this yet (multimodal envelope shape).
     """
-    ocr_model = None
-    try:
-        from hermes_cli.config import cfg_get, load_config
-        _cfg = load_config()
-        if not cfg_get(_cfg, "auxiliary", "vision", "ocr_context"):
-            return ""
-        _omodel = cfg_get(_cfg, "auxiliary", "ocr", "model")
-        if _omodel:
-            ocr_model = str(_omodel).strip() or None
-    except Exception:
-        return ""
+    ocr_model = await asyncio.to_thread(_read_ocr_context_model)
     if not ocr_model:
         return ""
     try:

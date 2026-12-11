@@ -14,7 +14,8 @@ import {
   isPaneVisible,
   isStripTabHidden,
   removeTreePane,
-  setStripTabHidden
+  setStripTabHidden,
+  setTreePaneHidden
 } from './store'
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn() }))
@@ -59,6 +60,17 @@ describe('a hidden chats tab never strands its zone', () => {
     expect(isStripTabHidden('sessions')).toBe(true)
 
     removeTreePane(PAGE)
+
+    expect(isStripTabHidden('sessions')).toBe(false)
+    expect(isPaneVisible('sessions')).toBe(true)
+  })
+
+  it('comes back when the tab beside it is hidden by its binding rather than removed', () => {
+    $layoutTree.set(tree(['sessions', PAGE]))
+    activateTreePane('g-side', PAGE)
+    expect(setStripTabHidden('sessions', true)).toBe(true)
+
+    setTreePaneHidden(PAGE, true)
 
     expect(isStripTabHidden('sessions')).toBe(false)
     expect(isPaneVisible('sessions')).toBe(true)

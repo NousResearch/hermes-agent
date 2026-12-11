@@ -695,6 +695,16 @@ export async function reconcileUnifiedDesktopHalves(
 export interface RefusedDesktopHalf {
   name: string
   reason: string
+  /** The agent whose package was refused (`default` for the default home), so the sheet can withhold
+   *  "Use vX in the app" for that package, which would only be refused again. */
+  profile: string
+}
+
+/** The agent a package under `<home>/plugins/<name>` belongs to. */
+function packageProfile(hermesHome: string, packageDir: string): string {
+  const home = path.dirname(path.dirname(packageDir))
+
+  return path.resolve(home) === path.resolve(hermesHome) ? 'default' : path.basename(home)
 }
 
 /** `published`: the root copies written or pruned. `refused`: packages whose desktop half was not published. */
@@ -756,7 +766,11 @@ async function reconcilePass(
       // never resolve and EVERY desktop plugin would silently stop loading.
       // A desktop half refused by the plain-tree check lands here too.
       console.warn(`[desktop-plugins] skipping package ${name}: ${String(error)}`)
-      refused.push({ name, reason: error instanceof Error ? error.message : String(error) })
+      refused.push({
+        name,
+        profile: packageProfile(hermesHome, packageDir),
+        reason: error instanceof Error ? error.message : String(error)
+      })
 
       if (followed.get(name) === packageDir) {
         held.add(name)

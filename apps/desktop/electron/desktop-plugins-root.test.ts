@@ -636,7 +636,11 @@ describe('desktop tree publication', () => {
         expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({
           published: [path.join(appRoot, 'good')],
           refused: [
-            { name: 'media', reason: 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.' }
+            {
+              name: 'media',
+              profile: 'default',
+              reason: 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.'
+            }
           ]
         })
       } finally {

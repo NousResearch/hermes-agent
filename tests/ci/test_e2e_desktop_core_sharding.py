@@ -242,7 +242,7 @@ def test_deflake_job_matches_core_setup_runs_repeat_each_with_zero_retries_and_u
     assert "e2e/core/boot-lifecycle.spec.ts" in summary.read_text(encoding="utf-8")
 
     # Malformed or unsafe paths fail loudly without invoking Playwright.
-    for bad in ('["apps/desktop/e2e/core/-bad.spec.ts"]', '["apps/desktop/e2e/update/app-update.spec.ts"]', "[]"):
+    for bad in ('["apps/desktop/e2e/core/tab\\tname.spec.ts"]', '["apps/desktop/e2e/update/app-update.spec.ts"]', "[]"):
         rc, bad_calls, _ = _replay_run_step(
             rendered,
             tmp_path / f"bad-{abs(hash(bad))}",
@@ -266,9 +266,12 @@ def test_deflake_runs_exactly_the_touched_specs_when_names_hold_regex_characters
     """Playwright reads each spec argument as a regex: ``chat[1]`` must not run ``chat1`` instead."""
     desktop = tmp_path / "apps/desktop"
     (desktop / "e2e/core").mkdir(parents=True)
-    for name in ("chat[1]", "chat1", "a+b", "aab", "boot", "Boot"):
+    for name in ("chat[1]", "chat1", "a+b", "aab", "boot", "Boot", "-boot", "first chat"):
         (desktop / f"e2e/core/{name}.spec.ts").write_text("", encoding="utf-8")
-    touched = {"e2e/core/chat[1].spec.ts", "e2e/core/a+b.spec.ts", "e2e/core/boot.spec.ts"}
+    touched = {
+        "e2e/core/chat[1].spec.ts", "e2e/core/a+b.spec.ts", "e2e/core/boot.spec.ts",
+        "e2e/core/-boot.spec.ts", "e2e/core/first chat.spec.ts",
+    }
     run_step = next(s for s in _load_deflake_job()["steps"] if s.get("name") == DEFLAKE_RUN_STEP)
     assert "${{" not in run_step["run"]
 

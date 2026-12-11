@@ -212,7 +212,7 @@ jobs:
               if not isinstance(item, str) or not item.startswith("apps/desktop/e2e/core/") or not item.endswith(".spec.ts"):
                   raise SystemExit(f"invalid deflake spec path: {item!r}")
               stem = item[len("apps/desktop/e2e/core/"):]
-              if not stem or stem == ".spec.ts" or "/" in stem or "\\" in stem or stem.startswith("-") or any(ch.isspace() or ord(ch) < 32 for ch in stem):
+              if not stem or stem == ".spec.ts" or "/" in stem or "\\" in stem or any(ord(ch) < 32 for ch in stem):
                   raise SystemExit(f"invalid deflake spec path: {item!r}")
               rel = item[len(prefix):]
               if not pathlib.Path(rel).is_file():

@@ -9,7 +9,7 @@ focused on diff-to-lane routing while this module owns:
 * selecting existing added, modified, or renamed
   ``apps/desktop/e2e/core/*.spec.ts`` files on non-release ``pull_request``
   events (excluding deleted/unchanged files, ``*.unit.test.ts``, helpers,
-  nested directories, and option-like names);
+  nested directories, and names holding control characters);
 * capping large refactors/renames so the PR stress pass skips cleanly with a
   ``::notice::`` and ``$GITHUB_STEP_SUMMARY`` explanation instead of blowing
   past runner timeouts.
@@ -68,7 +68,9 @@ def _is_core_e2e_spec(path: str) -> bool:
     rel = path[len(CORE_E2E_SPEC_PREFIX):]
     if not rel or rel == CORE_E2E_SPEC_SUFFIX or "/" in rel or "\\" in rel:
         return False
-    return not rel.startswith("-") and not any(ch.isspace() or ord(ch) < 32 for ch in rel)
+    # The job passes each spec as an anchored filter on one line of its own, so only control
+    # characters (a tab or newline would split that line) keep a spec out of the gate.
+    return not any(ord(ch) < 32 for ch in rel)
 
 
 def parse_changed_files(lines: list[str]) -> list[ChangedFile]:

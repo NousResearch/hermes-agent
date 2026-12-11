@@ -41,7 +41,7 @@ def test_core_e2e_deflake_ignores_deleted_unit_tests_helpers_and_other_suites():
         "apps/desktop/e2e/update/app-update.spec.ts\t\tmodified",
         "apps/desktop/e2e/moved-out.spec.ts\tapps/desktop/e2e/core/old-core.spec.ts\trenamed",
         "apps/desktop/e2e/core/nested/sub.spec.ts\t\tadded",
-        "apps/desktop/e2e/core/-flag.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/bell\x07.spec.ts\t\tadded",
     ])
     selection = deflake.select_core_e2e_deflake_specs(entries, event_name="pull_request")
     assert selection.enabled is False
@@ -51,6 +51,19 @@ def test_core_e2e_deflake_ignores_deleted_unit_tests_helpers_and_other_suites():
         "desktop_core_deflake": "false",
         "desktop_core_deflake_specs": "",
     }
+
+
+def test_core_e2e_deflake_selects_specs_named_with_a_leading_dash_or_a_space():
+    """Both reach Playwright as anchored filters under e2e/core/, so neither may skip the gate."""
+    entries = deflake.parse_changed_files([
+        "apps/desktop/e2e/core/-boot.spec.ts\t\tadded",
+        "apps/desktop/e2e/core/first chat.spec.ts\t\tmodified",
+    ])
+    selection = deflake.select_core_e2e_deflake_specs(entries, event_name="pull_request")
+    assert selection.specs == (
+        "apps/desktop/e2e/core/-boot.spec.ts",
+        "apps/desktop/e2e/core/first chat.spec.ts",
+    )
 
 
 @pytest.mark.parametrize(

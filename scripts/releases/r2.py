@@ -287,6 +287,13 @@ def _effective_timeout(default: float) -> float:
     return min(default, budget.per_request_timeout, remaining)
 
 
+def _socket_wait(timeout: float | None) -> float | None:
+    """One socket wait: its own timeout (None: a blocking socket), cut by the active budget."""
+    if timeout is None:
+        return None if _ACTIVE_BUDGET.get() is None else _effective_timeout(float("inf"))
+    return _effective_timeout(timeout)
+
+
 def _budget_exhausted() -> bool:
     budget = _ACTIVE_BUDGET.get()
     return budget is not None and budget.deadline <= time.monotonic()
@@ -310,7 +317,7 @@ class _BudgetedSocketReader(io.RawIOBase):
         if self.closed:
             raise ValueError("I/O operation on closed file")
         if not _ACTIVE_CANCELS.get():
-            self._sock.settimeout(_effective_timeout(self._timeout))
+            self._sock.settimeout(_socket_wait(self._timeout))
             return self._raw.readinto(buffer)
         idle_deadline = None if self._timeout is None else time.monotonic() + self._timeout
         while True:

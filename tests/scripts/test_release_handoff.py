@@ -682,3 +682,18 @@ def test_a_rebuild_replaces_an_unpublished_partial_stage_but_not_a_published_one
     with pytest.raises(ValueError, match="already published"):
         stage()
     assert server.store[prefix + "arm64-stable-mac.yml"][0] == b"rebuilt feed"
+
+
+def test_a_commit_build_stage_never_replaces_a_file_another_stager_may_commit(tmp_path, request):
+    """Two commit builds of one SHA can stage releases/commit/<sha>/ at once, so a file there
+    without a receipt yet is never replaced: the second stage fails instead of swapping bytes."""
+    server = request.getfixturevalue("r2_server")
+    commit = "c" * 40
+    prefix = f"releases/commit/{commit}/"
+    root = tmp_path / "built"
+    root.mkdir()
+    (root / "Hermes-mac-arm64.zip").write_bytes(b"second build")
+    server.store[prefix + "Hermes-mac-arm64.zip"] = (b"first build", '"first"')
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        handoff.stage_commit_build(commit, "darwin-arm64", root, ["*.zip"])
+    assert server.store[prefix + "Hermes-mac-arm64.zip"][0] == b"first build"

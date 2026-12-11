@@ -89,10 +89,20 @@ jobs:
         uses: ./.github/actions/setup-pm
         with: *driver-tools
 
+      # Two bounded steps, like the tool setup above: a hung first install is stopped at its
+      # timeout and the retry still gets its own full window.
       - name: Install locked chat driver dependencies
+        id: driver_deps
         shell: bash
-        timeout-minutes: 10
-        run: just js-install-tests || { echo "::warning::driver install failed once; retrying"; sleep 10; just js-install-tests; }
+        continue-on-error: true
+        timeout-minutes: 6
+        run: just js-install-tests
+
+      - name: Retry the chat driver dependencies
+        if: steps.driver_deps.outcome == 'failure'
+        shell: bash
+        timeout-minutes: 6
+        run: just js-install-tests
 
       - name: Start screen recording
         uses: ./.github/actions/e2e-screen-record

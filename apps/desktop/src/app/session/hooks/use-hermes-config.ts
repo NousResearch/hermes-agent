@@ -28,6 +28,7 @@ import {
   applyBargeInEnabledFromConfig,
   applyBargeInThresholdFromConfig,
   applyThinkingSoundFromConfig,
+  applyVoiceEndpointFromConfig,
   applyVoiceSilenceMsFromConfig,
   applyVoiceStopPhraseFromConfig
 } from '@/store/voice-prefs'
@@ -172,6 +173,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
         applyBargeInThresholdFromConfig(config)
         applyThinkingSoundFromConfig(config)
         applyVoiceSilenceMsFromConfig(config, defaults)
+        applyVoiceEndpointFromConfig(config)
         // Resolved server-side (mode + whether a key resolves); non-critical.
         void refreshVoiceLiveStatus().catch(() => undefined)
       } catch {

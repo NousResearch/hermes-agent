@@ -1,6 +1,7 @@
 import { atom } from 'nanostores'
 
 import { persistBoolean, readKey, storedBoolean } from '@/lib/storage'
+import { DEFAULT_ENDPOINT_MAX_MS, DEFAULT_ENDPOINT_MS } from '@/lib/voice-endpointing'
 
 // Desktop read-aloud is local; voice.auto_tts belongs to the messaging gateway.
 const AUTO_SPEAK_KEY = 'hermes.desktop.autoSpeakReplies'
@@ -151,6 +152,10 @@ const BACKEND_SILENCE_SECONDS_DEFAULT = 3.0
 
 export const $voiceSilenceMs = atom<number>(DESKTOP_SILENCE_MS_DEFAULT)
 
+// The same `voice.silence_duration` only when the user changed it: a fixed
+// hold that overrides Voice Chat's adaptive end-of-turn timing. null = unset.
+export const $voiceSilenceOverrideMs = atom<null | number>(null)
+
 function silenceSeconds(raw: unknown): number | null {
   // `true` must not coerce to 1 s — YAML hands back a bare boolean for a typo'd value.
   const value = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? NaN : Number(raw)
@@ -162,8 +167,27 @@ function silenceSeconds(raw: unknown): number | null {
 export function applyVoiceSilenceMsFromConfig(config: ConfigPayload, defaults?: ConfigPayload) {
   const seconds = silenceSeconds(voiceValue(config, 'silence_duration'))
   const defaultSeconds = silenceSeconds(voiceValue(defaults, 'silence_duration')) ?? BACKEND_SILENCE_SECONDS_DEFAULT
+  const override = seconds !== null && seconds !== defaultSeconds ? seconds * 1_000 : null
 
-  $voiceSilenceMs.set(seconds !== null && seconds !== defaultSeconds ? seconds * 1_000 : DESKTOP_SILENCE_MS_DEFAULT)
+  $voiceSilenceOverrideMs.set(override)
+  $voiceSilenceMs.set(override ?? DESKTOP_SILENCE_MS_DEFAULT)
+}
+
+// `voice.endpoint_ms` / `voice.endpoint_max_ms`: Voice Chat's adaptive
+// end-of-turn hold while live STT runs (lib/voice-endpointing.ts).
+export const $voiceEndpointMs = atom<number>(DEFAULT_ENDPOINT_MS)
+export const $voiceEndpointMaxMs = atom<number>(DEFAULT_ENDPOINT_MAX_MS)
+
+function positiveMs(raw: unknown, fallback: number): number {
+  const value = typeof raw === 'number' ? raw : typeof raw === 'boolean' ? NaN : Number(raw)
+
+  return Number.isFinite(value) && value > 0 ? value : fallback
+}
+
+/** Seed the adaptive endpoint holds from a loaded config payload. */
+export function applyVoiceEndpointFromConfig(config: ConfigPayload) {
+  $voiceEndpointMs.set(positiveMs(voiceValue(config, 'endpoint_ms'), DEFAULT_ENDPOINT_MS))
+  $voiceEndpointMaxMs.set(positiveMs(voiceValue(config, 'endpoint_max_ms'), DEFAULT_ENDPOINT_MAX_MS))
 }
 
 // `voice.thinking_sound` — ambient bubble blips while the agent works during a

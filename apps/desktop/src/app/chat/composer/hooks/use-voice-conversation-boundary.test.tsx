@@ -29,10 +29,15 @@ vi.mock('@/hermes', async importOriginal => ({
 }))
 vi.mock('@/api/client', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
+  // The conversation probes voice-config for its owner (live-STT capability).
+  hermesApiAs: (_owner: unknown, request: unknown) => mocks.config(request),
   ownerScoped: (value: unknown) => value ?? {},
   profileScoped: (value: unknown) => value
 }))
-vi.mock('./use-mic-recorder', () => ({ useMicRecorder: () => ({ handle: mocks.mic, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } }) }))
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
+  useMicRecorder: () => ({ handle: mocks.mic, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } })
+}))
 vi.mock('@/lib/voice-barge-in', () => ({ monitorSpeechDuringPlayback: () => vi.fn() }))
 vi.mock('@/lib/thinking-sound', () => ({ startThinkingSound: vi.fn(), stopThinkingSound: vi.fn() }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))

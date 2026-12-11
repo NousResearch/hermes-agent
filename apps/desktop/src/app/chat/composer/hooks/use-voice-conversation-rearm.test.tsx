@@ -104,7 +104,8 @@ const mocks = vi.hoisted(() => {
   }
 })
 
-vi.mock('./use-mic-recorder', () => ({
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
   useMicRecorder: () => ({ handle: mocks.handle, levelStore: { get: () => 0, listen: () => () => {}, set: () => {} } })
 }))
 

@@ -16,7 +16,8 @@ const micHandle = {
   stop: vi.fn<() => Promise<MicRecording | null>>(async () => null)
 }
 
-vi.mock('./use-mic-recorder', () => ({
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
   useMicRecorder: () => ({
     handle: micHandle,
     levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },

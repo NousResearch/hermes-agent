@@ -1,0 +1,19 @@
+name: ctx-hop
+repo: https://github.com/Mesh-Node/ctx-hop-plugin
+sha: 33c072e88f969bee7e6a69479e886357045a66ab
+subdir: ""
+title: ctx-hop
+description: "Sliding attention window as a context engine: when a provider call bills more than 80% of the context window (prompt_tokens * 5 > window * 4), the next request carries a frame instead of the whole history: a short header, the newest whole message groups inside an overlap budget (a tool call stays with its results), and the live work. Nothing is summarized and the stored transcript is never rewritten; the hop_fetch tool reads any stored row back by message_uid, with offset paging. Ships in dry_run, which logs the cut it would take and sends every request unchanged. Adds the /hop command and a Desktop pane. Disclosure — no Python dependencies of its own (the dashboard routes use the FastAPI that Hermes ships); no network calls, no shell commands, no child processes, no credentials, no telemetry, no self-update; reads the session transcript through the Hermes store; writes only ctx-hop/state.sqlite3 and ctx-hop/frames.jsonl under the Hermes home (frames.jsonl includes the frame header, which quotes the start of the user's request); in active mode it changes which stored rows each outgoing request carries. Needs context.engine: ctx-hop and compression.enabled: false."
+maintainer: Mesh-Node
+tier: community
+category: tools
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/Mesh-Node/ctx-hop-plugin#readme
+version: "0.2.0"
+readme: true
+capabilities:
+  provides_tools:
+    - hop_fetch
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -455,6 +455,27 @@ def parse_one_group(parse):
     return args
 
 
+def parse_chat_only(parse):
+    """``parse()`` against a tree holding only ``chat``; ``None`` unless it routes cleanly to chat.
+
+    For a run that names no other command and whose whole tree would register no plugin command,
+    the groups this tree lacks take no part: argparse checks a token against the commands only
+    where it routes one. Any exit (``--help`` lists every command, an error names them) returns
+    ``None`` so the caller parses again against the whole tree, and the user sees only that output.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stdout(out), redirect_stderr(err):
+            args = parse()
+    except SystemExit:
+        return None
+    if args.command not in (None, "chat"):
+        return None
+    sys.stdout.write(out.getvalue())
+    sys.stderr.write(err.getvalue())
+    return args
+
+
 def parse_cli_args(parser, subparsers, argv):
     """Parse ``argv`` with the bpo-9338 subparser-routing workaround.
 

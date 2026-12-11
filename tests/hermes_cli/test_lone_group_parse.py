@@ -76,3 +76,54 @@ def test_building_the_whole_tree_loads_no_handler_module(tmp_path):
 
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == "[]"
+
+
+@pytest.mark.parametrize("argv", [
+    [], ["--tui"], ["--tui", "-r", "abc"], ["--tui", "-c"], ["--cli", "-c", "my session"], ["chat", "--tui", "-q", "hi"],
+    ["-m", "x", "--provider", "y", "chat"], ["--yolo", "--tui"], ["--version"], ["-z", "do it"],
+    ["chat", "--no-such-flag"], ["--no-such-flag"],
+])
+def test_a_chat_only_parse_matches_the_whole_tree(argv, monkeypatch, capsys):
+    """A TUI launch (or chat flags the fast chat path does not take) parses against a tree holding
+    only ``chat``; what stands must be what the whole tree gives, and anything else falls back."""
+    from hermes_cli._parser import parse_chat_only
+
+    monkeypatch.setattr("sys.argv", ["hermes", *argv])
+    assert main._parses_as_chat_only(argv)
+    full_parser, full_sub = main._build_cli_parser()
+    full = _outcome(full_parser, full_sub, argv)
+    full_output = capsys.readouterr()
+    chat_parser, chat_sub = main._build_cli_parser("chat")
+    assert set(chat_sub.choices) == {"chat"}
+
+    args = parse_chat_only(lambda: parse_cli_args(chat_parser, chat_sub, argv))
+    if args is None:
+        assert isinstance(full, tuple) or full.get("command") not in (None, "chat")  # the whole tree decides
+        assert capsys.readouterr() == ("", "")
+    else:
+        assert _outcome(chat_parser, chat_sub, argv) == full
+        assert capsys.readouterr() == full_output
+
+
+@pytest.mark.parametrize("argv", [["--help"], ["chat", "-h"], ["-c", "model"], ["--tui", "gateway", "run"], ["frobnicate"]])
+def test_runs_that_need_the_whole_tree_never_parse_chat_only(argv, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["hermes", *argv])
+    assert not main._parses_as_chat_only(argv)
+
+
+def test_a_run_exits_without_walking_the_heap_again(tmp_path):
+    """main() collects what is garbage at exit, then freezes the rest, so interpreter finalization
+    does not walk every object again (~20 ms a run)."""
+    import os
+    import subprocess
+    import sys
+
+    code = ("import atexit, gc, sys\n"
+            "atexit.register(lambda: print('frozen', gc.get_freeze_count() > 0, file=sys.__stderr__))\n"
+            "sys.argv = ['hermes', 'config', 'get', 'model.provider']\n"
+            "from hermes_cli.main import main\nmain()\n")
+    env = {**os.environ, "HERMES_HOME": str(tmp_path / "home")}
+    result = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=60,
+                            check=False)
+
+    assert "frozen True" in result.stderr, result.stderr  # the key is unset here: exit code 1, same exit path

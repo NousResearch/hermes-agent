@@ -251,7 +251,9 @@ if _startup_fast.try_fast_version():
     raise SystemExit(0)
 
 import argparse
+import atexit
 import contextlib
+import gc
 import json
 import shutil
 import subprocess
@@ -261,7 +263,9 @@ from typing import Optional
 from hermes_cli.main_ignored_config import run_command
 from hermes_cli.main_resume_args import apply_in_dir as _apply_in_dir
 
-from hermes_cli._parser import attach_from, lazy_handler as _lazy, lone_group_command, parse_cli_args, parse_one_group
+from hermes_cli._parser import (
+    attach_from, lazy_handler as _lazy, lone_group_command, parse_chat_only, parse_cli_args, parse_one_group,
+)
 
 
 def _require_tty(command_name: str) -> None:
@@ -3030,6 +3034,19 @@ _LONE_GROUP_COMMANDS = (
 ) - {"completion"}
 
 
+# Every top-level name a built-in group registers (aliases included; ``chat`` is the top-level parser's).
+_GROUP_COMMAND_NAMES = frozenset(name for names, _ in _CLI_GROUPS for name in names)
+
+
+def _parses_as_chat_only(argv: list[str]) -> bool:
+    """True when a tree holding only ``chat`` can stand in for the whole tree on *argv* (a TUI launch,
+    chat flags the fast chat path does not take): the whole tree would register no plugin command,
+    and no token names another command. ``--help`` lists every command, so it never qualifies."""
+    if "-h" in argv or "--help" in argv or _plugin_cli_discovery_needed():
+        return False
+    return not any(token in _GROUP_COMMAND_NAMES for token in argv)
+
+
 def _build_cli_parser(command: str | None = None):
     """Build the ``hermes`` argparse tree -> ``(parser, subparsers)``.
 
@@ -3046,6 +3063,26 @@ def _build_cli_parser(command: str | None = None):
     return parser, subparsers
 
 
+def _parse_cli_argv():
+    """Parse ``sys.argv`` -> ``(parser, args)`` against the smallest tree that parses it as the whole
+    tree would: one group for ``hermes <command>``, chat alone for a chat run; the whole tree else."""
+    argv = _coalesce_session_name_args(sys.argv[1:])
+    command = lone_group_command(sys.argv[1:], _LONE_GROUP_COMMANDS)
+    if command is not None:
+        partial = parse_one_group
+    elif _parses_as_chat_only(argv):
+        command, partial = "chat", parse_chat_only  # no group registers "chat": the tree holds chat alone
+    else:
+        partial = None
+    parser, subparsers = _build_cli_parser(command)
+    args = None if partial is None else partial(lambda: parse_cli_args(parser, subparsers, argv))
+    if args is None:
+        if partial is not None:
+            parser, subparsers = _build_cli_parser()
+        args = parse_cli_args(parser, subparsers, argv)
+    return parser, args
+
+
 def _default_to_chat(args) -> None:
     """No subcommand given: run chat."""
     _promote_top_level_resume(args)
@@ -3053,8 +3090,20 @@ def _default_to_chat(args) -> None:
     cmd_chat(args)
 
 
+def _collect_then_freeze() -> None:
+    """Collect what is garbage at exit (its finalizers run while modules are intact), then freeze the
+    rest: interpreter finalization otherwise walks the whole heap again, ~20 ms a run. Memory the
+    frozen objects hold goes back with the process."""
+    gc.collect()
+    gc.freeze()
+
+
 def main():
     """Main entry point for hermes CLI."""
+    # atexit is last-in, first-out: this runs after the handlers the run registers, and before
+    # those registered at import (``logging.shutdown``). Once per process, however often main() runs.
+    atexit.unregister(_collect_then_freeze)
+    atexit.register(_collect_then_freeze)
     _set_process_title()
     _warn_if_unsupervised_pid1()
     _advertise_agent_env()
@@ -3130,15 +3179,7 @@ def main():
     if _try_fast_chat_launch():
         return
 
-    command = lone_group_command(sys.argv[1:], _LONE_GROUP_COMMANDS)
-    parser, subparsers = _build_cli_parser(command)
-
-    argv = _coalesce_session_name_args(sys.argv[1:])
-    args = None if command is None else parse_one_group(lambda: parse_cli_args(parser, subparsers, argv))
-    if args is None:
-        if command is not None:
-            parser, subparsers = _build_cli_parser()
-        args = parse_cli_args(parser, subparsers, argv)
+    parser, args = _parse_cli_argv()
     _enable_cpu_profile(args)
 
     if args.version:

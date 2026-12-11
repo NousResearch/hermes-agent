@@ -459,11 +459,14 @@ export function buildBundleMigrationCliArgs(
     bundleCommitDate?: number | null
     keepCheckout?: boolean
     forceStop?: boolean
+    repairDanglingShims?: boolean
   }
 ): string[] {
   const args = mode === 'inspect' ? ['inspect', '--json'] : ['migrate', '--yes', '--json']
+  // Limited launcher repair never names a source root or force-stops anything, and always keeps the checkout.
+  const repair = mode === 'migrate' && Boolean(opts.repairDanglingShims)
 
-  if (mode === 'migrate' && opts.sourceRoot) {
+  if (mode === 'migrate' && opts.sourceRoot && !repair) {
     args.push('--source-root', opts.sourceRoot)
   }
 
@@ -483,12 +486,16 @@ export function buildBundleMigrationCliArgs(
     args.push('--bundle-commit-date', String(opts.bundleCommitDate))
   }
 
-  if (mode === 'migrate' && opts.keepCheckout) {
+  if (mode === 'migrate' && (opts.keepCheckout || repair)) {
     args.push('--keep-checkout')
   }
 
-  if (mode === 'migrate' && opts.forceStop) {
+  if (mode === 'migrate' && opts.forceStop && !repair) {
     args.push('--force-stop')
+  }
+
+  if (repair) {
+    args.push('--repair-dangling-shims')
   }
 
   return args
@@ -662,7 +669,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
         bundleCommit,
         bundleCommitDate,
         keepCheckout,
-        forceStop
+        forceStop,
+        repairDanglingShims
       }) => {
         // Always execute destructive migration & service re-registration from a durable payload copy
         // (never an ephemeral Linux AppImage FUSE mount under /tmp/.mount_*).
@@ -686,7 +694,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
           bundleCommit,
           bundleCommitDate,
           keepCheckout,
-          forceStop
+          forceStop,
+          repairDanglingShims
         })
         const parsed = await runBundledSourceMigrationCli(durablePayload, args, {
           hermesHome,

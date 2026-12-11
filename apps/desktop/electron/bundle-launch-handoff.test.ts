@@ -347,4 +347,25 @@ describe('isDurablePayloadForPlan and buildBundleMigrationCliArgs', () => {
       '--force-stop'
     ])
   })
+
+  it('builds a limited launcher repair invocation without a source root or force-stop', () => {
+    expect(
+      buildBundleMigrationCliArgs('migrate', {
+        sourceRoot: '/home/u/.hermes/hermes-agent',
+        runningAppPath: 'C:\\Program Files\\Hermes\\Hermes.exe',
+        keepCheckout: false,
+        forceStop: true,
+        repairDanglingShims: true
+      })
+    ).toEqual([
+      'migrate',
+      '--yes',
+      '--json',
+      '--running-app-path',
+      'C:\\Program Files\\Hermes\\Hermes.exe',
+      '--keep-checkout',
+      '--repair-dangling-shims'
+    ])
+    expect(buildBundleMigrationCliArgs('inspect', { repairDanglingShims: true })).toEqual(['inspect', '--json'])
+  })
 })

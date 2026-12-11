@@ -425,7 +425,18 @@ describe('ComposerStatusStack session-control UI', () => {
       'text-ds-warning'
     ],
     ['done after a block', { last_verdict: 'blocked', status: 'done' }, 'Goal done', 'text-muted-foreground/70'],
-    ['paused by a blocked verdict', { last_verdict: 'blocked', status: 'paused' }, 'Goal blocked', 'text-ds-danger'],
+    [
+      'paused by a blocked verdict',
+      { last_verdict: 'blocked', paused_reason: 'judged unachievable: needs a key', status: 'paused' },
+      'Goal blocked',
+      'text-ds-danger'
+    ],
+    [
+      'user-paused after a resumed block',
+      { last_verdict: 'blocked', paused_reason: 'user-paused', status: 'paused' },
+      'Goal paused',
+      'text-ds-warning'
+    ],
     ['paused for another reason', { last_verdict: 'continue', status: 'paused' }, 'Goal paused', 'text-ds-warning']
   ]
 

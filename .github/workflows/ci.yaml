@@ -254,6 +254,9 @@ jobs:
   e2e-desktop-core:
     name: Desktop core E2E
     needs: detect
+    permissions:
+      contents: read
+      actions: read
     # The deterministic core suite (apps/desktop/e2e/core): transcript
     # integrity, boot/respawn/orphans, clarify+approval. Required; retries 0.
     if: needs.detect.outputs.e2e_desktop_core == 'true'

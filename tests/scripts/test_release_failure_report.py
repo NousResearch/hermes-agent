@@ -11,7 +11,7 @@ import pytest
 from scripts.releases import failure_report, lanes as lane_set, stable, waiver
 from scripts.releases.sequencer import infra_red, plan
 
-LEG = "Full CI pipeline / Python tests / e2e"
+LEG = "Full CI pipeline / Python tests / Run tests (1/6)"
 SHARD = "Full CI pipeline / Desktop core E2E / Desktop core E2E (Linux, 4/6)"
 BUILD = "Build signed release candidates (win32-x64) / bundled win32-x64 (win32-x64, windows)"
 PLANNER = "Full CI pipeline / Python tests / e2e-upgrade-plan"

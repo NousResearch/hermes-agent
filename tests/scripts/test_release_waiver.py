@@ -19,7 +19,7 @@ LEG = "Install and update E2E / windows: installer-script -> hermes-update (v0.2
 GATE = "Install and update E2E / Source matrix gate"
 # The live-system guard refuses a child argv holding the word "update" (as the install-e2e
 # caller's name does), so the git-backed waive test waives a CI job instead.
-CI_JOB = "Full CI pipeline / Python tests / e2e"
+CI_JOB = "Full CI pipeline / Python tests / Run tests (1/6)"
 REQUIRED = ["admit", "ci", "install-e2e", "candidates-win32-x64"]
 COMMIT = "c" * 40
 RUN_ID = 777

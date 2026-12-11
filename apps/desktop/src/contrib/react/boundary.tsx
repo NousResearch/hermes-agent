@@ -1,4 +1,4 @@
-import { createElement, type ReactNode } from 'react'
+import { createElement, memo, type ReactNode } from 'react'
 
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Button } from '@/components/ui/button'
@@ -19,10 +19,13 @@ interface ContribRenderProps {
 }
 
 /** Mount a contribution callback as a component so its hooks and errors belong
- * to the contribution, not to whichever host surface happened to call it. */
-export function ContribRender({ render }: ContribRenderProps) {
+ *  to the contribution, not to whichever host surface happened to call it.
+ *  Memoized on the callback: registry re-registrations hand over a fresh
+ *  `render` when their data changes, so a host re-render (a layout-tree chrome
+ *  flip, a sidebar fold) never re-renders the pane's own subtree. */
+export const ContribRender = memo(function ContribRender({ render }: ContribRenderProps) {
   return createElement(render)
-}
+})
 
 /**
  * The blast wall between a contribution's `render()` and the app. Plugin

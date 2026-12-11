@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
 import { resetLastScreengrabs } from '@/app/chat/sidebar/portal/portal-agent-screen'
+import { refreshCronJobs } from '@/app/cron/cron-actions'
 import { $routineSelection, $routineSheet, closeRoutineSheet } from '@/app/routines/routines-store'
 import { group, split } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup, setTreePaneHidden } from '@/components/pane-shell/tree/store'
@@ -25,6 +26,7 @@ import { $artifactRegistry, upsertArtifact } from '@/store/artifacts'
 import { $clarifyRequests } from '@/store/clarify'
 import { beginCronJobsRequest, commitCronJobsRequest, invalidateCronJobsRequests } from '@/store/cron'
 import { $fleetRoster } from '@/store/fleet-roster'
+import { registerGatewayReconnect } from '@/store/gateway-reconnect'
 import { $interfaceMode, setInterfaceMode } from '@/store/interface-mode'
 import { _resetItemIndexForTests } from '@/store/item-index'
 import { $overviewContributions } from '@/store/overview-contributions'
@@ -516,6 +518,101 @@ describe('OverviewPane', () => {
     fireEvent.click(actions[0])
 
     expect($routineSheet.get()).toEqual({ mode: 'create', profile: 'ops' })
+  })
+
+  it('surfaces a 401 on /api/cron/jobs with Reconnect instead of "No routines yet", then reloads routines', async () => {
+    setSessions([row('active', 'Morning plan', 'default')])
+    setSelectedStoredSessionId('active')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: {"detail":"Unauthorized"}'))
+    await refreshCronJobs('all')
+
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      const { container } = renderPane()
+      const routines = container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      expect(within(routines).queryByText('No routines yet')).toBeNull()
+      expect(within(routines).getByText('Remote machine sign-in required')).toBeTruthy()
+      expect(within(routines).queryByRole('button', { name: 'New routine' })).toBeNull()
+
+      api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
+      fireEvent.click(within(routines).getByRole('button', { name: 'Reconnect' }))
+
+      await waitFor(() => expect(reconnect).toHaveBeenCalledWith({ forceRevalidate: true }))
+      expect(await within(routines).findByText('Morning brief')).toBeTruthy()
+      expect(within(routines).queryByText('Remote machine sign-in required')).toBeNull()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('scopes pending reconnect state to its owner so switching cards does not leak the first machine alert', async () => {
+    setSessions([row('a', 'A', 'default'), { ...row('b', 'B', 'ops'), connection_id: 'other-host' }])
+    setSelectedStoredSessionId('a')
+    api.getCronJobs.mockRejectedValueOnce(new Error('401: Unauthorized'))
+    await refreshCronJobs('all')
+    api.getCronJobs.mockClear()
+
+    let release!: () => void
+    const offReconnect = registerGatewayReconnect(() => new Promise<void>(resolve => { release = resolve }))
+
+    try {
+      const view = renderPane()
+      const card = () => view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      fireEvent.click(within(card()).getByRole('button', { name: 'Reconnect' }))
+      await waitFor(() => expect(release).toBeTruthy())
+
+      setSelectedStoredSessionId('b')
+      view.rerender(paneTree())
+      expect(within(card()).queryByRole('alert')).toBeNull()
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+
+      release()
+      await waitFor(() => expect(api.getCronJobs).not.toHaveBeenCalled())
+      expect(within(card()).getByText('No routines yet')).toBeTruthy()
+    } finally {
+      offReconnect()
+    }
+  })
+
+  it('surfaces a non-auth cron load failure with Retry and keeps active-machine failures off other machines', async () => {
+    setSessions([row('active', 'Morning plan', 'default')])
+    setSelectedStoredSessionId('active')
+    api.getCronJobs.mockRejectedValueOnce(new Error('backend unavailable'))
+    await refreshCronJobs('all')
+
+    const reconnect = vi.fn(async () => undefined)
+    const offReconnect = registerGatewayReconnect(reconnect)
+
+    try {
+      const view = renderPane()
+      const routines = view.container.querySelector<HTMLElement>('[data-section="routines"]')!
+
+      expect(within(routines).queryByText('No routines yet')).toBeNull()
+      expect(within(routines).getByText('Failed to load routines')).toBeTruthy()
+
+      // Another machine's chat must not inherit the active machine's failure.
+      setSessions([{ ...row('far', 'Remote plan', 'ops'), connection_id: 'other-host' }])
+      setSelectedStoredSessionId('far')
+      view.rerender(paneTree())
+      expect(within(routines).queryByText('Failed to load routines')).toBeNull()
+      expect(within(routines).getByText('No routines yet')).toBeTruthy()
+
+      // Returning to the active machine keeps Retry, which reloads without reconnecting.
+      setSessions([row('active', 'Morning plan', 'default')])
+      setSelectedStoredSessionId('active')
+      view.rerender(paneTree())
+      api.getCronJobs.mockResolvedValueOnce([routine('brief', 'Morning brief', 'default')])
+      fireEvent.click(within(routines).getByRole('button', { name: 'Retry' }))
+
+      expect(await within(routines).findByText('Morning brief')).toBeTruthy()
+      expect(reconnect).not.toHaveBeenCalled()
+    } finally {
+      offReconnect()
+    }
   })
 
   it('marks the headerless side panel top edge as a drag strip in Simple mode only', () => {

@@ -61,6 +61,13 @@ def manifest_identity(manifest) -> frozenset[str]:
     return plugin_identity(manifest.key or manifest.name, manifest.name)
 
 
+def keyed_identity(key: str, name: str, keys) -> frozenset[str]:
+    """:func:`plugin_identity`, except a manifest *name* that is another loaded plugin's exact registry key (one
+    of *keys*) names only that plugin: ``my-provider`` selects the flat ``my-provider``, never also a nested
+    ``REPO/plugin`` whose manifest merely declares ``name: my-provider``."""
+    return plugin_identity(key, name if not name or name == key or name not in keys else key)
+
+
 def plugin_listed(identity: frozenset[str], entries: Any) -> bool:
     """A ``plugins.enabled`` / ``plugins.disabled`` value (a list; anything else lists nothing) names the
     plugin with *identity*."""
@@ -219,8 +226,13 @@ def _winners(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[str, 
 
 def installed_trees(plugins_dir: Path, unreadable: Optional[list] = None) -> dict[Path, frozenset[str]]:
     """Every plugin tree discovery loads from the user plugins dir *plugins_dir* (:func:`_winners`), with its
-    identity. A folder it cannot read is left out, as discovery leaves it out, and noted in *unreadable*."""
-    return {tree: plugin_identity(key, name) for key, (tree, name) in _winners(plugins_dir, unreadable).items()}
+    identity. A folder it cannot read is left out, as discovery leaves it out, and noted in *unreadable*. A nested
+    tree's manifest name that is another plugin's exact key, user or bundled, is not its name (:func:`keyed_identity`)."""
+    winners = _winners(plugins_dir, unreadable)
+    keys: set[str] = set(winners)
+    if any(name != key and name not in keys for key, (_tree, name) in winners.items()):
+        keys |= set(_bundled_dirs())  # only a nested tree's name can collide with a bundled key
+    return {tree: keyed_identity(key, name, keys) for key, (tree, name) in winners.items()}
 
 
 def registry_key(plugins_dir: Path, tree: Path) -> str:

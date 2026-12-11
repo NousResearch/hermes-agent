@@ -469,6 +469,34 @@ describe.each([false, true])('ConfigSettings autosave, simplified mode %s', simp
     await vi.waitFor(() => expect(saveHermesConfig).toHaveBeenCalled())
     expect($autoSpeakReplies.get()).toBe(false)
   })
+
+  it.each([
+    ['conversation', 'Client Direct', { readAloud: false, shortcut: true }],
+    ['transcription', 'Speech To Text', { readAloud: false, shortcut: false }],
+    ['speech', 'Read Responses Aloud', { readAloud: true, shortcut: false }]
+  ] as const)('Settings → Voice files the Desktop rows on their own tab, not above every tab (%s)', async (page, tabRow, expected) => {
+    getHermesConfigRecord.mockResolvedValue({ voice: { auto_tts: false } })
+    getHermesConfigSchema.mockResolvedValue({
+      fields: {
+        'stt.enabled': { type: 'boolean' },
+        'voice.auto_tts': { type: 'boolean' },
+        'voice.client_direct': { type: 'boolean' }
+      }
+    })
+
+    render(
+      <MemoryRouter>
+        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+          <ConfigSettings activeSectionId="voice" importInputRef={createRef<HTMLInputElement>()} subpage={page} />
+        </QueryClientProvider>
+      </MemoryRouter>
+    )
+
+    // Wait for the tab's own schema rows, so an absent Desktop row is absent, not still loading.
+    await screen.findByRole('switch', { name: tabRow })
+    expect(Boolean(screen.queryByRole('switch', { name: 'Read replies aloud in this app' }))).toBe(expected.readAloud)
+    expect(Boolean(screen.queryByText('Voice recording shortcut'))).toBe(expected.shortcut)
+  })
 })
 
 const voiceProviderRow = () =>
@@ -664,6 +692,32 @@ it("asks the owning agent's gateway what the terminal.backend row can run, befor
   await waitFor(() => expect(getTerminalBackends).toHaveBeenCalled())
   const scopes = getTerminalBackends.mock.calls.map(([scope]) => scope)
   expect(scopes).toEqual(scopes.map(() => owner))
+})
+
+it("shows GPT-Live's key and cost note beside an agent page's voice mode, as app Settings → Voice does", async () => {
+  $shellChoice.set(true)
+  getHermesConfigRecord.mockResolvedValue({ voice: { voice_chat_mode: 'chained' } })
+  getHermesConfigSchema.mockResolvedValue({
+    fields: { 'voice.voice_chat_mode': { options: ['chained', 'gpt-live'], type: 'select' } }
+  })
+
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConfigSettings activeSectionId="voice" agentLayout importInputRef={createRef<HTMLInputElement>()} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  )
+
+  const row = await waitFor(() => {
+    const found = window.document.querySelector('[data-tour="field-voice.voice_chat_mode"]')
+    expect(found).not.toBeNull()
+
+    return found as HTMLElement
+  })
+
+  expect(row.textContent).toContain('OpenAI API key')
+  expect(row.textContent).toContain('$0.05 per minute')
 })
 
 it('does not publish a completed save after its owner editor unmounts', async () => {

@@ -176,8 +176,8 @@ async function openGeneralSettingsInMode(page: Page, mode: 'dark' | 'light') {
   await page.evaluate(() => {
     window.location.hash = '#/settings?tab=config:appearance'
   })
-  await expect(page.locator('.discovery-theme-controls')).toBeVisible({ timeout: 20_000 })
-  await page.locator(`label.discovery-theme-mode:has(input[value="${mode}"])`).click()
+  await expect(page.getByRole('group', { name: 'Color mode', exact: true })).toBeVisible({ timeout: 20_000 })
+  await page.locator(`label.appearance-thumb:has(input[value="${mode}"])`).click()
 
   await page.evaluate(() => {
     window.location.hash = '#/settings?agentProfile=default&panel=settings&tab=agent:general'

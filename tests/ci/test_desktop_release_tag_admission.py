@@ -321,3 +321,94 @@ def test_retired_direct_tag_publishing_jobs_are_removed():
                     "builds-pending", "builds-table"):
         assert retired not in jobs, retired
     assert "canary-table-selected" not in jobs["validate"]["outputs"]
+
+
+def test_shallow_release_build_checkouts_explicitly_fetch_admitted_claim_tag(tmp_path):
+    """Depth-1 SHA checkouts must explicitly shallow-fetch refs/tags/<claim> without moving
+    HEAD so stable preparation finds the exact claim tag object and tagger metadata."""
+    jobs = _workflow()["jobs"]
+    stable_inputs = {
+        **DOWNLOADABLE_DISPATCHES["candidate"],
+        "claim-tag": "rc.1-v0.1.2",
+        "claim-object": "d" * 40,
+    }
+    canary_inputs = {
+        **DOWNLOADABLE_DISPATCHES["candidate"],
+        "tag": "canary.20261210T022429Z-v0.1.2",
+        "claim-tag": "",
+        "claim-object": "",
+    }
+    dry_inputs = {**DRY_DISPATCH, "claim-tag": "", "claim-object": ""}
+    commit_inputs = {**DOWNLOADABLE_DISPATCHES["commit"], "claim-tag": "", "claim-object": ""}
+    channel_inputs = {**DOWNLOADABLE_DISPATCHES["channel"], "claim-tag": "", "claim-object": ""}
+    step_bodies: set[str] = set()
+    for job_name in native_builds(jobs).values():
+        job = jobs[job_name]
+        steps = job["steps"]
+        checkout = next(
+            step for step in steps
+            if "checkout" in step.get("uses", "") and "path" not in (step.get("with") or {})
+        )
+        assert checkout["with"].get("fetch-depth") == 1, job_name
+        assert checkout["with"].get("fetch-tags") is False, job_name
+        fetch_step = next(
+            (step for step in steps if step.get("name") == "Fetch admitted release tag ref"),
+            None,
+        )
+        assert fetch_step is not None, f"{job_name} missing explicit claim tag fetch step"
+        step_bodies.add(fetch_step["run"])
+        needs = admitted(needs_of(job))
+        assert gate(fetch_step["if"], stable_inputs, needs, job_if=False), job_name
+        assert gate(fetch_step["if"], dry_inputs, needs, job_if=False), job_name
+        assert not gate(fetch_step["if"], canary_inputs, needs, job_if=False), job_name
+        assert not gate(fetch_step["if"], commit_inputs, needs, job_if=False), job_name
+        assert not gate(fetch_step["if"], channel_inputs,
+                        admitted(needs_of(job), channel=True), job_if=False), job_name
+
+    # Real git behavior: execute the workflow's actual fetch step body against a depth-1
+    # SHA-only checkout, verifying it restores rc.1-v0.1.2 for the admitted object without
+    # moving HEAD and fails when the claim object mismatches.
+    origin, work = _seed_repo(tmp_path)
+    _git("config", "uploadpack.allowFilter", "true", cwd=origin)
+    admitted_sha = _git("rev-parse", "HEAD", cwd=work)
+    _git("tag", "-a", "rc.1-v0.1.2", "-m", "stable claim", cwd=work)
+    claim_obj = _git("rev-parse", "refs/tags/rc.1-v0.1.2", cwd=work)
+    _git("push", "origin", "refs/tags/rc.1-v0.1.2", cwd=work)
+
+    for index, script in enumerate(sorted(step_bodies)):
+        shallow = tmp_path / f"shallow-{index}"
+        shallow.mkdir()
+        _git("init", cwd=shallow)
+        _git("remote", "add", "origin", str(origin), cwd=shallow)
+        _git("fetch", "--no-tags", "--depth=1", "--filter=blob:none", "origin", admitted_sha, cwd=shallow)
+        _git("checkout", "--detach", "FETCH_HEAD", cwd=shallow)
+        before = subprocess.run(
+            [_GIT, "rev-parse", "refs/tags/rc.1-v0.1.2"],
+            cwd=shallow, capture_output=True, text=True, check=False, env=_child_env(),
+        )
+        assert before.returncode != 0
+
+        base_env = _child_env(
+            RELEASE_CLAIM_TAG="rc.1-v0.1.2",
+            RELEASE_CLAIM_OBJECT=claim_obj,
+            RELEASE_TAG="v0.1.2",
+            RELEASE_PHASE="candidate",
+            ADMITTED_SHA=admitted_sha,
+            GITHUB_SERVER_URL="https://github.com",
+            GH_TOKEN="test-token",
+        )
+        ok = subprocess.run(
+            [_BASH, "-euo", "pipefail", "-c", script],
+            cwd=shallow, capture_output=True, text=True, check=False, env=base_env,
+        )
+        assert ok.returncode == 0, ok.stderr
+        assert _git("rev-parse", "refs/tags/rc.1-v0.1.2", cwd=shallow) == claim_obj
+        assert _git("rev-parse", "HEAD", cwd=shallow) == admitted_sha
+        assert "tagger " in _git("cat-file", "-p", claim_obj, cwd=shallow)
+
+        bad = subprocess.run(
+            [_BASH, "-euo", "pipefail", "-c", script],
+            cwd=shallow, capture_output=True, text=True, check=False,
+            env={**base_env, "RELEASE_CLAIM_OBJECT": "f" * 40},
+        )
+        assert bad.returncode != 0

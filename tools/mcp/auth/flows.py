@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
-import html
 import importlib.util as _importlib_util
 import logging
 import math
@@ -26,6 +25,7 @@ from typing import TYPE_CHECKING, Any, Generator
 from urllib.parse import parse_qs, urlparse
 
 from hermes_cli.auth_device_flow import LoopbackHTTPServer
+from hermes_cli.oauth_callback_page import render_oauth_callback_page, send_callback_html
 from tools.mcp.auth.storage import (
     _OAUTH_AVAILABLE,
     HermesTokenStorage,
@@ -386,17 +386,38 @@ def _make_callback_handler() -> tuple[type[_OAuthCallbackHandler], dict]:
             if not parsed["code"] and not parsed["error"]:
                 # Browsers follow the real /callback with queryless fetches (/favicon.ico); an unconditional
                 # update here wrote four Nones over the code before the 500 ms waiter poll saw it (#116278).
-                status, body = 404, "<h2>Not Found</h2>"
+                status = 404
+                body = render_oauth_callback_page(
+                    heading="Not found.",
+                    subtitle="Return to Hermes Agent to continue.",
+                    status="error",
+                )
             elif not _claim_result(result, self.result_lock, auth_code=parsed["code"], state=parsed["state"],
                                    error=parsed["error"], iss=parsed["iss"]):
-                body = "<h2>Authorization already received</h2><p>You can close this tab and return to Hermes.</p>"
+                body = render_oauth_callback_page(
+                    heading="Authorization already received.",
+                    subtitle="You can close this tab and return to Hermes Agent.",
+                    status="success",
+                )
+            elif parsed["code"]:
+                body = render_oauth_callback_page(
+                    heading="Authorization received.",
+                    subtitle="You can close this tab and return to Hermes Agent.",
+                    status="success",
+                )
             else:
-                body = ("<h2>Authorization Successful</h2><p>You can close this tab and return to Hermes.</p>" if parsed["code"]
-                        else f"<h2>Authorization Failed</h2><p>Error: {html.escape(parsed['error'] or 'unknown')}</p>")
-            self.send_response(status)
-            self.send_header("Content-Type", "text/html; charset=utf-8")
-            self.end_headers()
-            self.wfile.write(f"<html><body>{body}</body></html>".encode())
+                err_code = parsed["error"] or "unknown"
+                canceled = err_code == "access_denied"
+                body = render_oauth_callback_page(
+                    heading="Sign-in canceled." if canceled else "Authorization failed.",
+                    subtitle=(
+                        "You can close this tab and try again from Hermes Agent."
+                        if canceled
+                        else f"Error: {err_code}. Return to Hermes Agent to try again."
+                    ),
+                    status="canceled" if canceled else "error",
+                )
+            send_callback_html(self, body, status=status)
 
         def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
             logger.debug("OAuth callback: %s %s", self.command, urlparse(self.path).path)
@@ -989,6 +1010,7 @@ async def _discover(client, provider):
             continue
         context.auth_server_url = auth_server_url
         context.oauth_metadata = metadata
+        provider._hermes_metadata_label()
         return
     if len(failures) == 1:
         raise failures[0][1]
@@ -1176,7 +1198,8 @@ async def login_device(name, server_url, oauth_config):
         if provider.context.client_info is not None:
             await storage.set_client_info(provider.context.client_info)
         if provider.context.oauth_metadata is not None:
-            storage.save_oauth_metadata(provider.context.oauth_metadata)
+            known, server = provider._hermes_metadata_label()
+            storage.save_oauth_metadata(provider.context.oauth_metadata, server=server, known=known)
         bind_issuer_from_context(provider.context)  # as the browser flow does: a refresh checks the issuer first
         await storage.set_tokens(tokens)
         if not provider._hermes_configured_client_refused:

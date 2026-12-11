@@ -27,6 +27,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
+from hermes_cli._subprocess_compat import WorkspaceGit
+
 # Dependency stores and caches: never descended, not even to look for an embedded repository.
 _OPAQUE_DIRS = frozenset({
     "node_modules", ".venv", "venv", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
@@ -42,9 +44,9 @@ KEEP_LARGE_UNTRACKED = "keep-large-untracked"
 KEEP_SUBMODULE_WORK = "keep-submodule-work"
 
 
-def _env(wt: Path) -> dict:
-    from hermes_cli.worktree_archive import _env as archive_env
-    return {**archive_env(wt), "GIT_OPTIONAL_LOCKS": "0"}
+def _env(wt: Path) -> WorkspaceGit:
+    from hermes_cli.worktree_archive import _env as archive_env, with_env
+    return with_env(archive_env(wt), GIT_OPTIONAL_LOCKS="0")
 
 
 def _git(args, wt: Path, env, timeout: float = 120) -> str:
@@ -159,9 +161,9 @@ def hidden_index_edits(wt_path, env=None) -> list[str]:
     return edits
 
 
-def _hash(wt: Path, env, data: bytes, rel: str, *, raw: bool) -> str:
+def _hash(wt: Path, env: WorkspaceGit, data: bytes, rel: str, *, raw: bool) -> str:
     args = ["hash-object", "--stdin"] + (["--no-filters"] if raw else [f"--path={rel}"])
-    result = subprocess.run(["git", *args], cwd=str(wt), env=env, input=data, capture_output=True,
+    result = subprocess.run([env.git, *args], cwd=str(wt), env=env.env, input=data, capture_output=True,
                             timeout=60, check=False)
     return result.stdout.decode("ascii", "replace").strip() if result.returncode == 0 else ""
 

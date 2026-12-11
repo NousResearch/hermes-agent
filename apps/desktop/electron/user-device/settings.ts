@@ -1,14 +1,16 @@
-// The persisted half of "Execution on this computer": the mode (machine-level,
-// every connection) and this install's stable device id. One small JSON file in
-// userData; a missing or malformed file reads as a fresh install (mode off).
+// The persisted half of "Execution on this computer": each agent's setting
+// (keyed by userDeviceAgentKey; an agent with none is on, Ask every time) and
+// this install's stable device id. One small JSON file in userData; a missing
+// or malformed file reads as a fresh install. The machine-wide `mode` an older
+// build saved is not read: the setting is per agent now and on by default.
 import crypto from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { isUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
+import { DEFAULT_USER_DEVICE_MODE, isUserDeviceMode, type UserDeviceMode } from '../../../shared/src/user-device'
 
 export interface UserDeviceSettings {
-  mode: UserDeviceMode
+  agents: Record<string, UserDeviceMode>
   deviceId: string
 }
 
@@ -24,17 +26,40 @@ function readRaw(file: string): Record<string, unknown> {
   }
 }
 
+/** A saved agent key is the JSON pair `[machine, profile]` userDeviceAgentKey writes. */
+function isAgentKey(key: string): boolean {
+  try {
+    const parsed = JSON.parse(key)
+
+    return Array.isArray(parsed) && parsed.length === 2 && parsed.every(part => typeof part === 'string' && part)
+  } catch {
+    return false
+  }
+}
+
+function readAgents(raw: unknown): Record<string, UserDeviceMode> {
+  if (!raw || typeof raw !== 'object') {
+    return {}
+  }
+
+  return Object.fromEntries(
+    Object.entries(raw).filter(
+      ([key, mode]) => isAgentKey(key) && isUserDeviceMode(mode) && mode !== DEFAULT_USER_DEVICE_MODE
+    )
+  )
+}
+
 /** The saved settings; mints and saves a device id the first time one is missing. */
 export function readUserDeviceSettings(file: string): UserDeviceSettings {
   const raw = readRaw(file)
-  const mode = isUserDeviceMode(raw.mode) ? raw.mode : 'off'
+  const agents = readAgents(raw.agents)
   const saved = typeof raw.deviceId === 'string' && /^[a-z0-9-]{8,64}$/.test(raw.deviceId) ? raw.deviceId : ''
 
   if (saved) {
-    return { deviceId: saved, mode }
+    return { agents, deviceId: saved }
   }
 
-  const settings = { deviceId: crypto.randomUUID(), mode }
+  const settings = { agents, deviceId: crypto.randomUUID() }
 
   writeUserDeviceSettings(file, settings)
 

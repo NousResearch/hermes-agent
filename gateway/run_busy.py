@@ -24,7 +24,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
 from gateway.session_identity import receiving_bridge_home
 from gateway.whatsapp_identity import canonical_whatsapp_identifier
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Iterator, List, Optional, Tuple, Union
 
 if TYPE_CHECKING:  # string annotations only; never imported at runtime (cycle)
     from gateway.run import GatewayRunner
@@ -376,6 +376,25 @@ class GatewayBusySessionMixin:
                 )
         return pending_event, pending
 
+    @contextlib.contextmanager
+    def _follow_up_turn_event(
+        self, next_source: SessionSource, session_key: Optional[str], source: SessionSource,
+        pending_event: Optional[MessageEvent], pending: str,
+    ) -> Iterator[tuple[Any, MessageEvent]]:
+        """``(intake adapter, event)`` of a drained follow-up turn: its own event, or, with none (a late
+        /steer, interrupt text), a carry-over event for its text (``_carry_over_event``). The adapter
+        class may claim either (``claim_follow_up_event``, a context manager), also one promoted straight
+        from the queue overflow that its own dequeue never saw. Inside the block what preparing the
+        follow-up's text sends is that turn's; after it, a chain that ends there (the follow-up refused)
+        is the opener's again, and the processing hooks see the claimed event, so per-turn adapter state
+        (Slack's slash reply lane) is not the opener's."""
+        adapter = self._intake_adapter_for(next_source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        event = pending_event if pending_event is not None else self._carry_over_event(
+            session_key, source, pending)  # ty: ignore[invalid-argument-type]  # a None key is a plain dict key
+        claim = getattr(type(adapter), "claim_follow_up_event", None)
+        with claim(adapter, event) if callable(claim) else contextlib.nullcontext(event) as claimed:
+            yield adapter, claimed
+
     def _follow_up_turn_scope(
         self, session_key: Optional[str], source: SessionSource, pending_event: Optional[MessageEvent], pending: str,
     ) -> Any:
@@ -614,8 +633,12 @@ class GatewayBusySessionMixin:
     def _lookup_session_id_under_store_lock(session_store, session_key: str):
         """Sync helper run in the thread pool: read session_id under the store lock."""
 
+        ensure = getattr(session_store, "_ensure_loaded", None)
+        if ensure is not None:
+            ensure()
         with session_store._lock:
-            session_store._ensure_loaded_locked()
+            if ensure is None:
+                session_store._ensure_loaded_locked()
             entry = session_store._entries.get(session_key)
         return getattr(entry, "session_id", None) if entry is not None else None
 
@@ -1303,6 +1326,7 @@ class GatewayBusySessionMixin:
 
     async def _busy_stop_command(self, event: MessageEvent, quick_key: str, source):
         event.accept_interrupt()  # past admission and slash access: the adapter may cancel the turn
+        self._revoke_slash_confirm_for_stop(event, quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Hard-kill: a soft interrupt can't reach a truly hung executor thread.
         from gateway.run import _INTERRUPT_REASON_STOP
         from gateway.stop_processes import chat_process_ids, stop_chat_processes, stopped_reply
@@ -1388,6 +1412,9 @@ class GatewayBusySessionMixin:
             adapter = self._delivery_adapter_for(source)
             if adapter and await self._queue_command_turn(quick_key, event, MessageEvent(
                 text=steer_text, message_type=MessageType.TEXT, source=event.source,
+                # A slash command dict carries the invocation's reply context (Slack); a platform
+                # object such as a Discord interaction is no chat message, so the turn gets none.
+                raw_message=event.raw_message if isinstance(event.raw_message, dict) else None,
                 message_id=event.message_id, channel_prompt=event.channel_prompt,
                 channel_context=event.channel_context, edit_revision=event.edit_revision,
             ), adapter, reply):
@@ -1533,10 +1560,13 @@ class GatewayBusySessionMixin:
 
     async def _busy_goal_command(self, event: MessageEvent, quick_key: str, source):
         # Control verbs are safe mid-run (state only); setting new goal text is rejected so we don't
-        # race a second continuation against the current turn. wait/gate take an argument.
+        # race a second continuation against the current turn. wait/gate take an argument. A local
+        # slash.exec returns the kickoff for its client to queue behind the turn (#165903), and the
+        # turn that never saw the goal is not judged against it (``_post_turn_goal_continuation``).
+        from gateway.session_command_sink import active_sink
         from hermes_cli.goal_command import is_goal_control
 
-        if is_goal_control(event.get_command_args() or ""):
+        if is_goal_control(event.get_command_args() or "") or active_sink() is not None:
             await _busy_accepted()
             return await self._handle_goal_command(event)
         return t("gateway.busy.reject_goal")

@@ -15,7 +15,6 @@ import struct
 import subprocess
 import sys
 import time
-from urllib.request import Request, urlopen
 
 try:
     import fcntl
@@ -96,25 +95,21 @@ def shipped_binary(tools: Path, facts: dict, name: str, relative: str) -> Path:
     return binary
 
 
-_ENGINE_CHECK = """\
+_RUNTIME_CHECK = """\
 import sys, site
 from pathlib import Path
-repo, site_dir, tools, *paths = sys.argv[1:]
+repo, site_dir, tools = sys.argv[1:]
 sys.path[:0] = [repo, site_dir]
 site.addsitedir(site_dir)
 import pm
 from pm import paths as pm_paths
-from hermes_cli.local_runtime.binaries import installed_engine
+from hermes_cli.local_runtime.binaries import BACKEND_PACKAGES, installed_engine
 if pm_paths.repo_root() != Path(repo) or pm_paths.store_root() != Path(tools) or pm.current_target() != 'linux-x64':
     raise SystemExit('PM did not resolve the packaged linux-x64 runtime')
-for path in map(Path, paths):
-    backend = path.parent.name.split('-')[1]
-    engine = installed_engine('auto' if backend == 'cpu' else backend, allow_outdated=False)
-    if engine is None or engine.backend != backend or engine.binary != path:
-        raise SystemExit(f'packaged runtime did not select the pinned {backend} engine')
-    reason = pm.get_package('llamacpp-' + backend).verify(path.parent, pm.current_target())
-    if reason:
-        raise SystemExit(f'{backend} failed its PM executable check: {reason}')
+for backend in ('auto', *BACKEND_PACKAGES):
+    engine = installed_engine(backend)
+    if engine is not None:
+        raise SystemExit(f'packaged runtime unexpectedly resolved bundled {backend} engine: {engine.binary}')
 """
 
 
@@ -126,57 +121,20 @@ def check_payload(work: Path, payload: Path, floor: bool) -> None:
     python, repo, site, tools = (contained(payload, runtime[key]) for key in
                                 ("storePython", "repoDir", "sitePackages", "toolsDir"))
     facts = json.loads((tools / "facts.json").read_text(encoding="utf-8-sig"))["packages"]
-    engines = {key: shipped_binary(tools, facts, f"llamacpp-{key}", "llama-server") for key in ("cpu", "cuda", "hip")}
+    leaked_facts = sorted(name for name in facts if name.startswith("llamacpp-"))
+    leaked_dirs = sorted(entry.name for entry in tools.iterdir() if entry.name.startswith("llamacpp-"))
+    if leaked_facts or leaked_dirs:
+        raise ValueError(
+            f"AppImage unexpectedly bundled on-demand local engines: facts={leaked_facts}, dirs={leaked_dirs}"
+        )
     if floor:
         node = shipped_binary(tools, facts, "node", "bin/node")
         subprocess.run([*trace_command(work, "smoke"), "bash", "/smoke-payload.sh", payload],
                        env={**os.environ, "PATH": f"{node.parent}:{os.environ['PATH']}"}, check=True, timeout=780)
         check_execs(work, "smoke", set(), floor=True)
-    selected = [engines["cpu"]] if floor else [engines["cuda"], engines["hip"]]
-    subprocess.run([*trace_command(work, "engines"), python, "-I", "-B", "-S", "-c", _ENGINE_CHECK,
-                    repo, site, tools, *selected], check=True, timeout=180)
-    check_execs(work, "engines", set(selected), floor=floor)
-    if floor:
-        subprocess.run([*trace_command(work, "inference"), sys.executable, "-I", __file__,
-                        "cpu-completion", engines["cpu"]], check=True, timeout=90)
-        check_execs(work, "inference", set(), floor=True)
-
-
-def cpu_completion(server: Path, model: Path) -> None:
-    """Start the selected CPU server and require a real generation over loopback."""
-    if hashlib.sha256(model.read_bytes()).hexdigest() != '270cba1bd5109f42d03350f60406024560464db173c0e387d91f0426d3bd256d':
-        raise ValueError("wrong CPU smoke model digest")
-    # A private network namespace per acceptance run: this port has no host listener.
-    base = 'http://127.0.0.1:18080'
-    proc = subprocess.Popen([server, '-m', model, '--host', '127.0.0.1', '--port', '18080',
-                             '--n-gpu-layers', '0', '--threads', '1', '--ctx-size', '128', '--parallel', '1'],
-                            cwd=server.parent, stdin=subprocess.DEVNULL)
-    try:
-        deadline = time.monotonic() + 45
-        while proc.poll() is None and time.monotonic() < deadline:
-            try:
-                with urlopen(base + '/health', timeout=1) as response:
-                    if json.load(response).get('status') == 'ok':
-                        break
-            except OSError:
-                pass  # Refused during startup; HTTP 503 while loading the model.
-            time.sleep(0.15)
-        else:
-            raise RuntimeError(f"packaged CPU server never became ready (exit={proc.poll()})")
-        body = json.dumps({'prompt': 'Once upon a time', 'n_predict': 3, 'temperature': 0, 'ignore_eos': True}).encode()
-        request = Request(base + '/completion', data=body, headers={'Content-Type': 'application/json'})
-        with urlopen(request, timeout=30) as response:
-            reply = json.load(response)
-        if reply.get('tokens_predicted') != 3 or not isinstance(reply.get('content'), str) or not reply['content']:
-            raise ValueError("packaged CPU engine did not generate a completion")
-        print('Offline CPU completion: 3 tokens from the packaged engine', flush=True)
-    finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
+    subprocess.run([*trace_command(work, "runtime"), python, "-I", "-B", "-S", "-c", _RUNTIME_CHECK,
+                    repo, site, tools], check=True, timeout=180)
+    check_execs(work, "runtime", set(), floor=floor)
 
 
 def wait_window(ready, timeout: float) -> None:
@@ -312,7 +270,4 @@ def main(ubuntu: str, sha256: str, *, image: Path = Path("/image.AppImage")) -> 
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == 'cpu-completion':
-        cpu_completion(Path(sys.argv[2]), Path('/stories260K.gguf'))
-    else:
-        main(sys.argv[1], sys.argv[2])
+    main(sys.argv[1], sys.argv[2])

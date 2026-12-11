@@ -10,6 +10,7 @@ dispatcher's write txns); it carries its credential in the query string (browser
 from __future__ import annotations
 
 import asyncio
+import getpass
 import importlib
 import json
 import logging
@@ -24,7 +25,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
 from fastapi import (
-    APIRouter, File, Form, HTTPException, Query, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
+    APIRouter, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect, status as http_status)
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
@@ -43,6 +44,48 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 _BOARD_Q = Query(None, description="Kanban board slug (omit for current)")
+
+
+# --- Attribution ------------------------------------------------------------
+
+#: Login providers whose Session is a shared credential rather than a person
+#: (``plugins/dashboard_auth/session_token``: ``HERMES_DASHBOARD_SESSION_TOKEN``).
+_NON_PERSON_LOGIN_PROVIDERS = frozenset({"session-token"})
+
+
+def _dashboard_author(request: Request, client_author: Optional[str] = None) -> str:
+    """Author for a write made through the dashboard API.
+
+    A verified login wins over any client-supplied name: the dashboard auth
+    middleware puts the provider-verified ``Session`` on ``request.state.session``
+    for every authenticated request, and its display name / user id come
+    from the identity provider, not from the browser — so a shared self-hosted
+    dashboard can attribute comments, uploads and new tasks to whoever actually
+    signed in, and a client cannot spoof another user by sending a different
+    ``author``. Loopback mode (``auth_required`` False) has no interactive
+    identity: there the client-supplied name is kept as today, and a write that
+    names nobody is the person signed in to the machine hosting the board, so a
+    human's note never reads as an app label such as ``dashboard``. The deployment
+    session token's ``Session`` names a shared credential, not a person, so a caller
+    on it is treated like loopback.
+    """
+    session = getattr(request.state, "session", None)
+    if session is not None and getattr(session, "provider", "") not in _NON_PERSON_LOGIN_PROVIDERS:
+        # Comments are worker task context sent to model providers: never an email address.
+        # Self-hosted OIDC falls back to the email for display_name, so strip any to its local part.
+        for attr in ("display_name", "user_id"):
+            value = str(getattr(session, attr, "") or "").strip().partition("@")[0].strip()
+            if value:
+                return value
+    return (client_author or "").strip() or _host_user() or "dashboard"
+
+
+def _host_user() -> str:
+    """The OS account running this gateway, or ``""`` when it has no name (a bare container uid)."""
+    try:
+        return getpass.getuser().strip()
+    except (KeyError, OSError):
+        return ""
 
 
 # --- Connection / board helpers ---------------------------------------------
@@ -435,10 +478,11 @@ class CreateTaskBody(BaseModel):
 
 
 @router.post("/tasks")
-def create_task(payload: CreateTaskBody, board: Optional[str] = Query(None)):
+def create_task(payload: CreateTaskBody, request: Request, board: Optional[str] = Query(None)):
     with _board_conn(board) as (board, conn), _value_error_400():
         # CreateTaskBody field names match create_task's keyword parameters.
-        task_id = kanban_db.create_task(conn, created_by="dashboard", board=board, **payload.model_dump())
+        task_id = kanban_db.create_task(conn, created_by=_dashboard_author(request), board=board,
+                                        **payload.model_dump())
         task = kanban_db.get_task(conn, task_id)
         body: dict[str, Any] = {"task": _task_dict(
             task, current_run_started_at=kanban_db.current_run_started_ats(conn, [task_id]).get(task_id)
@@ -473,6 +517,7 @@ def list_task_attachments(task_id: str, board: Optional[str] = Query(None)):
 @router.post("/tasks/{task_id}/attachments")
 async def upload_task_attachment(
     task_id: str,
+    request: Request,
     file: UploadFile = File(...),
     board: Optional[str] = Query(None),
     uploaded_by: Optional[str] = Form(None)):
@@ -499,7 +544,7 @@ async def upload_task_attachment(
             raise HTTPException(status_code=500, detail=f"failed to store attachment: {exc}")
         att_id = kanban_db.add_attachment(
             conn, task_id, filename=dest_path.name, stored_path=str(dest_path.resolve()),
-            content_type=file.content_type, size=total, uploaded_by=(uploaded_by or "dashboard"))
+            content_type=file.content_type, size=total, uploaded_by=_dashboard_author(request, uploaded_by))
         att = kanban_db.get_attachment(conn, att_id)
         return {"attachment": _attachment_dict(att) if att else None}
 
@@ -798,16 +843,16 @@ def _set_status_direct(conn: sqlite3.Connection, task_id: str, new_status: str) 
 
 class CommentBody(BaseModel):
     body: str
-    author: Optional[str] = "dashboard"
+    author: Optional[str] = None
 
 
 @router.post("/tasks/{task_id}/comments")
-def add_comment(task_id: str, payload: CommentBody, board: Optional[str] = Query(None)):
+def add_comment(task_id: str, payload: CommentBody, request: Request, board: Optional[str] = Query(None)):
     if not payload.body.strip():
         raise HTTPException(status_code=400, detail="body is required")
     with _board_conn(board) as (board, conn):
         _require_task(conn, task_id)
-        kanban_db.add_comment(conn, task_id, author=payload.author or "dashboard", body=payload.body)
+        kanban_db.add_comment(conn, task_id, author=_dashboard_author(request, payload.author), body=payload.body)
         return {"ok": True}
 
 

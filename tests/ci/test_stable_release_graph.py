@@ -416,6 +416,8 @@ def test_lane_inputs_reach_the_workflows_they_configure():
                    "RELEASE_CLAIM_TAG": "${{ needs.admit.outputs.claim-tag }}",
                    "RELEASE_COMMIT": "${{ needs.admit.outputs.commit }}"}
         expected = lanes if name == "publication" else {**lanes, **waivers}
+        if name == "acceptance":  # the acceptance gate writes the run's failure report artifact
+            expected["FAILURE_REPORT_DIR"] = "${{ runner.temp }}/failure-report"
         assert gate_step["env"] == expected, name
         if name != "publication":  # the gate lists the run's jobs when a waiver is recorded
             assert jobs[name]["permissions"].get("actions") == "read", name

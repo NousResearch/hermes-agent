@@ -8,8 +8,14 @@ on:
         required: false
         type: string
         default: ''
+      accept-waived:
+        description: 'Publish past the auto-waived test legs of that version (release.py publish --accept-waived)'
+        required: false
+        type: boolean
+        default: false
   # The success path publishes from Stable Release's own final job; only a
-  # failed run needs this pass, which reruns its failed jobs immediately.
+  # failed run needs this pass: it records a run green with auto-waived test legs (held for
+  # `release.py publish --accept-waived`) and reruns an infrastructure red once.
   workflow_run:
     workflows: ['Stable Release']
     types: [completed]
@@ -82,6 +88,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REQUESTED_VERSION: ${{ inputs.version || '' }}
+          ACCEPT_WAIVED: ${{ inputs.accept-waived && 'true' || '' }}
           CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
           CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
           CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}

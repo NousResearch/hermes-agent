@@ -19,16 +19,14 @@ vi.mock('@/lib/wake-client-capture', () => ({
   })
 }))
 
-// The window's sockets: `primary` lives as long as the window; `onScreen` is the one the agent
-// on screen routes to right now (a pooled secondary when that agent is a named one).
-const sockets = vi.hoisted(() => ({ onScreen: null as unknown, primary: null as unknown }))
+// `onScreen` is the socket the agent on screen routes to right now; `release` drops a route hold.
+const sockets = vi.hoisted(() => ({ onScreen: null as unknown, release: vi.fn() }))
 
 vi.mock('@/store/gateway', () => ({
   $gateway: { get: () => sockets.onScreen },
-  gatewayRouteState: (connectionId: null | string, profile: string) => ({
-    gateway: connectionId === null && profile === 'default' ? sockets.primary : null
-  }),
-  primaryGatewayProfile: () => 'default'
+  activeGatewayRoute: () => ({ connectionId: null, profile: 'work' }),
+  ensureActiveGatewayOpen: async () => sockets.onScreen,
+  retainGatewayForAgent: vi.fn(async () => sockets.release)
 }))
 
 import {
@@ -67,40 +65,72 @@ describe('client capture failure surfacing (issue #119089)', () => {
 })
 
 describe('one socket per arm', () => {
-  const fakeSocket = () => ({
-    request: vi.fn(async (method: string) =>
-      method === 'wake.status'
-        ? { available: true, enabled: true, listening: false }
-        : method === 'wake.start'
-          ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
-          : { fed: true, paused: true, stopped: true }
-    )
-  })
+  const fakeSocket = () => {
+    const handlers = new Set<(state: string) => void>()
+    const socket = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => {
+        handlers.add(handler)
+        handler(socket.connectionState)
 
-  it("arms, feeds, pauses and stops over the window's primary socket whichever agent is on screen", async () => {
+        return () => handlers.delete(handler)
+      },
+      request: vi.fn(async (method: string) =>
+        method === 'wake.status'
+          ? { available: true, enabled: true, listening: false }
+          : method === 'wake.start'
+            ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+            : { fed: true, paused: true, stopped: true }
+      ),
+      setState: (state: string) => {
+        socket.connectionState = state
+        handlers.forEach(handler => handler(state))
+      }
+    }
+
+    return socket
+  }
+
+  const methods = (socket: ReturnType<typeof fakeSocket>) => socket.request.mock.calls.map(([method]) => method)
+
+  beforeEach(() => sockets.release.mockClear())
+
+  it('feeds, pauses and stops over the socket that armed it after the agent on screen moves', async () => {
     // The backend leases the listener to the transport that sent wake.start and refuses the
-    // rest from any other: following the route to an agent's pooled socket left the ear deaf
+    // rest from any other: following the route to the new agent's socket left the ear deaf
     // and every re-toggle answered "another surface owns the listener".
     const armed = fakeSocket()
-    const other = fakeSocket()
-    sockets.primary = armed
-    sockets.onScreen = other
+    const next = fakeSocket()
+    sockets.onScreen = armed
 
     await armWakeWord()
     await flush()
-    sockets.onScreen = fakeSocket()
+    sockets.onScreen = next
     await capture.options?.request('wake.feed', { pcm: 'AAAA', sample_rate: 16000 })
     await pauseWakeWord()
     await toggleWakeWord()
 
-    expect(armed.request.mock.calls.map(([method]) => method)).toEqual([
-      'wake.status',
-      'wake.start',
-      'wake.feed',
-      'wake.pause',
-      'wake.stop'
-    ])
-    expect(other.request).not.toHaveBeenCalled()
-    expect($wakeWord.get()).toMatchObject({ listening: false, notice: '' })
+    expect(methods(armed)).toEqual(['wake.status', 'wake.start', 'wake.feed', 'wake.pause', 'wake.stop'])
+    expect(next.request).not.toHaveBeenCalled()
+    // Stopped: the held route is let go, and the next start arms the agent on screen.
+    expect(sockets.release).toHaveBeenCalledTimes(1)
+    await toggleWakeWord()
+    expect(methods(next)).toEqual(['wake.start'])
+  })
+
+  it('re-arms on its own socket when that socket reconnects', async () => {
+    // The backend drops the listener with the old connection; the foreground may be another
+    // agent whose socket never blinked, so nothing else would re-arm it.
+    const armed = fakeSocket()
+    sockets.onScreen = armed
+
+    await armWakeWord()
+    await flush()
+    sockets.onScreen = fakeSocket()
+    armed.setState('closed')
+    armed.setState('open')
+    await flush()
+
+    expect(methods(armed)).toEqual(['wake.status', 'wake.start', 'wake.status', 'wake.start'])
   })
 })

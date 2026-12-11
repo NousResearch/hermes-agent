@@ -1,7 +1,7 @@
 import { atom } from 'nanostores'
 
 import { type ClientWakeCaptureHandle, startClientWakeCapture } from '@/lib/wake-client-capture'
-import { $gateway, gatewayRouteState, primaryGatewayProfile } from '@/store/gateway'
+import { $gateway, activeGatewayRoute, ensureActiveGatewayOpen, retainGatewayForAgent } from '@/store/gateway'
 
 // "Hey Hermes" wake-word listener state for the composer toggle. The gateway is
 // the single source of truth (the listener lives in the backend and is shared
@@ -75,7 +75,9 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
         })
 
         // Best-effort: release server lease if client mic failed.
-        void wakeRequester('wake.stop', {}).catch(() => undefined)
+        void wakeRequester('wake.stop', {})
+          .catch(() => undefined)
+          .finally(leaveWakeHome)
       }
     })
   } catch (error) {
@@ -93,6 +95,8 @@ async function maybeStartClientCapture(result: WakeStartResponse | null | undefi
     } catch {
       // ignore
     }
+
+    leaveWakeHome()
   }
 }
 
@@ -174,22 +178,79 @@ const gatewayRequester: WakeRequester = async <T>(method: string, params: Record
   return socketRequester(gateway)<T>(method, params)
 }
 
-/** Every wake RPC rides ONE socket: the window's primary. The backend leases the listener to the
- *  transport that called `wake.start` and refuses `wake.feed`/`stop`/`pause`/`resume` from any
- *  other (`not_owner`). A routing requester (`$gateway`, the chat controller's) re-picks its socket
- *  per call and follows the agent on screen, so once the route moved (an agent switch, or boot
- *  settling on a named agent) the mic fed a socket without the lease: a deaf ear that no toggle
- *  could re-arm ("another surface owns the listener"). A pooled secondary is no home either: it
- *  is pruned once no chat there is open, and its close drops the lease. The listener is one per
- *  machine and wakes any agent by phrase, so which agent's socket holds it does not matter. */
-let wakeRequester: WakeRequester = gatewayRequester
+/** The socket holding the listener's lease. The backend leases the listener to the transport that
+ *  called `wake.start` and refuses `wake.feed`/`stop`/`pause`/`resume` from any other (`not_owner`).
+ *  A routing requester (`$gateway`, the chat controller's) re-picks its socket per call and follows
+ *  the agent on screen, so once the route moved (an agent switch, or boot settling on a named
+ *  agent) the mic fed a socket without the lease: a deaf ear that no toggle could re-arm ("another
+ *  surface owns the listener"). So one arm keeps one home: the socket of the agent on screen when
+ *  it armed, on whichever backend serves it. Its route is held open (a pooled secondary is pruned
+ *  once no chat there is open, and its close drops the lease), and its reconnect re-arms. A home
+ *  lives while the listener is armed; a stop or a refused start gives it up. */
+interface WakeHome {
+  leave: () => void
+  request: WakeRequester
+}
 
-/** Pin the wake lifecycle to `request`, else to the window's primary socket. */
-function pinWakeSocket(request?: WakeRequester): WakeRequester {
-  // The window primary's own route (no registry connection): its socket while open.
-  const primary = request ? null : gatewayRouteState(null, primaryGatewayProfile()).gateway
+let home: WakeHome | null = null
 
-  wakeRequester = request ?? (primary ? socketRequester(primary) : gatewayRequester)
+const wakeRequester: WakeRequester = (method, params) => (home?.request ?? gatewayRequester)(method, params)
+
+function leaveWakeHome(): void {
+  home?.leave()
+  home = null
+}
+
+/** The armed listener's home, else a new one: `socket` (an explicit requester) or the agent on screen. */
+async function wakeHome(socket?: WakeRequester): Promise<WakeRequester> {
+  if (socket) {
+    leaveWakeHome()
+    home = { leave: () => undefined, request: socket }
+
+    return socket
+  }
+
+  if (home) {
+    return wakeRequester
+  }
+
+  // Boot reports the gateway open a beat before the route publishes its socket: wait for it.
+  const route = activeGatewayRoute()
+  const gateway = await ensureActiveGatewayOpen()
+
+  if (!gateway) {
+    return wakeRequester
+  }
+
+  const release = await retainGatewayForAgent(route.connectionId, route.profile).catch(() => () => undefined)
+
+  if (home) {
+    // Another arm took a home while this one dialed.
+    release()
+
+    return wakeRequester
+  }
+
+  // onState reports the current state first; only a reconnect re-arms (the backend dropped the
+  // listener with the old connection).
+  let open = gateway.connectionState === 'open'
+
+  const unwatch = gateway.onState(state => {
+    const reopened = state === 'open' && !open
+    open = state === 'open'
+
+    if (reopened) {
+      void armWakeWord()
+    }
+  })
+
+  home = {
+    leave: () => {
+      unwatch()
+      release()
+    },
+    request: socketRequester(gateway)
+  }
 
   return wakeRequester
 }
@@ -263,6 +324,7 @@ export function applyWakeStartResult(result: WakeStartResponse | null | undefine
   }
 
   stopClientCapture()
+  leaveWakeHome()
 
   $wakeWord.set({
     ...current,
@@ -283,6 +345,7 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
   const current = $wakeWord.get()
 
   stopClientCapture()
+  leaveWakeHome()
   $wakeWord.set({
     ...current,
     enabled: result?.disabled_persisted ? false : current.enabled,
@@ -301,7 +364,7 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
  */
 export async function armWakeWord(socket?: WakeRequester): Promise<void> {
   try {
-    const request = pinWakeSocket(socket)
+    const request = await wakeHome(socket)
     const status = await request<WakeStatusResponse>('wake.status', {
       client_capture: true,
       surface: 'gui'
@@ -354,8 +417,7 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
   })
 
   try {
-    // Stop on the socket holding the lease; a start re-pins (the primary may have reconnected).
-    const request = socket || !state.listening ? pinWakeSocket(socket) : wakeRequester
+    const request = await wakeHome(socket)
 
     if (state.listening) {
       applyWakeStopResult(await request<WakeStopResponse>('wake.stop', { persist: true }))
@@ -372,6 +434,10 @@ export async function toggleWakeWord(socket?: WakeRequester): Promise<void> {
       )
     }
   } catch (error) {
+    if (!state.listening) {
+      leaveWakeHome()
+    }
+
     const current = $wakeWord.get()
 
     $wakeWord.set({
@@ -400,7 +466,7 @@ const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, m
  * this is a passive path and must not flip config.
  */
 export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void> {
-  const request = socket ? pinWakeSocket(socket) : wakeRequester
+  const request = socket ? await wakeHome(socket) : wakeRequester
 
   try {
     await request('wake.resume', {})
@@ -466,6 +532,6 @@ export async function resumeWakeAfterVoice(socket?: WakeRequester): Promise<void
 /** Test-only reset. */
 export function resetWakeWordState(): void {
   stopClientCapture()
-  wakeRequester = gatewayRequester
+  leaveWakeHome()
   $wakeWord.set(INITIAL_WAKE_WORD_STATE)
 }

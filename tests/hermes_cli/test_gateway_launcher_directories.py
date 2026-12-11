@@ -161,29 +161,45 @@ def test_a_numeric_account_of_this_process_gets_its_launcher_with_the_uids_group
     assert chowned and set(chowned) == {(uid, os.getegid())}
 
 
-@pytest.mark.parametrize("mapped", [True, False], ids=["uid-with-entry", "uid-without-entry"])
-def test_linger_for_a_numeric_account_uses_that_uid(tmp_path, monkeypatch, capsys, mapped):
-    """``loginctl enable-linger`` gets the passwd name of uid 31415 and the bus wait that uid; with no entry
-    linger is skipped with a note."""
+@pytest.mark.parametrize("account", ["31415", "named", "4000000000"],
+                         ids=["uid-whose-name-is-another-uid", "named-account", "uid-without-entry"])
+def test_linger_targets_the_account_as_written(tmp_path, monkeypatch, capsys, account):
+    """``loginctl`` gets ``User=`` as written: uid 31415 (which NSS names after uid 27182) is queried and
+    enabled as ``31415``, the bus wait is that uid; a named account is passed by name as before; a uid
+    with no entry is skipped with a note."""
+    import pwd
+    import subprocess as sp
+
     from hermes_cli import gateway as gw
 
-    if mapped:
-        _uid_named_like_another(monkeypatch, tmp_path, 31415)
-    enabled, waited = [], []
-    monkeypatch.setattr(gw, "_ensure_linger_enabled", lambda name, **k: enabled.append(name) or True)
+    _uid_named_like_another(monkeypatch, tmp_path, 31415)  # getpwnam("shared-name") is uid 27182
+    if account == "named":
+        account = "linger-named"
+        by_name = pwd.getpwnam
+        monkeypatch.setattr(pwd, "getpwnam", lambda n: pwd.struct_passwd(
+            (n, "x", 31416, 0, "", str(tmp_path), "/bin/false")) if n == account else by_name(n))
+    calls, waited = [], []
+
+    def run(argv, **k):
+        calls.append(argv)
+        return sp.CompletedProcess(argv, 0, "no\n" if "show-user" in argv else "", "")
+    monkeypatch.setattr(gw.subprocess, "run", run)
+    monkeypatch.setattr(gw.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(gw, "is_linux", lambda: True)
+    monkeypatch.setattr(gw, "is_termux", lambda: False)
     monkeypatch.setattr(gw, "_wait_for_target_user_bus", lambda uid: waited.append(uid) or True)
     monkeypatch.setattr(gw, "_systemd_unit_is_active", lambda **k: False)
-    account = "31415" if mapped else str(4_000_000_000)
-    if not mapped:
-        import pwd
-        monkeypatch.setattr(pwd, "getpwuid", lambda u: (_ for _ in ()).throw(KeyError(u)))
+    exists = Path.exists  # uid 27182 ("shared-name") lingers; that says nothing about uid 31415
+    monkeypatch.setattr(Path, "exists", lambda self: str(self) == "/var/lib/systemd/linger/shared-name" or exists(self))
 
     gw._ensure_system_service_linger(account)
 
-    if mapped:
-        assert (enabled, waited) == (["shared-name"], [31415])
+    loginctl = [argv[1:3] for argv in calls if argv[0] == "loginctl"]
+    if account == "4000000000":
+        assert (loginctl, waited) == ([], []) and "has no account on this host" in capsys.readouterr().out
     else:
-        assert (enabled, waited) == ([], []) and "has no account on this host" in capsys.readouterr().out
+        assert loginctl == [["show-user", account], ["enable-linger", account]]
+        assert waited == [{"31415": 31415, "linger-named": 31416}[account]]
 
 
 def test_the_launcher_note_for_a_numeric_account_names_the_uid_to_sudo(tmp_path):

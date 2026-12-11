@@ -3257,9 +3257,11 @@ def _ensure_system_service_linger(username: str) -> None:
     asynchronously and ``--start-now`` boots the gateway immediately. A gateway that was already running
     keeps its bus-less environment and ``systemctl start`` on an active unit is a no-op — say so rather
     than let the repair silently not take."""
-    if (ids := account_ids(username)) is None or not _ensure_linger_enabled(ids[0], system=True):
+    # loginctl takes the User= as written: a uid stays that uid, never the name NSS gives it (whose own uid
+    # may differ), so a numeric account's linger state comes from `loginctl show-user <uid>`, not a name's file.
+    if (ids := account_ids(username)) is None or not _ensure_linger_enabled(username, system=True):
         return print(f"⚠ Linger not checked: {username} has no account on this host.") if ids is None else None
-    uid = ids[1]  # a numeric User= is that uid; loginctl gets the passwd name for it
+    uid = ids[1]
     if _wait_for_target_user_bus(uid):
         print(f"✓ /run/user/{uid}/bus is up — cron and Kanban workers can use systemd-run --user")
     else:

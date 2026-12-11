@@ -233,7 +233,8 @@ def account_identity(account: str) -> tuple[str, str, str, int]:
 
 def account_ids(account: str) -> tuple[str, int, int] | None:
     """``(passwd name, uid, gid)`` of a service account (``_passwd``), for what needs ids or, like
-    ``getgrouplist`` and ``loginctl``, the passwd name of that uid; None when it has no entry."""
+    ``getgrouplist``, the passwd name of that uid (systemd initializes a numeric ``User=``'s groups
+    under it); None when it has no entry. External commands get ``User=`` as written instead."""
     if (entry := _passwd(account)) is None:
         return None
     return getattr(entry, "pw_name", account), entry.pw_uid, entry.pw_gid

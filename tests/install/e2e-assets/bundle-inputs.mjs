@@ -6,6 +6,7 @@ import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { Transform, Readable } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { parseArgs } from 'node:util'
 import { pathToFileURL } from 'node:url'
 import { FORMATS, SHA256, artifactUrl, validateBundleInputs } from './bundle-manifest.cjs'
@@ -43,7 +44,17 @@ const RECOVERABLE_TRANSPORT_CODES = new Set([
   'UND_ERR_BODY_TIMEOUT',
   'UND_ERR_SOCKET',
   'UND_ERR_ABORTED',
+  // Node 26's fetch speaks HTTP/2 to the CDN: a reset or cancelled stream, or a session the edge
+  // tore down, ends the body as `TypeError: terminated` caused by one of these (release A/B: the
+  // background NEW download died on a ClientHttp2Stream error and was never retried).
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_HTTP2_STREAM_CANCEL',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_GOAWAY_SESSION',
+  'ERR_HTTP2_INVALID_SESSION',
 ])
+// A CDN edge that just cut a stream needs a moment: retries back off 1 s, then 2 s.
+const RETRY_BACKOFF_MS = 1000
 
 function isRecoverableTransportError(error) {
   if (!error || error?.[TERMINAL]) return false
@@ -129,6 +140,8 @@ async function withRetries(attempt, tries = 3, signal) {
     } catch (error) {
       if (signal?.aborted || error?.[TERMINAL] || !error?.[TRANSIENT] || n >= tries) throw error
       console.error(`transient network failure (attempt ${n} of ${tries}): ${error.cause?.code ?? error.message}`)
+      // An abort mid-wait ends the wait; the check above then throws the abort's reason.
+      await sleep(RETRY_BACKOFF_MS * n, undefined, { signal }).catch(() => {})
     }
   }
 }

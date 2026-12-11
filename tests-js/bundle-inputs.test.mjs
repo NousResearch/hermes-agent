@@ -172,6 +172,44 @@ test('a download whose connection resets mid-body is retried, a wrong digest is 
   expect(requests).toBe(2)
 })
 
+test('a chunk whose HTTP/2 stream is reset mid-body is retried, and the bytes still match the pin', async () => {
+  // Node 26's fetch reaches the CDN over HTTP/2; a RST_STREAM ends the body as TypeError('terminated')
+  // caused by ERR_HTTP2_STREAM_ERROR. The release A/B's background NEW download died on that, unretried.
+  const payload = Buffer.alloc(24_576)
+  for (let i = 0; i < payload.length; i++) payload[i] = i % 251
+  const sha = createHash('sha256').update(payload).digest('hex')
+  const requests = []
+  let resets = 0
+  const fetchImpl = async (_url, init) => {
+    const [, first, last] = /bytes=(\d+)-(\d+)/.exec(init.headers.Range)
+    const start = Number(first)
+    const end = Math.min(Number(last), payload.length - 1)
+    requests.push(start)
+    const slice = payload.subarray(start, end + 1)
+    const body = start === 8192 && resets++ === 0
+      ? new ReadableStream({
+          start(controller) {
+            controller.enqueue(slice.subarray(0, 1024))
+            controller.error(new TypeError('terminated', {
+              cause: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), { code: 'ERR_HTTP2_STREAM_ERROR' }),
+            }))
+          },
+        })
+      : slice
+    return new Response(body, {
+      status: 206,
+      headers: { 'content-range': `bytes ${start}-${end}/${payload.length}`, 'content-length': String(slice.length) },
+    })
+  }
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'bundle-h2-reset-test-'))
+  cleanup.push(() => rm(directory, { recursive: true, force: true }))
+  const out = path.join(directory, 'new.msixbundle')
+  await downloadArtifact({ url: 'https://cdn.example.com/new.msixbundle', sha256: sha }, out, { chunkBytes: 8192, concurrency: 1, fetchImpl })
+  expect((await readFile(out)).equals(payload)).toBe(true)
+  expect(resets).toBe(2)
+  expect(requests).toEqual([0, 8192, 8192, 16384])
+})
+
 test('ranged download fetches chunks concurrently, retries a reset chunk, and stages old/new in parallel', async () => {
   const payloadOld = Buffer.alloc(40_000, 0x41)
   const payloadNew = Buffer.alloc(40_000, 0x42)

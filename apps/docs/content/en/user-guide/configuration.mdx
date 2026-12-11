@@ -873,6 +873,8 @@ Security tradeoff:
 
 Use the opt-in only when you intentionally want the container to work on live host files.
 
+The mount is writable, so Hermes refuses to bind your home directory, a Hermes home (the active profile's, the one Hermes was launched with, and the root holding all profiles), any directory that contains one of them, or profile state inside a Hermes home such as `sessions/`, the kanban board databases or another profile under `profiles/`. Symlinks are resolved first. A few work trees Hermes starts sessions in stay mountable: kanban task workspaces, a profile's `workspace/` and a Docker sandbox's `workspace`. These are trusted by location, so a file you put there is mounted with them. The `hermes-agent` install checkout inside a Hermes home (the default install location) is refused too: the container could otherwise rewrite code the host runs; mount it through `docker_volumes` if you work on Hermes itself in the sandbox. Launching from `~` with this flag on logs a warning and the container keeps its own `/workspace`; start the session in a project directory instead. Directories inside your home, such as `~/projects/my-app`, are mounted as before. Before an existing container is reused, its mounts are checked: one that binds a refused directory, or whose mounts cannot be read, is not reused and is left in place (it may belong to another session sharing the container key), and Hermes tries the next candidate (running ones first, at most five) or starts a fresh container. Only binds this profile requests as a separate `-v <source>:<destination>` pair (from `docker_volumes`, or `-v` in `docker_extra_args`) count as its own request; the same bind written another way in `docker_extra_args` (`--volume`, `--volume=…`, `--mount`) is judged like any other, so use `docker_volumes` for a bind you want reuse to accept. Before removing a skipped container by hand (`docker rm -f <container>`), check which profile or session created it and that nothing is running in it.
+
 A host path in `terminal.cwd` (for example `C:\Users\me\project` on Windows, or a desktop/TUI session's workspace) never becomes the container's working directory: when it is the directory mounted at `/workspace`, file tools and terminal commands use `/workspace`; otherwise the container keeps its own working directory. If a file tool still cannot enter its working directory, the error names the invalid `terminal.cwd` for the active backend rather than the shell's raw `cd:` line.
 
 ### Persistent Shell
@@ -1685,6 +1687,10 @@ Select a task, pick a provider (OAuth flows open a browser; API-key providers pr
 The **Delegation** entry is special: it routes the model used by `delegate_task` subagents and persists to the top-level `delegation.*` section (`delegation.provider` / `delegation.model`) rather than `auxiliary.*`, because subagents are full child agents, not side-LLM calls. Its `auto` means "inherit the parent agent's provider, model, and credentials."
 
 The **Voice chat** entry picks the model that answers spoken voice-mode turns (tools included); typed turns stay on the main model. See [Voice chat model](features/voice-mode.md#voice-chat-model).
+
+With `auxiliary.voice_chat` unset or empty, voice turns inherit the **live session's model and thinking settings**, including session-scoped `/model` and `/reasoning` choices. With `provider: auto` or `main`, an empty model also follows the live session. If you route voice to a separate model but leave its `reasoning_effort` unset or empty, it still inherits the live session's thinking settings, not a freshly loaded disk default.
+
+Set `auxiliary.voice_chat.reasoning_effort: low` or `none` only as an explicit latency/cost opt-in. On Anthropic, changing thinking settings between typed and voice turns can split the message cache and require the conversation prefix to be written again. Existing saved `reasoning_effort: none` values remain explicit overrides; they are **not migrated** to inheritance. Remove the saved value or set it to `""` to inherit.
 
 If you do not want Hermes to auto-generate titles after the first exchange, set
 `auxiliary.title_generation.enabled: false`. Manual titles still work through
@@ -3497,6 +3503,17 @@ webapp:
 - `public_url` — the external `http://` or `https://` address a reverse proxy or tunnel serves (forwarding to `host:port`). Setting it engages the Webapp sign-in gate even on a loopback `host`, adds that hostname to the allowed `Host`/`Origin` list, and sets the OAuth callback base URL (`<public_url>/auth/callback`). Credentials, query strings, and fragments are rejected. `dashboard.public_url` applies only to the deprecated `hermes dashboard` and is ignored here, while `dashboard.trusted_proxies` *does* apply so the Webapp trusts `X-Forwarded-*` headers from proxies outside loopback ([Docker → Behind a tunnel or reverse proxy](./docker.md#webapp-behind-a-proxy)).
 
 Sign-in turns on whenever `host` is non-loopback or `public_url` is set. Behind the gate, `hermes webapp` opens the Webapp's address directly (one-use launch links are only for unauthenticated loopback binds). Local native clients (CLI, TUI, and Desktop app) connect over the gateway's local socket and do not go through browser sign-in.
+
+### Native clients' listener port
+
+With the Webapp off (or when its listener cannot start), the gateway serves the CLI, TUI and Desktop on a private listener on `127.0.0.1` with an ephemeral port. To reach it through an SSH `PermitOpen` rule or an OS sandbox that allows only known loopback ports (macOS `sandbox-exec`, a network namespace with a port allowlist), pin that port:
+
+```yaml
+gateway:
+  api_port: 8098     # absent, null, 0, "0" or "" = ephemeral (default); 1-65535 pins the private listener
+```
+
+The pinned port has to be free: a port another process holds fails the start, like any other bind. Use a port other than `webapp.port`, which is unaffected. A value that is not a port (non-numeric text, an unexpanded `${VAR}`, `false`, a fraction, a number outside 1-65535) stops the gateway's start with an error naming `gateway.api_port` (exit status 78, which the generated service units do not restart). The value is checked before `--replace` stops a running gateway. Restart the gateway after changing it.
 
 These settings are always read from the config of the gateway serving the agent: the default agent's `config.yaml` for multiplexed agents, or a standalone agent's own `config.yaml`.
 

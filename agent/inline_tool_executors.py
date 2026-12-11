@@ -285,11 +285,21 @@ def _scope_in_connected_mcp_servers(agent, result: Any) -> None:
         targets = json.loads(result).get("targets") or []
     except (AttributeError, TypeError, ValueError):
         return
-    connected = [str(t.get("name")) for t in targets if isinstance(t, dict)
-                 and t.get("kind") == "mcp" and t.get("state") == "connected" and t.get("tools")]
-    added = [name for name in connected if name not in enabled]
-    if added:
-        agent.enabled_toolsets = [*enabled, *added]
+    connected = [
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (int(t.get("tool_count") or 0) > 0 or bool(t.get("tools")))
+        and not t.get("disabled") and not t.get("removed")
+    ]
+    dropped = {
+        str(t.get("name")) for t in targets
+        if isinstance(t, dict) and t.get("kind") == "mcp" and t.get("state") == "connected"
+        and (t.get("disabled") or t.get("removed"))
+    }
+    updated = [name for name in enabled if name not in dropped]
+    added = [name for name in connected if name not in updated]
+    if added or len(updated) != len(enabled):
+        agent.enabled_toolsets = [*updated, *added]
 
 
 def _manage_catalog(agent, args: dict, ctx: InlineToolContext) -> Any:

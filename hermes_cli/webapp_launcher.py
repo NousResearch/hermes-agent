@@ -470,11 +470,12 @@ def _restart_gateway(target: Path) -> str | None:
     from hermes_cli._launchers import runtime_command
     from hermes_cli.config import get_project_root
     from hermes_constants import profile_name_for_home
-    from terminal_backends.local import keep_deployment_stamps, served_profile_child_env
+    from terminal_backends.local import gateway_child_env
 
     name = profile_name_for_home(target)
-    # Pinned to the gateway's home with that home's own credentials: it may start the gateway again.
-    env = keep_deployment_stamps(served_profile_child_env(target_home=target, inherit_credentials=True))
+    # Pinned to the gateway's home with that home's own credentials and the env a gateway it starts
+    # needs (launch stamps, the launch dashboard login name): it may start the gateway again.
+    env = gateway_child_env(target)
     # --detach: a gateway started by hand is replaced the way `gateway ensure` starts one, instead of
     # running in this piped child until the timeout kills it; a service manager ignores it.
     command = runtime_command(get_project_root(),

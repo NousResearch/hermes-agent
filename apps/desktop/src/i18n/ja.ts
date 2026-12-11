@@ -9,6 +9,7 @@ import { jaCatalog, jaSkillDeepLink } from './ja_catalog'
 import { jaClarify } from './ja_clarify'
 import { jaConnectors } from './ja_connectors'
 import { jaCronControl } from './ja_cron_control'
+import { jaDesktopHalf } from './ja_desktop_half'
 import { jaErrorCard } from './ja_error_card'
 import { jaErrorCodes } from './ja_error_codes'
 import { jaFirstRun } from './ja_first_run'
@@ -1377,6 +1378,9 @@ export const jaOverrides = {
       nousAuthDoneTitle: 'Nous Portal に接続しました',
       nousAuthDoneMessage: 'サブスクリプションのバックエンドが有効になりました。',
       nousAuthFailed: 'Nous Portal のサインインが完了しませんでした',
+      oauthAuthDoneTitle: provider => `${provider} に接続しました`,
+      oauthAuthDoneMessage: 'サインインが完了しました。このバックエンドを使用できます。',
+      oauthAuthFailed: provider => `${provider} のサインインが完了しませんでした`,
       noApiKeyRequired: 'API キーは不要です。',
       postSetupHint: step =>
         `このバックエンドは一度だけインストールが必要です (${step})。このマシン上で実行され、数分かかる場合があります。`,
@@ -1466,7 +1470,7 @@ export const jaOverrides = {
     remotePluginHint:
       'プラグインを管理するには、このプロファイルをそのゲートウェイで開いてください。プラグインのインストールには接続中のゲートウェイを使用します。',
     showAllToolsets: (count: number) => `全 ${count} 件を表示`,
-    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll },
+    plugins: { ...jaPluginPreviewAccess, ...jaPluginsTab, ...jaPluginUpdateAll, ...jaDesktopHalf },
     hub: {
       search: '検索',
       searching: '検索中…',
@@ -2133,6 +2137,7 @@ export const jaOverrides = {
     failedDelete: 'プロファイルの削除に失敗しました',
     failedCopy: 'セットアップコマンドのコピーに失敗しました',
     failedLoadSoul: 'SOUL.md の読み込みに失敗しました',
+    unfinishedDelete: '削除が完了していません',
     failedSaveSoul: 'SOUL.md の保存に失敗しました',
     failedCreate: 'プロファイルの作成に失敗しました',
     failedRename: 'プロファイルの名前変更に失敗しました'
@@ -3394,6 +3399,8 @@ export const jaOverrides = {
       'このターミナルが動作していたゲートウェイは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
       'このゲートウェイにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
+    terminalGatewayTooOldBody: 'このゲートウェイの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody: 'Desktop が保存済みのゲートウェイを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。',
     terminalDisconnectedBody:
       'ターミナルが切断されました。Enter キーで新しいシェルを開始します。スクロールバックは保持されます。',
     addToChat: 'チャットに追加'
@@ -3561,6 +3568,16 @@ export const jaOverrides = {
     mcpSetup: {
       launchCommand: target => `実行: ${target}`,
       launchRemote: target => `接続先: ${target}`,
+      updateTitle: 'MCP サーバーを更新',
+      updated: server => `${server} を更新しました`,
+      disableTitle: 'MCP サーバーを無効化',
+      removeTitle: 'MCP サーバーを削除',
+      updateAction: '更新',
+      disableAction: '無効化',
+      removeAction: '削除',
+      disabled: server => `${server} を無効化しました`,
+      removed: server => `${server} を削除しました`,
+      launchPrevious: target => `変更前: ${target}`,
       launchEnv: keys => `環境変数: ${keys}`,
       launchCwd: dir => `作業ディレクトリ: ${dir}`
     },
@@ -3592,6 +3609,14 @@ export const jaOverrides = {
       showEarlier: '以前のメッセージを表示',
       showNewer: '新しいメッセージを表示',
       loadingResponse: 'Hermes が応答を読み込み中',
+      waitingForModel: model => `${model} を待機中`,
+      waitingForResponse: '応答を待機中',
+      waitingFirstToken: model => `${model} の初回トークンを待機中`,
+      waitingSlowModel: model => `${model} を待機中 · 通常より時間がかかっています`,
+      waitingSlowResponse: '通常より時間がかかっています',
+      stillThinking: '思考を継続中',
+      reviewingToolOutput: 'ツールの出力を確認中',
+      continuingWithModel: model => `${model} で継続中`,
       resumeWhenBackgroundDone: count =>
         count === 1
           ? 'バックグラウンドタスクの完了後に再開します'

@@ -1,20 +1,25 @@
-import { act, cleanup, renderHook } from '@testing-library/react'
+import type { ModelOptionsResult, PlanUsage } from '@hermes/shared'
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react'
 import type { WritableAtom } from 'nanostores'
 import { isValidElement, type ReactNode } from 'react'
-import { MemoryRouter } from 'react-router'
+import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setApiRequestConnection, setApiRequestProfile } from '@/api/client'
+import { StatusbarControls } from '@/app/shell/statusbar-controls'
 import { group } from '@/components/pane-shell/tree/model'
 import { $layoutTree, noteActiveTreeGroup } from '@/components/pane-shell/tree/store'
 import { en } from '@/i18n/en'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import type * as DesktopFs from '@/lib/desktop-fs'
+import { modelOptionsQueryKey } from '@/lib/model-options'
+import { queryClient } from '@/lib/query-client'
 import { usageContextLabel } from '@/lib/statusbar'
 import { $backendUpdateWait, resetBackendUpdateWait } from '@/store/backend-update-wait'
 import { $freeTierStatus } from '@/store/free-tier'
 import { INTERFACE_MODES, setInterfaceMode } from '@/store/interface-mode'
 import { markOnboardingDecided, setOnboardingSurfaceActive } from '@/store/onboarding-presence'
+import { $activeGatewayProfile } from '@/store/profile'
 import {
   $connection,
   $currentCwd,
@@ -27,7 +32,11 @@ import {
 } from '@/store/session'
 import { $focusedTreePaneId as $focusedTreePaneIdMock } from '@/store/session-focus'
 import { $sessionStates, $sessionTiles } from '@/store/session-states'
-import { $statusbarVisible, setStatusbarItemVisible } from '@/store/statusbar-prefs'
+import {
+  $statusbarHiddenIds,
+  $statusbarVisible,
+  setStatusbarItemVisible
+} from '@/store/statusbar-prefs'
 import {
   $backendUpdateApply,
   $backendUpdateStatus,
@@ -714,3 +723,100 @@ describe('backend statusbar pill when /api/status reports an unknown version', (
     expect(afterRefresh?.label).toBe('backend v0.24.0+2 · waiting · 1')
   })
 })
+
+const EMPTY_USAGE = { calls: 0, input: 0, output: 0, total: 0 }
+const SESSION_GAUGE = { id: 'day', label: 'today', resets_at_ms: null, used_bp: 1_000 }
+const WINDOW_PLAN: PlanUsage = {
+  gauges: [{ label: 'day', left_fraction: 0.58, resets_at_ms: 4_000_000_000_000, scope: 'all', style: 'green', title: 'today' }],
+  kind: 'usage_window'
+}
+
+function cachedNousModels(planUsage: null | PlanUsage): ModelOptionsResult {
+  return { providers: [{ name: 'Nous', plan_usage: planUsage, slug: 'nous' }] } as unknown as ModelOptionsResult
+}
+
+function planItem() {
+  return renderStatusbarItems().statusbarItems.find(item => item.id === 'plan-usage')
+}
+
+function LocationProbe() {
+  const location = useLocation()
+
+  return <output data-testid="location">{location.pathname + location.search}</output>
+}
+
+describe('plan usage chip', () => {
+  const cacheKey = () => modelOptionsQueryKey($activeGatewayProfile.get(), null)
+
+  beforeEach(() => {
+    $statusbarHiddenIds.set([])
+    setActiveSessionId(null)
+    $currentUsage.set(EMPTY_USAGE)
+    queryClient.clear()
+  })
+
+  afterEach(() => {
+    cleanup()
+    queryClient.clear()
+  })
+
+  it('navigates to Settings Billing when clicked', () => {
+    $currentUsage.set({ ...EMPTY_USAGE, plan_gauge: SESSION_GAUGE })
+    const item = planItem()!
+
+    expect(item.variant).toBe('action')
+    expect(item.to).toBe('/settings?tab=billing')
+
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <StatusbarControls items={[item]} />
+        <LocationProbe />
+      </MemoryRouter>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: /Today 10%/ }))
+
+    expect(screen.getByTestId('location').textContent).toBe('/settings?tab=billing')
+  })
+
+  it('falls back to the cached account gauge on a resumed session with no plan_gauge', () => {
+    queryClient.setQueryData(cacheKey(), cachedNousModels(WINDOW_PLAN))
+
+    const item = planItem()
+
+    expect(item?.hidden).toBe(false)
+    expect(item?.label).toBe('Today 42%')
+    expect(item?.toggleLabel).toBe(en.shell.statusbar.togglePlanUsage)
+    expect(item?.to).toBe('/settings?tab=billing')
+  })
+
+  it("prefers the session's own gauge over the cached account one", () => {
+    $currentUsage.set({ ...EMPTY_USAGE, plan_gauge: SESSION_GAUGE })
+    queryClient.setQueryData(cacheKey(), cachedNousModels(WINDOW_PLAN))
+
+    expect(planItem()?.label).toBe('Today 10%')
+  })
+
+  it('keeps the chip and its menu row off when no gauge is known', () => {
+    const item = planItem()
+
+    expect(item?.hidden).toBe(true)
+    expect(item?.toggleLabel).toBeUndefined()
+  })
+
+  it('drops a fallback gauge whose reset has passed', () => {
+    queryClient.setQueryData(
+      cacheKey(),
+      cachedNousModels({
+        ...WINDOW_PLAN,
+        gauges: [{ label: 'day', left_fraction: 0.58, resets_at_ms: Date.now() - 1_000, scope: 'all', style: 'green' }]
+      })
+    )
+
+    const item = planItem()
+
+    expect(item?.hidden).toBe(true)
+    expect(item?.toggleLabel).toBeUndefined()
+  })
+})
+

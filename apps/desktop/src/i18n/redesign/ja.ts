@@ -134,8 +134,9 @@ export const jaRedesign: RedesignOverlay = {
     },
     about: {
       channel: {
+        backendTitle: 'マシンのアップデートチャンネル',
         heldBody: (v: string) =>
-          `このビルドは安定版 ${v} より新しく、チャットはすでに ${v} では開けない Hermes ランタイムを使っています。新しい安定版が出るまで、Hermes はこのビルドのままです。`
+          `このビルドはリリース ${v} より新しく、チャットはすでに ${v} では開けない Hermes ランタイムを使っています。新しいリリースが出るまで、Hermes はこのビルドのままです。`
       }
     },
     gateway: {
@@ -622,7 +623,9 @@ export const jaRedesign: RedesignOverlay = {
     terminalGatewayRemovedBody:
       'このターミナルが動作していたマシンは削除されたため、再度開けません。このタブを閉じてください。',
     terminalGatewayNoShellBody:
-      'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。'
+      'このマシンにはシェルアクセスがないため、このターミナルは再度開けません。このタブを閉じてください。',
+    terminalGatewayTooOldBody: 'このマシンの Hermes はリモートターミナルに対応していない古いバージョンです。そちらの Hermes を更新してから、新しいターミナルを開いてください。',
+    terminalGatewayUnresolvedBody: 'Desktop が保存済みのマシンを読み込めなかったため、このターミナルはまだ開けません。読み込まれると開きます。'
   },
   preview: {
     saveScopeChanged: 'この下書きを保存するには、元の接続とエージェントに戻ってください。',

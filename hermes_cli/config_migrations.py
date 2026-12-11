@@ -1113,6 +1113,22 @@ LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51
 STAMP_INDEPENDENT_STEPS = frozenset({46, 50})
 
 
+def migration_due(current_ver: int, latest_ver: int) -> bool:
+    """Whether a migration pass has work on the on-disk config: its stamp is behind, or it is AT
+    the latest stamp and a :data:`STAMP_INDEPENDENT_STEPS` step would still change it. Callers that
+    skipped the whole pass on ``current_ver >= latest_ver`` never reached those steps (#150362);
+    a clean current file stays a no-op with no write. A newer build's stamp is never due."""
+    if current_ver != latest_ver:
+        return current_ver < latest_ver
+    raw = _cfg().read_raw_config_readonly()
+    # Probe with the pass itself, stamped at the last step so only the stamp-independent steps run,
+    # on the config document only: no other file, no effect runs. A step that fails here is not
+    # due: a narrow process (the installer's publish stage) cannot import every step's helpers,
+    # and the step never ran at the latest stamp before, so nothing is lost.
+    return run_migrations(MIGRATIONS[-1][0], {"env_added": [], "config_added": [], "warnings": []}, True,
+                          config=raw, effects=[], config_only=True) != raw
+
+
 def run_migrations(
     current_ver: int, results: dict[str, Any], quiet: bool, *, config: dict[str, Any],
     effects: list[Callable[[], None]], unversioned: bool = False,

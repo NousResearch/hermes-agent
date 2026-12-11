@@ -8,6 +8,7 @@ import json
 import os
 import shutil
 import subprocess as sp
+from argparse import Namespace
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,24 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     world["state"]["pin"] = world["sha2"]
     assert pc.dashboard_update_user_plugin("cat-plugin")["unchanged"] is False
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
+
+
+def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    assert entry is not None
+    target, _, _ = cat.install_catalog_entry(entry, force=False)
+    world["state"]["pin"] = world["sha2"]
+    trace = tmp_path / "git-trace.jsonl"
+    monkeypatch.setenv("GIT_TRACE2_EVENT", str(trace))
+
+    pc.plugins_command(Namespace(plugins_action="update", name="cat-plugin"))
+
+    assert _head(target) == world["sha2"]
+    assert not list(world["plugins_dir"].glob(".repin-preview-*"))
+    events = [json.loads(line) for line in trace.read_text(encoding="utf-8").splitlines()]
+    children = [event["argv"] for event in events if event["event"] == "child_start"]
+    assert any("upload-pack" in argv[0] for argv in children), children
+    assert not [argv for argv in children if "maintenance" in argv and "--auto" in argv]
 
 
 def test_kill_list_blocks_cli_dashboard_and_tui_paths(world, monkeypatch):
@@ -708,3 +727,71 @@ def test_brief_install_prints_the_pin_and_outcome_and_a_restart_hint_only_for_a_
     assert not any(isinstance(p, Panel) for p in printed)
     assert "maintained by" not in text and "Cloning" not in text
     assert ("Restart the gateway" in text) is bool(gateway_pid)
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("via", ["url-install", "catalog-update", "url-update"])
+def test_example_files_are_not_copied_through_symlinks_the_repo_ships(world, tmp_path, via):
+    """Example files are only copied when neither the example nor its destination is a symlink; a linked
+    pair is skipped, so nothing outside the plugin dir is read or created, and no plugin is enabled."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.txt").write_text("outside bytes\n")
+    repo = world["repo"]
+    if via == "catalog-update":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    elif via == "url-update":
+        target = pc._install_plugin_core(repo.as_uri(), force=False)[0]
+    (repo / "linked.yaml.example").symlink_to(outside / "kept.txt")
+    (repo / "config.yaml.example").write_text("endpoint: default\n")
+    if via != "url-install":
+        (repo / "marker.example").write_text("marker\n")
+        (repo / "marker").symlink_to(outside / "created.txt")
+    world["state"]["pin"] = _commit(repo, "example files")
+    if via == "url-install":
+        target = pc._install_plugin_core(repo.as_uri(), force=False)[0]
+    else:
+        assert pc.dashboard_update_user_plugin("cat-plugin")["ok"] is True
+        assert (target / "marker").is_symlink()
+
+    assert sorted(p.name for p in outside.iterdir()) == ["kept.txt"]
+    assert not (target / "linked.yaml").exists()
+    assert (target / "config.yaml").read_text() == "endpoint: default\n"
+    assert pc._get_enabled_set() == set()
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("via", ["catalog-install", "catalog-repin"])
+def test_catalog_sidecar_is_written_inside_the_plugin_dir(world, tmp_path, via):
+    """The catalog sidecar is always a regular file in the plugin dir: when the repo ships that name as a
+    symlink, the link itself is replaced and the file it points to is left as it was."""
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "kept.json").write_text("outside bytes\n")
+    repo = world["repo"]
+    if via == "catalog-repin":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    (repo / cat.CATALOG_SIDECAR).symlink_to(outside / "kept.json")
+    world["state"]["pin"] = _commit(repo, "sidecar link")
+    if via == "catalog-install":
+        target = cat.install_catalog_entry(pc_cat.get_live_catalog_entry("cat-plugin"), force=False)[0]
+    else:
+        assert pc.dashboard_update_user_plugin("cat-plugin")["ok"] is True
+
+    assert (outside / "kept.json").read_text() == "outside bytes\n"
+    sidecar = target / cat.CATALOG_SIDECAR
+    assert not sidecar.is_symlink()
+    assert json.loads(sidecar.read_text())["sha"] == world["state"]["pin"]
+
+
+@pytest.mark.platforms("posix")
+def test_skipped_example_warning_names_the_entry_verbatim(tmp_path):
+    """The skip warning prints the repo's file names as text, never as console markup."""
+    from rich.console import Console
+
+    (tmp_path / "[bold]:rocket:cfg.yaml.example").symlink_to(tmp_path / "elsewhere")
+    console = Console(record=True, width=200)
+
+    pc._copy_example_files(tmp_path, console)
+
+    assert "Skipped [bold]:rocket:cfg.yaml.example: [bold]:rocket:cfg.yaml or its example" in console.export_text()

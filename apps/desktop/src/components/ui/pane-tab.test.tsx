@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { ReactNode } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ContextMenu, ContextMenuTrigger, HERMES_CONTEXT_MENU_TRIGGER_ATTR } from './context-menu'
 import { PaneTab, PaneTabLabel, PaneTabStrip } from './pane-tab'
@@ -332,5 +333,164 @@ describe('truncated tab titles', () => {
     })
 
     expect(screen.queryByRole('tooltip')).toBeNull()
+  })
+})
+
+/** A controllable ResizeObserver: jsdom never lays out, so a test drives the
+ *  box metrics itself and then reports the resize by hand. */
+class ControllableResizeObserver {
+  static all: ControllableResizeObserver[] = []
+
+  readonly targets: Element[] = []
+
+  constructor(private readonly callback: ResizeObserverCallback) {
+    ControllableResizeObserver.all.push(this)
+  }
+
+  observe(target: Element) {
+    this.targets.push(target)
+  }
+
+  unobserve() {}
+
+  disconnect() {
+    this.targets.length = 0
+  }
+
+  fire() {
+    this.callback([], this as unknown as ResizeObserver)
+  }
+}
+
+/** jsdom's MutationObserver fires on a microtask and never after an attribute
+ *  write in the same tick; this one reports on demand. */
+class ControllableMutationObserver {
+  static all: ControllableMutationObserver[] = []
+
+  readonly targets: Element[] = []
+
+  constructor(private readonly callback: MutationCallback) {
+    ControllableMutationObserver.all.push(this)
+  }
+
+  observe(target: Element) {
+    this.targets.push(target)
+  }
+
+  disconnect() {
+    this.targets.length = 0
+  }
+
+  takeRecords(): MutationRecord[] {
+    return []
+  }
+
+  fire() {
+    this.callback([], this as unknown as MutationObserver)
+  }
+}
+
+describe('clipped tab title fade marker', () => {
+  const realResizeObserver = globalThis.ResizeObserver
+  const realMutationObserver = globalThis.MutationObserver
+
+  beforeEach(() => {
+    ControllableResizeObserver.all = []
+    ControllableMutationObserver.all = []
+    globalThis.ResizeObserver = ControllableResizeObserver as unknown as typeof ResizeObserver
+    globalThis.MutationObserver = ControllableMutationObserver as unknown as typeof MutationObserver
+  })
+
+  afterEach(() => {
+    globalThis.ResizeObserver = realResizeObserver
+    globalThis.MutationObserver = realMutationObserver
+    cleanup()
+  })
+
+  function setBox(el: HTMLElement, scrollWidth: number, clientWidth: number) {
+    Object.defineProperty(el, 'scrollWidth', { configurable: true, value: scrollWidth })
+    Object.defineProperty(el, 'clientWidth', { configurable: true, value: clientWidth })
+  }
+
+  function strip(label: ReactNode) {
+    return (
+      <PaneTabStrip>
+        <PaneTab onClose={() => undefined} role="tab">
+          {label}
+        </PaneTab>
+      </PaneTabStrip>
+    )
+  }
+
+  function resizeObserving(node: Element) {
+    const observer = ControllableResizeObserver.all.find(resize => resize.targets.includes(node))
+
+    expect(observer).toBeTruthy()
+
+    return observer!
+  }
+
+  const title = 'A stored session title the strip cannot fit'
+
+  it('marks a clipped title so the strip can fade its trailing edge', () => {
+    render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
+
+    const label = screen.getByText(title)
+
+    // No layout in jsdom: a fresh box reports no overflow.
+    expect(label.hasAttribute('data-truncated')).toBe(false)
+
+    const observer = resizeObserving(label)
+    setBox(label, 420, 120)
+    act(() => observer.fire())
+
+    expect(label.getAttribute('data-truncated')).toBe('true')
+  })
+
+  it('clears the marker once the title fits, so a fitting title stays fully opaque', () => {
+    render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
+
+    const label = screen.getByText(title)
+    const observer = resizeObserving(label)
+
+    setBox(label, 420, 120)
+    act(() => observer.fire())
+    expect(label.getAttribute('data-truncated')).toBe('true')
+
+    // A wider tab (or a shorter title) that now fits: the fade must go away.
+    setBox(label, 120, 120)
+    act(() => observer.fire())
+    expect(label.hasAttribute('data-truncated')).toBe(false)
+  })
+
+  it('watches the owning tab so an active/inactive switch re-measures the bolder label', () => {
+    render(strip(<PaneTabLabel>{title}</PaneTabLabel>))
+
+    const label = screen.getByText(title)
+    const tab = screen.getByRole('tab')
+    const observer = ControllableMutationObserver.all.find(mutation => mutation.targets.includes(tab))
+
+    // The heavier active weight widens the text without moving the box, so no resize fires.
+    expect(observer).toBeTruthy()
+
+    setBox(label, 420, 120)
+    act(() => observer!.fire())
+
+    expect(label.getAttribute('data-truncated')).toBe('true')
+  })
+
+  it('rebinds when OverflowTip swaps the label node in (empty → titled)', () => {
+    const { rerender } = render(strip(<PaneTabLabel>{''}</PaneTabLabel>))
+
+    rerender(strip(<PaneTabLabel>{title}</PaneTabLabel>))
+
+    const label = screen.getByText(title)
+
+    // The bare span (no tooltip) is replaced by the tooltip's own: the observers must follow it.
+    const observer = resizeObserving(label)
+    setBox(label, 420, 120)
+    act(() => observer.fire())
+
+    expect(label.getAttribute('data-truncated')).toBe('true')
   })
 })

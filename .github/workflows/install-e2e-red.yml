@@ -41,7 +41,10 @@ jobs:
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
-          sparse-checkout: tests/install/e2e-assets/red-tracker.mjs
+          sparse-checkout: |
+            tests/install/e2e-assets/red-tracker.mjs
+            scripts/build/transient-failures.mjs
+            scripts/build/transient-failures.json
           sparse-checkout-cone-mode: false
       - name: Open, update or close the tracker
         env:

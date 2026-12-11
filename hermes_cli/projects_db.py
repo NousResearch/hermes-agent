@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterable, List, Optional
 
+from hermes_cli import profiles
 from hermes_cli.sqlite_util import add_column_if_missing as _add_column_if_missing, open_db, write_txn
 from hermes_constants import get_hermes_home
 
@@ -292,6 +293,66 @@ def get_project(conn: sqlite3.Connection, id_or_slug: str) -> Optional[Project]:
         or conn.execute("SELECT * FROM projects WHERE slug = ?", (str(id_or_slug).lower(),)).fetchone()
     )
     return None if row is None else _load_project(conn, row)
+
+
+_PROFILE_PROJECT_COLUMNS = "id, slug, name, primary_path"
+
+
+def _profile_project_rows(profile: str, where: str, params: tuple) -> list[sqlite3.Row]:
+    """``projects`` rows (identity + primary path ONLY) from another agent's store, read-only.
+
+    The one cross-profile read Kanban needs: a board is shared by every agent while projects are
+    per-agent, so the picker and a board's recorded owner name a project in a store other than the
+    request's. Nothing else of that profile is opened, bound or returned, and a missing, invalid or
+    unreadable store reads as no projects (never created, never migrated).
+    """
+    if not profiles.profile_exists(profile):
+        return []
+    db_path = profiles.get_profile_dir(profile) / "projects.db"
+    if not db_path.is_file():
+        return []
+    try:
+        conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+    except sqlite3.Error:
+        return []
+    conn.row_factory = sqlite3.Row
+    try:
+        return conn.execute(f"SELECT {_PROFILE_PROJECT_COLUMNS} FROM projects WHERE {where}", params).fetchall()
+    except sqlite3.Error:
+        return []
+    finally:
+        conn.close()
+
+
+def _profile_project(row: sqlite3.Row) -> Project:
+    return Project(id=row["id"], slug=row["slug"], name=row["name"], created_at=0,
+                   primary_path=row["primary_path"] or None)
+
+
+def list_profile_projects(profile: str) -> list[Project]:
+    """Live projects of agent ``profile`` (id, slug, name, primary path only)."""
+    rows = _profile_project_rows(profile, "archived = 0 ORDER BY created_at ASC", ())
+    return [_profile_project(r) for r in rows]
+
+
+def list_agent_projects() -> list[tuple[str, Project]]:
+    """``(agent, project)`` for every agent's live projects, ``default`` first."""
+    return [(name, p) for name in profiles.list_profile_names() for p in list_profile_projects(name)]
+
+
+def canonical_agent(name: str) -> str:
+    """The canonical agent (profile) name a project owner is stored under; ValueError if invalid."""
+    return profiles.normalize_profile_name(name)
+
+
+def get_profile_project(profile: str, id_or_slug: str) -> Optional[Project]:
+    """Agent ``profile``'s live project by id, then slug (id, slug, name, primary path only)."""
+    ref = str(id_or_slug or "").strip()
+    if not ref:
+        return None
+    rows = (_profile_project_rows(profile, "archived = 0 AND id = ?", (ref,))
+            or _profile_project_rows(profile, "archived = 0 AND slug = ?", (ref.lower(),)))
+    return _profile_project(rows[0]) if rows else None
 
 
 def update_project(

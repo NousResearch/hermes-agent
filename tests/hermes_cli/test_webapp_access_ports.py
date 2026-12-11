@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 
 from hermes_cli import webapp_access
+from tests.loopback_ports import listen_port
 
 _REAL_PORT_FREE = webapp_access._port_free
 _REAL_LAN_ADDRESS = webapp_access.lan_address
@@ -338,7 +339,5 @@ def test_the_probe_sees_a_port_a_listener_holds():
         held.listen()
         port = held.getsockname()[1]
         assert webapp_access._port_free("127.0.0.1", port) is False
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        free = probe.getsockname()[1]
+    free = listen_port()
     assert webapp_access._port_free("127.0.0.1", free) is True

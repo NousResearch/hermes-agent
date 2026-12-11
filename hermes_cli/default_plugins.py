@@ -592,7 +592,7 @@ def _live_cache_signature(max_age: Optional[float] = None) -> Optional[str]:
 
 def _read_settled_record(path: Path) -> dict:
     """Read ``cache/default-plugins.settled``; legacy plain-text identity files return ``defaults_hash=None``."""
-    empty = {"identity": "", "defaults_hash": None, "defaults": None, "live_cache_sig": None}
+    empty: dict = {"identity": "", "defaults_hash": None, "defaults": None, "live_cache_sig": {}}
     try:
         raw = path.read_text(encoding="utf-8-sig").strip() if path.is_file() else ""
     except OSError:
@@ -612,7 +612,9 @@ def _read_settled_record(path: Path) -> dict:
         "identity": data["identity"] if isinstance(data.get("identity"), str) else "",
         "defaults_hash": dhash if isinstance(dhash, str) and dhash else None,
         "defaults": [str(n) for n in defaults] if isinstance(defaults, list) else None,
-        "live_cache_sig": live_sig if isinstance(live_sig, str) and live_sig else None,
+        # One catalog-copy signature per home (each profile has its own copy); a legacy single string proves none.
+        "live_cache_sig": {str(k): v for k, v in live_sig.items() if isinstance(v, str) and v}
+        if isinstance(live_sig, dict) else {},
     }
 
 
@@ -623,14 +625,16 @@ def _read_settled(path: Path) -> tuple[str, Optional[str]]:
 
 
 def _write_settled(path: Path, identity: str, defaults_hash: str, *,
-                   default_names: Optional[list[str]] = None, live_cache_sig: Optional[str] = None) -> None:
+                   default_names: Optional[list[str]] = None, live_cache_sig: Optional[str] = None,
+                   other_sigs: Optional[dict] = None) -> None:
+    from hermes_cli.plugin_catalog import _live_cache_path
     from utils import atomic_write_text
     path.parent.mkdir(parents=True, exist_ok=True)
     payload: dict = {"identity": identity, "defaults_hash": defaults_hash}
     if default_names is not None:
         payload["defaults"] = sorted(default_names)
     if live_cache_sig is not None:
-        payload["live_cache_sig"] = live_cache_sig
+        payload["live_cache_sig"] = {**(other_sigs or {}), str(_live_cache_path()): live_cache_sig}
     atomic_write_text(path, json.dumps(payload), tmp_prefix=f"{path.name}.tmp-")
 
 
@@ -646,13 +650,30 @@ def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optiona
     if default_entries is not _UNPATCHED_DEFAULT_ENTRIES:
         return False
     rec = _read_settled_record(_state(root, "settled"))
-    if rec["defaults_hash"] is None or rec["live_cache_sig"] is None or rec["defaults"] is None:
+    if rec["defaults_hash"] is None or rec["defaults"] is None:
         return False
+    from hermes_cli.plugin_catalog import _live_cache_path
     live_sig = _live_cache_signature(max_age)
-    if live_sig is None or live_sig != rec["live_cache_sig"] or rec["identity"] != _identity():
+    if live_sig is None or live_sig != rec["live_cache_sig"].get(str(_live_cache_path())) or rec["identity"] != _identity():
         return False
     expected = rec["defaults"]
     return not expected or all(all(name in _recorded(home) for name in expected) for home in allowed_homes)
+
+
+def _note_home_settled(root: Path, entries: list, live_sig: Optional[str]) -> None:
+    """The parse proved this home's catalog copy (*live_sig*, taken before the parse) names the settled
+    default set: add its signature beside the other homes', so this home's next start skips the parse."""
+    if live_sig is None:
+        return
+    try:
+        with installer_lock(0):
+            rec = _read_settled_record(_state(root, "settled"))
+            if rec["defaults_hash"] == _defaults_hash(entries) and rec["identity"] == _identity():
+                _write_settled(_state(root, "settled"), rec["identity"], rec["defaults_hash"],
+                               default_names=[e.name for e in entries], live_cache_sig=live_sig,
+                               other_sigs=rec["live_cache_sig"])
+    except (TimeoutError, OSError):
+        return  # optional fast-path hint: never block on another pass or fail a settled read
 
 
 def _settled_on_stale_cache(root: Path, allowed_homes: list[Path]) -> bool:
@@ -813,12 +834,14 @@ def step_install_default_plugins() -> dict:
                 return {"ok": True}
             saved_id, saved_hash = _read_settled(_state(root, "settled"))
             if saved_hash is not None and saved_id == _identity():
+                live_sig = _live_cache_signature()
                 cached_entries = _cached_default_entries()
                 if (
                     cached_entries is not None
                     and saved_hash == _defaults_hash(cached_entries)
                     and _all_recorded(allowed_homes, cached_entries)
                 ):
+                    _note_home_settled(root, cached_entries, live_sig)
                     return {"ok": True}
         return {"ok": True, "spawned": spawn_install(), "owed": True}
     except (OSError, ValueError) as exc:  # unreadable profiles dir, failed spawn: still owed, retried next boot

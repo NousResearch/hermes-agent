@@ -615,11 +615,12 @@ def _usage_window_reset_context(agent) -> dict[str, float]:
     return {"reset_at": resets_ms / 1000} if isinstance(resets_ms, (int, float)) and resets_ms > 0 else {}
 
 
-def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
+def _recover_rejected_effort(agent, api_error, sent: dict) -> bool:
     """The rejected request carried an ENABLED config: the route refuses that reasoning level
     (#100536: ``reasoning.effort: max`` on a Responses relay). A rejection listing the levels it
     accepts (llama-server's chat template, #164122) gets the nearest one for this route; otherwise
-    the reasoning fields are omitted (route default), since resending would 400 identically."""
+    the reasoning fields are omitted (route default), since resending would 400 identically. True when
+    the retry goes out at a listed level."""
     from agent.reasoning_effort import chat_endpoint_efforts, clamp_config_to_levels, rejection_listed_efforts
 
     # Only listed levels the request builder's entry clamp also keeps: one it remaps (a model's
@@ -630,10 +631,64 @@ def _recover_rejected_effort(agent, api_error, sent: dict) -> None:
     if clamped is not None and clamped is not sent:
         agent._reasoning_effort_levels = levels
         _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using {clamped['effort']} (it accepts {', '.join(levels)}), retrying...")
-        return
+        return True
+    _drop_rejected_effort(agent, sent)
+    return False
+
+
+def _drop_rejected_effort(agent, sent: dict) -> None:
+    """Omit the reasoning fields until the route changes (route default)."""
     agent._reasoning_effort_rejected = True
     _vlines(agent, f"⚠️  {agent.model} rejects reasoning effort {sent['effort']} — using the route's default until the route changes, retrying...")
     logger.warning("%sReasoning-effort recovery: dropping reasoning config for %s", agent.log_prefix, agent.model)
+
+
+def _recover_reasoning_rejection(agent, api_error, _retry: TurnRetryState) -> bool:
+    """Route rejecting a reasoning disable: a reasoning-mandatory route (Nous Portal / OpenRouter,
+    e.g. GLM-5.3) 400s on ``reasoning: {enabled: false}``; a chat-only OpenAI-compatible relay
+    400s on the ``reasoning_effort: none`` the title/continuation disable projects (#114460).
+    The catalog guard in the provider profile normally swallows the first, but a process that
+    warmed its caps cache before the route flipped keeps sending it. One-shot: never send a
+    disable again on this route (the wire builder omits it → route default), queue a catalog
+    refresh so the guard is right next time (no-op for providers without a catalog), retry.
+    A rejected ENABLED level goes to ``_recover_rejected_effort``; when the retry at a level the
+    route's own 400 listed is refused too (a server listing a level its template then rejects), the
+    reasoning fields are dropped once, so the turn answers instead of failing on the spent rung."""
+    visit = route_visit(agent)
+    sent = getattr(agent, "_wire_reasoning_config", None)
+    if _retry.reasoning_mandatory_retry_visit == visit:
+        # Only the retry this rung clamped onto a listed level: a floor-effort retry keeps main's verdict.
+        if _retry.reasoning_clamp_visit != visit or _retry.reasoning_clamp_drop_visit == visit or not isinstance(sent, dict):
+            return False
+        _retry.reasoning_clamp_drop_visit = visit
+        _drop_rejected_effort(agent, sent)
+        return True
+    _retry.reasoning_mandatory_retry_visit = visit
+    if isinstance(sent, dict) and sent.get("enabled") is not False and sent.get("effort") not in (None, "none"):
+        if _recover_rejected_effort(agent, api_error, sent):
+            _retry.reasoning_clamp_visit = visit
+        return True
+    agent._reasoning_disable_rejected = True
+    # "Reasoning is mandatory ... cannot be disabled" understands the field and refuses only the
+    # OFF: step up to the floor effort (the closest the route allows to what the user asked for)
+    # rather than the route default. A relay that does not know the field at all keeps the
+    # drop (a floor would 400 the same way).
+    from agent.error_classifier import is_reasoning_required_rejection
+    agent._reasoning_floor_required = is_reasoning_required_rejection(str(api_error))
+    try:
+        from hermes_cli.models_reasoning_caps import refresh_reasoning_caps_async
+        refresh_reasoning_caps_async(agent.provider)
+    except Exception:
+        logger.debug("reasoning caps refresh not queued", exc_info=True)
+    if agent._reasoning_floor_required:
+        from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
+        _vlines(agent, f"⚠️  {agent.model} cannot disable reasoning — using effort={REASONING_FLOOR_EFFORT} until the route changes, retrying...")
+        logger.warning("%sReasoning-disable recovery: stepping reasoning up to %s for %s",
+                       agent.log_prefix, REASONING_FLOOR_EFFORT, agent.model)
+    else:
+        _vlines(agent, f"⚠️  {agent.model} rejects disabling reasoning — using the route's default until the route changes, retrying...")
+        logger.warning("%sReasoning-disable recovery: dropping reasoning disable for %s", agent.log_prefix, agent.model)
+    return True
 
 
 def recover_after_classification(
@@ -716,42 +771,7 @@ def recover_after_classification(
             "messages with image parts found; surfacing original error."
         )
 
-    # Route rejecting a reasoning disable: a reasoning-mandatory route (Nous Portal / OpenRouter,
-    # e.g. GLM-5.3) 400s on ``reasoning: {enabled: false}``; a chat-only OpenAI-compatible relay
-    # 400s on the ``reasoning_effort: none`` the title/continuation disable projects (#114460).
-    # The catalog guard in the provider profile normally swallows the first, but a process that
-    # warmed its caps cache before the route flipped keeps sending it. One-shot: never send a
-    # disable again on this route (the wire builder omits it → route default), queue a catalog
-    # refresh so the guard is right next time (no-op for providers without a catalog), retry.
-    if (
-        classified.reason == FailoverReason.reasoning_mandatory
-        and _retry.reasoning_mandatory_retry_visit != route_visit(agent)
-    ):
-        _retry.reasoning_mandatory_retry_visit = route_visit(agent)
-        sent = getattr(agent, "_wire_reasoning_config", None)
-        if isinstance(sent, dict) and sent.get("enabled") is not False and sent.get("effort") not in (None, "none"):
-            _recover_rejected_effort(agent, api_error, sent)
-            return True, recovered_with_pool
-        agent._reasoning_disable_rejected = True
-        # "Reasoning is mandatory ... cannot be disabled" understands the field and refuses only the
-        # OFF: step up to the floor effort (the closest the route allows to what the user asked for)
-        # rather than the route default. A relay that does not know the field at all keeps the
-        # drop (a floor would 400 the same way).
-        from agent.error_classifier import is_reasoning_required_rejection
-        agent._reasoning_floor_required = is_reasoning_required_rejection(str(api_error))
-        try:
-            from hermes_cli.models_reasoning_caps import refresh_reasoning_caps_async
-            refresh_reasoning_caps_async(agent.provider)
-        except Exception:
-            pass
-        if agent._reasoning_floor_required:
-            from agent.auxiliary_reasoning_floor import REASONING_FLOOR_EFFORT
-            _vlines(agent, f"⚠️  {agent.model} cannot disable reasoning — using effort={REASONING_FLOOR_EFFORT} until the route changes, retrying...")
-            logger.warning("%sReasoning-disable recovery: stepping reasoning up to %s for %s",
-                           agent.log_prefix, REASONING_FLOOR_EFFORT, agent.model)
-        else:
-            _vlines(agent, f"⚠️  {agent.model} rejects disabling reasoning — using the route's default until the route changes, retrying...")
-            logger.warning("%sReasoning-disable recovery: dropping reasoning disable for %s", agent.log_prefix, agent.model)
+    if classified.reason == FailoverReason.reasoning_mandatory and _recover_reasoning_rejection(agent, api_error, _retry):
         return True, recovered_with_pool
 
     # Provider rejected the image bytes; shrinking can't help, so strip image parts.

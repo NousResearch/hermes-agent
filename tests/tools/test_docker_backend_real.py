@@ -221,7 +221,7 @@ def test_quoting_survives_the_docker_exec_hop(docker_task):
 
 
 def test_file_tools_write_and_read_inside_the_container(docker_task):
-    from tools.file_tools import read_file_tool, write_file_tool
+    from tools.builtin.files.tool import read_file_tool, write_file_tool
 
     content = "first line\nsecond: ünïcödé ✓\n"
     wrote = json.loads(write_file_tool("/workspace/notes.txt", content, task_id=docker_task))
@@ -257,7 +257,7 @@ def test_desktop_workspace_selection_and_recreation(
     """Desktop shares CLI's original sandbox unless a host workspace is actually selected for mounting."""
     from gateway.session_context import clear_session_vars, set_session_vars
     from tools import terminal_tool
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     from terminal_backends.lifecycle import cleanup_vm
     from terminal_backends.terminal_scope import reset_terminal_scope, set_terminal_scope
     from tui_gateway import server

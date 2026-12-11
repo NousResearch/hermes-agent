@@ -52,7 +52,10 @@ export function autoSttRow(rows: readonly ToolProvider[], auto: string): ToolPro
   return rows.find(row => sttSelectionValue(row) === auto)
 }
 
-export const sttToolsetQueryKey = (profile: ProfileScope) => ['toolset-config', 'stt', profileScopeKey(profile)]
+/** Every agent's STT readiness query (autodetect, readiness and the off state read stt.*). */
+export const STT_TOOLSET_QUERY_PREFIX = ['toolset-config', 'stt'] as const
+
+export const sttToolsetQueryKey = (profile: ProfileScope) => [...STT_TOOLSET_QUERY_PREFIX, profileScopeKey(profile)]
 
 interface SttPickerInput {
   rows: readonly ToolProvider[]

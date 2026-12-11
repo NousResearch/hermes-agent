@@ -46,7 +46,7 @@ import { AgentConfigFields } from './agent-config-fields'
 import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
-  ownedChanges,
+  importedOwnedWrites,
   saveDraftSnapshot,
   withOwnedFrom,
   withWritten
@@ -92,7 +92,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { SttProviderField } from './stt-provider-field'
+import { STT_TOOLSET_QUERY_PREFIX, SttProviderField } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -635,6 +635,11 @@ function ConfigSettingsInner({
             refreshMemoryStatus()
           }
 
+          // What autodetect runs (and whether speech-to-text is off) follows stt.*; reread it.
+          if ('stt' in patch) {
+            void queryClient.invalidateQueries({ queryKey: STT_TOOLSET_QUERY_PREFIX })
+          }
+
           if (pending.version === v) {
             // The repo-discovery scan reads the ACTIVE agent's workspace
             // policy; skip it when this page is editing another one.
@@ -706,6 +711,10 @@ function ConfigSettingsInner({
         hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
         setConfig(pending.config)
 
+        if (Object.keys(written).some(key => key.startsWith('stt.'))) {
+          void queryClient.invalidateQueries({ queryKey: STT_TOOLSET_QUERY_PREFIX })
+        }
+
         return result
       })
 
@@ -752,14 +761,9 @@ function ConfigSettingsInner({
       return
     }
 
-    // An edit of a backend-owned key (an import, a config.yaml command provider) is written as
-    // its own backend write; the page shows it once the backend has it.
-    const owned = ownedChanges(draft.current, proposed)
+    // Backend-owned keys change only through their own writes (runOwnedSave, a pick): whatever a
+    // whole-config proposal holds for them, even one built before a pick landed, is ignored.
     const next = withOwnedFrom(proposed, draft.current.config, draft.current.ownedKeys)
-
-    if (Object.keys(owned).length > 0) {
-      void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
-    }
 
     const version = draft.current.version + 1
     draft.current.removals.push(...removed.map(path => ({ path, version })))
@@ -789,9 +793,9 @@ function ConfigSettingsInner({
     applyConfig(next, removed)
   }
 
-  // An import replaces the backend-owned keys too: each one it sets differently from where the
-  // queued writes are heading is written after them; the rest is an ordinary edit. An import the
-  // user cancels (it would clear Enabled Toolsets) writes neither.
+  // The only place an owned key is read from a whole config: each owned key the imported file
+  // contains is its own write, queued after any in flight (absent keys stay untouched); the rest
+  // is an ordinary edit. An import the user cancels (it would clear Enabled Toolsets) writes neither.
   const importConfig = (imported: HermesConfigRecord) => {
     const apply = () => {
       const pending = draft.current
@@ -800,7 +804,7 @@ function ConfigSettingsInner({
         return
       }
 
-      const owned = ownedChanges(pending, imported, 'intent')
+      const owned = importedOwnedWrites(pending, imported)
 
       if (Object.keys(owned).length > 0) {
         void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
@@ -1014,7 +1018,7 @@ function ConfigSettingsInner({
         <SttProviderField
           config={config}
           {...agentRowCopy(key)}
-          onCommandProvider={value => updateConfig(setConfigField(config, key, value))}
+          onCommandProvider={value => runOwnedSave({ [key]: value })}
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
           profile={hostScope()}

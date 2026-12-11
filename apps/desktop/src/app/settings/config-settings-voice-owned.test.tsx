@@ -100,6 +100,7 @@ function merge(target: Record<string, unknown>, patch: Record<string, unknown>) 
 }
 
 beforeEach(() => {
+  confirm.mockReset()
   disk = {
     stt: {
       enabled: true,
@@ -111,16 +112,30 @@ beforeEach(() => {
   picks = []
   settled = 0
   getHermesConfigRecord.mockImplementation(async () => structuredClone(disk))
-  saveHermesConfig.mockImplementation(async (patch: Record<string, unknown>) => {
-    merge(disk as unknown as Record<string, unknown>, structuredClone(patch))
+  saveHermesConfig.mockImplementation(
+    async (patch: Record<string, unknown>, _profile?: string, options?: { unset?: string[][] }) => {
+      // As PUT /api/config: unset paths are removed first, then the patch is merged.
+      for (const path of options?.unset ?? []) {
+        const parent = path
+          .slice(0, -1)
+          .reduce<Record<string, unknown> | undefined>(
+            (node, key) => node?.[key] as Record<string, unknown> | undefined,
+            disk as unknown as Record<string, unknown>
+          )
+        delete parent?.[path.at(-1) as string]
+      }
 
-    return { ok: true }
-  })
-  getToolsetConfig.mockResolvedValue({
+      merge(disk as unknown as Record<string, unknown>, structuredClone(patch))
+
+      return { ok: true }
+    }
+  )
+  getToolsetConfig.mockImplementation(async () => ({
     name: 'stt',
     has_category: true,
     selection_keys: ['stt.provider'],
-    stt_auto_provider: null,
+    // As the backend: an unset provider is autodetect, and it is off with speech-to-text off.
+    stt_auto_provider: disk.stt.provider ? null : disk.stt.enabled === false ? 'disabled' : 'groq',
     providers: Object.entries(ROWS).map(([name, value]) => ({
       name,
       stt_provider: value,
@@ -128,7 +143,7 @@ beforeEach(() => {
       env_vars: [],
       post_setup: null
     }))
-  })
+  }))
   selectToolsetProvider.mockImplementation(
     (_toolset: string, name: RowName) =>
       new Promise((resolve, reject) =>
@@ -149,8 +164,10 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+let lastClient: QueryClient
+
 function renderVoiceSettings() {
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const client = (lastClient = new QueryClient({ defaultOptions: { queries: { retry: false } } }))
 
   return render(
     <MemoryRouter>
@@ -219,8 +236,136 @@ const sentProvider = () =>
   })
 
 async function expectPageShowsDisk() {
-  await waitFor(async () => expect((await providerBox()).textContent).toContain(LABELS[String(disk.stt.provider)]))
+  const provider = disk.stt.provider
+
+  await waitFor(async () =>
+    expect((await providerBox()).textContent).toContain(provider ? LABELS[String(provider)] : 'Automatic: Groq')
+  )
 }
+
+async function importFile(container: HTMLElement, imported: unknown) {
+  const file = new File([JSON.stringify(imported)], 'settings.json', { type: 'application/json' })
+  fireEvent.change(container.querySelector('input[type="file"]') as HTMLInputElement, { target: { files: [file] } })
+  await pause(50)
+}
+
+async function languageInput(): Promise<HTMLElement> {
+  return waitFor(() => {
+    const found = screen.queryAllByRole('textbox').find(el => el.closest('[id="setting-field-stt.language"]'))
+
+    if (!found) {
+      throw new Error('no stt.language field yet')
+    }
+
+    return found
+  })
+}
+
+/** A small seeded PRNG keeps every interleaving reproducible. */
+function seededRandom(start: number) {
+  let seed = start
+
+  return () => {
+    seed = (seed * 1103515245 + 12345) & 0x7fffffff
+
+    return seed / 0x7fffffff
+  }
+}
+
+const LANGUAGES = ['en', 'fr', 'de', 'ja']
+
+interface Interleaving {
+  /** Owned writes in the order they were asked for: a pick (by row and outcome) or an import's value. */
+  asked: ({ row: RowName; ok: boolean } | { value: unknown })[]
+  container: HTMLElement
+  language: string
+  outcomes: boolean[]
+  random: () => number
+  ran: { imports: number; picks: number; refused: number; rereads: number; stale: number }
+}
+
+const choose = <T,>(model: Interleaving, items: readonly T[]) => items[Math.floor(model.random() * items.length)]
+
+/** The provider the owned writes leave on disk: the last accepted one, in ask order. */
+function lastAccepted(model: Interleaving): unknown {
+  return model.asked.reduce<unknown>(
+    (current, write) => ('value' in write ? (write.value ?? null) : write.ok ? ROWS[write.row] : current),
+    'local'
+  )
+}
+
+async function pickStep(model: Interleaving) {
+  const shown = (await providerBox()).textContent ?? ''
+  const row = choose(
+    model,
+    (Object.keys(ROWS) as RowName[]).filter(candidate => !shown.includes(candidate))
+  )
+  const ok = model.random() < 0.6
+  model.outcomes.push(ok)
+  model.asked.push({ ok, row })
+  model.ran.picks += 1
+  model.ran.refused += ok ? 0 : 1
+  await pick(new RegExp(`^${row}`))
+}
+
+async function editStep(model: Interleaving) {
+  model.language = choose(model, LANGUAGES)
+  await typeLanguage(model.language)
+}
+
+/** A stale handler: an edit fired the moment a pick's answer lands, before React re-renders. */
+async function staleEditStep(model: Interleaving) {
+  if (settled >= model.outcomes.length) {
+    return
+  }
+
+  const input = await languageInput()
+  await settleNext(model.outcomes[settled])
+
+  for (let i = 0; i < 30; i += 1) {
+    await Promise.resolve()
+  }
+
+  model.language = choose(model, LANGUAGES)
+  fireEvent.change(input, { target: { value: model.language } })
+  model.ran.stale += 1
+}
+
+async function rereadStep(model: Interleaving) {
+  await lastClient.invalidateQueries()
+  model.ran.rereads += 1
+}
+
+/** An import with the provider present, absent, or explicitly null. */
+async function importStep(model: Interleaving) {
+  const kind = choose(model, ['present', 'absent', 'null'] as const)
+  model.language = choose(model, LANGUAGES)
+  const stt: Record<string, unknown> = { enabled: true, language: model.language }
+
+  if (kind !== 'absent') {
+    stt.provider = kind === 'null' ? null : ROWS[choose(model, Object.keys(ROWS) as RowName[])]
+    model.asked.push({ value: stt.provider })
+  }
+
+  model.ran.imports += 1
+  await importFile(model.container, { stt })
+}
+
+async function settleStep(model: Interleaving) {
+  if (settled < model.outcomes.length) {
+    await settleNext(model.outcomes[settled])
+  }
+}
+
+/** Step kinds by cumulative probability. */
+const STEPS: [number, (model: Interleaving) => Promise<void>][] = [
+  [0.3, pickStep],
+  [0.45, editStep],
+  [0.55, staleEditStep],
+  [0.65, rereadStep],
+  [0.8, importStep],
+  [1.01, settleStep]
+]
 
 describe('the STT provider is written only by the backend', () => {
   it('S5: a refused pick with an edit queued behind it never reaches disk', async () => {
@@ -312,6 +457,108 @@ describe('the STT provider is written only by the backend', () => {
     await expectPageShowsDisk()
   })
 
+  it('A: an import without stt leaves the provider on disk', async () => {
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    await importFile(container, { display: { compact: true } })
+    await quiesce()
+
+    expect(disk.stt.provider).toBe('local')
+    expect(saveHermesConfig.mock.calls.some(([, , options]) => (options?.unset ?? []).length > 0)).toBe(false)
+  })
+
+  it('B: an import with stt but no provider leaves the provider on disk', async () => {
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    await importFile(container, { stt: { enabled: true, language: 'de' } })
+    await quiesce()
+
+    expect(disk.stt).toMatchObject({ provider: 'local', language: 'de' })
+    expect(sentProvider()).toBe(false)
+  })
+
+  it('an import that sets the provider to null unsets it', async () => {
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    await importFile(container, { stt: { provider: null } })
+    await quiesce()
+
+    expect('provider' in disk.stt).toBe(false)
+    await expectPageShowsDisk()
+  })
+
+  it('C: an edit built from the page before an accepted pick re-rendered never reverts it', async () => {
+    renderVoiceSettings()
+    await expectPageShowsDisk()
+    const input = await languageInput()
+    await pick(/Groq/)
+    await waitFor(() => expect(picks).toHaveLength(1))
+    await settleNext(true)
+
+    // The pick's answer has reached the draft, but React has not re-rendered the input yet.
+    for (let i = 0; i < 30; i += 1) {
+      await Promise.resolve()
+    }
+
+    fireEvent.change(input, { target: { value: 'en' } })
+    await quiesce()
+
+    expect(disk.stt).toMatchObject({ provider: 'groq', language: 'en' })
+    expect(sentProvider()).toBe(false)
+    await expectPageShowsDisk()
+  })
+
+  it('an import confirmed after a pick landed (stale confirm) keeps the pick when it names no provider', async () => {
+    disk = { ...disk, toolsets: ['terminal'] } as Disk
+    let answer: (ok: boolean) => void = () => {}
+    confirm.mockImplementation(() => new Promise(resolve => (answer = resolve)))
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    await importFile(container, { stt: { language: 'de' }, toolsets: [] })
+    await waitFor(() => expect(confirm).toHaveBeenCalled())
+    await pick(/Groq/)
+    await settleNext(true)
+    await pause(100)
+    answer(true)
+    await quiesce()
+
+    expect(disk.stt).toMatchObject({ provider: 'groq', language: 'de' })
+    await expectPageShowsDisk()
+  })
+
+  it('F: an import naming the in-flight pick still lands when that pick is refused', async () => {
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    await pick(/Groq/)
+    await waitFor(() => expect(picks).toHaveLength(1))
+    await importFile(container, { stt: { enabled: true, provider: 'groq', language: 'de' } })
+    await settleNext(false)
+    await quiesce()
+
+    expect(disk.stt).toMatchObject({ provider: 'groq', language: 'de' })
+    await expectPageShowsDisk()
+  })
+
+  it('turning speech-to-text off on the page refreshes the Automatic label', async () => {
+    delete disk.stt.provider
+    const { container } = renderVoiceSettings()
+    await expectPageShowsDisk()
+    const toggle = await waitFor(() => {
+      const found = container.querySelector('[id="setting-field-stt.enabled"] [role="switch"]')
+
+      if (!found) {
+        throw new Error('no stt.enabled switch yet')
+      }
+
+      return found
+    })
+    fireEvent.click(toggle)
+    await quiesce()
+
+    expect(disk.stt.enabled).toBe(false)
+    await waitFor(async () => expect((await providerBox()).textContent).toBe('Automatic (speech-to-text is off)'))
+  })
+
   it('an import the user cancels changes neither the provider nor anything else', async () => {
     disk = { ...disk, toolsets: ['terminal'] } as Disk
     confirm.mockResolvedValue(false)
@@ -335,78 +582,43 @@ describe('the STT provider is written only by the backend', () => {
     await expectPageShowsDisk()
   })
 
-  it('over random interleavings of picks (accepted or refused) and edits, disk holds the last accepted pick and the page shows disk', async () => {
-    // A small seeded PRNG keeps every run reproducible.
-    let seed = 0x5eed
+  it('over random interleavings of picks, edits, stale edits, re-reads and imports, disk holds the last accepted owned write and the page shows disk', async () => {
+    const random = seededRandom(0x5eed)
+    const ran = { imports: 0, picks: 0, refused: 0, rereads: 0, stale: 0 }
 
-    const random = () => {
-      seed = (seed * 1103515245 + 12345) & 0x7fffffff
-
-      return seed / 0x7fffffff
-    }
-
-    const names = Object.keys(ROWS) as RowName[]
-    let picked = 0
-    let refused = 0
-
-    for (let run = 0; run < 8; run += 1) {
+    for (let run = 0; run < 10; run += 1) {
       disk = { stt: { enabled: true, provider: 'local', language: '' } }
       picks = []
       settled = 0
       saveHermesConfig.mockClear()
-      const { unmount } = renderVoiceSettings()
+      const { container, unmount } = renderVoiceSettings()
       await expectPageShowsDisk()
 
-      let expected = 'local'
-      let language = ''
-      const outcomes: boolean[] = []
+      const model: Interleaving = { asked: [], container, language: '', outcomes: [], random, ran }
 
-      const settle = async () => {
-        const ok = outcomes[settled]
-        const name = await settleNext(ok)
-
-        if (ok) {
-          expected = ROWS[name]
-        }
-      }
-
-      for (let step = 0; step < 6; step += 1) {
+      for (let step = 0; step < 8; step += 1) {
         const roll = random()
-
-        if (roll < 0.45) {
-          // Choosing what the picker already shows is no pick at all.
-          const shown = (await providerBox()).textContent ?? ''
-          const choices = names.filter(candidate => !shown.includes(candidate))
-          const name = choices[Math.floor(random() * choices.length)]
-          outcomes.push(random() < 0.6)
-          picked += 1
-          refused += outcomes.at(-1) ? 0 : 1
-          await pick(new RegExp(`^${name}`))
-        } else if (roll < 0.75) {
-          language = ['en', 'fr', 'de', 'ja'][Math.floor(random() * 4)]
-          await typeLanguage(language)
-        } else if (settled < outcomes.length) {
-          await settle()
-        }
-
-        await pause(Math.floor(random() * 700))
+        await STEPS.find(([upTo]) => roll < upTo)![1](model)
+        await pause(Math.floor(random() * 600))
       }
 
-      while (settled < outcomes.length) {
-        await settle()
+      while (settled < model.outcomes.length) {
+        await settleNext(model.outcomes[settled])
       }
 
       await quiesce()
 
-      expect({ run, provider: disk.stt.provider }).toEqual({ run, provider: expected })
-      expect({ run, language: disk.stt.language }).toEqual({ run, language })
-      expect({ run, sent: sentProvider() }).toEqual({ run, sent: false })
+      expect({ run, provider: disk.stt.provider ?? null }).toEqual({ run, provider: lastAccepted(model) })
+      expect({ run, language: disk.stt.language }).toEqual({ run, language: model.language })
       await expectPageShowsDisk()
       unmount()
     }
 
-    // The interleavings exercised both outcomes.
-    expect(picked).toBeGreaterThan(8)
-    expect(refused).toBeGreaterThan(1)
-  }, 120_000)
+    // The interleavings exercised every kind of step.
+    expect(ran.picks).toBeGreaterThan(8)
+    expect(ran.refused).toBeGreaterThan(1)
+    expect(ran.imports).toBeGreaterThan(3)
+    expect(ran.rereads).toBeGreaterThan(1)
+    expect(ran.stale).toBeGreaterThan(0)
+  }, 180_000)
 })

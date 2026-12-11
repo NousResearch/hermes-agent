@@ -255,4 +255,95 @@ describe('startClientWakeCapture (issue #119089)', () => {
     expect(onError).not.toHaveBeenCalled()
     expect(handle.active).toBe(true)
   })
+
+  // One 80 ms 16 kHz frame per callback, its level naming its index: the backend's PCM says which
+  // frames arrived and in what order.
+  const frameAt16k = (value: number) => new Float32Array(1280).fill(value)
+  const markerOf = (i: number) => (i + 1) / 2000
+
+  const fedFrames = (calls: unknown[][]): number[] =>
+    calls.flatMap(call => {
+      const pcm = Buffer.from((call[1] as { pcm: string }).pcm, 'base64')
+      const frames: number[] = []
+
+      for (let off = 0; off < pcm.length; off += 1280 * 2) {
+        frames.push(Math.round((pcm.readInt16LE(off) / 0x7fff) * 2000) - 1)
+      }
+
+      return frames
+    })
+
+  it('sends the quiet frames around and inside a phrase so the detector sees one continuous timeline (#148101)', async () => {
+    const request = vi.fn(async () => ({ fed: true }))
+    const handle = await start({ request })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    // "hey" · a 400 ms pause on a noise-suppressed floor (~-90 dBFS, plus exact zeros) · "hermes".
+    const timeline = [TONE, TONE, 0.00003, 0, 0.00003, 0, 0.00003, TONE, TONE, TONE]
+
+    for (const level of timeline) {
+      processor().emit(frameAt16k(level))
+      await flush()
+    }
+
+    await flush()
+    const fedSamples = request.mock.calls.reduce(
+      (n, call) => n + Buffer.from((call as unknown as [string, { pcm: string }])[1].pcm, 'base64').length / 2,
+      0
+    )
+
+    expect(fedSamples).toBe(timeline.length * 1280)
+    expect(handle.active).toBe(true)
+  })
+
+  it('keeps every frame, in order, when each wake.feed round trip is slower than real time (#147250)', async () => {
+    vi.useFakeTimers()
+    const request = vi.fn(
+      () => new Promise<{ fed: boolean }>(resolve => setTimeout(() => resolve({ fed: true }), 1000))
+    )
+
+    // The stall watchdog is not under test: the audio graph goes quiet once the phrase is over.
+    const handle = await start({ request, stallTimeoutMs: 60_000 })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    // 4 s of speech at 80 ms/frame against a 1 s round trip.
+    const frames = 50
+
+    for (let i = 0; i < frames; i++) {
+      processor().emit(frameAt16k(markerOf(i)))
+      await vi.advanceTimersByTimeAsync(80)
+    }
+
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(fedFrames(request.mock.calls)).toEqual(Array.from({ length: frames }, (_, i) => i))
+    expect(handle.active).toBe(true)
+  })
+
+  it('bounds unsent audio by time and drops the oldest, keeping the newest contiguous', async () => {
+    vi.useFakeTimers()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+    // A stuck backend: everything past the one in-flight feed waits in the backlog.
+    const answers: (() => void)[] = []
+    const request = vi.fn(() => new Promise<{ fed: boolean }>(resolve => answers.push(() => resolve({ fed: true }))))
+    const handle = await start({ request, maxInFlight: 1, maxBacklogMs: 2000 })
+    handles.push(handle)
+    instances[0].sampleRate = 16_000
+
+    for (let i = 0; i < 60; i++) {
+      processor().emit(frameAt16k(markerOf(i)))
+      await vi.advanceTimersByTimeAsync(80)
+    }
+
+    // Frame 0 went out on the idle socket. Once it answers, the 2 s (25 frames) of newest audio
+    // goes out as one run; frames 1–34 were dropped while the backend was stuck.
+    answers[0]?.()
+    await vi.advanceTimersByTimeAsync(10)
+
+    expect(fedFrames(request.mock.calls)).toEqual([0, ...Array.from({ length: 25 }, (_, i) => 35 + i)])
+    expect(warn).toHaveBeenCalledTimes(1)
+    warn.mockRestore()
+  })
 })

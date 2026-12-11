@@ -24,6 +24,13 @@ const SILENCE_PEAK = 0
 const DEFAULT_SILENCE_FRAMES = 100
 const DEFAULT_STALL_TIMEOUT_MS = 3000
 const DEFAULT_MAX_FEED_FAILURES = 5
+/** The backend's wake.feed body cap (speech/wake_word: 2 s of 16 kHz int16 mono). */
+const MAX_FEED_BYTES = 64_000
+/** Frames a feed waits to gather while others are in flight: 4 × 80 ms ≈ 3 RPCs/s steady-state. */
+const MIN_FRAMES_PER_FEED = 4
+const DEFAULT_MAX_IN_FLIGHT = 3
+/** Unsent audio kept while the backend lags; older audio is dropped past it. */
+const DEFAULT_MAX_BACKLOG_MS = 6000
 
 export type WakeFeedRequester = (method: string, params?: Record<string, unknown>) => Promise<unknown>
 
@@ -43,6 +50,10 @@ export interface ClientWakeCaptureOptions {
   stallTimeoutMs?: number
   /** Consecutive rejected/failed wake.feed calls before escalating. */
   maxConsecutiveFeedFailures?: number
+  /** wake.feed calls allowed on the socket at once. */
+  maxInFlight?: number
+  /** ms of unsent audio buffered while the backend lags before the oldest is dropped. */
+  maxBacklogMs?: number
 }
 
 export interface ClientWakeCaptureHandle {
@@ -133,6 +144,8 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
   const silenceFramesThreshold = Math.max(1, Math.trunc(options.silenceFramesThreshold ?? DEFAULT_SILENCE_FRAMES))
   const stallTimeoutMs = Math.max(250, options.stallTimeoutMs ?? DEFAULT_STALL_TIMEOUT_MS)
   const maxFeedFailures = Math.max(1, Math.trunc(options.maxConsecutiveFeedFailures ?? DEFAULT_MAX_FEED_FAILURES))
+  const maxInFlight = Math.max(1, Math.trunc(options.maxInFlight ?? DEFAULT_MAX_IN_FLIGHT))
+  const maxBacklogMs = Math.max(500, options.maxBacklogMs ?? DEFAULT_MAX_BACKLOG_MS)
 
   const context = new AudioContextCtor()
   const source = context.createMediaStreamSource(stream)
@@ -213,16 +226,17 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     }
   }
 
-  // Bounded ordered queue of 16 kHz frames. We never drop the frame that is
-  // currently being sent; under remote latency we drop the oldest queued
-  // frames so the detector still sees contiguous recent PCM rather than gaps
-  // from fire-and-forget discard-while-inflight.
-  const MAX_QUEUED_FRAMES = 24 // ~1.9s at 80 ms/frame
-  // Coalesce queued frames into one wake.feed call (backend splits them back
-  // into engine frames). 4 × 80 ms ≈ 3 RPCs/s steady-state instead of 12.5.
-  const MAX_FRAMES_PER_FEED = 4
+  const frameMs = (frameLength / TARGET_RATE) * 1000
+  // wake.feed refuses a body over 64 000 bytes (2 s of int16 16 kHz), so one batch stays under it.
+  const maxFramesPerFeed = Math.max(1, Math.floor(MAX_FEED_BYTES / (frameLength * 2)))
+  const maxBacklogFrames = Math.max(maxFramesPerFeed, Math.ceil(maxBacklogMs / frameMs))
+  // Audio not yet sent, oldest first. Feeds are pipelined: up to maxInFlight ride the socket at
+  // once (the backend serves one connection's requests in arrival order, so PCM stays in order),
+  // and a backlog rides out in bigger batches. Awaiting each round trip before the next capped
+  // throughput at one batch per RTT, so a backend slower than real time lost audio mid-word.
   const queue: Float32Array[] = []
-  let draining = false
+  let inFlight = 0
+  let droppedFrames = 0
 
   const noteFeedResult = (accepted: boolean, reason: string | null) => {
     if (stopped || failed) {
@@ -251,45 +265,39 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
     }
   }
 
-  const drainQueue = async () => {
-    if (draining) {
-      return
-    }
-
-    draining = true
+  const sendBatch = async (batch: Float32Array[]) => {
+    inFlight += 1
 
     try {
-      while (!stopped && !failed && queue.length > 0) {
-        const batch = queue.splice(0, MAX_FRAMES_PER_FEED)
+      const merged = new Float32Array(batch.length * frameLength)
+      batch.forEach((frame, i) => merged.set(frame, i * frameLength))
 
-        if (batch.length === 0) {
-          break
-        }
+      const result = (await options.request('wake.feed', {
+        pcm: bytesToBase64(floatToInt16LE(merged)),
+        sample_rate: TARGET_RATE
+      })) as { fed?: boolean; reason?: string | null } | null | undefined
 
-        try {
-          const merged = new Float32Array(batch.length * frameLength)
-          batch.forEach((frame, i) => merged.set(frame, i * frameLength))
-          const pcm = floatToInt16LE(merged)
-
-          const result = (await options.request('wake.feed', {
-            pcm: bytesToBase64(pcm),
-            sample_rate: TARGET_RATE
-          })) as { fed?: boolean; reason?: string | null } | null | undefined
-
-          // Absent on older backends that predate the {fed} envelope — only an
-          // explicit fed:false counts as a refusal. Thrown RPC errors land below.
-          noteFeedResult(!result || result.fed !== false, result?.reason ?? null)
-        } catch {
-          // Keep draining later frames; one failed RPC should not freeze the ear.
-          noteFeedResult(false, null)
-        }
-      }
+      // Absent on older backends that predate the {fed} envelope — only an
+      // explicit fed:false counts as a refusal. Thrown RPC errors land below.
+      noteFeedResult(!result || result.fed !== false, result?.reason ?? null)
+    } catch {
+      // Keep feeding later frames; one failed RPC should not freeze the ear.
+      noteFeedResult(false, null)
     } finally {
-      draining = false
+      inFlight -= 1
+      pump()
+    }
+  }
 
-      if (!stopped && !failed && queue.length > 0) {
-        void drainQueue()
+  // Idle socket: send at once. Feeds already in flight: wait for a batch worth a round trip,
+  // so a fast local backend sees ~3 RPCs/s instead of one per 80 ms frame.
+  function pump() {
+    while (!stopped && !failed && inFlight < maxInFlight && queue.length > 0) {
+      if (inFlight > 0 && queue.length < MIN_FRAMES_PER_FEED) {
+        return
       }
+
+      void sendBatch(queue.splice(0, maxFramesPerFeed))
     }
   }
 
@@ -300,11 +308,20 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
     queue.push(frame)
 
-    while (queue.length > MAX_QUEUED_FRAMES) {
-      queue.shift()
+    // Bounded by audio time, not frame count: past maxBacklogMs of unsent audio the backend
+    // cannot catch up, so the oldest unsent audio goes and what remains stays one contiguous run.
+    if (queue.length > maxBacklogFrames) {
+      const drop = queue.length - maxBacklogFrames
+      queue.splice(0, drop)
+
+      if (droppedFrames === 0) {
+        console.warn(`[wake] backend is slower than real time: dropping unsent audio older than ${maxBacklogMs} ms`)
+      }
+
+      droppedFrames += drop
     }
 
-    void drainQueue()
+    pump()
   }
 
   processor.onaudioprocess = event => {
@@ -351,11 +368,13 @@ export async function startClientWakeCapture(options: ClientWakeCaptureOptions):
 
           return
         }
-
-        continue
+      } else {
+        silentFrames = 0
       }
 
-      silentFrames = 0
+      // Quiet frames are sent too: the detector scores a continuous ~1.5 s window, and the pauses
+      // around and inside a phrase are part of it. Dropping them spliced the loud fragments
+      // together and the phrase never scored (#148101).
       enqueueFrame(new Float32Array(frame))
     }
 

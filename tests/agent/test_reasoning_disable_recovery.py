@@ -245,3 +245,10 @@ def test_refused_listed_level_drops_reasoning_once():
     assert _wire_reasoning_config(agent) is None
     _recover(agent, _VLLM_TEMPLATE_400, retry, expect_retry=False)  # one drop per route visit
 
+
+def test_supported_list_needs_the_json_key_and_whole_level_tokens():
+    from agent.reasoning_effort import rejection_listed_efforts
+    assert rejection_listed_efforts("reasoning_effort values not supported: ['max', 'xhigh']") == ()  # the refused ones
+    assert rejection_listed_efforts('{"error": {"supported": ["chat", "low-latency"]}}') == ()
+    assert rejection_listed_efforts("supported levels: low-latency, high") == ("high",)
+    assert rejection_listed_efforts('{"error": {"message": "x", "supported": ["LOW", "high"]}}') == ("low", "high")

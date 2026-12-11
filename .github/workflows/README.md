@@ -235,7 +235,7 @@ of every suite that reads it.
 | OS-specific tests | `tests-os.yml` | `python` or `desktop_updater` or `windows_arm64` or `e2e` or `e2e_upgrade` | none of those |
 | ↳ macOS, Windows x64 | | always inside `tests-os.yml`; the real Windows hand-off tests only with `desktop_updater` | |
 | ↳ Windows arm64 | | `windows_arm64` lane (path-gated on PRs; always on for push, dispatch, and release) | PRs outside ARM64 paths |
-| ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey file | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
+| ↳ Windows install + update E2E: `Plan Windows install + update journeys`, then one job per journey (a file, or each module-fixture group of a file with several: `scripts/ci/windows_journeys.py`) | `windows-install-update-e2e.yml` | `e2e_upgrade` (release or dispatch) | PRs and pushes |
 | ↳ Windows E2E (real processes) | | `e2e` (release or dispatch) | PRs and pushes |
 | Python lints | `lint.yml` (one job) | `python` or `frontend`; the job itself skips a frontend-only push | neither |
 | ↳ Windows footguns + sibling guards, `ruff check --config ruff.toml .` (steps) | | `python` | frontend-only |

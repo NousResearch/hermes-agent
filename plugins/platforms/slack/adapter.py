@@ -1121,6 +1121,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         # Socket Mode self-healing state for silently dropped websockets; the monotonic
         # start time is the grace window for the first ping/pong.
         self._app_token: Optional[str] = None
+        # Bot tokens preserved from connect() so _restart_socket_mode can
+        # rebuild the AsyncApp and per-workspace clients without an auth_test
+        # round-trip (see #85574: zombie aiohttp session self-heal).
+        self._bot_tokens: list[str] = []
+        self._team_tokens: dict[str, str] = {}  # team_id → token
+        # One-shot: empty token cache must not ERROR on every watchdog tick.
+        self._socket_rebuild_skipped_no_tokens = False
         self._proxy_url: Optional[str] = None
         self._socket_watchdog_task: Optional[asyncio.Task] = None
         self._socket_reconnect_lock = asyncio.Lock()
@@ -1144,6 +1151,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
                 if inspect.isawaitable(result):
                     await result
                 break
+
 
     @staticmethod
     def _slack_timestamp_sort_key(ts: Any) -> tuple[int, int, str]:
@@ -1300,18 +1308,87 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         return (time.time() - last) > (ping_interval * self._socket_ping_stale_factor)
 
     async def _restart_socket_mode(self, reason: str) -> None:
-        """Reconnect Socket Mode without rebuilding adapter state."""
+        """Reconnect Socket Mode, rebuilding the AsyncApp and its clients.
+
+        When the watchdog detects a wedged/zombie session (ping/pong stale,
+        transport disconnected, or the socket task dying with a closed aiohttp
+        session), the underlying aiohttp ``ClientSession`` inside the
+        ``AsyncApp``'s ``AsyncWebClient`` may be permanently closed.  Simply
+        stopping and restarting the Socket Mode handler reuses the same dead
+        client, so every reconnect attempt fails identically with
+        ``RuntimeError("Session is closed")`` (see #85574: 15,948 failed
+        attempts over 29.5 hours).  New clients are constructed first; the
+        old handler and sessions are torn down only after that succeeds, so a
+        construct failure cannot leave ``_app is None`` and disable every
+        later watchdog retry.
+        """
         if not self._running:
             return
         async with self._socket_reconnect_lock:
             if not self._running or not self._app or not self._app_token:
                 return
+
+            if not self._bot_tokens:
+                if not self._socket_rebuild_skipped_no_tokens:
+                    logger.warning(
+                        "[Slack] Cannot rebuild Socket Mode app: no bot tokens "
+                        "stored; skipping until connect() succeeds"
+                    )
+                    self._socket_rebuild_skipped_no_tokens = True
+                return
+
             logger.warning("[Slack] Socket Mode unhealthy (%s); reconnecting", reason)
-            await self._stop_socket_mode_handler()
+
             try:
+                # Build replacements before touching the live app so a
+                # construct failure keeps the current ``_app`` reference.
+                # The old aiohttp session may already be dead; keeping the
+                # object is what lets the next watchdog tick retry.
+                primary_token = self._bot_tokens[0]
+                primary_client = self._new_web_client(primary_token, self._proxy_url)
+                new_app = AsyncApp(
+                    name="hermes-slack",
+                    token=primary_token,
+                    client=primary_client,
+                    before_authorize=_slack_per_request_proxy_middleware(self._proxy_url),
+                )
+                _apply_slack_proxy(new_app.client, self._proxy_url)
+
+                # Reuse the team_id → token mapping from ``connect()`` so no
+                # extra auth_test round-trip is needed.
+                new_team_clients: dict[str, Any] = {}
+                for team_id, token in self._team_tokens.items():
+                    client = self._new_web_client(token, self._proxy_url)
+                    new_team_clients[team_id] = client
+            except Exception as exc:  # pragma: no cover - defensive logging
+                logger.error(
+                    "[Slack] Socket Mode rebuild failed; keeping current app: %s",
+                    exc,
+                    exc_info=True,
+                )
+                return
+
+            if len(self._team_tokens) != len(self._bot_tokens):
+                logger.debug(
+                    "[Slack] Socket Mode rebuild using %d/%d workspace tokens "
+                    "(tokens that failed auth_test in connect() are omitted)",
+                    len(self._team_tokens),
+                    len(self._bot_tokens),
+                )
+
+            await self._stop_socket_mode_handler()
+            await self._close_workspace_clients()
+            self._app = new_app
+            self._team_clients = new_team_clients
+            try:
+                self._register_bolt_handlers()
                 self._start_socket_mode_handler()
             except Exception as exc:  # pragma: no cover - defensive logging
-                logger.error("[Slack] Socket Mode reconnect failed: %s", exc, exc_info=True)
+                logger.error(
+                    "[Slack] Socket Mode reconnect failed after rebuild: %s",
+                    exc,
+                    exc_info=True,
+                )
 
     async def _socket_watchdog_loop(self) -> None:
         """Monitor Socket Mode and reconnect if the task/transport dies.
@@ -1711,6 +1788,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         self._team_clients[team_id] = client
         self._team_bot_user_ids[team_id] = bot_user_id
         self._team_bot_names[team_id] = bot_name
+        self._team_tokens[team_id] = token  # for _restart_socket_mode rebuild (#85574)
         if self._bot_user_id is None:
             self._bot_user_id = bot_user_id
         if self._bot_display_name is None:
@@ -1759,6 +1837,11 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             # Reset so a reconnect with dropped/rotated tokens carries no stale identities.
             self._bot_user_id = self._bot_display_name = None
             self._team_clients, self._team_bot_user_ids, self._team_bot_names = {}, {}, {}
+            # Preserve bot tokens so _restart_socket_mode can rebuild the AsyncApp
+            # and per-workspace clients without an auth_test round-trip (#85574).
+            self._bot_tokens = list(bot_tokens)
+            self._team_tokens = {}
+            self._socket_rebuild_skipped_no_tokens = False
             self._app = AsyncApp(name="hermes-slack",
                 token=bot_tokens[0], client=self._new_web_client(bot_tokens[0], proxy_url),
                 before_authorize=_slack_per_request_proxy_middleware(proxy_url))
@@ -1860,6 +1943,7 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
         await self._stop_socket_mode_handler()
         await self._close_workspace_clients()
         self._app = self._app_token = self._proxy_url = self._bot_user_id = None
+        self._bot_tokens, self._team_tokens = [], {}
         self._team_clients, self._team_bot_user_ids = {}, {}
         self._channel_team, self._dm_conversation_cache = {}, {}
         self._release_platform_lock()

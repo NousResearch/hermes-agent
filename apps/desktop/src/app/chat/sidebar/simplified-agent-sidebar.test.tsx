@@ -1324,6 +1324,11 @@ describe('Portal sidebar', () => {
 
   it('holds disclosures open during a search without recording a fold', async () => {
     vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({ results: [] })
+    // A second machine keeps the device disclosure on screen beside the agent's own.
+    $fleetRoster.set({
+      agents: [{ connectionId: 'alpha', connectionKind: 'ssh', connectionLabel: 'Alpha', handle: 'default-alpha', profile: 'default' }],
+      sources: [{ connectionId: 'alpha', kind: 'ssh', label: 'Alpha', reachable: true }]
+    } as never)
     mount()
     searchFor('Pinned')
 
@@ -1915,8 +1920,14 @@ describe('Portal sidebar', () => {
   })
 
   it('HADESK-439: clicking an untagged pin re-expands a collapsed local device heading under canonical key', () => {
+    // A second machine keeps the local device heading in the list, so the pin's reveal has one to open.
+    $fleetRoster.set({
+      agents: [{ connectionId: 'alpha', connectionKind: 'ssh', connectionLabel: 'Alpha', handle: 'default-alpha', profile: 'default' }],
+      sources: [{ connectionId: 'alpha', kind: 'ssh', label: 'Alpha', reachable: true }]
+    } as never)
     const view = mount()
-    const heading = () => view.container.querySelector('[data-slot="gateway-group"]')
+    const heading = () =>
+      screen.getByRole('group', { name: 'Hermes host' }).closest('[data-slot="gateway-group"]') as HTMLElement
 
     // Collapse the local device heading (writes canonical ["gateway","local"]: false).
     fireEvent.click(screen.getAllByRole('button', { name: 'Collapse agents for Hermes host' })[0]!)

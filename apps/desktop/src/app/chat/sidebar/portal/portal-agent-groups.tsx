@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import {
   type Dispatch,
   type DragEvent,
+  Fragment,
   type PointerEvent,
   type ReactNode,
   type RefObject,
@@ -680,6 +681,12 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     .map(([key]) => key)
   const shownMachines = new Set(machineKeys)
 
+  // A lone machine's own heading is one click that reveals nothing a single-device setup does not
+  // already show: its agents sit directly under the Agents section, and only a fleet earns device
+  // rows. Offers count every machine the sidebar lists (saved or unreachable ones included), so a
+  // search or filter hiding a second machine never flattens a multi-device list.
+  const singleDevice = props.newAgent.length === 1
+
   const moveMachine = (machineKey: string, delta: -1 | 1) => {
     const next = moveMachineOrder(machineKeys, machineKey, delta)
 
@@ -788,6 +795,31 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     })
   }
 
+  const renderMachineContent = (
+    connectionId: null | string,
+    machineKey: string,
+    group: SimplifiedAgent[],
+    total: number,
+    deviceOpen: boolean
+  ) => (
+    <div className="portal-machine-agents">
+      {group.length > 0 ? (
+        renderMachineAgents(connectionId, machineKey, group, deviceOpen)
+      ) : (
+        <div className="portal-machine-empty" data-slot="gateway-empty">
+          <p className="portal-sidebar-empty">
+            {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}
+          </p>
+          {props.filtering && total > 0 && (
+            <Button onClick={() => resetPortalSidebarFilters('click')} size="xs" type="button" variant="ghost">
+              {t.sidebar.filter.resetToDefaults}
+            </Button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+
   return (
     <>
       <FadeScroll className="portal-section-scroll" maxHeight="none" ref={props.scrollRef}>
@@ -796,6 +828,16 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           // Hidden agents below the list (or clearing search) is the way back.
           if (!shownMachines.has(machineKey)) {
             return null
+          }
+
+          // One device: its agents ARE the list, so no device row stands between them and the
+          // section heading. The wrapper stays a plain flex column so cards keep the same inset.
+          if (singleDevice) {
+            return (
+              <Fragment key={JSON.stringify(['gateway', machineKey])}>
+                {renderMachineContent(connectionId, machineKey, group, total, true)}
+              </Fragment>
+            )
           }
 
           const gatewayId = JSON.stringify(['gateway', machineKey])
@@ -934,29 +976,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
                 open={open}
                 ownerSelector=".portal-machine-row"
               >
-                {() => (
-                  <div className="portal-machine-agents">
-                    {group.length > 0 ? (
-                      renderMachineAgents(connectionId, machineKey, group, open)
-                    ) : (
-                      <div className="portal-machine-empty" data-slot="gateway-empty">
-                        <p className="portal-sidebar-empty">
-                          {props.filtering && total > 0 ? t.sidebar.noFilterMatches : t.profiles.noProfiles}
-                        </p>
-                        {props.filtering && total > 0 && (
-                          <Button
-                            onClick={() => resetPortalSidebarFilters('click')}
-                            size="xs"
-                            type="button"
-                            variant="ghost"
-                          >
-                            {t.sidebar.filter.resetToDefaults}
-                          </Button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
+                {() => renderMachineContent(connectionId, machineKey, group, total, open)}
               </PortalDisclosure>
             </div>
           )

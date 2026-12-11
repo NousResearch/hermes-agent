@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type * as PluginSdk from '@hermes/plugin-sdk'
-import { act, cleanup, fireEvent, render } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
@@ -89,7 +89,7 @@ beforeEach(() => {
   $fleetRoster.set({
     agents: [],
     fetchedAt: Date.now(),
-    sources: [{ connectionId: 'studio', reachable: true }]
+    sources: [{ connectionId: 'studio', reachable: true }, { connectionId: 'lab', reachable: true }]
   } as never)
   fake.calls.length = 0
   fake.install()
@@ -113,8 +113,17 @@ it('HADESK-591: a caret toggle and a quick open-close-open keep the disclosure m
     label: 'default',
     profile: 'default'
   }
-  const view = render(<StatefulGroups many={[studioAgent]} />)
-  const group = view.container.querySelector<HTMLElement>('[data-slot="gateway-group"]')!
+  const labAgent: SimplifiedAgent = {
+    connectionId: 'lab',
+    gateway: 'Lab box',
+    id: JSON.stringify(['lab', 'ops']),
+    label: 'ops',
+    profile: 'ops'
+  }
+  const view = render(<StatefulGroups many={[studioAgent, labAgent]} />)
+  const group = screen
+    .getByRole('group', { name: 'Studio' })
+    .closest<HTMLElement>('[data-slot="gateway-group"]')!
   const heading = group.querySelector<HTMLElement>('[data-slot="gateway-heading"]')!
   const caret = () => group.querySelector<HTMLButtonElement>('.portal-device-caret')!
   const clip = () => group.querySelector<HTMLElement>('.portal-machine-agents-clip')

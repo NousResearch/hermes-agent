@@ -342,7 +342,7 @@ it('HADESK-625: an alias listed before its canonical connection is not duplicate
     version: 1
   } as never)
 
-  mount([agent('canonical', 'default', 'Canonical box')])
+  mount([agent('canonical', 'default', 'Canonical box'), agent('lab', 'ops', 'Lab box')])
 
   expect(screen.getByRole('group', { name: 'Canonical box' })).toBeTruthy()
   expect(screen.queryByRole('group', { name: 'Alias box' })).toBeNull()
@@ -638,7 +638,7 @@ it('passes over an agent the machine lists but does not serve', () => {
 it('reads this window’s own machine from its profile list where there is no roster', () => {
   $fleetRoster.set(null)
   profile.$profiles.set([{ name: 'default' }] as never)
-  mount([agent('studio', 'default', 'Studio')])
+  mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
 
   fireEvent.click(newAgentOn('Studio'))
 
@@ -1182,6 +1182,37 @@ it('keeps Move up, Move down, and drag-drop inside the pinned or unpinned run', 
   expect(screen.queryByRole('menuitem', { name: en.sidebar.gatewayGroups.moveDown })).toBeNull()
 })
 
+it('flattens a lone device: its agents sit at the top level with no device row to click', () => {
+  // One machine, no roster names another: the device heading would be a click that reveals nothing.
+  $fleetRoster.set(null)
+  $connectionsRegistry.set(null)
+  profile.$profiles.set([{ name: 'default' }] as never)
+
+  const vault = agent('studio', 'default', 'This device')
+  const view = mount([vault])
+
+  expect(view.container.querySelector('[data-slot="gateway-group"]')).toBeNull()
+  expect(view.container.querySelector('[data-slot="gateway-heading"]')).toBeNull()
+  expect(screen.queryByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('This device') })).toBeNull()
+  // The agent card is the list: its own disclosure is the first fold, not a machine above it.
+  expect(view.container.querySelectorAll('[data-slot="agent-group"]')).toHaveLength(1)
+  expect(screen.getByRole('group', { name: 'default · This device' })).toBeTruthy()
+})
+
+it('keeps device rows when more than one machine is registered', () => {
+  $fleetRoster.set({
+    agents: [installed('studio', 'default'), installed('lab', 'ops')],
+    sources: [source('studio'), source('lab')]
+  } as never)
+
+  mount([agent('studio', 'default', 'Studio'), agent('lab', 'ops', 'Lab box')])
+
+  expect(screen.getByRole('group', { name: 'Studio' })).toBeTruthy()
+  expect(screen.getByRole('group', { name: 'Lab box' })).toBeTruthy()
+  expect(globalThis.document.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(2)
+  expect(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('Studio') }).length).toBeGreaterThan(0)
+})
+
 it('HADESK-436: reopening a machine keeps each agent open or closed and its selected chat intact', () => {
   const first = agent('studio', 'default', 'Studio')
   const second = agent('studio', 'ops', 'Studio')
@@ -1214,6 +1245,7 @@ it('HADESK-436: reopening a machine keeps each agent open or closed and its sele
 
 it('HADESK-439: merges null and local into one device heading and keeps DOM nodes mounted across null -> local', () => {
   // The hand-built rows below are the whole fleet: no saved machine may add a heading of its own.
+  // A second machine stands beside the local one so the heading (and its merge) stays on screen.
   $fleetRoster.set(null)
   const localRow = (connectionId: null | string, profile: string, label: string): SimplifiedAgent => ({
     connectionId,
@@ -1225,12 +1257,22 @@ it('HADESK-439: merges null and local into one device heading and keeps DOM node
   const nullDefault = localRow(null, 'default', 'Hermes')
   const localDefault = localRow('local', 'default', 'Hermes')
   const localOps = localRow('local', 'ops', 'Ops')
+  const remote: SimplifiedAgent = {
+    connectionId: 'lab',
+    gateway: 'Lab box',
+    id: JSON.stringify(['lab', 'ops']),
+    label: 'ops',
+    profile: 'ops'
+  }
 
   const onToggle = vi.fn()
-  const view = mount([nullDefault], {}, onToggle, '', new Map(), null)
-  const initialGroup = view.container.querySelector('[data-slot="gateway-group"]')
-  const initialCard = view.container.querySelector('[data-slot="agent-group"]')
-  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
+  const localGroup = () =>
+    screen.getByRole('group', { name: 'This device' }).closest('[data-slot="gateway-group"]') as HTMLElement
+  const localCards = () => [...localGroup().querySelectorAll('[data-slot="agent-group"]')]
+  const view = mount([nullDefault, remote], {}, onToggle, '', new Map(), null)
+  const initialGroup = localGroup()
+  const initialCard = localCards()[0]
+  expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(2)
 
   fireEvent.click(screen.getAllByRole('button', { name: en.shell.gatewayMenu.collapseAgentsFor('This device') })[0]!)
   expect(onToggle).toHaveBeenCalledWith(JSON.stringify(['gateway', 'local']), true)
@@ -1263,17 +1305,17 @@ it('HADESK-439: merges null and local into one device heading and keeps DOM node
   ]
 
   for (const step of transitions) {
-    view.rerender(groupsTree(step.agents, step.expanded ?? {}, () => {}, '', new Map(), step.owner))
-    expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(1)
-    expect(view.container.querySelector('[data-slot="gateway-group"]')).toBe(initialGroup)
-    expect(view.container.querySelector('[data-slot="gateway-group"]')?.getAttribute('data-open')).toBe(
-      step.expectedOpen
+    view.rerender(
+      groupsTree([...step.agents, remote], step.expanded ?? {}, () => {}, '', new Map(), step.owner)
     )
+    expect(view.container.querySelectorAll('[data-slot="gateway-heading"]')).toHaveLength(2)
+    expect(localGroup()).toBe(initialGroup)
+    expect(localGroup().getAttribute('data-open')).toBe(step.expectedOpen)
     if (step.expectedOpen === 'true') {
-      expect(view.container.querySelectorAll('[data-slot="agent-group"]')).toHaveLength(step.expectedAgents)
+      expect(localCards()).toHaveLength(step.expectedAgents)
     }
     if (step.checkInitialCard) {
-      expect(view.container.querySelector('[data-slot="agent-group"]')).toBe(initialCard)
+      expect(localCards()[0]).toBe(initialCard)
     }
   }
 })

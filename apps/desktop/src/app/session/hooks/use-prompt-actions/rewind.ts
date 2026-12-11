@@ -156,8 +156,8 @@ export function durableRowIdsForRebind(messages: readonly ChatMessage[]): number
 }
 
 /**
- * Renderer-synthetic message ids (`${timestamp}-${index}-${role}` from
- * chat-messages/hydration.ts, plus older `user-…` / `assistant-…` shapes). Gateway
+ * Renderer-synthetic message ids (`history-synthetic-…` or the positional
+ * fallback from hydration, plus live `user-…` / `assistant-…` shapes). Gateway
  * history never carries them — only durable `row_id` / platform message_id.
  */
 export function isSyntheticRendererId(messageId: string | undefined): boolean {
@@ -166,7 +166,7 @@ export function isSyntheticRendererId(messageId: string | undefined): boolean {
     (messageId.startsWith('user-') ||
       messageId.startsWith('assistant-') ||
       messageId.includes('-synthetic-') ||
-      /^\d+-\d+-(user|assistant|tools)\b/.test(messageId))
+      /^\d+(?:\.\d+)?-\d+-(user|assistant|system|tools|failed-turn-error)\b/.test(messageId))
   )
 }
 

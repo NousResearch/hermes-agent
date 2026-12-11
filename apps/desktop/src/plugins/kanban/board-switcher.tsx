@@ -49,6 +49,7 @@ import {
   fetchAgentProjects,
   fetchBoards,
   pluginOs,
+  projectFields,
   projectsKey,
   setBoardPinned,
   updateBoard,
@@ -89,9 +90,9 @@ function boardChoice(board: BoardMeta, projects: readonly KanbanAgentProject[]):
     return NO_CHOICE
   }
 
-  const profile = board.project_profile || projects.find(project => project.id === board.project_id)?.profile
+  const profile = board.project_profile ?? projects.find(project => project.id === board.project_id)?.profile
 
-  return profile ? { id: board.project_id, profile } : NO_CHOICE
+  return profile === undefined ? NO_CHOICE : { id: board.project_id, profile }
 }
 /** Mirrors `kanban_db.DEFAULT_BOARD` — the board that always exists. */
 const DEFAULT_BOARD = 'default'
@@ -131,7 +132,8 @@ function ProjectPicker({ onChange, value }: { onChange: (choice: BoardProjectCho
           <SelectItem value={NO_PROJECT}>{k.noProject}</SelectItem>
           {byAgent(projects).map(([profile, items]) => (
             <SelectGroup key={profile}>
-              <SelectLabel>{defaultAgentDisplayName(profile)}</SelectLabel>
+              {/* '' = an older gateway's untagged list: the requesting agent's, no heading. */}
+              {profile && <SelectLabel>{defaultAgentDisplayName(profile)}</SelectLabel>}
               {items.map(project => (
                 <SelectItem key={choiceValue(project)} value={choiceValue(project)}>
                   {project.name}
@@ -316,20 +318,26 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
   const k = useKanban()
   const projects = useAgentProjects()
   const [project, setProject] = useState<BoardProjectChoice>(NO_CHOICE)
+  // Set once the user picks: a later project-list refresh must not overwrite their choice.
+  const [edited, setEdited] = useState(false)
   // Null while closed — see RenameBoardDialog on why this can't live inside
   // the mutation callback.
   const slug = board?.slug ?? ''
 
   useEffect(() => {
-    if (board) {
+    setEdited(false)
+  }, [board])
+
+  useEffect(() => {
+    if (board && !edited) {
       setProject(boardChoice(board, projects))
     }
-  }, [board, projects])
+  }, [board, edited, projects])
 
   // The name lives in the rename dialog; '' clears the scope, which also
   // drops the mirrored default_workdir on the backend.
   const save = useBoardWrite(
-    () => updateBoard(slug, { project_id: project.id, ...(project.id ? { project_profile: project.profile } : {}) }),
+    () => updateBoard(slug, projectFields(project)),
     onClose
   )
 
@@ -347,7 +355,13 @@ function BoardSettingsDialog({ board, onClose }: { board: BoardMeta | null; onCl
           {k.projectOwnerMissing(board.project_profile)}
         </p>
       )}
-      <ProjectPicker onChange={setProject} value={project} />
+      <ProjectPicker
+        onChange={choice => {
+          setEdited(true)
+          setProject(choice)
+        }}
+        value={project}
+      />
     </BoardDialog>
   )
 }

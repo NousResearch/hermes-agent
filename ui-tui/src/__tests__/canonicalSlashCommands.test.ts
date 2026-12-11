@@ -23,7 +23,11 @@ function harness(rewindRefusal?: Error) {
       'process.stop': () => ({ killed: 0 }),
       'reload.mcp': () =>
         params.answer
-          ? { message: 'MCP servers reconciled (no server changes)', status: 'reloaded' }
+          ? {
+              message: 'MCP servers reconciled (no server changes)',
+              status: 'reloaded',
+              ...(params.answer === 'always' ? { opted_out: true } : {})
+            }
           : { message: 'Reloading MCP refreshes every chat of this profile.', status: 'confirm_required' },
       'slash.exec:voice': () => {
         voiceMode = params.command === 'voice on' ? 'voice_only' : params.command === 'voice off' ? 'off' : voiceMode
@@ -337,7 +341,9 @@ it('/stop is session-scoped; /reload mcp runs the owner\'s session-scoped reload
 
   expect(notices.some(line => /not available/.test(line))).toBe(false)
   expect(notices).toContain('Reloading MCP refreshes every chat of this profile.')
-  expect(notices).toContain('MCP servers reconciled (no server changes)')
+  // `always` keeps the owner's message (what did not apply) and notes the saved opt-out beside it.
+  expect(notices.filter(line => line === 'MCP servers reconciled (no server changes)')).toHaveLength(2)
+  expect(notices).toContain('MCP servers reloaded · future /reload mcp will run without confirmation')
 })
 
 it('/reasoning --global is the owner\'s /reasoning handler behind config.set; /skin reads still work', async () => {

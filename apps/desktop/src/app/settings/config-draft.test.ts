@@ -17,7 +17,7 @@ const draft = (baseline: Record<string, unknown>, removals: ConfigSettingsDraft[
   version: 2,
   savedVersion: 0,
   removals,
-  backendWrites: [],
+  backendPicks: [],
   queue: Promise.resolve()
 })
 

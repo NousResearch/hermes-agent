@@ -15,7 +15,7 @@ description: >-
   so it stays on the compositor.
 maintainer: shengqiqwq-spec
 tier: community
-category: appearance
+category: desktop
 requires_hermes: ">=0.23.0"
 version: "1.0.0"
 docs_url: https://github.com/shengqiqwq-spec/hermes-aura-plugins/blob/e624fb4547357aa92e8a1a9cff3a0773f772e179/computer-use-aura/README.md

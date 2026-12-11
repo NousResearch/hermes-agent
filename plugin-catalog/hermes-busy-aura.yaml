@@ -17,7 +17,7 @@ description: >-
   background-position only; the colour ramp is a registered @property colour.
 maintainer: shengqiqwq-spec
 tier: community
-category: appearance
+category: desktop
 requires_hermes: ">=0.23.0"
 version: "1.1.0"
 docs_url: https://github.com/shengqiqwq-spec/hermes-aura-plugins/blob/224436ac85ea32d7a5fd6edc4d753b0b0ade9695/hermes-busy-aura/README.md

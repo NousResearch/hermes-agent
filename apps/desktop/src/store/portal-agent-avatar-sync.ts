@@ -491,5 +491,4 @@ export async function persistPortalAgentAppearance(
       throw error
     }
   }
-
 }

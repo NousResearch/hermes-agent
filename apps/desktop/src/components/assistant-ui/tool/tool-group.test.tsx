@@ -693,9 +693,7 @@ describe('live run summary motion cue', () => {
     await waitFor(() => expect(container.querySelector('[data-tool-summary]')).not.toBeNull())
     expect(container.querySelector('[data-tool-summary] .glyph-spinner')).not.toBeNull()
 
-    fireEvent.click(
-      container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement
-    )
+    fireEvent.click(container.querySelector('[data-tool-summary] button[aria-expanded]') as HTMLButtonElement)
 
     await waitFor(() => expect(container.querySelector('[data-tool-steps] [data-tool-row]')).not.toBeNull())
 

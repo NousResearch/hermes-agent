@@ -37,7 +37,11 @@ def _get_json(url: str) -> object:
     if hit and now - hit[0] < _CACHE_TTL_S:
         return hit[1]
     req = urllib.request.Request(url, headers={"User-Agent": "hermes-local-models"})
-    with urllib.request.urlopen(req, timeout=_TIMEOUT_S) as r:
+    # A fresh opener per call, not urlopen(): urlopen's process-wide opener keeps the proxy
+    # settings (env vars, macOS/Windows system proxy) from the first urlopen anywhere in the
+    # gateway, so a proxy that came up after the gateway started would never be used and HF
+    # search keeps failing with "Connection reset by peer" until the gateway restarts.
+    with urllib.request.build_opener().open(req, timeout=_TIMEOUT_S) as r:
         data = json.load(r)
     if len(_CACHE) >= _CACHE_MAX:
         _CACHE.pop(min(_CACHE, key=lambda k: _CACHE[k][0]))

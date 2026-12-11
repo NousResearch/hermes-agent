@@ -1,5 +1,4 @@
-"""Migration 0.23.2 -> 0.23.3. Not researched yet: no steps."""
-
 from hermes_upgrade.engine.api import Migration
+from hermes_upgrade.passes.registry import steps
 
-MIGRATION = Migration(source="0.23.2", target="0.23.3")
+MIGRATION = Migration('0.23.2', '0.23.3', steps=steps('0.23.3'), markers=(), notices=())

@@ -10,6 +10,34 @@ from hermes_upgrade.engine import versions
 from hermes_upgrade.engine.api import Marker, Step, UpgradeError
 
 
+def test_only_complete_steps() -> None:
+    from hermes_upgrade.passes import plan
+    from hermes_upgrade.passes.registry import coverage
+
+    reports = coverage()
+    assert tuple(reports) == RELEASES[1:]
+    for migration in migrations.MIGRATIONS:
+        report = reports[migration.target]
+        planned = plan.PLANS[migration.target]
+        assert tuple(step.id for step in migration.steps) == report.implemented_passes
+        assert set(report.implemented_passes + report.missing_passes) == set(planned)
+        assert set(report.implemented_slots + report.missing_slots) == {
+            slot for slots in planned.values() for slot in slots
+        }
+        for step in migration.steps:
+            assert set(planned[step.id]).isdisjoint(report.missing_slots)
+
+
+def test_complete(pytestconfig: pytest.Config) -> None:
+    from hermes_upgrade.passes.registry import coverage
+
+    if not pytestconfig.getoption('--complete'):
+        pytest.skip('use --complete for the release gate')
+    for target, report in coverage().items():
+        assert not report.missing_slots, (target, report.missing_slots)
+        assert not report.missing_passes, (target, report.missing_passes)
+
+
 def test_chain() -> None:
     assert versions.parse('v0.22.0') == (0, 22, 0)
     assert tuple(a for a, _ in versions.pairs()) == RELEASES[:-1]

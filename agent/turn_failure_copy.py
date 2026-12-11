@@ -70,6 +70,14 @@ AUTOMATION_INTERRUPTED_NOTICE = (
     "An automated delivery was interrupted and was not run again. Some "
     "actions may already have run; verify their effects."
 )
+# A person's turn lost across a gateway restart, failed closed by boot-time reconciliation
+# (gateway/session_boot_reconcile): its owner process no longer exists, so the fence
+# clears itself at the next start instead of pausing the session until a manual Discard.
+BOOT_RECONCILED_NOTICE = (
+    "This turn was interrupted by a gateway restart and was not completed. It was "
+    "closed automatically when the gateway started again. Some actions may already "
+    "have run; verify their effects before resending."
+)
 # Durable tail roles a failed turn leaves open: its accepted ``user`` row, or the ``tool`` row of a
 # call that ran before the failure. An ``assistant`` tail is already closed (a reply or a boundary).
 OPEN_TURN_TAIL_ROLES = frozenset({"user", "tool"})
@@ -94,6 +102,7 @@ def untyped_failed_turn_display_kind(role: Any, content: Any) -> Optional[str]:
     (exact notice text, so a real reply quoting it stays a reply); read-side only."""
     if role == "assistant" and isinstance(content, str) and content.strip() in (
         FAILED_TURN_NOTICE, PARTIAL_FAILED_TURN_NOTICE, AUTOMATION_INTERRUPTED_NOTICE,
+        BOOT_RECONCILED_NOTICE,
     ):
         return FAILED_TURN_DISPLAY_KIND
     return None

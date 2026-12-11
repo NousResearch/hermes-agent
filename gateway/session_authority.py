@@ -1917,6 +1917,13 @@ async def initialize_session_authority(runner, *, profile_id, instance_id, persi
     # A lost automation turn has nobody to resolve it: it settles interrupted before any FIFO runs.
     from gateway.session_unattended_unknown import settle_recovered_unattended
     await asyncio.to_thread(settle_recovered_unattended, persistence, epoch)
+    # The remaining unknown rows are a person's turns. Their owner process cannot exist in
+    # this process (the ownership lock admits one owner; the epoch just advanced), so boot
+    # reconciliation fails them closed and their queues proceed, unless the strict hold is
+    # configured. The flag resolves here, inside the profile's runtime scope.
+    from gateway.session_boot_reconcile import reconcile_unknown_at_boot, strict_unknown_hold
+    strict_hold = strict_unknown_hold()
+    await asyncio.to_thread(reconcile_unknown_at_boot, persistence, epoch, strict=strict_hold)
     await asyncio.to_thread(backfill_legacy_session_owners, persistence)
     await asyncio.to_thread(backfill_compression_created_sources, persistence)
     from gateway.session_local_recovery import release_handed_off_receipts

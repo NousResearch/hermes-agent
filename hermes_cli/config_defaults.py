@@ -2058,6 +2058,11 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # gateway that died between finalize and platform ACK redelivers on next boot (ambiguous cases carry a
         # "recovered reply — may be a duplicate" marker; at-least-once). Disable to lose in-flight final responses.
         "delivery_ledger": True,
+        # Boot-time reconciliation of fenced sessions: an 'unknown' admission whose owner
+        # process no longer exists fails closed (interrupted) at gateway start so its session
+        # queue proceeds. True restores the hold-for-manual-Discard behavior.
+        # Env HERMES_GATEWAY_STRICT_UNKNOWN_HOLD wins over this key.
+        "strict_unknown_hold": False,
         # Seconds the gateway waits for a single messaging platform to finish connecting during startup (and
         # on reconnect). Discord in particular can blow past the old fixed 30s when an account has many
         # slash commands to sync (#19776: 90-173 skills → ~28-31s sync). Raise this if your gateway hits

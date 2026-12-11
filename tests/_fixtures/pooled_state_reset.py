@@ -42,6 +42,13 @@ _UVICORN_NAMES = ("uvicorn", "uvicorn.error", "uvicorn.access", "uvicorn.asgi")
 _uvicorn_before_file: dict[str, tuple[list[logging.Handler], int, bool, bool]] = {}
 _INITIAL_CWD = os.getcwd()
 _SESSION_SSL_CONTEXT = ssl.SSLContext
+# Production modules that bind a ``hermes_cli.config`` function at import and that the setup
+# wizard tests patch at the source: (importer, name, source). A file that first imports the
+# importer under the patch leaves it holding the double after undo.
+_SOURCE_BOUND_REEXPORTS = (
+    ("hermes_cli.setup", "get_env_value", "hermes_cli.config"),
+    ("hermes_cli.gateway", "get_env_value", "hermes_cli.config"),
+)
 
 _LEAKED_ENV_VARS_TO_CLEAR = (
     "HERMES_CONFIG_BACKEND",
@@ -541,6 +548,19 @@ def _reset_speech_interrupt_latch() -> None:
         streaming._interrupted_at = None
 
 
+def _restore_source_bound_reexports() -> None:
+    """Re-bind each ``_SOURCE_BOUND_REEXPORTS`` importer to its source's function.
+
+    ``from hermes_cli.config import get_env_value`` binds whatever the source holds at the
+    importer's FIRST import. By the file boundary every monkeypatch is undone, so the source holds
+    the real function again; an importer first imported under the patch still holds the double.
+    """
+    for importer_name, name, source_name in _SOURCE_BOUND_REEXPORTS:
+        importer, source = sys.modules.get(importer_name), sys.modules.get(source_name)
+        if importer is not None and source is not None:
+            setattr(importer, name, getattr(source, name))
+
+
 def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> None:
     """Reset leaked process singletons after *item*'s fixtures have torn down."""
     is_e2e = "e2e" in item.path.parts
@@ -559,6 +579,7 @@ def reset_test_state_after_teardown(item: pytest.Item, nextitem: pytest.Item | N
         if metadata is not None:
             # A failed localhost probe in one file must not answer the next file's HTTP probe.
             metadata._endpoint_probe_path_cache.clear()
+        _restore_source_bound_reexports()
         _restore_uvicorn_logging()
         _reset_web_server()
         _reset_gateway_runner()

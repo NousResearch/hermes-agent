@@ -226,3 +226,25 @@ def test_cross_file_teardown_forgets_a_failed_endpoint_probe(monkeypatch):
     reset_test_state_after_teardown(types.SimpleNamespace(path=Path("tests/agent/test_a.py")),
                                     types.SimpleNamespace(path=Path("tests/agent/test_b.py")))
     assert model_metadata.detect_local_server_type(url) == "lm-studio"
+
+
+def test_cross_file_teardown_repoints_a_reexport_bound_to_a_test_double(monkeypatch):
+    """A file that first imported ``hermes_cli.setup`` while ``config.get_env_value`` was patched
+    leaves setup's re-export on the double after undo; the next file's setup reads env through it."""
+    from hermes_cli import config, gateway, setup
+
+    real = config.get_env_value
+    monkeypatch.setattr(config, "get_env_value", lambda key, default=None: "n")
+    # What ``from hermes_cli.config import get_env_value`` binds on a first import under the patch.
+    leaked = config.get_env_value
+    setup.get_env_value = gateway.get_env_value = leaked
+    try:
+        monkeypatch.undo()
+        here = types.SimpleNamespace(path=Path("tests/gateway/test_a.py"))
+        reset_test_state_after_teardown(here, here)
+        assert setup.get_env_value is leaked  # cross-file only: within a file it is the file's own
+
+        reset_test_state_after_teardown(here, types.SimpleNamespace(path=Path("tests/gateway/test_b.py")))
+        assert setup.get_env_value is real and gateway.get_env_value is real
+    finally:
+        setup.get_env_value = gateway.get_env_value = real

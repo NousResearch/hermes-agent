@@ -479,7 +479,8 @@ class GatewayVoiceMixin:
         # Also read at every messaging turn's start: a runner built without __init__ has no saved modes.
         voice_mode = (getattr(self, "_voice_mode", None) or {}).get(self._voice_key_for_source(source))
         is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
-        adapter = self._delivery_adapter_for(source)
+        # The runner's authz mixin provides it (every GatewayRunner composes both mixins).
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
         adapter_auto_tts = False
         adapter_auto_tts_mode = "all"
         with suppress(Exception):  # adapters without the probe read as False

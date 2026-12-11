@@ -27,6 +27,7 @@ import logging
 import urllib.error
 import urllib.request
 from typing import Any, Dict, Optional
+from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
 
 logger = logging.getLogger(__name__)
@@ -127,7 +128,6 @@ def _resolve_credentials(live: dict[str, Any]) -> tuple[str, str]:
 def live_instructions(live: Optional[dict[str, Any]] = None, voice: Optional[dict[str, Any]] = None) -> str:
     """The live persona plus the user's ``voice.instructions`` (every voice conversation) and
     ``voice.gpt_live.instructions`` (this mode only)."""
-    from agent.voice_turn_route import voice_instructions
     voice = voice if voice is not None else _voice_section()
     live = live if live is not None else _live_section(voice)
     extras = [voice_instructions(voice), str(live.get("instructions") or "").strip()]

@@ -253,7 +253,13 @@ class Migration:
     target: str                              # "0.22.2", the next release in the chain
     steps: tuple[Step, ...]                  # () for a NOP
     markers: tuple[Marker, ...] = ()         # evidence that data was written by target or later
+    notices: tuple[Notice, ...] = ()         # work only Hermes can do, reported even without a step
 ```
+
+A `Notice(id, scope, kind, message, applies)` reports owed work that no step is attached to (for
+example a plugin install the target release performs). The engine evaluates `applies` for every
+home in scope after the migration's steps and adds an owed entry when it is true. A notice never
+makes a migration needed and is not counted as a step.
 
 `StepContext` (one per step unit; `home` is the root home for `scope="root"`):
 
@@ -287,6 +293,15 @@ Rules for steps:
    release writes one; such a field is listed in the migration's research spec.
 4. **Scoped.** Touch only paths named in the migration's research spec.
 5. **No side channels.** No network, subprocess, environment mutation or writes outside the overlay.
+6. **Stopped means stale.** Preflight established that nothing is running (section 7), so a step
+   treats every lock, lease, claim and holder record in the data the way the target release treats
+   one whose holder is proven dead. It never waits for an expiry and never asks the OS about a pid.
+7. **Never guess.** When the target release's result for a row depends on something that is not in
+   the installation (which live session asks first, an environment variable, a plugin's answer),
+   the step converts every row whose result is determined, leaves the others untouched and reports
+   them with `ctx.owe`. The same holds for input the target release itself cannot finish (malformed
+   data it retries on every start): the step leaves the progress state the release would leave and
+   reports it. A step raises only when continuing would lose or corrupt data.
 
 `engine` builds step units (a `root` step is one unit, an `each-home` step one unit per home),
 skips units whose `needed` is false (they still count as completed), runs `apply`, then all `verify`
@@ -322,7 +337,9 @@ Refuse to run (exit 3) when:
   OS lock probes on Hermes's own lock files); `--assume-stopped` skips this one check;
 - a path under `--home` is a profile home rather than a root home;
 - free space is below the estimated stage size plus a margin;
-- this Python's SQLite lacks FTS5 or the trigram tokenizer and a migration in the run needs them;
+- this Python's SQLite lacks a capability a migration in the run needs: JSON functions, FTS5, the
+  trigram tokenizer, or `PRAGMA writable_schema` (used to retire a virtual table whose tokenizer
+  is gone);
 - the data is newer than 1.0.2, or shows no evidence of any supported release;
 - any home holds data older than the 0.20.0 level (for example a dormant profile whose `state.db`
   is below schema 25, or a config stamp below 33). The refusal names every such path. No migration

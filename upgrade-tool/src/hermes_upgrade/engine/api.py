@@ -186,6 +186,21 @@ class Step:
 
 
 @dataclass(frozen=True, slots=True)
+class Notice:
+    """Work of the target release that only Hermes itself can do, reported even when no step runs.
+
+    ``applies`` is read-only and sees the home as the migration's steps left it. A notice is not
+    work for the tool: it never makes a migration needed and is not counted as a step.
+    """
+
+    id: str
+    scope: Scope
+    kind: str
+    message: str
+    applies: Callable[[HomeView], bool]
+
+
+@dataclass(frozen=True, slots=True)
 class Migration:
     """The upgrade from one release to the very next one. ``steps`` is empty for a NOP."""
 
@@ -193,6 +208,7 @@ class Migration:
     target: str
     steps: tuple[Step, ...] = ()
     markers: tuple[Marker, ...] = ()
+    notices: tuple[Notice, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

@@ -43,7 +43,7 @@ import { PanelEmpty } from '../overlays/panel'
 
 import { advancedSearchEntries as advancedSearchEntriesForPage } from './advanced-search'
 import { AgentConfigFields } from './agent-config-fields'
-import { type ConfigSettingsDraft, ConfigSettingsDraftContext, saveDraftSnapshot } from './config-draft'
+import { type ConfigSettingsDraft, ConfigSettingsDraftContext, sameConfigValue, saveDraftSnapshot } from './config-draft'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -883,13 +883,20 @@ function ConfigSettingsInner({
       return write()
     }
 
+    const previous = getNested(pending.config, key)
+
     const run = pending.queue.then(async () => {
       await write()
       await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
       // A save whose snapshot was taken while this write was in flight is queued behind it.
-      pending.backendWrites.push({ path: key.split('.'), value, version: pending.version })
+      pending.backendWrites.push({ path: key.split('.'), previous, value, version: pending.version })
       pending.baseline = setNested(pending.baseline, key, value)
-      pending.config = setNested(pending.config, key, value)
+
+      // A choice the user made for this key while the write ran is newer: it stays in the draft.
+      if (sameConfigValue(getNested(pending.config, key), previous)) {
+        pending.config = setNested(pending.config, key, value)
+      }
+
       hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
       setConfig(pending.config)
     })

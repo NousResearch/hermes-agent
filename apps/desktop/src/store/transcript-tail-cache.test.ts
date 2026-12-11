@@ -8,7 +8,8 @@ import {
   dropTranscriptTail,
   dropTranscriptTailEverywhere,
   loadTranscriptTail,
-  saveTranscriptTail
+  saveTranscriptTail,
+  transcriptTailSavedAt
 } from './transcript-tail-cache'
 
 const msg = (id: string, chars = 10): ChatMessage =>
@@ -31,6 +32,22 @@ describe('transcript tail cache', () => {
     expect(loaded).toHaveLength(2)
     expect(loaded?.[0].id).toBe('1')
     expect(loadTranscriptTail('sess-other')).toBeNull()
+  })
+
+  it('reports when a scoped entry was saved, honouring a caller-given savedAt', () => {
+    saveTranscriptTail('sess-a', [msg('1')], { connectionId: 'box', profile: 'ops' }, 1234)
+
+    expect(transcriptTailSavedAt('sess-a', { connectionId: 'box', profile: 'ops' })).toBe(1234)
+    expect(transcriptTailSavedAt('sess-a', 'ops')).toBeNull()
+  })
+
+  it('probes freshness without evicting or repairing what the next paint reads', () => {
+    window.localStorage.setItem('hermes.transcript-tail.v2:sess-empty', JSON.stringify({ messages: [], savedAt: 99 }))
+    const before = { ...window.localStorage }
+
+    // An entry the paint would reject is not fresh: a warm must be allowed to replace it.
+    expect(transcriptTailSavedAt('sess-empty')).toBeNull()
+    expect({ ...window.localStorage }).toEqual(before)
   })
 
   it('persists only the bounded tail of a long transcript', () => {

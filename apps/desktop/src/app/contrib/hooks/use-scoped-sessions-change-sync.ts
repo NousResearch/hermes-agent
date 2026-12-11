@@ -1,6 +1,10 @@
 import { useEffect, useRef } from 'react'
 
 import { sidebarFetchProfile } from '@/app/session/hooks/bot-mode-fetch-scope'
+import {
+  prewarmRecentTailsAfter,
+  prewarmTranscriptTails
+} from '@/app/session/hooks/use-session-actions/transcript-tail-prewarm'
 import { normalizeChangeConnectionId } from '@/store/change-notice-keys'
 import { $sidebarShowArchived } from '@/store/layout'
 import {
@@ -135,7 +139,8 @@ function executeScopedSessionsChangeBatch(
   ctx: ScopedSessionsChangeSyncParams
 ): void {
   const runFullListRefresh = () => {
-    void ctx.refreshSessions()
+    // The notice named no rows, so warm the most recent once the list is current.
+    prewarmRecentTailsAfter(ctx.refreshSessions())
     void ctx.refreshMessagingSessions()
 
     if ($sidebarShowArchived.get()) {
@@ -180,6 +185,11 @@ function executeScopedSessionsChangeBatch(
   } else if (listMatch.entries.length > 0) {
     void applySessionsChangeDelta(listMatch.entries, ctx.activeConnectionId).then(result => {
       runDeltaFollowUps(result, treeAlreadyRefreshed, runFullListRefresh)
+
+      // After the patch, so the freshness check sees each row's new last_active.
+      if (!result.fallbackToFullRefresh) {
+        void prewarmTranscriptTails(listMatch.entries.flatMap(entry => [...entry.sessionIds]))
+      }
     })
   }
 

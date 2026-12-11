@@ -152,6 +152,20 @@ class GatewayStartupMixin:
             if (_pre_state.turn.agent if _pre_state else None) is _AGENT_PENDING_SENTINEL:
                 self._release_running_agent_state(session_key)
 
+    def _restore_durable_inbound_queue(self) -> int:
+        """Queue persisted inbound obligations without acknowledging their durable ownership."""
+        try:
+            from gateway.shutdown_flush import recover_durable_inbound_events
+            events = recover_durable_inbound_events()
+        except Exception:
+            logger.exception("Could not restore durable inbound queue")
+            return 0
+        for event in events:
+            self._queue_startup_restore_event(event)
+        if events:
+            logger.info("Restored %d durable inbound message(s) into startup queue", len(events))
+        return len(events)
+
     def _queue_startup_restore_event(self, event: MessageEvent) -> None:
         queue = getattr(self, "_startup_restore_queue", None)
         if queue is None:
@@ -505,15 +519,21 @@ class GatewayStartupMixin:
             content = row["content"]
             if row.get("needs_marker"):
                 content = row.get("marker", RECOVERED_MARKER) + content
-            metadata = {"thread_id": row["thread_id"]} if row.get("thread_id") else None
+            from gateway.durable_transfer import redeliver_durable_obligation
+            from gateway.platforms.base import BasePlatformAdapter
             try:
-                result = await adapter.send(chat_id=row["chat_id"], content=content, metadata=metadata)
+                result = await redeliver_durable_obligation(adapter, row, content)
             except Exception as send_err:
                 logger.warning("obligation %s: redelivery send raised: %s", row["obligation_id"], send_err)
                 result = None
+            if result is False:
+                continue
             with _log_suppressed(logging.DEBUG, "delivery ledger update failed", exc_info=True):
                 if result is not None and getattr(result, "success", False):
-                    await asyncio.to_thread(mark_delivered, row["obligation_id"])
+                    await asyncio.to_thread(
+                        mark_delivered, row["obligation_id"],
+                        BasePlatformAdapter._delivery_receipt_ids(result),
+                    )
                     redelivered += 1
                     logger.info(
                         "Redelivered recovered final response to %s:%s (obligation %s, attempt %d)",
@@ -1578,6 +1598,7 @@ class GatewayStartupMixin:
             recover_gateway_pending(self)
         # Auto-resume restart-interrupted sessions (ledger-answered ones were cleared above); a failed
         # auto-resume stays visible on the next user message.
+        self._restore_durable_inbound_queue()
         self._schedule_resume_pending_sessions()
         await self._finish_startup_restore()
         from gateway.run_runtime import recover_gateway_native_sessions

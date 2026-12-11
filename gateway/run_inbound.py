@@ -1800,6 +1800,13 @@ class GatewayInboundMixin(
         # Prefer the caller's resolved session key so this write key matches the consume key at the
         # run_conversation site; derive it here only for tests and legacy standalone callers.
         session_key = session_key or self._session_key_for_source(source)
+        from gateway.durable_transfer import attach_durable_ingress_provenance, resolve_durable_inbound_provenance
+        resolved = resolve_durable_inbound_provenance(event, session_key, source)
+        if resolved is None:
+            return None
+        members, provenance, rebuilt = resolved
+        if rebuilt:
+            message_text, _pending_stt_prepared = event.text or "", False
         # Reset only this session's per-call buffer; other sessions may be concurrently preparing.
         self._consume_pending_native_image_paths(session_key)
         from gateway.session_context_refs import authored_reference_context
@@ -1816,7 +1823,8 @@ class GatewayInboundMixin(
         message_text = self._prepend_inbound_media_file_notes(
             message_text, audio_file_paths, video_paths, self._inbound_original_names(event))
         message_text = self._prepend_inbound_document_notes(event, message_text)
-        return self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        message_text = self._prepend_inbound_reply_context(event, source, f"{message_text}{attached}")
+        return attach_durable_ingress_provenance(event, members, provenance, message_text)
 
     async def _prepare_profile_scoped_inbound_message_text(
         self, *, event: MessageEvent, source: SessionSource, history: list[dict[str, Any]],

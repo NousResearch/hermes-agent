@@ -433,7 +433,9 @@ from gateway.platforms.helpers import (
     typing_refresh_wanted, hash_for_log)
 from gateway.platforms.base_post_delivery import run_post_delivery_callback
 from gateway.platforms.base_delivery_ledger import (
-    finalize_final_obligation, ledger_attempted, ledger_bracket, record_final_obligation)
+    build_delivery_manifest, deliver_adapter_turn_response, deliver_ledger_attachments,
+    deliver_media_attachments, delivery_receipt_ids, finalize_final_obligation, ledger_attempted,
+    ledger_bracket, record_final_obligation)
 from gateway.platforms.base_exec_approval import (
     approval_timeout_seconds, ea_action_labels, ea_default_reason_text, ea_header_text,
     ea_reason_label_text, ea_smart_deny_line_text, exec_approval_cmd_budget, format_approval_deadline_line,
@@ -1650,6 +1652,10 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
     replace."""
     existing = pending_messages.get(session_key)
     if existing:
+        existing_ids = {m["inbound_id"] for m in existing.original_inputs() if m["inbound_id"]}
+        incoming_ids = {m["inbound_id"] for m in event.original_inputs() if m["inbound_id"]}
+        if incoming_ids and incoming_ids <= existing_ids:
+            return
         existing_type = getattr(existing, "message_type", None)
         existing_is_photo = existing_type == MessageType.PHOTO
         incoming_is_photo = event.message_type == MessageType.PHOTO
@@ -1663,6 +1669,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
         # A photo burst always absorbs; otherwise merge only when media is involved on either
         # side. Captions merge in every absorbing case.
         if both_photo or existing.media_urls or incoming_has_media:
+            existing.absorb_input_identity(event)
             if both_photo or incoming_has_media:
                 existing.extend_media(event)
                 existing.media_text_inlined.extend(incoming_inline_flags)
@@ -1682,6 +1689,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
         if merge_text and both_text:
+            existing.absorb_input_identity(event)
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_turn_input(event)
@@ -3813,6 +3821,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return
         from gateway.session_ingress_burst import burst_gate
         behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
+        # Persist before a busy or shared-burst path can accept or merge this input.
+        if not event.internal and not event.is_command():
+            from gateway.shutdown_flush import record_durable_inbound_event, _has_durable_outbound_transfer
+            if not record_durable_inbound_event(session_key, event):
+                return
+            if _has_durable_outbound_transfer(session_key, event.metadata.get("_hermes_durable_inbound_id", "")):
+                event._gateway_accepted = True
+                return
         # On-entry self-heal: clear a guard whose owner task already exited.
         if session_key in self._active_sessions:
             self._heal_stale_session_lock(session_key)
@@ -3924,6 +3940,9 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # (or collapse distinct wakes into one turn). Its caller can retry admission.
         if event.internal and session_key in self._pending_messages:
             return
+        from gateway.durable_transfer import record_durable_queued_input
+        if not record_durable_queued_input(session_key, event):
+            return
         # Photo bursts/albums: queue without interrupting; they run after the current task.
         if event.message_type == MessageType.PHOTO:
             logger.debug("[%s] Queuing photo follow-up for session %s without interrupt", self.name, session_key)
@@ -3970,7 +3989,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _play_tts_file(
         self, event: MessageEvent, text_content: str, tts_path: str, first: bool,
-        metadata: dict[str, Any], record_delivery: Callable) -> bool:
+        metadata: dict[str, Any], record_delivery: Callable,
+        obligation_id: Optional[str] = None) -> bool:
         """Play one synthesized TTS file. Returns True when the ORIGINAL reply text rode
         along as a Telegram caption (first file, ≤1024 chars) so the text send is skipped."""
         caption = None
@@ -3979,13 +3999,24 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         tts_result = await self.play_tts(
             chat_id=event.source.chat_id, audio_path=tts_path, caption=caption, metadata=metadata)
         record_delivery(tts_result)
+        if caption and obligation_id is not None:
+            await self._finalize_delivery_obligation(
+                obligation_id, tts_result, event, self._final_delivery_adapter(event.source))
+        elif caption and getattr(tts_result, "success", False):
+            with contextlib.suppress(Exception):
+                from gateway.shutdown_flush import acknowledge_durable_inbound_event
+                acknowledge_durable_inbound_event(event)
         return bool(caption and getattr(tts_result, "success", False))
 
     async def _record_delivery_obligation(
         self, event: MessageEvent, session_key: str, text_content: str,
-        delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool) -> Optional[str]:
+        delivery_adapter: "BasePlatformAdapter", is_ephemeral_response: bool, *,
+        attachments: Optional[list] = None, metadata: Optional[dict] = None,
+        reply_to: Optional[str] = None) -> tuple[Optional[str], bool]:
         """Ledger a final before its send (``base_delivery_ledger.record_final_obligation``); the per-adapter seam."""
-        return await record_final_obligation(self, event, session_key, text_content, delivery_adapter, is_ephemeral_response)
+        return await record_final_obligation(
+            self, event, session_key, text_content, delivery_adapter, is_ephemeral_response,
+            attachments=attachments, metadata=metadata, reply_to=reply_to)
 
     async def _finalize_delivery_obligation(
         self, obligation_id: str, result: Any, event: MessageEvent,
@@ -3993,63 +4024,42 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Settle a ledgered final from its send result (``base_delivery_ledger.finalize_final_obligation``)."""
         await finalize_final_obligation(self, obligation_id, result, event, delivery_adapter)
 
+    @staticmethod
+    def _delivery_receipt_ids(result: Any) -> list:
+        return delivery_receipt_ids(result)
+
+    @staticmethod
+    def _delivery_manifest(media_files: list, local_files: list, images: list,
+                           force_document: bool) -> list:
+        return build_delivery_manifest(media_files, local_files, images, force_document, _IMAGE_EXTS)
+
+    async def _deliver_ledger_attachments(
+        self, obligation_id: str, event: MessageEvent,
+        record_delivery: Optional[Callable] = None, delivery_state: Optional[dict] = None,
+    ) -> bool:
+        return await deliver_ledger_attachments(
+            self, obligation_id, event, validate_path=_validated_delivery_path,
+            image_exts=_IMAGE_EXTS, record_delivery=record_delivery, delivery_state=delivery_state)
+
     async def _deliver_media_attachments(
         self, event: MessageEvent, media_files: list, local_files: list, *,
         force_document_attachments: bool, human_delay: float, metadata: dict[str, Any],
-        record_delivery: Callable) -> None:
-        """Deliver MEDIA-tag files and detected local files by type: images batched via
-        ``send_multiple_images`` unless ``[[as_document]]``; otherwise audio → send_voice (MEDIA
-        tags only, never bare local files), video → send_video, else send_document. Every failure is
-        reported. Each send feeds ``record_delivery`` so media-only turns report SUCCESS."""
-        from urllib.parse import quote as _quote
-
-        def _as_image(path: str) -> bool:
-            return Path(path).suffix.lower() in _IMAGE_EXTS and not force_document_attachments
-        _image_paths = [p for p, is_voice in media_files if not is_voice and _as_image(p)]
-        _image_paths += [p for p in local_files if _as_image(p)]
-        if _image_paths:
-            await self._send_image_batch(
-                event, [(f"file://{_quote(p)}", "") for p in _image_paths], metadata, human_delay,
-                record_delivery)
-        chat_id = event.source.chat_id
-
-        async def _send_one(path: str, *, is_voice: bool, media_tag: bool) -> SendResult:
-            """MEDIA tags may route to send_voice (bare files never); an adapter's own failure notice is not repeated."""
-            ext = Path(path).suffix.lower()
-            if media_tag and should_send_media_as_audio(self.platform, ext, is_voice=is_voice):
-                result = await self.send_voice(chat_id=chat_id, audio_path=path, metadata=metadata, is_voice=is_voice)
-            elif ext in _VIDEO_EXTS:
-                if media_tag:
-                    logger.info("[%s] Sending video attachment (%s) to %s", self.name, ext, chat_id)
-                result = await self.send_video(chat_id=chat_id, video_path=path, metadata=metadata)
-            else:
-                result = await self.send_document(chat_id=chat_id, file_path=path, metadata=metadata)
-            if not result.success:
-                logger.warning("[%s] Failed to send %s (%s): %s", self.name,
-                               "media" if media_tag else "local file", ext, result.error)
-                if not (isinstance(result.raw_response, dict) and result.raw_response.get("failure_notice_sent")):
-                    await self._notify_media_delivery_failure(chat_id, path, is_voice=is_voice, metadata=metadata)
-            return result
-        queue = [(p, v, True) for p, v in media_files if v or not _as_image(p)]
-        if queue:
-            logger.info("[%s] Delivering %d non-image MEDIA attachment(s)", self.name, len(queue))
-        queue += [(p, False, False) for p in local_files if not _as_image(p)]
-        for path, is_voice, media_tag in queue:
-            if human_delay > 0:
-                await asyncio.sleep(human_delay)
-            try:
-                record_delivery(await _send_one(path, is_voice=is_voice, media_tag=media_tag))
-            except Exception as err:
-                record_delivery(SendResult(success=False, error=str(err)))
-                if media_tag:
-                    logger.warning("[%s] Error sending media: %s", self.name, err)
-                else:
-                    logger.error("[%s] Error sending local file %s: %s", self.name, path, err)
+        record_delivery: Callable, runtime_footer: str = "", footer_fallback: bool = True) -> bool:
+        """Deliver MEDIA-tag files and detected local files by type (``base_delivery_ledger.deliver_media_attachments``)."""
+        return await deliver_media_attachments(
+            self, event, media_files, local_files,
+            force_document_attachments=force_document_attachments, human_delay=human_delay,
+            metadata=metadata, record_delivery=record_delivery, runtime_footer=runtime_footer,
+            footer_fallback=footer_fallback, image_exts=_IMAGE_EXTS, video_exts=_VIDEO_EXTS,
+            should_send_audio_fn=should_send_media_as_audio)
 
     async def _send_image_batch(
         self, event: MessageEvent, images: list, metadata: dict[str, Any], human_delay: float,
-        record_delivery: Callable) -> None:
+        record_delivery: Callable, *, footer_line: str = "", footer_fallback: bool = True) -> bool:
         """Batch-send images; a failure is logged (never raised) and recorded, so other attachments still go."""
+        from gateway.runtime_footer import caption_landed, caption_with_footer
+        if footer_line:
+            images, _ = caption_with_footer(self, images, footer_line)
         try:
             result = await self.send_multiple_images(
                 chat_id=event.source.chat_id, images=images, metadata=metadata, human_delay=human_delay)
@@ -4059,11 +4069,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if result is not None and not result.success:
             logger.warning("[%s] %d image(s) not delivered: %s", self.name, len(images), result.error)
         record_delivery(result)  # a footer the captioned photo lost goes out on its own (#74547):
-        await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
+        caption_delivered = caption_landed(result, images) if footer_line else False
+        if footer_fallback:
+            await send_footer_unless_captioned(self, event.source.chat_id, images, result, metadata, record_delivery)
+        return caption_delivered
 
     async def send_final_ledgered(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any], *,
         reply_to: Optional[str], is_ephemeral_response: bool = False,
+        obligation_id: Optional[str] = None,
     ) -> "tuple[SendResult, BasePlatformAdapter]":
         """The delivery-ledger bracket every final text goes through, on the CURRENT transport
         (a reconnect may have replaced this adapter): record the obligation before the send,
@@ -4082,7 +4096,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             stop_reply_clock(delivery_adapter, event.source.chat_id, result)
             return result
         return await ledger_bracket(self, event, session_key, text_content, _send,
-                                    is_ephemeral_response=is_ephemeral_response)
+                                    is_ephemeral_response=is_ephemeral_response,
+                                    obligation_id=obligation_id, metadata=metadata, reply_to=reply_to)
 
     async def ledger_attempted_final(self, event: MessageEvent, session_key: str, response: str, *,
                                      error: str) -> bool:
@@ -4102,12 +4117,20 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
-        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
-        """Normal-lane final: the ledger bracket plus the message-id owner's ephemeral delete."""
+        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable,
+        obligation_id: Optional[str] = None) -> None:
+        """Normal-lane final: reuse a pre-recorded obligation when supplied, then apply the ledger
+        bracket plus the message-id owner's ephemeral delete."""
+        send_kwargs = {"obligation_id": obligation_id} if obligation_id is not None else {}
         result, delivery_adapter = await self.send_final_ledgered(
             event, session_key, text_content, metadata,
-            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
+            reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response,
+            **send_kwargs)
         record_delivery(result)
+        if obligation_id is None and result.success:
+            with contextlib.suppress(Exception):
+                from gateway.shutdown_flush import acknowledge_durable_inbound_event
+                acknowledge_durable_inbound_event(event)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
 
@@ -4289,48 +4312,13 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             if not response:
                 logger.debug("[%s] Handler returned empty/None response for %s", self.name, event.source.chat_id)
             else:
-                extracted = await self._extract_response_content(
-                    response, event, session_key, is_ephemeral_response=is_ephemeral_response)
-                text_content, media_files = extracted.text_content, extracted.media_files
-                # Final content gets notify=True; typing metadata stays unmarked (thread-strict).
-                _final_thread_metadata = _mark_notify_metadata(_thread_metadata)
-                _tts_paths, _tts_requested_path = [], None
-                if self._wants_auto_tts(
-                        event, session_key, interrupt_event, text_content, media_files):
-                    _tts_paths, _tts_requested_path = await self._synthesize_auto_tts(text_content, event.source)
-                # TTS plays before text; generated files are removed afterwards.
-                _tts_caption_delivered = False
-                for _tts_index, _tts_path in enumerate(_tts_paths):
-                    try:
-                        _tts_caption_delivered |= await self._play_tts_file(
-                            event, text_content, _tts_path, _tts_index == 0, _final_thread_metadata,
-                            _record_delivery)
-                    finally:
-                        with contextlib.suppress(OSError):
-                            os.remove(_tts_path)
-                if not _tts_paths and _tts_requested_path is not None:
-                    with contextlib.suppress(OSError):
-                        os.remove(_tts_requested_path)
-                # Suspend the typing refresh before the first delivery attempt, not just in
-                # the turn's finally (#117300): if the final send stalls (platform accepted it
-                # but the HTTP ack never returns), control never reaches the finally, and
-                # _keep_typing keeps refreshing sendChatAction forever while the agent is
-                # already idle and the user can read the answer. Reuse the existing
-                # _typing_paused mechanism: _keep_typing skips paused chats each tick and
-                # _stop_typing_refresh's finally discards it, so it cannot leak into the next
-                # turn. No new await on the delivery path (a fire-and-forget stop task was
-                # measured to have no effect).
-                if text_content or extracted.images or extracted.media_files or extracted.local_files \
-                        or _tts_paths or _tts_caption_delivered:
-                    self.pause_typing_for_chat(event.source.chat_id)
-                if text_content and not _tts_caption_delivered:
-                    await self._send_final_text(
-                        event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
-                await self._deliver_attachments(
-                    event, extracted, _final_thread_metadata,
-                    anything_sent=delivery_attempted or _tts_caption_delivered,
-                    record_delivery=_record_delivery)
+                response = await deliver_adapter_turn_response(
+                    self, event, session_key, response,
+                    is_ephemeral_response=is_ephemeral_response, ephemeral_ttl=_ephemeral_ttl,
+                    thread_metadata=_thread_metadata, interrupt_event=interrupt_event,
+                    record_delivery=_record_delivery, anything_sent=lambda: delivery_attempted,
+                    reply_anchor_fn=_reply_anchor_for_event, mark_notify_fn=_mark_notify_metadata,
+                )
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
             # Clean up the per-turn streaming-TTS flag.

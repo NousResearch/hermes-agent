@@ -317,6 +317,8 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         metadata: Optional[dict[str, Any]] = None, event_message_id: Optional[str] = None,
         text_already_delivered: bool = False, deliver_media: bool = True, stream_consumer=None,
         session_key: Optional[str] = None, inbound_message_id: Optional[str] = None,
+        inbound_event: Optional[MessageEvent] = None, footer_line: str = "",
+        delivery_state: Optional[dict[str, Any]] = None,
     ) -> bool:
         """Deliver a queued response using the normal text+attachment split.
 
@@ -330,74 +332,14 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         textual to send. False: the send was REFUSED (flood control, dead transport) — the caller
         must leave the normal completion send as the fallback, or the user gets nothing. A connector
         DECLINE returns True: that destination is not approved and must not be re-sent."""
-        from gateway.run import _strip_response_attachments_for_direct_send
-        if text_already_delivered and session_key and getattr(stream_consumer, "delivery_uncertain", False) is True:
-            # The stream counted a timed-out send as shown. The follow-up's result replaces this
-            # turn's, so the completion path never sees the flag: ledger it now under THIS turn's
-            # inbound id, through the same adapter-owned bracket the completion path uses.
-            await self._ledger_uncertain_streamed_final(
-                self._queued_ledger_event(source, inbound_message_id, session_key),
-                session_key, response, adapter)
-        if not text_already_delivered:
-            text_content = _strip_response_attachments_for_direct_send(response, adapter)
-            if text_content:
-                # Reconcile-by-edit first: a stream-sealed message already carries most of the answer;
-                # a plain send here would duplicate it.
-                _reconciled = False
-                _sc_msg_id = getattr(stream_consumer, "message_id", None)
-                if (
-                    _sc_msg_id
-                    and _sc_msg_id != "__no_edit__"
-                    and not getattr(stream_consumer, "_turn_split_delivery", False)
-                ):
-                    try:
-                        from gateway.run_turn_final_reconcile import TURN_REPLACED, edit_preview_to_final
-                        _edit_res = await edit_preview_to_final(
-                            adapter, source.chat_id, _sc_msg_id, text_content, metadata,
-                            still_current=getattr(stream_consumer, "_run_still_current", None))
-                        if _edit_res is TURN_REPLACED:
-                            # The turn was replaced (/new, /stop) during a flood wait: nothing more is
-                            # owed, and False would make the caller re-send this stale answer.
-                            return True
-                        if getattr(_edit_res, "success", False):
-                            _reconciled = True
-                            logger.info(
-                                "Queued-lane final reconciled by editing message %s in place (no duplicate send).",
-                                _sc_msg_id,
-                            )
-                        else:
-                            # P5(b): a DECLINE is not "editing unavailable". The
-                            # send below re-delivers the whole response to the
-                            # chat the connector just refused.
-                            from gateway.relay.egress import declined_send
-
-                            if declined_send(_edit_res):
-                                logger.warning(
-                                    "Queued-lane reconcile edit DECLINED by the "
-                                    "connector's egress guard; not falling back "
-                                    "to a send (the destination is not approved)."
-                                )
-                                return True
-                    except Exception as _qe:
-                        logger.debug("Queued-lane reconcile edit failed (%s); falling back to send.", _qe)
-                if not _reconciled:
-                    _sent = await self._send_queued_final_text(
-                        adapter, source, text_content, metadata, event_message_id, session_key,
-                        inbound_message_id)
-                    if not getattr(_sent, "success", False):
-                        # The text never landed. Report it undelivered and skip the attachments too:
-                        # the caller's normal completion send replays the whole response (text and
-                        # its MEDIA: tags), so uploading here would duplicate every file.
-                        return False
-        # Failed turns deliver their (normalized failure) text but must not upload attachments as if
-        # they succeeded — mirrors the ``not agent_result.get("failed")`` completed-turn guard.
-        if not deliver_media:
-            return True
-        await self._deliver_media_from_response(
-            response, MessageEvent(text="", source=source, message_id=event_message_id), adapter,
-            thread_metadata=metadata,
+        from gateway.durable_transfer import deliver_queued_first_response
+        return await deliver_queued_first_response(
+            self, response, source, adapter, metadata=metadata, event_message_id=event_message_id,
+            text_already_delivered=text_already_delivered, deliver_media=deliver_media,
+            stream_consumer=stream_consumer, session_key=session_key,
+            inbound_message_id=inbound_message_id, inbound_event=inbound_event,
+            footer_line=footer_line, delivery_state=delivery_state,
         )
-        return True
 
     def _queued_ledger_event(self, source: SessionSource, inbound_message_id: Optional[str],
                              session_key: Optional[str]) -> MessageEvent:
@@ -411,6 +353,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         self, adapter, source: SessionSource, text_content: str, metadata: Optional[dict[str, Any]],
         event_message_id: Optional[str], session_key: Optional[str],
         inbound_message_id: Optional[str] = None,
+        inbound_event: Optional[MessageEvent] = None, obligation_id: Optional[str] = None,
     ):
         """Send a queued-lane final through the same ledger bracket as the normal final
         (``send_final_ledgered``). This lane used to call ``adapter.send`` bare and discard the
@@ -422,8 +365,9 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         the base contract and sends without a session key keep the plain send."""
         if session_key and isinstance(adapter, BasePlatformAdapter):
             result, _ = await adapter.send_final_ledgered(
-                self._queued_ledger_event(source, inbound_message_id, session_key),
-                session_key, text_content, _mark_notify_metadata(metadata), reply_to=event_message_id)
+                inbound_event or self._queued_ledger_event(source, inbound_message_id, session_key),
+                session_key, text_content, _mark_notify_metadata(metadata), reply_to=event_message_id,
+                obligation_id=obligation_id)
         else:
             result = await adapter.send(source.chat_id, text_content, metadata=metadata)
         if not getattr(result, "success", False):

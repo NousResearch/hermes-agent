@@ -18,7 +18,7 @@ import os
 import re
 import threading
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Optional
 
 from gateway.dead_targets import classify_dead_error
 from hermes_constants import get_process_hermes_home
@@ -227,22 +227,49 @@ def _owner_alive(pid: Any, started_at: Any) -> bool:
         return True
 
 
-def compute_obligation_id(session_key: str, message_ref: str, content: str) -> str:
-    """Stable id: same turn + same content re-records idempotently, while distinct threads/topics on one
-    chat never collide (session_key carries platform/chat/thread; ``message_ref`` = inbound message id)."""
-    return hashlib.sha256(f"{session_key}|{message_ref}|{content}".encode("utf-8", "replace")).hexdigest()[:24]
+def compute_obligation_id(session_key: str, message_ref: str, content: str, *, stable_inbound_id: str | None = None) -> str:
+    stable_inbound_id = str(stable_inbound_id or "").strip()
+    payload = f"{session_key}|inbound:{stable_inbound_id}" if stable_inbound_id else f"{session_key}|{message_ref}|{content}"
+    return hashlib.sha256(payload.encode("utf-8", "replace")).hexdigest()[:24]
+
+
+def obligation_state(obligation_id: str) -> Optional[str]:
+    with _DB_LOCK, _store() as store:
+        return store.coordination.obligation_state(obligation_id)
+
+
+def inbound_transfer_state(session_key: str, inbound_id: str) -> Optional[str]:
+    with _DB_LOCK, _store() as store:
+        state = store.coordination.inbound_transfer_state(session_key, inbound_id)
+    return state or obligation_state(compute_obligation_id(session_key, "", "", stable_inbound_id=inbound_id))
 
 
 def record_obligation(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
-                      thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None) -> None:
-    """Record a final response as owed to the platform (state='pending'); the store prunes old rows
-    in the same write."""
+                      thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
+                      preserve_existing: bool = False, inbound_ids: Optional[list[str]] = None,
+                      output_payload: Optional[dict[str, Any]] = None) -> bool:
     pid, started = _owner_stamp()
     with _DB_LOCK, _store() as store:
-        store.coordination.record_delivery_obligation(
+        return store.coordination.record_delivery_obligation(
             obligation_id=obligation_id, session_key=session_key, platform=platform, chat_id=chat_id,
             thread_id=thread_id, content=content, adapter_profile=adapter_profile,
-            owner=OwnerStamp(pid=pid, started_at=started))
+            owner=OwnerStamp(pid=pid, started_at=started), preserve_existing=preserve_existing,
+            inbound_ids=inbound_ids, output_payload=output_payload)
+
+
+def output_payload(obligation_id: str) -> Optional[dict[str, Any]]:
+    with _DB_LOCK, _store() as store:
+        return store.coordination.output_payload(obligation_id)
+
+
+def record_component_receipt(obligation_id: str, component: Optional[int] = None, message_ids: Optional[list[str]] = None) -> None:
+    with _DB_LOCK, _store() as store:
+        store.coordination.record_component_receipt(obligation_id, component, message_ids)
+
+
+def resolve_reply_receipt(session_key: str, platform: str, chat_id: str, thread_id: Optional[str], message_id: str) -> Optional[dict[str, Any]]:
+    with _DB_LOCK, _store() as store:
+        return store.coordination.resolve_reply_receipt(session_key, platform, chat_id, thread_id, message_id)
 
 
 def record_crash_left_reply(*, obligation_id: str, session_key: str, platform: str, chat_id: str,
@@ -263,9 +290,8 @@ def mark_attempting(obligation_id: str) -> None:
         store.coordination.mark_obligation_attempting(obligation_id=obligation_id)
 
 
-def mark_delivered(obligation_id: str) -> None:
-    with _DB_LOCK, _store() as store:
-        store.coordination.mark_obligation_delivered(obligation_id=obligation_id)
+def mark_delivered(obligation_id: str, message_ids: Optional[list[str]] = None) -> None:
+    record_component_receipt(obligation_id, message_ids=message_ids)
 
 
 def mark_failed(obligation_id: str, error: str = "") -> None:

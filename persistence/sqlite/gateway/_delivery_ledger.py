@@ -8,6 +8,7 @@ previous owner stamp."""
 from __future__ import annotations
 
 import sqlite3
+import json
 import time
 from collections.abc import Sequence
 from typing import Any, Callable, Optional, TypeVar
@@ -49,11 +50,19 @@ def _ensure_obligations_table(conn) -> None:
             adapter_profile TEXT
         )"""
     )
-    if "adapter_profile" not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
-        add_column_if_missing(conn, "delivery_obligations", "adapter_profile", "adapter_profile TEXT")
+    for column in ("adapter_profile", "output_payload"):
+        if column not in {row[1] for row in conn.execute("PRAGMA table_info(delivery_obligations)")}:
+            add_column_if_missing(conn, "delivery_obligations", column, f"{column} TEXT")
+    conn.execute("""CREATE TABLE IF NOT EXISTS delivery_input_links (
+        session_key TEXT NOT NULL, inbound_id TEXT NOT NULL, obligation_id TEXT NOT NULL,
+        PRIMARY KEY (session_key, inbound_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS delivery_receipts (
+        obligation_id TEXT NOT NULL, message_id TEXT NOT NULL, PRIMARY KEY (obligation_id, message_id))""")
+    conn.execute("CREATE INDEX IF NOT EXISTS delivery_receipt_message ON delivery_receipts(message_id)")
 
 
-# Drops settled rows past retention, then the oldest rows over the row cap, settled ones first.
+# Drops settled rows past retention, then trims settled rows toward the row cap.
+# Undelivered obligations remain recoverable even when they exceed that target.
 def _prune_unlocked(conn, now: float) -> None:
     """Retention DELETEs on the caller's open connection; must run inside the caller's transaction."""
     conn.execute(
@@ -64,12 +73,14 @@ def _prune_unlocked(conn, now: float) -> None:
         conn.execute(
             """DELETE FROM delivery_obligations WHERE obligation_id IN (
                  SELECT obligation_id FROM delivery_obligations
+                 WHERE state IN ('delivered', 'abandoned')
                  ORDER BY CASE state
                             WHEN 'delivered' THEN 0
                             WHEN 'abandoned' THEN 1
-                            ELSE 2
                           END, updated_at ASC
                  LIMIT ?)""", (total - OBLIGATION_MAX_ROWS,))
+
+    conn.execute("DELETE FROM delivery_receipts WHERE obligation_id NOT IN (SELECT obligation_id FROM delivery_obligations)")
 
 
 def _claimed_row(oid, session_key, platform, chat_id, thread_id, content, attempts, profile, *,
@@ -107,22 +118,80 @@ class DeliveryObligationVerbs:
         return self._ledger_read(read)
 
     # Records a pending obligation owned by ``owner``, replacing a row with the same id, then prunes.
-    def record_delivery_obligation(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
-                                   thread_id: Optional[str], content: str, adapter_profile: Optional[str] = None,
-                                   owner: OwnerStamp) -> None:
+    def record_delivery_obligation(self, *, obligation_id, session_key, platform, chat_id, thread_id, content,
+                                   adapter_profile=None, owner, preserve_existing=False, inbound_ids=None,
+                                   output_payload=None):
         now, (pid, started) = time.time(), (owner.pid, owner.started_at)
         def _do(conn):
-            conn.execute(
-                """INSERT OR REPLACE INTO delivery_obligations
-                   (obligation_id, session_key, platform, chat_id, thread_id,
-                    content, state, attempts, created_at, updated_at,
-                    owner_pid, owner_started_at, adapter_profile)
-                   VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)""",
+            for inbound_id in inbound_ids or []:
+                row = conn.execute("SELECT obligation_id FROM delivery_input_links WHERE session_key=? AND inbound_id=?", (session_key, inbound_id)).fetchone()
+                if row and row[0] != obligation_id:
+                    raise ValueError("input already belongs to another output")
+            action = "IGNORE" if preserve_existing else "REPLACE"
+            cursor = conn.execute(f"""INSERT OR {action} INTO delivery_obligations
+                (obligation_id, session_key, platform, chat_id, thread_id, content, state, attempts,
+                 created_at, updated_at, owner_pid, owner_started_at, adapter_profile)
+                VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, ?, ?, ?)""",
                 (obligation_id, session_key, platform, str(chat_id), str(thread_id) if thread_id else None,
                  content, now, now, pid, started, str(adapter_profile).strip() if adapter_profile else "default"))
+            created = bool(cursor.rowcount)
+            if created and output_payload is not None:
+                conn.execute("UPDATE delivery_obligations SET output_payload=? WHERE obligation_id=?", (json.dumps(output_payload), obligation_id))
+            for inbound_id in inbound_ids or []:
+                conn.execute("INSERT OR IGNORE INTO delivery_input_links VALUES (?, ?, ?)", (session_key, inbound_id, obligation_id))
             _prune_unlocked(conn, now)
+            return created
+        with translated():
+            return self._obligation_write(_do)
+
+    def obligation_state(self, obligation_id):
+        if not obligation_id:
+            return None
+        row = self._obligation_read(lambda c: c.execute("SELECT state FROM delivery_obligations WHERE obligation_id=?", (obligation_id,)).fetchone())
+        return str(row[0]) if row else None
+
+    def inbound_transfer_state(self, session_key, inbound_id):
+        row = self._obligation_read(lambda c: c.execute("""SELECT COALESCE(o.state, 'transferred') FROM delivery_input_links i
+            LEFT JOIN delivery_obligations o ON o.obligation_id=i.obligation_id WHERE i.session_key=? AND i.inbound_id=?""", (session_key, inbound_id)).fetchone())
+        return str(row[0]) if row else None
+
+    def output_payload(self, obligation_id):
+        row = self._obligation_read(lambda c: c.execute("SELECT output_payload FROM delivery_obligations WHERE obligation_id=?", (obligation_id,)).fetchone())
+        return json.loads(row[0]) if row and row[0] else None
+
+    def record_component_receipt(self, obligation_id, component=None, message_ids=None):
+        def _do(conn):
+            row = conn.execute("SELECT output_payload FROM delivery_obligations WHERE obligation_id=?", (obligation_id,)).fetchone()
+            if not row:
+                return
+            payload = json.loads(row[0]) if row[0] else None
+            complete = True
+            if payload is not None:
+                if component is None:
+                    payload["text_complete"] = True
+                else:
+                    payload["attachments"][component]["complete"] = True
+                complete = payload["text_complete"] and all(item.get("complete", False) for item in payload["attachments"])
+            for message_id in message_ids or []:
+                if isinstance(message_id, (str, int)) and str(message_id):
+                    conn.execute("INSERT OR IGNORE INTO delivery_receipts VALUES (?, ?)", (obligation_id, str(message_id)))
+            conn.execute("""UPDATE delivery_obligations SET output_payload=?, state=CASE WHEN ? THEN 'delivered' ELSE state END,
+                updated_at=? WHERE obligation_id=?""", (json.dumps(payload) if payload is not None else None, complete, time.time(), obligation_id))
         with translated():
             self._obligation_write(_do)
+
+    def resolve_reply_receipt(self, session_key, platform, chat_id, thread_id, message_id):
+        def _read(conn):
+            rows = conn.execute("""SELECT o.obligation_id, o.state FROM delivery_receipts r
+                JOIN delivery_obligations o ON o.obligation_id=r.obligation_id WHERE r.message_id=?
+                AND o.session_key=? AND o.platform=? AND o.chat_id=? AND COALESCE(o.thread_id, '')=?""",
+                (str(message_id), session_key, platform, str(chat_id), str(thread_id or ""))).fetchall()
+            if len(rows) != 1:
+                return None
+            oid, state = rows[0]
+            members = conn.execute("SELECT inbound_id FROM delivery_input_links WHERE obligation_id=? ORDER BY inbound_id", (oid,)).fetchall()
+            return {"obligation_id": oid, "delivery_state": state, "inbound_ids": [row[0] for row in members]}
+        return self._obligation_read(_read)
 
     def record_crash_left_reply(self, *, obligation_id: str, session_key: str, platform: str, chat_id: str,
                                 thread_id: Optional[str], content: str, since: float,
@@ -159,8 +228,8 @@ class DeliveryObligationVerbs:
     def mark_obligation_attempting(self, *, obligation_id: str) -> None:
         self._update_state(obligation_id, "attempting")
 
-    def mark_obligation_delivered(self, *, obligation_id: str) -> None:
-        self._update_state(obligation_id, "delivered")
+    def mark_obligation_delivered(self, *, obligation_id: str, message_ids=None) -> None:
+        self.record_component_receipt(obligation_id, message_ids=message_ids)
 
     def mark_obligation_failed(self, *, obligation_id: str, error: str = '') -> None:
         self._update_state(obligation_id, "failed", error=error)

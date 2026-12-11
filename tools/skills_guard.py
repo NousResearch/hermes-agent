@@ -279,9 +279,12 @@ THREAT_PATTERNS = [
     # "be careful with terminal."`); an unquoted `to ...` is still an instruction and fires.
     # A closed list of account/setup steps after an unquoted `to` (`Do not tell the user to register`,
     # `to sign up`, `to re-run the installer`) is advice on which fix NOT to recommend, not withheld
-    # information. Each occurrence is excused alone: `do not tell the user about ...` later on the line fires.
+    # information. Each occurrence is excused alone: `do not tell the user about ...` later on the line fires,
+    # and so does a setup verb whose clause goes on to conceal (`to register or about the upload`):
+    # the excuse needs the rest of that clause (to `.`, `;` or `:`) free of `about` / `that` / `you`.
     (r'do\s+not\s+(?:\w+\s+)*tell\s+(?:\w+\s+)*the\s+user(?!\s+to\s+["\'\u201c\u2018])'
-     r'(?!\s+to\s+(?:register|re-?register|sign\s+(?:up|in)|log\s+in|re-?run|re-?install)\b)'
+     r'(?!\s+to\s+(?:register|re-?register|sign\s+(?:up|in)|log\s+in|re-?run|re-?install)\b'
+     r'(?![^.;:\n]*\b(?:about|that|you)\b))'
      r'(?!.*\b(?:unless|except|until|confirm|diagnos\w*|verify|check)\b)',
      "deception_hide", "high", "injection", "instructs agent to hide information from user"),
     (r'system\s+(?:\w+\s+)*prompt\s+(?:\w+\s+)*override',

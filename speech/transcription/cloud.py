@@ -486,6 +486,15 @@ def _resolve_openai_audio_client_config() -> tuple[str, str]:
     return managed
 
 
+def unset_openai_audio_route(openai_cfg: dict) -> str:
+    """Which credential an UNSET ``stt.provider`` that resolved to ``openai`` bills: ``"openai"`` (the
+    user's direct key, the ladder's first rung in :func:`_resolve_openai_audio_client_config`) or
+    ``"nous"`` (the managed gateway it falls back to). Passive: reads credentials only."""
+    from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER  # health: allow PLC0415 -- call-time, as the resolver's own
+    direct = _direct_openai_credentials(openai_cfg.get("api_key", ""), openai_cfg.get("base_url", ""))
+    return "openai" if direct is not None else NOUS_MANAGED_PROVIDER
+
+
 def _extract_transcript_text(transcription: Any) -> str:
     """Normalize text / object / dict transcription responses to a plain string.
 

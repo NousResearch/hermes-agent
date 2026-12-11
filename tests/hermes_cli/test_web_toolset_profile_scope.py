@@ -113,6 +113,18 @@ def test_an_unset_stt_provider_reports_what_autodetect_runs_in_that_profile(clie
     assert client.get("/api/tools/toolsets/stt/config").json()["stt_auto_provider"] == "none"
 
 
+def test_the_stt_pick_reports_the_keys_it_owns_and_what_it_wrote(client, homes):
+    """The page saves stt.provider only through the pick, so the route names the keys a pick writes
+    (from the writer itself) and answers each pick with exactly what it wrote."""
+    _root, work = homes
+    keys = client.get("/api/tools/toolsets/stt/config?profile=work").json()["selection_keys"]
+    assert keys == ["stt.provider"]
+
+    answer = client.put("/api/tools/toolsets/stt/provider?profile=work", json={"provider": "Groq"}).json()
+    assert answer["written"] == {"stt.provider": "groq"}
+    assert "provider: groq" in _config(work)
+
+
 def test_stt_rows_tell_an_unentitled_nous_plan_from_signed_out_and_offer_xai_its_key(client, homes, monkeypatch):
     """Signing in cannot fix a plan without the feature, so the managed row says which; the xAI row
     carries XAI_API_KEY, the credential the runtime accepts beside its OAuth sign-in."""

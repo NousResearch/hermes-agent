@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import importlib
 import logging
 from functools import partial
@@ -795,6 +796,11 @@ def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> N
     if provider is None:
         raise KeyError(f"Unknown provider {provider_name!r} for toolset {ts_key!r}")
 
+    _write_provider_selection(provider, config)
+
+
+def _write_provider_selection(provider: dict, config: dict) -> None:
+    """Every config key a pick of *provider* writes (the pure half of :func:`apply_provider_selection`)."""
     managed_feature = provider.get("managed_nous_feature")
     _write_provider_config(provider, config, managed_feature=managed_feature)
 
@@ -808,6 +814,34 @@ def apply_provider_selection(ts_key: str, provider_name: str, config: dict) -> N
     for section_key, vendor in selections:
         if vendor:
             _select_into(config, section_key, "provider", vendor, managed_feature)
+
+
+def config_changes(before: dict, after: dict, prefix: str = "") -> dict:
+    """Dotted path -> new value (None when removed) for every leaf that differs between two configs."""
+    changes: dict = {}
+    for key in before.keys() | after.keys():
+        path = f"{prefix}{key}"
+        old, new = before.get(key), after.get(key)
+        if isinstance(old, dict) or isinstance(new, dict):
+            if old is None or new is None or (isinstance(old, dict) and isinstance(new, dict)):
+                # A section created or dropped whole is reported leaf by leaf.
+                changes.update(config_changes(old or {}, new or {}, f"{path}."))
+                continue
+        if old != new:
+            changes[path] = new
+    return changes
+
+
+def provider_selection_keys(providers: list, config: dict) -> list:
+    """The config keys picking any of *providers* writes, from the writer itself (each pick dry-run
+    on a copy of *config* and of an empty config, so a key the current config already holds counts)."""
+    keys: set = set()
+    for provider in providers:
+        for base in (config, {}):
+            after = copy.deepcopy(base)
+            _write_provider_selection(provider, after)
+            keys.update(config_changes(base, after))
+    return sorted(keys)
 
 
 def _nous_provider_gate(provider: dict, config: dict, managed_feature, *, force_fresh: bool) -> bool:

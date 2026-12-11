@@ -22,6 +22,7 @@ import contextvars
 import dataclasses
 import enum
 import functools
+import importlib
 import inspect
 import itertools
 import json
@@ -72,11 +73,19 @@ class HostCallableReleased(LookupError):
 _REMOTE_EXCEPTIONS["HostCallableReleased"] = HostCallableReleased
 
 
+# Hermes exceptions a plugin catches by class across the host boundary, carrying their ``reason``:
+# imported when one arrives (this module imports nothing from hermes_cli). Each takes
+# ``(message, reason=...)``.
+_REASONED_EXCEPTIONS = {"PluginClientRequestError": ("hermes_cli.plugin_rpc", "PluginClientRequestError")}
+
+
 def error_payload(exc: BaseException) -> dict[str, Any]:
     """The wire form of ``exc``: its class name, plus the nearest class in ``_REMOTE_EXCEPTIONS``
     (so a ``json.JSONDecodeError`` is still caught by ``except ValueError`` on the other side).
     ``RuntimeError`` is never a base: ``PluginHostError`` already is one and keeps the class name."""
     payload: dict[str, Any] = {"type": type(exc).__name__, "message": str(exc)}
+    if payload["type"] in _REASONED_EXCEPTIONS:
+        payload["reason"] = str(getattr(exc, "reason", "") or "")
     base = next((c.__name__ for c in type(exc).__mro__
                  if c.__name__ in _REMOTE_EXCEPTIONS and c is not RuntimeError), None)
     if base and base != payload["type"]:
@@ -89,6 +98,9 @@ def raise_remote(error: dict[str, Any]) -> None:
     back as that base, its own class name kept in the message."""
     type_name = str(error.get("type") or "")
     message = str(error.get("message") or "")
+    if type_name in _REASONED_EXCEPTIONS:
+        module, attr = _REASONED_EXCEPTIONS[type_name]
+        raise getattr(importlib.import_module(module), attr)(message, reason=str(error.get("reason") or "failed"))
     cls = _REMOTE_EXCEPTIONS.get(type_name)
     if cls is not None:
         raise cls(message)

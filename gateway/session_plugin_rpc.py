@@ -59,14 +59,34 @@ def publish_session_event(session_id, event_type, payload) -> bool:
     """Publish on the event stream of the live session ``session_id`` names in the caller's profile;
     True when a live viewer took the frame (it is in the session's replay either way). False too when
     that profile's authority does not hold it: session ids are per-profile, so no other is searched."""
-    from gateway.run_api import _ACTIVE_RUNNER
-    from gateway.session_authorities import active_authority
-    authority = active_authority(_ACTIVE_RUNNER) if _ACTIVE_RUNNER is not None else None
-    found = _live(authority, session_id) if authority is not None else None
+    found = _find_live(session_id)
     if found is None:
         return False
     key, live = found
     return live.event_stream.publish(key, payload, event_type=event_type)
+
+
+def ask_session_client(session_id, params, *, timeout):
+    """One ``plugin.request`` to the viewers of the live session ``session_id`` names in the caller's
+    profile: their ``PluginRequestResult`` dict, or None when no viewer answered (none attached, the
+    calling tool's turn was stopped, or the deadline passed). Never replayed to a reconnecting viewer:
+    a second delivery would run the plugin's action twice."""
+    from gateway.session_server_requests import ask_viewer_result
+    from tools.context import is_interrupted
+    found = _find_live(session_id)
+    if found is None:
+        return None
+    key, live = found
+    return ask_viewer_result(live.event_stream, key, 'plugin.request', params, timeout=timeout,
+                             cancelled=is_interrupted, replay=False)
+
+
+def _find_live(session_id):
+    """``_live`` in the caller's profile's authority; None when this process holds none."""
+    from gateway.run_api import _ACTIVE_RUNNER
+    from gateway.session_authorities import active_authority
+    authority = active_authority(_ACTIVE_RUNNER) if _ACTIVE_RUNNER is not None else None
+    return _live(authority, session_id) if authority is not None else None
 
 
 def _live(authority, session_id):

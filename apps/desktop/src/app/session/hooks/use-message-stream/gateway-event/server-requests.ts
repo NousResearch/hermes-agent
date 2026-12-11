@@ -14,6 +14,7 @@ import {
 } from '@/app/chat/right-rail/preview-typing-abort'
 import { readActiveTerminal } from '@/app/right-sidebar/terminal/buffer'
 import { pendingClarifyToolPayload } from '@/app/session/hooks/use-session-actions/restore-pending-clarify'
+import { runPluginRequest } from '@/contrib/plugin-requests'
 import { translateNow } from '@/i18n'
 import { restorePendingClarifyToolCall } from '@/lib/chat-messages'
 import { hostHas } from '@/lib/host-capabilities'
@@ -456,9 +457,10 @@ const previewRead: Handler = ({ request, sessionId }) => {
   // A browser host has no pop-out and no readable surface to forward to, so
   // asking would only wait out the pop-out timeout before the same answer.
   void (async () => {
-    const result = hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
-      ? await readActivePreview(opts, owner)
-      : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
+    const result =
+      hasLivePreviewSurface(owner) || !hostHas('webviewPreview')
+        ? await readActivePreview(opts, owner)
+        : ((await requestPopoutPreviewRead(opts, owner)) ?? (await readActivePreview(opts, owner)))
 
     answerValue(request, result)
   })()
@@ -816,12 +818,43 @@ const setupBeat: Handler = ctx => {
   notifyInput(ctx, question)
 }
 
+// ── plugin.request ──────────────────────────────────────────────────────────
+
+/** A plugin's Python half asking its own desktop half (`ctx.request_client` →
+ *  `ctx.onRequest`). The plugin decides whether this window is the place to
+ *  act (`windowShowsSession`, `request.decline()`); a window without the
+ *  plugin's handler answers `ok: false` at once rather than leaving the tool
+ *  waiting out its deadline. */
+const pluginRequest: Handler = ({ isActiveSession, request, sessionId }) => {
+  const p = request.params
+  const pluginId = str(p.plugin)
+  const name = str(p.name)
+
+  if (!pluginId || !name) {
+    request.respond({ error: 'plugin.request needs a plugin and a name.', ok: false })
+
+    return
+  }
+
+  // windowHostsSession's rule: the primary view or an open session tile.
+  const windowShowsSession = isActiveSession || $sessionTiles.get().some(tile => tile.runtimeId === sessionId)
+
+  void runPluginRequest(pluginId, name, { payload: p.payload ?? null, sessionId, windowShowsSession }).then(outcome => {
+    if (outcome.kind === 'decline') {
+      declineNotShown(request)
+    } else {
+      request.respond(outcome.result)
+    }
+  })
+}
+
 /** Method → handler. Every `ServerRequestMap` key the desktop answers. */
 export const SERVER_REQUEST_HANDLERS: Record<string, Handler> = {
   ...DEVICE_REQUEST_HANDLERS,
   approval,
   clarify,
   'display.install.sudo': displayInstallSudo,
+  'plugin.request': pluginRequest,
   'preview.act': previewAct,
   'preview.read': previewRead,
   secret,

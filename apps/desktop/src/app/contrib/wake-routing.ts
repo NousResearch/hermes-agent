@@ -1,5 +1,4 @@
 import { LOCAL_CONNECTION_ID } from '@hermes/shared'
-import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import { activateWakeIndicator } from '@/lib/wake-indicator'
@@ -109,25 +108,25 @@ export function routeWakeEvent(
 }
 
 /** Arm the wake word whenever the gateway (re)opens — status-then-arm, so the composer toggle
- *  reflects the listener this claims. A connection switch first releases the outgoing backend's
- *  ear, in the same synchronous step that raises the switch barrier (before the next backend
- *  activates), and arming waits until the new connection settles. */
+ *  reflects the listener this claims. A connection switch releases the outgoing backend's ear in
+ *  the same synchronous step that raises the switch barrier, and re-arms when the barrier comes
+ *  down, also when a failed switch lowers it in the same tick (no state change for an effect). */
 export function useWakeWordAutoArm(gatewayState: string): void {
-  const switching = useStore($gatewaySwitching)
-
   useEffect(
     () =>
       $gatewaySwitching.listen(on => {
         if (on) {
           releaseWakeForConnectionSwitch()
+        } else {
+          void armWakeWord()
         }
       }),
     []
   )
 
   useEffect(() => {
-    if (gatewayState === 'open' && !switching) {
+    if (gatewayState === 'open' && !$gatewaySwitching.get()) {
       void armWakeWord()
     }
-  }, [gatewayState, switching])
+  }, [gatewayState])
 }

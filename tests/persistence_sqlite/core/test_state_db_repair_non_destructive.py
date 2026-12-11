@@ -738,8 +738,8 @@ def test_interrupted_snapshot_rolls_back_destination(tmp_path, monkeypatch):
         conn.execute("INSERT INTO marker VALUES ('original')")
         conn.commit()
 
-    ticks = iter((0.0, repair_module._REPAIR_LOCK_TIMEOUT_SECONDS + 1.0))
-    monkeypatch.setattr(time, "monotonic", lambda: next(ticks))
+    # Expire the copy at its first progress callback without changing the process clock.
+    monkeypatch.setattr(repair_module, "_repair_snapshot_timeout_seconds", lambda _path: 0.0)
 
     with pytest.raises(TimeoutError):
         repair_module._copy_database_snapshot(source, destination)

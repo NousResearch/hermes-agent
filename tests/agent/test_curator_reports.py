@@ -210,6 +210,65 @@ def test_curator_refuses_writes_after_a_skill_is_pinned(curator_env, monkeypatch
     assert "Verify the source report." in body.read_text(encoding="utf-8")
 
 
+@pytest.mark.parametrize("approval_enabled", [False, True])
+def test_consolidation_refuses_unmanaged_and_external_writes(curator_env, monkeypatch, approval_enabled):
+    from approval import write_approval as approval
+    from model_tools import handle_function_call
+    from tools.skill_provenance import BACKGROUND_REVIEW, reset_current_write_origin, set_current_write_origin
+
+    home = curator_env["home"]
+    curator = curator_env["curator"]
+    managed = _write_managed_skill(curator_env, "shared-procedure")
+    unmanaged = home / "skills" / "manual-notes"
+    external = home.parent / "vault" / "vendor-copy"
+    for directory, name in ((unmanaged, "manual-procedure"), (external, "shared-procedure")):
+        directory.mkdir(parents=True)
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {name}\ndescription: Example.\n---\n\nKeep the source record.\n", encoding="utf-8")
+    (home / "config.yaml").write_text(
+        json.dumps({"skills": {"external_dirs": [str(external.parent)]}}), encoding="utf-8")
+    monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: approval_enabled)
+
+    def write_reference(name, path="references/guide.md"):
+        return {"action": "write_file", "name": name, "file_path": path, "file_content": "Keep a source record."}
+
+    denied = []
+    created = []
+
+    def review(_prompt):
+        token = set_current_write_origin(BACKGROUND_REVIEW)
+        try:
+            denied.append(json.loads(handle_function_call("skill_manage", write_reference("manual-notes"))))
+            denied.append(json.loads(handle_function_call("skill_manage", write_reference("vendor-copy"))))
+            denied.append(json.loads(handle_function_call("skill_manage", {"operations": [
+                write_reference("shared-procedure"), write_reference("manual-notes", "references/batch.md"),
+            ]})))
+            monkeypatch.setattr(approval, "write_approval_enabled", lambda subsystem: False)
+            created.append(json.loads(handle_function_call("skill_manage", {"operations": [
+                {"action": "create", "name": "new-umbrella",
+                 "content": "---\nname: new-umbrella\ndescription: Example.\n---\n\nKeep a source record.\n"},
+                write_reference("new-umbrella"),
+            ]})))
+        finally:
+            reset_current_write_origin(token)
+        return _make_llm_meta()
+
+    monkeypatch.setattr(curator, "_run_llm_review", review)
+    curator.run_curator_review(synchronous=True, consolidate=True)
+
+    assert len(denied) == 3
+    for result in denied:
+        assert result.get("success") is False and "local, curator-managed" in result["error"], result
+    assert not approval.list_pending(approval.SKILLS)
+    assert not any((directory / "references").exists() for directory in (managed, unmanaged, external))
+    assert created[0]["success"], created
+    assert (home / "skills" / "new-umbrella" / "references" / "guide.md").is_file()
+
+    foreground = json.loads(handle_function_call("skill_manage", write_reference("vendor-copy")))
+    assert foreground["success"], foreground
+    assert (external / "references" / "guide.md").is_file()
+
+
 @pytest.mark.parametrize("dry_run", [False, True])
 def test_curator_does_not_rewrite_cron_after_concurrent_skill_removal(curator_env_with_cron, monkeypatch, dry_run):
     curator = curator_env_with_cron["curator"]

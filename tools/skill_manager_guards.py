@@ -256,23 +256,35 @@ def _locked_guard(name: str, action: str) -> Optional[dict[str, Any]]:
         return _refusal(f"Refusing {action}: {skill_refusal(locked)}", _locked=True)
     return None
 
-def _curator_pinned_guard(name: str, skill_dir: Path) -> Optional[dict[str, Any]]:
-    """Pins protect existing skills from the curator's consolidation writes."""
+def _curator_write_guard(name: str, skill_dir: Path) -> Optional[dict[str, Any]]:
+    """Limit consolidation writes to unpinned, local skills opted into curation."""
     if not is_curator_consolidation():
         return None
     declared = skill_usage.read_skill_name(skill_dir / "SKILL.md", fallback=skill_dir.name)
     try:
         usage = skill_usage._load_usage_strict()
     except (OSError, ValueError):
-        logger.debug("Curator pin state could not be read", exc_info=True)
-        return _refusal(f"Cannot consolidate '{name}': its pin state could not be verified.")
+        logger.debug("Curator skill state could not be read", exc_info=True)
+        return _refusal(f"Cannot consolidate '{name}': its ownership and pin state could not be verified.")
     if any(usage.get(alias, {}).get("pinned") for alias in (declared, name, skill_dir.name)):
         return _refusal(f"Cannot consolidate '{name}': the skill is pinned.", _pinned=True)
-    return None
+    # The record is keyed by declared name. Match the actual directory so an
+    # external copy with the same name cannot inherit a local skill's opt-in.
+    if skill_usage._is_curator_managed_record(usage.get(declared)):
+        try:
+            local_dir = skill_usage._find_skill_dir(declared)
+            if (local_dir is not None and local_dir.resolve() == skill_dir.resolve()
+                    and not skill_usage.is_protected_builtin(declared)
+                    and not skill_usage.is_bundled(declared)
+                    and not skill_usage.is_hub_installed(declared)):
+                return None
+        except (OSError, RuntimeError):
+            logger.debug("Curator could not resolve the managed skill directory", exc_info=True)
+    return _refusal(f"Cannot consolidate '{name}': only local, curator-managed skills may be edited.")
 
 
 def _background_review_preflight(action: str, name: str) -> Optional[dict[str, Any]]:
-    """Check locks, curator pins and archive ownership before staging single or batch writes."""
+    """Check locks and curation eligibility before staging single or batch writes."""
     if (locked := _locked_guard(name, action)) is not None:
         return locked
     if action != "delete" and not is_curator_consolidation():
@@ -281,8 +293,8 @@ def _background_review_preflight(action: str, name: str) -> Optional[dict[str, A
     existing = _smt._find_skill(name)
     if existing is None:
         return None
-    if pinned := _curator_pinned_guard(name, existing["path"]):
-        return pinned
+    if refusal := _curator_write_guard(name, existing["path"]):
+        return refusal
     return _background_review_delete_guard(name, existing["path"]) if action == "delete" else None
 
 

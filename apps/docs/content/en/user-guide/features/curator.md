@@ -279,12 +279,9 @@ existing `last_activity_at`, so handing over a library you already stopped
 using does not buy it a fresh 90-day window. Expect adopted long-idle skills to
 go `stale` (or `archived`) on the next pass; that is the point.
 
-Adoption only governs *archival*. The background self-improvement review can
-patch, rewrite, and add support files to any skill it learns from (hand-written,
-URL-installed, bundled, hub-installed, external, or pinned), so lessons land in
-the skill that governs the task whoever wrote it. Every such write is recorded
-in the skill ledger. It may archive (delete) only curator-managed skills, never
-pinned ones. To review those writes before they land, turn on
+Adoption lets the curator edit and archive an existing local skill during consolidation.
+Pinned skills are excluded. The per-turn reviewer captures evidence for later curation.
+Curator writes are recorded in the skill ledger. To review those writes before they land, turn on
 `skills.write_approval` (see [Gating agent skill writes](./skills.md#gating-agent-skill-writes-skillswrite_approval)).
 A curator consolidation approved later still archives its source. Approval rechecks the
 skill's ownership and umbrella target. A pending archive stays pending while a cron job

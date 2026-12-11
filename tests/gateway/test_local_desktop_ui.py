@@ -6,6 +6,7 @@ and process-registry sinks must reach the session's viewers, and be released wit
 from __future__ import annotations
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -14,6 +15,10 @@ from gateway import local_desktop_ui, local_viewer_events, session_server_reques
 from gateway.session_context import clear_session_vars, set_session_vars
 from tools import desktop_ui
 from terminal_backends.process_registry import process_registry
+from tui_gateway.server_requests import NOT_SHOWN_MESSAGE
+from tui_gateway.transport import FanoutTransport
+
+_NOT_SHOWN = json.dumps({"success": False, "error": NOT_SHOWN_MESSAGE})
 
 _ANSWERS = {
     "preview.read": {"value": "page text"},
@@ -110,6 +115,87 @@ def test_tour_fails_fast_once_no_window_answered(window, monkeypatch):
     sent = len(window.requests)
     assert "No Hermes Desktop window answered the tour" in window.agent.tour_callback({"action": "start"})
     assert len(window.requests) == sent
+
+
+class _Viewers:
+    """Two attached viewers; each request pops one ``plan`` step of (viewer index, None for a
+    stranger, or "close" for viewer 1 leaving; a result dict or an error code)."""
+
+    class _Viewer:
+        closed = False
+
+    def __init__(self):
+        self.viewers, self.plan = [self._Viewer(), self._Viewer()], []
+
+    def transports(self):
+        return list(self.viewers)
+
+    def write(self, frame, **_kw):
+        for who, answer in self.plan.pop(0):
+            if who == "close":
+                self.viewers[1].closed = True
+                continue
+            reply = {"result": answer} if isinstance(answer, dict) else {"error": {"code": answer, "message": "no"}}
+            session_server_requests.resolve({"id": frame["id"], **reply},
+                                            transport=object() if who is None else self.viewers[who])
+        return True
+
+
+@pytest.fixture
+def viewers(window):
+    fanout = _Viewers()
+    window.turn._approval_owner[0].sessions["canon"].event_stream.fanout = fanout
+    local_viewer_events.wire(window.turn, window.agent)
+    return fanout
+
+
+def test_every_window_declining_not_shown_says_so_without_poisoning_the_bridges(window, viewers):
+    shown = {"value": json.dumps({"success": True})}
+    viewers.plan = [[(0, 4404), (0, 4404), (1, 4404)], [(1, shown)], [(0, 4404), (1, 4404)], [(1, shown)]]
+    assert window.agent.drive_preview_callback({"action": "click"}) == _NOT_SHOWN
+    assert json.loads(window.agent.drive_preview_callback({"action": "click"}))["success"] is True
+    assert window.agent.tour_callback({"action": "start"}) == _NOT_SHOWN
+    assert json.loads(window.agent.tour_callback({"action": "start"}))["success"] is True
+
+
+def test_not_shown_is_said_only_when_no_viewer_answered(window, viewers):
+    viewers.plan = [[(0, 4404), (1, -32601)], [(None, 4404), (0, -32601), (1, -32601)], [(0, 4404), (1, {"value": ""})]]
+    assert window.agent.read_preview_callback() == _NOT_SHOWN
+    assert window.agent.read_preview_callback() == ""  # a stranger's NOT_SHOWN counts for nothing
+    assert window.agent.read_preview_callback() == ""
+
+
+def test_not_shown_then_the_last_viewer_leaving_says_so(window, viewers):
+    events = window.turn._approval_owner[0].sessions["canon"].event_stream
+    viewers.plan = [[(0, 4404)], [(0, 4404), ("close", None)]]
+    ask = session_server_requests.ask_viewer
+    assert ask(events, "canon", "preview.read", {}, cancelled=lambda: True, timeout=5, replay=False) == ""
+    assert ask(events, "canon", "preview.read", {}, timeout=5, replay=False) == _NOT_SHOWN
+
+
+def test_a_viewer_swapped_in_during_dispatch_is_counted_as_a_recipient(window):
+    class _Window:
+        closed = False
+
+        def write(self, frame):  # this window does not show the chat
+            session_server_requests.resolve({"id": frame["id"], "error": {"code": 4404, "message": "no"}},
+                                            transport=self)
+            return True
+
+    old, new = _Window(), _Window()
+
+    class _Swapping(FanoutTransport):
+        def write(self, obj, **kw):  # the window reloads after the ask saw it, before the frame goes out
+            self.detach(old)
+            self.attach(new)
+            return super().write(obj, **kw)
+
+    window.turn._approval_owner[0].sessions["canon"].event_stream.fanout = _Swapping(old)
+    local_viewer_events.wire(window.turn, window.agent)
+    started = time.monotonic()
+    assert window.agent.drive_preview_callback({"action": "click"}) == _NOT_SHOWN
+    assert time.monotonic() - started < 2
+    assert local_desktop_ui._preview_bridge["canon"]["state"] == "answered"
 
 
 def test_background_process_output_follows_its_session_after_the_turn(window):

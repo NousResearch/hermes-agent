@@ -291,11 +291,7 @@ CURATOR_DRY_RUN_BANNER = (
     "human-readable summary and structured YAML block you would "
     "produce on a live run — but describe the actions you WOULD take, "
     "not actions you took. A downstream reviewer will read the report "
-    "and decide whether to approve a live run with "
-    "`hermes curator run` (no flag).\n"
-    "\n"
-    "If you accidentally take a mutating action, say so explicitly in "
-    "the summary so the reviewer can revert it.\n"
+    "and decide whether to run `hermes curator run --consolidate`.\n"
     "═══════════════════════════════════════════════════════════════"
 )
 
@@ -726,6 +722,7 @@ def _notify_post_curator_run(run_dir: Optional[Path], dry_run: bool) -> None:
 def _write_run_report(
     *, started_at: datetime, elapsed_seconds: float, auto_counts: dict[str, int], auto_summary: str,
     before_report: list[dict[str, Any]], before_names: set[str], after_report: list[dict[str, Any]], llm_meta: dict[str, Any],
+    dry_run: bool = False,
 ) -> Optional[Path]:
     """Write run.json + REPORT.md under logs/curator/{YYYYMMDD-HHMMSS}[-N]/ (N disambiguates a crash-rerun in the same
     second). Returns the report dir, or None if it couldn't be created (reporting is best-effort)."""
@@ -740,6 +737,9 @@ def _write_run_report(
         logger.debug("Curator run dir create failed: %s", e)
         return None
     tool_calls = llm_meta.get("tool_calls", []) or []
+    # Changes observed during a preview belong to another writer.
+    if dry_run:
+        after_report = before_report
     after_by_name, before_by_name = _by_name(after_report), _by_name(before_report)
     diff = _diff_and_classify(before_names, set(after_by_name), tool_calls, llm_meta.get("final", "") or "")
     states = ((n, (before_by_name.get(n) or {}).get("state"), (after_by_name.get(n) or {}).get("state")) for n in sorted(diff.after_names & before_names))
@@ -748,7 +748,7 @@ def _write_run_report(
     cron_rewrites = _rewrite_cron_refs(diff.consolidated, diff.pruned)
     jobs_updated = int(cron_rewrites.get("jobs_updated", 0))
     payload = {
-        "started_at": started_at.isoformat(), "duration_seconds": round(elapsed_seconds, 2),
+        "started_at": started_at.isoformat(), "duration_seconds": round(elapsed_seconds, 2), "dry_run": dry_run,
         "model": llm_meta.get("model", ""), "provider": llm_meta.get("provider", ""), "auto_transitions": auto_counts,
         "counts": {
             "before": len(before_names), "after": len(diff.after_names), "delta": len(diff.after_names) - len(before_names),
@@ -932,13 +932,16 @@ def _consolidation_pass(prefix: str, auto_summary: str, dry_run: bool, before_na
             # stands unqualified.
             prompt = f"{CURATOR_REVIEW_PROMPT.replace('{desc_limit}', str(get_skill_desc_limit()))}\n\n{candidate_list}"
             if dry_run:
-                prompt = f"{CURATOR_DRY_RUN_BANNER}\n\n{prompt}"
-            llm_meta = _run_llm_review(prompt)
+                llm_meta = _run_llm_review(f"{CURATOR_DRY_RUN_BANNER}\n\n{prompt}", preview=True)
+            else:
+                llm_meta = _run_llm_review(prompt)
             final_summary = f"{prefix}{auto_summary}; llm: {llm_meta.get('summary', 'no change')}"
     except Exception as e:
         logger.debug("Curator LLM pass failed: %s", e, exc_info=True)
         final_summary = f"{prefix}{auto_summary}; llm: error ({e})"
         llm_meta = _llm_meta(f"error ({e})", str(e))
+    if dry_run:
+        return final_summary, llm_meta
     try:  # best-effort: never block the run on formatting
         rename_lines = _build_rename_summary(
             before_names=before_names, after_report=skill_usage.curated_report(),
@@ -972,7 +975,7 @@ def run_curator_review(
     """Run lifecycle transitions, review a queued skill revision when due, and report.
     *synchronous* runs the model in the calling thread (default: daemon thread). The opt-in
     library-wide consolidation remains controlled by *consolidate* and ``curator.consolidate``.
-    *dry_run* SKIPS the stale/archive transitions and instructs the fork to report only; REPORT.md is still written and
+    *dry_run* skips the stale/archive transitions and limits the fork to inspecting skill files; REPORT.md is still written and
     recorded in ``state.last_report_path`` so users can read what WOULD have happened."""
     consolidate = get_consolidate() if consolidate is None else consolidate
     start = datetime.now(UTC)
@@ -1032,6 +1035,7 @@ def run_curator_review(
             report_path = _write_run_report(
                 started_at=start, elapsed_seconds=elapsed, auto_counts=counts, auto_summary=auto_summary,
                 before_report=before_report, before_names=before_names, after_report=after_report, llm_meta=llm_meta,
+                dry_run=dry_run,
             )
             if report_path is not None:
                 state2["last_report_path"] = str(report_path)
@@ -1140,21 +1144,33 @@ def _resolve_review_provider() -> tuple:
     return rp, model_name, provider, overrides
 
 
-def _run_review_prompt(review_agent: Any, prompt: str, *, read_only: bool) -> dict[str, Any]:
-    from tools.context import _get_tool_whitelist, _set_tool_whitelist
+_PREVIEW_TOOLS = frozenset({"skills_list", "skill_view"})
 
-    with thread_scoped_silence():
-        if not read_only:
+
+def _run_review_prompt(review_agent: Any, prompt: str, *, read_only: bool, preview: bool) -> dict[str, Any]:
+    from tools.context import _get_tool_whitelist, _set_tool_whitelist
+    # health: allow PLC0415 -- the skills tool registers handlers at import; load it only inside the review fork
+    from tools.skills_tool import bind_skill_inspection
+
+    inspection = bind_skill_inspection() if preview else contextlib.nullcontext()
+    with thread_scoped_silence(), inspection:
+        if not (read_only or preview):
             return review_agent.run_conversation(user_message=prompt)
         prior = _get_tool_whitelist()
-        _set_tool_whitelist((set(), None))
+        allowed = set() if read_only else set(_PREVIEW_TOOLS)
+        if prior is not None:
+            allowed.intersection_update(prior[0])
+        if preview:
+            review_agent.tools = [tool for tool in review_agent.tools if tool["function"]["name"] in allowed]
+            review_agent.valid_tool_names.intersection_update(allowed)
+        _set_tool_whitelist((allowed, None))
         try:
             return review_agent.run_conversation(user_message=prompt)
         finally:
             _set_tool_whitelist(prior)
 
 
-def _run_llm_review(prompt: str, *, read_only: bool = False) -> dict[str, Any]:
+def _run_llm_review(prompt: str, *, read_only: bool = False, preview: bool = False) -> dict[str, Any]:
     """Spawn an AIAgent fork on the review prompt. Returns ``final`` (untruncated response), ``summary`` (240-char cap),
     ``model``/``provider`` (what ran), ``tool_calls`` ([{name, arguments}], truncated) and ``error``. Never raises."""
     result_meta: dict[str, Any] = _llm_meta("")
@@ -1192,7 +1208,7 @@ def _run_llm_review(prompt: str, *, read_only: bool = False) -> dict[str, Any]:
             quiet_mode=True, platform="curator", skip_context_files=True,
             # A curation run can compact (50-100 calls): under compression.checkpoint_required it needs the
             # provider it checkpoints with, scoped as a fork.
-            skip_memory=read_only or not checkpoint_required_from_config(), memory_agent_context="subagent",
+            skip_memory=read_only or preview or not checkpoint_required_from_config(), memory_agent_context="subagent",
         )
         # Disable recursive nudges — the curator must never spawn its own review.
         review_agent._memory_nudge_interval = 0
@@ -1210,7 +1226,7 @@ def _run_llm_review(prompt: str, *, read_only: bool = False) -> dict[str, Any]:
             from tools.skill_manager_guards import _reset_background_review_read_marks
 
             _reset_background_review_read_marks()
-        conv_result = _run_review_prompt(review_agent, prompt, read_only=read_only)
+        conv_result = _run_review_prompt(review_agent, prompt, read_only=read_only, preview=preview)
         if read_only and isinstance(conv_result, dict) and (conv_result.get("failed") or conv_result.get("interrupted")):
             return _llm_meta("revision model did not complete", "revision model did not complete")
         final = str(conv_result.get("final_response") or "").strip() if isinstance(conv_result, dict) else ""

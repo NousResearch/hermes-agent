@@ -30,7 +30,7 @@ If both are true, it spawns a background fork of `AIAgent` — the same pattern 
 :::info[First-run behavior]
 On a brand-new install (or the first time a pre-curator install ticks after `hermes update`), the curator **does not run immediately**. The first observation seeds `last_run_at` to "now" and defers the first real pass by one full `interval_hours`. This gives you a full interval to review your skill library, pin anything important, or opt out entirely before the curator ever touches it.
 
-If you want to see what the curator *would* do before it runs for real, run `hermes curator run --dry-run` — it produces the same review report without mutating the library.
+Run `hermes curator run --dry-run --consolidate` to get an LLM review report before applying changes. The reviewer can list on-disk skills and read their source and linked files. Preview reads skip skill setup, dependency installation, template rendering, and usage counting. The preview saves its report for `hermes curator status` and leaves skill files, lifecycle state, and cron jobs untouched.
 :::
 
 A run has two phases:
@@ -99,7 +99,7 @@ hermes curator status         # last run, counts, pinned list, LRU top 5
 hermes curator run            # trigger a run now (blocks until done). Prune-only unless curator.consolidate: true
 hermes curator run --consolidate # force the LLM consolidation pass on for this run, overriding the config default
 hermes curator run --background  # fire-and-forget: start the run in a background thread
-hermes curator run --dry-run  # preview only — report without any mutations
+hermes curator run --dry-run --consolidate  # preview consolidation and save the report
 hermes curator backup         # take a manual snapshot of ~/.hermes/skills/
 hermes curator rollback       # restore from the newest snapshot
 hermes curator rollback --list     # list available snapshots

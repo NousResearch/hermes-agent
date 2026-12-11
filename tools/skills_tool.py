@@ -34,6 +34,19 @@ from hermes_cli.profile_env import load_env_file
 
 logger = logging.getLogger(__name__)
 
+_inspection_only: contextvars.ContextVar[bool] = contextvars.ContextVar("skill_inspection_only", default=False)
+
+
+@contextmanager
+def bind_skill_inspection():
+    """Inspect on-disk skill packages without activating them."""
+    token = _inspection_only.set(True)
+    try:
+        yield
+    finally:
+        _inspection_only.reset(token)
+
+
 # Per-session discovery cache: {cache_key: (signature, timestamp, skills_list)}. Signature =
 # every catalog directory's mtime and child-dir names, walked like the catalog itself (an install
 # under an existing category such as ``mlops/training/`` moves only that dir's mtime) + the disabled
@@ -429,18 +442,21 @@ def _host_skills(fn):
 def skills_list(category: str | None = None, task_id: str | None = None) -> str:
     """Tier 1 listing: name + description (+ category) only; ``task_id`` is handler parity."""
     try:
-        _skills_dir().mkdir(parents=True, exist_ok=True)
+        inspection = _inspection_only.get()
+        if not inspection:
+            _skills_dir().mkdir(parents=True, exist_ok=True)
         all_skills = find_all_skills()
-        try:
-            from hermes_cli.plugins import discover_plugins, get_plugin_manager
-            discover_plugins()
-            for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
-                frontmatter = plugin_skill.pop("frontmatter", {})
-                if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
-                    continue
-                all_skills.append(plugin_skill)
-        except Exception:
-            logger.debug("Plugin skill listing failed", exc_info=True)
+        if not inspection:
+            try:
+                from hermes_cli.plugins import discover_plugins, get_plugin_manager
+                discover_plugins()
+                for plugin_skill in get_plugin_manager().list_plugin_skill_metadata():
+                    frontmatter = plugin_skill.pop("frontmatter", {})
+                    if not skill_matches_platform(frontmatter) or _is_skill_disabled(plugin_skill["name"]):
+                        continue
+                    all_skills.append(plugin_skill)
+            except Exception:
+                logger.debug("Plugin skill listing failed", exc_info=True)
         if not all_skills:
             return _json({"success": True, "skills": [], "categories": [],
                           "message": "No skills found in skills/ directory."})
@@ -756,6 +772,33 @@ def _log_security_warnings(name: str, skill_md: Path, content: str, all_dirs, ac
         logger.warning("Skill security warning for '%s': %s", name, "; ".join(warnings))
 
 
+def _ensure_skill_dependencies(declared_deps: Any) -> str | None:
+    """Install packages at activation and report failures alongside the skill content."""
+    if isinstance(declared_deps, str):
+        declared_deps = [declared_deps]
+    if not isinstance(declared_deps, list):
+        return None
+    failed_deps = []
+    for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
+        try:
+            # health: allow PLC0415 -- dependency provisioning only loads PM for skills that declare packages
+            import pm
+
+            pm.ensure(dep)
+        # health: allow BLE001 -- dependency failures are returned in the tool result and never prevent loading the skill
+        except Exception as exc:
+            failed_deps.append(f"{dep}: {exc}")
+    if not failed_deps:
+        return None
+    return (
+        "Tool dependencies could not be installed — "
+        + "; ".join(failed_deps)
+        + ". Run `hermes pm install "
+        + " ".join(str(d) for d in declared_deps)
+        + "` and reload."
+    )
+
+
 @_host_skills
 def skill_view(
     name: str, file_path: str | None = None, task_id: str | None = None, preprocess: bool = True) -> str:
@@ -763,6 +806,7 @@ def skill_view(
     or path ("axolotl", "03-fine-tuning/axolotl"); "<plugin>:<skill>" resolves plugin-provided
     skills. ``preprocess`` applies the configured SKILL.md template / inline shell rendering;
     slash/preload callers render the message themselves."""
+    inspection = _inspection_only.get()
     try:
         # Validate before the ':' dispatch so a Windows drive path (C:\skills\foo) can't be
         # reinterpreted as a plugin namespace.
@@ -770,6 +814,8 @@ def skill_view(
             return _fail(lookup_error, hint=_LOOKUP_HINT)
         local_category_name: str | None = None
         if ":" in name:  # plugin registry; bare names use the flat-tree scan below
+            if inspection:
+                return _fail("Use the on-disk skill name or category/name from skills_list during inspection.")
             served, local_category_name = _resolve_plugin_skill(name, file_path, task_id, preprocess)
             if served is not None:
                 return served
@@ -799,7 +845,7 @@ def skill_view(
             return _fail(f"Skill '{resolved_name}' is disabled. Enable it with `hermes skills` or inspect the files directly on disk.")
         if file_path and skill_dir:
             return _serve_skill_file(
-                skill_dir, file_path, name, list_available=True, mark_read=True,
+                skill_dir, file_path, name, list_available=True, mark_read=not inspection,
                 hint="Use a relative path within the skill directory")
         # tags/related_skills: metadata.hermes.* (agentskills.io) first, then top-level.
         metadata = frontmatter.get("metadata")
@@ -812,35 +858,16 @@ def skill_view(
         except ValueError:  # external skill — relative to its own parent dir
             rel_path = str(skill_md.relative_to(skill_md.parent.parent)) if skill_md.parent.parent else skill_md.name
         skill_name = frontmatter.get("name", skill_md.stem if not skill_dir else skill_dir.name)
-        readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
-        rendered_content = content if not preprocess else _preprocess_skill(
-            content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
-        # ── pm tool deps (`deps: [ffmpeg]` frontmatter) ──────────────
-        # Loading the skill IS the activation moment: ensure each declared
-        # pm package now so the skill's commands work when the model runs
-        # them. Failure never blocks the skill content — the note carries
-        # the remedy.
+        readiness, readiness_extras = {}, {}
+        rendered_content = content
         deps_note = None
-        declared_deps = frontmatter.get("deps") or []
-        if isinstance(declared_deps, str):
-            declared_deps = [declared_deps]
-        if isinstance(declared_deps, list) and declared_deps:
-            failed_deps = []
-            for dep in [str(d).strip() for d in declared_deps if str(d).strip()]:
-                try:
-                    import pm
-
-                    pm.ensure(dep)
-                except Exception as exc:
-                    failed_deps.append(f"{dep}: {exc}")
-            if failed_deps:
-                deps_note = (
-                    "Tool dependencies could not be installed — "
-                    + "; ".join(failed_deps)
-                    + ". Run `hermes pm install "
-                    + " ".join(str(d) for d in declared_deps)
-                    + "` and reload."
-                )
+        if not inspection:
+            readiness, readiness_extras = _skill_readiness(frontmatter, skill_name)
+            if preprocess:
+                rendered_content = _preprocess_skill(
+                    content, skill_dir, task_id, "Could not preprocess skill content for %s", skill_name)
+            deps_note = _ensure_skill_dependencies(frontmatter.get("deps"))
+            _mark_background_review_read(skill_md)
 
         result = {
             "success": True, "name": skill_name, "description": frontmatter.get("description", ""),
@@ -852,7 +879,6 @@ def skill_view(
             **readiness_extras}
         if deps_note:
             result["deps_note"] = deps_note
-        _mark_background_review_read(skill_md)
         if frontmatter.get("compatibility"):  # agentskills.io optional fields
             result["compatibility"] = frontmatter["compatibility"]
         if isinstance(metadata, dict):
@@ -908,6 +934,8 @@ def _skill_view_with_bump(args, **kw):
     same skill file in this session returns a short stub (cache cleared on context compression)."""
     name = args.get("name", "")
     task_id = kw.get("task_id")
+    if _inspection_only.get():
+        return skill_view(name, file_path=args.get("file_path"), task_id=task_id)
     # The background-review fork shares the parent's task_id (prefix-cache parity). A stub there
     # (a) skips the read-mark its read-before-write guard requires and (b) lets it patch from a
     # possibly-pruned transcript copy (#95976). No dedup in the fork; None also keeps its views

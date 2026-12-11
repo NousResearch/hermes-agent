@@ -9,8 +9,10 @@ from __future__ import annotations
 import importlib
 import json
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone, UTC
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -419,7 +421,7 @@ def test_llm_prompt_does_not_invite_bundled_writes_when_prune_builtins_on(
 
     captured = {}
 
-    def _stub(prompt):
+    def _stub(prompt, **_kwargs):
         captured["prompt"] = prompt
         return {"final": "", "summary": "s", "model": "", "provider": "",
                 "tool_calls": [], "error": None}
@@ -579,26 +581,78 @@ def test_run_review_records_state(curator_env):
 
 
 
-def test_dry_run_injects_report_only_banner(curator_env, monkeypatch):
-    """The dry-run prompt must carry a banner instructing the LLM not to
-    call any mutating tool. This is defense in depth — the caller also
-    skips automatic transitions — but the LLM prompt is the only guard
-    against the model calling skill_manage directly."""
+def test_dry_run_inspects_skill_and_reference_without_activating_them(curator_env, monkeypatch):
+    from model_tools import get_tool_definitions, handle_function_call
+    from tools import skills_tool
+    from tools.context import propagate_context_to_thread
+
     c = curator_env["curator"]
     u = curator_env["usage"]
-    skills_dir = curator_env["home"] / "skills"
-    _write_skill(skills_dir, "a")
-    u.mark_agent_created("a")
+    importlib.reload(c)
+    root = curator_env["home"] / "skills"
+    skill = _write_skill(root, "preview-skill")
+    content = "---\nname: preview-skill\ndescription: x\ndeps: [ffmpeg]\n---\n# Preview fixture\n"
+    (skill / "SKILL.md").write_text(content, encoding="utf-8")
+    (skill / "references").mkdir()
+    (skill / "references" / "detail.md").write_text("Reference details\n", encoding="utf-8")
+    u.mark_agent_created("preview-skill")
+    usage_before = u.load_usage()
 
-    captured = {}
-    def _stub(prompt):
-        captured["prompt"] = prompt
-        return {"final": "", "summary": "s", "model": "", "provider": "",
-                "tool_calls": [], "error": None}
-    monkeypatch.setattr(c, "_run_llm_review", _stub)
+    setup = Mock(return_value=({}, {}))
+    render = Mock(return_value="Rendered fixture")
+    ensure = Mock()
+    monkeypatch.setattr(skills_tool, "_skill_readiness", setup)
+    monkeypatch.setattr(skills_tool, "_preprocess_skill", render)
+    monkeypatch.setattr("pm.ensure", ensure)
+    monkeypatch.setattr(c, "_resolve_review_provider", lambda: ({}, "test-model", "custom", {}))
+    observed = {}
+
+    def dispatch():
+        request = {"name": "preview-skill"}
+        calls = (
+            ("catalog", "skills_list", {}),
+            ("body", "skill_view", request),
+            ("reference", "skill_view", {**request, "file_path": "references/detail.md"}),
+            ("write", "skill_manage", {
+                "action": "write_file", **request,
+                "file_path": "references/detail.md", "file_content": "Edited content",
+            }),
+        )
+        return {
+            key: json.loads(handle_function_call(tool, args, task_id="preview"))
+            for key, tool, args in calls
+        }
+
+    class ReviewFork:
+        def __init__(self, *, enabled_toolsets, **_kwargs):
+            self.tools = get_tool_definitions(enabled_toolsets=enabled_toolsets, quiet_mode=True)
+            self.valid_tool_names = {tool["function"]["name"] for tool in self.tools}
+
+        def run_conversation(self, *, user_message):
+            observed["prompt"] = user_message
+            observed["tools"] = {tool["function"]["name"] for tool in self.tools}
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                observed.update(pool.submit(propagate_context_to_thread(dispatch)).result())
+            return {"final_response": "Keep preview-skill."}
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("run_agent.AIAgent", ReviewFork)
 
     c.run_curator_review(synchronous=True, dry_run=True, consolidate=True)
-    assert c.CURATOR_DRY_RUN_BANNER in captured["prompt"]
+    assert c.CURATOR_DRY_RUN_BANNER in observed["prompt"]
+    assert "preview-skill" in {row["name"] for row in observed["catalog"]["skills"]}
+    assert observed["reference"]["content"] == "Reference details\n"
+    assert observed["body"]["content"] == content
+    assert "references/detail.md" in observed["body"]["linked_files"]["references"]
+    assert "denied" in observed["write"]["error"]
+    assert observed["tools"] == {"skills_list", "skill_view"}
+    assert u.load_usage() == usage_before
+    assert (skill / "references" / "detail.md").read_text(encoding="utf-8") == "Reference details\n"
+    setup.assert_not_called()
+    render.assert_not_called()
+    ensure.assert_not_called()
 
 
 

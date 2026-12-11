@@ -133,6 +133,32 @@ def curator_env_with_cron(curator_env, monkeypatch):
     return {**curator_env, "jobs": jobs_mod}
 
 
+def test_dry_run_does_not_rewrite_cron_after_concurrent_skill_removal(curator_env_with_cron, monkeypatch):
+    curator = curator_env_with_cron["curator"]
+    jobs = curator_env_with_cron["jobs"]
+    home = curator_env_with_cron["home"]
+    skill = home / "skills" / "foo"
+    skill.mkdir()
+    (skill / "SKILL.md").write_text("---\nname: foo\ndescription: example\n---\n", encoding="utf-8")
+    curator_env_with_cron["skill_usage"].mark_agent_created("foo")
+    job = jobs.create_job(prompt="", schedule="every 1h", skills=["foo"], name="foo-watcher")
+
+    def review(_prompt, **_kwargs):
+        skill.rename(home / "moved-by-another-writer")
+        return _make_llm_meta(final="Keep foo.")
+
+    monkeypatch.setattr(curator, "_run_llm_review", review)
+    curator.run_curator_review(synchronous=True, dry_run=True, consolidate=True)
+
+    assert jobs.get_job(job["id"])["skills"] == ["foo"]
+    run_dir = Path(curator.load_state()["last_report_path"])
+    payload = json.loads((run_dir / "run.json").read_text(encoding="utf-8"))
+    assert payload["dry_run"] is True
+    assert payload["archived"] == []
+    assert payload["counts"]["cron_jobs_rewritten"] == 0
+    assert not (run_dir / "cron_rewrites.json").exists()
+
+
 def test_curator_rewrites_cron_skills_when_skill_consolidated(curator_env_with_cron):
     """A skill consolidated into an umbrella should be rewritten in any
     cron job's skills list; the rewrite should be visible in run.json

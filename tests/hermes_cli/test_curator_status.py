@@ -160,6 +160,7 @@ def test_expired_project_state_is_hidden_and_pruned_on_real_run(curator_status_e
 
 
 def test_archive_status_and_skill_discovery_round_trip(curator_status_env, capsys):
+    from agent.curator_revision import record_observation
     from agent.prompt_builder import build_skills_system_prompt
     from tools.skills_tool import skill_view
 
@@ -174,6 +175,16 @@ def test_archive_status_and_skill_discovery_round_trip(curator_status_env, capsy
 
     assert name in build_skills_system_prompt(skills_dir_override=env["skills"])
     assert json.loads(skill_view(name, preprocess=False))["success"]
+    line = "Work stopped."
+    final = json.dumps({"observation": {"skill": name, "snapshot": line}})
+    result = json.dumps({"exit_code": 0, "output": line})
+    assert record_observation(final, "tool-session", [("user", "Check the status."), ("tool", result)])
+    assert cli._cmd_status(Namespace()) == 0
+    assert "work closure:" not in capsys.readouterr().out
+    assert record_observation(final, "user-session", [("user", line)])
+    assert cli._cmd_status(Namespace()) == 0
+    assert f"hermes curator archive {name}" in capsys.readouterr().out
+    assert name in build_skills_system_prompt(skills_dir_override=env["skills"])
     assert cli._cmd_archive(args) == 0
     archive = env["skills"] / ".archive"
     (archive / "empty-dir").mkdir()
@@ -193,7 +204,9 @@ def test_archive_status_and_skill_discovery_round_trip(curator_status_env, capsy
     assert json.loads(skill_view(name, preprocess=False))["success"]
     capsys.readouterr()
     assert cli._cmd_status(Namespace()) == 0
-    assert "archived skill packages: 0" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "archived skill packages: 0" in output
+    assert "work closure:" not in output
 
 
 @pytest.mark.parametrize("legacy_alias", [False, True])

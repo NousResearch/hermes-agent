@@ -12,7 +12,7 @@ from agent.curator_evaluation import json_object
 from agent.curator_receipt import revision_directory
 from agent.redact import redact_derived_text
 from hermes_constants import mkdir_under_hermes_home
-from tools.skill_usage import skill_file_lock
+from tools.skill_usage import STATE_ARCHIVED, _parse_iso_timestamp, skill_file_lock
 from utils import atomic_json_write
 
 _RETENTION = timedelta(days=30)
@@ -147,18 +147,35 @@ def record_snapshot(skill: str, statement: object, evidence: Iterable[tuple[obje
         except (OSError, ValueError):
             return False
         latest = next((row for row in rows if (row.skill, row.field) == (skill, field)), None)
-        if latest is not None and latest.value == value:
+        if latest is not None and latest.value == value and (latest.source == "user" or source == "tool"):
             return False
         item = ProjectSnapshot(skill, field, value, source, now.isoformat(), (now + _RETENTION).isoformat())
         _save(path, [item, *rows[:_MAX_SNAPSHOTS - 1]])
     return True
 
 
-def active_snapshot_count() -> int | None:
+def project_snapshot_status(rows: Iterable[dict]) -> tuple[int, tuple[str, ...]]:
+    """Report current snapshots and live skills with a user-confirmed work closure."""
     try:
-        return len(_active(_read_snapshots(snapshot_path()), datetime.now(UTC)))
+        active = _active(_read_snapshots(snapshot_path()), datetime.now(UTC))
     except (OSError, ValueError):
-        return None
+        return 0, ()
+    eligible = {
+        row["name"]: row for row in rows if row.get("created_by") == "agent"
+        and row.get("state") != STATE_ARCHIVED and not row.get("pinned") and not row.get("locked")
+    }
+    closures = set()
+    for item in active:
+        row = eligible.get(item.skill)
+        if row is None or item.field != "status" or item.value not in {"stopped", "complete", "completed"}:
+            continue
+        if item.source != "user":
+            continue
+        as_of = datetime.fromisoformat(item.as_of)
+        starts = (_parse_iso_timestamp(row.get(field)) for field in ("created_at", "restored_at"))
+        if all(start is None or start <= as_of for start in starts):
+            closures.add(item.skill)
+    return len(active), tuple(sorted(closures))
 
 
 def prune_snapshots() -> None:

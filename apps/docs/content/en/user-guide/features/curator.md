@@ -428,6 +428,12 @@ the reviewer observed it and an `expires_at` timestamp 30 days later. Expired re
 from the status count immediately and get removed on the next snapshot write or curator run.
 The skills loader and curator's rewrite prompt read the skill library independently of this file.
 
+When you report work as stopped or complete, `hermes curator status` can surface the
+associated managed skill for retirement. Confirm the skill name and run
+`hermes curator archive <skill>` to move its package into the archive and remove its
+trigger from new sessions. Restore the skill with `hermes curator restore <skill>` to
+resume using it. A tool-reported project status stays informational.
+
 ## Per-run reports
 
 Every curator run writes a timestamped directory under `~/.hermes/logs/curator/`:

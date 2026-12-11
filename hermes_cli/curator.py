@@ -73,9 +73,9 @@ def _print_unmanaged_summary() -> None:
     print("  never auto-staled or archived — `hermes curator adopt <name>` hands one over")
 
 
-def _print_curator_config(curator) -> None:
+def _print_curator_config(curator, rows) -> None:
     # health: allow PLC0415 -- load the snapshot reader only for curator status
-    from agent.curator_project_state import active_snapshot_count, snapshot_path
+    from agent.curator_project_state import project_snapshot_status, snapshot_path
 
     state = curator.load_state()
     status_line = (
@@ -94,8 +94,11 @@ def _print_curator_config(curator) -> None:
     report = state.get("last_report_path")
     if report:
         print(f"  last report:    {report}{'' if Path(report).exists() else ' (missing)'}")
-    if snapshots := active_snapshot_count():
+    snapshots, closures = project_snapshot_status(rows)
+    if snapshots:
         print(f"  project state:  {snapshots} unexpired snapshot(s) in {snapshot_path()}")
+    for name in closures:
+        print(f"  work closure:   {name} (confirm retirement with `hermes curator archive {name}`)")
     ih = curator.get_interval_hours()
     print(f"  interval:       every {f'{ih // 24}d' if ih % 24 == 0 and ih >= 24 else f'{ih}h'}")
     print(f"  stale after:    {curator.get_stale_after_days()}d unused")
@@ -103,20 +106,20 @@ def _print_curator_config(curator) -> None:
     consolidate = curator.get_consolidate()
     print(
         f"  consolidate:    {'on' if consolidate else 'off'}"
-        f"{'' if consolidate else ' (prune-only; LLM merge pass opt-in)'}")
+        f"{'' if consolidate else ' (library review is opt-in)'}")
 
 
 def _cmd_status(args) -> int:
     from agent import curator
     from tools import skill_usage
-    _print_curator_config(curator)
+    rows = skill_usage.curated_report()
+    _print_curator_config(curator, rows)
     if locked := skill_usage.locked_skill_names():
         print(f"\nlocked ({len(locked)}): {', '.join(locked)}  "
               f"(the agent cannot change these; `hermes curator unlock <skill>` lifts it)")
     archives = skill_usage.list_archived_skill_names()
     print(f"\narchived skill packages: {len(archives)}"
           + (" (see `hermes curator list-archived`)" if archives else ""))
-    rows = skill_usage.curated_report()
     if not rows:
         print("\nno curator-managed skills")
         _print_unmanaged_summary()

@@ -28,6 +28,8 @@ export const zhProjects: NonNullable<TranslationOverrides['sidebar']>['projects'
   noColor: '无颜色',
   menuAddFolder: '添加文件夹',
   menuSetActive: '设为活动',
+  menuPinToTop: '置顶',
+  menuUnpin: '取消置顶',
   menuDelete: '删除',
   moveToProject: '移动到项目',
   movedTo: name => `已移动到 ${name}`,

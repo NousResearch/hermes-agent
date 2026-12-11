@@ -253,6 +253,7 @@ describe('store/projects S4 capability gate and workspace paging', () => {
       icon: null,
       id: 'p_big',
       name: 'Big Project',
+      pinned: false,
       primary_path: null,
       slug: 'big'
     }

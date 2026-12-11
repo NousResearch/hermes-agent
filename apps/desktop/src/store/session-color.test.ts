@@ -20,6 +20,7 @@ function makeProject(id: string, folders: string[], color: null | string): Proje
     id,
     name: id,
     primary_path: folders[0] ?? null,
+    pinned: false,
     slug: id
   }
 }

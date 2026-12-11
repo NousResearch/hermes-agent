@@ -468,6 +468,7 @@ const makeProject = (id: string, folders: string[]): ProjectInfo => ({
   id,
   name: id,
   primary_path: folders[0] ?? null,
+  pinned: false,
   slug: id
 })
 

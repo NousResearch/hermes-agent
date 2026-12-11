@@ -474,7 +474,10 @@ def build_tree(
     other explicit projects are not built, and an explicit target skips the auto tiers.
     ``scoped_session_ids`` is then partial.
     """
-    active_projects = [p for p in projects if not p.get("archived")]
+    # Pinned projects lead; ``sorted`` is stable, so the input order (list_projects'
+    # created_at ASC, already pinned-first) is otherwise untouched.
+    active_projects = sorted(
+        (p for p in projects if not p.get("archived")), key=lambda p: not bool(p.get("pinned")))
     active_by_id = {p["id"]: p for p in active_projects if p.get("id")}
     _junk = is_junk_root or (lambda _root: False)
     _junk_cwd = is_junk_cwd or (lambda _cwd: False)
@@ -523,7 +526,7 @@ def build_tree(
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
             len(psessions), _last_active(psessions), _previews(psessions), psessions,
-            color=project.get("color"), icon=project.get("icon")))
+            color=project.get("color"), icon=project.get("icon"), pinned=bool(project.get("pinned"))))
     # Auto projects never change an explicit project's node (Home's id is reserved).
     if only_project_id is not None and result and only_project_id != NO_PROJECT_ID:
         return {"projects": result, "scoped_session_ids": scoped_ids}

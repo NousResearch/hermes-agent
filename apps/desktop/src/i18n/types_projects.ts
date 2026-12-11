@@ -27,6 +27,8 @@ export interface SidebarProjectsTranslations {
   noColor: string
   menuAddFolder: string
   menuSetActive: string
+  menuPinToTop: string
+  menuUnpin: string
   menuDelete: string
   moveToProject: string
   movedTo: (name: string) => string

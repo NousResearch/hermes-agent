@@ -875,3 +875,16 @@ def test_rows_sharing_a_placement_key_are_placed_once_per_pass(monkeypatch):
     # Three rows per unresolvable cwd; the auto-bucket pass and that bucket's lane pass each
     # walk it once, instead of once per row.
     assert sorted(probes) == ["/home/me/notes-v2"] * 2 + ["/www/app-old-sub/deep"] * 2
+
+
+def test_pinned_projects_lead_the_tree():
+    projects = [
+        _project("p1", "First", ["/p1"]),
+        _project("p2", "Second", ["/p2"], pinned=True),
+    ]
+
+    tree = pt.build_tree(projects, [], [], resolve=lambda _cwd: None, hydrate=True)
+
+    explicit = [p["id"] for p in tree["projects"] if p["id"] in ("p1", "p2")]
+    assert explicit == ["p2", "p1"]
+    assert next(p for p in tree["projects"] if p["id"] == "p2")["pinned"] is True

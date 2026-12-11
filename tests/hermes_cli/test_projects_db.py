@@ -144,3 +144,18 @@ def test_per_profile_isolation(tmp_path):
         b.close()
 
 
+def test_set_pinned_leads_list_order(conn):
+    first = pdb.create_project(conn, name="First", folders=["/www/first"])
+    second = pdb.create_project(conn, name="Second", folders=["/www/second"])
+
+    assert all(p.pinned is False for p in pdb.list_projects(conn))
+
+    assert pdb.set_pinned(conn, second, True) is True
+    assert [p.id for p in pdb.list_projects(conn)] == [second, first]
+    assert pdb.get_project(conn, second).to_dict()["pinned"] is True
+
+    assert pdb.set_pinned(conn, second, False) is True
+    assert [p.id for p in pdb.list_projects(conn)] == [first, second]
+    assert pdb.set_pinned(conn, "missing", True) is False
+
+

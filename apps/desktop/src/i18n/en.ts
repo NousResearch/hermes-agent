@@ -3420,6 +3420,7 @@ export const en: Translations = {
     loadMore: 'Load more',
     loadOlder: 'Load older',
     loadCount: step => `Load ${step} more`,
+    selectedCount: count => `${count} selected`,
     messageCount: count => `${count} ${count === 1 ? 'message' : 'messages'}`,
     toolCallCount: count => `${count} ${count === 1 ? 'tool call' : 'tool calls'}`,
     row: {
@@ -3445,6 +3446,8 @@ export const en: Translations = {
       openInNewTabAlreadyOpen: 'Open in new tab, unavailable, already open',
       copyIdFailed: 'Could not copy session ID',
       sessionActions: 'Session actions',
+      selectedCount: count => `${count} selected`,
+      clearSelection: 'Clear',
       sessionRunning: 'Session running',
       needsInput: 'Needs your input',
       waitingForAnswer: 'Waiting for your answer',

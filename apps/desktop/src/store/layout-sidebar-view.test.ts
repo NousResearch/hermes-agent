@@ -2,6 +2,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 
 import {
+  $sidebarAgentsGrouped,
   $sidebarGrouping,
   $sidebarOrdering,
   $sidebarRowMeta,
@@ -9,6 +10,7 @@ import {
   $sidebarViewCustomized,
   cycleSidebarGrouping,
   resetSidebarView,
+  seedSidebarGroupingFromConfig,
   setSidebarGrouping,
   setSidebarOrdering,
   setSidebarShowAllSessions,
@@ -91,6 +93,42 @@ describe('the sidebar as it ships', () => {
 
     expect($showAllProfiles.get()).toBe(true)
     expect($sidebarGrouping.get()).toBe('profile')
+  })
+
+  it('takes the grouping from Hermes config once, then leaves the user alone', () => {
+    seedSidebarGroupingFromConfig('project')
+
+    expect($sidebarAgentsGrouped.get()).toBe(true)
+
+    // The value is re-broadcast on every config refresh; a pick made after the
+    // first one is the user's, not the config's.
+    setSidebarGrouping('status')
+    seedSidebarGroupingFromConfig('project')
+
+    expect($sidebarAgentsGrouped.get()).toBe(false)
+    expect($sidebarGrouping.get()).toBe('status')
+
+    // Editing config later is a deliberate act, so it lands again.
+    seedSidebarGroupingFromConfig('date')
+
+    expect($sidebarGrouping.get()).toBe('date')
+  })
+
+  it('seeds the scope that is not on screen too, since config cannot know', () => {
+    seedSidebarGroupingFromConfig('status')
+    $showAllProfiles.set(true)
+
+    expect($sidebarGrouping.get()).toBe('status')
+  })
+
+  it('ignores a config grouping it does not know, without burning the seed', () => {
+    seedSidebarGroupingFromConfig('nonsense')
+
+    expect($sidebarGrouping.get()).toBe('date')
+
+    seedSidebarGroupingFromConfig('project')
+
+    expect($sidebarAgentsGrouped.get()).toBe(true)
   })
 
   it('visits every grouping once per lap and comes back to where it started', () => {

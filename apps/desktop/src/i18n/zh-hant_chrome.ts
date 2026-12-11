@@ -147,6 +147,8 @@ export const zhHantChrome = {
       noColor: '無顏色',
       menuAddFolder: '新增資料夾',
       menuSetActive: '設為使用中',
+      menuPinToTop: '釘選到最上方',
+      menuUnpin: '取消釘選',
       menuDelete: '刪除',
       reveal: '在資料夾中顯示',
       copyPath: '複製路徑',
@@ -194,6 +196,7 @@ export const zhHantChrome = {
     loadMore: '載入更多',
     loadOlder: '載入較早對話',
     loadCount: step => `再載入 ${step} 個`,
+    selectedCount: count => `已選擇 ${count} 項`,
     messageCount: count => `${count} 條訊息`,
     toolCallCount: count => `${count} 次工具調用`,
     row: {
@@ -216,6 +219,8 @@ export const zhHantChrome = {
       copyIdFailed: '無法複製工作階段 ID',
 
       sessionActions: '工作階段動作',
+      selectedCount: count => `已選擇 ${count} 個`,
+      clearSelection: '清除選取',
       sessionRunning: '工作階段執行中',
       needsInput: '需要您的輸入',
       waitingForAnswer: '等待您的回答',

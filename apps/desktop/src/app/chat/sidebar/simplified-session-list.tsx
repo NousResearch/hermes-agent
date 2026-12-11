@@ -36,6 +36,7 @@ import { type Translations, useI18n } from '@/i18n'
 import { sessionTitle } from '@/lib/chat-runtime'
 import { displayPath } from '@/lib/display-path'
 import { CornerDownRight, MoreHorizontal } from '@/lib/icons'
+import { middleClickHandlers } from '@/lib/middle-click'
 import { SESSION_ROW_AREAS } from '@/lib/session-row-slots'
 import { messagingSessionSource, sessionSourceLabel } from '@/lib/session-source'
 import { coarseElapsed } from '@/lib/time'
@@ -86,7 +87,9 @@ import {
 import { PortalTypeLabel } from './portal/portal-type-label'
 import { deleteProvisionalChat, NEW_SESSION_DRAFT_ID } from './provisional-chats'
 import { type OutsideDrop, ReorderableList, shellOwnsPress, useSortableBindings } from './reorderable-list'
+import { $sidebarRowSelection, extendRange, selectRow, toggleRow, visibleSidebarRowKeys } from './selection'
 import { SessionActionsMenu, SessionContextMenu } from './session-actions-menu'
+import { resolveSessionRowClick } from './session-row-gesture'
 import { SessionRowSlot } from './session-row-slots'
 import { sessionRowKey } from './simplified-session-identity'
 import { WINDOW_ROWS_AT, WindowedRows } from './windowed-rows'
@@ -164,6 +167,7 @@ function resolveSessionFold(
     softKeep: softKeepCluster,
     uncounted: isProvisionalCluster
   })
+
   const shown = cap.showAll ? ordered : folded
   const hiddenCount = Math.max(0, ordered.length - shown.length)
   const isExpanded = cap.showAll || extra > 0
@@ -591,6 +595,12 @@ function handEscapeToListDrag() {
   window.addEventListener('blur', off, { once: true })
 }
 
+/** Multi-selection paint: membership shows unless the row is the active one, whose
+ *  own aria-current paint is stronger. */
+function multiSelectedAttr(multiSelected: boolean, selected: boolean): 'true' | undefined {
+  return multiSelected && !selected ? 'true' : undefined
+}
+
 function StoredSessionRow({
   row,
   selected,
@@ -620,6 +630,7 @@ function StoredSessionRow({
   const liveTurn = hasLiveTurn(dotState)
   const popoverEligible = isSubagentPopoverEligible(dotState, activeSubagents)
   const popoverId = subagentPopoverIdFor(row.id)
+
   const stateLabel =
     rowRunningStatusText(dotState, activeSubagents, mode, t.sidebar.row) ?? sessionDotLabel(dotState, t.sidebar.row)
   const branchTag = props.branchTags?.get(row.id)
@@ -640,7 +651,11 @@ function StoredSessionRow({
     }
   }, [])
 
-  const pinned = props.pinnedIds.has(sessionRowKey(row))
+  const rowKey = sessionRowKey(row)
+  const pinned = props.pinnedIds.has(rowKey)
+  // Multi-selection membership (shift/⌘ gestures, shared with the classic
+  // sidebar's atom); the active row keeps its own stronger aria-current paint.
+  const multiSelected = useStoreSelector($sidebarRowSelection, selection => selection.selected.has(rowKey))
   const ambiguous = props.ambiguousIds.has(row.id)
   // Carried into a pane a chat opens there (split · stack · link), as it does from classic. A row
   // whose id is live in two owners has no single target a bare-id drop can name, so both its drag
@@ -665,6 +680,7 @@ function StoredSessionRow({
     ownerRoute: sessionOwnerRouteFromRow(row),
     pinned,
     profile: row.profile,
+    rowKey,
     sessionId: row.id,
     title,
     unread: row.unread === true
@@ -685,14 +701,73 @@ function StoredSessionRow({
     </span>
   )
 
+  // Middle-click = open in a new tab (browser muscle memory), the classic row's rule —
+  // free now that ⌘/⌃ belongs to the selection. The row's own pointerdown (drag
+  // arming) chains this press through: JSX props would otherwise drop one of them.
+  const middleProps = middleClickHandlers(() => {
+    recordIaAction(OPEN_METRIC[surface])
+    openSession(row.id, navigate, 'tab', {
+      workspaceMode: 'sessions',
+      ownerRoute: sessionOwnerRouteFromRow(row)
+    })
+  })
+
   const button = (
     <div
       aria-current={selected ? 'page' : undefined}
       className="portal-session-row"
+      data-multi-selected={multiSelectedAttr(multiSelected, selected)}
+      data-session-row={rowKey}
       data-working={liveTurn ? 'true' : undefined}
-      onClick={event =>
-        activateSessionRow({ event, navigate, onResumeSession: props.onResumeSession, row, surface })
-      }
+      {...middleProps}
+      onClick={event => {
+        // A provisional new-chat draft only fronts its own tab (upstream gate):
+        // no stored chat to select, archive or open in a tab yet.
+        if (row.provisional) {
+          recordIaAction(OPEN_METRIC[surface])
+          props.onResumeSession(row.id, row)
+
+          return
+        }
+        // Same gestures as the classic sidebar (its remap of `resolveSessionRowClick`,
+        // see session-row.tsx): ⇧ extends the multi-selection range, ⌘/⌃ toggles
+        // membership, ⌘/⌃+⇧ pops a window, ⌥+⇧ archives; a plain click resumes AND
+        // collapses any selection to this row (the new anchor).
+        const action = resolveSessionRowClick(event, { canOpenWindow: true })
+
+        if (action === 'resume') {
+        recordIaAction(OPEN_METRIC[surface])
+
+        if (surface === 'search') {
+          recordIaAction('ia.search.selected')
+        }
+
+          if (canOpenSessionOwner(row.id, sessionOwnerRouteFromRow(row))) {
+            $sidebarRowSelection.set(selectRow(rowKey))
+            props.onResumeSession(row.id, row)
+          }
+
+          return
+        }
+
+        event.preventDefault()
+        event.stopPropagation()
+
+        if (action === 'archive') {
+          props.onArchiveSession(row.id, row)
+        } else if (action === 'pin') {
+          $sidebarRowSelection.set(
+            extendRange($sidebarRowSelection.get(), visibleSidebarRowKeys(event.currentTarget), rowKey)
+          )
+        } else if (action === 'newTab') {
+          $sidebarRowSelection.set(toggleRow($sidebarRowSelection.get(), rowKey))
+        } else {
+          openSession(row.id, navigate, 'window', {
+            workspaceMode: 'sessions',
+            ownerRoute: sessionOwnerRouteFromRow(row)
+          })
+        }
+      }}
       // Alt+Up/Down moves the row a place, the keyboard's way to the order a drag makes.
       onKeyDown={
         onMove &&
@@ -725,7 +800,7 @@ function StoredSessionRow({
       // carries a chat into a pane — or, the other way, lands it back in a list as a pin · unpin.
       // Each declines where the other commits, so no timing rule arbitrates them. A press that
       // started in the row's menu or a dialog is not a grab, and a finger scrolls the list.
-      onPointerDown={event =>
+      onPointerDown={event => {
         beginRowGesture({
           carryable,
           event,
@@ -747,7 +822,10 @@ function StoredSessionRow({
             ),
           reorderHandle: sortable?.dragHandleProps
         })
-      }
+
+        // Chain the middle-click arming (its pointerup fires on this element).
+        middleProps.onPointerDown?.(event)
+      }}
       ref={attachRow}
     >
       <SessionRowMark row={row} state={dotState} />
@@ -1082,6 +1160,7 @@ export function SimplifiedSessionList({
     row => (dots[row.id] ?? 'idle') === 'unread',
     now
   )
+
   const { shown } = fold
   const reorder = props.searching ? undefined : onReorder
 

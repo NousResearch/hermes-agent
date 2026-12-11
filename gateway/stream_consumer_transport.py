@@ -28,6 +28,37 @@ class StreamTransportMixin:
 
     _MIN_NEW_MSG_CHARS = 4
 
+    def _remember_rejected_tail(self: Any, result, text: str, final_text: str) -> bool:
+        """Keep only a request-authoritative rejection, excluding its own acknowledged slices."""
+        raw = getattr(result, "raw_response", None)
+        if (not result or result.success or not (self._turn_split_delivery or
+                self._uncertain_prefix_owned() or self._fallback_preserve_partial_messages)):
+            return False
+        if (getattr(type(self.adapter), "SUFFIX_ONLY_AFTER_UNCERTAIN_SEND", False) is not True
+                or not isinstance(raw, dict) or raw.get("delivery_rejected") is not True
+                or raw.get("delivery_uncertain")):
+            return False
+        prefix = raw.get("delivered_prefix", "")
+        if not isinstance(prefix, str) or not text.startswith(prefix):
+            return False
+        missing = text[len(prefix):]
+        if not missing.strip():
+            return False
+        self._rejected_final_tail = missing
+        self._rejected_final_source = self._clean_for_display(final_text)
+        self._rejected_final_error = result.error
+        return True
+
+    def take_delivery_fallback(self: Any, final_text: str) -> Optional[dict]:
+        """Transfer a rejected tail once; acknowledged/uncertain prefixes remain stream-owned."""
+        missing = getattr(self, "_rejected_final_tail", None)
+        if not missing or self._clean_for_display(final_text) != self._rejected_final_source:
+            return None
+        self._rejected_final_tail = None
+        self._mark_final_delivered(record=final_text)
+        return {"delivery_fallback_text": "Correction: The remaining reply was not delivered earlier.\n\n" + missing,
+                "delivery_error": self._rejected_final_error}
+
     async def _edit_message(self, *, message_id: str, content: str, finalize: bool = False):
         """Edit via the adapter, passing routing metadata when supported."""
         # Contract: adapters must accept finalize= even when False (test-guarded).
@@ -517,6 +548,8 @@ class StreamTransportMixin:
         if not result.success:
             if await self._uncertain_send_fully_shown(result):
                 return self._hold_ambiguous_first_send(text, raw_text, finalize=finalize)
+            if finalize and self._turn_split_delivery:
+                self._remember_rejected_tail(result, text, self._stream_ledger or text)  # ty: ignore[missing-attribute] - GatewayStreamConsumer state
             self._edit_supported = False
             return False
         self._already_sent = True

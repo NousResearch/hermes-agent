@@ -25,6 +25,24 @@ Before setup, here's the part most people want to know: how Hermes behaves once 
 If you want Hermes to reply as threaded conversations (nested under your original message), set `MATTERMOST_REPLY_MODE=thread`. The default is `off`, which sends flat messages in the channel.
 :::
 
+### Explicit Send Targets
+
+`send_message` accepts a 26-character ASCII alphanumeric channel ID, optionally
+followed by `:<post_id>` for a thread. Both uppercase and lowercase IDs are
+accepted as written. IDs take priority over directory names; prefix a channel
+name with `#` to force directory lookup, including names that resemble IDs.
+
+An explicit thread works with `MATTERMOST_REPLY_MODE=off`. Hermes verifies the
+selected post's identity and channel before using its thread root. An invalid,
+deleted, or inaccessible explicit target fails without posting in the channel.
+Cron's explicit thread destinations and thread-bearing `origin` destinations
+carry the same intent for text and files; channel-only destinations stay flat.
+
+If a streamed reply's tail is authoritatively rejected, the normal final send
+can deliver one labelled correction containing only the missing tail. Earlier
+acknowledged or uncertain content stays excluded, and requested files still go
+through native media delivery.
+
 ### Session Model in Mattermost
 
 By default:
@@ -174,6 +192,58 @@ group_sessions_per_user: true
 ```
 
 - `group_sessions_per_user: true` keeps each participant's context isolated inside shared channels and threads
+
+### Post Length
+
+Set the outbound post limit in the active profile's `config.yaml`:
+
+```yaml
+mattermost:
+  max_post_length: 4000
+```
+
+The default is 4000 characters. Integer values from 500 through 16383 are
+accepted; invalid values or values below 500 fall back to 4000, and values above
+16383 are clamped. This YAML-only setting has no environment-variable override.
+It applies to gateway replies, streaming previews and progress messages,
+`send_message` deliveries and cron messages within that profile. Streaming
+reserves room for its cursor.
+
+Longer text is split into posts of at most this length, cut at a line or word
+boundary where possible. Oversized edits keep the first part in the edited post
+and send the rest as continuation posts. Delivery receipts keep every
+acknowledged post ID, with the last post as `message_id`.
+
+A post whose acknowledgement is lost (a 5xx answer, a reply without a post ID,
+or a lost response) may already be in the channel, so Hermes never sends it
+again. A rejected post (4xx) is known to be missing, so streaming can still send
+that missing tail, and a connection that failed before sending is retried. When
+a streamed post's acknowledgement is lost, Hermes keeps collecting later text and
+at completion sends only the text after the attempted part. If the final answer
+changed that part, Hermes sends one full correction labelled "Correction: Earlier
+text may appear again because delivery was not confirmed." A scheduled delivery
+whose live post was not acknowledged is not replayed through the standalone
+sender; its attachments are still sent and the job records the target as
+unverified. This does not guarantee exactly-once delivery: with
+`gateway.delivery_ledger` enabled, an unconfirmed final may later be redelivered
+once, marked as a possible duplicate.
+
+### Media captions and receipts
+
+Image groups and standalone file sends use at most five attachments per post.
+An explicit caption is preserved exactly and sent once; image-specific captions
+are retained with it. Posts without a caption use compact filename labels, with
+mentions disabled. An explicit thread target is retained on every batch.
+
+Uploads stop at the first upload failure. Still-pending captions can be sent as
+text, including captions for later images that were never uploaded. A rejected
+image group may fall back to individual posts using the existing uploads; an
+unacknowledged or partially acknowledged group is never replayed.
+
+Native media receipts include all acknowledged IDs, requested and delivered file
+counts, and partial errors. Missing or rejected files do not count as delivered.
+A request whose files were all rejected and which has no caption sends no post
+and reports each rejected path and its reason.
 
 ### Start the Gateway
 

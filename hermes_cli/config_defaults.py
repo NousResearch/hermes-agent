@@ -1586,12 +1586,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     },
 
     "mattermost": {
+        "max_post_length": 4000,  # per-post limit (YAML only): 500..16383, larger clamps, else 4000
         "require_mention": True,  # require @mention to respond in channels
         "free_response_channels": "",  # comma-separated channel IDs answered without mention
         "allowed_channels": "",  # if set, ONLY respond in these channel IDs (whitelist)
         "channel_prompts": {},  # per-channel ephemeral system prompts
     },
-
     "matrix": {
         "require_mention": True,  # require @mention to respond in rooms
         "free_response_rooms": "",  # comma-separated room IDs answered without mention

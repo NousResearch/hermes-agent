@@ -1827,18 +1827,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             return
         _final = response.get("final_response") or ""
         _is_empty_sentinel = not _final or _final == "(empty)"
-        # response_previewed: only suppress if that EXACT text was delivered, not unrelated commentary.
-        # Unrelated commentary/progress must not be mistaken for the final response (#14238).
+        _handoff = getattr(_sc, "take_delivery_fallback", None)
+        if not _is_empty_sentinel and callable(_handoff) and isinstance(_tail := _handoff(_final), dict):
+            response.update(_tail)
+            response["delivery_uncertain"] = getattr(_sc, "delivery_uncertain", False) is True
+            response.pop("already_sent", None)
+            return
+        # Only the exact final payload can suppress delivery (#14238).
         _previewed = bool(response.get("response_previewed"))
         _content_delivered = bool(_sc and getattr(_sc, "final_content_delivered", False))
-        # #71643: a *successful* finalize edit can still carry only the last preview snapshot — deltas
-        # generated between that edit and stream completion never reach any API call, and both suppression
-        # flags are set from the call's success rather than its content. Reconcile the consumer's recorded
-        # turn-final payload against the completed response: on a demonstrable mismatch (False) neither
-        # final_response_sent nor final_content_delivered may suppress the normal final send. False also
-        # covers payload-less multi-message split delivery (#78541). None (no record on a non-split legacy
-        # path) keeps legacy trust; the failed-finalize family (#51828 / #33793) is unaffected because those
-        # paths leave the flags False or record the complete fallback payload.
+        # A successful finalize may contain a stale preview (#71643): a recorded mismatch must not
+        # suppress delivery, including payload-less splits (#78541). None keeps legacy non-split
+        # trust; failed-finalize paths (#51828 / #33793) leave the flags False or record the fallback.
         _stale_finalized = False
         if _content_delivered and not _is_empty_sentinel:
             _matcher = getattr(_sc, "delivered_final_matches", None)
@@ -1847,8 +1847,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     _stale_finalized = _matcher(_final) is False
             if _stale_finalized:
                 _content_delivered = False
-        # Plugin hooks may append content after streaming finished — then send the final version.
-        _transformed = bool(response.get("response_transformed"))
+        # Plugin hooks may append content after streaming finished — then send the final version (never one the consumer settled around an unconfirmed prefix).
+        _transformed = bool(response.get("response_transformed")) and getattr(_sc, "owns_uncertain_final", False) is not True
         # Suppress the normal send only when the actual final reply reached the user.
         _streamed = self._run_agent_stream_confirmed_final_delivery(_sc, _final, previewed=_previewed)
         if _is_empty_sentinel:

@@ -24,6 +24,7 @@ from storage_user_copy import error_type_name
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter, _mark_notify_metadata
 from gateway.platforms.event import MessageEvent
+from gateway.runtime_footer import FooteredReply
 from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
@@ -781,6 +782,18 @@ class GatewayTurnPersistenceMixin:
                                                 self._event_thread_metadata(event, event.source))
             paused.add(typing_pause_key(source.chat_id, metadata))
 
+    async def _hmwa_deliver_stream_correction(self, event, source, session_key, agent_result, response, footer, adapter):
+        """The rejected tail is new text; the stream still owns its attachments and uncertain prefix."""
+        captioned = False
+        if response and adapter and not agent_result.get("media_already_delivered"):
+            captioned = await self._deliver_media_from_response(  # ty: ignore[missing-attribute] - GatewayRunner media mixin
+                response, event, adapter, footer_line=footer,
+                thread_metadata=_mark_notify_metadata(self._event_thread_metadata(event, source)))  # ty: ignore[missing-attribute] - GatewayRunner notification mixin
+        if response and adapter and agent_result.get("delivery_uncertain"):
+            await self._ledger_uncertain_streamed_final(event, session_key, response, adapter)
+        correction = agent_result["delivery_fallback_text"]
+        return FooteredReply(correction, footer) if footer and not captioned else correction
+
     async def _hmwa_deliver_turn_response(
         self, event, source, session_entry, session_key, run_generation,
         agent_result, agent_messages, response, _footer_line, _intentional_silence,
@@ -795,6 +808,10 @@ class GatewayTurnPersistenceMixin:
             response = ""
 
         adapter = self._delivery_adapter_for(source)
+        correction = agent_result.get("delivery_fallback_text")
+        if correction and not _intentional_silence:
+            return await self._hmwa_deliver_stream_correction(
+                event, source, session_key, agent_result, response, _footer_line, adapter)
         # Auto voice reply (TTS audio before the text) unless streaming TTS already delivered audio.
         _streaming_tts_done = adapter is not None and bool(
             getattr(adapter, "_streaming_tts_turn_completed", lambda *_a, **_k: False)(session_key, run_generation)

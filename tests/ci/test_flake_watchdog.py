@@ -262,6 +262,32 @@ def test_entry_graduation_counts_distinct_runs_not_matched_cases():
     assert [e.test_id for e, _ in report.healthy_quarantines] == [entry.test_id]
 
 
+def test_entry_with_a_red_case_and_a_green_sibling_is_failing_not_flaky():
+    """Per-case collapse first: a consistently red case beside a green one fails every run."""
+    entry = _q_entry("python", "tests/a/test_file.py")
+    observations = [
+        fw.TestObservation("python", f"tests/a/test_file.py::{name}", f"r{r}", outcome, f"2026-12-0{r + 1}T00:00:00Z")
+        for r in range(5)
+        for name, outcome in (("test_red", "failed"), ("test_green", "passed"))
+    ]
+    report = fw.aggregate_observations(
+        observations, quarantined_entries=[entry], today=date(2026, 12, 10), min_runs=5,
+        generated_at=datetime(2026, 12, 10, 8, 15, tzinfo=UTC),
+    )
+    [(_, st)] = report.active_quarantines
+    assert (st.runs, st.passed, st.flaky, st.failed, st.flake_events) == (5, 0, 0, 5, 0)
+
+    retried = [
+        fw.TestObservation("python", "tests/a/test_file.py::test_retry", "r0", outcome) for outcome in ("failed", "passed")
+    ] + [fw.TestObservation("python", "tests/a/test_file.py::test_green", "r0", "passed")]
+    report = fw.aggregate_observations(
+        retried, quarantined_entries=[entry], today=date(2026, 12, 10), min_runs=5,
+        generated_at=datetime(2026, 12, 10, 8, 15, tzinfo=UTC),
+    )
+    [(_, st)] = report.active_quarantines
+    assert (st.runs, st.flaky, st.failed) == (1, 1, 0)
+
+
 # ── GitHub Actions artifact collection ──────────────────────────────────────
 
 

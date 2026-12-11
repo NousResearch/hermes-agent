@@ -103,18 +103,31 @@ def _stats_for_entry(
     entry: QuarantineEntry,
     grouped: dict[tuple[str, str], dict[str, tuple[str, str, list[Outcome]]]],
 ) -> TestFlakeStats | None:
-    """An entry's stats over distinct runs: outcomes of every case it matches combine per run,
-    so five green cases in one run count as one run, not five."""
-    merged: dict[str, tuple[str, str, list[Outcome]]] = {}
+    """An entry's stats over distinct runs, so five green cases in one run count as one run.
+
+    Each matched case is collapsed within the run first; the run then counts as failed if any
+    case failed, flaky if a case flaked and none failed, otherwise passed. A consistently red
+    case next to a green sibling is a failure, not a flake.
+    """
+    cases_by_run: dict[str, tuple[str, str, list[Outcome]]] = {}
     for (suite, test_id), per_run in grouped.items():
         if not _entry_matches_test(entry, suite, test_id):
             continue
         for run_id, (ts, sha, outcomes) in per_run.items():
-            prev_ts, prev_sha, prev = merged.get(run_id, ("", "", []))
-            merged[run_id] = (prev_ts or ts, prev_sha or sha, [*prev, *outcomes])
-    if not merged:
+            prev_ts, prev_sha, cases = cases_by_run.get(run_id, ("", "", []))
+            cases_by_run[run_id] = (prev_ts or ts, prev_sha or sha, [*cases, _collapse_run_outcomes(outcomes)])
+    if not cases_by_run:
         return None
-    return _compute_stats_for_test(entry.suite, entry.test_id, merged, quarantined=True)
+    graded = {
+        run_id: (ts, sha, [_grade_entry_run(cases)]) for run_id, (ts, sha, cases) in cases_by_run.items()
+    }
+    return _compute_stats_for_test(entry.suite, entry.test_id, graded, quarantined=True)
+
+
+def _grade_entry_run(case_outcomes: list[Outcome]) -> Outcome:
+    if "failed" in case_outcomes:
+        return "failed"
+    return "flaky" if "flaky" in case_outcomes else "passed"
 
 
 def aggregate_observations(

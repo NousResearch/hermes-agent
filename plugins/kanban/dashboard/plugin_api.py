@@ -871,7 +871,7 @@ def add_comment(task_id: str, payload: CommentBody, request: Request, board: Opt
         except HTTPException as exc:
             # The comment stands; the refusal is the text a refused drag would show.
             return {"ok": True, "moved_to": None, "move_error": exc.detail}
-        return {"ok": True, "moved_to": kanban_db.get_task(conn, task_id).status}
+        return {"ok": True, "moved_to": _require_task(conn, task_id).status}
 
 
 class LinkBody(BaseModel):

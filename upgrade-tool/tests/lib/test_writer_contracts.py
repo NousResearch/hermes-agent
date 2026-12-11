@@ -24,6 +24,43 @@ def test_era(target, expected):
     assert config.save(target, config.load(target, src), src, raw=True, old=0o640) == Image(expected, 0o640)
 
 
+@pytest.mark.parametrize("target", ["0.21.4", "0.21.5", "0.21.6", "1.0.2"])
+def test_delete_first_key_with_bom_and_crlf(target):
+    raw = b"\xef\xbb\xbf# top\r\nfirst: x\r\nextra: 'off' # keep\r\nlast: 2\r\n"
+    changed = {"last": 3, "extra": "off"}
+    expected = b"# top\nextra: 'off' # keep\nlast: 3\n"
+    if target == "0.21.4":
+        expected = b"last: 3\nextra: 'off'\n"
+    assert config.save(target, changed, raw, raw=True).data == expected
+
+
+def test_backup_sweep_before_duplicate_check():
+    loose = "config.yaml.corrupt.123.bak"
+    existing = "backups/config/config.yaml.good.123"
+    user = "config.yaml.bak-notes"
+    image = Image(b"\xef\xbb\xbf# note\r\n", 0o644)
+    files = dict.fromkeys((loose, existing, user), image)
+    assert config.sweep_backups("0.21.1", files) == files
+    moved = config.sweep_backups("0.21.2", files)
+    assert moved == {"backups/config/" + loose: image, existing: image, user: image}
+    assert config.sweep_backups("0.23.2", files, secure=False) == moved
+    assert config.sweep_backups("0.23.2", files) == {
+        "backups/config/" + loose: Image(image.data, 0o600),
+        existing: Image(image.data, 0o640),
+        user: image,
+    }
+    assert config.backup("0.23.2", image.data, image.mode, newest=image.data) is None
+
+
+def test_desktop_corrupt_copies():
+    """No corrupt seed: v1.0.2 hermes_cli/{ui_preferences:336,gateway_connections:150}."""
+    bad = Image(b"bad\r\n", 0o640)
+    prefs = jsonfiles.preferences("1.0.2", "abc", 1, {}, corrupt=bad, stamp="123")
+    assert prefs.siblings == (("ui-preferences.json.corrupt-123", bad),)
+    tokens = jsonfiles.gateway_connections("1.0.2", {}, tokens=True, corrupt=bad, stamp="234")
+    assert tokens == Image(b"{}", 0o600, (("gateway-connection-tokens.json.corrupt-234", bad),))
+
+
 def test_duplicate_bridge():
     original = b"k: 1 # first\nk: 2\n"
     data = config.load("0.21.5", original)

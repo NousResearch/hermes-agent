@@ -1,42 +1,86 @@
-"""Unmasked logical saves against both homes at every stage, including the seed diagonal."""
+"""Exact file images, including modes. Only replay actual writes, not arbitrary authored inputs.
+
+The fixture's snapshots supply volatile inputs (clocks, file stats, UUIDs), not masks. SQL stores
+including cron executions are not JSON writer inputs. Test the rich seed's generated files too;
+its authored inputs predate settlement and have no incoming edge.
+"""
 
 import json
+import re
+import tomllib
 from functools import cache
 from pathlib import Path
 from stat import S_IMODE
 from tempfile import TemporaryDirectory
 
 import pytest
-from harness import pairs, stage
+from harness import lineages, pairs, stage
+from ruamel.yaml.constructor import DuplicateKeyError
 
 from hermes_upgrade import RELEASES
+from hermes_upgrade.lib import yamlio
 from hermes_upgrade.lib.writers import Image, config, dotenv, jsonfiles, since, text
+from hermes_upgrade.lib.writers.relay import relay_toml
 
 CONFIG = "config.yaml"
 JOBS = "cron/jobs.json"
 SCHEMA = "cache/schema_columns.json"
 SOUL = "SOUL.md"
-
-
-def _image(path):
-    return Image(path.read_bytes(), S_IMODE(path.stat().st_mode))
+PROMPT = ".skills_prompt_snapshot.json"
+RELAY = "relay-plugins.toml"
+GOOD = "backups/config/config.yaml.good."
+LOOSE = "config.yaml.bak.20200101-000000"
+PROFILE = "profiles/fixture/"
+GENERATED = {
+    JOBS,
+    SCHEMA,
+    PROMPT,
+    "channel_directory.json",
+    "auth.json",
+    "sessions/sessions.json",
+    "gateway_state.json",
+    "skills/.sync_state",
+    "ui-preferences.json",
+    "gateway-connections.json",
+    "gateway-connection-tokens.json",
+    "kanban/boards/sample/board.json",
+}
+PATTERNS = (
+    *GENERATED,
+    CONFIG,
+    SOUL,
+    ".env",
+    RELAY,
+    "install_id",
+    "platforms/pairing/*.json",
+    "plugin-data/hermes-achievements/*.json",
+    "plugins/hermes-achievements/*.json",
+    "mcp-tokens/*.json",
+    "skills/.sync_manifest",
+    "skills/.bundled_manifest",
+    "skills/fixture/SKILL.md",
+    "cron/**/*.jsonl",
+    "cron/bot_chat_pending/*.json",
+    "cron/suggestions.json",
+    "config.yaml.bak.*",
+    "backups/config/config.yaml.*",
+)
 
 
 @cache
 def _files(seed, release):
-    # Keep only these file images in memory; no SQLite snapshots or extracted homes persist.
-    result = {}
     with TemporaryDirectory() as dest:
         root = stage(seed, release, Path(dest))
-        for profile, home in [(False, root), (True, root / "profiles/fixture")]:
-            images = {key: _image(home / key) for key in (CONFIG, JOBS, SOUL)}
-            if profile:
-                images[".env"] = _image(home / ".env")
-            if since(release, "0.20.1"):
-                images[SCHEMA] = _image(home / SCHEMA)
-            backups = [_image(p) for p in sorted((home / "backups/config").glob("config.yaml.good.*"))]
-            result[profile] = images, backups
-    return result
+        return {
+            prefix: {
+                p.relative_to(home).as_posix(): Image(p.read_bytes(), S_IMODE(p.stat().st_mode))
+                for pattern in PATTERNS
+                for p in home.glob(pattern)
+                if p.is_file()
+            }
+            for prefix in ("", PROFILE)
+            if (home := root / prefix).is_dir()
+        }
 
 
 def _apply_delta(before, after):
@@ -52,66 +96,214 @@ def _apply_delta(before, after):
 
 
 def _json_save(target, key, current, previous):
-    family = "schema_columns" if key == SCHEMA else "jobs"
-    payload = jsonfiles.load(target, current.data, family=family)
+    family = {
+        SCHEMA: "schema_columns",
+        JOBS: "jobs",
+        "auth.json": "auth",
+        "skills/.sync_state": "sync_state",
+        "gateway_state.json": "gateway",
+    }.get(key, "common")
+    data: dict = jsonfiles.load(target, current.data, family=family)
+    old = previous.mode if previous else None
     if previous:
-        payload = _apply_delta(jsonfiles.load(target, previous.data, family=family), payload)
+        data = _apply_delta(jsonfiles.load(target, previous.data, family=family), data)
     if key == SCHEMA:
-        return jsonfiles.schema_columns(target, **payload)
-    return jsonfiles.jobs(target, payload["jobs"], payload["updated_at"])
+        return jsonfiles.schema_columns(target, **data)
+    if key == JOBS:
+        return jsonfiles.jobs(target, data["jobs"], data["updated_at"])
+    if key == PROMPT:
+        data.pop("version")
+        return jsonfiles.skills_prompt(target, **data, old=old)
+    if key == "channel_directory.json":
+        return jsonfiles.channel_directory(target, **data, old=old)
+    if key == "auth.json":
+        stamp = data.pop("updated_at")
+        return jsonfiles.auth(target, data, stamp)
+    if key == "sessions/sessions.json":
+        data.pop("_README")
+        return jsonfiles.sessions(target, data)
+    if key == "gateway_state.json":
+        return jsonfiles.gateway_seed(target, data["timestamp"])
+    if key == "skills/.sync_state":
+        return jsonfiles.sync_state(target, data, old=old)
+    if key == "ui-preferences.json":
+        data.pop("version")
+        return jsonfiles.preferences(target, **data)
+    if key.startswith("gateway-connection"):
+        return jsonfiles.gateway_connections(target, data, tokens=key == "gateway-connection-tokens.json")
+    if key.startswith("platforms/pairing/"):
+        return jsonfiles.pairing(target, {}, data)
+    if key.startswith("kanban/"):
+        return jsonfiles.board(target, data, old=old)
+    raise AssertionError(key)
 
 
-def _check_config(target, current, prior, history, expected):
+@cache
+def _config_edits(target, prior, current):
+    """The rung edits are persisted before the separate version stamp, not just for agent edits."""
+    before = config.load(target, prior.data)
     after = config.load(target, current.data)
-    assert config.save(target, after, current.data, old=current.mode) == current
-    events = []
-    if prior:
-        events.append(prior)
-        if current != prior:
-            before = config.load(target, prior.data)
-            candidate = _apply_delta(before, after)
-            if before["agent"] != after["agent"]:
-                intermediate = {**before, "agent": candidate["agent"]}
-                events.append(config.save(target, intermediate, prior.data, old=prior.mode))
-            assert config.save(target, candidate, prior.data, old=prior.mode) == current
-    events.append(current)
-    prefix = "backups/config/config.yaml.good."
-    copies = {prefix + str(i): item for i, item in enumerate(history)}
-    for i, event in enumerate(events, len(copies)):
-        newest = copies[max(copies)].data if copies else None
-        sibling = config.backup(target, event.data, event.mode, stamp=str(i), newest=newest)
+    candidate = _apply_delta(before, after)
+    intermediate = {**candidate, "_config_version": before["_config_version"]}
+    events = [prior]
+    if intermediate != before and intermediate != candidate:
+        events.append(config.save(target, intermediate, prior.data, old=prior.mode))
+    final = config.save(target, candidate, events[-1].data, old=events[-1].mode)
+    assert final == current
+    assert config.save(target, after, final.data, old=final.mode) == final
+    return [*events, final]
+
+
+def _copies(files):
+    return {
+        name: image for name, image in files.items() if name.startswith(("config.yaml.", "backups/config/"))
+    }
+
+
+def _seed_loads(target, current, good):
+    # The driver first settles a minimal config, then places the authored fixture. When settlement
+    # edits the latter its original bytes are preserved as the middle snapshot.
+    if not since(target, "0.21.3"):
+        assert not good
+        return []
+    assert len(good) in (2, 3)
+    initial = config.save(
+        target, config.load(target, good[0].data), b"", preserve={("agent", "clarify_timeout")}
+    )
+    if len(good) == 3:
+        return [initial, *_config_edits(target, good[1], current)]
+    return [initial, current]
+
+
+def _check_config(target, files, previous):
+    if CONFIG not in files:
+        assert CONFIG not in previous and not _copies(files)
+        return
+    current = files[CONFIG]
+    expected = _copies(files)
+    names = sorted(k for k in expected if k.startswith(GOOD))
+    assert all(re.fullmatch(re.escape(GOOD) + r"\d{8}-\d{6}", k) for k in names)
+    if not previous:
+        events = _seed_loads(target, current, [expected[k] for k in names])
+        # The loose backup is authored, including its initial mode, not a save of config.yaml.
+        source = expected["backups/config/" + LOOSE if events else LOOSE]
+        copies = {LOOSE: Image(b"fixture_neighbor: backup\n", source.mode)}
+        if events:
+            copies = config.sweep_backups(target, copies)
+    else:
+        prior = previous[CONFIG]
+        if prior.data == current.data:
+            assert current == prior
+            events = []
+        else:
+            events = _config_edits(target, prior, current)
+        copies = _copies(previous)
+        if since(target, "0.21.3"):
+            copies = config.sweep_backups(target, copies)
+    incoming = [k for k in names if k not in copies]
+    # Only the first good-backup release has three distinct loads close enough for a
+    # same-second collision. Even then both endpoints and all surviving bytes must match.
+    collision = target == "0.21.3" and previous and len(events) == 3 and len(incoming) == 2
+    for i, event in enumerate(events):
+        good = {k: v for k, v in copies.items() if k.startswith(GOOD)}
+        newest = good[max(good)].data if good else None
+        occupied = bool(collision and i == 1)
+        stamp = incoming[0].removeprefix(GOOD) if incoming else "unexpected"
+        sibling = config.backup(target, event.data, event.mode, stamp=stamp, newest=newest, occupied=occupied)
         if sibling:
             name, image = sibling
-            assert name == prefix + str(i)
-            for stale in config.stale_backups(target, sibling, copies):
+            assert name == incoming.pop(0)
+            for stale in config.stale_backups(target, sibling, good):
                 del copies[stale]
             copies[name] = image
-    assert list(copies.values()) == expected
+    assert copies == expected
 
 
-CASES = [case for r in RELEASES for case in [(r, None, r), *pairs(r)]]
+def _other_image(target, prefix, key, files, previous):
+    image = files[key]
+    prior = previous.get(key)
+    if key == SOUL:
+        if prior is None:
+            return text.soul(target)
+        edit = text.remove_protocol if since(target, "0.21.1") else text.upgrade_soul
+        return edit(target, prior.data, old=prior.mode)
+    if key == "install_id":
+        assert re.fullmatch(rb"[a-f0-9]{32}\n", image.data)
+        return text.install_id(target, image.data.decode().strip())
+    if key.startswith("plugin-data/"):
+        source = key.replace("plugin-data/", "plugins/")
+        return text.achievement(target, (previous or files)[source].data)
+    if key == RELAY:
+        return relay_toml(target, tomllib.loads(image.data.decode()))
+    if key == ".env":
+        if RELAY in files and RELAY not in previous:
+            # The pre-conversion authored fixture is also present on the early seed diagonal.
+            source = prior or _files(RELEASES[0], RELEASES[0])[prefix][key]
+            path = "/work/home/" + prefix + RELAY
+            result = dotenv.relay(target, source.data, path, files[RELAY], old=source.mode)
+            assert result.siblings == ((RELAY, files[RELAY]),)
+            return Image(result.data, result.mode)
+        assert prior is not None
+        return dotenv.edit(target, prior.data, "TERMINAL_VERCEL_RUNTIME", None, old=prior.mode)
+    return _json_save(target, key, image, prior)
+
+
+CASES = [(line.name, None, line.seed) for line in lineages()] + [pair for r in RELEASES for pair in pairs(r)]
 
 
 @pytest.mark.parametrize("seed,before,target", CASES)
 def test_release_images(seed, before, target):
-    for profile in (False, True):
-        images, backups = _files(seed, target)[profile]
-        previous, history = _files(seed, before)[profile] if before else ({}, [])
-        _check_config(target, images[CONFIG], previous.get(CONFIG), history, backups)
-        for key in (JOBS, SCHEMA):
-            if key not in images:
+    homes = _files(seed, target)
+    old = _files(seed, before) if before else {}
+    assert set(homes) == ({""} if seed.startswith("fresh-") else {"", PROFILE})
+    for prefix, files in homes.items():
+        previous = old[prefix] if before else {}
+        _check_config(target, files, previous)
+        assert previous.keys() - _copies(previous).keys() <= files.keys()
+        if previous:
+            # Independent negative controls: no transition in the corpus rewrites these families.
+            for key, image in previous.items():
+                if key.startswith(("mcp-tokens/", "platforms/pairing/", "skills/", "plugins/")) or key in {
+                    JOBS,
+                    "sessions/sessions.json",
+                    "gateway_state.json",
+                    "ui-preferences.json",
+                    "gateway-connections.json",
+                    "gateway-connection-tokens.json",
+                    RELAY,
+                    "channel_directory.json",
+                }:
+                    assert files[key] == image, key
+        for key in files.keys() - _copies(files).keys() - {CONFIG}:
+            if key in previous and previous[key].data == files[key].data:
+                assert files[key] == previous[key], key
                 continue
-            assert _json_save(target, key, images[key], None) == images[key]
-            if previous and images[key] != previous.get(key):
-                assert _json_save(target, key, images[key], previous.get(key)) == images[key]
-        # The fixture initially copies a profile persona as ordinary text. Only an actual
-        # legacy-stock replacement changes that copy to the secure mode.
-        copied = profile and (since(seed, "0.21.0") or not since(target, "0.21.0"))
-        assert text.soul(target, secure=not copied) == images[SOUL]
-        if previous and previous[SOUL] != images[SOUL]:
-            source = previous[SOUL]
-            assert text.upgrade_soul(target, source.data, old=source.mode) == images[SOUL]
-        if profile:
-            assert dotenv.profile(target) == images[".env"]
-            if previous:
-                assert previous[".env"] == images[".env"]
+            if not before and not seed.startswith("fresh-"):
+                # Rich inputs, not creations: SDK token examples, sync source, user skill,
+                # authored persona and pre-cutover dotenv, legacy achievement sources.
+                if (
+                    key.startswith(("mcp-tokens/", "plugins/", "skills/fixture/"))
+                    or key == "skills/.sync_manifest"
+                ):
+                    continue
+                if key == SOUL:
+                    assert files[key].data.startswith(b"# Fixture\n")
+                    continue
+                if key == ".env" and RELAY not in files:
+                    assert b"HERMES_NEMO_RELAY_ATIF_ENABLED=true" in files[key].data
+                    continue
+            assert _other_image(target, prefix, key, files, previous) == files[key], key
+
+
+@pytest.mark.parametrize("target", RELEASES)
+def test_duplicate_profile(target):
+    raw = _files("negative-duplicate", "0.21.5")[PROFILE][CONFIG].data
+    settings = config.reader_settings(target)
+    if since(target, "0.21.6"):
+        with pytest.raises(DuplicateKeyError):
+            config.load(target, raw)
+        with pytest.raises(yamlio.DuplicateKeyError):
+            yamlio.load(raw.decode(), **settings)
+    else:
+        assert config.load(target, raw)["fixture_neighbor"] == "final"
+        assert yamlio.get(yamlio.load(raw.decode(), **settings), ("fixture_neighbor",)) == "final"

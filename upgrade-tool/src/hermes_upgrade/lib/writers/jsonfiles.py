@@ -90,6 +90,76 @@ def pairing(target: str, alternate: dict, active: dict) -> Image:
     return _dump({**alternate, **active}, retry=since(target, "0.21.3"))
 
 
+def _index(target, data, old, umask):
+    return _dump(
+        data, retry=since(target, "0.21.3"), mode=atomic_mode(target, old, preserve=True, umask=umask)
+    )
+
+
+# Copied from hermes-agent v1.0.2 agent/prompt_builder.py:1458-1462; changes: gate schema, take rows.
+def skills_prompt(
+    target: str,
+    manifest: dict,
+    skills: list,
+    category_descriptions: dict | None = None,
+    *,
+    desc_limit=None,
+    old=None,
+    umask=0o022,
+) -> Image:
+    """The manifest contains the observed file stats, not stats of the staging area."""
+    version = 2 + sum(since(target, start) for start in ("0.21.5", "0.21.6", "0.22.6"))
+    data: dict = {"version": version}
+    if since(target, "0.23.4"):
+        if desc_limit is None:
+            raise ValueError("supply the effective skill description limit")
+        data["desc_limit"] = desc_limit
+    data.update(manifest=manifest, skills=skills)
+    if version < 5:
+        if category_descriptions is None:
+            raise ValueError("supply the category descriptions")
+        data["category_descriptions"] = category_descriptions
+    return _index(target, data, old, umask)
+
+
+def channel_directory(target: str, updated_at: str, platforms: dict, *, old=None, umask=0o022) -> Image:
+    return _index(target, {"updated_at": updated_at, "platforms": platforms}, old, umask)
+
+
+def board(target: str, metadata: dict, *, old=None, umask=0o022) -> Image:
+    """Ordered board fields before the runtime-only db_path is attached."""
+    return _dump(metadata, lf=True, mode=direct_mode(old, umask))
+
+
+# Copied from hermes-agent v1.0.2 hermes_cli/ui_preferences.py:335-338; changes: caller supplies merge, clock.
+def preferences(
+    target: str,
+    generation: str,
+    revision: int,
+    values: dict,
+    *,
+    corrupt: Image | None = None,
+    stamp="{unix_ms}",
+) -> Image:
+    document = {"version": 1, "generation": generation, "revision": revision, "values": values}
+    return _desktop(target, "ui-preferences.json", document, corrupt, stamp)
+
+
+def _desktop(target, name, document, corrupt, stamp):
+    result = _private(target, document)
+    if corrupt is None:
+        return result
+    return Image(result.data, result.mode, ((f"{name}.corrupt-{stamp}", corrupt),))
+
+
+def gateway_connections(
+    target: str, document: dict, *, tokens=False, corrupt: Image | None = None, stamp="{unix_ms}"
+) -> Image:
+    """Both gateway-connections and gateway-connection-tokens use the private document writer."""
+    name = "gateway-connection-tokens.json" if tokens else "gateway-connections.json"
+    return _desktop(target, name, document, corrupt, stamp)
+
+
 def gateway_seed(target: str, timestamp: int, *, umask=0o022) -> Image:
     return _dump(
         {

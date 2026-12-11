@@ -43,6 +43,11 @@ def achievement(target: str, original: bytes, *, umask=0o022) -> Image:
     return Image(encode(_read(target, original)), direct_mode(None, umask))
 
 
+def install_id(target: str, uuid_hex: str) -> Image:
+    """Caller mints the opaque physical installation ID only when absent."""
+    return Image(encode(uuid_hex + "\n"), 0o600)
+
+
 def multiplex_marker(target: str, *, old=None, umask=0o022) -> Image:
     return Image(encode(literal(target, "RETIRED_OPT_OUT_REASON") + "\n"), direct_mode(old, umask))
 

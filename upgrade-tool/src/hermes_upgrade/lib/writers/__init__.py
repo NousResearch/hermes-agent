@@ -12,6 +12,11 @@ or gateway_intent for gateway_state. auth and corrupt_auth, anthropic, nous, oau
 and pairing are separate credential stores. plugin_metadata and sync_state sort recursively.
 Use append for cron JSONL and notice strings, schema_columns for ordered cache data, or
 build_schema_columns to derive it from trusted target DDL. jsonfiles.load selects decoding.
+Use skills_prompt and channel_directory for generated indexes, board for board.json,
+preferences for UI preferences and gateway_connections for both desktop connection stores.
+text.install_id needs the caller's UUID hex. Run config.sweep_backups before config.backup,
+then stale_backups after a successful copy. A good snapshot follows a successful load,
+including a reload between a migration edit and stamp advancement, not every save.
 
 Text by path: soul (seed), upgrade_soul (stock replacement), remove_protocol (rung 41),
 read_manifest/manifest (.bundled_manifest), multiplex_marker, outcome_marker, checkpoint_exclude,

@@ -22,6 +22,7 @@ __all__ = [
     "reader_settings",
     "save",
     "stale_backups",
+    "sweep_backups",
     "update",
 ]
 
@@ -273,6 +274,28 @@ def update(target: str, original: bytes, path: str, value, *, old: int, secure=T
         parent, parent_key = current, key
         current = child
     return Image(_dump(target, rt, tree), _mode(target, old, True, secure, 0o022))
+
+
+# Copied from hermes-agent v0.23.2 hermes_cli/config_backups.py:59-66; changes: project regular files only.
+# Copied from hermes-agent v0.23.2 hermes_cli/config_backups.py:111-119; changes: return the resulting tree.
+def sweep_backups(target: str, files: dict[str, Image], *, secure=True) -> dict[str, Image]:
+    """Before deduplication, move loose copies and harden existing backups (even across reasons).
+
+    Supply home-relative regular files only, never links. Call at a backup attempt, not every save.
+    """
+    result = files.copy()
+    if not since(target, "0.21.2"):
+        return result
+    harden = secure and since(target, "0.23.2")
+    for name in files:
+        if re.fullmatch(r"config\.yaml\.(?:bak\.[0-9][^/]*|corrupt\.[^/]*\.bak|bak-pre-migrate-[^/]*)", name):
+            image = result.pop(name)
+            result["backups/config/" + name] = Image(image.data, 0o600) if harden else image
+    if harden:
+        for name, image in result.items():
+            if re.fullmatch(r"backups/config/config\.yaml\.[^/]*", name):
+                result[name] = Image(image.data, image.mode & ~0o007)
+    return result
 
 
 def backup(

@@ -313,6 +313,10 @@ Get a key at [perplexity.ai/account/api](https://www.perplexity.ai/account/api).
 
 Neural search with semantic understanding. Good for research and finding conceptually related content.
 
+With **Exa · Paid**, ask `web_search` for `category: "people"` to target profiles or
+`category: "company"` to target company pages. For example, search for
+`"University professors who study graph theory"` with `category: "people"`.
+
 ```bash
 # ~/.hermes/.env
 EXA_API_KEY=your-exa-key-here

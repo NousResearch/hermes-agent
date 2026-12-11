@@ -3040,6 +3040,8 @@ def generate_systemd_unit(system: bool = False, run_as_user: str | None = None) 
 
     if system:
         username, group_name, home_dir, uid = _system_service_identity(run_as_user)
+        if not group_name:  # Group= is rendered by name; refused like an unknown account
+            raise ValueError(f"Unknown group: the primary group of {username} has no group entry on this host")
         hermes_home = _hermes_home_for_target_user(home_dir)
         # Profile arg relative to the TARGET user's ~/.hermes when hermes_home lives under it.
         target_root = Path(home_dir) / ".hermes"

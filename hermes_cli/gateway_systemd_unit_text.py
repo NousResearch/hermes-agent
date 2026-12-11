@@ -224,11 +224,17 @@ def _passwd(account: str):
 
 def account_identity(account: str) -> tuple[str, str, str, int]:
     """``(User=, group, home, uid)`` for a service account (``_passwd``): ``User=`` is kept as written, so a
-    uid stays a uid. ``ValueError`` when the account has no entry."""
+    uid stays a uid. The group is the primary gid's name, ``""`` when that gid has no group entry: only a
+    unit being written needs it (``generate_systemd_unit`` refuses then), never a home or uid reader.
+    ``ValueError`` when the account has no entry."""
     import grp
     if (entry := _passwd(account)) is None:
         raise ValueError(f"Unknown user: {account}")
-    return account, grp.getgrgid(entry.pw_gid).gr_name, entry.pw_dir, entry.pw_uid
+    try:
+        group = grp.getgrgid(entry.pw_gid).gr_name
+    except KeyError:
+        group = ""
+    return account, group, entry.pw_dir, entry.pw_uid
 
 
 def account_ids(account: str) -> tuple[str, int, int] | None:
@@ -242,12 +248,14 @@ def account_ids(account: str) -> tuple[str, int, int] | None:
 
 def resolved_unit_account(unit_path: Path) -> tuple[str, int] | None:
     """``(User= as written, uid)`` of ``installed_unit_account`` (``_system_service_identity``, so
-    ``account_identity``: a numeric ``User=`` stays numeric). None when the account is unknown or has
-    no entry here (a retired name, a bare uid): such a unit is kept as installed, never regenerated."""
+    ``account_identity``: a numeric ``User=`` stays numeric), for comparing or regenerating the unit. None
+    when the account is unknown, has no entry here (a retired name, a bare uid) or its primary group has
+    none (``Group=`` cannot be rendered): such a unit is kept as installed, never regenerated."""
     from hermes_cli import gateway as gw
     if (account := installed_unit_account(unit_path)) is None:
         return None
     try:
-        return account, gw._system_service_identity(account)[3]
+        _user, group, _home, uid = gw._system_service_identity(account)
     except ValueError:
         return None
+    return (account, uid) if group else None

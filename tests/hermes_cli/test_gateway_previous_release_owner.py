@@ -306,3 +306,49 @@ def test_a_numeric_user_line_publishes_the_launcher_by_uid(service_account, monk
     assert set(chowned) == ({(uid, os.getegid())} if who == "this-uid" else set())
     if who == "uid-without-account" and verb == "restart":
         assert "has no account on this host, so it is left as installed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("verb", ["stop", "restart", "status", "install"])
+def test_a_unit_account_whose_group_has_no_entry(service_account, monkeypatch, tmp_path, capsys, verb):
+    """``User=31415`` whose primary gid has no group entry: verbs that only read the account's home or uid
+    reach systemd as before; the unit is never regenerated (``Group=`` cannot be rendered), with a note,
+    and an install for that account is refused as for an unknown one."""
+    import grp
+    import subprocess as sp
+
+    from tests.hermes_cli.test_gateway_installed_unit_account import _nss
+
+    home_tests._install(False)
+    _nss(monkeypatch, tmp_path, forward_uid=31415)  # uid 31415 "shared-name", home under tmp_path
+    by_gid = grp.getgrgid
+    gid = os.getgid()  # _nss's primary gid; here it has no group entry
+    monkeypatch.setattr(grp, "getgrgid", lambda g: (_ for _ in ()).throw(KeyError(g)) if g == gid else by_gid(g))
+    unit = gw.get_systemd_unit_path(system=True)
+    unit.write_text(unit.read_text().replace(f"User={home_tests.SERVICE_USER}\n", "User=31415\n"))
+    before = unit.read_text()
+    monkeypatch.setenv("HERMES_HOME", str(service_account.caller_home))
+    monkeypatch.setattr(gw, "_system_service_identity", lambda run_as_user=None: account_identity(run_as_user))
+    systemctl, signalled = [], []
+    recorded = gw._run_systemctl
+    monkeypatch.setattr(gw, "_run_systemctl", lambda args, **k: systemctl.append(args[0]) or recorded(args, **k))
+    monkeypatch.setattr("gateway.status.get_running_pid", lambda *a, **k: None)
+    monkeypatch.setattr(gw, "_systemd_main_pid", lambda **k: 5151)
+    monkeypatch.setattr(gw, "probe_gateway_loop_liveness", lambda pid: "alive")
+    monkeypatch.setattr(gw, "_systemd_graceful_restart_action", lambda system, pid: signalled.append(pid) and None)
+    monkeypatch.setattr(gw.subprocess, "run", lambda argv, **k: sp.CompletedProcess(argv, 0, "", ""))
+
+    if verb == "install":  # a new unit for that account: refused before writing, as for an unknown account
+        unit.unlink()
+        for account, error in (("31415", "Unknown group"), ("no-such-account-xyz", "Unknown user")):
+            with pytest.raises(ValueError, match=error):
+                home_tests._cli("install", "--system", "--run-as-user", account)
+            assert not unit.exists()
+    else:
+        home_tests._cli(verb, "--system", *(("--yes",) if verb == "restart" else ()))
+        assert unit.read_text() == before
+
+    out = capsys.readouterr().out
+    assert {"stop": "stop" in systemctl, "restart": signalled == [5151], "status": bool(systemctl),
+            "install": "enable" not in systemctl}[verb], (systemctl, signalled, out[-600:])
+    if verb == "restart":
+        assert "primary group has no group entry on this host, so it is left as installed" in out

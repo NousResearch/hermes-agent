@@ -247,8 +247,10 @@ def account_to_regenerate(unit_path: Path) -> str | None:
         return None
     if (resolved := resolved_unit_account(unit_path)) is not None:
         return resolved[0]
-    print(f"  ⚠ Not rewriting {unit_path}: its User= ({installed_unit_account(unit_path)}) has no account on "
-          "this host, so it is left as installed.")
+    account = installed_unit_account(unit_path)
+    missing = "primary group has no group entry" if account and account_ids(account) else "has no account"
+    print(f"  ⚠ Not rewriting {unit_path}: its User= ({account}) {missing} on this host, so it is left as "
+          "installed.")
     return None
 
 

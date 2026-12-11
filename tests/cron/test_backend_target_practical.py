@@ -57,6 +57,22 @@ def test_backend_cleanup_exception_is_logged_without_secret(monkeypatch, caplog)
     assert "sensitive-backend-value" not in caplog.text
 
 
+def test_backend_rejects_non_string_process_session(monkeypatch):
+    import json
+    from cron.scheduler_script import _run_job_script_in_backend
+    from terminal_backends.process_registry import process_registry
+    from tools import terminal_tool
+
+    calls = []
+    monkeypatch.setattr(terminal_tool, "terminal_tool", lambda **kw: json.dumps(
+        {"session_id": 42} if kw.get("background") else {"exit_code": 0}))
+    monkeypatch.setattr(process_registry, "poll", lambda sid: calls.append(("poll", sid)) or {"status": "error"})
+    monkeypatch.setattr(process_registry, "kill_process", lambda sid, **kw: calls.append(("kill", sid)) or {"status": "error"})
+    ok, message = _run_job_script_in_backend("/workspace/task.py")
+    assert not ok and "did not return a process session" in message
+    assert calls == []
+
+
 def test_backend_job_routes_script_to_backend(monkeypatch):
     from cron import scheduler_script
 

@@ -177,9 +177,11 @@ def require_success(needs: dict, required: list[str]) -> None:
         raise ValueError("Release blocked: " + ", ".join(failures))
 
 
-# Each signed-package upgrade arm and the transitions job that plans it.
+# Each packaged arm (and windows-packaged-wait) runs on its planner's "is there an OLD" decision;
+# the Windows arm starts at admit, so windows-baseline (not transitions-win32) is its planner.
 PACKAGED_BY = {"macos-packaged-arm64": "transitions-darwin-arm64",
-               "windows-packaged": "transitions-win32"}
+               "windows-packaged": "windows-baseline",
+               "windows-packaged-wait": "windows-baseline"}
 
 
 def gate_expectations(required: list[str], lanes: Iterable[str], policy: str = "stable") -> dict:

@@ -7,7 +7,8 @@
 //   node windows-bundled-helpers.mjs pin --manifest-url <url> --arch <x64|arm64> --out <file>
 //   node windows-bundled-helpers.mjs pin-old --arch <x64|arm64> --out <file>   (row: $BUNDLE_BASELINE_ROW)
 //   node windows-bundled-helpers.mjs await-manifest --manifest-url <url> --arch <x64|arm64>
-//        --old <pinned old row> --check <job name> --out <file>   (waits up to --minutes, default 90)
+//        --old <pinned old row> --check <job name> --deadline <unix s> --out <file>
+//        (waits while that job is queued or running, until the deadline: the leg's job clock)
 //   node windows-bundled-helpers.mjs download --manifest <pinned.json> --slot <old|new> --out <file>
 //   node windows-bundled-helpers.mjs descriptor --feed <dir> --base-url <url>
 //        --identity <name> --publisher <subject> --version <4-part>
@@ -76,14 +77,19 @@ export function requireInstalledOld(manifest, installedOld) {
  * Wait until the latest attempt of job `name` in this workflow run passed, reading its check run.
  * Polling the job (not the CDN URL it stages) keeps a cached 404 off a URL the job reads back.
  * A transient API error waits another poll; a concluded non-success fails at once (that job never
- * staged the manifest); the deadline bounds the whole wait.
+ * staged the manifest). While the job is queued, running or not started yet (the builds before it
+ * still run), the wait goes on until `deadline` (epoch ms): the leg's own job clock less what the
+ * leg needs after NEW, never a fixed guess at how long the builds take.
  */
+export const NEW_NOT_READY = 'NEW packages not ready'
+
 export async function awaitCheckRun({ name, repo, sha, runId, token, apiUrl = 'https://api.github.com',
-  timeoutMs = 90 * 60_000, pollMs = 20_000, fetchImpl = fetch, now = Date.now,
+  deadline, pollMs = 20_000, fetchImpl = fetch, now = Date.now,
   sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) }) {
-  const deadline = now() + timeoutMs
+  if (!Number.isFinite(deadline)) throw new Error('awaitCheckRun needs a deadline')
   const url = `${apiUrl}/repos/${repo}/commits/${sha}/check-runs?check_name=${encodeURIComponent(name)}&filter=all&per_page=100`
   const mine = `/actions/runs/${runId}/`
+  let state = 'not polled'
   for (let polls = 1; ; polls++) {
     try {
       const response = await fetchImpl(url, { signal: AbortSignal.timeout(30_000), headers: {
@@ -92,6 +98,7 @@ export async function awaitCheckRun({ name, repo, sha, runId, token, apiUrl = 'h
       const runs = ((await response.json()).check_runs || [])
         .filter(run => String(run.details_url || run.html_url || '').includes(mine))
       const latest = runs.sort((a, b) => b.id - a.id)[0]
+      state = latest?.status || 'not started'
       if (latest?.status === 'completed') {
         if (latest.conclusion === 'success') return latest
         throw Object.assign(new Error(`${name} concluded ${latest.conclusion}; no NEW manifest will be staged`), { terminal: true })
@@ -100,7 +107,14 @@ export async function awaitCheckRun({ name, repo, sha, runId, token, apiUrl = 'h
       if (error.terminal) throw error
       console.error(`check-run poll ${polls} failed: ${error.message}; waiting`)
     }
-    if (now() >= deadline) throw new Error(`${name} did not pass within ${Math.round(timeoutMs / 60_000)} min`)
+    if (now() >= deadline) {
+      // Not a test result: the leg never reached NEW. The annotation is what the
+      // windows-packaged-wait job in stable-release.yml reads to block (as infra) instead of
+      // letting the auto-waiver excuse this leg.
+      const message = `${name} was still ${state} at this leg's deadline; NEW never reached the leg`
+      console.log(`::error title=${NEW_NOT_READY}::${message}`)
+      throw Object.assign(new Error(message), { notReady: true })
+    }
     await sleep(pollMs)
   }
 }
@@ -207,8 +221,10 @@ async function main() {
     const shared = await loadMsixShared(msixShared)
     const env = process.env
     const started = Date.now()
+    const deadline = Number(flags.deadline) * 1000
+    if (!Number.isFinite(deadline) || deadline <= 0) throw new Error('--deadline must be a unix time in seconds')
     await awaitCheckRun({ name: flags.check, repo: env.GITHUB_REPOSITORY, sha: env.GITHUB_SHA, runId: env.GITHUB_RUN_ID,
-      token: env.GH_TOKEN, apiUrl: env.GITHUB_API_URL || undefined, timeoutMs: Number(flags.minutes || 90) * 60_000 })
+      token: env.GH_TOKEN, apiUrl: env.GITHUB_API_URL || undefined, deadline })
     console.error(`${flags.check} passed after ${Math.round((Date.now() - started) / 1000)} s of waiting`)
     const text = await fetchTextWithRetries(flags['manifest-url'])
     if (text.length > 1024 * 1024) throw new Error('Bundle input manifest is too large')

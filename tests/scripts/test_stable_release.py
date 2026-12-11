@@ -1335,7 +1335,7 @@ def test_missing_baseline_plans_no_upgrade_arm_but_a_missing_supplied_one_blocks
 def test_gate_excuses_an_upgrade_arm_only_for_its_planners_no_baseline_output():
     from scripts.releases.stable import PACKAGED_BY, require_gate
 
-    required = [*PACKAGED_BY, *PACKAGED_BY.values()]
+    required = [*PACKAGED_BY, *dict.fromkeys(PACKAGED_BY.values())]
     needs = {name: {"result": "skipped"} for name in PACKAGED_BY}
     needs.update({name: {"result": "success", "outputs": {"baseline": "none"}}
                   for name in PACKAGED_BY.values()})
@@ -1345,6 +1345,26 @@ def test_gate_excuses_an_upgrade_arm_only_for_its_planners_no_baseline_output():
                         {"result": "success"}, {"result": "failure", "outputs": {"baseline": "none"}}):
             with pytest.raises(ValueError, match=packaged):
                 require_gate({**needs, planner: planned}, required, lanes=lane_set.NAMES)
+
+
+def test_the_windows_arm_is_excused_and_blamed_by_the_planner_it_runs_on():
+    """windows-packaged starts at admit on windows-baseline's matrix and condition, so only
+    windows-baseline's no-baseline output excuses its skip, and a red windows-baseline is the
+    reported cause, not a confusing windows-packaged=skipped."""
+    from scripts.releases.stable import PACKAGED_BY, require_gate
+
+    assert PACKAGED_BY["windows-packaged"] == PACKAGED_BY["windows-packaged-wait"] == "windows-baseline"
+    required = ["windows-baseline", "transitions-win32", "windows-packaged", "windows-packaged-wait"]
+    skipped = {"windows-packaged": {"result": "skipped"}, "windows-packaged-wait": {"result": "skipped"}}
+    none = {"result": "success", "outputs": {"baseline": "none"}}
+    require_gate({**skipped, "windows-baseline": none, "transitions-win32": none}, required, lanes=lane_set.NAMES)
+    # transitions-win32's own decision no longer excuses an arm it does not plan.
+    with pytest.raises(ValueError, match="windows-packaged=skipped"):
+        require_gate({**skipped, "windows-baseline": {"result": "success", "outputs": {"baseline": "published"}},
+                      "transitions-win32": none}, required, lanes=lane_set.NAMES)
+    with pytest.raises(ValueError, match="windows-baseline=failure"):
+        require_gate({**skipped, "windows-baseline": {"result": "failure"}, "transitions-win32": none},
+                     required, lanes=lane_set.NAMES)
 
 
 def test_candidate_manifest_needs_every_call_and_stages_the_archive_manifest(

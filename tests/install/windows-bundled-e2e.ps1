@@ -35,6 +35,7 @@ $ManifestPath = Join-Path $Work 'bundle-inputs.json'
 # installs and seeds OLD while the builds run. NEW is pinned once the job named by
 # BUNDLE_AWAIT_CHECK has staged its manifest, whose OLD must equal the row installed here.
 $EarlyStart = [bool]$env:BUNDLE_BASELINE_ROW
+$NewLegReserveSeconds = 1800
 if ($EarlyStart) {
     if (-not $env:BUNDLE_AWAIT_CHECK) { throw 'An early-started leg needs BUNDLE_AWAIT_CHECK' }
     $OldPinPath = Join-Path $Work 'bundle-old.json'
@@ -152,7 +153,11 @@ try {
         # OLD is installed and seeded; everything from here needs NEW. Launching OLD only now keeps
         # its lifetime (and the chat mock's) what it is on a leg that starts after the build.
         $waitStart = Get-Date
-        Run-Node @($Helper, 'await-manifest', '--manifest-url', $ManifestUrl, '--arch', $Arch, '--old', $OldPinPath, '--check', $env:BUNDLE_AWAIT_CHECK, '--minutes', '75', '--out', $ManifestPath)
+        # Wait while the Windows builds and transitions-win32 still run, until this job's clock
+        # leaves the leg (healthy: x64 ~12, arm64 ~20 min after NEW) its NewLegReserveSeconds.
+        if (-not $env:LEG_JOB_DEADLINE) { throw 'An early-started leg needs LEG_JOB_DEADLINE' }
+        $awaitDeadline = [int64]$env:LEG_JOB_DEADLINE - $NewLegReserveSeconds
+        Run-Node @($Helper, 'await-manifest', '--manifest-url', $ManifestUrl, '--arch', $Arch, '--old', $OldPinPath, '--check', $env:BUNDLE_AWAIT_CHECK, '--deadline', "$awaitDeadline", '--out', $ManifestPath)
         Write-Host "  [early start] NEW manifest pinned after $([int]((Get-Date) - $waitStart).TotalMinutes) min of waiting for $($env:BUNDLE_AWAIT_CHECK)"
         $PinPath = $ManifestPath
         $m = Get-Content -Raw -LiteralPath $ManifestPath | ConvertFrom-Json

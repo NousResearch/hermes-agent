@@ -430,10 +430,11 @@ export function applyWakeStopResult(result: WakeStopResponse | null | undefined)
 export async function armWakeWord(socket?: WakeRequester): Promise<void> {
   // A connection switch during any await below means this arm was aimed at the old backend.
   const epoch = homeEpoch
+  let armedHome: null | WakeHome = null
 
   try {
     const request = await wakeHome(socket)
-    const armedHome = home
+    armedHome = home
     // A switch that left this home running (a registered secondary) does not make the arm stale.
     const stale = () => epoch !== homeEpoch && !(armedHome?.survivesConnectionSwitch && home === armedHome)
 
@@ -481,8 +482,9 @@ export async function armWakeWord(socket?: WakeRequester): Promise<void> {
   } catch {
     // Older backends / transient failures — keep whatever we last knew.
   } finally {
-    // Nothing armed (no engine, refused, failed): keep no backend for a later start to land on.
-    if (!$wakeWord.get().listening) {
+    // Nothing armed (no engine, refused, stale, failed): keep no backend for a later start to
+    // land on — but only the home this arm owns; a newer arm may already hold another.
+    if (!$wakeWord.get().listening && armedHome && home === armedHome) {
       leaveWakeHome()
     }
   }

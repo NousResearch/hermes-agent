@@ -1,0 +1,69 @@
+// @vitest-environment jsdom
+import { afterEach, expect, it } from 'vitest'
+
+import { isSharedPreferenceKey } from '@/lib/ui-preferences/keys'
+
+import {
+  $bundledPluginDecisions,
+  $pluginDecisions,
+  bundledPluginActive,
+  dropPlugin,
+  pluginActive,
+  publishPlugin,
+  seedBundledDecisions,
+  setPluginEnabled
+} from './plugins-store'
+
+afterEach(() => {
+  $pluginDecisions.set({})
+  $bundledPluginDecisions.set({})
+  dropPlugin('probe')
+})
+
+it('shares the switch of a bundled plugin with the machine while installed plugins stay per origin', () => {
+  // App code shipped in both renderers: one answer for the desktop app and its Webapp.
+  expect(isSharedPreferenceKey('hermes.desktop.bundledPluginDecisions.v1')).toBe(true)
+  // Installed plugins are a grant; their decision must not leave this origin.
+  expect(isSharedPreferenceKey('hermes.desktop.pluginDecisions.v2')).toBe(false)
+})
+
+it('lets the machine-wide choice win over a stale per-origin one, then falls back to it', () => {
+  $pluginDecisions.set({ probe: false })
+  $bundledPluginDecisions.set({ probe: true })
+  expect(bundledPluginActive('probe', false)).toBe(true)
+
+  $bundledPluginDecisions.set({})
+  expect(bundledPluginActive('probe', false)).toBe(false)
+
+  $pluginDecisions.set({})
+  expect(bundledPluginActive('probe', false)).toBe(false)
+  expect(bundledPluginActive('probe')).toBe(true)
+  expect(pluginActive('probe', false)).toBe(false)
+})
+
+it('adopts pre-existing per-origin bundled choices into the machine map without overwriting one', () => {
+  $pluginDecisions.set({ probe: true, installed: true })
+
+  seedBundledDecisions(['probe'])
+
+  // Only the bundled id is adopted; an installed plugin's decision stays local.
+  expect($bundledPluginDecisions.get()).toEqual({ probe: true })
+
+  $bundledPluginDecisions.set({ probe: false })
+  seedBundledDecisions(['probe'])
+  expect($bundledPluginDecisions.get().probe).toBe(false)
+})
+
+it('writes a bundled toggle to the machine map and keeps the per-origin record in step', async () => {
+  const activate = async () => undefined
+  const deactivate = () => undefined
+  publishPlugin({ id: 'probe', kind: 'bundled', name: 'Probe', status: 'disabled' }, { activate, deactivate })
+
+  await setPluginEnabled('probe', true)
+  expect($bundledPluginDecisions.get().probe).toBe(true)
+  expect($pluginDecisions.get().probe).toBe(true)
+
+  await setPluginEnabled('probe', false)
+  expect($bundledPluginDecisions.get().probe).toBe(false)
+  expect($pluginDecisions.get().probe).toBe(false)
+})

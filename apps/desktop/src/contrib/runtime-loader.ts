@@ -707,6 +707,8 @@ interface DiskPlugin {
   sourceFile?: string
   /** Watch on `sourceFile` — a save re-syncs the copy, then reloads it. */
   sourceWatchId?: null | string
+  /** The `sourceFile` that watch is on: adopting another linked checkout moves `sourceFile`. */
+  sourceWatchFile?: string
   watchId: null | string
 }
 
@@ -878,9 +880,21 @@ async function watchDiskPluginFile(desktop: NonNullable<Window['hermesDesktop']>
  *  edits their checkout while the app keeps running the copy in
  *  `desktop-plugins/` — the copy is only refreshed on Rescan or restart. */
 async function watchDiskPluginSource(desktop: NonNullable<Window['hermesDesktop']>, record: DiskPlugin): Promise<void> {
-  if (!record.sourceFile || record.sourceWatchId) {
+  if (record.sourceWatchId && record.sourceWatchFile === record.sourceFile) {
     return
   }
+
+  // A copy adopted from another checkout (or one no longer linked): its saves come from elsewhere now.
+  if (record.sourceWatchId) {
+    void desktop.stopPreviewFileWatch(record.sourceWatchId)
+    record.sourceWatchId = null
+  }
+
+  if (!record.sourceFile) {
+    return
+  }
+
+  record.sourceWatchFile = record.sourceFile
 
   try {
     const watch = await desktop.watchPreviewFile(record.sourceFile)

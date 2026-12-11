@@ -49,6 +49,58 @@ export function autoSttRow(rows: readonly ToolProvider[], auto: string): ToolPro
 
 export const sttToolsetQueryKey = (profile: ProfileScope) => ['toolset-config', 'stt', profileScopeKey(profile)]
 
+interface SttPickerInput {
+  rows: readonly ToolProvider[]
+  value: string
+  /** What autodetect runs for an unset provider (undefined: picked, or an older backend). */
+  auto: string | undefined
+  commands: readonly string[]
+  statusLabel: Record<ToolProviderStatus, string | null>
+  agentCopy: ReturnType<typeof useAgentSettingsEditorCopy>
+}
+
+/** The picker's options, labels, readiness hints, shown value and pending setup for one config. */
+function sttPicker({ rows, value, auto, commands, statusLabel, agentCopy }: SttPickerInput) {
+  const rowStatus = (row: ToolProvider): ToolProviderStatus => row.status ?? 'ready'
+  const rowValues = rows.map(sttSelectionValue)
+  const extraCommands = commands.filter(name => !rowValues.includes(name))
+  const labels: Record<string, string> = Object.fromEntries(rows.map(row => [sttSelectionValue(row), row.name]))
+
+  const hints = Object.fromEntries(
+    rows.flatMap(row => {
+      const status = statusLabel[rowStatus(row)]
+
+      return status ? [[sttSelectionValue(row), status]] : []
+    })
+  )
+
+  // Unset is autodetect: the backend names what it runs now.
+  const automatic = auto !== undefined
+  const selected = automatic ? undefined : selectedSttRow(rows, value)
+  const shown = automatic ? '' : selected ? sttSelectionValue(selected) : value
+
+  if (automatic) {
+    labels[''] =
+      auto === 'none' ? agentCopy.sttAutomaticNone : agentCopy.sttAutomatic(autoSttRow(rows, auto)?.name ?? auto)
+  }
+
+  const unknown = shown && !rowValues.includes(shown) && !extraCommands.includes(shown) ? [shown] : []
+  const options = [...(automatic ? [''] : []), ...rowValues, ...extraCommands, ...unknown]
+  const local = selectedSttRow(rows, 'local')
+
+  // What still needs doing: the pick's own setup, or (autodetect finds nothing that can run) Local
+  // Whisper's, the first choice autodetect tries.
+  const setup = automatic
+    ? auto === 'none' && local
+      ? { notice: agentCopy.sttNothingReady, row: local }
+      : undefined
+    : selected && rowStatus(selected) !== 'ready'
+      ? { notice: agentCopy.sttNotReady(selected.name), row: selected }
+      : undefined
+
+  return { automatic, hints, labels, options, setup, shown }
+}
+
 interface SttProviderFieldProps {
   config: HermesConfigRecord
   schema: ConfigFieldSchema
@@ -119,53 +171,19 @@ export function SttProviderField({
     )
   }
 
-  const statusLabel: Record<ToolProviderStatus, string | null> = {
-    ready: null,
-    needs_keys: t.skills.needsKeys,
-    needs_auth: copy.needsSignIn,
-    needs_setup: copy.needsSetup
-  }
-
-  const rowStatus = (row: ToolProvider): ToolProviderStatus => row.status ?? 'ready'
-  const labels = Object.fromEntries(rows.map(row => [sttSelectionValue(row), row.name]))
-
-  const hints = Object.fromEntries(
-    rows.flatMap(row => {
-      const status = statusLabel[rowStatus(row)]
-
-      return status ? [[sttSelectionValue(row), status]] : []
-    })
-  )
-
-  const rowValues = rows.map(sttSelectionValue)
-  const commands = commandProviderNames(config, 'stt').filter(name => !rowValues.includes(name))
-  // Unset is autodetect: the backend names what it runs now (older backends say nothing).
-  const auto = value.trim() ? undefined : (data?.stt_auto_provider ?? undefined)
-  const automatic = auto !== undefined
-  const selected = automatic ? undefined : selectedSttRow(rows, value)
-  const shown = automatic ? '' : selected ? sttSelectionValue(selected) : value
-
-  if (automatic) {
-    labels[''] =
-      auto === 'none' ? agentCopy.sttAutomaticNone : agentCopy.sttAutomatic(autoSttRow(rows, auto)?.name ?? auto)
-  }
-
-  const options = [
-    ...(automatic ? [''] : []),
-    ...rowValues,
-    ...commands,
-    ...(shown && !rowValues.includes(shown) && !commands.includes(shown) ? [shown] : [])
-  ]
-
-  // What still needs doing: the pick's own setup, or (nothing can run on autodetect) Local
-  // Whisper's, the first choice autodetect tries.
-  const setup = automatic
-    ? auto === 'none' && selectedSttRow(rows, 'local')
-      ? { notice: agentCopy.sttNothingReady, row: selectedSttRow(rows, 'local')! }
-      : undefined
-    : selected && rowStatus(selected) !== 'ready'
-      ? { notice: agentCopy.sttNotReady(selected.name), row: selected }
-      : undefined
+  const { automatic, hints, labels, options, setup, shown } = sttPicker({
+    agentCopy,
+    auto: value.trim() ? undefined : (data?.stt_auto_provider ?? undefined),
+    commands: commandProviderNames(config, 'stt'),
+    rows,
+    statusLabel: {
+      ready: null,
+      needs_keys: t.skills.needsKeys,
+      needs_auth: copy.needsSignIn,
+      needs_setup: copy.needsSetup
+    },
+    value
+  })
 
   const choose = async (next: string) => {
     const row = rows.find(r => sttSelectionValue(r) === next)

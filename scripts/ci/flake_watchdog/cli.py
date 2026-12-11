@@ -11,7 +11,6 @@ from pathlib import Path
 
 from scripts.ci.flake_watchdog.github_api import collect_github_observations, sync_rolling_issue
 from scripts.ci.flake_watchdog.models import (
-    DEFAULT_ALLOWED_AUTHORS,
     DEFAULT_DAYS,
     DEFAULT_MAX_RUNS,
     DEFAULT_MIN_RUNS,
@@ -42,11 +41,6 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-runs", type=int, default=DEFAULT_MAX_RUNS, help="Max runs per workflow (default: 30)")
     parser.add_argument("--threshold", type=float, default=DEFAULT_THRESHOLD, help="Flake rate threshold (default: 0.02)")
     parser.add_argument("--min-runs", type=int, default=DEFAULT_MIN_RUNS, help="Min runs before flagging across-run flakes")
-    parser.add_argument(
-        "--allowed-authors",
-        default=os.environ.get("FLAKE_WATCHDOG_AUTHORS", ",".join(sorted(DEFAULT_ALLOWED_AUTHORS))),
-        help="Comma-separated GitHub logins trusted to own the rolling issue",
-    )
     parser.add_argument("--today", default=None, help="Override UTC date (YYYY-MM-DD)")
     parser.add_argument("--run-url", default="", help="Optional watchdog workflow run URL")
     parser.add_argument("--summary-out", type=Path, default=None, help="Append Markdown report here")
@@ -128,14 +122,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.update_issue:
         if not args.repo:
             parser.error("--update-issue requires --repo or GITHUB_REPOSITORY")
-        allowed_authors = [a.strip() for a in args.allowed_authors.split(",") if a.strip()]
         try:
             action, number = sync_rolling_issue(
                 repo=args.repo,
                 report=report,
                 body=markdown,
                 dry_run=args.dry_run,
-                allowed_authors=allowed_authors,
             )
         except (RuntimeError, KeyError, TypeError, ValueError) as exc:
             print(f"::error::flake_watchdog issue sync failed: {exc}", file=sys.stderr)

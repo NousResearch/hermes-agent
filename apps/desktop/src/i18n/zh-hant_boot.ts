@@ -1,10 +1,13 @@
 import type { TranslationOverrides } from './define-locale'
 import { zhHantDesktopCommands } from './zh-hant_desktop_commands'
 import { zhHantSessionCommands } from './zh-hant_session_commands'
+import { zhHantUpdateWait } from './zh-hant_update_wait'
 
 export const zhHantBoot = {
   boot: {
     ready: 'Hermes Desktop 已就緒',
+    loadingDesktopHeadline: '正在載入桌面應用程式…',
+    loadingSubtitle: '代理程式就緒後即可在此開啟。這可能需要一點時間。',
     desktopBootFailedWithMessage: message => `桌面啟動失敗：${message}`,
     steps: {
       connectingGateway: '正在連線桌面閘道',
@@ -17,6 +20,7 @@ export const zhHantBoot = {
     // Webapp 的啟動文字：瀏覽器分頁不稱作桌面應用程式（lib/boot-copy）。
     webapp: {
       ready: 'Hermes 已就緒',
+      loadingHeadline: '正在載入網頁應用程式…',
       steps: {
         startingConnection: '正在啟動連線',
         startingHermes: '正在啟動 Hermes…'
@@ -191,6 +195,7 @@ export const zhHantBoot = {
     changeLogOther: '其他改進',
     changeLogFallbackLabel: '本次更新',
     changeLogFallbackItem: '改進與修復',
+    wait: zhHantUpdateWait,
     applyStatus: {
       preparing: '正在更新後端…',
       pulling: '後端更新中…',

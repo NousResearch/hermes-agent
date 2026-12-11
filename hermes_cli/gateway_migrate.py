@@ -34,6 +34,8 @@ from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
 from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
+from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT
+from hermes_cli.gateway_systemd_unit_text import account_ids, unit_service_user, unknown_group
 
 logger = logging.getLogger(__name__)
 
@@ -338,12 +340,14 @@ def _windows_task_installed() -> bool:
 
 
 def _systemd_service_user(home: Path, services: list[tuple[str, bool]]) -> Optional[str]:
-    """Read ``User=`` before migration removes a system-scope unit."""
+    """Read ``User=`` before migration removes a system-scope unit: None when it names none (the installing
+    account), ``UNKNOWN_ACCOUNT`` when it cannot be read (``unit_service_user``), never run as another."""
     if ("systemd", True) not in services:
         return None
     from hermes_cli import gateway as gw
     with _home_env(home):
-        return gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
+        readable, user = unit_service_user(gw.get_systemd_unit_path(system=True))
+    return user if readable else UNKNOWN_ACCOUNT
 
 
 def _service_op(kind: str, system: bool, verb: str, home: Path, *, run_as_user: Optional[str] = None) -> None:
@@ -978,6 +982,8 @@ def _restart_default(
         return f"restarted the default gateway via {kind}"
     if target is not None:
         kind, system = target
+        if system and run_as_user == UNKNOWN_ACCOUNT:  # recorded as unreadable: never an account to install as
+            raise RuntimeError(_UNKNOWN_TARGET_ACCOUNT)
         _service_op(kind, system, "install", default_home, run_as_user=run_as_user)
         _service_op(kind, system, "start", default_home)
         return f"installed and started the default gateway via {kind}"
@@ -1021,6 +1027,11 @@ def _remove_secondary_gateways(plan: MigrationPlan) -> None:
             print(f"  ✓ {p.name}: stopped standalone gateway (pid {p.pid})")
 
 
+_UNKNOWN_TARGET_ACCOUNT = ("a system unit's User= cannot be read here, so the account the default's new system "
+                           "unit would run as is unknown; fix that unit, or install the default with "
+                           "`hermes gateway install --system --run-as-user <account>`")
+
+
 def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], run_as_user: Optional[str]) -> Optional[str]:
     """A failure of the destructive phase that is knowable from the plan alone, refused BEFORE any
     working per-profile gateway is stopped: rollback is the fallback for surprises, not the plan.
@@ -1038,18 +1049,17 @@ def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], ru
             gw._require_root_for_system_service("migration")
         except Exception as exc:
             return str(exc)
-    if plan.default.service is None and target == ("systemd", True):
-        if run_as_user is None:
-            try:
-                gw._system_service_identity()  # the #110850 refusal (implicit root), before anything is removed
-            except ValueError as exc:
-                return f"default: {exc}"
-        else:
-            import pwd
-            try:
-                pwd.getpwnam(run_as_user)
-            except KeyError:
-                return f"default: the recorded service user '{run_as_user}' does not exist on this host"
+    if plan.default.service is None and target == ("systemd", True):  # a new system unit for the default
+        if run_as_user == UNKNOWN_ACCOUNT:  # a unit's User= could not be read: no account to install for
+            return f"default: {_UNKNOWN_TARGET_ACCOUNT}"
+        if run_as_user is not None and account_ids(run_as_user) is None:  # a numeric User= is a uid
+            return f"default: the recorded service user '{run_as_user}' does not exist on this host"
+        try:  # the #110850 refusal (implicit root) and an unrenderable Group=, before anything is removed
+            user, group, _home, _uid = gw._system_service_identity(run_as_user)
+        except ValueError as exc:
+            return f"default: {exc}"
+        if not group:
+            return f"default: {unknown_group(user)}"
     return None
 
 

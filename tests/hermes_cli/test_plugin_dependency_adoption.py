@@ -71,3 +71,19 @@ def test_a_process_booted_from_the_installs_own_venv_adopts_the_first_generation
 
     assert adopt_published(world.core) is True
     assert importlib.util.find_spec("plugin_proof_other") is not None
+
+
+def test_memory_setup_imports_a_provider_sdk_its_own_sync_published(plugin_world, boot, monkeypatch):
+    """`hermes memory setup honcho` publishes a generation carrying honcho-ai, then runs the provider's
+    wizard in the same process: without adopting it, the wizard found the SDK missing and crashed."""
+    import pm
+    from hermes_cli import memory_setup
+
+    world = plugin_world
+    boot(publish_plugins(world, {"base": ["plugin-proof-dep==1.0"]}))
+    monkeypatch.setattr(memory_setup, "memory_provider_dependency_inputs", lambda name: ({}, {"extras": []}))
+    monkeypatch.setattr(pm, "sync_venv", lambda **_: publish_plugins(
+        world, {"base": ["plugin-proof-dep==1.0"], "adds": ["plugin-proof-other"]}))
+
+    assert memory_setup.prepare_memory_provider_dependencies("adds")[1] == "installed"
+    assert importlib.util.find_spec("plugin_proof_other") is not None

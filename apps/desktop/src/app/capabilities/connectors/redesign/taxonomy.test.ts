@@ -89,6 +89,8 @@ function allCards(connectedSlugs: readonly string[] = []): ConnectorCardModel[] 
 }
 
 const CATEGORY_COUNTS = {
+  google: 7,
+  'model-providers': 1,
   'customers-growth': 16,
   'data-analytics': 8,
   'design-content': 10,
@@ -103,9 +105,9 @@ const section = (sections: readonly ConnectionCardSection[], id: string) =>
   sections.find(candidate => candidate.id === id)
 
 describe('connection taxonomy', () => {
-  it('covers all eight categories with the Figma app counts', () => {
+  it('covers every category with its app counts', () => {
     expect(CONNECTION_TAXONOMY.map(category => category.id)).toEqual([...SIMPLE_CATEGORY_ORDER])
-    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(99)
+    expect(CONNECTION_TAXONOMY_APPS).toHaveLength(107)
 
     for (const category of CONNECTION_TAXONOMY) {
       expect(category.subgroups.flatMap(subgroup => subgroup.apps)).toHaveLength(CATEGORY_COUNTS[category.id])
@@ -163,8 +165,9 @@ describe('connection taxonomy', () => {
   it('orders categories differently for Simple and Advanced', () => {
     expect(categoryOrderForMode('simple')).toEqual(SIMPLE_CATEGORY_ORDER)
     expect(categoryOrderForMode('advanced')).toEqual(ADVANCED_CATEGORY_ORDER)
-    expect(SIMPLE_CATEGORY_ORDER[0]).toBe('work-productivity')
-    expect(ADVANCED_CATEGORY_ORDER[0]).toBe('engineering')
+    // Google, then Model providers, lead both orders (product ruling); the Figma orders follow.
+    expect(SIMPLE_CATEGORY_ORDER.slice(0, 3)).toEqual(['google', 'model-providers', 'work-productivity'])
+    expect(ADVANCED_CATEGORY_ORDER.slice(0, 3)).toEqual(['google', 'model-providers', 'engineering'])
     expect(ADVANCED_CATEGORY_ORDER.at(-1)).toBe('travel-fitness')
   })
 
@@ -294,7 +297,7 @@ describe('suggested cards', () => {
 })
 
 describe('main page grouping', () => {
-  it('puts Connected first, then Suggested, then capped category previews', () => {
+  it('puts Connected first, then Google, then Suggested, then capped category previews', () => {
     const sections = groupCardsForMainPage(
       allCards(['notion', 'linear', 'cloudflare']),
       'simple',
@@ -303,7 +306,9 @@ describe('main page grouping', () => {
 
     expect(sections.map(entry => entry.id)).toEqual([
       'connected',
+      'google',
       'suggested',
+      'model-providers',
       'work-productivity',
       'design-content',
       'money',
@@ -383,7 +388,12 @@ describe('main page grouping', () => {
       'supabase',
       'notion'
     ])
-    expect(sections.slice(2).map(entry => entry.id)).toEqual([...ADVANCED_CATEGORY_ORDER])
+    expect(sections.map(entry => entry.id)).toEqual([
+      'connected',
+      'google',
+      'suggested',
+      ...ADVANCED_CATEGORY_ORDER.filter(category => category !== 'google')
+    ])
   })
 
   it('drops Suggested and preview caps when filtering', () => {

@@ -566,13 +566,14 @@ def _builtin_tool_names() -> list[str]:
 
     ``tools.registry`` starts empty — built-in tool modules self-register on
     import, so we must run ``discover_builtin_tools()`` first (idempotent;
-    see the AGENTS.md discover_plugins timing pitfall).
+    see the AGENTS.md discover_plugins timing pitfall). Plugin and MCP tools
+    already loaded into the process are not built-ins and are filtered out.
     """
     try:
         from tools.registry import discover_builtin_tools, registry
 
         discover_builtin_tools()
-        return list(registry.get_all_tool_names())
+        return sorted({e.name for e in registry.get_all_entries() if registry.is_builtin(e)})
     except Exception:
         return []
 

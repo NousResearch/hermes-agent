@@ -190,6 +190,12 @@
   gap: 0.5rem;
 }
 
+/* The sheet's inline forms ask for the 20px xs Button; their actions still take the 24px target
+   (HADESK-322). */
+:root[data-shell='portal'] .conn-sheet-actions :is(button, a)[data-size][data-variant] {
+  min-height: var(--portal-target-min);
+}
+
 :root[data-shell='portal'] .conn-inline-danger {
   display: flex;
   flex-direction: column;
@@ -320,10 +326,10 @@
   flex: 1 1 20rem;
   align-items: center;
   gap: 0.5rem;
-  height: 2.5rem;
+  min-height: 2.25rem;
   padding-inline: 0.75rem;
   border: 1px solid var(--portal-stroke-field);
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-field);
   color: var(--portal-text-tertiary);
 }
@@ -356,7 +362,7 @@
   gap: 0.5rem;
   padding-inline: 1rem;
   border: 1px solid var(--portal-stroke-control);
-  border-radius: var(--portal-radius-surface);
+  border-radius: var(--portal-radius-control);
   background: var(--portal-surface-control);
   color: var(--portal-text-primary);
   font-family: var(--portal-font-body);

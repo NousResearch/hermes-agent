@@ -140,7 +140,7 @@ def _binary_payload_kind(text: str) -> str:
     """Magic-byte type name when a fetched body is a raw binary file, else ``""``. Backends return
     the body as text with NUL bytes dropped, so signatures are compared NUL-stripped on both sides.
     Only the file tools' own signature table; HTML/markdown/JSON never start with one."""
-    from tools.file_operations import _MAGIC_SIGNATURES
+    from tools.builtin.files.operations import _MAGIC_SIGNATURES
 
     head = text[:32].encode("latin-1", "ignore").replace(b"\x00", b"")
     for prefix, name in _MAGIC_SIGNATURES:

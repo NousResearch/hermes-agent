@@ -136,7 +136,7 @@ class TestValidateSignature:
         """Secret configured but no recognised signature header → reject."""
         adapter = _make_adapter()
         req = _mock_request(headers={})  # no sig headers at all
-        assert adapter._validate_signature(req, b"{}", "my-secret") is False
+        assert adapter._validate_signature(req, b"{}", "my-secret") is None
 
     def test_non_ascii_signature_headers_reject_without_raising(self):
         """The signature headers are attacker-controlled on a public, unauth
@@ -154,7 +154,7 @@ class TestValidateSignature:
         ):
             req = _mock_request(headers={header: hostile})
             # Must return False, never raise.
-            assert adapter._validate_signature(req, body, secret) is False
+            assert adapter._validate_signature(req, body, secret) is None
 
     def test_linear_signature_valid_accepts(self):
         """Linear signs the raw body (hex HMAC-SHA256) in linear-signature."""
@@ -165,7 +165,7 @@ class TestValidateSignature:
 
         req = _mock_request(headers={"linear-signature": sig})
 
-        assert adapter._validate_signature(req, body, secret) is True
+        assert adapter._validate_signature(req, body, secret) == "linear"
 
     def test_linear_signature_mismatch_rejects(self):
         """A well-formed linear-signature computed with the wrong key fails closed."""
@@ -175,7 +175,7 @@ class TestValidateSignature:
 
         req = _mock_request(headers={"linear-signature": sig})
 
-        assert adapter._validate_signature(req, body, "real-secret") is False
+        assert adapter._validate_signature(req, body, "real-secret") is None
 
 
     def test_non_ascii_svix_signature_rejected(self):
@@ -188,7 +188,7 @@ class TestValidateSignature:
             "svix-timestamp": str(int(time.time())),  # inside the replay window
             "svix-signature": "v1,ské-not-a-valid-base64-sig",
         })
-        assert adapter._validate_signature(req, b'{"x":1}', "shh-secret") is False
+        assert adapter._validate_signature(req, b'{"x":1}', "shh-secret") is None
 
     def test_non_ascii_secret_still_validates_a_matching_token(self):
         """A non-ASCII configured secret must still match its exact GitLab
@@ -196,7 +196,7 @@ class TestValidateSignature:
         adapter = _make_adapter()
         secret = "gl-tökén-välue"
         req = _mock_request(headers={"X-Gitlab-Token": secret})
-        assert adapter._validate_signature(req, b"{}", secret) is True
+        assert adapter._validate_signature(req, b"{}", secret) == "gitlab"
 
 
     def test_validate_generic_v2_wrong_timestamp_rejects(self):
@@ -216,7 +216,7 @@ class TestValidateSignature:
             "X-Webhook-Signature-V2": sig,
             "X-Webhook-Timestamp": forged_timestamp,
         })
-        assert adapter._validate_signature(req, body, secret) is False
+        assert adapter._validate_signature(req, body, secret) is None
 
 
     def test_validate_generic_v2_stripped_timestamp_does_not_downgrade_to_v1(self):
@@ -245,7 +245,7 @@ class TestValidateSignature:
             "X-Webhook-Signature": v1_sig,
             # X-Webhook-Timestamp deliberately omitted.
         })
-        assert adapter._validate_signature(req, body, secret) is False
+        assert adapter._validate_signature(req, body, secret) is None
 
     def test_v1_signature_rejected_by_default(self):
         """V1 (body-only HMAC) is rejected by default because it has no
@@ -260,13 +260,13 @@ class TestValidateSignature:
             headers={"X-Webhook-Signature": sig},
             match_info={"route_name": "test-route"},
         )
-        assert adapter._validate_signature(req, body, secret) is False
+        assert adapter._validate_signature(req, body, secret) is None
         # A replay of the same pair is also rejected (no time dependency).
         replayed = _mock_request(
             headers={"X-Webhook-Signature": sig},
             match_info={"route_name": "test-route"},
         )
-        assert adapter._validate_signature(replayed, body, secret) is False
+        assert adapter._validate_signature(replayed, body, secret) is None
 
     def test_v2_signature_still_accepted(self):
         """Fresh timestamp-bound V2 signatures remain accepted."""
@@ -281,7 +281,7 @@ class TestValidateSignature:
                 "X-Webhook-Timestamp": timestamp,
             },
         )
-        assert adapter._validate_signature(req, body, secret) is True
+        assert adapter._validate_signature(req, body, secret) == "v2"
 
     def test_v1_migration_warning_is_emitted_once_per_route(self, caplog):
         adapter = _make_adapter()
@@ -291,7 +291,7 @@ class TestValidateSignature:
                 headers={"X-Webhook-Signature": _generic_signature(body, "secret")},
                 match_info={"route_name": route},
             )
-            assert adapter._validate_signature(req, body, "secret") is False
+            assert adapter._validate_signature(req, body, "secret") is None
         warnings = [record.message for record in caplog.records]
         assert len(warnings) == 2
         assert all("X-Webhook-Signature-V2" in warning for warning in warnings)
@@ -312,7 +312,7 @@ class TestValidateSignature:
                 "svix-signature": sig,
             }
         )
-        assert adapter._validate_signature(req, body, secret) is True
+        assert adapter._validate_signature(req, body, secret) == "standard"
 
     @pytest.mark.parametrize(
         "secret, sign_with, body, received, stale, expected",
@@ -333,7 +333,7 @@ class TestValidateSignature:
         timestamp = str(int(time.time()) - (600 if stale else 0))
         sig = _svix_signature(body, sign_with or secret, "msg_std", timestamp)
         req = _mock_request(headers={"webhook-id": "msg_std", "webhook-timestamp": timestamp, "webhook-signature": sig})
-        assert adapter._validate_signature(req, received, secret) is expected
+        assert adapter._validate_signature(req, received, secret) == ("standard" if expected else None)
 
     def test_gitlab_secret_token_survives_unsigned_standard_webhooks_metadata(self):
         """GitLab sends webhook-id/webhook-timestamp on every delivery and webhook-signature only when a
@@ -342,10 +342,10 @@ class TestValidateSignature:
         req = _mock_request(headers={
             "X-Gitlab-Token": "legacy-token", "webhook-id": "gl_1", "webhook-timestamp": str(int(time.time())),
         })
-        assert adapter._validate_signature(req, b"{}", "legacy-token") is True
+        assert adapter._validate_signature(req, b"{}", "legacy-token") == "gitlab"
         req_partial = _mock_request(headers={"webhook-id": "gl_2", "webhook-timestamp": str(int(time.time())),
                                              "webhook-signature": "v1,AAAA"})
-        assert adapter._validate_signature(req_partial, b"{}", "legacy-token") is False
+        assert adapter._validate_signature(req_partial, b"{}", "legacy-token") is None
 
 
 # ===================================================================
@@ -591,7 +591,7 @@ class TestHTTPHandling:
             assert sorted(response.status for response in responses) == [200, 202]
             await async_wait_until(lambda: captured, what="the admitted V2 run")
         assert len(captured) == 1
-        assert captured[0].message_id == "signed-delivery"
+        assert captured[0].message_id == "sha256:" + hashlib.sha256(timestamp.encode() + b"." + body).hexdigest()
 
     @pytest.mark.asyncio
     async def test_unknown_route_returns_404(self):
@@ -1324,7 +1324,7 @@ class TestMultiplexProfileWebhookAuthentication:
         seen = []
 
         async def _capture(request, route_config, route_name, profile, payload, prompt,
-                           event_type, delivery_id, now):
+                           event_type, delivery_id, now, **_kwargs):
             seen.append((profile, prompt))
             return web.Response(status=202)
 

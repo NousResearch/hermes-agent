@@ -8,10 +8,14 @@ gone, and scanning every ``*_ws_*`` directory would serve another session's file
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import json
 import logging
 import os
 import re
 from pathlib import Path
+
+from terminal_backends.terminal_scope import bound_terminal_task
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +69,7 @@ def _docker_sandbox_dir_candidates(session_key: str = "", workspace_key: str = "
 
 
 def _docker_persistent_sandbox_roots(
-    session_key: str, leaf: str, workspace_key: str = "",
+    session_key: str, leaf: str, workspace_key: str = "", *, own_only: bool = False,
 ) -> list[Path]:
     """Existing ``<sandbox>/docker/<candidate>/<leaf>`` dirs, candidate order.
 
@@ -78,20 +82,33 @@ def _docker_persistent_sandbox_roots(
     try:
         from terminal_backends.environment import get_sandbox_dir
         base = get_sandbox_dir() / "docker"
-        return [cand for name in _docker_sandbox_dir_candidates(session_key, workspace_key)
+        names = _docker_sandbox_dir_candidates(session_key, workspace_key)
+        return [cand for name in (names[:1] if own_only else names)
                 if (cand := (base / name / leaf).resolve(strict=False)).is_dir()]
     except Exception:  # health: allow BLE001 -- path translation fails closed; a miss is a 404, not a 500
         return []
 
 
 def _mounted_workspace_cwd(workspace_cwd: str = "") -> list[Path]:
+    """The host dir the cwd bind mounts at ``/workspace``, or nothing.
+
+    The terminal does not bind a cwd that ``host_cwd_mount_refusal`` refuses (a home, a Hermes home
+    or state inside one); that container's ``/workspace`` is its own sandbox directory, so the
+    refused dir is never the host side of ``/workspace``.
+    """
+    from terminal_backends.docker_mount_guard import host_cwd_mount_refusal
+
     tenv, _persistent = _scope()
     cwd = workspace_cwd or tenv("TERMINAL_CWD") or os.getcwd()
     try:
-        host = Path(os.path.expanduser(cwd)).resolve(strict=False)
+        spelled = os.path.abspath(os.path.expanduser(cwd))
+        host = Path(spelled).resolve(strict=False)
     except (OSError, RuntimeError, ValueError):
         return []
-    return [host] if host.is_dir() else []
+    # The terminal judges the cwd as spelled, links kept; so must this.
+    if not host.is_dir() or host_cwd_mount_refusal(spelled):
+        return []
+    return [host]
 
 
 def _session_mounted_workspace(workspace_key: str, workspace_cwd: str) -> list[Path]:
@@ -133,28 +150,75 @@ def _shared_cwd_mount_guess(workspace_key: str) -> list[Path]:
     return _mounted_workspace_cwd()
 
 
+def _workspace_volume_taken() -> bool:
+    """True when a ``docker_volumes`` entry owns ``/workspace``, judged by the terminal's own
+    destination parser. A named volume there has no host path, so nothing on the host stands in
+    for that ``/workspace``: neither the cwd nor a sandbox directory the container never mounted."""
+    from terminal_backends.docker import _container_mount_taken
+
+    tenv, _persistent = _scope()
+    try:
+        volumes = json.loads(tenv("TERMINAL_DOCKER_VOLUMES", "") or "[]")
+    except ValueError:
+        return False
+    specs = [v for v in volumes if isinstance(v, str)] if isinstance(volumes, list) else []
+    return _container_mount_taken(specs, "/workspace")
+
+
+def _task_workspace_roots(task_id: str) -> list[Path]:
+    """Use the same mount source and sandbox directory as this task's Docker terminal."""
+    from gateway.platforms.base import _resolve_path
+    from terminal_backends.environment import get_sandbox_dir
+    from terminal_backends.path_utils import sanitize_task_id_for_path
+    from tools.terminal_tool import _resolve_config_cwd, _resolve_container_task_id, _resolve_task_host_cwd
+
+    _, launch_cwd = _resolve_config_cwd("docker", True)
+    source = _resolve_task_host_cwd({
+        "env_type": "docker", "docker_mount_cwd_to_workspace": True, "host_cwd": launch_cwd,
+    }, task_id)
+    if source and (mounted := _mounted_workspace_cwd(source)):
+        return mounted
+    name = sanitize_task_id_for_path(_resolve_container_task_id(task_id))
+    try:
+        sandbox = get_sandbox_dir()
+    except OSError:  # path translation fails closed: a miss is a 404, not a 500
+        return []
+    root = _resolve_path(sandbox / "docker" / name / "workspace")
+    return [root] if root is not None and root.is_dir() else []
+
+
 def _default_docker_workspace_host_roots(
     session_key: str = "", workspace_key: str = "", workspace_cwd: str = "",
+    *, terminal_task_id: str | None = None,
 ) -> list[Path]:
     """Host dirs that stand in for ``/workspace``.
 
-    A cwd mount is tried first. With no workspace digest that mount is the
-    profile's cwd and the only candidate, so MEDIA delivery (which has no
-    session) stays cwd-only. A download that names a digest mounts that
+    In-turn MEDIA follows its terminal task's cwd mount or its sandbox. After
+    the turn, MEDIA uses the profile's cwd or its sandbox if that bind was
+    refused. A download that names a digest mounts that
     session's own cwd (``workspace_cwd``) instead, unless its container is a
     shared one (``_shared_cwd_mount_guess``), then tries that session's
     sandbox: the container key can be ``default:ws:<digest>`` while
     ``/workspace`` is still the sandbox directory, because the host cwd was
-    not bind-mounted when the container was created.
+    not bind-mounted when the container was created. A user volume that owns
+    ``/workspace`` but has no host path (a named volume) leaves no host root.
     """
     tenv, persistent = _scope()
-    if not persistent():
+    if not persistent() or _workspace_volume_taken():
         return []
     roots: list[Path] = []
     if _cwd_mount_enabled():
         if not _WORKSPACE_KEY_RE.fullmatch(workspace_key or ""):
-            return _mounted_workspace_cwd()
-        if tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
+            task_id = bound_terminal_task()
+            if task_id:
+                # An explicit connector ID is only authoritative inside its owning turn.
+                if terminal_task_id is not None and terminal_task_id != task_id:
+                    return []
+                return _task_workspace_roots(terminal_task_id or task_id)
+            if mounted := _mounted_workspace_cwd():
+                return mounted
+            return _docker_persistent_sandbox_roots("", "workspace", own_only=True)
+        elif tenv("TERMINAL_DOCKER_SHARED_CONTAINER_KEY", "").strip():
             roots.extend(_shared_cwd_mount_guess(workspace_key))
         else:
             roots.extend(_session_mounted_workspace(workspace_key, workspace_cwd))
@@ -162,6 +226,36 @@ def _default_docker_workspace_host_roots(
         if root not in roots:
             roots.append(root)
     return roots
+
+
+def docker_media_mounts(
+    candidate: Path, session_key: str, workspace_key: str, workspace_cwd: str, terminal_task_id: str | None,
+) -> list[tuple[Path, Path]]:
+    """Explicit and inferred host-to-container mounts, in lookup order."""
+    from gateway.platforms.base import _cache_dir_container_mounts, _parse_docker_volume_mounts
+
+    # In-process gateways (Desktop, `hermes serve`) may not have bridged terminal.* config into
+    # TERMINAL_* env yet; the bridge is idempotent.
+    with contextlib.suppress(Exception):
+        from tools.terminal_tool import _ensure_terminal_env_bridged
+        _ensure_terminal_env_bridged()
+    mounts = [*_parse_docker_volume_mounts(), *_cache_dir_container_mounts()]
+    mounted = {c.as_posix() for _, c in mounts}
+    # Synthetic /workspace mounts: in-turn MEDIA uses the terminal's own workspace.
+    # Explicit file routes can also try the shared profile layout and the legacy per-session dir.
+    if "/workspace" not in mounted:
+        mounts.extend(
+            (root, Path("/workspace"))
+            for root in _default_docker_workspace_host_roots(
+                session_key, workspace_key, workspace_cwd, terminal_task_id=terminal_task_id))
+    # Synthetic /root mounts catch stray home writes (/root/out.png; cache mounts are longer
+    # prefixes). /root/.hermes/* that missed a cache mount is the container's credential surface —
+    # translating it via the home mount would dodge the host denylist.
+    if "/root" not in mounted and not candidate.as_posix().startswith("/root/.hermes"):
+        mounts.extend(
+            (root, Path("/root"))
+            for root in _docker_persistent_sandbox_roots(session_key, "home", workspace_key))
+    return mounts
 
 
 async def hand_back_unreadable_media(paths: list[str]) -> None:

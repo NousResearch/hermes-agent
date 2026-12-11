@@ -6,7 +6,7 @@ import { openNewWindow } from '@/store/windows'
 import { browserOpensWebappWindows, stubBroadcastChannels } from '@/test/webapp-windows'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
-import { announceWebappWindow, createBrowserWindowOpener } from './browser-window'
+import { announceWebappWindow, createBrowserWindowOpener, sessionWindowKey, sessionWindowTarget } from './browser-window'
 
 const POPUP_BLOCKED = 'Webapp window did not open. Allow popups for this site and try again.'
 const bootstrap = window as Window & { __HERMES_AUTH_REQUIRED__?: boolean }
@@ -203,5 +203,54 @@ describe('launch-link pop-out', () => {
     expect(received).toEqual([{ ticket }])
     expect(channels.size).toBe(0)
     expect(result()).toBe('opened')
+  })
+})
+
+describe('sessionWindowTarget', () => {
+  it('carries a relayed connectionId alongside profile, watch and session route, and drops stale local params', () => {
+    const relayed = sessionWindowTarget('https://hub.example/?profile=local-work#/existing', 'm / 1', {
+      connectionId: 'mini',
+      profile: 'research',
+      watch: true
+    })
+
+    expect(relayed).not.toBeNull()
+    expect(relayed!.searchParams.get('win')).toBe('secondary')
+    expect(relayed!.searchParams.get('connectionId')).toBe('mini')
+    expect(relayed!.searchParams.get('profile')).toBe('research')
+    expect(relayed!.searchParams.get('watch')).toBe('1')
+    expect(relayed!.hash).toBe('#/m%20%2F%201')
+
+    const relayedDefault = sessionWindowTarget('https://hub.example/?profile=local-work#/existing', 'm2', {
+      connectionId: 'mini'
+    })
+
+    expect(relayedDefault!.searchParams.get('connectionId')).toBe('mini')
+    expect(relayedDefault!.searchParams.has('profile')).toBe(false)
+
+    const localFromRelayed = sessionWindowTarget(
+      'https://hub.example/?win=secondary&connectionId=mini&profile=research#/m1',
+      'local-1',
+      { connectionId: 'local', profile: 'default' }
+    )
+
+    expect(localFromRelayed!.searchParams.has('connectionId')).toBe(false)
+    expect(localFromRelayed!.searchParams.get('profile')).toBe('default')
+    expect(localFromRelayed!.hash).toBe('#/local-1')
+  })
+})
+
+describe('sessionWindowKey', () => {
+  it('distinguishes sessions by (connectionId, profile, sessionId) without delimiter collisions', () => {
+    const localDefault = sessionWindowKey({ sessionId: 's1' })
+    const explicitLocal = sessionWindowKey({ connectionId: 'local', profile: 'default', sessionId: 's1' })
+    const miniDefault = sessionWindowKey({ connectionId: 'mini', profile: 'default', sessionId: 's1' })
+    const miniResearch = sessionWindowKey({ connectionId: 'mini', profile: 'research', sessionId: 's1' })
+    const colonA = sessionWindowKey({ connectionId: 'a:b', profile: 'c', sessionId: 's1' })
+    const colonB = sessionWindowKey({ connectionId: 'a', profile: 'b:c', sessionId: 's1' })
+
+    expect(localDefault).toBe(explicitLocal)
+    expect(new Set([localDefault, miniDefault, miniResearch]).size).toBe(3)
+    expect(colonA).not.toBe(colonB)
   })
 })

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -12,10 +12,13 @@ import { previewInterfaceMode } from '@/store/interface-mode'
 import { stubMenuDomApis } from '@/test/jsdom'
 
 import type { McpServersController } from '../../mcp/use-mcp-servers'
-import { type WriteOutcome } from '../data/mutations'
+import { $accountOperations, type AccountOperation } from '../data/account-operations'
+import { EMPTY_POLICY, joinHostedConnectors } from '../data/join'
+import { useConnectConnector, type WriteOutcome } from '../data/mutations'
 import type { HostedConnectorsView } from '../data/queries'
 import type * as ConnectorRpcModule from '../data/rpc'
-import { asConnectorError } from '../data/rpc'
+import { asConnectorError, removeConnectorAccount } from '../data/rpc'
+import { cardKey, deriveCards } from '../derive'
 import type { AccountRow, ConnectorCardModel } from '../types'
 
 import { ConnectionSheet, type ConnectionSheetProps } from './connection-sheet'
@@ -72,6 +75,8 @@ vi.mock('../data/rpc', async importOriginal => {
 
   return {
     ...actual,
+    removeConnectorAccount: vi.fn(async () => ({})),
+    respondToAccountOperation: vi.fn(async () => ({})),
     setConnectorPolicy: (scope: unknown, change: unknown, expected: unknown) => SAVE_POLICY(scope, change, expected)
   }
 })
@@ -275,6 +280,15 @@ describe('ConnectionsView directory', () => {
     expect(within(sectionFor('Connected')).getByRole('button', { name: 'Manage' })).toBeTruthy()
     expect(within(sectionFor('Work & productivity')).getByRole('button', { name: 'Connect' })).toBeTruthy()
     expect(within(sectionFor('Reference')).getByRole('button', { name: 'Add' })).toBeTruthy()
+  })
+
+  it('says a category whose apps all sit in Connected or Suggested is listed above', () => {
+    renderDirectory({ cards: [SLACK, NOTION] })
+
+    const work = sectionFor('Work & productivity')
+
+    expect(within(work).getByText('Already listed above')).toBeTruthy()
+    expect(within(work).getByRole('button', { name: 'See all 2' })).toBeTruthy()
   })
 
   it('opens a category See-All page and returns to the directory', async () => {
@@ -608,6 +622,280 @@ describe('ConnectionSheet', () => {
     expect(screen.getByText('Starts off')).toBeTruthy()
     expect(screen.getAllByText('Starts on').length).toBeGreaterThan(0)
     expect(screen.getByRole('button', { name: 'Connect' })).toBeTruthy()
+  })
+})
+
+function shopifyOperation(
+  state: 'expired' | 'failed' | 'pending',
+  { connectUrl = null, detail = '' }: { connectUrl?: null | string; detail?: string } = {}
+): AccountOperation {
+  return {
+    connectors: ['shopify'],
+    deadlineAt: Date.now() / 1000 + 600,
+    opId: 'op_shop',
+    request: { reconnect: false },
+    scope: 'default',
+    seq: 2,
+    settled: false,
+    settledBy: null,
+    targets: [
+      {
+        action: 'connect',
+        connectUrl,
+        connectionId: '',
+        detail,
+        discoveryError: null,
+        instructions: null,
+        kind: 'connector',
+        name: 'shopify',
+        requiredEnv: [],
+        state,
+        tools: []
+      }
+    ]
+  }
+}
+
+describe('ConnectionSheet sign-in that could not start', () => {
+  const SHOPIFY = hostedCard('Shopify', 'shopify')
+
+  afterEach(() => {
+    $accountOperations.set({})
+  })
+
+  function renderShopify(operation: AccountOperation, overrides: Partial<ConnectionSheetProps> = {}) {
+    $accountOperations.set({ [operation.opId]: operation })
+
+    return renderSheet({ card: SHOPIFY, hosted: hostedView({ listSlugs: new Set(['shopify']) }), ...overrides })
+  }
+
+  it('shows the failure and its reason at once, with no waiting state and no reopen link', () => {
+    const onRetry = vi.fn()
+    const onGiveUp = vi.fn()
+    const operation = shopifyOperation('failed', { detail: 'Shop domain is required' })
+    renderShopify(operation, { onGiveUp, onRetry })
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('Shop domain is required')).toBeTruthy()
+    expect(screen.queryByText('Waiting for Shopify…')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reopen sign-in page' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledWith(operation)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel connection' }))
+    expect(onGiveUp).toHaveBeenCalledWith('op_shop')
+  })
+
+  it('says the sign-in did not finish when the vendor gave no reason', () => {
+    renderShopify(shopifyOperation('failed'))
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The sign-in did not finish.')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Try again' })).toBeNull()
+  })
+
+  it('shows the reason an expired sign-in gave instead of the generic text', () => {
+    renderShopify(shopifyOperation('expired', { detail: 'The authorization window expired' }))
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The authorization window expired')).toBeTruthy()
+    expect(screen.queryByText('The sign-in did not finish.')).toBeNull()
+    expect(screen.queryByText('Waiting for Shopify…')).toBeNull()
+  })
+
+  it('offers reopen only once a pending sign-in has a link to reopen', () => {
+    const open = vi.fn(async () => undefined)
+    window.hermesDesktop = { ...window.hermesDesktop, openExternal: open } as typeof window.hermesDesktop
+
+    renderShopify(shopifyOperation('pending'))
+    expect(screen.getByText('Waiting for Shopify…')).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Reopen sign-in page' })).toBeNull()
+    cleanup()
+
+    renderShopify(shopifyOperation('pending', { connectUrl: 'https://vendor.test/oauth' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen sign-in page' }))
+    expect(open).toHaveBeenCalledWith('https://vendor.test/oauth')
+  })
+
+  function joinedShopify(accounts: AccountRow[]): ConnectorCardModel {
+    const [card] = deriveCards({
+      hosted: joinHostedConnectors({
+        accounts,
+        catalog: [{ category: 'sales', description: 'Store', name: 'Shopify', slug: 'shopify' }],
+        list: [],
+        policy: EMPTY_POLICY
+      }),
+      local: [],
+      titles: { shopify: 'Shopify' }
+    })
+
+    return card
+  }
+
+  const shopifyAccount = (overrides: Partial<AccountRow>): AccountRow => ({
+    ...WORK,
+    connection_id: 'ca_shop_1',
+    connector: 'shopify',
+    label: 'Shopify',
+    ...overrides
+  })
+
+  it('shows an expired first sign-in even though its pending account row marks the app connected', () => {
+    const expired = shopifyAccount({
+      active: false,
+      alias: null,
+      connection_id: 'ca_shop_expired',
+      status: 'expired',
+      status_reason: 'The authorization window expired'
+    })
+    const card = joinedShopify([expired])
+    expect(card.ways.hosted?.connected).toBe(true)
+
+    renderShopify(shopifyOperation('expired', { detail: 'The authorization window expired' }), {
+      card,
+      hosted: hostedView({ accounts: [expired], listSlugs: new Set(['shopify']) })
+    })
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The authorization window expired')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Add another account' })).toBeNull()
+  })
+
+  it('shows a failed Add another account above the accounts an already-connected app keeps', () => {
+    const work = shopifyAccount({})
+    const operation = shopifyOperation('failed', { detail: 'Shop domain is required' })
+    const onRetry = vi.fn()
+    renderShopify(
+      { ...operation, request: { alias: 'Second shop', reconnect: false } },
+      {
+        card: joinedShopify([work]),
+        hosted: hostedView({ accounts: [work], listSlugs: new Set(['shopify']) }),
+        onRetry
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('Shop domain is required')).toBeTruthy()
+    expect(screen.getByText('Work')).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+    expect(onRetry).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows a failed Reconnect alongside the app\'s other working account', () => {
+    const work = shopifyAccount({})
+    const stale = shopifyAccount({ active: false, alias: 'Old shop', connection_id: 'ca_shop_old', status: 'expired' })
+    const operation = shopifyOperation('failed', { detail: 'The shop revoked access' })
+    renderShopify(
+      { ...operation, request: { connectionId: 'ca_shop_old', reconnect: true } },
+      {
+        card: joinedShopify([work, stale]),
+        hosted: hostedView({ accounts: [work, stale], listSlugs: new Set(['shopify']) })
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByText('The shop revoked access')).toBeTruthy()
+    expect(screen.getByText('Work')).toBeTruthy()
+    expect(screen.getByText('Old shop')).toBeTruthy()
+  })
+
+  it('keeps a named expired account and its controls under a failed Reconnect of that account', () => {
+    const stale = shopifyAccount({ active: false, alias: 'Original', status: 'expired' })
+    const operation = shopifyOperation('expired', { detail: 'The authorization window expired' })
+    operation.targets[0].connectionId = stale.connection_id
+    renderShopify(
+      { ...operation, request: { connectionId: stale.connection_id, reconnect: true } },
+      {
+        card: joinedShopify([stale]),
+        hosted: hostedView({ accounts: [stale], listSlugs: new Set(['shopify']) })
+      }
+    )
+
+    expect(screen.getByRole('heading', { level: 3, name: 'Could not connect Shopify' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Cancel connection' })).toBeTruthy()
+    expect(screen.getByText('Original')).toBeTruthy()
+    expect(screen.getByRole('heading', { level: 3, name: 'Account' })).toBeTruthy()
+    expect(screen.getByRole('button', { name: /Add another account/ })).toBeTruthy()
+  })
+
+  it.each(['expired', 'failed'] as const)(
+    'cancels a Reconnect whose sign-in %s without removing the account it was repairing',
+    async state => {
+      const operation = shopifyOperation(state)
+      operation.targets[0].connectionId = 'ca_shop_1'
+      $accountOperations.set({ op_shop: { ...operation, request: { connectionId: 'ca_shop_1', reconnect: true } } })
+      const { result } = renderHook(() => useConnectConnector('default'))
+
+      await act(async () => {
+        await result.current.giveUp('op_shop')
+      })
+
+      expect(vi.mocked(removeConnectorAccount)).not.toHaveBeenCalled()
+      expect($accountOperations.get().op_shop).toBeUndefined()
+    }
+  )
+
+  it('cancels a failed new sign-in by removing its provisional pending account', async () => {
+    const operation = shopifyOperation('expired')
+    operation.targets[0].connectionId = 'ca_shop_new'
+    $accountOperations.set({ op_shop: operation })
+    const { result } = renderHook(() => useConnectConnector('default'))
+
+    await act(async () => {
+      await result.current.giveUp('op_shop')
+    })
+
+    expect(vi.mocked(removeConnectorAccount)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(removeConnectorAccount)).toHaveBeenCalledWith('default', 'ca_shop_new')
+  })
+
+  it('keeps Try again disabled while its retry is in flight, so a second click sends nothing', async () => {
+    let settle = () => {}
+    const retried = vi.fn()
+
+    function RetryHarness() {
+      const [busyKey, setBusyKey] = useState<null | string>(null)
+
+      return (
+        <ConnectionsView
+          {...baseViewProps({ cards: [SHOPIFY], hosted: hostedView({ listSlugs: new Set(['shopify']) }) })}
+          busyKey={busyKey}
+          onRetrySignIn={card => {
+            retried()
+            setBusyKey(cardKey(card))
+            void new Promise<void>(resolve => {
+              settle = resolve
+            }).then(() => setBusyKey(null))
+          }}
+          openCard={SHOPIFY}
+        />
+      )
+    }
+
+    $accountOperations.set({ op_shop: shopifyOperation('failed', { detail: 'Shop domain is required' }) })
+    render(
+      <I18nProvider>
+        <RetryHarness />
+      </I18nProvider>
+    )
+
+    await screen.findByRole('heading', { level: 3, name: 'Could not connect Shopify' })
+    // A loading button hides its label from the accessibility tree, so hold the element across the click.
+    const tryAgain = screen.getByRole('button', { name: 'Try again' }) as HTMLButtonElement
+    expect(tryAgain.disabled).toBe(false)
+
+    fireEvent.click(tryAgain)
+    expect(tryAgain.disabled).toBe(true)
+    expect(tryAgain.getAttribute('aria-busy')).toBe('true')
+    fireEvent.click(tryAgain)
+    expect(retried).toHaveBeenCalledTimes(1)
+
+    settle()
+    await waitFor(() => expect(tryAgain.disabled).toBe(false))
+    expect(screen.getByRole('button', { name: 'Try again' })).toBe(tryAgain)
   })
 })
 

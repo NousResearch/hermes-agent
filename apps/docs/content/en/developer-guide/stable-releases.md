@@ -284,8 +284,13 @@ desktop install-and-chat smokes and the summary gates stay hard gates. A red
 planner or setup job a leg needs (`Install and update E2E / Expand
 combinations`, `Full CI pipeline / Python tests / e2e-upgrade-plan`,
 `termux-checks / Detect R2 credentials`) keeps its caller blocking: the tests
-never ran. Auto-waiving does not need the executed-coverage rule below; when no
-leg of an OS passed, the report says `COVERAGE LOST` instead.
+never ran. Auto-waiving never empties a platform's update coverage
+(`waiver.emptied`): when every leg of one platform's update path failed (both
+`Windows signed-package acceptance` legs, or every Windows leg of `Install and
+update E2E`), the caller is BLOCKING however green the rest is, and only a
+person's `release.py waive --job ... --reason ...` passes it. One passing leg of
+that platform frees the others to auto-waive. When no leg of an OS ran at all,
+the report says `COVERAGE LOST` instead.
 
 `All release acceptance checks pass` writes the failure report to its job
 summary and as the run artifact `release-failure-report` (`failure-report.md`,

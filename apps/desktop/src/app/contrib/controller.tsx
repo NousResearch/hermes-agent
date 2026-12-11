@@ -13,6 +13,7 @@ import type { CSSProperties, ReactElement, PointerEvent as ReactPointerEvent } f
 
 import { SessionDraftTitle } from '@/app/chat/session-draft-title'
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
+import { PortalChatTabMark } from '@/app/chat/sidebar/portal/portal-live-mark'
 import { PALETTE_AREA, type PaletteContribution, paletteToggle } from '@/app/command-palette/contrib'
 import { closeFilesPane } from '@/app/contrib/close-files-pane'
 import { bindChatToolPanels, bindChatToolRouteCollapse } from '@/app/redesign/chat-tool-panel'
@@ -580,9 +581,11 @@ const syncWorkspaceTitle = () => {
       selected ? $botChatScopes.get()[selected] : undefined
     ),
     data: {
-      // Per Figma 00 · Global: Portal chat tabs carry no leading icon/dot; classic keeps the status dot.
-      // A bot-mode agent chat's tab is the one exception: its face replaces
-      // the floating identity pill so Advanced mode names the agent once.
+      // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat is
+      // live — the sidebar row's working/needs-input mark leads the tab then,
+      // and idle tabs keep their icon-less width. A bot-mode agent chat's tab
+      // is the exception: its face replaces the floating identity pill so
+      // Advanced mode names the agent once.
       tabLead: $portalShell.get()
         ? botChatTab && selected
           ? () => (
@@ -595,7 +598,9 @@ const syncWorkspaceTitle = () => {
                 }
               />
             )
-          : undefined
+          : selected
+            ? () => <PortalChatTabMark storedSessionId={selected} />
+            : undefined
         : () => <SessionStatusDot session={stored} storedSessionId={selected} />,
       // A draft's name lives in its composer, not in any session row, so the
       tabTitle: stored ? undefined : () => <SessionDraftTitle scope={selected} />,

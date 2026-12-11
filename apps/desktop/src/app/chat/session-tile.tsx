@@ -91,6 +91,7 @@ import { SessionStatusDot } from './session-status-dot'
 import { useSessionTileActions } from './session-tile-actions'
 import { tileOwnerRoute } from './session-tile-owner'
 import { reasoningEffortPending, type SessionView, SessionViewProvider } from './session-view'
+import { PortalChatTabMark } from './sidebar/portal/portal-live-mark'
 import { SessionActionsMenu, SessionContextMenu } from './sidebar/session-actions-menu'
 import { lastVisibleMessageIsUser } from './thread-loading'
 
@@ -1082,12 +1083,16 @@ const tileTabTarget = (storedSessionId: string): SessionTabMenuTarget => ({
   tabPaneId: `session-tile:${storedSessionId}`
 })
 
-function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
+export function SessionTileTabLead({ storedSessionId }: { storedSessionId: string }) {
   const portal = usePortalShell()
   const canonicalBotChat = useCanonicalBotChatSession(storedSessionId)
 
   if (portal) {
-    return canonicalBotChat ? <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} /> : null
+    return canonicalBotChat ? (
+      <BotChatTabLead sessionId={storedSessionId} title={tileTitle(storedSessionId)} />
+    ) : (
+      <PortalChatTabMark storedSessionId={storedSessionId} />
+    )
   }
 
   return <SessionStatusDot session={tileStoredRow(storedSessionId)} storedSessionId={storedSessionId} />
@@ -1125,7 +1130,8 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   before: t => t.before,
   minWidth: '20rem',
   title: tileCaption,
-  // Classic keeps the status dot; Portal chat tabs carry no icon/dot (Figma 00 · Global).
+  // Portal leads with the sidebar's live mark only while the chat is working
+  // or waiting (idle tabs stay quiet); Classic keeps the status dot.
   tabLead: storedSessionId => <SessionTileTabLead storedSessionId={storedSessionId} />,
   // takes its name from the composer instead — live, without re-registering. An
   // unsent draft's stub is not a real row: Portal names it locally until the first

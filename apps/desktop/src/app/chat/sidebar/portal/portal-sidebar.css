@@ -754,9 +754,10 @@ button.portal-section-title:hover {
   font-size: var(--portal-sidebar-caption);
   letter-spacing: var(--portal-tracking-ui);
 }
-/* Chat row states (Web Application Redesign 1252:38769): the open chat takes a quiet fill; a row
-   under the pointer, or with its menu open, crossfades the same fill. Hover must also light while the
-   pointer is on the row's trailing action, which sits beside the row inside its item. */
+/* Chat row states (Web Application Redesign 1252:38769, #166731): the open chat takes the brand
+   selection under its 1px brand rule; a row under the pointer, or with its menu open, crossfades the
+   quiet hover fill. Hover must also light while the pointer is on the row's trailing action, which
+   sits beside the row inside its item. */
 
 .portal-session-row {
   isolation: isolate;
@@ -813,7 +814,10 @@ button.portal-section-title:hover {
   opacity: 1;
 }
 
+/* The open chat is the sidebar's "you are here" (#166731): the brand selection under a 1px brand
+   rule, the same pair a selected chrome button draws, so it outranks the cards around it. */
 .portal-session-row[aria-current='page']::after {
+  box-shadow: inset 0 0 0 1px var(--portal-sidebar-row-selected-rule);
   opacity: 1;
 }
 
@@ -1443,7 +1447,9 @@ button.portal-section-title:hover {
 }
 
 /* HADESK-436: the outline lives inside the heading so it moves with the card. Its geometry is inset
-   by half the stroke, keeping a crisp 1px rule inside the heading's rounded clip. */
+   by half the stroke, keeping a crisp 1px rule inside the heading's rounded clip. #166731: it draws
+   the selection tint rather than brand ink, so an expanded card reads as a container instead of the
+   selected item — the open chat row under it carries that. */
 .portal-agent-outline {
   position: absolute;
   z-index: 1;
@@ -1460,7 +1466,7 @@ button.portal-section-title:hover {
   width: calc(100% - 1px);
   height: calc(100% - 1px);
   fill: none;
-  stroke: var(--portal-text-brand);
+  stroke: var(--portal-sidebar-agent-outline);
   stroke-width: 1;
   stroke-dasharray: 1;
   stroke-dashoffset: 1;
@@ -1528,11 +1534,6 @@ button.portal-section-title:hover {
   background-blend-mode: color-dodge, normal, normal, normal;
   opacity: var(--portal-sidebar-agent-texture-opacity);
   pointer-events: none;
-}
-
-.portal-sidebar [data-slot='agent-heading'][data-active-agent] {
-  --portal-agent-card-fill: var(--portal-sidebar-agent-fill-open);
-  --portal-agent-card-rule: var(--portal-sidebar-agent-rule-open);
 }
 
 .portal-sidebar [data-slot='agent-heading']:hover {
@@ -1625,6 +1626,8 @@ button.portal-section-title:hover {
   letter-spacing: var(--portal-tracking-ui);
 }
 
+/* #166731: the agent that owns the open chat lifts its second line and actions a step, so the card
+   stays identifiable as the open chat's parent without a selected slab of its own. */
 [data-slot='agent-heading'][data-active-agent] .portal-agent-subtitle {
   color: var(--portal-sidebar-agent-subtitle-open);
 }

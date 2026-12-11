@@ -401,10 +401,13 @@ label at the end. Closing it folds the card down to that header at the same widt
 header sticks to the top of the list while its agents scroll under it. Agents are cards inside it (16292:15592): radius 9, the agent's 32px colour tile (in its
 snapped Figma primary, `lib/portal-profile-color.ts`; Figma's character avatars are not adopted) over
 the name and a mono second line (roster description, else the chat count), the caret at the end and the
-CRT texture dodged into the fill. The open agent is the brand slab (white .10 / black .40 / blue), the
-others a navy card; light draws both as a pale brand card under a 1px brand rule, solid for the open
-one. An agent's chats are 40px rows across the machine card with the dot slot 30px in; no fill marks the
-open chat, its title takes full ink (no dot when settled) while the agent's other chats sit at the ladder's floor.
+CRT texture dodged into the fill. Every agent card wears the same slab, open or not: white .10 /
+black .60 / blue .30 on dark, blue .10 on white .80 under a 1px 10% brand rule on light. An expanded
+card draws a quiet selection-tint hairline while its chats unfold, then reads as a container — an
+agent card never looks selected (#166731). An agent's chats are 40px rows across the machine card with the dot slot 30px in; the
+open chat is the sidebar's one "you are here" cue: the brand selection tint (the same 25% / light 12%
+as selected segments) under a 1px brand-60 rule, its title in full SemiBold ink (no dot when settled), while the
+agent's other chats sit at the ladder's floor.
 An agent's card lists its three most recent chats (plus the open one and any running or unread)
 over a "Show all (N)" / "Show less" row remembered per agent; search lists every match. A row under
 the pointer or keyboard focus takes a 4% fill. Figma's "Recent" list is not built: it would repeat the
@@ -1290,12 +1293,13 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-row-line` | `1.25rem` | ″ |  |
 | `--portal-sidebar-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-press` | `color-mix(in srgb, var(--ui-base) 7%, transparent)` | ″ |  |
-| `--portal-sidebar-row-radius` | `var(--portal-radius-control)` | ″ | Chat rows (1252:38769): the open chat takes light/5, a row under the pointer a 1.5px light/20 rule; ink is full for those, unread chats and the flat rows, the floor for an agent's other chats (Figma's .4 fails AA). |
+| `--portal-sidebar-row-radius` | `var(--portal-radius-control)` | ″ | Chat rows (1252:38769): the open chat is the sidebar's one "you are here" cue (#166731), so it wears the app's brand selection under the 1px brand-60 rule a selected chrome button draws (895:17703) instead of a 5% ink; a row under the pointer takes a 1.5px light/20 rule. Ink is full for those, unread chats and the flat rows, the floor for an agent's other chats (Figma's .4 fails AA). |
 | `--portal-sidebar-row-ink` | `var(--ui-text-primary)` | ″ |  |
 | `--portal-sidebar-chat-ink` | `var(--ui-text-quaternary)` | ″ |  |
 | `--portal-sidebar-row-selected-ink` | `var(--ui-text-primary)` | ″ |  |
 | `--portal-sidebar-chat-radius` | `var(--portal-radius-surface)` | ″ |  |
-| `--portal-sidebar-row-selected` | `var(--portal-raw-ink-5)` | ″ |  |
+| `--portal-sidebar-row-selected` | `var(--portal-surface-brand-selected)` | ″ |  |
+| `--portal-sidebar-row-selected-rule` | `var(--portal-raw-brand-60)` | ″ |  |
 | `--portal-sidebar-row-hover-rule` | `var(--portal-raw-ink-20)` | ″ |  |
 | `--portal-sidebar-row-hover-rule-width` | `1.5px` | ″ |  |
 | `--portal-sidebar-card` | `var(--portal-raw-ink-5)` | ″ |  |
@@ -1312,7 +1316,7 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-machine-radius` | `12px` | ″ |  |
 | `--portal-sidebar-machine-pad` | `0.3125rem` | ″ |  |
 | `--portal-sidebar-machine-head` | `2.5rem` | ″ |  |
-| `--portal-sidebar-agent-inset` | `0.375rem` | ″ | Agent cards (16292:15592; HADESK-505): radius 9, 10px leading pad + 6px inset (16px total leading, matching 16px trailing), 12px over and under, a soft drop shadow. The open agent is the brand slab, white .10 / black .40 / blue (#2E2EA8); the others white .10 / black .60 / blue .30 (16292:15630). Both carry the CRT texture at 5% colour-dodge. Light draws both as blue .10 on white .80 under a 1px brand rule, the open one solid brand, the others brand .10 (16292:25188, 16292:25226), the texture at 90%. |
+| `--portal-sidebar-agent-inset` | `0.375rem` | ″ | Agent cards (16292:15592; HADESK-505): radius 9, 10px leading pad + 6px inset (16px total leading, matching 16px trailing), 12px over and under, a soft drop shadow. Every card wears the same slab, open or not — white .10 / black .60 / blue .30 (16292:15630) — so none reads as selected next to the open chat row (#166731); a card's own state shows in its disclosure, the chats under it and the quiet brand hairline it draws while revealing them. Both carry the CRT texture at 5% colour-dodge. Light draws the slab as blue .10 on white .80 under a 1px 10% brand rule (16292:25188, 16292:25226), the texture at 90%. |
 | `--portal-sidebar-agent-radius` | `9px` | ″ |  |
 | `--portal-sidebar-agent-pad-block` | `0.75rem` | ″ |  |
 | `--portal-sidebar-agent-pad-start` | `0.625rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
@@ -1323,13 +1327,12 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-sidebar-agent-avatar-radius` | `var(--portal-radius-round)` | ″ |  |
 | `--portal-sidebar-agent-shadow` | `0 1px 4px var(--portal-raw-shadow-20)` | `0 0 transparent` |  |
 | `--portal-sidebar-agent-fill` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 60%, color-mix(in srgb, var(--portal-raw-blue) 30%, transparent)) )` | `color-mix( in srgb, var(--portal-raw-blue) 10%, color-mix(in srgb, var(--portal-raw-pure-white) 80%, transparent) )` |  |
-| `--portal-sidebar-agent-fill-open` | `color-mix( in srgb, var(--portal-raw-pure-white) 10%, color-mix(in srgb, var(--portal-raw-black) 40%, var(--portal-raw-blue)) )` | `var(--portal-sidebar-agent-fill)` |  |
 | `--portal-sidebar-agent-rule` | `transparent` | `color-mix(in srgb, var(--portal-raw-blue) 10%, transparent)` |  |
-| `--portal-sidebar-agent-rule-open` | `transparent` | `var(--portal-raw-blue)` |  |
+| `--portal-sidebar-agent-outline` | `var(--portal-raw-brand-25)` | ″ | The outline an opening card draws around itself while its chats unfold: the selection tint, not the brand ink, so the container stays a whisper under the open chat's row. |
 | `--portal-sidebar-agent-hover` | `var(--portal-raw-ink-4)` | ″ |  |
 | `--portal-sidebar-agent-texture-opacity` | `0.05` | `0.9` |  |
 | `--portal-sidebar-agent-subtitle` | `var(--ui-text-quaternary)` | ″ |  |
-| `--portal-sidebar-agent-subtitle-open` | `var(--ui-text-secondary)` | `var(--ui-text-quaternary)` | On the open agent's brand slab the floor needs .7 to hold 4.5:1. |
+| `--portal-sidebar-agent-subtitle-open` | `var(--ui-text-secondary)` | ″ | The agent whose chat is open keeps its second line and actions one step brighter: the card stays identifiable as the open chat's parent without a selected slab. |
 | `--portal-sidebar-chats-pad` | `0.375rem` | ″ | An agent's chats (list 1250:37633): 6px over and under, rows as wide as the agent's card, the dot 24px into the row, the title 22px after it, the age 14px from the row's end. |
 | `--portal-sidebar-chat-start` | `0.75rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
 | `--portal-sidebar-chat-end` | `0.625rem` | ″ | `(max-width: 639.98px)`: `0.5rem`. |
@@ -1604,11 +1607,12 @@ in while it is still opening.
 ### The chat sidebar is a variant
 
 The chat sidebar (`app/chat/sidebar/portal/**`) is matched to "Prod - Desktop" (Panel 16292:15497).
-Where it draws a state differently from the page language (row hover ink 4, the open chat marked by ink
-alone, mono sentence-case captions, the r10 brand count pill, rimless mono keycaps, agent cards, its
-inset focus rings), the sidebar keeps those values as its own named roles in `tokens/sidebar.css`
-(`--portal-sidebar-*`) instead of the page roles. That is deliberate, not drift: change the sidebar there, and never point
-page components at `--portal-sidebar-*`.
+Where it draws a state differently from the page language (row hover ink 4, the open chat marked by
+the brand selection tint under a 1px brand rule, mono sentence-case captions, the r10 brand count
+pill, rimless mono keycaps, agent cards, its inset focus rings), the sidebar keeps those values as its
+own named roles in `tokens/sidebar.css` (`--portal-sidebar-*`) instead of the page roles. That is
+deliberate, not drift: change the sidebar there, and never point page components at
+`--portal-sidebar-*`.
 
 ### Still to unify
 

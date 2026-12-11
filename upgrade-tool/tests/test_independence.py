@@ -16,7 +16,7 @@ PACKAGE = SRC / 'hermes_upgrade'
 FORBIDDEN = {'hermes_cli', 'hermes_constants', 'hermes_state', 'run_agent', 'tui_gateway'}
 # What a migration package may import from hermes_upgrade besides itself.
 MIGRATION_API = ('hermes_upgrade.engine.api', 'hermes_upgrade.lib', 'hermes_upgrade.routines',
-                 'hermes_upgrade.passes')
+                 'hermes_upgrade.passes', 'hermes_upgrade.detect')
 DISTRIBUTIONS = {'ruamel.yaml': 'ruamel', 'pyyaml': 'yaml', 'pytest': 'pytest', 'ruff': 'ruff'}
 MUTATORS = {'append', 'extend', 'insert', 'remove', 'pop', 'clear', 'sort', 'reverse',
             '__setitem__', '__delitem__', '__iadd__', '__imul__'}
@@ -111,6 +111,8 @@ def test_source_independence() -> None:
         # A test may import a helper module that sits next to it (pytest puts that directory on sys.path).
         in_tests = path.is_relative_to(ROOT / 'tests')
         siblings = {p.stem for p in path.parent.glob('*.py')} if in_tests else set()
+        siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/lib') else ())
+        siblings.update({'harness'} if path.is_relative_to(ROOT / 'tests/detect') else ())
         errors += check(path.read_text(encoding='utf-8'), path, allowed | siblings)
     assert not errors, '\n' + '\n'.join(errors)
 

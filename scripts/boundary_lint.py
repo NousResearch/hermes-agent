@@ -20,7 +20,7 @@ instead of reading a declared one (rules and gates: ``scripts/blindfold_lint.py`
 Existing violations never fail anything. ``scripts/boundary_lint_baseline.json`` counts each site by
 file and target (``<file> <target>``); ``--check`` (and ``tests/scripts/test_boundary_lint.py``) fails
 only when a key's count rises above it, and names that key. Run ``--update`` to record an intended site,
-or to drop the entries a change removed; ``--dead`` lists the dead probes.
+or to drop the entries a change removed.
 """
 
 from __future__ import annotations
@@ -53,7 +53,7 @@ from hermes_cli.plugin_validate_private_imports import (
 )
 from scripts import blindfold_lint
 
-RULES = DIRECTIONS + blindfold_lint.RULES
+RULES = (*DIRECTIONS, *blindfold_lint.RULES)
 
 
 def _nothing_to_scan(what: str) -> NoReturn:
@@ -82,7 +82,6 @@ def module_to_core(root: Path = ROOT) -> list[str]:
 
 
 def _core_files(root: Path, modules: list[Path]):
-    module_parts = {d.relative_to(root).parts for d in modules}
     seen: set[Path] = set()
     for top in sorted(_hermes_packages()):
         package = root / tree_moves(root).current(top)
@@ -94,7 +93,7 @@ def _core_files(root: Path, modules: list[Path]):
             seen.add(path)
             if _SKIP_PARTS.intersection(rel.parts[:-1]) or path.name.startswith("test_"):
                 continue
-            if any(rel.parts[:end] in module_parts for end in range(1, len(rel.parts))):
+            if any(path.is_relative_to(d) for d in modules):
                 continue
             yield path, rel
     if not seen:
@@ -129,21 +128,15 @@ def _in_module(target: str, root: Path, modules: list[Path]) -> bool:
     return False
 
 
-def core_to_module(root: Path = ROOT, parsed: dict[Path, ast.Module | None] | None = None) -> list[str]:
+def core_to_module(root: Path = ROOT) -> list[str]:
     """``["<rel>:<line> <module path>", ...]`` for every core import that names a specific module."""
     modules = module_dirs(root)
     found: set[tuple[str, int, str]] = set()
     for path, rel in _core_files(root, modules):
         try:
-            text = path.read_text(encoding="utf-8-sig")
-            tree = ast.parse(text)
+            tree = ast.parse(path.read_text(encoding="utf-8-sig"))
         except (OSError, SyntaxError, ValueError):
-            if parsed is not None:
-                parsed[path] = None
             continue
-        if parsed is not None:
-            is_shim = blindfold_lint._SHIM_MARKER in "".join(text.splitlines(keepends=True)[:3])
-            parsed[path] = None if is_shim else tree
         skipped = _type_checking_nodes(tree)
         for node in ast.walk(tree):
             if id(node) in skipped:
@@ -155,23 +148,14 @@ def core_to_module(root: Path = ROOT, parsed: dict[Path, ast.Module | None] | No
     return [f"{rel}:{line} {original_module(target)}" for rel, line, target in sorted(found)]
 
 
-def blindfold(root: Path = ROOT, parsed: dict[Path, ast.Module | None] | None = None) -> dict[str, list[str]]:
-    """``{rule: ["<rel>:<line> <target>", ...]}`` for every Blindfold Wiring site in the core files
-    (paths pre-move); names and signature helpers are indexed over every shipped file, modules included."""
-    modules = module_dirs(root)
-    core = ((path, Path(original_path(rel.as_posix()))) for path, rel in _core_files(root, modules))
-    shipped = _core_files(root, [])
-    catalog = root / tree_moves(root).current(blindfold_lint.PROVIDER_CATALOG)
-    return blindfold_lint.blindfold(core, shipped, frozenset(_hermes_packages()), catalog, original_module, parsed)
+def blindfold(root: Path = ROOT) -> dict[str, list[str]]:
+    """``{rule: ["<rel>:<line> <kind>", ...]}`` for every Blindfold Wiring site in the core files (paths pre-move)."""
+    core = ((path, original_path(rel.as_posix())) for path, rel in _core_files(root, module_dirs(root)))
+    return blindfold_lint.blindfold(core)
 
 
 def collect(root: Path = ROOT) -> dict[str, list[str]]:
-    parsed: dict[Path, ast.Module | None] = {}
-    return {
-        "module_to_core": module_to_core(root),
-        "core_to_module": core_to_module(root, parsed),
-        **blindfold(root, parsed),
-    }
+    return {"module_to_core": module_to_core(root), "core_to_module": core_to_module(root), **blindfold(root)}
 
 
 def _key(site: str, rule: str) -> str:
@@ -203,13 +187,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--list", action="store_true", help="print every violation site")
     parser.add_argument("--check", action="store_true", help="exit 1 when a count rises above the baseline")
     parser.add_argument("--update", action="store_true", help="rewrite the baseline with the current sites")
-    parser.add_argument("--dead", action="store_true", help="print every dead probe (a name nothing defines)")
     args = parser.parse_args(argv)
     found = collect()
     current = tally(found)
     for rule in RULES:
         print(f"{rule}: {len(found[rule])}")
-        if args.list or (args.dead and rule == "dead_probe"):
+        if args.list:
             print("".join(f"  {site}\n" for site in found[rule]), end="")
     if args.update:
         BASELINE.write_text(json.dumps(current, indent=2) + "\n", encoding="utf-8")

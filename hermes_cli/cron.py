@@ -281,6 +281,12 @@ def _short_reason(text: Any, limit: int = 120) -> str:
     return (reason[: limit - 1] + "…") if len(reason) > limit else (reason or "no details")
 
 
+def _delivery_error_is_current(job: dict[str, Any]) -> bool:
+    """Stored delivery error still describes the newest run (see cron.delivery_outcome)."""
+    from cron.delivery_outcome import delivery_error_is_current
+    return delivery_error_is_current(job)
+
+
 def _delivery_fix_hint(job: dict[str, Any]) -> str:
     return (f"Check the target with `hermes cron status` or change it with "
             f"`hermes cron edit {job.get('id', '<id>')} --deliver <target>`.")
@@ -297,7 +303,7 @@ def _job_warnings(job: dict[str, Any]) -> list[str]:
     lines = []
     if queued := job.get("last_delivery_queued"):
         lines.append(f"Delivery still in progress (the result was handed off but not confirmed yet): {queued}")
-    if job.get("last_delivery_error"):
+    if _delivery_error_is_current(job):
         lines.append(f"{color('⚠ The result was not delivered:', Colors.YELLOW)} "
                      f"{_short_reason(job['last_delivery_error'])}. {_delivery_fix_hint(job)}")
     # A live adapter acked the last send but returned no message_id / raw_response
@@ -735,7 +741,7 @@ def _cron_doctor_issues_for_job(job: dict[str, Any]) -> list[str]:
     # "delivery_failed" = the agent run succeeded; the delivery issue below reports it.
     if last_status and last_status not in {"ok", "delivery_failed", "delivery_queued"}:
         issues.append(f"last run failed: {str(job.get('last_error') or 'unknown error').strip()}")
-    if delivery_err := str(job.get("last_delivery_error") or "").strip():
+    if _delivery_error_is_current(job) and (delivery_err := str(job.get("last_delivery_error")).strip()):
         issues.append(f"last run finished but the result was not delivered ({_short_reason(delivery_err)}). "
                       f"{_delivery_fix_hint(job)}")
     if unverified := job.get("last_delivery_unverified"):

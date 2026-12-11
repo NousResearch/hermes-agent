@@ -44,6 +44,7 @@ from cron.jobs import (
     trigger_job,
     update_job)
 from cron.constants import NOT_RUNNABLE_ERROR
+from cron.delivery_outcome import delivery_error_is_current
 from cron.prompt_scan import _scan_cron_prompt
 from cron.job_args import (
     _apply_continuity,
@@ -231,7 +232,8 @@ def _manual_run_delivery_note(deliver: str, refreshed: dict[str, Any]) -> str:
     # locally. Whitespace-only values fall through so the fire-time "no target" error surfaces.
     if not deliver or deliver == "local":
         return " (output saved locally only)"
-    err = str(refreshed.get("last_delivery_error") or "").strip()
+    # A silent manual run keeps the previous send's error (sticky field); that is history.
+    err = str(refreshed.get("last_delivery_error") or "").strip() if delivery_error_is_current(refreshed) else ""
     if not err:
         if refreshed.get("last_delivery_queued"):
             return " (output queued for Bot Chat; completion unverified, do not resend)"

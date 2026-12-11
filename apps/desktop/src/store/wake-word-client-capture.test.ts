@@ -384,8 +384,8 @@ describe('a lost link is not a dead mic (#145749 review)', () => {
     return socket
   }
 
-  const refused = () =>
-    new WakeFeedError('client wake capture deaf: wake.feed refused 5 consecutive frames — re-toggle the ear to re-arm')
+  const refused = (reason: null | string = null) =>
+    new WakeFeedError('client wake capture deaf: wake.feed refused 5 consecutive frames — re-toggle the ear to re-arm', reason)
 
   beforeEach(() => {
     sockets.connectionId = null
@@ -427,6 +427,27 @@ describe('a lost link is not a dead mic (#145749 review)', () => {
     await flush()
 
     expect(socket.request.mock.calls.map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
+  })
+
+  it('failing feeds on an open socket release this ear\'s detector; a not_owner refusal leaves the owner\'s alone', async () => {
+    const socket = linkSocket()
+    sockets.onScreen = socket
+    await armWakeWord()
+    await flush()
+
+    // feed_audio raising (5026) or a hung backend timing out: still our lease, so stop it.
+    socket.request.mockClear()
+    capture.options?.onError?.(refused())
+    await flush()
+    expect(socket.request.mock.calls).toEqual([['wake.stop', {}]])
+
+    // Another surface owns the listener: leave it running.
+    await armWakeWord()
+    await flush()
+    socket.request.mockClear()
+    capture.options?.onError?.(refused('not_owner'))
+    await flush()
+    expect(socket.request).not.toHaveBeenCalled()
   })
 
   it('`/wake on` after a mic failure lifts the hold, so the next voice turn re-arms', async () => {

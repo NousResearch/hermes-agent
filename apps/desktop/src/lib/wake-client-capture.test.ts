@@ -217,7 +217,7 @@ describe('startClientWakeCapture (issue #119089)', () => {
 
   it('escalates consecutive refused wake.feed frames', async () => {
     const onError = vi.fn()
-    const request = vi.fn(async () => ({ fed: false, reason: 'not_owner' }))
+    const request = vi.fn(async () => ({ fed: false, reason: 'detector_gone' }))
     const handle = await start({ onError, request, maxConsecutiveFeedFailures: 3 })
     handles.push(handle)
 
@@ -383,7 +383,11 @@ describe('startClientWakeCapture (issue #119089)', () => {
     }
 
     await flush()
-    expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(WakeFeedError)
+    const error = onError.mock.calls[0]?.[0] as WakeFeedError
+    expect(error).toBeInstanceOf(WakeFeedError)
+    // Another surface rightly owns the mic: say so, not "re-toggle the ear".
+    expect(error.reason).toBe('not_owner')
+    expect(error.message).toBe('another surface is using the wake word')
   })
 })
 

@@ -990,3 +990,16 @@ def test_a_failing_engine_warns_once_and_is_reported_while_listening(monkeypatch
         ww.stop_listening(owner=owner)
     assert ww.engine_error() == ""
 
+
+def test_client_capture_quiet_room_is_not_a_silent_mic():
+    """Client capture sends nothing in a quiet room (and its own watchdog judges a dead mic), so
+    missing or near-zero client frames must not flag audio_silent: `/wake status` printed
+    "Audio: silent" and a mic-permission hint for a healthy quiet room."""
+    det = ww.WakeWordDetector(_FakeEngine(fire=False), lambda: None, external_audio=True)
+    for frame in (None, None, _Frame([0, 0, 0, 0]), None):
+        det._note_silence(frame, 1)  # each one alone would trip a local mic's alert
+    assert det.audio_silent is False
+
+    local = ww.WakeWordDetector(_FakeEngine(fire=False), lambda: None)
+    local._note_silence(_Frame([0, 0, 0, 0]), 1)
+    assert local.audio_silent is True  # a local mic still gets the backend's dead-mic check

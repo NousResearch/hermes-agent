@@ -1,4 +1,4 @@
-import type { ModelOptionProvider } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, type ModelOptionProvider } from '@hermes/shared'
 import { atom } from 'nanostores'
 
 import { invalidateAllConnectors } from '@/app/capabilities/connectors/data/keys'
@@ -51,7 +51,9 @@ export interface OnboardingSignedIn {
   handoff: AppHandoffStatus | null
 }
 
-function signedInFrom(result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>): OnboardingSignedIn | undefined {
+function signedInFrom(
+  result: Pick<OAuthPollResponse, 'account_email' | 'handoff_status'>
+): OnboardingSignedIn | undefined {
   const email = result.account_email ?? null
   const handoff = result.handoff_status ?? null
 
@@ -803,6 +805,22 @@ let pendingProviderOAuthId: null | string = null
 export function startManualProviderOAuth(providerId: string, profile?: ProfileScope) {
   pendingProviderOAuthId = providerId
   startManualOnboarding(null, profile)
+}
+
+/** Where a Hermes Cloud sign-in lands: the Nous login is the install's (one grant every profile
+ *  shares), held by the gateway that owns Cloud machines -- this computer's on Desktop, the serving
+ *  one in the Webapp -- under its default profile, whichever connection the window shows. `authHost`:
+ *  that default is this machine's own even under a remote override for it, the one the pass mint reads. */
+export const CLOUD_NOUS_SIGN_IN_SCOPE = {
+  authHost: true,
+  connectionId: LOCAL_CONNECTION_ID,
+  profile: 'default'
+} as const
+
+/** Sign in to Nous again for Hermes Cloud (a login the portal refuses machines to). Its success is
+ *  heard like every Nous sign-in's (lib/cloud-signin.ts). */
+export function startCloudNousSignIn() {
+  startManualProviderOAuth('nous', CLOUD_NOUS_SIGN_IN_SCOPE)
 }
 
 // Read the pending provider id without clearing it. The overlay only clears it

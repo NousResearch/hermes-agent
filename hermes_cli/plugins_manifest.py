@@ -474,7 +474,7 @@ def _version_tuple(v: str) -> Optional[tuple]:
     """``v1.2.3-rc1`` / ``1.2.3rc1`` / ``1.2.3.post1`` → ``(1, 2, 3)``; ``None`` when a segment has no
     leading digits. PEP 440 pre/post/dev suffixes glued to a segment (``0rc1``) are dropped so an rc
     *target* still gates and an rc *running* version does not disable every gate."""
-    parts = re.split(r"[-+]", str(v).strip().lstrip("v"), 1)[0].split(".")
+    parts = re.split(r"[-+]", str(v).strip().lstrip("v"), maxsplit=1)[0].split(".")
     parts += ["0"] * (3 - len(parts))
     out = []
     for x in parts[:3]:
@@ -556,6 +556,36 @@ def _env_name_list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
+MANIFEST_FILES = ("plugin.yaml", "plugin.yml", "plugin.json")
+
+
+def declared_version(text: str) -> str:
+    """The ``version`` a manifest's text declares, spelled as written: ``version: 1.10`` is ``1.10``, not
+    the float ``1.1``. JSON is YAML, so ``plugin.json`` reads here too. The agent row and the app's
+    desktop-half marker both read versions here; Electron's marker writer parses the same text with
+    YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``)."""
+    data = yaml.text_load(text) if yaml is not None else None
+    version = data.get("version") if isinstance(data, Mapping) else None
+    return version.strip() if isinstance(version, str) else ""
+
+
+def package_manifest_version(package_dir: Path) -> str:
+    """:func:`declared_version` of the package's first manifest (:data:`MANIFEST_FILES` order); ``""``
+    when it has none or it does not parse (the inventory warns about a broken one)."""
+    if yaml is None:
+        return ""
+    for name in MANIFEST_FILES:
+        try:
+            text = (package_dir / name).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):  # One unreadable manifest must not break a listing that reads every one.
+            continue
+        try:
+            return declared_version(text)
+        except yaml.YAMLError:
+            return ""
+    return ""
+
+
 def parse_manifest_file(
     manifest_file: Path, plugin_dir: Path, source: str, prefix: str
 ) -> Optional[PluginManifest]:
@@ -564,7 +594,8 @@ def parse_manifest_file(
         if yaml is None:
             logger.warning("ruamel.yaml not installed – cannot load %s", manifest_file)
             return None
-        data = fast_safe_load(manifest_file.read_text(encoding="utf-8-sig")) or {}
+        text = manifest_file.read_text(encoding="utf-8-sig")
+        data = fast_safe_load(text) or {}
         if not isinstance(data, Mapping):
             logger.warning("Failed to parse %s: top level must be a mapping, got %s (#14066)",
                            manifest_file, type(data).__name__)
@@ -576,7 +607,7 @@ def parse_manifest_file(
             "Parsed manifest: key=%s name=%s kind=%s source=%s path=%s", key, name, kind, source, plugin_dir)
         provides_locales, locale_metadata = parse_provides_locales(data.get("provides_locales"), key)
         return PluginManifest(
-            name=name, version=str(data.get("version", "")),
+            name=name, version=declared_version(text),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
             requires_env=_env_name_list(data.get("requires_env")),
             optional_env=_env_name_list(data.get("optional_env")),

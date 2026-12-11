@@ -34,7 +34,11 @@ export function CapabilitySearch({
 
   const field = (
     <SearchField
-      containerClassName="h-10 w-full min-w-0 rounded-2xl bg-(--dt-card) py-0"
+      containerClassName={
+        redesigned
+          ? 'w-full min-w-0 py-0'
+          : 'h-10 w-full min-w-0 rounded-2xl bg-(--dt-card) py-0'
+      }
       escapeClears
       hints={hints}
       leadingContent={

@@ -43,12 +43,31 @@ async def ledger_attempted(adapter: Any, event: Any, session_key: str, text: str
     return bool(saved)
 
 
+def reply_is_private(adapter: Any, event: Any) -> bool:
+    """True when *adapter* says *event*'s replies reach only its sender through a lane this process
+    holds (Slack's native slash response_url, ``SlackAdapter.reply_is_private``). The delivery ledger
+    and restart auto-resume deliver through the public lane, so both skip such a turn. An adapter
+    without the hook answers False; a hook that raises answers True for that event (no recovery, the
+    live send and the shutdown loop go on). ``event._reply_private`` (the runner's verdict on the turn
+    a synthetic or chain-opening event stands for) wins over the hook."""
+    override = getattr(event, "_reply_private", None)
+    if isinstance(override, bool):
+        return override
+    try:
+        check = getattr(adapter, "reply_is_private", None)
+        return bool(check is not None and check(event))
+    except Exception:
+        logger.warning("%s.reply_is_private failed; this turn gets no restart recovery",
+                       type(adapter).__name__, exc_info=True)
+        return True
+
+
 async def record_final_obligation(adapter: Any, event: Any, session_key: str, text_content: str,
                             delivery_adapter: Any, is_ephemeral_response: bool) -> Optional[str]:
     """Ledger the final response BEFORE the send so a crash before platform ACK redelivers on
     next boot; best-effort, skips slash-command and ephemeral replies. Returns the obligation id
     or None."""
-    if is_ephemeral_response or str(event.text or "").lstrip().startswith(
+    if is_ephemeral_response or reply_is_private(adapter, event) or str(event.text or "").lstrip().startswith(
         ("/", adapter.typed_command_prefix or "!")):
         return None
     try:

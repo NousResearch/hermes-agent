@@ -222,6 +222,21 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
     })
 
+    it('skips cold-start remembered-session restore on main Webapp when the hash targets an explicit new-chat draft owner', () => {
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+      window.history.replaceState(null, '', '/#/?connection=hosted&profile=Reviewer')
+
+      try {
+        render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
+        expect(navigate).not.toHaveBeenCalled()
+      } finally {
+        delete window.document.documentElement.dataset.hermesDesktopHost
+        window.history.replaceState(null, '', '/#/')
+      }
+    })
+
     it('announces the restored session so the pre-session draft follows the cold-start navigation', () => {
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
       // Typed on the fresh chat while the backend was still coming up.
@@ -1369,6 +1384,31 @@ describe('useDesktopIntegrations', () => {
         resolveRefresh()
         await Promise.resolve()
         expect($hydratingSecondaryConnections.get().has('local')).toBe(false)
+
+        // HADESK-439: a later transient offline -> online roster flap on an already-hydrated
+        // secondary refreshes sessions silently without flashing "Loading…" again.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', error: 'timed out', kind: 'ssh', label: 'ham.sdhost.cc', reachable: false }
+          ]
+        })
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(3)
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
       } finally {
         unmount()
       }

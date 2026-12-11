@@ -14,6 +14,8 @@ const h = vi.hoisted(() => ({
   curl: [] as string[][],
   hook: null as Hook | null,
   loaded: [] as string[],
+  permissionCheck: null as ((...args: unknown[]) => boolean) | null,
+  permissionRequest: null as ((...args: unknown[]) => void) | null,
   replies: {} as Record<string, string>
 }))
 
@@ -83,6 +85,8 @@ vi.mock('electron', () => {
     session: {
       fromPartition: () => ({
         on: () => undefined,
+        setPermissionCheckHandler: (handler: (...args: unknown[]) => boolean) => (h.permissionCheck = handler),
+        setPermissionRequestHandler: (handler: (...args: unknown[]) => void) => (h.permissionRequest = handler),
         webRequest: { onBeforeRequest: (hook: Hook) => (h.hook = hook) }
       })
     }
@@ -132,5 +136,19 @@ describe('link-metadata wiring', () => {
     expect(await hookVerdict('http://rebind.wiring.test/')).toBe(true)
     expect(await hookVerdict('http://127.0.0.1:8080/')).toBe(true)
     expect(await hookVerdict('http://pub.wiring.test/next')).toBe(false)
+  })
+
+  test("the hidden window's session refuses every permission its pages ask for", async () => {
+    h.answers['perm.wiring.test'] = ['93.184.216.34']
+
+    expect(await fetchLinkTitle('http://perm.wiring.test/')).toBe('')
+    expect(h.loaded).toContain('http://perm.wiring.test/')
+
+    for (const permission of ['notifications', 'clipboard-read', 'media', 'geolocation', 'openExternal', 'fullscreen']) {
+      const callback = vi.fn()
+      h.permissionRequest!({}, permission, callback, {})
+      expect(callback).toHaveBeenCalledWith(false)
+      expect(h.permissionCheck!({}, permission, 'http://perm.wiring.test', {})).toBe(false)
+    }
   })
 })

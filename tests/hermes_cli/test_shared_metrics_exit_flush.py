@@ -13,6 +13,8 @@ import functools
 import json
 import os
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from pathlib import Path
@@ -95,6 +97,110 @@ def _finished_task_in_open_session(session_id: str = "open-session") -> None:
 
 def _wait_for(home: Path, metric: str) -> None:
     wait_until(lambda: metric in _metric_names(home), what=f"{metric} in the store")
+
+
+def _otel_span_names(path: Path) -> list[str]:
+    names = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        payload = json.loads(line)
+        names.extend(
+            span["name"]
+            for resource in payload.get("resourceSpans", [])
+            for scope in resource.get("scopeSpans", [])
+            for span in scope.get("spans", [])
+        )
+    return names
+
+
+def _run_gateway_hard_exit_relay_child(
+    tmp_path: Path, *, active_operation: bool = False,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    _require_native_relay()
+    from hermes_cli.relay_plugin_cutover import RELAY_PLUGINS_CONFIG_ENV
+    from hermes_cli.relay_plugin_migrate import dumps_toml
+    from nemo_relay import observability as obs
+
+    home = tmp_path / "home"
+    output = tmp_path / "otel"
+    span_file = output / "spans.jsonl"
+    home.mkdir()
+    output.mkdir()
+    otel = obs.OpenTelemetrySectionConfig(
+        enabled=True,
+        file_sinks=[obs.OpenTelemetryFileSinkConfig(
+            output_directory=str(output),
+            filename=span_file.name,
+            type="full",
+            format="json_lines",
+            mode="append",
+            scheduled_delay_millis=10,
+        )],
+    )
+    spec = obs.ComponentSpec(config=obs.ObservabilityConfig(opentelemetry=otel))
+    plugins = tmp_path / "plugins.toml"
+    plugins.write_text(
+        dumps_toml({"version": 1, "components": [spec.to_dict()]}),
+        encoding="utf-8",
+    )
+    env = os.environ.copy()
+    env.update({
+        "HERMES_HOME": str(home),
+        RELAY_PLUGINS_CONFIG_ENV: str(plugins),
+        "HERMES_TEST_SPAN_FILE": str(span_file),
+        "HERMES_TEST_ACTIVE_OPERATION": str(int(active_operation)),
+    })
+    child = """
+import os
+import threading
+from pathlib import Path
+from agent import relay_runtime
+from gateway.run import _exit_after_graceful_shutdown
+from tests.waiting import wait_until
+
+coordinator = relay_runtime.SESSION_COORDINATOR
+lease = coordinator.acquire_conversation(
+    profile_key=relay_runtime.current_profile_key(),
+    session_id="hard-exit-session",
+    platform="gateway",
+)
+turn = coordinator.begin_turn(lease, turn_id="hard-exit-turn", task_id="hard-exit-task")
+coordinator.end_turn(turn, outcome="success")
+coordinator.release_conversation(lease)
+span_file = Path(os.environ["HERMES_TEST_SPAN_FILE"])
+wait_until(
+    lambda: span_file.exists() and span_file.stat().st_size > 0,
+    timeout=5,
+    what="turn span export",
+)
+if os.environ["HERMES_TEST_ACTIVE_OPERATION"] == "1":
+    operation = lease.host.acquire_operation_lease()
+    def release_after_shutdown_starts():
+        wait_until(lambda: lease.host._closing, what="host shutdown")
+        operation.release()
+    threading.Thread(target=release_after_shutdown_starts, daemon=True).start()
+_exit_after_graceful_shutdown(0)
+"""
+    completed = subprocess.run(
+        [sys.executable, "-c", child],
+        cwd=Path(__file__).resolve().parents[2],
+        env=env,
+        timeout=20,
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    return completed, span_file
+
+
+@pytest.mark.parametrize("active_operation", [False, True])
+def test_graceful_gateway_hard_exit_exports_core_relay_session(tmp_path, active_operation):
+    """The hard-exit funnel closes the root scope that normal atexit would close."""
+    completed, span_file = _run_gateway_hard_exit_relay_child(tmp_path, active_operation=active_operation)
+
+    assert completed.returncode == 0, completed.stderr
+    names = _otel_span_names(span_file)
+    assert "hermes.turn" in names
+    assert "hermes.session" in names
 
 
 def test_graceful_gateway_exit_writes_the_open_sessions_summary(metrics_home, monkeypatch):
@@ -281,6 +387,25 @@ def test_a_wedged_exit_flush_is_bounded_and_runs_after_the_clean_exit_stamp(metr
     assert time.monotonic() - started < 5
 
 
+def test_exit_flush_waits_on_a_held_operation_lease_only_until_its_bound(metrics_home):
+    """A core Relay host defers its close until every operation lease is released. The flush waits
+    for that close, but a lease that is never released costs only the flush bound, not the exit."""
+    host = relay_runtime.HOST_REGISTRY.for_profile()
+    assert isinstance(host, relay_runtime.RelayRuntime)
+    operation = host.acquire_operation_lease()
+    started = time.monotonic()
+    try:
+        finished_in_time = process_metrics.flush_before_hard_exit(timeout_s=0.5)
+        elapsed = time.monotonic() - started
+        assert not host._shutdown_complete.is_set()  # the close is still waiting on the lease
+    finally:
+        operation.release()
+
+    assert finished_in_time is False  # the flush waited on the deferred close, then gave up
+    assert elapsed < 5
+    assert host._shutdown_complete.wait(10)  # the release lets the deferred close finish
+
+
 def _engagement_state(home: Path) -> dict | None:
     with sqlite3.connect(_store(home).as_uri() + "?mode=ro", uri=True) as conn:
         row = conn.execute("SELECT value FROM telemetry_state WHERE key = 'engagement_day_state'").fetchone()
@@ -321,3 +446,56 @@ def test_graceful_exit_drains_the_root_profiles_deferred_host_count(tmp_path, mo
     root_state = wait_until(lambda: _engagement_state(root), what="the root's deferred host count")
     assert root_state["owner"] is True and len(root_state["profiles"]) == 1
     assert _engagement_state(profile) == profile_state  # the profile's own store never got the root's row
+
+
+def test_exit_flush_drains_deferred_rows_before_a_slow_core_relay_close(tmp_path, monkeypatch):
+    """A core Relay host with no lease out closes inline, and that close flushes the trace exporters.
+    A slow collector can hold it past the flush bound, so the deferred rows are written first: the
+    exit gives up on the close, never on a local row that only needed its store to be free."""
+    from hermes_cli.observability import shared_metrics_engagement as engagement
+    from hermes_cli.observability.shared_metrics import SharedMetricsStore
+
+    _require_native_relay()
+    root = (tmp_path / "root").resolve()
+    profile = root / "profiles" / "work"
+    profile.mkdir(parents=True)
+    _write_policy(root, enabled=True, send=False)
+    monkeypatch.setenv("HERMES_HOME", str(profile))
+    _zero_plugin_runtimes(monkeypatch)
+    close_entered, release_close = threading.Event(), threading.Event()
+    try:
+        host = relay_runtime.HOST_REGISTRY.for_profile()
+        assert isinstance(host, relay_runtime.RelayRuntime)
+        finish_shutdown = host._finish_shutdown
+
+        def slow_close():  # the exporter flush inside the close, held by a slow collector
+            close_entered.set()
+            release_close.wait(30)
+            finish_shutdown()
+
+        monkeypatch.setattr(host, "_finish_shutdown", slow_close)
+        resource = {"architecture": "x86_64", "hermes_version": "0.0.0", "install_method": "git", "os_family": "linux"}
+        profile_store = SharedMetricsStore(_store(profile), _store(profile).parent / "outbox")
+        engagement._root_store(root)  # the store exists; another process now holds its write lock
+        holder = sqlite3.connect(_store(root), isolation_level=None)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            engagement.record(profile_store, resource, surface="cli", route=None)
+        finally:
+            holder.execute("ROLLBACK")
+            holder.close()
+        assert _engagement_state(root) is None  # deferred, not written
+
+        try:
+            finished_in_time = process_metrics.flush_before_hard_exit(timeout_s=2.0)
+            root_state = _engagement_state(root)  # what an os._exit right here would leave on disk
+            close_was_held = close_entered.is_set() and not host._shutdown_complete.is_set()
+        finally:
+            release_close.set()
+
+        assert finished_in_time is False and close_was_held  # the close really outlasted the bound
+        assert root_state is not None and len(root_state["profiles"]) == 1
+        assert host._shutdown_complete.wait(10)
+    finally:
+        relay_shared_metrics._reset_for_tests()
+        relay_runtime._reset_for_tests()

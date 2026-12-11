@@ -1,4 +1,5 @@
 import type { SessionInfo } from '@/hermes'
+import { isMessagingSource } from '@/lib/session-source'
 import type { AgentChatOrder } from '@/store/agent-sidebar-preferences'
 import type { SidebarOrdering } from '@/store/layout'
 import { type SessionDotState, sessionStatusBucket, type SessionStatusBucket, sessionStatusRank } from '@/store/session-dot-state'
@@ -14,29 +15,48 @@ export function effectivePortalOrdering(ordering: SidebarOrdering): SidebarOrder
 
 export function hasPortalSessionFilter(
   statusFilter: readonly SessionStatusBucket[],
-  showArchived: boolean
+  showArchived: boolean,
+  hideMessaging = false
 ): boolean {
-  return statusFilter.length > 0 || showArchived
+  return statusFilter.length > 0 || showArchived || hideMessaging
 }
 
 export function isPortalFilterViewCustomized(
   statusFilter: readonly SessionStatusBucket[],
   showArchived: boolean,
-  ordering: SidebarOrdering
+  ordering: SidebarOrdering,
+  hideMessaging = false
 ): boolean {
-  return hasPortalSessionFilter(statusFilter, showArchived) || effectivePortalOrdering(ordering) !== 'updated'
+  return (
+    hasPortalSessionFilter(statusFilter, showArchived, hideMessaging) ||
+    effectivePortalOrdering(ordering) !== 'updated'
+  )
 }
-/** Narrow sessions to those matching any selected status bucket (no-op when empty). */
+function effectiveDotState(
+  row: SessionInfo,
+  dotStates: Readonly<Record<string, SessionDotState>>
+): SessionDotState | undefined {
+  return dotStates[row.id] ?? (row.is_active ? 'working' : undefined)
+}
+
+/** Narrow sessions by selected status buckets and optional messaging-source exclusion. */
 export function filterPortalSessions(
   rows: readonly SessionInfo[],
   statusFilter: readonly SessionStatusBucket[],
-  dotStates: Readonly<Record<string, SessionDotState>>
+  dotStates: Readonly<Record<string, SessionDotState>>,
+  hideMessaging = false
 ): SessionInfo[] {
-  if (statusFilter.length === 0) {
+  if (statusFilter.length === 0 && !hideMessaging) {
     return [...rows]
   }
 
-  return rows.filter(row => statusFilter.includes(sessionStatusBucket(dotStates[row.id])))
+  return rows.filter(row => {
+    if (hideMessaging && isMessagingSource(row.source)) {
+      return false
+    }
+
+    return statusFilter.length === 0 || statusFilter.includes(sessionStatusBucket(effectiveDotState(row, dotStates)))
+  })
 }
 
 function sortKeyOf(
@@ -51,7 +71,7 @@ function sortKeyOf(
       return row => -(row.started_at ?? 0)
 
     case 'status':
-      return row => sessionStatusRank(dotStates[row.id])
+      return row => sessionStatusRank(effectiveDotState(row, dotStates))
 
     case 'tokens':
       return row => -((row.input_tokens ?? 0) + (row.output_tokens ?? 0))

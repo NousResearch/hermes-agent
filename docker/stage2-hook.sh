@@ -17,11 +17,30 @@
 
 set -eu
 
+# This hook runs as root: resolve its own commands from system directories
+# only, never from the inherited PATH. Commands run as hermes get the inherited
+# PATH back, with the hermes user's ~/.local/bin right after the venv bin, and resolve
+# their command name after the drop.
+hermes_path=":${PATH:-/opt/hermes/bin:/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin}:"
+case "$hermes_path" in
+    *:/opt/data/.local/bin:*) ;;
+    *:/opt/hermes/.venv/bin:*)
+        hermes_path="${hermes_path%%:/opt/hermes/.venv/bin:*}:/opt/hermes/.venv/bin:/opt/data/.local/bin:${hermes_path#*:/opt/hermes/.venv/bin:}" ;;
+    *) hermes_path=":/opt/data/.local/bin$hermes_path" ;;
+esac
+hermes_path="${hermes_path#:}"
+hermes_path="${hermes_path%:}"
+PATH=/command:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+
 HERMES_HOME="${HERMES_HOME:-/opt/data}"
 INSTALL_DIR="/opt/hermes"
 
-# Drop to hermes via s6-setuidgid, but skip it when already non-root.
-as_hermes() { [ "$(id -u)" = 0 ] || { "$@"; return; }; s6-setuidgid hermes "$@"; }
+# Run "$@" as hermes: the drop tool by absolute path, the command looked up after the drop
+# and run by /bin/sh as given (env alone would read a leading word containing "=" as a variable).
+drop_to_hermes() { /command/s6-setuidgid hermes /usr/bin/env PATH="$hermes_path" /bin/sh -c 'exec "$@"' sh "$@"; }
+# drop_to_hermes, but skip the drop when already non-root.
+as_hermes() { [ "$(/usr/bin/id -u)" = 0 ] || { (PATH="$hermes_path"; exec "$@"); return; }; drop_to_hermes "$@"; }
 
 # --- Reject the unsupported `docker run --user <uid>:<gid>` start ---
 # Detect the case where the container was launched with `--user` pinned to an
@@ -46,8 +65,8 @@ as_hermes() { [ "$(id -u)" = 0 ] || { "$@"; return; }; s6-setuidgid hermes "$@";
 # `id -u hermes` is the unremapped build UID (10000) because no root-only remap
 # could run. root starts (id -u = 0) and the normal supervised drop to the
 # hermes UID are both unaffected.
-cur_uid="$(id -u)"
-if [ "$cur_uid" != 0 ] && [ "$cur_uid" != "$(id -u hermes)" ]; then
+cur_uid="$(/usr/bin/id -u)"
+if [ "$cur_uid" != 0 ] && [ "$cur_uid" != "$(/usr/bin/id -u hermes)" ]; then
     cat >&2 <<EOF
 [stage2] ERROR: container started with --user $cur_uid (an arbitrary, non-hermes UID).
 
@@ -104,11 +123,85 @@ validate_uid_gid() {
 HERMES_UID="${HERMES_UID:-${PUID:-}}"
 HERMES_GID="${HERMES_GID:-${PGID:-}}"
 
-if [ -n "${HERMES_UID:-}" ] && validate_uid_gid "$HERMES_UID" && [ "$HERMES_UID" != "$(id -u hermes)" ]; then
+# Remap the hermes UID without letting usermod walk the data volume. `usermod -u`
+# re-owns every file under the user's passwd home, and that home is /opt/data:
+# a big volume costs a full walk on EVERY boot with a non-default PUID (the
+# image's passwd always starts at its build UID), ~35 min on a TrueNAS ixVolume,
+# and a FUSE mount inside it can hang the walk forever (#77072, #35025). Point the
+# passwd home at an empty private dir for the UID change instead; the build UID's
+# files are re-owned by reown_build_uid_files below.
+remap_hermes_uid() {
+    new_uid="$1"
+    original_home=$(getent passwd hermes | cut -d: -f6)
+    [ -n "$original_home" ] || original_home="${HERMES_HOME:-/opt/data}"
+    # Private, unpredictable scratch. Do not fall back to a fixed
+    # /tmp/hermes-uid-remap path — that name can already be a symlink
+    # into $HERMES_HOME / FUSE mounts (#77072).
+    staging=$(mktemp -d /tmp/hermes-uid-remap.XXXXXX) || {
+        echo "[stage2] ERROR: failed to create private UID-remap staging directory" >&2
+        return 1
+    }
+    chmod 700 "$staging"
+    usermod -d "$staging" hermes
+    usermod_rc=0
+    usermod -u "$new_uid" hermes || usermod_rc=$?
+    # Always restore home even if the UID change failed mid-flight.
+    usermod -d "$original_home" hermes
+    rm -rf "$staging"
+    return "$usermod_rc"
+}
+
+# Re-own the files the image's build UID left in the passwd home to the UID hermes
+# runs as, on every boot, until a walk to that UID has completed — whether this
+# boot remapped hermes or an earlier boot of the same container did (`docker
+# restart` keeps the remapped /etc/passwd, so the remap step above is skipped).
+#
+# The volume records the completed walk explicitly: UID_REMAP_MARKER in the home
+# holds the UID its files were last re-owned to, written only after the walk
+# finished. No other evidence counts. The home's own owner proves nothing (a
+# host-owned root can already be the new UID with restored build-UID files below
+# it, and a walk stopped part-way leaves the same picture). A boot under the build
+# UID drops the record, since what it writes was never re-owned. Only a regular
+# file is read: anything else at that path (a planted FIFO would block the read
+# and the boot forever) is removed and the walk runs.
+UID_REMAP_MARKER=".hermes-uid-remap"
+BUILD_UID=$(cat /etc/hermes/build-uid 2>/dev/null) || BUILD_UID=""
+validate_uid_gid "$BUILD_UID" || BUILD_UID=$(/usr/bin/id -u hermes)  # read before any remap below
+
+reown_build_uid_files() {
+    home=$(getent passwd hermes | cut -d: -f6)
+    uid=$(/usr/bin/id -u hermes)
+    [ -n "$home" ] && [ -d "$home" ] && [ ! -L "$home" ] || return 0
+    marker="$home/$UID_REMAP_MARKER"
+    recorded=""
+    if [ ! -L "$marker" ] && [ -f "$marker" ]; then
+        recorded=$(head -c 16 "$marker" 2>/dev/null | tr -d '[:space:]') || recorded=""
+    fi
+    if [ "$uid" = "$BUILD_UID" ] || [ "$recorded" != "$uid" ]; then
+        if [ -e "$marker" ] || [ -L "$marker" ]; then
+            rm -f "$marker" 2>/dev/null || true
+        fi
+    fi
+    [ "$uid" != "$BUILD_UID" ] && [ "$recorded" != "$uid" ] || return 0
+    echo "[stage2] Re-owning $home files from UID $BUILD_UID to $uid (no completed re-own to this UID recorded)"
+    if ! find "$home" -xdev -user "$BUILD_UID" -exec chown -h "$uid" {} + 2>/dev/null; then
+        echo "[stage2] Warning: re-owning files under $home failed (rootless container?) — continuing"
+        return 0
+    fi
+    # noclobber: anything planted at the path since the rm is refused, never followed.
+    if (set -C && printf '%s\n' "$uid" > "$marker") 2>/dev/null; then
+        chown -h "$uid" "$marker" 2>/dev/null || true
+    else
+        echo "[stage2] Warning: could not record the re-own in $marker — the next boot walks again"
+    fi
+}
+
+if [ -n "${HERMES_UID:-}" ] && validate_uid_gid "$HERMES_UID" && [ "$HERMES_UID" != "$(/usr/bin/id -u hermes)" ]; then
     echo "[stage2] Changing hermes UID to $HERMES_UID"
-    usermod -u "$HERMES_UID" hermes
+    remap_hermes_uid "$HERMES_UID"
 fi
-if [ -n "${HERMES_GID:-}" ] && validate_uid_gid "$HERMES_GID" && [ "$HERMES_GID" != "$(id -g hermes)" ]; then
+reown_build_uid_files
+if [ -n "${HERMES_GID:-}" ] && validate_uid_gid "$HERMES_GID" && [ "$HERMES_GID" != "$(/usr/bin/id -g hermes)" ]; then
     echo "[stage2] Changing hermes GID to $HERMES_GID"
     # -o allows non-unique GID (e.g. macOS GID 20 "staff" may already
     # exist as "dialout" in the Debian-based container image).
@@ -149,7 +242,7 @@ for sock in /var/run/docker.sock /run/docker.sock; do
     sock_gid=$(stat -c '%g' "$sock" 2>/dev/null) || continue
     [ -n "$sock_gid" ] || continue
     # Already a member? Nothing to do.
-    if id -G hermes 2>/dev/null | tr ' ' '\n' | grep -qx "$sock_gid"; then
+    if /usr/bin/id -G hermes 2>/dev/null | tr ' ' '\n' | grep -qx "$sock_gid"; then
         echo "[stage2] hermes already in group $sock_gid for $sock"
         break
     fi
@@ -180,7 +273,7 @@ done
 #
 # The canonical list of hermes-owned subdirs is the same one the s6-setuidgid
 # mkdir -p block below seeds. Keep them in sync if the seed list changes.
-actual_hermes_uid=$(id -u hermes)
+actual_hermes_uid=$(/usr/bin/id -u hermes)
 
 path_has_symlink_component() {
     path="$1"
@@ -627,7 +720,7 @@ fi
 # dotenv parser and precedence as at boot: container env, $HERMES_HOME/.env, managed .env), never
 # by a second grammar here. If it cannot be decided, nothing is migrated: the agent still decides
 # at boot, and a file-mode migration simply waits for the next boot.
-_config_backend=$(s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -c '
+_config_backend=$(drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 import sys
 from pathlib import Path
 from hermes_cli.env_loader import selected_config_backend_name
@@ -638,7 +731,7 @@ if [ "$_config_backend" = "remote" ]; then
 elif [ -z "$_config_backend" ]; then
     echo "[stage2] Warning: could not determine the config backend; skipping docker_config_migrate.py"
 elif [ -f "$HERMES_HOME/config.yaml" ]; then
-    s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_config_migrate.py" \
+    drop_to_hermes "$INSTALL_DIR/.venv/bin/python" "$INSTALL_DIR/scripts/docker_config_migrate.py" \
         || echo "[stage2] Warning: docker_config_migrate.py failed; continuing"
 fi
 
@@ -657,7 +750,7 @@ fi
 # container has none; every service starts after this, and a lease still held (a `docker exec`
 # racing boot) keeps its generation as always. A volume that a day of rebuilds filled is reclaimed
 # by the next restart instead of a day later.
-s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -c '
+drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -c '
 from pathlib import Path
 from hermes_cli.runtime_state import collect_generations
 from pm.environments import install_state_dir
@@ -679,7 +772,7 @@ print("[stage2] collected", len(removed), "unused dependency generations")
 if [ "$_config_backend" = "remote" ]; then
     echo "[stage2] HERMES_CONFIG_BACKEND=remote: skipping default plugins preflight"
 else
-    s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" -m hermes_cli.default_plugins ensure \
+    drop_to_hermes "$INSTALL_DIR/.venv/bin/python" -m hermes_cli.default_plugins ensure \
         --json --timeout 300 \
         || echo "[stage2] Warning: default plugins not settled; continuing"
 fi
@@ -724,7 +817,7 @@ if [ -f "$HERMES_HOME/auth.json" ] && [ -n "${HERMES_AUTH_JSON_REBOOTSTRAP:-}" ]
     if refuse_symlinked_path "reseed" "$HERMES_HOME/auth.json"; then
         :
     else
-        s6-setuidgid hermes "$INSTALL_DIR/.venv/bin/python" \
+        drop_to_hermes "$INSTALL_DIR/.venv/bin/python" \
             "$INSTALL_DIR/scripts/docker_rebootstrap_nous_session.py" \
             "$HERMES_HOME/auth.json" \
             || echo "[stage2] Warning: docker_rebootstrap_nous_session.py failed; continuing"

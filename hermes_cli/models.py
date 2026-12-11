@@ -1624,8 +1624,8 @@ def _chat_catalog_rows(models):
     return without_generation_models(models)
 
 
-def _configured_relay_base_url(provider: str) -> str:
-    """``model.base_url`` when it points the *configured* provider at a relay/proxy, else "".
+def _configured_relay_base_url(provider: str, *, respect_opt_in: bool = True) -> str:
+    """``model.base_url`` when it points the *configured* provider at a relay/proxy core probes, else "".
 
     Discovery must probe the same endpoint inference uses (#121387): when ``model.base_url``
     differs from the provider's own endpoint, the vendor's canonical host is NOT the catalog to list.
@@ -1655,7 +1655,13 @@ def _configured_relay_base_url(provider: str) -> str:
         from hermes_cli.auth import PROVIDER_REGISTRY
         from providers import get_provider_profile
 
-        profile_url = getattr(get_provider_profile(normalized), "base_url", "")
+        profile = get_provider_profile(normalized)
+        # Its own catalog source handles model.base_url; own profile only (a providers: entry resolves to custom's).
+        if respect_opt_in and (normalized in _RELAY_AWARE_CATALOG_FETCHERS or (
+                normalized in (getattr(profile, "name", None), *(getattr(profile, "aliases", ()) or ()))
+                and getattr(profile, "relay_aware_catalog", False))):
+            return ""
+        profile_url = getattr(profile, "base_url", "")
         registry_url = getattr(PROVIDER_REGISTRY.get(normalized), "inference_base_url", "")
         canonical = {normalize_route_base_url(u) for u in (profile_url, registry_url) if u}
     except Exception:
@@ -1683,15 +1689,9 @@ def _relay_model_catalog(normalized: str, relay: str) -> Optional[list[str]]:
         return None
 
 
-# Canonical fetchers that already resolve `model.base_url` themselves for the configured
-# provider AND degrade to their curated list when that relay fails — `_anthropic_catalog`,
-# `_custom_catalog`, `_openai_catalog` (via `_openai_discovery_base_url`) and the simple
-# api-key fetchers (via `resolve_api_key_provider_credentials`). They already satisfy the
-# "no vendor egress when a relay is configured" invariant, so intercepting them would only
-# override correct, better-merged behaviour. Everything else is vendor-pinned (#121387).
-_RELAY_AWARE_CATALOG_FETCHERS = frozenset(
-    {"anthropic", "custom", "openai", "openai-api", "stepfun", "gmi"}
-)
+# Registry ids with no profile whose fetcher resolves `model.base_url` itself (`_openai_catalog` via
+# `_openai_discovery_base_url`); profiles declare it with ``ProviderProfile.relay_aware_catalog``.
+_RELAY_AWARE_CATALOG_FETCHERS = frozenset({"openai", "openai-api"})
 
 
 def _static_catalog(normalized: str, fetcher: Any) -> list[str]:
@@ -1732,7 +1732,7 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
     # canonical fetchers would send the provider credential to exactly the host the user
     # deliberately routed away from, recreating the bug on the failure path.
     relay = _configured_relay_base_url(provider or "")
-    if relay and normalized not in _RELAY_AWARE_CATALOG_FETCHERS:
+    if relay:
         relayed = _relay_model_catalog(normalized, relay)
         if relayed:
             return _chat_catalog_rows(relayed)
@@ -1742,14 +1742,13 @@ def provider_model_ids(provider: Optional[str], *, force_refresh: bool = False) 
         models = fetcher(normalized, force_refresh)
         if models is not None:
             return _chat_catalog_rows(models)
+        if _configured_relay_base_url(provider or "", respect_opt_in=False):  # declined relay: no vendor egress
+            return _static_catalog(normalized, fetcher)
     try:
         models = _profile_live_catalog(normalized)
     except Exception:
         models = None
-    if models is not None:
-        return _chat_catalog_rows(models)
-
-    return _static_catalog(normalized, fetcher)
+    return _chat_catalog_rows(models) if models is not None else _static_catalog(normalized, fetcher)
 
 
 # ---------------------------------------------------------------------------

@@ -83,6 +83,12 @@ def _run_kanban_goal_loop_q(cli: HermesCLI, first_response: str, run_turn=None, 
     def _quiet_turn(prompt: str) -> dict:
         result = cli.agent.run_conversation(user_message=prompt, conversation_history=cli.conversation_history)
         _sync_cli_session_id_from_agent(cli)
+        # A goal turn's handed-back /steer: the judge, not this turn, decides whether more turns
+        # run under the claim, so it goes to the worker log instead of being dropped.
+        from hermes_cli.single_query_steer import pop_pending_steer, report_undelivered_steers
+        _steers: list = []
+        pop_pending_steer(result, _steers)
+        report_undelivered_steers(_steers)
         resp = result.get("final_response", "") if isinstance(result, dict) else str(result)
         if resp:
             print(resp)
@@ -213,6 +219,11 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
         # The exit line below reports session_id to stderr for automation wrappers;
         # without this sync it would point at the ended parent after compression.
         _sync_cli_session_id_from_agent(cli)
+        # A /steer a turn handed back unplaced: carried here because recovery and notify
+        # follow-ups replace ``result``; delivered (or reported) once the turns below settle.
+        from hermes_cli import single_query_steer as _steer
+        steers: list = []
+        _steer.pop_pending_steer(result, steers)
         # Kanban worker: a turn that died on a retryable provider failure is retried
         # IN PLACE (same session, context preserved) instead of ending the run silently.
         # Authority (typed retryable failure, no interrupt / terminal settlement) and the
@@ -229,6 +240,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 conversation_history=_history or cli.conversation_history,
                 **author_kwargs,
             )
+            _steer.pop_pending_steer(result, steers)
             _sync_cli_session_id_from_agent(cli)
 
         _recover_turns(
@@ -256,6 +268,7 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 follow = cli.agent.run_conversation(
                     user_message=text, conversation_history=history, **author_kwargs,
                 )
+                _steer.pop_pending_steer(follow, steers)
                 if isinstance(follow, dict) and follow.get("messages"):
                     history = follow["messages"]
                 # Same sync contract as the main turn: a compression rotation during a
@@ -282,6 +295,25 @@ def _run_quiet_single_query(cli, effective_query, emitter=None):
                 result = continued
                 # A teammate's reply displaced the answer this run prints; tell the spawner.
                 _report_turn(result)
+
+        def _take_steers() -> list:
+            _steer.drain_buffered_steer(cli.agent, steers)
+            taken = steers[:]
+            steers.clear()
+            return taken
+
+        def _steer_turn(text) -> bool:
+            nonlocal result
+            _history = result.get("messages") if isinstance(result, dict) else None
+            result = cli.agent.run_conversation(
+                user_message=text, conversation_history=_history or cli.conversation_history, **author_kwargs,
+            )
+            _steer.pop_pending_steer(result, steers)
+            _sync_cli_session_id_from_agent(cli)
+            return _steer.may_run_steer_turns(result)
+
+        if _steer.deliver_leftover_steers(_take_steers, _steer_turn, may_run=_steer.may_run_steer_turns(result)):
+            _report_turn(result)  # the steer's reply is the answer this run prints
         response = result.get("final_response", "") if isinstance(result, dict) else str(result)
     # Surface backend errors that produced no visible output (e.g. invalid model slug
     # -> provider 4xx) on stderr so piped stdout stays clean.
@@ -570,6 +602,23 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
             lambda: getattr(cli, "_last_turn_result", None),
             emit=lambda msg: print(msg, file=sys.stderr, flush=True),
         )
+        # chat() queued any handed-back /steer on _pending_input as the next turn, which only the
+        # interactive input loop drains: run it here (literal text), or report it on stderr.
+        from hermes_cli import single_query_steer as _steer
+        from hermes_cli.cli_abandoned_turn import take_leftover_steers
+
+        def _take_steers() -> list:
+            taken = take_leftover_steers(cli)
+            _steer.drain_buffered_steer(getattr(cli, "agent", None), taken)
+            return taken
+
+        def _steer_turn(text) -> bool:
+            nonlocal response
+            response = cli.chat(text)
+            return _steer.may_run_steer_turns(getattr(cli, "_last_turn_result", None))
+
+        _steer.deliver_leftover_steers(
+            _take_steers, _steer_turn, may_run=_steer.may_run_steer_turns(getattr(cli, "_last_turn_result", None)))
         # Kanban goal_mode on the `-q` path: same judge loop as `-Q`, but each follow-up turn
         # runs through cli.chat so the worker log keeps its live tool feed (the dispatcher
         # used to force -Q here, which left goal_mode cards with a blank Worker log).
@@ -583,6 +632,7 @@ def _run_single_query_mode(cli, query, image, quiet, oneshot, stream_json: bool 
                 _run_kanban_goal_loop_chat(cli, response or "")
             except Exception as _goal_exc:
                 logger.debug("kanban goal loop failed: %s", _goal_exc)
+        _steer.report_undelivered_steers(_take_steers())  # handed back by a goal turn
         cli._print_exit_summary(clear_screen=False)
         # Same exit contract as `-Q`: scripts and the Kanban dispatcher read the outcome from
         # the exit code. This path used to fall through to an implicit 0 for every outcome.

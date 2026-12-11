@@ -13,6 +13,16 @@ LOCAL_CALL = re.compile(r"^\./\.github/workflows/(?P<name>[^/@]+)$")
 # Reusable workflows that already named their commit input before this contract.
 EXISTING_INPUT = {"pm-bundle.yml": "ref", "desktop-bundle-smoke.yml": "sha"}
 
+# Reusable workflows that admit the claim themselves (via scripts.releases.stable verify)
+# and check out the admitted SHA from validate rather than trusting an unverified commit input.
+CLAIM_ADMITTING = frozenset({
+    "desktop-bundled-release.yml",
+    "desktop-release-linux.yml",
+    "desktop-release-win32-bundle.yml",
+    "desktop-release-publish.yml",
+})
+SKIP_COMMIT_THREADING = frozenset({"stable-release.yml", *CLAIM_ADMITTING})
+
 # Checkouts that deliberately follow the controller (default-branch) tree, with the reason.
 CONTROLLER_CHECKOUTS: dict[tuple[str, str], str] = {}
 
@@ -46,20 +56,35 @@ def commit_input(name: str) -> str:
 
 def test_every_reusable_lane_accepts_a_commit():
     for name, doc in reachable().items():
-        if name in {"stable-release.yml", "desktop-bundled-release.yml"}:
-            continue  # The controller, and the workflow that admits the claim itself.
+        if name in SKIP_COMMIT_THREADING:
+            continue  # The controller, and workflows that admit the claim themselves.
         inputs = (doc["on"]["workflow_call"] or {}).get("inputs") or {}
         assert commit_input(name) in inputs, f"{name} cannot be told which commit to test"
+
+
+def test_claim_admitting_workflows_verify_custody_and_checkout_admitted_sha():
+    for name in CLAIM_ADMITTING - {"desktop-bundled-release.yml"}:
+        doc = load(name)
+        validate = doc["jobs"]["validate"]
+        assert any("scripts.releases.stable verify" in step.get("run", "") for step in validate["steps"]), name
+        for job_name, job in doc["jobs"].items():
+            if job_name in {"validate", "stable-phase-result"} or "uses" in job:
+                continue
+            checkouts = [step for step in job.get("steps") or [] if is_checkout(step)]
+            assert checkouts, f"{name}:{job_name} has no checkout"
+            for step in checkouts:
+                ref = (step.get("with") or {}).get("ref", "")
+                assert "needs.validate.outputs.sha" in ref, f"{name}:{job_name} checks out {ref!r}"
 
 
 def test_every_call_forwards_the_commit():
     for name, doc in reachable().items():
         for job_name, job, called in local_calls(doc):
-            if called == "desktop-bundled-release.yml":
+            if called in CLAIM_ADMITTING:
                 continue  # Admits the claim itself and checks out the admitted SHA.
             key = commit_input(called)
             assert key in (job.get("with") or {}), f"{name}:{job_name} does not pass {key} to {called}"
-            if name not in {"stable-release.yml", "desktop-bundled-release.yml"}:
+            if name not in SKIP_COMMIT_THREADING:
                 # A nested call must pass its own commit down. An empty or hard-coded value
                 # would silently test the controller tip.
                 value = job["with"][key]
@@ -68,7 +93,7 @@ def test_every_call_forwards_the_commit():
 
 def test_every_checkout_follows_the_commit_input():
     for name, doc in reachable().items():
-        if name in {"stable-release.yml", "desktop-bundled-release.yml"}:
+        if name in SKIP_COMMIT_THREADING:
             continue
         key = commit_input(name)
         for job_name, job in (doc.get("jobs") or {}).items():
@@ -84,7 +109,7 @@ def test_every_checkout_follows_the_commit_input():
 def test_stable_release_calls_pass_the_admitted_commit():
     jobs = load("stable-release.yml")["jobs"]
     for job_name, job, called in local_calls({"jobs": jobs}):
-        if called == "desktop-bundled-release.yml":
+        if called in CLAIM_ADMITTING:
             continue
         value = job["with"][commit_input(called)]
         assert value == "${{ needs.admit.outputs.commit }}", f"{job_name}: {value}"
@@ -100,7 +125,7 @@ PHASE_SCOPED = {"docker.yml": "inputs.release-phase"}
 
 def test_no_lane_shares_a_concurrency_group_with_pushes_to_the_default_branch():
     for name, doc in reachable().items():
-        if name in {"stable-release.yml", "desktop-bundled-release.yml"}:
+        if name in SKIP_COMMIT_THREADING:
             continue
         blocks = [("workflow", doc.get("concurrency"))]
         blocks += [(job_name, job.get("concurrency")) for job_name, job in (doc.get("jobs") or {}).items()]
@@ -134,7 +159,7 @@ REFERENCE = re.compile(r"GITHUB_SHA|github\.sha|github\.ref_name|github\.ref\b|G
 
 def test_no_lane_uses_the_controller_commit_as_the_commit_under_test():
     for name in reachable():
-        if name in {"stable-release.yml", "desktop-bundled-release.yml"}:
+        if name in SKIP_COMMIT_THREADING:
             continue
         for number, line in enumerate((WORKFLOWS / name).read_text(encoding="utf-8").splitlines(), 1):
             text = line.strip()

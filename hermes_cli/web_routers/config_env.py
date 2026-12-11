@@ -15,7 +15,7 @@ from hermes_cli.web_routers._common import (
     REDACTED_CREDENTIAL_WRITE_DETAIL, config_scoped_to_thread, http_failure,
     is_redacted_credential_preview, redacted_credential_preview, scoped_to_thread,
 )
-from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, refusing_locked_omissions
+from hermes_cli.config_backend import CONFIG_MUTATION_LOCK, ConfigBackendUnavailable, refusing_locked_omissions
 from hermes_cli.web_deps import late
 from hermes_cli.web_server_config import (
     _denormalize_config_from_web, _normalize_config_for_web, _schema_with_dynamic_provider_options,
@@ -25,7 +25,7 @@ from hermes_cli.web_server_profiles import (
     _approval_mode_of, _broadcast_gateway_session_info, _is_other_profile, _parse_model_entries,
 )
 from fastapi import HTTPException, Request
-from hermes_cli.config import DEFAULT_CONFIG, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
+from hermes_cli.config import DEFAULT_CONFIG, format_managed_message, is_managed, OPTIONAL_ENV_VARS, read_raw_config, require_readable_config_before_write, custom_endpoint_key_env, coerce_provider_id, find_provider_entry, get_compatible_custom_providers, _ENV_REF_RE, _deep_merge
 from hermes_cli.config_providers import (
     _CAMEL_ALIASES, ENDPOINT_ADDRESS_FIELDS, _canonical_api_mode, _custom_provider_entry_to_provider_config,
 )
@@ -93,6 +93,22 @@ async def get_config(profile: Optional[str] = None, include_defaults: bool = Tru
     return {k: v for k, v in config.items() if not k.startswith("_")}
 
 
+@config_router.get("/api/config/issues")
+async def get_config_issues(profile: Optional[str] = None):
+    """The startup config.yaml warnings (``print_config_warnings``) for clients that never see stderr.
+
+    The gateway and classic CLI print these at launch; Desktop and the dashboard read them here so a
+    section Hermes ignores (a custom provider missing its URL, a bad timezone) is not silent there.
+    """
+    from hermes_cli.config import validate_config_structure
+
+    try:
+        issues = await scoped_to_thread(profile, validate_config_structure)
+    except ConfigBackendUnavailable as exc:  # a SystemExit: `except Exception` below the route misses it
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return {"issues": [{"severity": i.severity, "message": i.message, "hint": i.hint} for i in issues]}
+
+
 @config_router.get("/api/config/defaults")
 async def get_defaults():
     return DEFAULT_CONFIG
@@ -137,6 +153,27 @@ def _drop_carried_route_state(existing: dict, merged: dict) -> None:
             drop_carried_route_state(old_aux.get(task), block, merged)
 
 
+def _without_paths(config: dict, paths: list[list[str]]) -> dict:
+    """*config* without each key path (``ConfigUpdate`` admits only ``UNSETTABLE_CONFIG_BLOCKS``
+    entries), copying the dicts on the way so *config* keeps its own. Applied BEFORE the merge, so
+    an entry the same save removes and re-creates is replaced, not merged over the old one. A
+    YAML key matches its segment by its string form: an unquoted ``42:`` loads as an int, and the
+    client (JSON) names it ``"42"``. A missing path is already unset. The caller saves through
+    ``save_config`` → ``atomic_config_replace``, the full-state writer a deliberate removal takes."""
+    result = dict(config)
+    for path in paths:
+        node = result
+        for key in path[:-1]:
+            child = node.get(key)
+            if not isinstance(child, dict):
+                break
+            node[key] = node = dict(child)
+        else:
+            for raw in [raw for raw in node if str(raw) == path[-1]]:
+                del node[raw]
+    return result
+
+
 @router.put("/api/config")
 async def update_config(
     body: ConfigUpdate, profile: Optional[str] = None, preserve_language: bool = False
@@ -144,6 +181,11 @@ async def update_config(
     def _run():
         approvals_mode_changed = False
         with _profile_scope(body.profile or profile):
+            # save_config skips a package-managed config.yaml with only a stderr note; answering ok
+            # would report a save (or a Delete) that never happened. 409, not 403: the Desktop
+            # transport reads 403 as an auth rejection.
+            if is_managed():
+                raise HTTPException(status_code=409, detail=" ".join(format_managed_message("save configuration").split()))
             # The dashboard form is schema-driven; root keys absent from the
             # schema (``custom_providers``, ``agent.personalities``, ...) are not
             # in the PUT body, so deep-merge incoming over disk rather than
@@ -153,7 +195,7 @@ async def update_config(
                 # would save the PUT body alone over the whole file.
                 existing = require_readable_config_before_write()
                 incoming = _denormalize_config_from_web(body.config)
-                merged = _deep_merge(existing, incoming)
+                merged = _deep_merge(_without_paths(existing, body.unset), incoming)
                 _drop_carried_route_state(existing, merged)
                 # Compare normalized approvals.mode across the in-memory
                 # documents, not config blocks and not cache re-reads: the page
@@ -486,6 +528,23 @@ def _endpoint_row(
     }
 
 
+def _endpoint_runtime(provider: str, model: str, base_url: str) -> Any:
+    """The runtime an endpoint row stands for, in the shape the context resolver reads."""
+    from types import SimpleNamespace
+    return SimpleNamespace(model=model, provider=provider, base_url=base_url)
+
+
+def _endpoint_context_length(cfg: dict[str, Any], provider: str, model: str, base_url: str) -> Optional[int]:
+    """The context ceiling the editor must show: the one the runtime resolves for this endpoint's
+    model and route (``model.context_length`` when it describes this route, else the endpoint's
+    per-model, then entry-level, override). Showing another level made the panel display a value
+    the agent does not use, and hiding a pin made the next Save erase a limit the user never saw."""
+    from agent.context_pin import configured_context_length_for_runtime
+    if not model or not base_url:
+        return None
+    return configured_context_length_for_runtime(_endpoint_runtime(provider, model, base_url), cfg)
+
+
 def _model_names_provider(model_cfg: dict[str, Any], provider_key: str, entry: Optional[dict[str, Any]]) -> bool:
     """True when ``model.provider`` points at this ``providers`` entry.
 
@@ -518,10 +577,11 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
                 continue
             endpoint_id = str(provider_id)
             models = _models_from_custom_endpoint_entry(raw_entry)
+            model = str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else ""))
             endpoints.append(_endpoint_row(
-                endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url,
-                str(raw_entry.get("model") or raw_entry.get("default_model") or (models[0] if models else "")),
-                models, raw_entry.get("context_length"), bool(raw_entry.get("discover_models", True)),
+                endpoint_id, str(raw_entry.get("name") or endpoint_id), base_url, model,
+                models, _endpoint_context_length(cfg, endpoint_id, model, base_url),
+                bool(raw_entry.get("discover_models", True)),
                 raw_entry, _model_names_provider(model_cfg, endpoint_id, raw_entry), "providers",
             ))
 
@@ -542,17 +602,18 @@ def _custom_endpoint_response(cfg: dict[str, Any]) -> dict[str, Any]:
         seen_ids.add(endpoint_id)
         models = _models_from_custom_endpoint_entry(entry)
         is_current = is_bare_custom and entry["base_url"].rstrip("/") == current_base_url.rstrip("/")
+        model = str(entry.get("model") or (models[0] if models else ""))
         endpoints.append(_endpoint_row(
-            endpoint_id, entry["name"], entry["base_url"],
-            str(entry.get("model") or (models[0] if models else "")), models,
-            entry.get("context_length"), bool(entry.get("discover_models", True)),
+            endpoint_id, entry["name"], entry["base_url"], model, models,
+            _endpoint_context_length(cfg, "custom", model, entry["base_url"]), bool(entry.get("discover_models", True)),
             entry, is_current, "custom_providers",
         ))
 
     if is_bare_custom and not any(e["id"] == "custom" or e["is_current"] for e in endpoints):
         endpoints.insert(0, _endpoint_row(
             "custom", "Custom", current_base_url, current_model, [current_model] if current_model else [],
-            model_cfg.get("context_length"), True, model_cfg, True, "direct-config",
+            _endpoint_context_length(cfg, current_provider, current_model, current_base_url), True, model_cfg, True,
+            "direct-config",
         ))
 
     return {
@@ -694,6 +755,40 @@ def _apply_endpoint_key(entry: dict[str, Any], body: CustomEndpointUpdate, endpo
         _store_endpoint_key(entry, env_var, entry["api_key"].strip(), base_url, stored_key)
 
 
+def _apply_context_length(entry: dict[str, Any], model: str, body: CustomEndpointUpdate) -> None:
+    """A PRESENT ``context_length`` that is null or <= 0 (the panel's "Auto") CLEARS the
+    stored override at both levels; an omitted one is a partial update and leaves it,
+    the same contract the Settings write-back documents in web_server_config.py."""
+    if "context_length" not in body.model_fields_set:
+        return
+    levels = (entry, entry["models"][model])
+    if body.context_length is not None and body.context_length > 0:
+        for level in levels:
+            level["context_length"] = int(body.context_length)
+    else:
+        for level in levels:
+            level.pop("context_length", None)
+
+
+def _apply_context_pin(cfg: dict[str, Any], endpoint_id: str, model: str, base_url: str,
+                       body: CustomEndpointUpdate) -> None:
+    """Carry an edited Context to ``model.context_length`` when that pin is what this endpoint's
+    runtime reads: it outranks the endpoint's own override, so clearing only the endpoint left the
+    agent on the old ceiling while the panel showed Auto, and setting one never took effect."""
+    if "context_length" not in body.model_fields_set:
+        return
+    from agent.agent_init import config_context_length_for_runtime
+    model_cfg = cfg.get("model")
+    if not isinstance(model_cfg, dict):
+        return
+    if config_context_length_for_runtime(_endpoint_runtime(endpoint_id, model, base_url), cfg) is None:
+        return
+    if body.context_length is not None and body.context_length > 0:
+        model_cfg["context_length"] = int(body.context_length)
+    else:
+        model_cfg.pop("context_length", None)
+
+
 def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> tuple[str, dict[str, Any]]:
     name = (body.name or "").strip()
     base_url = (body.base_url or "").strip().rstrip("/")
@@ -806,9 +901,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         model = canonical
         entry["model"] = model
         models_map.setdefault(model, {})
-    if body.context_length and body.context_length > 0:
-        entry["context_length"] = int(body.context_length)
-        entry["models"][model]["context_length"] = int(body.context_length)
+    _apply_context_length(entry, model, body)
 
     # A stored credential (and hand-written headers, which may carry one) is
     # bound to the origin it was entered for: an edit that moves the endpoint
@@ -837,6 +930,7 @@ def _write_custom_endpoint(cfg: dict[str, Any], body: CustomEndpointUpdate) -> t
         if entry.get("key_env") and isinstance(cfg["model"], dict):
             cfg["model"]["key_env"] = entry["key_env"]
             drop_model_key(cfg["model"], "api_key")
+    _apply_context_pin(cfg, endpoint_id, model, base_url, body)
 
     return endpoint_id, entry
 

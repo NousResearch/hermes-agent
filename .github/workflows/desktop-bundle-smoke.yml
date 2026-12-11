@@ -1,122 +1,177 @@
 name: Desktop bundle smoke
 
 on:
-  # Re-smoke an artifact that is already built, with the test scripts of any
-  # pushed ref (the ref this is dispatched on): `gh workflow run
-  # desktop-bundle-smoke.yml --ref <test-branch> -f platform=win32 -f arch=x64
-  # -f format=msix -f sha=<built commit> -f commit-build=true
-  # -f public-base=https://hermes-assets.nousresearch.com/`. No rebuild per test.
-  workflow_dispatch:
-    inputs:
-      platform: {required: true, type: string}
-      arch: {required: true, type: string}
-      format: {required: true, type: string}
-      sha: {description: Commit whose staged artifact is smoked, required: true, type: string}
-      tag: {default: '', type: string}
-      commit-build: {default: false, type: boolean}
-      public-base: {required: true, type: string}
   workflow_call:
     inputs:
       platform:
+        description: 'Native runner platform (darwin, win32, linux).'
         required: true
         type: string
       arch:
+        description: 'Target architecture (arm64, x64).'
         required: true
         type: string
       format:
+        description: 'Artifact format to install and run (dmg, zip, msix, msixbundle, appimage).'
         required: true
         type: string
       sha:
+        description: 'Commit SHA the built artifact must carry.'
         required: true
         type: string
       tag:
+        description: 'Release tag the artifact was staged under (empty for commit builds).'
+        required: false
         default: ''
         type: string
       archive-tag:
-        description: Archive ref the handoffs are staged under (attempt ref for stable phases).
+        description: 'Tag archive directory the handoff was staged under (defaults to tag).'
+        required: false
         default: ''
         type: string
       commit-build:
+        description: 'True when fetching from the commit-build prefix.'
+        required: false
         default: false
         type: boolean
       legacy-commit-build:
-        description: Commit claim built from a pre-claim commit (tagless X.Y.Z install stamp).
+        description: 'True when a commit claim built a pre-contract tree through the tagless path.'
+        required: false
         default: false
         type: boolean
       channel-build:
+        description: 'Channel build id when fetching from a channel-build handoff.'
+        required: false
         default: ''
         type: string
       channel-request-sha256:
+        description: 'Pinned sha256 of the channel build request JSON.'
+        required: false
         default: ''
         type: string
       controller-sha:
-        default: ''
-        type: string
-      disposable-run:
-        default: ''
-        type: string
-      public-root:
+        description: 'Trusted controller commit whose smoke driver verifies channel builds.'
+        required: false
         default: ''
         type: string
       public-base:
+        description: 'Public base URL for the staged artifact handoff (scoped in disposable mode).'
         required: true
         type: string
+      public-root:
+        description: 'Unscoped public R2 root URL for channel and receipt references.'
+        required: false
+        default: ''
+        type: string
+      disposable-run:
+        description: 'Disposable run id when reading from a scoped prefix.'
+        required: false
+        default: ''
+        type: string
       diagnostic:
-        description: Keep the smoke non-gating (continue-on-error) while a platform is diagnostic.
+        description: 'Diagnostic-only smoke (non-gating; continue-on-error on Linux).'
+        required: false
         default: false
         type: boolean
     outputs:
       smoke-passed:
-        description: Positive smoke-pass verdict unaffected by diagnostic continue-on-error.
-        value: ${{ (inputs.platform == 'darwin' && jobs.macos.outputs.smoke-passed) || (inputs.platform == 'win32' && jobs.windows.outputs.smoke-passed) || (inputs.platform == 'linux' && jobs.linux.outputs.smoke-passed) || 'false' }}
+        description: 'true only when the install-and-chat step itself passed (not masked by continue-on-error).'
+        value: ${{ jobs.smoke.outputs.smoke-passed || 'false' }}
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 'Native runner platform (darwin, win32, linux).'
+        required: true
+        type: choice
+        options:
+          - darwin
+          - win32
+          - linux
+      arch:
+        description: 'Target architecture (arm64, x64).'
+        required: true
+        type: choice
+        options:
+          - arm64
+          - x64
+      format:
+        description: 'Artifact format to install and run (dmg, zip, msix, msixbundle, appimage).'
+        required: true
+        type: choice
+        options:
+          - dmg
+          - zip
+          - msix
+          - msixbundle
+          - appimage
+      sha:
+        description: 'Commit SHA the built artifact must carry.'
+        required: true
+        type: string
+      tag:
+        description: 'Release tag the artifact was staged under (empty for commit builds).'
+        required: false
+        default: ''
+        type: string
+      commit-build:
+        description: 'True when fetching from the commit-build prefix.'
+        required: false
+        default: false
+        type: boolean
+      public-base:
+        description: 'Public base URL for the staged artifact handoff.'
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Require a supported native smoke target
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 5
-    env:
-      TARGET: ${{ inputs.platform }}/${{ inputs.arch }}/${{ inputs.format }}
-    steps:
-      - name: Reject empty or unsupported native smoke jobs
-        shell: bash
-        run: |
-          case "$TARGET" in
-            darwin/arm64/dmg|darwin/arm64/zip|win32/arm64/msix|win32/x64/msix|win32/arm64/msixbundle|win32/x64/msixbundle|linux/x64/appimage|linux/arm64/appimage) ;;
-            *) echo '::error::unsupported native smoke target'; exit 1 ;;
-          esac
-
-  macos:
-    name: macOS install and chat
-    needs: validate
-    if: inputs.platform == 'darwin'
-    runs-on: blacksmith-6vcpu-macos-15
-    timeout-minutes: 30
-    # Also constrains the recording action's nested cache to read-only.
+  smoke:
+    name: ${{ inputs.platform == 'darwin' && 'macOS' || inputs.platform == 'win32' && 'Windows' || 'Linux' }} install and chat
+    runs-on: >-
+      ${{ inputs.platform == 'darwin' && 'blacksmith-6vcpu-macos-15'
+          || inputs.platform == 'win32' && (inputs.arch == 'arm64' && 'windows-latest-32-arm-core' || 'blacksmith-32vcpu-windows-2025')
+          || (inputs.arch == 'arm64' && 'blacksmith-4vcpu-ubuntu-2404-arm' || 'blacksmith-4vcpu-ubuntu-2404') }}
+    # windows-11-arm runners are much slower (the dependency install alone runs 12+ minutes and
+    # the MSIX leg exceeds 30 total); x64 legs complete in ~14.
+    timeout-minutes: ${{ inputs.platform == 'win32' && 45 || 30 }}
     cache-mode: read
+    continue-on-error: ${{ inputs.platform == 'linux' && inputs.diagnostic == true }}
     outputs:
       smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
-    env: &smoke-env
-      RELEASE_COMMIT: ${{ inputs.sha }}
-      RELEASE_TAG: ${{ inputs.tag }}
-      ARCHIVE_TAG: ${{ inputs.archive-tag }}
-      COMMIT_BUILD: ${{ inputs.commit-build }}
-      LEGACY_COMMIT_BUILD: ${{ inputs.legacy-commit-build }}
-      CHANNEL_BUILD: ${{ inputs.channel-build }}
-      CHANNEL_REQUEST_SHA256: ${{ inputs.channel-request-sha256 }}
-      PUBLIC_BASE: ${{ inputs.public-base }}
-      CLOUDFLARE_R2_PUBLIC_URL: ${{ inputs.public-root }}
-      R2_DISPOSABLE_RUN: ${{ inputs.disposable-run }}
+    env:
       PLATFORM: ${{ inputs.platform }}
       ARCH: ${{ inputs.arch }}
       FORMAT: ${{ inputs.format }}
-    steps: &smoke-steps
-      - name: Isolate smoke paths
+      RELEASE_COMMIT: ${{ inputs.sha }}
+      RELEASE_TAG: ${{ inputs.tag }}
+      ARCHIVE_TAG: ${{ inputs.archive-tag || inputs.tag }}
+      COMMIT_BUILD: ${{ inputs.commit-build == true && 'true' || 'false' }}
+      LEGACY_COMMIT_BUILD: ${{ inputs.legacy-commit-build == true && 'true' || 'false' }}
+      CHANNEL_BUILD: ${{ inputs.channel-build }}
+      CHANNEL_REQUEST_SHA256: ${{ inputs.channel-request-sha256 }}
+      PUBLIC_BASE: ${{ inputs.public-base }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ inputs.public-root || inputs.public-base }}
+      R2_DISPOSABLE_RUN: ${{ inputs.disposable-run }}
+    steps:
+      - name: Reject empty or unsupported native smoke jobs
+        id: validate-target
         shell: bash
-        run: printf 'SMOKE_ROOT=%s/bundle-smoke\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
+        env:
+          TARGET: ${{ inputs.platform }}/${{ inputs.arch }}/${{ inputs.format }}
+        run: |
+          case "$TARGET" in
+            darwin/arm64/dmg|darwin/arm64/zip|win32/arm64/msix|win32/x64/msix|win32/arm64/msixbundle|win32/x64/msixbundle|linux/x64/appimage|linux/arm64/appimage)
+              ;;
+            *)
+              echo "::error::unsupported desktop smoke target: $TARGET"
+              exit 1
+              ;;
+          esac
+          if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "SMOKE_ROOT=$RUNNER_TEMP/desktop-bundle-smoke" >> "$GITHUB_ENV"
+          fi
 
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
@@ -296,30 +351,3 @@ jobs:
           path: ${{ env.SMOKE_ROOT }}/out
           if-no-files-found: warn
           retention-days: 14
-
-  windows:
-    name: Windows install and chat
-    needs: validate
-    if: inputs.platform == 'win32'
-    runs-on: ${{ inputs.arch == 'arm64' && 'windows-latest-32-arm-core' || 'blacksmith-32vcpu-windows-2025' }}
-    # windows-11-arm runners are much slower (the dependency install alone runs 12+ minutes and
-    # the MSIX leg exceeds 30 total); x64 legs complete in ~14.
-    timeout-minutes: 45
-    cache-mode: read
-    outputs:
-      smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
-    env: *smoke-env
-    steps: *smoke-steps
-
-  linux:
-    name: Linux install and chat
-    needs: validate
-    if: inputs.platform == 'linux'
-    runs-on: ${{ inputs.arch == 'arm64' && 'blacksmith-4vcpu-ubuntu-2404-arm' || 'blacksmith-4vcpu-ubuntu-2404' }}
-    timeout-minutes: 30
-    cache-mode: read
-    continue-on-error: ${{ inputs.diagnostic == true }}
-    outputs:
-      smoke-passed: ${{ steps.verdict.outputs.passed == 'true' && 'true' || 'false' }}
-    env: *smoke-env
-    steps: *smoke-steps

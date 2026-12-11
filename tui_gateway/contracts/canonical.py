@@ -220,6 +220,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None
+    # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
+    approval_mode: str | None = None
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
@@ -748,4 +750,4 @@ canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParam
 
 
 # Shared-name overrides load after the authority-only value shapes above.
-from . import canonical_sessions, canonical_projections, canonical_stored_reads
+from . import canonical_hello, canonical_sessions, canonical_projections, canonical_stored_reads

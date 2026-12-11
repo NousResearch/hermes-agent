@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useContext, useEffect, useRef } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { type Translations, useI18n } from '@/i18n'
@@ -6,7 +6,7 @@ import { openExternalLink } from '@/lib/external-link'
 import { ChevronLeft, ExternalLink } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 
-import { Pill } from '../primitives'
+import { Pill, SettingsBreadcrumbContext } from '../primitives'
 
 import { BillingRefusalInline } from './inline-feedback'
 import { externalActionLabel } from './open-external'
@@ -200,29 +200,43 @@ function PlanCard({ flow, tier }: { flow: DowngradeFlow; tier: BillingPlanTierVi
   )
 }
 
-export function BillingPlansView({ onBack, tiers }: { onBack: () => void; tiers: BillingPlanTierView[] }) {
+interface BillingPlansViewProps {
+  /** Present when the user stepped into Plans from Overview (or in Classic); omitted on direct Portal entry. */
+  onBack?: () => void
+  /** Called after scheduling an in-app downgrade so Overview surfaces the pending change and Undo. */
+  onScheduled: () => void
+  tiers: BillingPlanTierView[]
+}
+
+export function BillingPlansView({ onBack, onScheduled, tiers }: BillingPlansViewProps) {
   const { t } = useI18n()
   const bp = t.settings.billing.plan
+  const hasBreadcrumb = useContext(SettingsBreadcrumbContext)
   // A scheduled downgrade lands the user back on the overview, where the plan card
   // now shows the pending state with its undo.
-  const flow = useDowngradeFlow({ onScheduled: onBack })
+  const flow = useDowngradeFlow({ onScheduled })
+  const showHeader = Boolean(onBack) || !hasBreadcrumb
 
   return (
     <div className="@container">
-      <div className="mb-2.5 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium">
-        <Button
-          aria-label={bp.backAria}
-          className="size-7 p-0 text-(--ui-text-tertiary)"
-          disabled={flow.mutating}
-          onClick={onBack}
-          size="sm"
-          type="button"
-          variant="ghost"
-        >
-          <ChevronLeft className="size-4" />
-        </Button>
-        <span>{bp.title}</span>
-      </div>
+      {showHeader && (
+        <div className="mb-2.5 flex items-center gap-2 pt-2 text-[length:var(--conversation-text-font-size)] font-medium">
+          {onBack && (
+            <Button
+              aria-label={bp.backAria}
+              className="size-7 p-0 text-(--ui-text-tertiary)"
+              disabled={flow.mutating}
+              onClick={onBack}
+              size="sm"
+              type="button"
+              variant="ghost"
+            >
+              <ChevronLeft className="size-4" />
+            </Button>
+          )}
+          <span>{bp.title}</span>
+        </div>
+      )}
 
       {tiers.length > 0 ? (
         <div className="grid gap-3 @lg:grid-cols-2 @3xl:grid-cols-3">

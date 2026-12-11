@@ -27,6 +27,7 @@ import { modeBound, modeLayout } from '@/store/interface-mode'
 
 import { trackArea } from './desktop-metrics'
 import { $paneStates, ensurePaneRegistered, setPaneOpen, setPaneWidthOverride } from './panes'
+import { $pinnedSessionIds } from './pinned-sessions'
 import { $showAllProfiles, setShowAllProfiles } from './profile'
 import type { PullRequestBucket } from './pull-requests'
 import type { SessionStatusBucket } from './session-dot-state'
@@ -46,7 +47,6 @@ export const SIDEBAR_SESSIONS_PAGE_SIZE = 50
 // among the last 50 rows" — so narrowing the view widens the window it reads.
 export const SIDEBAR_FILTERED_PAGE_SIZE = 300
 
-const SIDEBAR_PINNED_STORAGE_KEY = 'hermes.desktop.pinnedSessions'
 const SIDEBAR_AGENTS_GROUPED_STORAGE_KEY = 'hermes.desktop.agentsGroupedByWorkspace'
 const SIDEBAR_CRON_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarCronOpen'
 const SIDEBAR_MESSAGING_OPEN_STORAGE_KEY = 'hermes.desktop.sidebarMessagingOpen'
@@ -61,6 +61,7 @@ const SIDEBAR_CARD_ROWS_STORAGE_KEY = 'hermes.desktop.sidebarCardRows'
 const SIDEBAR_SHOW_ALL_SESSIONS_STORAGE_KEY = 'hermes.desktop.sidebarShowAllSessions'
 const SIDEBAR_STATUS_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarStatusFilter'
 const SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY = 'hermes.desktop.sidebarShowArchived'
+const SIDEBAR_HIDE_MESSAGING_STORAGE_KEY = 'hermes.desktop.sidebarHideMessaging'
 const SIDEBAR_PROJECT_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProjectFilter'
 const SIDEBAR_PROFILE_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarProfileFilter'
 const SIDEBAR_PR_FILTER_STORAGE_KEY = 'hermes.desktop.sidebarPrFilter'
@@ -116,19 +117,12 @@ export const $sidebarWidth: ReadableAtom<number> = computed($paneStates, states 
   return typeof override === 'number' ? override : SIDEBAR_DEFAULT_WIDTH
 })
 
-// Pins and the manual session order are CONNECTION-scoped, not global: they
-// are lists of session ids owned by one gateway's state.db, and multiple
-// windows in this app can be connected to different gateways while sharing
-// one localStorage area. A global key here is how one gateway's pins bleed
-// into another window's sidebar (#77318). The local connection keeps the
-// bare legacy key; remote connections get their own namespaced keys.
-//
-// Pins omit the profile from that key: `sessions.pinned` is gateway-wide,
-// and a per-profile localStorage copy is how an unpin in profile A comes
-// back when the window rescopes to B (stale ids flush as pinned=true).
-export const $pinnedSessionIds = connectionScopedAtom(SIDEBAR_PINNED_STORAGE_KEY, [] as string[], Codecs.stringArray, {
-  includeProfile: false
-})
+// Re-exported from `./pinned-sessions` so lightweight sync modules can read
+// `$pinnedSessionIds` without pulling in pane-tree layout UI stores.
+export { $pinnedSessionIds }
+
+// Manual session order is CONNECTION-scoped (same gateway-isolation invariant
+// as `$pinnedSessionIds` in `./pinned-sessions`).
 export const $sidebarSessionOrderIds = connectionScopedAtom(
   SIDEBAR_SESSION_ORDER_STORAGE_KEY,
   [] as string[],
@@ -372,6 +366,10 @@ function sameRowMeta(a: SidebarRowMeta[], b: SidebarRowMeta[]): boolean {
 // Archived sessions are a separate backend query (`archived: 'only'`), so this
 // flag both filters the list and drives the fetch.
 export const $sidebarShowArchived = persistentAtom(SIDEBAR_SHOW_ARCHIVED_STORAGE_KEY, false, Codecs.bool)
+
+// Hides external messaging-app conversations from the Chats sidebar without
+// archiving, changing unread state, or disconnecting any platform (HADESK-611).
+export const $sidebarHideMessaging = persistentAtom(SIDEBAR_HIDE_MESSAGING_STORAGE_KEY, false, Codecs.bool)
 
 export const $sidebarStatusFilter = persistentAtom<SessionStatusBucket[]>(
   SIDEBAR_STATUS_FILTER_STORAGE_KEY,
@@ -905,6 +903,10 @@ export function setSidebarShowArchived(show: boolean) {
   $sidebarShowArchived.set(show)
 }
 
+export function setSidebarHideMessaging(hide: boolean) {
+  $sidebarHideMessaging.set(hide)
+}
+
 function toggleIn<T extends string>($atom: WritableAtom<T[]>, value: T) {
   const current = $atom.get()
 
@@ -937,6 +939,7 @@ function clearSidebarFilters() {
   $sidebarProfileFilter.set([])
   $sidebarPrFilter.set([])
   $sidebarShowArchived.set(false)
+  $sidebarHideMessaging.set(false)
 }
 
 /** Every knob the filter menu owns, back to the sidebar as it ships. Ordering

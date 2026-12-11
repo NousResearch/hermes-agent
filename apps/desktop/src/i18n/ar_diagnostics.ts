@@ -56,6 +56,10 @@ export const arDiagnostics = {
       disabledMessage: name => `تم تعطيل ${name} MCP. يمكنك إعادة تفعيله في أي وقت من الإمكانات → MCP.`,
       disableFailed: name => `تعذّر تعطيل ${name} MCP.`
     },
+    configIssues: {
+      title: 'مشكلات في config.yaml',
+      message: (count: number) => `عثر Hermes على ${count} من المشكلات في config.yaml. قد يتم تجاهل هذه الإعدادات حتى يتم إصلاحها.`
+    },
     errors: {
       elevenLabsNeedsKey: 'يتطلب ElevenLabs STT المفتاح ELEVENLABS_API_KEY.',
       elevenLabsRejectedKey: 'رفض ElevenLabs مفتاح API (401).',

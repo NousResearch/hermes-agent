@@ -5,6 +5,7 @@ import { $apiRequestScope } from '@/api/client'
 import { listAllProfileSessions } from '@/api/sessions'
 import type { SessionInfo } from '@/types/hermes'
 
+import { nextDeltaFenceTick, recordDeltaRefreshCommit } from './delta-refresh-watermarks'
 import { $sidebarShowArchived } from './layout'
 import { $sessions } from './session'
 
@@ -35,9 +36,17 @@ const ARCHIVED_FETCH_PAGE_SIZE = 500
  * a page with no new archived row stops it too: a row archived or reordered
  * mid-load can leave the distinct count short for good.
  */
-export async function listEveryArchivedSession(): Promise<SessionInfo[]> {
+interface ArchivedSessionsPageResult {
+  excludedConnections: string[]
+  excludedProfiles: string[]
+  sessions: SessionInfo[]
+}
+
+async function fetchArchivedSessionsWithCoverage(): Promise<ArchivedSessionsPageResult> {
   const sessions: SessionInfo[] = []
   const seen = new Set<string>()
+  const excludedConnections = new Set<string>()
+  const excludedProfiles = new Set<string>()
   let archivedCount = 0
 
   let offset = 0
@@ -45,6 +54,18 @@ export async function listEveryArchivedSession(): Promise<SessionInfo[]> {
   while (true) {
     const page = await listAllProfileSessions(ARCHIVED_FETCH_PAGE_SIZE, 0, 'only', 'recent', 'all', {}, offset)
     const archivedBefore = archivedCount
+
+    for (const connId of page.uncovered_connections ?? []) {
+      if (connId) {
+        excludedConnections.add(connId)
+      }
+    }
+
+    for (const err of page.errors ?? []) {
+      if (err?.profile) {
+        excludedProfiles.add(err.profile)
+      }
+    }
 
     for (const session of page.sessions) {
       const identity = `${session.connection_id || ''}\0${session.profile || 'default'}\0${session.id}`
@@ -66,9 +87,19 @@ export async function listEveryArchivedSession(): Promise<SessionInfo[]> {
       archivedCount >= page.total ||
       (offset >= page.total && archivedCount === archivedBefore)
     ) {
-      return sessions
+      return {
+        excludedConnections: [...excludedConnections],
+        excludedProfiles: [...excludedProfiles],
+        sessions
+      }
     }
   }
+}
+
+export async function listEveryArchivedSession(): Promise<SessionInfo[]> {
+  const { sessions } = await fetchArchivedSessionsWithCoverage()
+
+  return sessions
 }
 
 export const $archivedSessions = atom<SessionInfo[]>([])
@@ -94,15 +125,25 @@ export async function loadArchivedSessions(): Promise<void> {
   }
 
   const generation = ++archiveGeneration
+  const fetchConnectionId = $apiRequestScope.get().connectionId
+  const fetchStartedAt = nextDeltaFenceTick()
   loadingScope = scope
 
   $archivedSessionsLoading.set(true)
 
   try {
-    const sessions = await listEveryArchivedSession()
+    const { excludedConnections, excludedProfiles, sessions } = await fetchArchivedSessionsWithCoverage()
 
     if (generation === archiveGeneration && archiveScopeKey() === scope) {
       $archivedSessions.set(sessions)
+      recordDeltaRefreshCommit({
+        connectionId: fetchConnectionId,
+        excludedConnections,
+        excludedProfiles,
+        kind: 'all',
+        startedAt: fetchStartedAt,
+        target: 'archived'
+      })
     }
   } catch {
     // A background refresh must not turn a usable Archived view into an empty

@@ -204,9 +204,7 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
-    live = authority.sessions[ref.session_id]
-    with live.event_stream.lock:
-        authority.check_approval_generation(ref.session_id, generation)
+    def apply():
         # Managed workers have a separate control channel, not a cached owner
         # agent. Refuse explicitly instead of acknowledging undeliverable text.
         if ref.session_id in getattr(authority, '_managed_workers', {}):
@@ -236,3 +234,5 @@ async def correct(connection, ref, params, *, verb):
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
+
+    return await authority.with_running_generation_async(ref.session_id, generation, apply)

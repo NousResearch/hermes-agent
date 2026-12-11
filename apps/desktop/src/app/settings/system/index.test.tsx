@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 import type * as HermesModule from '@/hermes'
+import { $connection } from '@/store/session'
 import { $shellChoice } from '@/store/shell-variant'
 
 import { SystemSettings } from './index'
@@ -47,6 +48,11 @@ vi.mock('@/hermes', async importOriginal => ({
   runDoctor: vi.fn(),
   runSecurityAudit: vi.fn(),
   setCuratorPaused: vi.fn()
+}))
+
+// MaintenancePanel gates Backup on the backend's capabilities; that status query is not under test.
+vi.mock('../../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
 }))
 
 vi.mock('../../chat/sidebar/use-simplified-agents', () => ({
@@ -120,4 +126,38 @@ it('opens the Logs section from a #logs link', () => {
 
   expect(screen.getByText('Logs').closest('details')?.hasAttribute('open')).toBe(true)
   expect(mocks.getLogs).toHaveBeenCalled()
+})
+
+it('renders Startup between Status and Troubleshooting on local native installs', () => {
+  const originalDesktop = window.hermesDesktop
+  window.hermesDesktop = {
+    ...originalDesktop,
+    gatewayService: {
+      get: vi.fn(async () => ({
+        available: true,
+        backend: 'launchd' as const,
+        installed: true,
+        enabled: true,
+        choice: 'install' as const,
+        managed: false,
+        reason: null
+      })),
+      set: vi.fn(),
+      onChanged: vi.fn(() => () => undefined)
+    }
+  }
+  $connection.set({ connectionId: 'local', mode: 'local' } as never)
+
+  try {
+    renderPage()
+    const status = screen.getByRole('heading', { name: 'Status' })
+    const startup = screen.getByRole('heading', { name: 'Startup' })
+    const troubleshooting = screen.getByRole('heading', { name: 'Troubleshooting' })
+
+    expect(status.compareDocumentPosition(startup) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(startup.compareDocumentPosition(troubleshooting) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  } finally {
+    window.hermesDesktop = originalDesktop
+    $connection.set(null)
+  }
 })

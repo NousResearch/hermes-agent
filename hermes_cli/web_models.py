@@ -8,9 +8,29 @@ from typing import Any, Dict, List, Literal, Optional, Union
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool, StrictInt, field_validator
 
 
+#: Blocks whose named entries ``PUT /api/config`` may remove (``unset``): the user-defined
+#: personalities. Advertised on ``/api/status`` as ``config_unset`` so a client offers a removal only
+#: where the backend performs it. Widen deliberately: every other key is a setting, cleared by value.
+UNSETTABLE_CONFIG_BLOCKS: tuple[tuple[str, ...], ...] = (("personalities",), ("agent", "personalities"))
+
+
 class ConfigUpdate(BaseModel):
     config: dict
     profile: Optional[str] = None
+    # Keys to remove after the merge, each a path of segments (``["personalities", "poet"]``):
+    # the deep merge can add and change entries but never drop one.
+    unset: list[list[str]] = Field(default_factory=list)
+
+    @field_validator("unset")
+    @classmethod
+    def _only_unsettable_entries(cls, paths: list[list[str]]) -> list[list[str]]:
+        """One named entry of an allowed block per path; anything else (a whole section, a setting)
+        refuses the request before anything is written."""
+        for path in paths:
+            if not path or tuple(path[:-1]) not in UNSETTABLE_CONFIG_BLOCKS or not path[-1].strip():
+                raise ValueError(f"cannot unset {'.'.join(path) or '(empty path)'}: only an entry of "
+                                 + ", ".join(".".join(block) for block in UNSETTABLE_CONFIG_BLOCKS))
+        return paths
 
 class EnvVarUpdate(BaseModel):
     key: str
@@ -189,6 +209,11 @@ class FsWriteText(BaseModel):
     content: str
     #: The session the file was read for: its /workspace is that session's sandbox.
     session_id: Optional[str] = None
+
+
+class FsRename(BaseModel):
+    path: str
+    name: str
 
 class GitPathBody(BaseModel):
     path: str
@@ -437,6 +462,8 @@ class MemoryReset(BaseModel):
 
 class BackupRequest(BaseModel):
     output: Optional[str] = None  # defaults to a timestamped zip in the home dir
+    # `hermes backup --routines-paused`: the archive's jobs arrive paused on any receiver (a transfer).
+    routines_paused: bool = False
 
 class ImportRequest(BaseModel):
     archive: str
@@ -591,6 +618,11 @@ class ThemeSetBody(BaseModel):
 class FontSetBody(BaseModel):
     font: str
 
+class _PluginCapabilityConsentBody(BaseModel):
+    sha: str
+    hash: str
+
+
 class _AgentPluginInstallBody(BaseModel):
     identifier: str
     force: bool = False
@@ -599,6 +631,8 @@ class _AgentPluginInstallBody(BaseModel):
     catalog_name: Optional[str] = None
     # Pin a custom source to one full 40-hex commit SHA (same contract as ``--ref``).
     ref: Optional[str] = None
+    inspected_sha: Optional[str] = None
+    capability_consent: Optional[_PluginCapabilityConsentBody] = None
 
 class _PluginProvidersPutBody(BaseModel):
     memory_provider: Optional[str] = None
@@ -610,3 +644,16 @@ class _PluginVisibilityBody(BaseModel):
 class _PluginAutoUpdateBody(BaseModel):
     enabled: bool
 
+
+
+class CloudMachinesRefresh(BaseModel):
+    """``POST /api/cloud/machines/refresh``: one account, or every account when omitted."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    accountId: Optional[str] = Field(None, min_length=1, max_length=512)
+
+
+class CloudAgentTokenRequest(BaseModel):
+    """``POST /api/cloud/agents/{id}/token``: ``rejectedToken`` names the pass the machine just
+    answered 401 to, so the answer is never that pass again."""
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    rejectedToken: Optional[str] = Field(None, max_length=16384)

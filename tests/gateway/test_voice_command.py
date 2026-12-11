@@ -1219,6 +1219,7 @@ class TestVoiceReception:
         vc.user = SimpleNamespace(id=bot_id)
         vc.channel = MagicMock()
         vc.channel.members = members or []
+        vc.channel.voice_states = {m.id: MagicMock() for m in members or []}
         receiver = VoiceReceiver(vc, allowed_user_ids=allowed_ids)
         return receiver
 
@@ -1253,22 +1254,23 @@ class TestVoiceReception:
     # -- SSRC auto-mapping --
 
 
-    def test_automap_persists_across_calls(self):
-        """Auto-mapped SSRC stays mapped for subsequent checks."""
+    def test_inferred_speaker_is_per_utterance_not_cached(self):
+        """Each utterance is attributed from its own packets; no SSRC mapping is cached."""
         members = [
             SimpleNamespace(id=9999, name="Bot"),
             SimpleNamespace(id=42, name="Alice"),
         ]
         receiver = self._make_receiver(allowed_ids={"42"}, members=members)
         receiver.start()
-        self._fill_buffer(receiver, 100)
-        receiver.check_silence()
-        assert receiver._ssrc_to_user[100] == 42
-        # Second utterance — should use cached mapping
-        self._fill_buffer(receiver, 100)
-        completed = receiver.check_silence()
-        assert len(completed) == 1
-        assert completed[0][0] == 42
+        self._inject_mock_decoder(receiver, 100)
+        for _ in range(2):
+            with patch("nacl.secret.Aead") as mock_aead:
+                mock_aead.return_value.decrypt.return_value = b"\xf8\xff\xfe"
+                receiver._on_packet(self._build_rtp_packet(ssrc=100))
+            self._fill_buffer(receiver, 100)
+            completed = receiver.check_silence()
+            assert [uid for uid, _ in completed] == [42]
+            assert 100 not in receiver._ssrc_to_user
 
     # -- Stale buffer cleanup --
 

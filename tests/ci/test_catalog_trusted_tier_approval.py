@@ -3,9 +3,14 @@
 from __future__ import annotations
 
 import base64
+import http.client
+import io
 import sys
+import urllib.error
 import urllib.parse
+from email.message import Message
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -19,10 +24,14 @@ TEKNIUM, MARK, OTHER = {"id": 127238744}, {"id": 274530371}, {"id": 1}
 
 
 def _pr(number: int, files: list[dict], reviews: list[dict], changed_files: int | None = None,
-        into: str = "main", fork: bool | str = False, indexed: bool = True) -> dict:
+        into: str = "main", fork: bool | str = False, indexed: bool = True,
+        base_repo: str = "o/r") -> dict:
     """An open PR on head ``h``; a fork PR (``fork`` = its owner, or True) is invisible to the
-    commit lookup, as on GitHub."""
-    return {"number": number, "state": "open", "base": {"sha": "b", "ref": into},
+    commit lookup, as on GitHub. ``base_repo`` other than ``o/r`` is a PR filed in another repo
+    (e.g. a fork's own PR whose head is our branch): the commit lookup returns it, but
+    ``/repos/o/r/pulls/<n>`` does not know it."""
+    return {"number": number, "state": "open",
+            "base": {"sha": "b", "ref": into, "repo": {"full_name": base_repo}},
             "head": {"sha": "h", "ref": "topic", "repo": {"owner": {"login": (fork if isinstance(fork, str) else "fork") if fork else "o"}}},
             "changed_files": len(files) if changed_files is None else changed_files,
             "_files": files, "_reviews": reviews, "_fork": fork,
@@ -60,7 +69,9 @@ def _github(base: dict[str, str], head: dict[str, str], prs: list[dict], search_
         if route.startswith("/repos/o/r/compare/"):
             return 200, {"merge_base_commit": {"sha": "mb"}}
         parts = route.split("/")  # ['', 'repos', 'o', 'r', 'pulls', N, (files|reviews)]
-        pr = by_number[int(parts[5])]
+        pr = by_number.get(int(parts[5]))
+        if pr is None or pr["base"]["repo"]["full_name"] != "o/r":
+            return 404, None
         if len(parts) == 6:
             return 200, pr
         return 200, pr[f"_{parts[6]}"] if page_one else []
@@ -172,6 +183,11 @@ def test_the_head_needs_a_named_standing_approval_on_a_pr_into_main(monkeypatch)
     assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
     fetch, posted = _github(base, head, [approved, duplicate], search_status=403)
     assert _status(monkeypatch, fetch, posted, relayed=9) == "failure"
+    # A PR filed in ANOTHER repo whose head is this commit (a fork's own PR from our branch) comes
+    # back from the commit lookup; it is not judged, and the run still gives its verdict.
+    elsewhere = _pr(132, promotion, [], base_repo="someone/fork-of-r", indexed=False)
+    fetch, posted = _github(base, head, [approved, elsewhere])
+    assert _status(monkeypatch, fetch, posted, relayed=7) == "success"
 
 def test_reviewed_scan_findings_need_a_named_approval_when_added_changed_or_carried_to_a_new_pin():
     """The list lets a scanner finding through at a pin: adding it, editing it or bumping the pin under
@@ -199,3 +215,29 @@ def test_a_reviewed_entry_needs_approval_for_any_change_beyond_display_keys(chan
     reviewed = {"name": "p", "repo": "https://github.com/o/p", "sha": "a" * 40, "subdir": "plugins/p",
                 "reviewed_scan_findings": [{"pattern_id": "env_exfil_curl", "file": "SKILL.md", "lines": [4], "reason": "r"}]}
     assert (gate._grant(reviewed, {**reviewed, **change}) is not None) is gated
+
+
+@pytest.mark.parametrize("method,error", [
+    ("GET", http.client.RemoteDisconnected("Remote end closed connection without response")),
+    ("POST", urllib.error.HTTPError("url", 502, "Bad Gateway", Message(), None)),
+    ("GET", urllib.error.HTTPError("url", 503, "Service Unavailable", Message(), None)),
+])
+def test_verdict_replays_only_the_failed_request(monkeypatch, method, error):
+    class Response(io.BytesIO):
+        status = 201 if method == "POST" else 200
+
+    response = Response(b'{}')
+    opened = Mock(side_effect=[error, response])
+    monkeypatch.setattr(gate.urllib.request, "urlopen", opened)
+    monkeypatch.setattr(gate.time, "sleep", lambda _: None)
+    assert gate.github_fetch("test")(method, "/repos/o/r/statuses/sha", {}) == (response.status, {})
+    assert opened.call_count == 2
+    assert opened.call_args_list[0] == opened.call_args_list[1]
+
+
+def test_verdict_does_not_retry_a_permissions_error(monkeypatch):
+    opened = Mock(side_effect=urllib.error.HTTPError("url", 403, "Forbidden", Message(), None))
+    monkeypatch.setattr(gate.urllib.request, "urlopen", opened)
+    with pytest.raises(urllib.error.HTTPError, match="403"):
+        gate.github_fetch("test")("GET", "/repos/o/r", None)
+    opened.assert_called_once()

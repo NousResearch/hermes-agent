@@ -9,21 +9,15 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { X } from '@/lib/icons'
+import { $backendUpdateWait } from '@/store/backend-update-wait'
 import { $checkInReopenable, reopenCheckIn } from '@/store/check-in'
-import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $cronJobs } from '@/store/cron'
 import { $firstTimeSplashReopenable, reopenFirstTimeSplash } from '@/store/first-time-splash'
 import { $newVersionReady } from '@/store/new-version'
 import { createNotificationTray, type TrayItemSource } from '@/store/notification-tray'
 import { $renameSplashReopenable, reopenRenameSplash } from '@/store/rename-splash'
-import { $connection } from '@/store/session'
-import {
-  $backendUpdateApply,
-  $backendUpdateStatus,
-  $updateApply,
-  $updateStatus,
-  startActiveUpdate
-} from '@/store/updates'
+import { $updateSignal } from '@/store/update-signal'
+import { $backendUpdateApply, $updateOverlayOpen, openUpdateOverlayFor, startActiveUpdate } from '@/store/updates'
 import { $usageStatsOfferPlace, clearUsageStatsOffer, openUsageStatsDetails } from '@/store/usage-stats-offer'
 import { $signUpRequired, startSignUp } from '@/store/visitor-access'
 
@@ -112,27 +106,10 @@ export function TrayCard({ action, clear: ownClear, description, glyph, title, u
   )
 }
 
-/** An update for the target this window would install (the same choice as the palette's Update
- *  row), while it waits and nothing is installing it. Hermes Cloud updates its own agents. */
-const $pendingUpdate = computed(
-  [$connection, $cloudOwnsUpdates, $updateStatus, $backendUpdateStatus, $updateApply, $backendUpdateApply],
-  (connection, cloudOwns, client, backend, clientApply, backendApply) => {
-    const target = updateTargetFor(connection)
-    const status = target === 'backend' ? backend : client
-    const applying = (target === 'backend' ? backendApply : clientApply).applying
-
-    if (cloudOwns[target] || applying || !status?.supported || status.error) {
-      return null
-    }
-
-    if (!((status.behind ?? 0) > 0 || status.updateAvailable)) {
-      return null
-    }
-
-    // What the update installs: a newer target is news again. Checks run at most daily in the
-    // background (store/updates.ts), so a busy branch lights the bell no more often than that.
-    return { news: status.targetSha ?? status.latestTag ?? 'available', target }
-  }
+/** The waiting update (store/update-signal.ts), while nothing is installing it: the rail's update row
+ *  carries the install itself. */
+const $pendingUpdate = computed($updateSignal, signal =>
+  signal && signal.phase !== 'installing' ? { news: signal.news, target: signal.target } : null
 )
 
 function AppUpdateCard({ close, unseen }: TrayCardProps) {
@@ -150,6 +127,39 @@ function AppUpdateCard({ close, unseen }: TrayCardProps) {
       description={copy.description}
       glyph="zap"
       title={copy.title}
+      unseen={unseen}
+    />
+  )
+}
+
+const $backendUpdateWaitItem = computed(
+  [$backendUpdateApply, $backendUpdateWait, $updateOverlayOpen],
+  (apply, wait, overlayOpen) => {
+    if (!apply.applying || !wait.waitingForIdle || overlayOpen) {
+      return null
+    }
+
+    return { news: `waiting:${wait.activeWork.length}` }
+  }
+)
+
+function BackendUpdateWaitCard({ close, unseen }: TrayCardProps) {
+  const { t } = useI18n()
+  const wait = useStore($backendUpdateWait)
+  const count = wait.activeWork.length
+
+  return (
+    <TrayCard
+      action={{
+        label: t.updates.wait.pillHint(count),
+        run: () => {
+          close()
+          openUpdateOverlayFor('backend')
+        }
+      }}
+      description={t.updates.wait.pillTooltip(Math.max(1, count))}
+      glyph="clock"
+      title={t.updates.wait.waitingTitle}
       unseen={unseen}
     />
   )
@@ -336,6 +346,7 @@ export const TRAY_ITEMS: readonly TrayItemDefinition[] = [
   { id: 'sign-up', $state: $signUpItem, Card: SignUpCard },
   { id: 'routine-result', $state: $routineResultItem, Card: RoutineResultCard },
   { id: 'app-update', $state: $pendingUpdate, Card: AppUpdateCard },
+  { id: 'backend-update-wait', $state: $backendUpdateWaitItem, Card: BackendUpdateWaitCard },
   { id: 'usage-stats', $state: $usageStatsItem, Card: UsageStatsCard },
   {
     id: 'new-version',

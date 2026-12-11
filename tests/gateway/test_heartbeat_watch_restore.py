@@ -59,10 +59,22 @@ async def test_restore_retries_persisted_routes_in_their_own_profiles(tmp_path, 
             await restore_heartbeat_watches(runner)
         assert runner._heartbeat_watch == {}
         assert original()
-        # A poller inherited from work must still restore the default profile too.
+        # A poller inherited from work must still restore the default profile too, resolving
+        # only routes with an active heartbeat (not every paused/cleared/unrelated session).
+        resolved = []
+        real_source = runner._restored_source
+        monkeypatch.setattr(runner, '_restored_source', lambda e: (resolved.append(e.session_id), real_source(e))[1])
         with _profile_runtime_scope(named):
             await restore_heartbeat_watches(runner)
         expected = {e.session_key: (e.origin, e.session_id) for e in entries[:2]}
+        assert runner._heartbeat_watch == expected
+        assert sorted(resolved) == sorted(e.session_id for e in entries[:2])
+        # An unprovable store keeps the full sweep rather than filtering on a partial view.
+        resolved.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr('gateway.run_idle_gates._profile_session_db_probe', lambda _home: None)
+            await restore_heartbeat_watches(runner)
+        assert sorted(resolved) == sorted(e.session_id for e in entries)
         assert runner._heartbeat_watch == expected
         with monkeypatch.context() as patch:
             patch.setattr('hermes_cli.heartbeat.load_heartbeat', lambda sid: None)
@@ -139,10 +151,17 @@ async def test_restore_skips_session_sweep_when_no_heartbeats_exist(tmp_path, mo
         dbs[str(home)].state_meta.set('heartbeat:root', HeartbeatState(
             prompt='p', interval_seconds=60, status='cleared').to_json())
 
+        # A malformed row cannot prove emptiness either.
+        dbs[str(named)].state_meta.set('heartbeat:broken', '{')
+        await restore_heartbeat_watches(runner)
+        assert sweeps == [1, 1, 1]
+        dbs[str(named)].state_meta.set('heartbeat:broken', HeartbeatState(
+            prompt='p', interval_seconds=60, status='cleared').to_json())
+
         # Fail OPEN: a store the probe cannot open must not suppress the sweep.
         monkeypatch.setattr('gateway.run_idle_gates._profile_session_db_probe', lambda _home: None)
         await restore_heartbeat_watches(runner)
-        assert sweeps == [1, 1, 1]
+        assert sweeps == [1, 1, 1, 1]
     finally:
         store.close_all_db_handles()
         for db in dbs.values():

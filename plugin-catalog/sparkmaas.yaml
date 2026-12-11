@@ -1,0 +1,18 @@
+name: sparkmaas
+repo: https://github.com/bltang66/hermes-sparkmaas
+sha: 0762d612d6e8600de56142fa10193db00ed5328c
+title: "SparkMaaS"
+description: "iFlytek Spark X2.6 and X2.6-4B via MaaS Chat Completions, with thinking controls and explicit auxiliary output budgets. Disclosure: prompts, conversation history, tool schemas and results, and the API key for authentication go to maas-api.cn-huabei-1.xf-yun.com. Requests may consume MaaS quota. No added tools, telemetry, background processes, credential-file access or self-updater."
+maintainer: bltang66
+tier: community
+category: models
+requires_hermes: ">=1.0.0"
+docs_url: https://github.com/bltang66/hermes-sparkmaas#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - SPARKMAAS_API_KEY

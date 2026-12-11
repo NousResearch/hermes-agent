@@ -22,7 +22,6 @@ import {
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ColorSwatches } from '@/components/ui/color-swatches'
-import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import { CopyButton } from '@/components/ui/copy-button'
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
@@ -33,6 +32,7 @@ import { ArchiveOff } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { PROFILE_SWATCHES } from '@/lib/profile-color'
 import { exportSession } from '@/lib/session-export'
+import { confirm } from '@/store/confirm'
 import { activeGateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
 import {
@@ -53,6 +53,7 @@ import {
   portalSessionRowFor,
   restorePortalSessionMembershipSynced
 } from '@/store/portal-projects-sync'
+import { normalizeProfileKey } from '@/store/profile'
 import {
   $projectTree,
   applyRenamedSessionTitle,
@@ -75,7 +76,7 @@ import {
 } from '@/store/session'
 import { $sessionColorOverrides, setSessionColorOverride } from '@/store/session-color'
 import { ambientRequestFor } from '@/store/session-gone-latch'
-import type { SessionOwnerRoute } from '@/store/session-request-router'
+import { type SessionOwnerRoute, sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionStates, $sessionTiles, closeAllOpenSessionTiles, requestForOwnedSession } from '@/store/session-states'
 import { ackStoredSessionId } from '@/store/session-unread'
 import { $sessionListSpansProfiles } from '@/store/shell-policy'
@@ -145,24 +146,30 @@ export async function renameSessionPreferringRpc(
   // slice, not recents — a recents-only lookup misses them and the rename
   // falls through to the active gateway profile instead of the owning bot
   // profile (#126732). Resolve across every sidebar slice.
-  const resolvedProfile =
-    (profile ?? '').trim() ||
-    ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, storedSessionId))?.profile ||
-    undefined
+  const requestedProfile = (profile ?? '').trim()
+  const matchedRow = ownerLookupSessionRows().find(
+    s =>
+      sessionMatchesStoredId(s, storedSessionId) &&
+      (!requestedProfile || (s.profile || 'default') === requestedProfile)
+  )
+  const resolvedProfile = requestedProfile || matchedRow?.profile || undefined
+  const resolvedOwner = ownerRoute ?? (matchedRow ? sessionOwnerRouteFromRow(matchedRow) : undefined)
 
   const scope = $apiRequestScope.get()
-  const ambientOwner = matchesAmbientSessionOwner(ownerRoute, scope.profile)
+  const ambientOwner = matchesAmbientSessionOwner(resolvedOwner, scope.profile, resolvedProfile)
 
   const runtimeId = ambientOwner
     ? resolveRuntimeIdForStored(storedSessionId)
-    : $sessionTiles
-        .get()
-        .find(
-          tile =>
-            tile.storedSessionId === storedSessionId &&
-            tile.ownerRoute?.connectionId === ownerRoute?.connectionId &&
-            tile.ownerRoute?.profile === ownerRoute?.profile
-        )?.runtimeId
+    : resolvedOwner
+      ? $sessionTiles
+          .get()
+          .find(
+            tile =>
+              tile.storedSessionId === storedSessionId &&
+              tile.ownerRoute?.connectionId === resolvedOwner.connectionId &&
+              tile.ownerRoute?.profile === resolvedOwner.profile
+          )?.runtimeId
+      : undefined
 
   const gateway = activeGateway()
 
@@ -187,8 +194,8 @@ export async function renameSessionPreferringRpc(
     }
   }
 
-  return ownerRoute
-    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, ownerRoute)
+  return resolvedOwner
+    ? mutateSessionHttp(storedSessionId, 'PATCH', { title }, resolvedOwner)
     : renameSession(storedSessionId, title, resolvedProfile)
 }
 
@@ -227,6 +234,9 @@ interface SessionActions {
   /** The MAIN tab's escape hatch: hide the zone's tab bar (it sticky-shows
    *  once a tab is ever gained; this is the explicit off switch). */
   onHideTabBar?: () => void
+  /** Extra domain rows (a bot-mode agent chat tab's Hide/Show agent name) that
+   *  ride along with the session verbs. Renders nothing when absent. */
+  extraItems?: (kit: MenuKit) => React.ReactNode
 }
 
 // The color picker inside the session menu's Appearance submenu. Its own
@@ -333,6 +343,7 @@ function PortalMoveToProjectItems({
   const optimistic = optimisticMap[portalOptimisticKey(owner, sessionId)]
   const sessionProbe = {
     cwd: session?.cwd,
+    git_repo_root: session?.git_repo_root,
     id: sessionId,
     ...(session && Object.hasOwn(session, 'project_id') ? { project_id: session.project_id } : {})
   }
@@ -448,11 +459,20 @@ function PortalMoveToProjectItems({
     </>
   )
 }
-function matchesAmbientSessionOwner(ownerRoute: SessionOwnerRoute | undefined, profile: string | null): boolean {
-  return (
-    !ownerRoute ||
-    (ownerRoute.connectionId === ambientOwnerConnectionId() && ownerRoute.profile === (profile || 'default'))
-  )
+/** Whether a row is the ambient owner. An untagged row rides the ambient CONNECTION, but only
+ *  when its own profile names the ambient profile: a search-only hit served by another profile is
+ *  a different backend profile, never this window's owner — treating it as ambient let Rename
+ *  resolve a same-id runtime from the active profile's tile and retitle the wrong chat (HADESK-608). */
+function matchesAmbientSessionOwner(
+  ownerRoute: SessionOwnerRoute | undefined,
+  profile: string | null,
+  rowProfile?: string | null
+): boolean {
+  if (ownerRoute) {
+    return ownerRoute.connectionId === ambientOwnerConnectionId() && ownerRoute.profile === (profile || 'default')
+  }
+
+  return !rowProfile || normalizeProfileKey(rowProfile) === normalizeProfileKey(profile)
 }
 
 /** The redesign's list spans every profile and machine, so a row's terminal and project moves are
@@ -464,13 +484,42 @@ function sessionActionScope(
   ambientOnly: boolean,
   scopeProfile: string | null
 ) {
-  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scopeProfile)
+  const ambient = !ambientOnly || matchesAmbientSessionOwner(ownerRoute, scopeProfile, profile)
 
   return {
     profile: ownerRoute ?? profile,
     ambient,
     canOpenTerminal: canOpenSessionInTerminal() && ambient,
     workspace: ownerRoute ? { workspaceMode: 'sessions' as const, ownerRoute } : undefined
+  }
+}
+
+/** The row menu always leads with this item; when the session is already a tab it stays in place,
+ *  disabled with the "Already open" hint so the rest of the menu never shifts. */
+function openInNewTabMenuItem({
+  alreadyOpen,
+  alreadyTabbed,
+  hint,
+  label,
+  onOpen,
+  sessionId
+}: {
+  alreadyOpen: string
+  alreadyTabbed: boolean
+  hint: string
+  label: string
+  onOpen: () => void
+  sessionId: string | null
+}): ActionItemSpec {
+  return {
+    ...(alreadyTabbed ? { ariaLabel: alreadyOpen, hint } : {}),
+    disabled: !sessionId || alreadyTabbed,
+    icon: 'browser',
+    label,
+    onSelect: () => {
+      triggerHaptic('selection')
+      onOpen()
+    }
   }
 }
 
@@ -489,6 +538,7 @@ function useSessionActions({
   onDelete,
   onClose,
   onHideTabBar,
+  extraItems,
   renameable = true,
   surface = 'row',
   tabPaneId
@@ -509,7 +559,6 @@ function useSessionActions({
   // action leaves the restore alone (it's the correct behavior for them). Mirrors
   // the project menu's appearance-popover guard.
   const suppressCloseFocusRef = useRef(false)
-  const [deleteOpen, setDeleteOpen] = useState(false)
   const tiles = useStore($sessionTiles)
   const selectedStoredSessionId = useStore($selectedStoredSessionId)
   const isRemote = useStore($connection)?.mode === 'remote'
@@ -518,27 +567,29 @@ function useSessionActions({
   const isUnread = useStore($unreadFinishedSessionIds).includes(sessionId)
 
   // Already showing as a tab somewhere (a tile, or loaded in main — main IS
-  // a tab): offering "Open in new tab" again is noise.
+  // a tab). The item stays in the row menu for a stable order, disabled with
+  // an "Already open" hint instead of vanishing.
   const alreadyTabbed = sessionId === selectedStoredSessionId || tiles.some(tile => tile.storedSessionId === sessionId)
 
   const spec = (partial: Omit<ActionItemSpec, 'onSelect'> & { onSelect: () => void }): ActionItemSpec => partial
 
-  // OPEN — where else this session can go. A tab surface IS a tab already,
-  // so it only offers the window hop (and its own Close, below).
+  // OPEN — where else this session can go. A row always leads with "Open in
+  // new tab"; when the session is already a tab it stays first but disabled,
+  // so the menu's order never shifts. A tab surface IS a tab already, so it
+  // only offers the window hop (and its own Close, below).
   const openItems: ActionItemSpec[] = [
-    ...(surface === 'row' && !alreadyTabbed
+    ...(surface === 'row'
       ? [
-          spec({
-            disabled: !sessionId,
-            icon: 'browser',
+          openInNewTabMenuItem({
+            alreadyOpen: r.openInNewTabAlreadyOpen,
+            alreadyTabbed,
+            hint: r.alreadyOpen,
             label: r.openInNewTab,
-            onSelect: () => {
-              triggerHaptic('selection')
-              // Stack into the MAIN zone as a tab (center dock; the strip
-              // sticky-shows on gain) — the door to the tab bar. Focuses first
-              // if the session is already on screen.
-              openSession(sessionId, () => undefined, 'tab', actionScope.workspace)
-            }
+            // Stack into the MAIN zone as a tab (center dock; the strip
+            // sticky-shows on gain) — the door to the tab bar. Focuses first
+            // if the session is already on screen.
+            onOpen: () => openSession(sessionId, () => undefined, 'tab', actionScope.workspace),
+            sessionId
           })
         ]
       : []),
@@ -765,7 +816,18 @@ function useSessionActions({
         // through this menu (sidebar rows, tab menus, the chat header) gets the
         // guard for free.
         if (onDelete) {
-          setDeleteOpen(true)
+          // The question lives in the shell-level confirm() host, not this
+          // menu: the sidebar unmounts at the narrow breakpoint, and a dialog
+          // owned here would vanish mid-resize. The host keeps it open.
+          void confirm({
+            busyLabel: r.deleting,
+            confirmLabel: t.common.delete,
+            description: r.deleteDesc(title),
+            destructive: true,
+            doneLabel: r.deleted,
+            onConfirm: async () => onDelete(),
+            title: r.deleteTitle
+          })
         }
       },
       variant: 'destructive'
@@ -823,6 +885,7 @@ function useSessionActions({
           {tabItems.map(item => renderActionItem(kit, item))}
         </>
       )}
+      {extraItems?.(kit)}
       <kit.Separator />
       {dangerItems.map(item => renderActionItem(kit, item))}
       {onHideTabBar && (
@@ -862,71 +925,30 @@ function useSessionActions({
     }
   }
 
-  const deleteDialog = (
-    <DeleteSessionDialog
-      onConfirm={() => {
-        onDelete?.()
-      }}
-      onOpenChange={setDeleteOpen}
-      open={deleteOpen}
-      sessionTitle={title}
-    />
-  )
-
-  return { deleteDialog, onCloseAutoFocus, renameDialog, renderItems }
-}
-
-interface DeleteSessionDialogProps {
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onConfirm: () => void
-  sessionTitle: string
-}
-
-// Thin wrapper over ConfirmDialog — the single choke point for every session
-// delete entry point (sidebar rows, tab menus, the chat header). Deleting a
-// session is irreversible and the desktop used to fire it instantly on click
-// (#61470); this mirrors the CLI's y/N guard. onConfirm is the fire-and-forget
-// delete call; ConfirmDialog owns the busy/done beat and Enter-to-confirm.
-function DeleteSessionDialog({ open, onOpenChange, onConfirm, sessionTitle }: DeleteSessionDialogProps) {
-  const { t } = useI18n()
-  const r = t.sidebar.row
-
-  return (
-    <ConfirmDialog
-      busyLabel={r.deleting}
-      confirmLabel={t.common.delete}
-      description={r.deleteDesc(sessionTitle)}
-      destructive
-      doneLabel={r.deleted}
-      onClose={() => onOpenChange(false)}
-      onConfirm={onConfirm}
-      open={open}
-      title={r.deleteTitle}
-    />
-  )
+  return { onCloseAutoFocus, renameDialog, renderItems }
 }
 
 interface SessionActionsMenuProps
   extends
     SessionActions,
-    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'sideOffset'> {
+    Pick<React.ComponentProps<typeof ActionsMenu>, 'align' | 'onOpenChange' | 'open' | 'side' | 'sideOffset'> {
   children: React.ReactNode
 }
 
 /** The redesign's longer rows ("Move to project") keep one line: the menu grows past 160px. */
-const SESSION_MENU_WIDTH = { classic: 'w-40', portal: 'w-max min-w-40' } as const
+const SESSION_MENU_WIDTH = { classic: 'w-max min-w-40', portal: 'w-max min-w-40' } as const
 
 export function SessionActionsMenu({
   children,
   align = 'end',
   onOpenChange,
   open,
+  side,
   sideOffset = 6,
   ...actions
 }: SessionActionsMenuProps) {
   const { t } = useI18n()
-  const { deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -939,12 +961,12 @@ export function SessionActionsMenu({
         onCloseAutoFocus={onCloseAutoFocus}
         onOpenChange={onOpenChange}
         open={open}
+        side={side}
         sideOffset={sideOffset}
       >
         {children}
       </ActionsMenu>
       {renameDialog}
-      {deleteDialog}
     </>
   )
 }
@@ -955,7 +977,7 @@ interface SessionContextMenuProps extends SessionActions {
 
 export function SessionContextMenu({ children, ...actions }: SessionContextMenuProps) {
   const { t } = useI18n()
-  const { deleteDialog, onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
+  const { onCloseAutoFocus, renameDialog, renderItems } = useSessionActions(actions)
   const menuWidth = SESSION_MENU_WIDTH[usePortalShell() ? 'portal' : 'classic']
 
   return (
@@ -969,7 +991,6 @@ export function SessionContextMenu({ children, ...actions }: SessionContextMenuP
         {children}
       </ActionsContextMenu>
       {renameDialog}
-      {deleteDialog}
     </>
   )
 }

@@ -41,6 +41,9 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // The inline resend offer and its payload: a refresh that learns or loses it
+  // changes whether the notice is actionable.
+  'failedTurnRetry',
   'hidden',
   'branchGroupId',
   'interim',

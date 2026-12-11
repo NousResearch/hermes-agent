@@ -8,12 +8,14 @@ import { recordFreePlanLimitShown, recordFreePlanPlansClick } from '@/lib/free-p
 import { pageStorage } from '@/test/page-storage'
 
 import {
+  appearanceModeState,
   bindDesktopMetrics,
   captureDesktopMetricsGate,
   closeOnboardingStep,
   completeFlow,
   configPatchKeys,
   DESKTOP_METRICS_STATE_KEY,
+  interfaceModeState,
   noteAreaClosed,
   noteBackendDrop,
   noteBackendExited,
@@ -204,6 +206,61 @@ describe('feature use', () => {
     expect(routeArea('/42f1c0de')).toBeNull()
     expect(routeArea('/settings')).toBeNull()
     expect(routeArea('/my-plugin', ['/my-plugin'])).toBe('extension_page')
+  })
+})
+
+describe('appearance and interface mode footprints', () => {
+  it('buckets the color mode and the shell mode onto closed daily areas', () => {
+    expect(appearanceModeState('system')).toBe('appearance_mode_auto')
+    expect(appearanceModeState('light')).toBe('appearance_mode_light')
+    expect(appearanceModeState('dark')).toBe('appearance_mode_dark')
+    expect(interfaceModeState('simple')).toBe('interface_mode_simple')
+    expect(interfaceModeState('advanced')).toBe('interface_mode_advanced')
+  })
+
+  it('reports each active state once per UTC day, however often the window samples it', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+    bindDesktopMetrics(request)
+
+    for (let index = 0; index < 20; index += 1) {
+      recordFeatureUse(appearanceModeState('dark'))
+      recordFeatureUse('appearance_art_custom')
+      recordFeatureUse(interfaceModeState('simple'))
+    }
+    await flush()
+
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use').map(([, p]) => p.area)).toEqual([
+      'appearance_mode_dark',
+      'appearance_art_custom',
+      'interface_mode_simple'
+    ])
+
+    vi.setSystemTime(DAY2)
+    recordFeatureUse(appearanceModeState('dark'))
+    recordFeatureUse('appearance_art_custom')
+    recordFeatureUse(interfaceModeState('simple'))
+    await flush()
+
+    expect(calls.filter(([method]) => method === 'shared_metrics.desktop_feature_use')).toHaveLength(6)
+  })
+
+  it('reports nothing while the profile has not opted in', async () => {
+    const { calls, request } = requester()
+
+    await setMetricsGate(captureDesktopMetricsGate, 'off')
+    bindDesktopMetrics(request)
+
+    for (let index = 0; index < 20; index += 1) {
+      recordFeatureUse(appearanceModeState('light'))
+      recordFeatureUse('appearance_art_none')
+      recordFeatureUse(interfaceModeState('advanced'))
+    }
+    await flush()
+
+    expect(calls).toEqual([])
+    expect(stored()).toBeNull()
   })
 })
 

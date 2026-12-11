@@ -4,6 +4,8 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   members: string
   roomStopped: string
   roomDisbanded: string
+  memberAdded: string
+  memberRemoved: string
   authorityLost: string
   workLimitReached: string
   turnFailed: string
@@ -157,6 +159,9 @@ export interface CanonicalGroupMessages extends GroupReasonMessages {
   peerJoinConnect: string
   peerStartWithout: string
   peerStartWithoutConfirm: string
+  deleteGroupChat: string
+  moreActions: string
+  noPurpose: string
 }
 
 export const CANONICAL_GROUP_LOCALES = {
@@ -164,6 +169,8 @@ export const CANONICAL_GROUP_LOCALES = {
     ...GROUP_REASON_LOCALES["en"],
     roomStopped: 'Stop requested',
     roomDisbanded: 'Group disbanded',
+    memberAdded: '{name} was added to the group chat',
+    memberRemoved: '{name} was removed from the group chat',
     authorityLost: 'Group ownership changed',
     workLimitReached: 'Group work limit reached',
     turnFailed: 'Turn failed',
@@ -316,12 +323,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: 'We couldn’t reconnect {name}. Check that Hermes is running on its computer, then try again.',
     peerJoinConnect: '{name} hasn’t joined: connect to the computer it runs on, then choose Retry.',
     peerStartWithout: 'Start new group chat without {name}',
-    peerStartWithoutConfirm: 'A new group chat starts with the other bots. The original ends only after they all join and every original member confirms Stop and access revocation. If either step fails, both group chats stay. Earlier messages aren’t copied. Using this action again after creation makes another group chat.'
+    peerStartWithoutConfirm: 'A new group chat starts with the other bots. The original ends only after they all join and every original member confirms Stop and access revocation. If either step fails, both group chats stay. Earlier messages aren’t copied. Using this action again after creation makes another group chat.',
+    deleteGroupChat: 'Delete group chat…',
+    moreActions: 'More actions',
+    noPurpose: 'Add a purpose or shared notes'
   },
   ja: {
     ...GROUP_REASON_LOCALES["ja"],
     roomStopped: '停止を要求しました',
     roomDisbanded: 'グループが解散しました',
+    memberAdded: '{name} がグループチャットに追加されました',
+    memberRemoved: '{name} がグループチャットから外されました',
     authorityLost: 'グループの管理元が変更されました',
     workLimitReached: 'グループの作業上限に達しました',
     turnFailed: 'ターンに失敗しました',
@@ -474,12 +486,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: '{name} に再接続できませんでした。そのコンピューターで Hermes が起動していることを確認してから、もう一度お試しください。',
     peerJoinConnect: '{name} はまだ参加していません。それが動いているコンピューターに接続してから、「再試行」を選んでください。',
     peerStartWithout: '{name} を除いて新しいグループチャットを始める',
-    peerStartWithoutConfirm: 'ほかのボットで新しいグループチャットを作成します。全員が参加し、元の全メンバーの停止とアクセス取り消しが確認されてから、元のチャットを終了します。どちらかが失敗した場合は両方を保持します。以前のメッセージはコピーされません。 作成後にこの操作をもう一度行うと、別のグループチャットが作成されます。'
+    peerStartWithoutConfirm: 'ほかのボットで新しいグループチャットを作成します。全員が参加し、元の全メンバーの停止とアクセス取り消しが確認されてから、元のチャットを終了します。どちらかが失敗した場合は両方を保持します。以前のメッセージはコピーされません。 作成後にこの操作をもう一度行うと、別のグループチャットが作成されます。',
+    deleteGroupChat: 'グループチャットを削除…',
+    moreActions: 'その他の操作',
+    noPurpose: '目的や共有メモを追加'
   },
   zh: {
     ...GROUP_REASON_LOCALES["zh"],
     roomStopped: '已请求停止',
     roomDisbanded: '群组已解散',
+    memberAdded: '{name} 已被添加到群聊',
+    memberRemoved: '{name} 已从群聊中移除',
     authorityLost: '群组管理端已更改',
     workLimitReached: '已达到群组工作上限',
     turnFailed: '回合失败',
@@ -632,12 +649,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: '未能重新连接 {name}。请确认 Hermes 正在其电脑上运行，然后重试。',
     peerJoinConnect: '{name} 尚未加入：请连接到它所在的电脑，然后选择“重试”。',
     peerStartWithout: '不含 {name} 开始新群聊',
-    peerStartWithoutConfirm: '将用其他机器人创建新群聊。只有它们全部加入，且原群聊所有成员确认停止并撤销访问权限后，原群聊才会结束。任一步骤失败都会保留两个群聊。之前的消息不会复制。 创建后再次使用此操作会创建另一个群聊。'
+    peerStartWithoutConfirm: '将用其他机器人创建新群聊。只有它们全部加入，且原群聊所有成员确认停止并撤销访问权限后，原群聊才会结束。任一步骤失败都会保留两个群聊。之前的消息不会复制。 创建后再次使用此操作会创建另一个群聊。',
+    deleteGroupChat: '删除群聊…',
+    moreActions: '更多操作',
+    noPurpose: '添加目的或共享备注'
   },
   'zh-hant': {
     ...GROUP_REASON_LOCALES["zh-hant"],
     roomStopped: '已要求停止',
     roomDisbanded: '群組已解散',
+    memberAdded: '{name} 已加入群組聊天',
+    memberRemoved: '{name} 已從群組聊天移除',
     authorityLost: '群組管理端已變更',
     workLimitReached: '已達到群組工作上限',
     turnFailed: '回合失敗',
@@ -790,12 +812,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: '未能重新連線至 {name}。請確認 Hermes 正在其電腦上執行，然後再試一次。',
     peerJoinConnect: '{name} 尚未加入：請連線到它所在的電腦，然後選擇「重試」。',
     peerStartWithout: '不含 {name} 開始新群組聊天',
-    peerStartWithoutConfirm: '將用其他機器人建立新的群組聊天。只有它們全部加入，且原有群組聊天的所有成員確認停止並撤銷存取權後，原有聊天才會結束。任一步驟失敗都會保留兩個群組聊天。先前的訊息不會複製。 建立後再次使用此操作會建立另一個群組聊天。'
+    peerStartWithoutConfirm: '將用其他機器人建立新的群組聊天。只有它們全部加入，且原有群組聊天的所有成員確認停止並撤銷存取權後，原有聊天才會結束。任一步驟失敗都會保留兩個群組聊天。先前的訊息不會複製。 建立後再次使用此操作會建立另一個群組聊天。',
+    deleteGroupChat: '刪除群組聊天…',
+    moreActions: '更多操作',
+    noPurpose: '新增目的或共用備註'
   },
   ar: {
     ...GROUP_REASON_LOCALES["ar"],
     roomStopped: 'طُلب الإيقاف',
     roomDisbanded: 'حُلّت المجموعة',
+    memberAdded: 'تمت إضافة {name} إلى محادثة المجموعة',
+    memberRemoved: 'تمت إزالة {name} من محادثة المجموعة',
     authorityLost: 'تغيّر مالك المجموعة',
     workLimitReached: 'بلغت المجموعة حد العمل',
     turnFailed: 'فشلت الجولة',
@@ -948,12 +975,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: 'تعذّر إعادة الاتصال بـ {name}. تأكد من تشغيل Hermes على جهازه، ثم حاول مجددًا.',
     peerJoinConnect: 'لم ينضم {name} بعد: اتصل بالجهاز الذي يعمل عليه، ثم اختر إعادة المحاولة.',
     peerStartWithout: 'بدء محادثة مجموعة جديدة بدون {name}',
-    peerStartWithoutConfirm: 'تبدأ دردشة جماعية جديدة بالبوتات الأخرى. لا تنتهي الأصلية إلا بعد انضمامها جميعًا وتأكيد إيقاف كل عضو أصلي وإلغاء وصوله. إذا فشلت أي خطوة، تبقى الدردشتان. لن تُنسخ الرسائل السابقة. استخدام هذا الإجراء مجددًا بعد الإنشاء ينشئ دردشة جماعية أخرى.'
+    peerStartWithoutConfirm: 'تبدأ دردشة جماعية جديدة بالبوتات الأخرى. لا تنتهي الأصلية إلا بعد انضمامها جميعًا وتأكيد إيقاف كل عضو أصلي وإلغاء وصوله. إذا فشلت أي خطوة، تبقى الدردشتان. لن تُنسخ الرسائل السابقة. استخدام هذا الإجراء مجددًا بعد الإنشاء ينشئ دردشة جماعية أخرى.',
+    deleteGroupChat: 'حذف محادثة المجموعة…',
+    moreActions: 'المزيد من الإجراءات',
+    noPurpose: 'أضف هدفًا أو ملاحظات مشتركة'
   },
   ru: {
     ...GROUP_REASON_LOCALES["ru"],
     roomStopped: 'Остановка запрошена',
     roomDisbanded: 'Группа распущена',
+    memberAdded: 'В групповой чат добавлен участник {name}',
+    memberRemoved: 'Участник {name} удалён из группового чата',
     authorityLost: 'Владелец группы изменился',
     workLimitReached: 'Достигнут лимит работы группы',
     turnFailed: 'Ход завершился ошибкой',
@@ -1109,12 +1141,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: 'Не удалось восстановить подключение к {name}. Убедитесь, что на его компьютере работает Hermes, и попробуйте снова.',
     peerJoinConnect: '{name} ещё не присоединился: подключитесь к компьютеру, на котором он работает, и выберите «Повторить».',
     peerStartWithout: 'Начать новый групповой чат без {name}',
-    peerStartWithoutConfirm: 'Создаётся новый групповой чат с остальными ботами. Исходный завершится только после их присоединения и подтверждения остановки и отзыва доступа каждого исходного участника. При сбое любого шага оба чата сохраняются. Прежние сообщения не копируются. Повторное действие после создания создаст ещё один групповой чат.'
+    peerStartWithoutConfirm: 'Создаётся новый групповой чат с остальными ботами. Исходный завершится только после их присоединения и подтверждения остановки и отзыва доступа каждого исходного участника. При сбое любого шага оба чата сохраняются. Прежние сообщения не копируются. Повторное действие после создания создаст ещё один групповой чат.',
+    deleteGroupChat: 'Удалить групповой чат…',
+    moreActions: 'Другие действия',
+    noPurpose: 'Добавить цель или общие заметки'
   },
   fr: {
     ...GROUP_REASON_LOCALES["fr"],
     roomStopped: 'Arrêt demandé',
     roomDisbanded: 'Groupe dissous',
+    memberAdded: '{name} a été ajouté à la discussion de groupe',
+    memberRemoved: '{name} a été retiré de la discussion de groupe',
     authorityLost: 'Gestionnaire du groupe modifié',
     workLimitReached: 'Limite de travail du groupe atteinte',
     turnFailed: 'Tour échoué',
@@ -1269,12 +1306,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: 'Impossible de reconnecter {name}. Vérifiez que Hermes fonctionne sur son ordinateur, puis réessayez.',
     peerJoinConnect: '{name} n’a pas encore rejoint la discussion de groupe : connectez-vous à l’ordinateur où il fonctionne, puis choisissez Réessayer.',
     peerStartWithout: 'Démarrer une nouvelle discussion de groupe sans {name}',
-    peerStartWithoutConfirm: 'Une nouvelle discussion de groupe est créée avec les autres bots. L’originale ne se termine qu’après leur arrivée et la confirmation de l’arrêt et de la révocation des accès de chaque membre d’origine. Si une étape échoue, les deux discussions sont conservées. Les messages précédents ne sont pas copiés. Réutiliser cette action après la création crée une autre discussion de groupe.'
+    peerStartWithoutConfirm: 'Une nouvelle discussion de groupe est créée avec les autres bots. L’originale ne se termine qu’après leur arrivée et la confirmation de l’arrêt et de la révocation des accès de chaque membre d’origine. Si une étape échoue, les deux discussions sont conservées. Les messages précédents ne sont pas copiés. Réutiliser cette action après la création crée une autre discussion de groupe.',
+    deleteGroupChat: 'Supprimer la discussion de groupe…',
+    moreActions: 'Plus d’actions',
+    noPurpose: 'Ajouter un objectif ou des notes partagées'
   },
   de: {
     ...GROUP_REASON_LOCALES["de"],
     roomStopped: 'Stopp angefordert',
     roomDisbanded: 'Gruppe aufgelöst',
+    memberAdded: '{name} wurde zum Gruppenchat hinzugefügt',
+    memberRemoved: '{name} wurde aus dem Gruppenchat entfernt',
     authorityLost: 'Gruppenverwaltung gewechselt',
     workLimitReached: 'Arbeitslimit der Gruppe erreicht',
     turnFailed: 'Zug fehlgeschlagen',
@@ -1430,12 +1472,17 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: 'Die Verbindung zu {name} konnte nicht wiederhergestellt werden. Prüfen Sie, ob Hermes auf seinem Computer läuft, und versuchen Sie es erneut.',
     peerJoinConnect: '{name} ist noch nicht beigetreten: Verbinden Sie sich mit dem Computer, auf dem er läuft, und wählen Sie dann Erneut versuchen.',
     peerStartWithout: 'Neuen Gruppenchat ohne {name} starten',
-    peerStartWithoutConfirm: 'Ein neuer Gruppenchat wird mit den anderen Bots erstellt. Der ursprüngliche endet erst, wenn alle beigetreten sind und Stopp und Zugriffsentzug aller ursprünglichen Mitglieder bestätigt wurden. Schlägt ein Schritt fehl, bleiben beide Gruppenchats erhalten. Frühere Nachrichten werden nicht kopiert. Nach der Erstellung legt diese Aktion beim nächsten Mal einen weiteren Gruppenchat an.'
+    peerStartWithoutConfirm: 'Ein neuer Gruppenchat wird mit den anderen Bots erstellt. Der ursprüngliche endet erst, wenn alle beigetreten sind und Stopp und Zugriffsentzug aller ursprünglichen Mitglieder bestätigt wurden. Schlägt ein Schritt fehl, bleiben beide Gruppenchats erhalten. Frühere Nachrichten werden nicht kopiert. Nach der Erstellung legt diese Aktion beim nächsten Mal einen weiteren Gruppenchat an.',
+    deleteGroupChat: 'Gruppenchat löschen…',
+    moreActions: 'Weitere Aktionen',
+    noPurpose: 'Zweck oder gemeinsame Notizen hinzufügen'
   },
   es: {
     ...GROUP_REASON_LOCALES["es"],
     roomStopped: 'Parada solicitada',
     roomDisbanded: 'Grupo disuelto',
+    memberAdded: 'Se añadió a {name} al chat de grupo',
+    memberRemoved: 'Se quitó a {name} del chat de grupo',
     authorityLost: 'Propietario del grupo cambiado',
     workLimitReached: 'Límite de trabajo del grupo alcanzado',
     turnFailed: 'Turno fallido',
@@ -1590,6 +1637,9 @@ export const CANONICAL_GROUP_LOCALES = {
     peerRetryFailed: 'No se pudo reconectar a {name}. Comprueba que Hermes se esté ejecutando en su equipo y vuelve a intentarlo.',
     peerJoinConnect: '{name} aún no se ha unido: conéctate al equipo donde funciona y elige Reintentar.',
     peerStartWithout: 'Iniciar nuevo chat de grupo sin {name}',
-    peerStartWithoutConfirm: 'Se crea un nuevo chat de grupo con los demás bots. El original solo termina cuando todos se unen y cada miembro original confirma la detención y la revocación de acceso. Si falla algún paso, se conservan ambos chats. Los mensajes anteriores no se copian. Usar esta acción de nuevo tras la creación genera otro chat de grupo.'
+    peerStartWithoutConfirm: 'Se crea un nuevo chat de grupo con los demás bots. El original solo termina cuando todos se unen y cada miembro original confirma la detención y la revocación de acceso. Si falla algún paso, se conservan ambos chats. Los mensajes anteriores no se copian. Usar esta acción de nuevo tras la creación genera otro chat de grupo.',
+    deleteGroupChat: 'Eliminar chat de grupo…',
+    moreActions: 'Más acciones',
+    noPurpose: 'Añadir un propósito o notas compartidas'
   }
 } satisfies Record<string, CanonicalGroupMessages>

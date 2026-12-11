@@ -524,6 +524,13 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         # under the interpreter the target admits (``startup_syntax_error``, review N15).
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
+        # Shared atomic pre-commit cancel gate: abort untouched if Cancel won while downloading/staging.
+        if refused := _commit.claim_commit_gate_or_refuse():
+            _discard_staged(staged)
+            _drop_journal_if_clean(root, entries)
+            print(f"✗ {refused}.")
+            _record_stop("commit_point_refused")
+            _m().sys.exit(1)
         # The commit point: tail + fleet restart owed before the first live rename.
         _commit.arm_commit_obligations(root, target_sha or "")
         for entry in journal_entries:

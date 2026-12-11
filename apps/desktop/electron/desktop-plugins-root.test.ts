@@ -5,6 +5,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
+  adoptDesktopHalf,
   materializeDesktopHalf,
   migrateProfileScopedDesktopPlugins,
   PACKAGE_MARKER,
@@ -393,6 +394,81 @@ describe('reconcileUnifiedDesktopHalves', () => {
     expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
   })
 
+  it('stamps the package version, and keeps the copy the user picked from another agent on later passes', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 1.0.0\n')
+    write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v1')
+    write(path.join(home, 'profiles', 'work', 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: "2.0.0"\n')
+    write(path.join(home, 'profiles', 'work', 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v2')
+    const marker = () => JSON.parse(fs.readFileSync(path.join(appRoot, 'xpanel', PACKAGE_MARKER), 'utf8'))
+
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v1')
+    expect(marker().version).toBe('1.0.0')
+
+    expect((await adoptDesktopHalf(home, appRoot, 'work', 'xpanel')).published).toEqual([path.join(appRoot, 'xpanel')])
+    expect(marker().version).toBe('2.0.0')
+
+    // The default home still has v1, but the next passes follow the copy the user picked.
+    expect(await reconcileUnifiedDesktopHalves(home, appRoot)).toEqual([])
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v2')
+
+    // Uninstalled from work: the copy falls back to the first home that still has the package.
+    fs.rmSync(path.join(home, 'profiles', 'work', 'plugins', 'xpanel'), { force: true, recursive: true })
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v1')
+
+    // A launched profile's home is never a source, and neither is a path.
+    await expect(adoptDesktopHalf(home, appRoot, 'work', 'xpanel', name => name === 'work')).rejects.toThrow()
+    await expect(adoptDesktopHalf(home, appRoot, '..', 'xpanel')).rejects.toThrow()
+  })
+
+  it('stamps the version a manifest declares as written, from any manifest the inventory reads', async () => {
+    const home = makeHome()
+    const appRoot = path.join(home, 'desktop-plugins')
+    write(path.join(home, 'plugins', 'xpanel', 'plugin.yaml'), 'name: xpanel\nversion: 1.10 # bare\n')
+    write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'x')
+    write(path.join(home, 'plugins', 'ypanel', 'plugin.yml'), 'name: ypanel\nversion: 0.9\n')
+    write(path.join(home, 'plugins', 'ypanel', 'desktop', 'plugin.js'), 'y')
+    const version = (name: string) =>
+      JSON.parse(fs.readFileSync(path.join(appRoot, name, PACKAGE_MARKER), 'utf8')).version
+
+    await reconcileUnifiedDesktopHalves(home, appRoot)
+    // `declared_version` (the agent row's reader) says the same: never a mismatch with itself.
+    expect(version('xpanel')).toBe('1.10')
+    expect(version('ypanel')).toBe('0.9')
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps the copy the user picked when its update is refused, and names the refusal',
+    async () => {
+      const home = makeHome()
+      const appRoot = path.join(home, 'desktop-plugins')
+      const work = path.join(home, 'profiles', 'work', 'plugins', 'xpanel')
+      write(path.join(home, 'plugins', 'xpanel', 'desktop', 'plugin.js'), 'v1')
+      write(path.join(work, 'desktop', 'plugin.js'), 'v2')
+      await adoptDesktopHalf(home, appRoot, 'work', 'xpanel')
+
+      // work's package updates to a half the plain-tree check refuses (a link inside it).
+      write(path.join(work, 'desktop', 'plugin.js'), 'v2.1')
+      fs.utimesSync(path.join(work, 'desktop', 'plugin.js'), new Date(), new Date(Date.now() + 60_000))
+      fs.symlinkSync(home, path.join(work, 'desktop', 'escape'))
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+
+      try {
+        const report = await reconcileDesktopHalvesReport(home, appRoot)
+
+        expect(report.refused.map(entry => entry.name)).toEqual(['xpanel'])
+      } finally {
+        warn.mockRestore()
+      }
+
+      // Not default's v1: the app never switches copies by itself.
+      expect(fs.readFileSync(path.join(appRoot, 'xpanel', 'plugin.js'), 'utf8')).toBe('v2')
+    }
+  )
+
   it('overlapping passes publish a half once, from the first home that has it', async () => {
     // Every window's disk poll and the Plugins page each run a pass through IPC,
     // so passes overlap at boot. Unserialized, both copied, one rename hit the
@@ -560,7 +636,11 @@ describe('desktop tree publication', () => {
         expect(await reconcileDesktopHalvesReport(home, appRoot)).toEqual({
           published: [path.join(appRoot, 'good')],
           refused: [
-            { name: 'media', reason: 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.' }
+            {
+              name: 'media',
+              profile: 'default',
+              reason: 'The desktop plugin contains a symbolic link (asset.txt); it is not installed.'
+            }
           ]
         })
       } finally {

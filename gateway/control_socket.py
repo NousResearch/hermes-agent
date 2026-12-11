@@ -88,6 +88,19 @@ def _private_directory(path: Path) -> bool:
     return stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and not info.st_mode & 0o077  # windows-footgun: ok — POSIX only
 
 
+def _nothing_listens_at(path: Path) -> bool:
+    """A dead socket refuses connect() (or is ENOENT when hidden); a live listener accepts it."""
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+        probe.settimeout(1.0)
+        try:
+            probe.connect(str(path))
+        except (ConnectionRefusedError, FileNotFoundError):
+            return True
+        except OSError:
+            return False
+    return False
+
+
 def _squat_proof_fallback(bind_path: Path) -> Path:
     """Same ``hermes-gw-<hash>/control.sock`` leaf (what clients authenticate through the private
     pointer), under a fresh ``mkdtemp`` root no other user can predict or pre-create."""
@@ -197,6 +210,8 @@ def build_identify_payload() -> dict[str, Any]:
         **{k: record.get(k) for k in ("kind", "pid", "start_time", "hermes_home")},
         "profile": _profile_label_for_home(record.get("hermes_home") or ""),
         "supervisor": supervisor, "launch_supervisor": supervisor, **_get_code_identity_fields()}
+    from gateway.run_sessions_only import identity_fields
+    payload.update(identity_fields())  # ``sessions_only: true`` only on such a gateway
     with contextlib.suppress(Exception):
         # served_profiles (multiplex mode) is stamped into runtime status by the runner.
         served = (read_runtime_status() or {}).get("served_profiles")
@@ -208,8 +223,9 @@ def build_identify_payload() -> dict[str, Any]:
 def build_status_payload() -> dict[str, Any]:
     """Default ``status`` answer — current runtime status, answered live."""
     from gateway.status import read_runtime_status
+    from gateway.run_sessions_only import identity_fields
     return {**(read_runtime_status() or {}), "protocol": CONTROL_PROTOCOL_VERSION,
-            "answered_at": time.time(), "answering_pid": os.getpid()}
+            "answered_at": time.time(), "answering_pid": os.getpid(), **identity_fields()}
 
 
 class GatewayControlServer:
@@ -314,9 +330,20 @@ class GatewayControlServer:
             # Our inode-checked cleanup tolerates a mount refusing unlink on close.
             # Before 3.13 asyncio leaves socket cleanup to its caller already.
             cleanup_options = {"cleanup_socket": False} if sys.version_info >= (3, 13) else {}
-            self._server = await asyncio.start_unix_server(
-                self._handle_connection, path=str(bind_path), **cleanup_options
-            )
+            try:
+                self._server = await asyncio.start_unix_server(
+                    self._handle_connection, path=str(bind_path), **cleanup_options
+                )
+            except OSError as exc:
+                # A Docker Desktop bind mount can hide a stale socket from stat() yet still refuse
+                # bind() (#167097); unlink still works. Replace it only if nothing accepts a connect().
+                if exc.errno != errno.EADDRINUSE or not _nothing_listens_at(bind_path):
+                    raise
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(bind_path)
+                self._server = await asyncio.start_unix_server(
+                    self._handle_connection, path=str(bind_path), **cleanup_options
+                )
         finally:
             os.umask(old_umask)
         with contextlib.suppress(OSError):
@@ -418,14 +445,16 @@ class GatewayControlServer:
         return encoded + b"\n"
 
     def _session_ticket(self, request: dict, peer_subject: Optional[str]) -> dict:
+        from gateway.runtime_bootstrap import DASHBOARD_LOGIN
         if not peer_subject or self.ticket_store is None:
             raise PermissionError("authenticated runtime bootstrap unavailable")
         if set(request) - {"protocol", "verb", "id", "params"} or request.get("protocol") != 1:
             raise PermissionError("invalid bootstrap envelope")
         params = request.get("params")
         if (not isinstance(params, dict) or not {"profile_id", "instance_id", "purpose"} <= set(params)
-                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait"}
-                or params.get("restart_wait", "refuse") != "refuse"):
+                or set(params) - {"profile_id", "instance_id", "purpose", "scope", "subject", "restart_wait", "via"}
+                or params.get("restart_wait", "refuse") != "refuse"
+                or params.get("via", DASHBOARD_LOGIN) != DASHBOARD_LOGIN):
             raise PermissionError("invalid bootstrap parameters")
         if params["instance_id"] != self.ticket_store.instance_id:
             raise PermissionError("stale runtime instance")
@@ -442,7 +471,7 @@ class GatewayControlServer:
             raise PermissionError("invalid bootstrap subject")
         ticket = self.ticket_store.mint(profile_id=params["profile_id"], subject=subject,
                                        purpose=params["purpose"], scope=params.get("scope", "profile"),
-                                       refuse_restart_wait="restart_wait" in params)
+                                       refuse_restart_wait="restart_wait" in params, via=params.get("via"))
         return {"ticket": ticket, "expires_in_seconds": 30,
                 "instance_id": self.ticket_store.instance_id,
                 "profile_id": params["profile_id"], "runtime_protocol": 1}
@@ -623,7 +652,8 @@ def identify_gateway(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT) ->
 
 
 def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIMEOUT,
-                             force: bool = False) -> Optional[dict[str, Any]]:
+                             force: bool = False,
+                             only_if_draining: bool = False) -> Optional[dict[str, Any]]:
     """Ask the gateway serving ``home`` to restart for an update. Returns the ACK ``{"pausing",
     "already_stopping", "pid", "drain_timeout", "force", "waiting_on"}`` or None when no gateway
     answers (old gateway without the verb, no/dead socket) — the caller then uses the legacy
@@ -633,8 +663,19 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
     stops live work now; a gateway that predates it answers without ``"force": true``.
     Step 2 of the socket migration (#92091).
     """
-    return query_gateway_control(home, "pause-for-update", params={"force": True} if force else None,
+    params: dict[str, Any] = {}
+    if force:
+        params["force"] = True
+    if only_if_draining:
+        params["only_if_draining"] = True
+    return query_gateway_control(home, "pause-for-update", params=params or None,
                                  timeout=timeout)
+
+
+def cancel_gateway_update_pause(home: Path, *,
+                                timeout: float = _DEFAULT_CLIENT_TIMEOUT) -> Optional[dict[str, Any]]:
+    """Cancel a pending ``pause-for-update`` wait if teardown has not begun yet."""
+    return query_gateway_control(home, "cancel-update-pause", timeout=timeout)
 
 
 def rescan_gateway_profiles(home: Path, *, timeout: float = 8.0) -> Optional[dict[str, Any]]:

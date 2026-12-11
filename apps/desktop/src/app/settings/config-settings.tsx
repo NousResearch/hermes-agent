@@ -7,7 +7,7 @@ import { type SetURLSearchParams, useSearchParams } from 'react-router'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import { getElevenLabsVoices, getHermesConfigSchema, saveHermesConfig } from '@/hermes'
+import { getElevenLabsVoices, getHermesConfigSchema } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { triggerHaptic } from '@/lib/haptics'
 import { isSubmitEnter } from '@/lib/ime'
@@ -28,7 +28,7 @@ import { $disableF12, setDisableF12 } from '@/store/disable-f12'
 import { $alwaysExternalLinks, setAlwaysExternalLinks } from '@/store/external-links'
 import { $keepAwakeMode, type KeepAwakeMode, setKeepAwakeMode } from '@/store/keep-awake'
 import { refreshMemoryStatus } from '@/store/memory-status'
-import { notify, notifyError } from '@/store/notifications'
+import { notifyError } from '@/store/notifications'
 import { normalizeProfileKey } from '@/store/profile'
 import { repoDiscoveryPolicyFromConfig, repoDiscoveryPolicySignature, scanAndRecordRepos } from '@/store/projects'
 import { $settingsRequestProfile } from '@/store/settings-scope'
@@ -46,11 +46,11 @@ import { AgentConfigFields } from './agent-config-fields'
 import {
   type ConfigSettingsDraft,
   ConfigSettingsDraftContext,
-  importedOwnedWrites,
+  newConfigDraft,
   saveDraftSnapshot,
-  withOwnedFrom,
-  withWritten
+  withOwnedFrom
 } from './config-draft'
+import { ownedConfigWrites } from './config-owned-writes'
 import { configSubpageForField } from './config-subpages'
 import { ConfigTransferGroup } from './config-transfer'
 import { DELEGATION_ROUTE_COMPANION_KEY, DelegationRouteRow } from './delegation-route-row'
@@ -64,7 +64,6 @@ import {
   isExternalMemoryProvider,
   sectionFieldEntries,
   setConfigField,
-  setNested,
   voiceFieldVisible
 } from './helpers'
 import { HostGatedConfigField } from './host-gated-config-field'
@@ -92,7 +91,7 @@ import { useSettingsPagesCopy } from './settings-pages-copy'
 import type { SettingsSearchEntry } from './settings-search'
 import { SettingsSubviewTabs } from './settings-subview-tabs'
 import { SharedMetricsSettings } from './shared-metrics-settings'
-import { STT_TOOLSET_QUERY_PREFIX, SttProviderField } from './stt-provider-field'
+import { SttProviderField } from './stt-provider-field'
 import { settingsSubpages } from './subpages'
 import { useDeepLinkHighlight } from './use-deep-link-highlight'
 import { useSettingDeepLink } from './use-setting-deep-link'
@@ -510,17 +509,7 @@ function ConfigSettingsInner({
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- scoped editor draft, not an atom mirror
   useEffect(() => {
     if (loadedConfig && !draft.current) {
-      draft.current = {
-        config: loadedConfig,
-        baseline: loadedConfig,
-        writeScope: owner ?? writeScope ?? scopeProfile,
-        version: 0,
-        savedVersion: 0,
-        removals: [],
-        ownedKeys: [],
-        ownedIntent: {},
-        queue: Promise.resolve()
-      }
+      draft.current = newConfigDraft(loadedConfig, owner ?? writeScope ?? scopeProfile)
       savedDiscoverySignatureRef.current = repoDiscoveryPolicySignature(repoDiscoveryPolicyFromConfig(loadedConfig))
       setConfig(loadedConfig)
     }
@@ -635,10 +624,7 @@ function ConfigSettingsInner({
             refreshMemoryStatus()
           }
 
-          // What autodetect runs (and whether speech-to-text is off) follows stt.*; reread it.
-          if ('stt' in patch) {
-            void queryClient.invalidateQueries({ queryKey: STT_TOOLSET_QUERY_PREFIX })
-          }
+          afterPlainSave(patch)
 
           if (pending.version === v) {
             // The repo-discovery scan reads the ACTIVE agent's workspace
@@ -670,99 +656,13 @@ function ConfigSettingsInner({
     // eslint-disable-next-line react-hooks/exhaustive-deps -- copy is stable; avoid re-scheduling autosave on locale change
   }, [config, draft, editsActiveAgent, onConfigSaved, owner, queryClient, saveVersion])
 
-  // Backend-owned keys (the STT provider) are written only by their own writes, in the page's
-  // save order: a pick through `PUT .../provider`, or a plain save of just those keys. The page's
-  // value for them comes from the write's answer, so it always equals what the backend has.
-  const runBackendWrite = <T extends { written?: Record<string, unknown> }>(
-    write: () => Promise<T>,
-    expected: Record<string, unknown>
-  ) => {
-    const pending = draft.current
-
-    if (!pending) {
-      return write()
-    }
-
-    registerOwnedKeys(Object.keys(expected))
-
-    for (const [key, value] of Object.entries(expected)) {
-      pending.ownedIntent[key] = { value, open: (pending.ownedIntent[key]?.open ?? 0) + 1 }
-    }
-
-    const close = () => {
-      for (const key of Object.keys(expected)) {
-        const intent = pending.ownedIntent[key]
-
-        if (intent && --intent.open === 0) {
-          delete pending.ownedIntent[key]
-        }
-      }
-    }
-
-    const run = pending.queue
-      .then(write)
-      .finally(close)
-      .then(async result => {
-        // Older backends do not report what the pick wrote: it wrote what was asked.
-        const written = result.written ?? expected
-        pending.baseline = withWritten(pending.baseline, written)
-        pending.config = withWritten(pending.config, written)
-        await queryClient.cancelQueries({ queryKey: hermesConfigKey(pending.writeScope), exact: true })
-        hermesConfigCacheWriter(pending.writeScope)(pending.baseline)
-        setConfig(pending.config)
-
-        if (Object.keys(written).some(key => key.startsWith('stt.'))) {
-          void queryClient.invalidateQueries({ queryKey: STT_TOOLSET_QUERY_PREFIX })
-        }
-
-        return result
-      })
-
-    pending.queue = run.then(
-      () => undefined,
-      () => undefined
-    )
-
-    return run
-  }
-
-  /** A plain save of just the owned keys *owned* (dotted key -> value; null: removed). */
-  const runOwnedSave = (owned: Record<string, unknown>) => {
-    const entries = Object.entries(owned)
-    const patch = entries.reduce(
-      (next, [key, value]) => (value === null ? next : setNested(next, key, value)),
-      {} as HermesConfigRecord
-    )
-    const unset = entries.filter(([, value]) => value === null).map(([key]) => key.split('.'))
-
-    return runBackendWrite(async () => {
-      const result = await saveHermesConfig(patch, draft.current?.writeScope, { unset })
-
-      if (!result.ok) {
-        throw new Error(c.autosaveFailed)
-      }
-
-      return { written: owned }
-    }, owned)
-  }
-
-  /** Register the keys the backend owns for this page (from `selection_keys`). */
-  const registerOwnedKeys = (keys: readonly string[]) => {
-    const pending = draft.current
-
-    if (pending && keys.some(key => !pending.ownedKeys.includes(key))) {
-      pending.ownedKeys = [...new Set([...pending.ownedKeys, ...keys])]
-    }
-  }
-
   /** *removed*: entries the user deleted in this edit (saved as `unset`, see saveDraftSnapshot). */
   const applyConfig = (proposed: HermesConfigRecord, removed: readonly string[][] = []) => {
     if (!draft.current) {
       return
     }
 
-    // Backend-owned keys change only through their own writes (runOwnedSave, a pick): whatever a
-    // whole-config proposal holds for them, even one built before a pick landed, is ignored.
+    // Owned keys change only through their own writes: a proposal's (even a stale one's) are ignored.
     const next = withOwnedFrom(proposed, draft.current.config, draft.current.ownedKeys)
 
     const version = draft.current.version + 1
@@ -793,34 +693,15 @@ function ConfigSettingsInner({
     applyConfig(next, removed)
   }
 
-  // The only place an owned key is read from a whole config: each owned key the imported file
-  // contains is its own write, queued after any in flight (absent keys stay untouched); the rest
-  // is an ordinary edit. An import the user cancels (it would clear Enabled Toolsets) writes neither.
-  const importConfig = (imported: HermesConfigRecord) => {
-    const apply = () => {
-      const pending = draft.current
-
-      if (!pending) {
-        return
-      }
-
-      const owned = importedOwnedWrites(pending, imported)
-
-      if (Object.keys(owned).length > 0) {
-        void runOwnedSave(owned).catch(err => notifyError(err, c.autosaveFailed))
-      }
-
-      applyConfig(withOwnedFrom(imported, pending.config, pending.ownedKeys))
-    }
-
-    if (config && clearsEnabledToolsets(config, imported)) {
-      void confirm({ destructive: true, title: c.toolsetsWipeConfirm }).then(ok => ok && apply())
-
-      return
-    }
-
-    apply()
-  }
+  const { afterPlainSave, importFile, registerOwnedKeys, runBackendWrite, runOwnedSave } = ownedConfigWrites({
+    applyConfig,
+    config,
+    draft,
+    failedMessage: c.autosaveFailed,
+    queryClient,
+    setConfig,
+    wipeConfirmTitle: c.toolsetsWipeConfirm
+  })
 
   const sectionFields = useMemo(() => {
     if (!schema || !config) {
@@ -884,27 +765,8 @@ function ConfigSettingsInner({
     [activeSectionId, agentModel, compactAgent, config, locale, redesign, schema, t]
   )
 
-  function handleImport(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
-
-    if (!file) {
-      return
-    }
-
-    const reader = new FileReader()
-
-    reader.onload = () => {
-      try {
-        importConfig(JSON.parse(String(reader.result)))
-        notify({ kind: 'success', title: c.imported, message: t.common.saving })
-      } catch (err) {
-        notifyError(err, c.invalidJson)
-      }
-    }
-
-    reader.readAsText(file)
-    e.target.value = ''
-  }
+  const handleImport = (e: ChangeEvent<HTMLInputElement>) =>
+    importFile(e, { imported: c.imported, invalidJson: c.invalidJson, saving: t.common.saving })
 
   const unifiedGlobalModel = isUnifiedGlobalModel(redesign, activeSectionId, agentModel, subpage)
   const { modelBadgeForProfile, openModelSubpage } = useModelSectionCallbacks({
@@ -1018,7 +880,9 @@ function ConfigSettingsInner({
         <SttProviderField
           config={config}
           {...agentRowCopy(key)}
-          onCommandProvider={value => runOwnedSave({ [key]: value })}
+          onCommandProvider={value =>
+            void runOwnedSave({ [key]: value }).catch(err => notifyError(err, c.autosaveFailed))
+          }
           onOwnedKeys={registerOwnedKeys}
           onSelect={(value, write) => runBackendWrite(write, { [key]: value })}
           profile={hostScope()}

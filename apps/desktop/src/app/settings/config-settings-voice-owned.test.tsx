@@ -6,6 +6,7 @@ import { MemoryRouter } from 'react-router'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ConfigApi from '@/api/config'
+import type * as NotificationsApi from '@/store/notifications'
 
 import type { ConfigSettings as ConfigSettingsType } from './config-settings'
 
@@ -35,6 +36,12 @@ vi.mock('@/hermes', async () => ({
 }))
 
 const confirm = vi.fn()
+const notifyError = vi.fn()
+
+vi.mock('@/store/notifications', async importOriginal => ({
+  ...(await importOriginal<typeof NotificationsApi>()),
+  notifyError: (...args: unknown[]) => notifyError(...args)
+}))
 
 vi.mock('@/store/confirm', () => ({ confirm: (request: unknown) => confirm(request) }))
 
@@ -557,6 +564,18 @@ describe('the STT provider is written only by the backend', () => {
 
     expect(disk.stt.enabled).toBe(false)
     await waitFor(async () => expect((await providerBox()).textContent).toBe('Automatic (speech-to-text is off)'))
+  })
+
+  it('a refused command-provider write says so and leaves the page on disk', async () => {
+    renderVoiceSettings()
+    await expectPageShowsDisk()
+    saveHermesConfig.mockImplementationOnce(async () => ({ ok: false }))
+    await pick(/mycmd/i)
+    await quiesce()
+
+    expect(disk.stt.provider).toBe('local')
+    await waitFor(() => expect(notifyError).toHaveBeenCalled())
+    await expectPageShowsDisk()
   })
 
   it('an import the user cancels changes neither the provider nor anything else', async () => {

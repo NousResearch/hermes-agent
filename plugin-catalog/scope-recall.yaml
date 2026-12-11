@@ -1,15 +1,15 @@
 name: scope-recall
 repo: https://github.com/c410979729-bit/scope-recall-hermes
-sha: 6c49a94cb08f63fc89cc46b17faf6aa5c02ea235
+sha: b75f3c82e1e3643f725b45de69a0bb414f28c4ed
 subdir: distribution/hermes
 title: Scope Recall
-description: "Local, source-backed long-term memory: recalls what you told an agent in your own words, with when you said it, keeps earlier versions as history when you change your mind, and shares one store with your other agents (other Hermes profiles, Codex, Claude Code). Disclosure — captured messages, assistant replies and tool results are kept in a local SQLite store under ~/.scope-recall/shared, outside the Hermes home and shared by every Hermes profile and other agent (Codex, Claude Code) you attach to it; it makes no network calls by default; if you configure a model or embedding route, message excerpts go to that endpoint within the budget you set; keys are read only through Hermes's secret routes; it starts short detached background worker processes that inherit Hermes's environment; setup sets memory.provider in config.yaml and installs two skills (scope-recall-setup, scope-recall-memory) into your Hermes skills folder."
+description: "Local, source-backed long-term memory: recalls what you told an agent in your own words, with when you said it, keeps earlier versions as history when you change your mind, and shares one store with your other agents (other Hermes profiles, Codex, Claude Code). Disclosure — captured messages, assistant replies and tool results are kept in a local SQLite store under ~/.scope-recall/shared, outside the Hermes home and shared by every Hermes profile and other agent (Codex, Claude Code) you attach to it; it makes no network calls by default; if you configure a model or embedding route, message excerpts go to that endpoint within the budget you set; the optional local reranker downloads its model from Hugging Face (or HF_ENDPOINT) only when you run scope-recall warmup-reranker; keys are read through Hermes's secret routes, and recall processes that run outside Hermes read only the key names a configured route declares, from the background worker's env file or a .env in the store or the Hermes home; it starts short detached background worker processes that inherit Hermes's environment, plus one recall service per store that listens only on 127.0.0.1 and exits after resident_recall_minutes idle minutes (120 by default, 0 on every entry turns it off); setup sets memory.provider in config.yaml and installs two skills (scope-recall-setup, scope-recall-memory) into your Hermes skills folder."
 maintainer: "c410979729-bit"
 tier: community
 category: memory
 requires_hermes: ">=0.22.5"
-version: "4.0.4"
-docs_url: https://github.com/c410979729-bit/scope-recall-hermes/blob/6c49a94cb08f63fc89cc46b17faf6aa5c02ea235/docs/install/hermes.md
+version: "4.2.2"
+docs_url: https://github.com/c410979729-bit/scope-recall-hermes/blob/b75f3c82e1e3643f725b45de69a0bb414f28c4ed/docs/install/hermes.md
 readme: true
 platforms: [linux, macos, windows]
 capabilities:
@@ -28,8 +28,11 @@ capabilities:
   - handoff_cancel
   provides_hooks:
   - pre_llm_call
+  - pre_api_request
   - api_request_error
   - post_tool_call
   - post_llm_call
-  provides_middleware: []
+  provides_middleware:
+  - llm_execution
+  - tool_execution
   requires_env: []

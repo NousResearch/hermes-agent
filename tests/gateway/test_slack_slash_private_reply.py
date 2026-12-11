@@ -1129,6 +1129,51 @@ class TestSlashRestartRecovery:
         assert marks == [keys["working hook"]]
         assert wire.out == [("public", "final")]
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(("command", "channel", "private"), [
+        ("/queue hello there", "C1", True), ("/plan write a launch plan", "C1", True),
+        ("/queue hello there", "D1", False)])
+    async def test_session_queue_turn_keeps_the_private_reply_verdict(
+            self, adapter, monkeypatch, command, channel, private):
+        """A slash turn the session authority's queue runs executes a copy restored from its
+        committed row (no ``raw_message``): a channel slash turn still gets no durable marker and no
+        shutdown resume mark there, and a DM slash turn keeps both."""
+        from gateway.config import GatewayConfig, Platform
+        from gateway.run import GatewayRunner
+        from gateway.session_authority import initialize_session_authority
+        from gateway.session_ingress import executing_admission
+        from persistence_assembly import close_stores_under
+        from tests.waiting import async_wait_until
+
+        monkeypatch.setenv("SLACK_ALLOWED_USERS", "U1")
+        wire = _SlashWire(adapter, monkeypatch)
+        runner = GatewayRunner(GatewayConfig())
+        runner.adapters = {Platform.SLACK: adapter}
+        real_handle, seen = runner._handle_message, []
+
+        async def handle(event):  # the queue-run turn: record what the restart gates answer for it
+            if not executing_admission.get():
+                return await real_handle(event)
+            key = runner._session_key_for_source(event.source)
+            runner._session_state(key).turn.event = event
+            runner._running_agents[key] = object()
+            try:
+                seen.append((runner._restart_resume_skipped(key), await runner._mark_durable_active_turn(event, key)))
+            finally:
+                runner._running_agents.pop(key, None)
+            return "final answer"
+
+        runner._handle_message = handle
+        authority = await initialize_session_authority(runner, profile_id="default", instance_id="test")
+        runner._wire_adapter_handlers(adapter)
+        try:
+            await wire.slash(command, user="U1", channel=channel)
+            await async_wait_until(lambda: bool(seen), what="queued turn ran", timeout=20)
+            await wire.settle()
+        finally:
+            close_stores_under(authority.persistence.scope.profile_dir)
+        assert seen == [(private, not private)]
+
 
 async def _slash_turn_event(wire, adapter, command="/plan", channel="C1"):
     """The event the real slash ingress hands the runner for *command* in *channel*."""

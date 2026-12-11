@@ -1307,7 +1307,8 @@ def _reauth_oauth_server(
 
         if selected_flow == "device":
             from tools.mcp.auth.flows import login_device
-            asyncio.run(login_device(name, url, oauth_cfg))
+            headers = _resolve_mcp_server_config(server_config).get("headers") or {}
+            asyncio.run(login_device(name, url, oauth_cfg, headers=headers))
         probe_config = {**server_config, "oauth": {**oauth_cfg, "flow": selected_flow}}
         with interactive_login():
             tools = _probe_single_server(

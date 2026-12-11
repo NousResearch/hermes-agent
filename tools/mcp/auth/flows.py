@@ -1171,8 +1171,10 @@ async def _authorize(client, provider, cfg):
         raise RuntimeError(f"Device authorization failed: {safe_error}")
 
 
-async def login_device(name, server_url, oauth_config):
-    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config  # health: allow PLC0415 -- keep mcp SDK lazy on startup
+async def login_device(name, server_url, oauth_config, headers=None):
+    """Device-flow sign-in. ``headers`` are the server's resolved configured headers, sent on requests to
+    its own origin (an auth proxy in front of the MCP host turns away requests without them)."""
+    from tools.mcp.auth.coordinator import HermesMCPOAuthProvider, bind_configured_client, bind_issuer_from_context, get_manager, prepare_oauth_config, stamp_configured_headers  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     from tools.mcp.connection import sdk_httpx  # health: allow PLC0415 -- keep mcp SDK lazy on startup
     cfg, storage = prepare_oauth_config(name, server_url, oauth_config)
     cfg["_resolved_port"] = cfg.get("redirect_port", 8420)
@@ -1184,8 +1186,12 @@ async def login_device(name, server_url, oauth_config):
         token_user_agent=cfg.get("user_agent"),
     )
     httpx = sdk_httpx()
+
+    async def _stamp(request):  # a request hook: it also covers the hand-built token poll sent with client.send()
+        stamp_configured_headers(request, headers or {}, server_url)
+
     try:
-        async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
+        async with httpx.AsyncClient(timeout=10, follow_redirects=False, event_hooks={"request": [_stamp]}) as client:
             await _discover(client, provider)
             await _register(client, provider, cfg)
             tokens = await _authorize(client, provider, cfg)

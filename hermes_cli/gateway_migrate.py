@@ -33,6 +33,9 @@ from types import SimpleNamespace
 from typing import Callable, Iterator, Optional
 
 from agent.deadline import poll_until
+from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
+from hermes_cli.gateway_service_writes import UNKNOWN_ACCOUNT
+from hermes_cli.gateway_systemd_unit_text import account_ids, unit_service_user, unknown_group
 
 logger = logging.getLogger(__name__)
 
@@ -337,12 +340,14 @@ def _windows_task_installed() -> bool:
 
 
 def _systemd_service_user(home: Path, services: list[tuple[str, bool]]) -> Optional[str]:
-    """Read ``User=`` before migration removes a system-scope unit."""
+    """Read ``User=`` before migration removes a system-scope unit: None when it names none (the installing
+    account), ``UNKNOWN_ACCOUNT`` when it cannot be read (``unit_service_user``), never run as another."""
     if ("systemd", True) not in services:
         return None
     from hermes_cli import gateway as gw
     with _home_env(home):
-        return gw._read_systemd_user_from_unit(gw.get_systemd_unit_path(system=True))
+        readable, user = unit_service_user(gw.get_systemd_unit_path(system=True))
+    return user if readable else UNKNOWN_ACCOUNT
 
 
 def _service_op(kind: str, system: bool, verb: str, home: Path, *, run_as_user: Optional[str] = None) -> None:
@@ -350,33 +355,36 @@ def _service_op(kind: str, system: bool, verb: str, home: Path, *, run_as_user: 
     if kind == "s6":
         return _s6_slot_op(verb, home)
     from hermes_cli import gateway as gw
-    with _home_env(home):
-        if verb == "install":
-            if kind == "launchd":
-                gw.launchd_install()
-            elif kind == "windows":
-                # Non-interactive: the migration already asked; prompting here would hang a
-                # supervised/`--yes` run on a console that has no operator.
-                from hermes_cli import gateway_windows as gww
-                gww.install(start_now=True, start_on_login=True)
-            else:
-                gw.systemd_install(system=system, run_as_user=run_as_user, non_interactive=True)
-            return
-        if verb == "enable":
-            # Boot enablement only: the migration's uninstall of every secondary destroys their
-            # boot enablement (systemd: disable + default.target.wants unlink), so the survivor's is
-            # load-bearing for the whole host — and `restart` on a disabled unit succeeds, so a
-            # reboot came up with no gateway while the migration reported success (#124922).
-            # launchd (RunAtLoad plist) and the Windows logon task are their own enablement and the
-            # migration never removes the survivor's.
-            if kind != "systemd":
+    try:
+        with _home_env(home):
+            if verb == "install":
+                if kind == "launchd":
+                    gw.launchd_install()
+                elif kind == "windows":
+                    # Non-interactive: the migration already asked; prompting here would hang a
+                    # supervised/`--yes` run on a console that has no operator.
+                    from hermes_cli import gateway_windows as gww
+                    gww.install(start_now=True, start_on_login=True)
+                else:
+                    gw.systemd_install(system=system, run_as_user=run_as_user, non_interactive=True)
                 return
-            enabled = gw._run_systemctl(["enable", gw.get_service_name()], system=system, check=False, timeout=30)
-            if getattr(enabled, "returncode", 0) != 0:
-                raise RuntimeError(f"could not enable {gw.get_service_name()} at boot (systemctl enable "
-                                   f"exited {enabled.returncode}); a reboot would come up with no gateway")
-            return
-        gw._service_call(kind, verb, system)
+            if verb == "enable":
+                # Boot enablement only: the migration's uninstall of every secondary destroys their
+                # boot enablement (systemd: disable + default.target.wants unlink), so the survivor's is
+                # load-bearing for the whole host — and `restart` on a disabled unit succeeds, so a
+                # reboot came up with no gateway while the migration reported success (#124922).
+                # launchd (RunAtLoad plist) and the Windows logon task are their own enablement and the
+                # migration never removes the survivor's.
+                if kind != "systemd":
+                    return
+                enabled = gw._run_systemctl(["enable", gw.get_service_name()], system=system, check=False, timeout=30)
+                if getattr(enabled, "returncode", 0) != 0:
+                    raise RuntimeError(f"could not enable {gw.get_service_name()} at boot (systemctl enable "
+                                       f"exited {enabled.returncode}); a reboot would come up with no gateway")
+                return
+            gw._service_call(kind, verb, system)
+    except SystemExit as exc:
+        raise RuntimeError(f"{kind} {verb} exited with status {exc.code}") from None
 
 
 def _stop_gateway_process(home: Path) -> None:
@@ -413,16 +421,22 @@ def _read_multiplex_flag(default_home: Path) -> bool:
     return explicit_multiplex_flag(default_home) is True
 
 
-def _write_multiplex_flag(default_home: Path, value: bool) -> None:
-    """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml through the config API
-    (same read-guard + nested-set + atomic write ``hermes config set`` uses; no raw YAML edits)."""
-    from hermes_cli.config import _set_nested, _write_user_config, require_readable_config_before_write
-    cfg_path = default_home / "config.yaml"
+def set_multiplex_flag(cfg_path: Path, value: bool, write: Callable[[Path, dict], None]) -> None:
+    """Set ``gateway.multiplex_profiles`` in *cfg_path* through the config API (same read-guard +
+    nested-set ``hermes config set`` uses; no raw YAML edits), published by *write*. The only writer of
+    the key's bytes: the gateway's write and the backend move's replay of it (on a private copy, with a
+    writer that touches no Hermes home) must stay byte-identical."""
     user_config = require_readable_config_before_write(cfg_path)
     # A stale top-level alias would shadow the nested key the docs describe.
     user_config.pop("multiplex_profiles", None)
     _set_nested(user_config, "gateway.multiplex_profiles", value)
-    _write_user_config(cfg_path, user_config)
+    write(cfg_path, user_config)
+
+
+def _write_multiplex_flag(default_home: Path, value: bool) -> None:
+    """Set ``gateway.multiplex_profiles`` in the DEFAULT profile's config.yaml with the user-config writer
+    (Hermes home skeleton and write metrics included)."""
+    set_multiplex_flag(default_home / "config.yaml", value, _write_user_config)
 
 
 # --------------------------------------------------------------------------- preflight checks
@@ -491,16 +505,41 @@ def _credential_key_names(platform_value: str) -> str:
     return "/".join(names) or f"the {platform_value} token"
 
 
-def duplicate_credential_lines(configs: list[tuple[str, object]]) -> list[str]:
+class _ExclusiveClaims:
+    """Which profile's adapter claims a platform credential: one declaring ``credential_exclusive=False``
+    (read in its own plugin scope, cached) takes no claim, like ``GatewayRunner._adapter_credential_claim``.
+    Asked only once two profiles hold the same credential, so a host without duplicates imports nothing."""
+
+    def __init__(self, homes: dict[str, Path]) -> None:
+        self._homes = homes
+        self._known: dict[tuple[str, str], bool] = {}
+
+    def claims(self, platform_value: str, profile: str) -> bool:
+        key = (platform_value, profile)
+        if key not in self._known:
+            from hermes_cli.profile_channels import non_exclusive_platforms
+            self._known[key] = not non_exclusive_platforms(self._homes.get(profile), [platform_value])
+        return self._known[key]
+
+    def parking_owner(self, platform_value: str, holders: list[str]) -> Optional[str]:
+        """The earlier holder that parks ``holders[-1]``: the first one that claims, when the last claims too."""
+        if not self.claims(platform_value, holders[-1]):
+            return None
+        return next((p for p in holders[:-1] if self.claims(platform_value, p)), None)
+
+
+def duplicate_credential_lines(configs: list[tuple[str, object]], homes: Optional[dict[str, Path]] = None) -> list[str]:
     """One finding per platform credential two profiles both hold, with the remedy. The SINGLE
     source for the migrate preflight, ``hermes doctor`` and ``hermes gateway status``, so all three
     name the same duplicates the same way: profile names + key names only, never a value or hash."""
-    owners: dict[tuple, str] = {}
+    holders: dict[tuple, list[str]] = {}
+    exclusive = _ExclusiveClaims(homes or {})
     lines: list[str] = []
     for name, cfg in configs:  # default first: it wins the claim, like at multiplexer startup
         for claim, platform_value in _credential_claims(cfg).items():
-            owner = owners.setdefault(claim, name)
-            if owner == name:
+            holders.setdefault(claim, []).append(name)
+            owner = exclusive.parking_owner(platform_value, holders[claim]) if len(holders[claim]) > 1 else None
+            if owner is None:
                 continue
             key = _credential_key_names(platform_value)
             lines.append(
@@ -519,24 +558,37 @@ def duplicate_credential_findings() -> list[str]:
     diagnostics that have no migration plan (doctor, gateway status). A profile whose gateway config
     does not load is skipped here — ``build_migration_plan`` reports that one as its own blocker."""
     configs: list[tuple[str, object]] = []
+    homes = dict(_profile_homes())
     with _multiplex_read_mode():
-        for name, home in _profile_homes():
+        for name, home in homes.items():
             with contextlib.suppress(Exception):
                 configs.append((name, _profile_gateway_config(home)))
-    return duplicate_credential_lines(configs)
+    return duplicate_credential_lines(configs, homes)
 
 
 def _check_duplicate_credentials(plan: MigrationPlan, configs: dict[str, object]) -> None:
     """BLOCKER: the same bot credential configured on two profiles — the multiplexer would park
     the duplicate adapter, so one profile's bot would go silent after migration."""
     plan.blockers.extend(duplicate_credential_lines(
-        [(p.name, configs[p.name]) for p in plan.profiles if p.name in configs]))
+        [(p.name, configs[p.name]) for p in plan.profiles if p.name in configs],
+        {p.name: p.home for p in plan.profiles}))
 
 
-def platform_serves_profile_prefix(platform_value: str) -> bool:
+def platform_serves_profile_prefix(platform_value: str, home: Optional[Path] = None) -> bool:
     """True when the adapter for ``platform_value`` declares ``serves_profile_prefix`` (it answers
     ``/p/<profile>/...`` on the default listener). Read from the adapter CLASS — builtin table or the
-    plugin registry entry — never from a hand-kept list, so new ingress adapters count automatically."""
+    plugin registry entry — never from a hand-kept list, so new ingress adapters count automatically.
+    *home*: read in that profile's plugin scope (a plugin only a secondary installed); its plugins are
+    discovered there unless it is parked, whose plugins must not run in this process."""
+    if home is None:
+        return _serves_profile_prefix(platform_value, discover=True)
+    from agent.runtime_scope import bind_profile_scope
+    from hermes_cli.profiles import profile_is_parked
+    with bind_profile_scope(home, hydrate_secrets=False):
+        return _serves_profile_prefix(platform_value, discover=not profile_is_parked(home))
+
+
+def _serves_profile_prefix(platform_value: str, *, discover: bool) -> bool:
     from gateway.platforms.base import BasePlatformAdapter
 
     def _declares(cls) -> bool:
@@ -551,12 +603,14 @@ def platform_serves_profile_prefix(platform_value: str) -> bool:
             adapter_cls, _ok = _builtin_adapter_import(spec[0], spec[1], spec[2])
             return _declares(adapter_cls)
     with contextlib.suppress(Exception):
-        # Plugin-shipped adapters (sms, line, teams, feishu, wecom, ...) only exist in the registry
+        # Plugin-shipped adapters (sms, line, teams, feishu, ...) only exist in the registry
         # after discovery; a bare CLI process has not run it yet.
-        from hermes_cli.plugins import discover_plugins
-        discover_plugins()  # idempotent
+        if discover:
+            from hermes_cli.plugins import discover_plugins
+            discover_plugins()  # idempotent
         from gateway.platform_registry import platform_registry
-        entry = platform_registry.get(platform_value)
+        # A plugin installed only in a secondary registered in that profile's scope (its config read).
+        entry = platform_registry.get(platform_value) or platform_registry.loaded_entry_any_scope(platform_value)
         if entry is not None:
             factory = entry.adapter_factory
             if _declares(factory):
@@ -586,16 +640,32 @@ def _listener_url(default_cfg, platform_value: str, profile: str) -> str:
 def _check_secondary_port_binders(plan: MigrationPlan, configs: dict[str, object]) -> None:
     """BLOCKER when a secondary enables a port-binding platform with no ``/p/<profile>/`` ingress
     (the multiplexer skips the whole profile); NOTICE (URL changes) when the ingress exists."""
-    from gateway.config import platform_binds_port
+    from gateway.config import SHARED_LISTENER_MIRROR_PLATFORMS, Platform, platform_binds_port
+    from hermes_cli.profiles import profile_is_parked
     default_cfg = configs.get("default")
+    default_platforms = getattr(default_cfg, "platforms", None) or {}
+    default_listener = any(getattr(default_platforms.get(p), "enabled", False)
+                           for p in (Platform.API_SERVER, Platform.WEBHOOK))
     for profile in plan.secondaries:
         cfg = configs.get(profile.name)
         if cfg is None:
             continue
         for platform, platform_config in cfg.platforms.items():
-            if not platform_config.enabled or not platform_binds_port(platform.value, platform_config.extra):
+            if not platform_config.enabled or not platform_binds_port(
+                    platform.value, platform_config.extra, home=profile.home,
+                    discover=not profile_is_parked(profile.home)):
                 continue
-            if platform_serves_profile_prefix(platform.value):
+            if platform.value not in SHARED_LISTENER_MIRROR_PLATFORMS and not default_listener:
+                # Its /p/<profile>/ app hangs off the default's api_server/webhook; with neither the
+                # multiplexer serves it nowhere (the runner refuses to start it). A secondary whose
+                # own gateway serves it today must keep that gateway; one with none loses nothing.
+                (plan.blockers if profile.has_gateway else plan.notices).append(
+                    f"Profile '{profile.name}' enables {platform.value}, which binds its own port; under "
+                    f"multiplex it is served at /p/{profile.name}/ on the default profile's api_server or "
+                    f"webhook listener, and the default profile enables neither. Enable api_server (or "
+                    f"webhook) on the default profile first."
+                )
+            elif platform_serves_profile_prefix(platform.value, profile.home):
                 plan.notices.append(
                     f"Profile '{profile.name}': {platform.value} moves onto the default listener at "
                     f"{_listener_url(default_cfg, platform.value, profile.name)} (its key/secret is "
@@ -912,6 +982,8 @@ def _restart_default(
         return f"restarted the default gateway via {kind}"
     if target is not None:
         kind, system = target
+        if system and run_as_user == UNKNOWN_ACCOUNT:  # recorded as unreadable: never an account to install as
+            raise RuntimeError(_UNKNOWN_TARGET_ACCOUNT)
         _service_op(kind, system, "install", default_home, run_as_user=run_as_user)
         _service_op(kind, system, "start", default_home)
         return f"installed and started the default gateway via {kind}"
@@ -955,6 +1027,11 @@ def _remove_secondary_gateways(plan: MigrationPlan) -> None:
             print(f"  ✓ {p.name}: stopped standalone gateway (pid {p.pid})")
 
 
+_UNKNOWN_TARGET_ACCOUNT = ("a system unit's User= cannot be read here, so the account the default's new system "
+                           "unit would run as is unknown; fix that unit, or install the default with "
+                           "`hermes gateway install --system --run-as-user <account>`")
+
+
 def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], run_as_user: Optional[str]) -> Optional[str]:
     """A failure of the destructive phase that is knowable from the plan alone, refused BEFORE any
     working per-profile gateway is stopped: rollback is the fallback for surprises, not the plan.
@@ -972,18 +1049,17 @@ def _preflight_apply(plan: MigrationPlan, target: Optional[tuple[str, bool]], ru
             gw._require_root_for_system_service("migration")
         except Exception as exc:
             return str(exc)
-    if plan.default.service is None and target == ("systemd", True):
-        if run_as_user is None:
-            try:
-                gw._system_service_identity()  # the #110850 refusal (implicit root), before anything is removed
-            except ValueError as exc:
-                return f"default: {exc}"
-        else:
-            import pwd
-            try:
-                pwd.getpwnam(run_as_user)
-            except KeyError:
-                return f"default: the recorded service user '{run_as_user}' does not exist on this host"
+    if plan.default.service is None and target == ("systemd", True):  # a new system unit for the default
+        if run_as_user == UNKNOWN_ACCOUNT:  # a unit's User= could not be read: no account to install for
+            return f"default: {_UNKNOWN_TARGET_ACCOUNT}"
+        if run_as_user is not None and account_ids(run_as_user) is None:  # a numeric User= is a uid
+            return f"default: the recorded service user '{run_as_user}' does not exist on this host"
+        try:  # the #110850 refusal (implicit root) and an unrenderable Group=, before anything is removed
+            user, group, _home, _uid = gw._system_service_identity(run_as_user)
+        except ValueError as exc:
+            return f"default: {exc}"
+        if not group:
+            return f"default: {unknown_group(user)}"
     return None
 
 
@@ -1227,8 +1303,26 @@ def _host_supports_migration() -> Optional[str]:
     return None
 
 
+_BACKEND_FLAGS = ("apply", "restore", "status", "address", "keep_webapp_address", "force_interrupt", "detach",
+                  "expect")
+
+
 def cmd_migrate(args) -> None:
-    """``hermes gateway migrate [--multiplex] [--dry-run] [--yes]``."""
+    """``hermes gateway migrate [--multiplex] [--dry-run] [--yes]``; ``--backends`` is a report that changes no service."""
+    if getattr(args, "backends", False):
+        if any(getattr(args, flag, None) for flag in _BACKEND_FLAGS):
+            from hermes_cli.gateway_migrate_backends_apply import cmd_backends
+            cmd_backends(args)
+            return
+        from hermes_cli.gateway_migrate_backends import cmd_backends_report
+        cmd_backends_report(args)
+        return
+    if getattr(args, "json", False):
+        print("✗ --json is only supported with --backends.", file=sys.stderr)
+        sys.exit(2)
+    if any(getattr(args, flag, None) for flag in _BACKEND_FLAGS):
+        print("✗ --apply/--restore/--status and their options go with --backends.", file=sys.stderr)
+        sys.exit(2)
     reason = _host_supports_migration()
     if reason:
         print(f"✗ {reason}")

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, Optional
 
 from gateway.platforms._shared import coerce_port as _coerce_int
-from hermes_constants import get_hermes_home
+from hermes_constants import get_hermes_home, mkdir_under_hermes_home
 
 PROTOCOL_VERSION = "1.0"
 
@@ -198,7 +198,8 @@ def extract_context_id(params: dict) -> str:
 def build_task(task_id: str, context_id: str, state: str, agent_text: str = "", *, created_at: str = "") -> dict:
     """A2A v1.0 Task. ``created_at`` is accepted but NOT serialized: the v1.0 Task proto has no
     createdAt and strict ProtoJSON parsers (a2a-sdk) reject unknown fields."""
-    task: dict[str, Any] = {"id": task_id, "contextId": context_id, "status": {"state": state, "timestamp": now_iso()}}
+    status: dict[str, Any] = {"state": state, "timestamp": now_iso()}
+    task: dict[str, Any] = {"id": task_id, "contextId": context_id, "status": status}
     if agent_text:
         task["status"]["message"] = text_message(ROLE_AGENT, agent_text, context_id)
         if state == STATE_COMPLETED:
@@ -303,8 +304,9 @@ metrics = Metrics()
 
 
 class TaskStore:
-    """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug +
-    tenant; readers pass a scope and get not-found outside it (spec authz rule)."""
+    """In-memory A2A tasks, kept after completion for tasks/get. Records carry agent slug, tenant
+    and owner (the creating client, ``A2ASecurityContext.owner_key``); readers pass a scope and get
+    not-found outside it (spec 3.3.2/13.1: never reveal another client's task)."""
 
     _MAX_TERMINAL = 500
 
@@ -314,17 +316,18 @@ class TaskStore:
         self._lock = threading.Lock()
 
     @staticmethod
-    def _in_scope(rec: dict, agent_slug: str = "", tenant: str = "") -> bool:
-        return not ((agent_slug and rec.get("agent_slug", "") != agent_slug) or (tenant and rec.get("tenant", "") != tenant))
+    def _in_scope(rec: dict, agent_slug: str = "", tenant: str = "", owner: str = "") -> bool:
+        return not ((agent_slug and rec.get("agent_slug", "") != agent_slug) or (tenant and rec.get("tenant", "") != tenant)
+                    or rec.get("owner", "") != owner)
 
-    def _scoped(self, task_id: str, agent_slug: str = "", tenant: str = "") -> Optional[dict]:
+    def _scoped(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
         """Live record if visible in scope. Caller holds the lock."""
         rec = self._tasks.get(task_id)
-        return rec if rec and self._in_scope(rec, agent_slug, tenant) else None
+        return rec if rec and self._in_scope(rec, agent_slug, tenant, owner) else None
 
-    def _push_rec(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "") -> Optional[dict]:
+    def _push_rec(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
         """Scoped record that has a push config (matching ``config_id`` if given). Caller holds the lock."""
-        rec = self._scoped(task_id, agent_slug, tenant)
+        rec = self._scoped(task_id, agent_slug, tenant, owner)
         if rec and rec.get("push_url") and (not config_id or rec.get("push_config_id") == config_id):
             return rec
         return None
@@ -335,9 +338,10 @@ class TaskStore:
                 "createdAt": rec.get("created_iso", ""), "pushNotificationConfig": {"url": rec.get("push_url") or ""}}
 
     def create(self, task_id: str, context_id: str, peer: str, agent_slug: str = "", tenant: str = "",
-               input_id: str = "") -> dict:
+               input_id: str = "", owner: str = "") -> dict:
         """``input_id``: the owner admission a forwarded task was sent as (empty for local tasks)."""
         rec = {"task_id": task_id, "context_id": context_id, "peer": peer, "agent_slug": agent_slug or "", "tenant": tenant or "",
+               "owner": owner or "",
                "input_id": input_id, "state": STATE_SUBMITTED, "reply": "", "created_at": time.time(), "created_iso": now_iso(), "push_url": "", "push_config_id": ""}
         with self._lock:
             self._tasks[task_id] = rec
@@ -348,25 +352,25 @@ class TaskStore:
             if (rec := self._tasks.get(task_id)) and rec["state"] not in TERMINAL_STATES:
                 rec["state"] = state
 
-    def set_push_config(self, task_id: str, url: str, agent_slug: str = "", tenant: str = "") -> Optional[dict]:
+    def set_push_config(self, task_id: str, url: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
         """Attach a push notification config; returns the stored config or None."""
         with self._lock:
-            if not (rec := self._scoped(task_id, agent_slug, tenant)):
+            if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
                 return None
             rec["push_url"], rec["push_config_id"] = url, "cfg-" + uuid.uuid4().hex[:12]
             return self._push_config_view(rec)
 
-    def get_push_config(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "") -> Optional[dict]:
+    def get_push_config(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
         with self._lock:
-            return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, agent_slug, tenant)) else None
+            return self._push_config_view(rec) if (rec := self._push_rec(task_id, config_id, agent_slug, tenant, owner)) else None
 
-    def list_push_configs(self, task_id: str, agent_slug: str = "", tenant: str = "") -> list[dict]:
-        cfg = self.get_push_config(task_id, "", agent_slug, tenant)
+    def list_push_configs(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> list[dict]:  # ty: ignore[invalid-type-form]
+        cfg = self.get_push_config(task_id, "", agent_slug, tenant, owner)
         return [cfg] if cfg else []
 
-    def delete_push_config(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "") -> bool:
+    def delete_push_config(self, task_id: str, config_id: str = "", agent_slug: str = "", tenant: str = "", owner: str = "") -> bool:
         with self._lock:
-            rec = self._push_rec(task_id, config_id, agent_slug, tenant)
+            rec = self._push_rec(task_id, config_id, agent_slug, tenant, owner)
             if rec:
                 rec["push_url"] = rec["push_config_id"] = ""
             return rec is not None
@@ -378,9 +382,9 @@ class TaskStore:
                 url, rec["push_url"] = rec["push_url"], ""
             return url if rec else ""
 
-    def get(self, task_id: str, agent_slug: str = "", tenant: str = "") -> Optional[dict]:
+    def get(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[dict]:
         with self._lock:
-            return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant)) else None
+            return dict(rec) if (rec := self._scoped(task_id, agent_slug, tenant, owner)) else None
 
     def complete(self, task_id: str, state: str, reply: str = "") -> Optional[dict]:
         """Transition a task to a terminal state. Idempotent."""
@@ -397,9 +401,9 @@ class TaskStore:
                 fut.set_result((state, reply))
         return out
 
-    def watch(self, task_id: str, agent_slug: str = "", tenant: str = "") -> Optional[Future]:
+    def watch(self, task_id: str, agent_slug: str = "", tenant: str = "", owner: str = "") -> Optional[Future]:
         with self._lock:
-            if not (rec := self._scoped(task_id, agent_slug, tenant)):
+            if not (rec := self._scoped(task_id, agent_slug, tenant, owner)):
                 return None
             fut: Future = Future()
             if rec["state"] in TERMINAL_STATES:
@@ -409,20 +413,20 @@ class TaskStore:
             return fut
 
     def list(self, context_id: str = "", state: str = "", page_size: int = 50, offset: int = 0,
-             agent_slug: str = "", tenant: str = "", with_total: bool = False):
+             agent_slug: str = "", tenant: str = "", with_total: bool = False, owner: str = ""):
         """Filtered task page (newest first) as ``(records, next_offset)``, or
         ``(records, next_offset, total)`` with ``with_total`` (v1.0 ListTasks totalSize)."""
         page_size = max(1, min(int(page_size or 50), 100))
         with self._lock:
             recs = [dict(r) for r in reversed(self._tasks.values())
-                    if self._in_scope(r, agent_slug, tenant)
+                    if self._in_scope(r, agent_slug, tenant, owner)
                     and (not context_id or r["context_id"] == context_id) and (not state or r["state"] == state)]
         total = len(recs)
         page = recs[offset:offset + page_size]
         next_offset = offset + page_size if offset + page_size < total else 0
         return (page, next_offset, total) if with_total else (page, next_offset)
 
-    def fail_orphans(self, timeout_seconds: float = 300, *, exclude: set[str] | None = None) -> list[str]:
+    def fail_orphans(self, timeout_seconds: float = 300, *, exclude: set[str] | None = None) -> list[str]:  # ty: ignore[invalid-type-form]
         excluded = exclude or set()
         with self._lock:
             stale = [tid for tid, rec in self._tasks.items()
@@ -445,21 +449,94 @@ class TaskStore:
         return task
 
 
+def _file_stem(context_id: str) -> str:
+    return "".join(c for c in context_id if c.isalnum() or c in "-_")
+
+
 def _conv_path(context_id: str) -> Path:
-    safe = "".join(c for c in (context_id or "default") if c.isalnum() or c in "-_") or "default"
+    safe = _file_stem(context_id or "default") or "default"
     return get_hermes_home() / "a2a_conversations" / f"{safe}.jsonl"
+
+
+def is_file_safe_context_id(context_id: str) -> bool:
+    """True when ``context_id`` is already its own log file name (ASCII letters, digits, ``-``,
+    ``_``). Any other id would share a log, and so an owner and a transcript, with another id."""
+    return context_id.isascii() and _file_stem(context_id) == context_id
 
 
 def persist_message(context_id: str, role: str, text: str, task_id: str = "", input_id: str = "") -> None:
     """Append one message to the context's on-disk conversation log. Never raises."""
     try:
         path = _conv_path(context_id)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        mkdir_under_hermes_home(path.parent)
         entry = {"ts": time.time(), "role": role, "text": text, "task_id": task_id, **({"input_id": input_id} if input_id else {})}
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
+
+
+def _owner_line(owner: str, context_id: str) -> str:
+    """The owner record as ``stamp_owner`` writes it: ``owner`` first, so the line's opening bytes
+    tell it apart from a message line (which opens with ``ts``) even when it is cut off."""
+    return json.dumps({"owner": owner, "context_id": context_id, "ts": time.time()}, ensure_ascii=False) + "\n"
+
+
+# Opening of every owner line: what is left of an owner record before its owner value.
+_OWNER_LINE_PREFIX = _owner_line("", "").split('""', 1)[0]
+
+
+def stamp_owner(context_id: str, owner: str) -> None:
+    """Record ``owner`` (``TaskStore`` owner key) as the context's owner in its log, synced to disk.
+    Raises OSError when it cannot be written: admission must not proceed without it. The stamp
+    carries the exact ``context_id`` because ``_conv_path`` folds some ids onto one file."""
+    path = _conv_path(context_id)
+    mkdir_under_hermes_home(path.parent)
+    line = _owner_line(owner, context_id).encode("utf-8")
+    with path.open("a+b") as fh:
+        # A log cut off mid-record would otherwise swallow the owner line into that record.
+        if fh.seek(0, os.SEEK_END):
+            fh.seek(-1, os.SEEK_END)
+            if fh.read(1) != b"\n":
+                line = b"\n" + line
+        fh.write(line)
+        fh.flush()
+        os.fsync(fh.fileno())
+
+
+def context_owner(context_id: str) -> Optional[str]:
+    """Owner key stamped on ``context_id`` (``stamp_owner``), or None when it has no stamp (new
+    context, outbound-only log, or one written before stamping).
+    Raises OSError / ValueError when an existing log cannot be read, or when its owner line names
+    another context (a file system that folds case or Unicode maps both ids to one file), so callers
+    can refuse. Lines are decoded one at a time and the scan stops at the first owner line (a new
+    context's first line): bytes after it that do not decode do not matter, bytes before it that
+    do not decode leave the owner unknown and raise."""
+    try:
+        fh = _conv_path(context_id).open("rb")
+    except FileNotFoundError:
+        return None
+    with fh:
+        for raw in fh:
+            line = raw.decode("utf-8-sig")
+            # An owner record is a line that parses as an object with a top-level "owner" key, or
+            # one that opens like the writer's owner line but is cut off. Any other line, whatever
+            # its text says, is a message. A recognised owner record that is cut off or whose owner
+            # is not a string leaves the owner unknown, the same as one that does not decode.
+            try:
+                entry = json.loads(line)
+            except json.JSONDecodeError as exc:
+                if line.startswith(_OWNER_LINE_PREFIX):
+                    raise ValueError(f"owner line in the log for {context_id!r} does not parse") from exc
+                continue
+            if not (isinstance(entry, dict) and "owner" in entry):
+                continue
+            if not isinstance(entry["owner"], str):
+                raise ValueError(f"owner line in the log for {context_id!r} is not an owner record")
+            if entry.get("context_id") != context_id:
+                raise ValueError(f"conversation log for {context_id!r} belongs to {entry.get('context_id')!r}")
+            return entry["owner"]
+    return None
 
 
 def logged_input(context_id: str, input_id: str) -> bool:
@@ -468,11 +545,11 @@ def logged_input(context_id: str, input_id: str) -> bool:
     return any(entry.get("input_id") == input_id for entry in load_conversation(context_id, limit=0))
 
 
-def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
-    """Last *limit* messages for a context (empty list if none / unreadable)."""
+def _log_entries(context_id: str) -> list[dict]:
+    """Every entry of the context's log ([] when absent); raises when an existing log cannot be read."""
     try:
         lines = _conv_path(context_id).read_text(encoding="utf-8-sig").splitlines()
-    except Exception:
+    except FileNotFoundError:
         return []
     out: list[dict] = []
     for line in lines:
@@ -483,7 +560,15 @@ def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
                 continue
             if isinstance(entry, dict):
                 out.append(entry)
-    return out[-limit:]
+    return out
+
+
+def load_conversation(context_id: str, limit: int = 50) -> list[dict]:
+    """Last *limit* messages for a context (empty list if none / unreadable); owner stamps are not messages."""
+    try:
+        return [e for e in _log_entries(context_id) if "role" in e][-limit:]
+    except (OSError, ValueError):
+        return []
 
 
 def list_conversations() -> list[str]:

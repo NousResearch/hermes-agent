@@ -309,7 +309,9 @@ export function useConnectConnector(scope: ProfileScope): ConnectorConnect {
 
       const outcome = await respond(opId, { settled_by: 'continue' })
 
-      for (const target of operation?.targets ?? []) {
+      // Only a new sign-in's provisional account goes. A reconnect repairs an account the user already has, so
+      // giving up on it (even once its link failed or expired) must leave that account in place.
+      for (const target of operation?.request.reconnect ? [] : (operation?.targets ?? [])) {
         if (target.state !== 'connected' && target.connectionId) {
           await attempt(() => removeConnectorAccount(scope, target.connectionId))
         }

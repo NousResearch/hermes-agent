@@ -29,6 +29,9 @@ def test_install_only_requests_relevant_python_consent(admission_env, monkeypatc
     for args in [('init', '-q'), ('add', '.'), ('-c', 'user.name=test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'fixture')]:
         subprocess.run(['git', *args], cwd=source, env=env, check=True, capture_output=True, timeout=30)
     monkeypatch.setattr(plugins_cmd.sys.stdin, 'isatty', lambda: False)
+    from hermes_cli import plugins_activation
+    activated = []
+    monkeypatch.setattr(plugins_activation, 'report_activation', lambda console, name: activated.append(name))
     config_path = home / 'config.yaml'
     before = config_path.read_bytes()
     plugins_cmd.cmd_install(source.as_uri(), enable=True, allow_removed=True)
@@ -40,10 +43,12 @@ def test_install_only_requests_relevant_python_consent(admission_env, monkeypatc
     if python_surface is None:
         assert 'sidecar-plugin' in enabled
         assert 'declares Python dependencies' not in output
+        assert activated == ['sidecar-plugin']
     else:
         assert 'sidecar-plugin' not in enabled
         assert config_path.read_bytes() == before
         assert 'dependency install skipped (non-interactive)' in output
+        assert activated == []
 
 
 def test_empty_python_dependencies_install_and_enable_without_consent(admission_env, monkeypatch, capsys):  # health: allow F811 -- pytest injects the imported admission_env fixture by parameter name

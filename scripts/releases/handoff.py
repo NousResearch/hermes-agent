@@ -2,15 +2,22 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import fnmatch
 import json
 import os
 import re
 import tempfile
+import threading
+import time
 from pathlib import Path, PurePosixPath
 
 from scripts.releases import r2
 from scripts.releases.semver import is_release_version
+
+FETCH_MAX_WORKERS = 4
+STAGE_HASH_WORKERS = 4
+STAGE_UPLOAD_WORKERS = 2
 
 
 class MissingReceipt(ValueError):
@@ -19,11 +26,15 @@ class MissingReceipt(ValueError):
 
 def validate_identity(tag: str, commit: str, name: str) -> None:
     # Stable attempts stage and fetch under their attempt ref, so the receipt
-    # identity admits rc.N-vX.Y.Z beside plain (and canary) vX.Y.Z tags.
+    # identity admits rc.N-vX.Y.Z beside plain vX.Y.Z and canary.<stamp>-vX.Y.Z tags.
+    # A commit claim (commit.<stamp>-vX.Y.Z) stages under its own claim archive too;
+    # its version is no release version, which is why it never reaches a feed.
+    from hermes_cli.update_channel import is_commit_tag, release_version
     from scripts.releases.versioning import parse_attempt_ref
 
     if (not isinstance(tag, str)
-            or not ((tag.startswith("v") and is_release_version(tag[1:])) or parse_attempt_ref(tag))
+            or not (is_release_version(release_version(tag) or "") or parse_attempt_ref(tag)
+                    or is_commit_tag(tag))
             or not re.fullmatch(r"[a-f0-9]{40}", commit or "")
             or not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name or "")):
         raise ValueError("Invalid release handoff identity")
@@ -93,8 +104,16 @@ def _select_files(root: Path, includes: list[str]) -> dict[str, Path]:
 
 
 def _receipt_file_rows(selected: dict[str, Path]) -> list[dict]:
-    return [{"path": r2.relative_artifact_path(path), "size": file.stat().st_size, "sha256": r2.file_sha256(file)}
-            for path, file in sorted(selected.items())]
+    items = sorted(selected.items())
+
+    def _row(item: tuple[str, Path]) -> dict:
+        path, file = item
+        return {"path": r2.relative_artifact_path(path), "size": file.stat().st_size, "sha256": r2.file_sha256(file)}
+
+    if len(items) <= 1:
+        return [_row(item) for item in items]
+    with ThreadPoolExecutor(max_workers=min(STAGE_HASH_WORKERS, len(items))) as pool:
+        return list(pool.map(_row, items))
 
 
 def channel_prefix(request: dict) -> str:
@@ -159,9 +178,20 @@ def fetch_channel_build(request: dict, names: list[str], root: Path,
 def _stage(receipt: dict, selected: dict[str, Path]) -> dict:
     """Publish completion only after every immutable artifact upload succeeds."""
     prefix = _prefix(receipt)
-    for row in receipt["files"]:
+    rows = receipt["files"]
+
+    def _put_row(row: dict) -> None:
         r2.put(tag=receipt.get("tag", ""), key=prefix + row["path"],
                file=str(selected[row["path"]]), key_is_full=True, immutable=True)
+
+    if len(rows) <= 1:
+        for row in rows:
+            _put_row(row)
+    else:
+        with ThreadPoolExecutor(max_workers=min(STAGE_UPLOAD_WORKERS, len(rows))) as pool:
+            futures = [pool.submit(_put_row, row) for row in rows]
+            for future in futures:
+                future.result()
     with tempfile.TemporaryDirectory() as directory:
         file = Path(directory) / receipt_name(receipt["name"])
         file.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
@@ -239,6 +269,100 @@ def fetch_commit_build(commit: str, names: list[str], root: Path,
     return _fetch_receipts(receipts, root, includes, public_base=public_base)
 
 
+def _download_receipt_file(
+    number: int,
+    total_files: int,
+    row: dict,
+    key: str,
+    root: Path,
+    credentials: tuple[dict[str, str], str, str] | None,
+    public_base: str | None,
+) -> None:
+    from scripts.releases.progress import log
+
+    size_mb = row["size"] / 1e6
+    log(f"  [{number}/{total_files}] {key} ({size_mb:.0f} MB)")
+    started = time.monotonic()
+    try:
+        if credentials is not None:
+            creds, base, bucket = credentials
+            r2.download_object(
+                creds, base, bucket, key, root / row["path"], r2.amz_timestamp(),
+                expected_size=row["size"], expected_sha256=row["sha256"], ranged=True,
+            )
+        else:
+            assert public_base is not None
+            r2.download_public_object(
+                public_base, key, root / row["path"],
+                expected_size=row["size"], expected_sha256=row["sha256"], ranged=True,
+            )
+    except r2._DownloadCancelled:
+        raise
+    except BaseException as exc:
+        elapsed = time.monotonic() - started
+        log(f"  ✗ [{number}/{total_files}] {key} failed after {elapsed:.1f}s: {type(exc).__name__}: {exc}")
+        raise
+    elapsed = max(time.monotonic() - started, 1e-6)
+    log(f"  ✓ [{number}/{total_files}] {key} ({size_mb:.0f} MB in {elapsed:.1f}s, {size_mb / elapsed:.1f} MB/s)")
+
+
+def _fetch_selected_files(
+    items: list[tuple[dict, str]],
+    root: Path,
+    credentials: tuple[dict[str, str], str, str] | None,
+    public_base: str | None,
+    *,
+    max_workers: int = FETCH_MAX_WORKERS,
+) -> None:
+    from scripts.releases import r2_multipart
+
+    total_files = len(items)
+    if total_files == 0:
+        return
+    if total_files == 1 or max_workers <= 1:
+        for number, (row, key) in enumerate(items, start=1):
+            _download_receipt_file(number, total_files, row, key, root, credentials, public_base)
+        return
+
+    parent_budget = r2._ACTIVE_BUDGET.get()
+    parent_cancels = r2._ACTIVE_CANCELS.get()
+    batch_cancel = threading.Event()
+
+    def run_one(number: int, row: dict, key: str) -> None:
+        budget_token = r2._ACTIVE_BUDGET.set(parent_budget)
+        cancel_token = r2._ACTIVE_CANCELS.set((*parent_cancels, batch_cancel))
+        try:
+            if r2._is_cancelled():
+                raise r2._DownloadCancelled()
+            _download_receipt_file(number, total_files, row, key, root, credentials, public_base)
+        finally:
+            r2._ACTIVE_CANCELS.reset(cancel_token)
+            r2._ACTIVE_BUDGET.reset(budget_token)
+
+    pool = ThreadPoolExecutor(max_workers=min(max_workers, total_files))
+    first_cancel: r2._DownloadCancelled | None = None
+    try:
+        futures = [
+            pool.submit(run_one, number, row, key)
+            for number, (row, key) in enumerate(items, start=1)
+        ]
+        for future in as_completed(futures):
+            try:
+                future.result()
+            except r2._DownloadCancelled as exc:
+                if first_cancel is None:
+                    first_cancel = exc
+        if first_cancel is not None:
+            raise first_cancel
+    except BaseException:
+        batch_cancel.set()
+        r2_multipart.wake_slots()
+        pool.shutdown(wait=True, cancel_futures=True)
+        raise
+    else:
+        pool.shutdown(wait=True)
+
+
 def _fetch_receipts(receipts: list[dict], root: Path,
                     includes: list[str] | None = None, *, public_base: str | None = None,
                     require_files: bool = True) -> list[dict]:
@@ -266,17 +390,11 @@ def _fetch_receipts(receipts: list[dict], root: Path,
 
     total = sum(row["size"] for row, _key in selected.values())
     log(f"Downloading {len(selected)} receipt-bound files ({total / 1e9:.1f} GB)")
-    for number, (row, key) in enumerate(selected.values(), start=1):
-        log(f"  [{number}/{len(selected)}] {key} ({row['size'] / 1e6:.0f} MB)")
-        if credentials is not None:
-            creds, base, bucket = credentials
-            r2.download_object(creds, base, bucket, key,
-                               root / row["path"], r2.amz_timestamp(),
-                               expected_size=row["size"], expected_sha256=row["sha256"])
-        else:
-            assert public_base is not None
-            r2.download_public_object(public_base, key, root / row["path"],
-                                      expected_size=row["size"], expected_sha256=row["sha256"])
+    started = time.monotonic()
+    _fetch_selected_files(list(selected.values()), root, credentials, public_base)
+    if selected:
+        elapsed = max(time.monotonic() - started, 1e-6)
+        log(f"Downloaded {len(selected)} receipt-bound files ({total / 1e9:.1f} GB in {elapsed:.1f}s, {total / 1e6 / elapsed:.1f} MB/s)")
     for receipt in receipts:
         (root / receipt_name(receipt["name"])).write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
     return receipts
@@ -286,7 +404,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=["stage", "fetch"])
     parser.add_argument("--tag", default=os.environ.get("HERMES_PAYLOAD_TAG") or os.environ.get("RELEASE_TAG"), required=False)
-    parser.add_argument("--commit-build", default=os.environ.get("HERMES_BUILD_COMMIT"),
+    # Explicit only: a commit claim's legs export HERMES_BUILD_COMMIT (its Commit<sha7> identity)
+    # beside the claim tag, and stage under the claim archive like every candidate.
+    parser.add_argument("--commit-build", default=None,
                         help="Commit-only mode: stage/fetch under releases/commit/<sha>/ "
                              "with schema-2 receipts (no tag; exact full SHA required)")
     parser.add_argument("--channel-request", type=Path, help="Pinned admitted channel request JSON")

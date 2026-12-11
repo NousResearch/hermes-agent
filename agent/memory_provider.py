@@ -130,7 +130,14 @@ class MemoryProvider(ABC):
         prompt being submitted). A new session id (subagent, cron run, fresh chat) or no session
         store gives ``False`` and a count of 0 or 1; a ``/branch`` child seeded with copied history
         reports the copy. Read both with ``kwargs.get``: older Hermes omits them. A mid-process
-        ``/resume`` rebinds through :meth:`on_session_switch` instead.
+        ``/resume`` rebinds through :meth:`on_session_switch` instead. kwargs may also include
+        ``notice_callback`` — call it once with an ``AgentNotice`` (``agent.credits_tracker.AgentNotice``)
+        when the provider pauses or degrades for the session (out of credits, rejected credential).
+        Every ``AIAgent`` build passes it (a direct ``MemoryManager.initialize_all()`` call may not —
+        read with ``kwargs.get`` and guard for ``None``); it resolves against the active driver's notice
+        sink per call. Emissions are not buffered: a notice fired while no sink is attached is dropped,
+        so on gateway surfaces (the sink is wired per turn, after the build) an emit during
+        ``initialize()`` itself does not reach the user — mid-session degradations after the wiring do.
         """
 
     def unavailable_reason(self) -> str:
@@ -182,9 +189,11 @@ class MemoryProvider(ABC):
         one): a shared session carries several participants, so a provider keying durable state on identity must read
         it per turn. ``previous_message`` is the secret-scrubbed text of the person's last message before this turn
         ("" on a first turn or an image-only one), from the transcript Hermes holds, so a resumed process can redo
-        what a live one queued at the end of that turn. Best-effort: known runtime user-role rows and /steer messages
+        what a live one queued at the end of that turn. Context Hermes appended to an image turn (recalled memory,
+        plugin and gateway notes) is not part of it. Best-effort: known runtime user-role rows and /steer messages
         are skipped, but a notice a gateway replays after a restart (cron delivery, process heartbeat, watch-disabled
-        notice) can come through."""
+        notice) can come through, and so can the notes on an image turn an older Hermes stored or that repair or
+        compaction later merged with another turn."""
 
     def identity_signature(self) -> dict[str, Any]:
         """Identity-mapping values that must bust a cached gateway agent when they change (writer identity, alias

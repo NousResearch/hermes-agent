@@ -189,7 +189,7 @@ async function main() {
   if (!values.result && !(values['expect-sha'] && values['repo-dir'])) {
     throw new Error('need --result and/or --expect-sha + --repo-dir unless --no-update');
   }
-  await assertStagedBranch(window, values['expect-sha'], log);
+  await assertStagedBranch(window, values['expect-sha'], log, { repoDir: values['repo-dir'] });
   const deadline = Date.now() + Number(values['timeout-ms']);
 
 
@@ -201,7 +201,7 @@ async function main() {
       aria: el.getAttribute?.('aria-label') || null,
       z: (() => { try { return getComputedStyle(el).zIndex } catch { return null } })(),
     } : null
-    const settings = document.querySelector('button[aria-label="Open settings"]')
+    const settings = document.querySelector('button[aria-label="Open settings"], button[aria-label="Settings"]')
     const r = settings?.getBoundingClientRect()
     const cluster = settings?.closest('div[class*="fixed"]')
     const bar = document.querySelector('div[class*="h-[34px]"]')

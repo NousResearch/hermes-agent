@@ -1,5 +1,5 @@
 #!/usr/bin/env -S bash -c 'exec "$BASH" "$(dirname "$0")/run-in-hermes-env" python3 "$0" "$@"'
-"""Regenerate website/docs/developer-guide/gateway-command-parity.md from the code.
+"""Regenerate apps/docs/content/en/developer-guide/gateway-command-parity.md from the code.
 
 For every ``COMMAND_REGISTRY`` command it records what each local client does with it on the
 shared gateway -- the classic CLI (main's ``HermesCLI`` dispatch table, ``cli.py``), Ink
@@ -13,28 +13,28 @@ on drift.
 
 from __future__ import annotations
 
+import importlib
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "website" / "docs" / "developer-guide" / "gateway-command-parity.md"
+OUT = ROOT / "apps" / "docs" / "content" / "en" / "developer-guide" / "gateway-command-parity.md"
 
 # Per-session settings: slash.exec runs their messaging handler, which applies a setting to the local
 # session it came from (gateway/session_setting_commands.py; tests/gateway/test_session_setting_commands.py).
 TOGGLES = frozenset({"fast", "reasoning", "yolo", "footer", "personality", "busy", "voice", "approvals",
-                     "verbose", "codex-runtime"})
+                     "verbose"})
 # Why a command with a gateway handler is NOT a read for a local session (probe: the real handler
 # run through slash.exec against a local session, tests/gateway/test_session_read_commands.py).
 NOT_A_LOCAL_READ = {
     "agents": "gateway-wide: lists every chat's running agents and the process's async jobs",
     "platform": "messaging adapters; `pause`/`resume` mutate them",
-    "sessions": "messaging origin-scoped listing (`/sessions all` needs a messaging admin)",
-    "debug": "uploads logs to a public paste",
+    "debug": "`/debug upload` uploads a summary to a public paste (bare `/debug` is the privacy notice)",
     "save": "the gateway handler writes its file on the gateway host; Desktop saves `session.export` text "
             "through its own dialog",
     "rollback": "restores filesystem checkpoints",
-    "resume": "switches the messaging chat's session; local clients resume by id",
+    "resume": "switches the messaging chat's session; local clients resume by id; bare lists origin-scoped (`/resume all` needs a messaging admin)",
 }
 # The read-only argument forms of a read whose other subcommands write.
 READ_FORMS = {"usage": "bare only (`reset` refused)", "memory": "bare / `pending`",
@@ -149,7 +149,8 @@ def ink_cell(cmd, gateway, ink, served):
 def _sidecar_live_session_methods():
     """Sidecar RPCs that resolve their ``session_id`` in the sidecar's own session map
     (``@_rpc(..., live_session=True)``), which never holds a shared-gateway session."""
-    text = "".join(p.read_text(encoding="utf-8-sig") for p in sorted((ROOT / "tui_gateway").glob("*.py")))
+    from hermes_agent.compat.paths import current_path
+    text = "".join(p.read_text(encoding="utf-8-sig") for p in sorted((ROOT / current_path("tui_gateway")).glob("*.py")))
     return set(re.findall(r'_rpc\(\s*"([\w.]+)"[^)]*\blive_session=True', text))
 
 
@@ -157,7 +158,10 @@ def _rpc_cell(methods, served):
     """An RPC the authority does not serve: session-namespace verbs answer -32601 (the client's
     "out of sync" error); any other method reaches the legacy sidecar (``tui_gateway/ws.py``),
     where a live-session handler answers 4001 for every shared-gateway session."""
-    from tui_gateway.ws_legacy_fallback import _SESSION_FALLBACK_ALLOWED, _SESSION_NAMESPACES
+    from hermes_agent.compat.paths import current_module
+    fallback = importlib.import_module(current_module("tui_gateway.ws_legacy_fallback"))
+    _SESSION_FALLBACK_ALLOWED = fallback._SESSION_FALLBACK_ALLOWED
+    _SESSION_NAMESPACES = fallback._SESSION_NAMESPACES
     broken = sorted(m for m in methods - served
                     if m.startswith(_SESSION_NAMESPACES) and m not in _SESSION_FALLBACK_ALLOWED)
     if broken:

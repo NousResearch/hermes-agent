@@ -5,17 +5,18 @@ from __future__ import annotations
 import importlib
 import logging
 from functools import partial
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 
 from hermes_cli.cli_output import (
     print_info as _print_info, print_success as _print_success, print_warning as _print_warning, prompt as _prompt,
 )
 from hermes_cli.colors import Colors, color
-from hermes_cli.config import cfg_get, get_env_value, load_config, save_config, save_env_value
+from hermes_cli.config import (
+    cfg_get, clear_model_endpoint_credentials, get_env_value, load_config, save_config, save_env_value)
 from hermes_cli.nous_account import format_nous_portal_entitlement_message
 from hermes_cli.nous_subscription import MANAGED_FEATURE_COVERAGE_CATEGORY, NousSubscriptionFeatures
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER, fal_key_is_configured
-from tools.transcription_common import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
+from speech.transcription.settings import STT_MODEL_CATALOG, STT_MODEL_CONFIG_KEY
 from utils import base_url_hostname, is_truthy_value
 
 logger = logging.getLogger("hermes_cli.tools_config")
@@ -255,6 +256,9 @@ def _toolset_needs_configuration_prompt(ts_key: str, config: dict, *, force_fres
         return not fal_key_is_configured() and not _any_plugin_provider_available("agent.image_gen_registry")
     if ts_key == "video_gen":  # no in-tree fallback — every video backend is a plugin
         return not _any_plugin_provider_available("agent.video_gen_registry")
+    if ts_key == "x_search":
+        from tools.toolsets import _xai_credentials_present
+        return not _xai_credentials_present()
 
     return not _toolset_has_keys(ts_key, config, force_fresh=force_fresh)
 
@@ -467,6 +471,7 @@ _ACTIVE_CHECKS: tuple[tuple[str, Callable[[dict, dict], bool]], ...] = (
     ("browser_provider", _browser_provider_active),
     ("web_backend", _web_backend_active),
     ("computer_use_backend", lambda p, c: cfg_get(c, "computer_use", "backend") == p["computer_use_backend"]),
+    ("x_search_provider", lambda p, c: str(cfg_get(c, "x_search", "provider") or "").strip().lower() == p["x_search_provider"]),
     ("imagegen_backend", _imagegen_backend_active))
 
 
@@ -528,7 +533,7 @@ def _managed_image_catalog(config: dict):
 # Per-backend model catalog (config_key = top-level config.yaml section, catalog_fn(config) -> ({model_id:
 # metadata}, default_model)); a TOOL_CATEGORIES row tagged `imagegen_backend: "<name>"` selects the catalog at
 # picker time. "nous" is the single managed row: one catalog spanning the FAL, Krea and Portal gateways.
-IMAGEGEN_BACKENDS = {
+IMAGEGEN_BACKENDS: dict[str, dict[str, Any]] = {
     "fal": {"display": "FAL.ai", "config_key": "image_gen", "catalog_fn": _fal_model_catalog},
     "nous": {"display": "Nous Subscription", "config_key": "image_gen", "catalog_fn": _managed_image_catalog}}
 
@@ -683,7 +688,8 @@ def _configure_stt_model(stt_provider: str, config: dict) -> None:
 
 # Provider-row marker key -> config section it selects into.
 _PROVIDER_MARKER_SECTIONS = {
-    "tts_provider": "tts", "stt_provider": "stt", "browser_provider": "browser", "web_backend": "web",
+    "tts_provider": "tts", "stt_provider": "stt", "x_search_provider": "x_search",
+    "browser_provider": "browser", "web_backend": "web",
     "image_gen_plugin_name": "image_gen", "imagegen_backend": "image_gen", "video_gen_plugin_name": "video_gen",
 }
 
@@ -696,7 +702,7 @@ def _write_provider_config(provider: dict, config: dict, *, managed_feature) -> 
     ``use_gateway`` key so the read-time shim cannot override the new choice."""
     from hermes_cli.tools_config import TOOL_CATEGORIES
 
-    for marker, section_key in (("tts_provider", "tts"), ("stt_provider", "stt")):
+    for marker, section_key in (("tts_provider", "tts"), ("stt_provider", "stt"), ("x_search_provider", "x_search")):
         if provider.get(marker):
             _select_into(config, section_key, "provider", provider[marker], managed_feature)
 
@@ -846,6 +852,8 @@ def _print_provider_selection(provider: dict, managed_feature, *, reconfigure: b
         _print_success(f"  Web backend set to: {backend}{tier}")
     if reconfigure and provider.get("computer_use_backend"):
         _print_success(f"  Computer Use backend set to: {provider['computer_use_backend']}")
+    if provider.get("x_search_provider"):
+        _print_success(f"  X Search provider set to: {provider['x_search_provider']}")
 
 
 def _show_portal_hint(provider: dict, config: dict, managed_feature, force_fresh: bool) -> bool:
@@ -977,8 +985,10 @@ def _configure_vision_backend() -> None:
 
     if idx == 0:
         # Auto: clear any pinned override so the resolver auto-detects.
-        for key in ("provider", "model", "base_url", "api_key", "api_mode"):
+        for key in ("provider", "model", "base_url"):
             vision_cfg.pop(key, None)
+        # key_env/api_key_env too: left in an auto block they go to the next provider set (#141832).
+        clear_model_endpoint_credentials(vision_cfg)
         save_config(config)
         _print_success("  Vision set to auto (main model / aggregator fallback)")
     elif idx == 1:
@@ -996,7 +1006,12 @@ def _configure_vision_backend() -> None:
         save_env_value("OPENAI_API_KEY", api_key.strip())
         # Only base_url + model go to config.yaml; the key is the secret. Pin provider="custom" so the resolver
         # routes through this endpoint — at the "auto" default _resolve_task_provider_model ignores base_url
-        # unless paired with a config api_key.
+        # unless paired with a config api_key. Drop the block's api_key/key_env: they outrank OPENAI_API_KEY and
+        # belong to the old endpoint; a moved route's api_mode is the old endpoint's wire mode (#141832).
+        # OPENAI_API_KEY itself reaches only an OpenAI host or the paired OPENAI_BASE_URL (#153681).
+        from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+        clear_aux_credentials_on_route_change(vision_cfg, "custom", base_url)
+        clear_model_endpoint_credentials(vision_cfg, clear_api_mode=False)
         vision_cfg["provider"] = "custom"
         vision_cfg["base_url"] = base_url
         if model:
@@ -1057,6 +1072,8 @@ def _configure_vision_provider_model(config: dict, vision_cfg: dict) -> None:
             _print_warning("  No model entered — cancelled")
             return
 
+    from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+    clear_aux_credentials_on_route_change(vision_cfg, slug)
     vision_cfg["provider"] = slug
     vision_cfg["model"] = model
     # A provider selection supersedes any prior custom endpoint override.

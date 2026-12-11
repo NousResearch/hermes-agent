@@ -48,7 +48,7 @@ _ROOM_GRANT_SECRET_FILE = ".room-link-grant-secret"
 @lru_cache(maxsize=32)
 def _gateway_room_grant_secret_for_home(home_value: str) -> bytes:
     """Load one restart-scoped grant secret for an exact installation root."""
-    from utils import fsync_directory
+    from utils import fsync_directory, publish_new_file
     (home := Path(home_value)).mkdir(parents=True, exist_ok=True)
     path = home / _ROOM_GRANT_SECRET_FILE
     def _read() -> bytes:
@@ -74,6 +74,12 @@ def _gateway_room_grant_secret_for_home(home_value: str) -> bytes:
                 os.link(temporary, path)
             except FileExistsError:
                 material = _read()
+            except (OSError, AttributeError):
+                # No hard links (Termux's Python has no os.link; FAT/exFAT): publish the synced
+                # temp without clobbering a winner, so a reader only ever sees no file or the whole
+                # secret, and a racing first user re-reads the winner.
+                if not publish_new_file(temporary, path):
+                    material = _read()
             else:
                 fsync_directory(home)
         finally:
@@ -286,7 +292,7 @@ def catalog_mapping(
         "link_modes": [mode for mode in dict.fromkeys(link_modes) if mode == "direct"],
         "persistent_process": persistent_process, "text": bool(text), "attachments": bool(attachments),
         "execution_policy": checked_policy.as_mapping(),
-        "endpoint": dict(local_room_link_endpoint() if endpoint is None else endpoint)}
+        "endpoint": dict(served_room_link_endpoint(profile) if endpoint is None else endpoint)}
     value["catalog_digest"] = _catalog_digest(value)
     GatewayRoomCatalog.from_mapping(value)
     return value
@@ -305,6 +311,31 @@ def local_room_link_endpoint(value: Any | None = None) -> dict[str, Any]:
     except HostedRoomPeerError:
         return {"available": False, "reason": "invalid_configuration"}
     return {"available": True, "url": url, "transport_security": transport_security}
+
+
+def served_room_link_endpoint(target_profile: str) -> dict[str, Any]:
+    """The endpoint a catalog for the served *target_profile* advertises.
+
+    A named profile that sets its own ``gateway.room_link_url`` advertises it as is. One that
+    inherits the gateway's endpoint (root config or ``HERMES_ROOM_LINK_URL``) advertises that
+    listener's ``/p/<profile>`` mirror, so every lender call runs in that profile's request scope
+    and its grant (``target_profile``) never answers on another profile's route. The root config's
+    listener is inherited only by a multiplexed gateway, whose shared listener serves the mirror: a
+    single-profile ``hermes -p <profile> gateway run`` is its own process, and the root gateway
+    neither serves that profile nor holds its grant secret."""
+    if target_profile == "default":
+        return local_room_link_endpoint()
+    from agent.secret_scope import is_multiplex_active
+    from hermes_cli.profiles import get_profile_dir
+    override = os.getenv("HERMES_ROOM_LINK_URL")
+    if override is None and (own := _room_link_url_from_config(str(get_profile_dir(target_profile)))):
+        return local_room_link_endpoint(own)
+    from hermes_constants import get_default_hermes_root
+    root_listener = _room_link_url_from_config(str(get_default_hermes_root())) if is_multiplex_active() else None
+    inherited = str((override if override is not None else root_listener) or "").strip()
+    if not inherited:
+        return {"available": False, "reason": "not_configured"}
+    return local_room_link_endpoint(f"{inherited.rstrip('/')}/p/{target_profile}")
 
 
 @lru_cache(maxsize=16)
@@ -344,7 +375,7 @@ def validate_room_link_url(value: Any) -> tuple[str, TransportSecurity]:
         parsed = urllib.parse.urlsplit(raw)
         hostname = (parsed.hostname or "").rstrip(".").lower()
         # Force urllib to validate a malformed/out-of-range port.
-        parsed.port
+        _ = parsed.port
     except ValueError as exc:
         raise HostedRoomPeerError("target_url is invalid") from exc
     if not hostname or parsed.username is not None or parsed.password is not None:

@@ -7,16 +7,21 @@ silently replaced by the nested one. Both overwrite whatever legacy gateway.json
 """
 
 import contextlib
+import copy
+import functools
 import json
 import logging
 import os
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional, TypeVar
 
 from gateway.config import UNAUTHORIZED_DM_BEHAVIORS, Platform, PlatformConfig, _coerce_dict, _dict_slot, _normalize_choice
 
 # Logger name parity with the origin module: records stay under "gateway.config".
 logger = logging.getLogger("gateway.config")
+
+T = TypeVar("T")
 
 
 def load_legacy_gateway_json(home: Path) -> Any:
@@ -59,6 +64,11 @@ def bridged_allow_all_users() -> Optional[str]:
     return os.environ.get("GATEWAY_ALLOW_ALL_USERS") if _BRIDGED_ALLOW_ALL_USERS else None
 
 
+def _set_bridged_allow_all(owned: bool) -> None:
+    global _BRIDGED_ALLOW_ALL_USERS
+    _BRIDGED_ALLOW_ALL_USERS = owned
+
+
 def drop_bridged_env(env: dict) -> dict:
     """Remove the bridge-owned ``GATEWAY_ALLOW_ALL_USERS`` from a child-process env (operator-set stays)."""
     if bridged_allow_all_users() is not None:
@@ -97,7 +107,7 @@ _TOPLEVEL_BRIDGE: tuple = (
     *_presence(
         "reset_triggers", "always_log_local", "write_sessions_json", "loop_watchdog",
         "loop_watchdog_probe_interval_s", "loop_watchdog_probe_timeout_s", "loop_watchdog_max_strikes",
-        "filter_silence_narration",
+        "filter_silence_narration", "session_store_max_age_days",
     ),
     ("unauthorized_dm_behavior", "unauthorized_dm_behavior", "presence", None, _dm_behavior_choice),
     *_presence("unauthorized_dm_decline_message"),
@@ -214,7 +224,7 @@ _SHARED_KEYS: tuple = (
     ("allowed_chats", _TELEGRAM, None),
     ("group_allowed_chats", _TELEGRAM, None),
     ("allowed_topics", _TELEGRAM, None),
-    *_plain("free_response_channels", "mention_patterns", "exclusive_bot_mentions"),
+    *_plain("free_response_channels", "mention_patterns", "voice_mention_patterns", "exclusive_bot_mentions"),
     ("observe_unmentioned_group_messages", _TELEGRAM, None),
     *_plain(
         "dm_policy", "allow_from", "allow_admin_from", "user_allowed_commands",
@@ -414,6 +424,8 @@ def apply_plugin_yaml_hooks(
         try:
             seeded = entry.apply_yaml_config_fn(yaml_cfg, effective)
         except Exception as e:
+            from gateway.platforms._shared import cancel_yaml_env_refresh
+            cancel_yaml_env_refresh()
             logger.debug("apply_yaml_config_fn for %s raised: %s", entry.name, e)
             continue
         if isinstance(seeded, dict) and seeded:
@@ -438,9 +450,10 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     sets ``GATEWAY_ALLOW_ALL_USERS`` in its own ``.env`` like every other scoped authorization gate.
     """
     global _BRIDGED_ALLOW_ALL_USERS
-    from gateway.platforms._shared import profile_scoped
+    from gateway.platforms._shared import bridge_env_skipped, record_yaml_env_prior, yaml_env_setter
 
-    skip_env_bridge = profile_scoped()
+    skip_env_bridge = bridge_env_skipped()
+    set_env = yaml_env_setter(fallback=True)
     gateway_section = yaml_cfg.get("gateway")
     allow_all = yaml_cfg.get("allow_all_users")
     if allow_all is None and isinstance(gateway_section, dict):
@@ -449,6 +462,7 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     # false + reload); an operator's explicit env var still wins. Only a truthy grant is exported:
     # presence-based readers treat any non-empty value as "auth configured".
     if not skip_env_bridge and (_BRIDGED_ALLOW_ALL_USERS or not os.getenv("GATEWAY_ALLOW_ALL_USERS")):
+        record_yaml_env_prior("GATEWAY_ALLOW_ALL_USERS", functools.partial(_set_bridged_allow_all, _BRIDGED_ALLOW_ALL_USERS))
         _BRIDGED_ALLOW_ALL_USERS = str(allow_all).lower() in {"true", "1", "yes"}
         if _BRIDGED_ALLOW_ALL_USERS:
             os.environ["GATEWAY_ALLOW_ALL_USERS"] = "true"
@@ -460,6 +474,16 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
             )
         else:
             os.environ.pop("GATEWAY_ALLOW_ALL_USERS", None)
+    seed_core_bridge_extra(yaml_cfg, platforms_data, set_env)
+
+
+def seed_core_bridge_extra(yaml_cfg: dict, platforms_data: dict, set_env: Callable[[str, str], Any]) -> None:
+    """``bridge_core_env_settings``' platform part: seed the top-level / Signal ``require_mention`` into
+    the platform's ``extra`` in *platforms_data* and hand each env value to *set_env*. Raises where that
+    bridge does (a non-mapping ``telegram:`` section, a legacy platform slot or ``extra`` that is not a
+    mapping), which falls the gateway loader back to gateway.json; ``read_systemd_watchdog_setting`` runs
+    it with ``check_bridged_env`` (the setter's own checks, exporting nothing) so its unit agrees with
+    that fallback."""
     tl_require_mention = yaml_cfg.get("require_mention")
     if tl_require_mention is not None and "require_mention" not in (yaml_cfg.get("telegram") or {}):
         tg_plat = platforms_data.setdefault(Platform.TELEGRAM.value, {})
@@ -469,8 +493,7 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
         # require_mention (not a telegram: block), so the telegram plugin's apply_yaml_config_fn hook —
         # which only runs when a telegram config block exists — can't cover the no-telegram-block case
         # (#3979).
-        if not skip_env_bridge and not os.getenv("TELEGRAM_REQUIRE_MENTION"):
-            os.environ["TELEGRAM_REQUIRE_MENTION"] = str(tl_require_mention).lower()
+        set_env("TELEGRAM_REQUIRE_MENTION", str(tl_require_mention).lower())
 
     # Telegram settings → env vars / extra: migrated to the telegram plugin's apply_yaml_config_fn hook
     # (plugins/platforms/telegram/adapter.py). #41112 / #3823.
@@ -480,24 +503,29 @@ def bridge_core_env_settings(yaml_cfg: dict, platforms_data: dict) -> None:
     if isinstance(signal_cfg, dict) and "require_mention" in signal_cfg:
         sig_plat = platforms_data.setdefault(Platform.SIGNAL.value, {})
         sig_plat.setdefault("extra", {}).setdefault("require_mention", signal_cfg["require_mention"])
-        if not skip_env_bridge and not os.getenv("SIGNAL_REQUIRE_MENTION"):
-            os.environ["SIGNAL_REQUIRE_MENTION"] = str(signal_cfg["require_mention"]).lower()
+        set_env("SIGNAL_REQUIRE_MENTION", str(signal_cfg["require_mention"]).lower())
 
 
-def read_yaml_layers(home: Path) -> dict:
+def read_yaml_layers(home: Path, *, strict_managed: bool = False, local_file: bool = False) -> dict:
     """User ``config.yaml`` with the managed overlay applied — the YAML the gateway loader sees.
 
     Raises on a malformed user file (the loader then falls back to env + gateway.json WITHOUT the
     managed layer). An ABSENT user file is an empty layer, not a reason to skip the administrator's
     values: a fleet host with no ``config.yaml`` must still honor them. Any pre-activation predicate
     (``gateway.relay.relay_explicitly_disabled``) reads through here so it cannot disagree with
-    ``load_gateway_config()`` on which files count.
+    ``load_gateway_config()`` on which files count. *strict_managed* raises instead of silently
+    dropping an unreadable or malformed managed layer. *local_file* reads the file on disk instead of
+    the selected config backend, whose client may lock or refresh credentials in *home*.
     """
-    from hermes_cli.config_backend import config_exists, read_config_doc
+    from hermes_cli.config_backend import config_exists, local_file_layer, read_config_doc
 
     config_path = Path(home) / "config.yaml"
     yaml_cfg: dict = {}
-    if config_exists(config_path):
+    if local_file:
+        backend, base = local_file_layer(config_path)
+        if backend.exists(base):
+            yaml_cfg = backend.read_user_doc(base) or {}
+    elif config_exists(config_path):
         yaml_cfg = read_config_doc(config_path) or {}
 
     from hermes_cli.config import _expand_env_vars
@@ -511,10 +539,79 @@ def read_yaml_layers(home: Path) -> dict:
     # Managed scope: overlay administrator-pinned values (this loader bypasses
     # hermes_cli.config.load_config, so managed quick_commands / stt would otherwise be ignored).
     from hermes_cli import managed_scope
-    return managed_scope.apply_managed_overlay(yaml_cfg)
+    return managed_scope.apply_managed_overlay(yaml_cfg, strict=strict_managed)
+
+
+def with_yaml_fallback(home: Path, read: Callable[[], T], fallback: Callable[[], T], *, strict: bool = False) -> T:
+    """``read()``, under the gateway loader's rule for a config.yaml it cannot process: any failure
+    (unreadable or invalid YAML, a malformed platform block such as ``extra: null``) is warned about
+    and answered by ``fallback()``, the view without config.yaml (gateway.json + env); *strict*
+    re-raises instead. Every reader that merges config.yaml's platform blocks outside the loader
+    goes through here, so a block the gateway itself shrugs off cannot fail a standalone reader
+    (cron delivery, the left-core migration, a routed profile's channel overrides)."""
+    try:
+        return read()
+    except Exception as e:
+        if strict:
+            raise
+        logger.warning(
+            "Failed to process config.yaml — falling back to .env / gateway.json values. "
+            "Check %s for syntax errors. Error: %s",
+            Path(home) / "config.yaml", e,
+        )
+        return fallback()
+
+
+def read_systemd_watchdog_setting(home: Path, *, local_file: bool = False) -> Any:
+    """``systemd_watchdog_seconds`` as ``load_gateway_config`` would resolve it for *home*, uncoerced.
+
+    Read-only: a root ``gateway install --system`` reads the service user's home here, so this must
+    not discover that home's plugins, bridge its settings into this process's env, back up its
+    config.yaml or create its directory skeleton — the full loader does all four. *local_file*
+    (another account's home) reads config.yaml on disk rather than through the selected config
+    backend (``read_yaml_layers``).
+
+    Same fallbacks as the loader: a non-mapping gateway.json leaves the setting off (the loader's
+    YAML merge cannot land on it and ``GatewayConfig.from_dict`` drops it), and a config.yaml that
+    ``_yaml_platform_blocks`` cannot merge (a platform block with ``extra: null``, including a
+    ``gateway.<name>`` shorthand of a platform that left core) leaves the gateway.json value, as does
+    one the core env bridge rejects (``seed_core_bridge_extra`` on the same parsed document, writing no
+    env: a non-mapping ``telegram:`` next to a top-level ``require_mention``, or a legacy Telegram /
+    Signal slot it cannot seed, or a value its environment write rejects). Not seen here, because only the loader's
+    plugin activation raises it: a failure merging a discovered plugin's YAML hook result; the loader
+    then falls back to gateway.json while this reader keeps config.yaml's value. This account's own
+    active home therefore goes through the loader itself (``gateway_service_owner.watchdog_setting``).
+    """
+    from gateway.bridged_env import check_bridged_env  # not gateway.platforms: importing it reads config here
+    from hermes_cli.left_core_migration import LEFT_CORE
+
+    key = "systemd_watchdog_seconds"
+    gw_data = load_legacy_gateway_json(home)
+    if not isinstance(gw_data, dict):
+        return None
+    moved = frozenset(f.platform for f in LEFT_CORE if f.platform)  # as the loader's shorthand set
+
+    def overlay() -> dict:
+        layered = copy.deepcopy(gw_data)
+        yaml_cfg = read_yaml_layers(home, local_file=local_file)
+        platforms = _merge_yaml_platform_blocks(yaml_cfg, moved, layered)
+        if yaml_cfg:  # the loader runs its bridges only for a non-empty config.yaml
+            seed_core_bridge_extra(yaml_cfg, platforms, check_bridged_env)
+        return layered
+
+    data = with_yaml_fallback(home, overlay, lambda: gw_data)
+    return data[key] if key in data else _coerce_dict(data.get("gateway")).get(key)
 
 
 def load_yaml_layer(home: Path, gw_data: dict) -> None:
+    """Overlay YAML and retract missing bridge-owned settings only after a successful load."""
+    from gateway.platforms._shared import yaml_env_refresh
+
+    with yaml_env_refresh():
+        _load_yaml_layer(home, gw_data)
+
+
+def _load_yaml_layer(home: Path, gw_data: dict) -> None:
     """Overlay ``read_yaml_layers`` onto *gw_data* in place. Raises on any failure (caller warns + falls back)."""
     yaml_cfg = read_yaml_layers(home)
     if not yaml_cfg:
@@ -523,14 +620,20 @@ def load_yaml_layer(home: Path, gw_data: dict) -> None:
     gateway_section = yaml_cfg.get("gateway")
     bridge_toplevel_keys(yaml_cfg, gateway_section, gw_data)
     gateway_platforms = gateway_section.get("platforms") if isinstance(gateway_section, dict) else None
-    platforms_data = merge_platform_sections(yaml_cfg, gateway_section, gw_data)
+    # A platform that left core is not a Platform() name before its plugin registers it below: its
+    # ``gateway.<name>`` shorthand counts by name, as in ``platform_blocks``.
+    from hermes_cli.left_core_migration import LEFT_CORE
+    moved = frozenset(f.platform for f in LEFT_CORE if f.platform)
+    platforms_data = merge_platform_sections(yaml_cfg, gateway_section, gw_data, also=moved)
 
     try:
         from hermes_cli.plugins import discover_plugins
         discover_plugins()  # idempotent
         from gateway.platform_registry import platform_registry as registry
     except Exception as e:
-        logger.debug("plugin discovery skipped: %s", e)
+        from gateway.platforms._shared import cancel_yaml_env_refresh
+        cancel_yaml_env_refresh()
+        logger.debug("plugin discovery skipped: %s", e, exc_info=True)
         registry = None
 
     # Only platforms this profile configures (a block above, a gateway.json row, their env/.env) are
@@ -538,12 +641,15 @@ def load_yaml_layer(home: Path, gw_data: dict) -> None:
     entries = None
     if registry is not None:
         from gateway.platform_activation import activation_predicate
-        entries = registry.configured_entries(activation_predicate(
+        entries, unresolved = registry.configured_load(activation_predicate(
             yaml_cfg=yaml_cfg, platform_names=platforms_data, home=home, registry=registry))
+        if unresolved:  # a configured platform that did not load has not had its settings deleted
+            from gateway.platforms._shared import cancel_yaml_env_refresh
+            cancel_yaml_env_refresh()
     targets = shared_loop_targets(registry, None if entries is None else [e for e in entries if e.source == "plugin"])
     # "Authored" is config.yaml only: a scratch merge leaves out the legacy gateway.json extra
     # already in ``platforms_data``, which stays the base layer every config.yaml key overrides.
-    authored = snapshot_authored_extra(merge_platform_sections(yaml_cfg, gateway_section, {}))
+    authored = snapshot_authored_extra(merge_platform_sections(yaml_cfg, gateway_section, {}, also=moved))
     from hermes_cli import managed_scope
     managed_extra = _apply_managed_extra(authored, managed_scope.apply_managed_overlay({}), platforms_data)
     warned: set = set()  # one warning per conflicting (platform, key) across both copy sites
@@ -552,6 +658,72 @@ def load_yaml_layer(home: Path, gw_data: dict) -> None:
     apply_plugin_yaml_hooks(yaml_cfg, gateway_platforms, platforms_data, registry,
                             warned=warned, authored=authored, managed_extra=managed_extra, entries=entries)
     bridge_core_env_settings(yaml_cfg, platforms_data)
+
+
+@dataclass(frozen=True)
+class _UnregisteredPlatform:
+    """A bridge target for a platform no plugin registers here yet (one that left core, read before its plugin
+    loads): ``bridge_platform_shared_keys`` reads only its ``value``."""
+    value: str
+
+
+def platform_blocks(home: Path, *, also: frozenset = frozenset()) -> dict[str, dict]:
+    """Every saved platform block of *home* keyed by platform (``gateway.config.platform_value``), as
+    ``GatewayConfig.from_dict`` receives them: the legacy ``gateway.json`` base layer, then config.yaml's
+    top-level gateway keys (:func:`bridge_toplevel_keys`, the defaults a platform's shared keys fall back
+    to), its ``gateway.platforms`` / ``platforms`` / ``gateway.<name>`` blocks (:func:`merge_platform_sections`),
+    the managed overlay and a top-level ``<name>:`` block bridged into its platform's own slot
+    (:func:`bridge_platform_shared_keys`), ``${VAR}`` expanded. ``from_dict`` maps every key through
+    ``Platform()``, case-blind and alias-aware, so the LAST key naming a platform in merged order is its block.
+    A config.yaml the loader cannot read or merge (a block with ``extra: null``) contributes nothing, as in
+    the gateway (:func:`with_yaml_fallback`: gateway.json alone). *also* names platforms whose
+    ``gateway.<name>`` shorthand counts while nothing registers them. Read-only: no discovery, no env writes,
+    no plugin YAML hooks. THE reader for a saved platform block outside the gateway (cron, left-core migration)."""
+    from gateway.config import platform_value
+
+    def gateway_json() -> dict:  # a fresh copy each time: a failed merge may have half-filled the last one
+        gw_data = load_legacy_gateway_json(home)
+        return gw_data if isinstance(gw_data, dict) else {}
+
+    platforms = with_yaml_fallback(home, lambda: _yaml_platform_blocks(home, frozenset(also), gateway_json()),
+                                   lambda: merge_platform_sections({}, None, gateway_json()))
+    blocks: dict[str, dict] = {}
+    for key, block in platforms.items():
+        if (value := platform_value(key)) and isinstance(block, dict):
+            blocks[value] = block
+    return blocks
+
+
+def _yaml_platform_blocks(home: Path, also: frozenset, gw_data: dict, *, local_file: bool = False) -> dict:
+    """:func:`platform_blocks`' merged map over every layer, in the loader's order (:func:`_load_yaml_layer`);
+    raises where it would. *local_file*: as :func:`read_yaml_layers`."""
+    return _merge_yaml_platform_blocks(read_yaml_layers(home, local_file=local_file), also, gw_data)
+
+
+def _merge_yaml_platform_blocks(yaml_cfg: Any, also: frozenset, gw_data: dict) -> dict:
+    """:func:`_yaml_platform_blocks` over an already parsed config.yaml document *yaml_cfg*."""
+    from gateway.config import platform_value
+    from hermes_cli import managed_scope
+    yaml_cfg = yaml_cfg if isinstance(yaml_cfg, dict) else {}
+    gateway_section = yaml_cfg.get("gateway")
+    bridge_toplevel_keys(yaml_cfg, gateway_section, gw_data)
+    shorthand = frozenset(k for k in (gateway_section if isinstance(gateway_section, dict) else {})
+                          if platform_value(k) in also)
+    platforms = merge_platform_sections(yaml_cfg, gateway_section, gw_data, also=shorthand)
+    authored = snapshot_authored_extra(merge_platform_sections(yaml_cfg, gateway_section, {}, also=shorthand))
+    managed = managed_scope.apply_managed_overlay({})
+    # Reconcile cross-shape pins before the root bridge, even before this platform is registered.
+    managed["platforms"] = merge_platform_sections(managed, managed.get("gateway"), {}, also=shorthand)
+    _apply_managed_extra(authored, managed, platforms)
+    # The gateway bridges every platform it loads (``shared_loop_targets``); here: the built-ins, every platform
+    # a block names, a bundled plugin platform's top-level block and *also*.
+    bundled = Platform._bundled_plugin_platforms()[0]
+    named = {platform_value(k) for k in platforms} | {k for k, v in yaml_cfg.items() if isinstance(v, dict) and k in bundled}
+    targets: list = list(Platform)
+    targets += [_UnregisteredPlatform(v) for v in sorted((named | also) - {t.value for t in targets} - {""})]
+    gateway_platforms = gateway_section.get("platforms") if isinstance(gateway_section, dict) else None
+    bridge_platform_shared_keys(yaml_cfg, gateway_platforms, gw_data, platforms, targets, authored=authored)
+    return platforms
 
 
 def load_gateway_config_file(gateway_config_file: str):

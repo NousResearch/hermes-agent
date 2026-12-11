@@ -236,6 +236,18 @@ describe('transcribeAudioClientDirect', () => {
     expect(isSttSilenceHallucination('The end...', filter)).toBe(true)
   })
 
+  it('names the provider by the backend label, as the relay path does', async () => {
+    mockDesktopApi({ ok: true, stt: { ...directStt, label: 'Groq' }, tts: relay })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(JSON.stringify({ error: { message: 'Invalid API Key' } }), { status: 401 }))
+    )
+
+    await expect(transcribeAudioClientDirect(new Blob(['x']))).rejects.toThrow(
+      'Groq STT error (HTTP 401): Invalid API Key'
+    )
+  })
+
   it('surfaces provider rejections instead of silently relaying', async () => {
     mockDesktopApi({ ok: true, stt: directStt, tts: relay })
     vi.stubGlobal(

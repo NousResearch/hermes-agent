@@ -9,6 +9,7 @@ are read lazily from ``speech.transcription.transcriber``.
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import tempfile
@@ -24,7 +25,7 @@ from speech.transcription.settings import (
     GROQ_BASE_URL, GROQ_MODELS, OPENAI_BASE_URL, OPENAI_MODELS, RETIRED_GROQ_MODELS, STTResponseError,
     XAI_STT_BASE_URL,
     _error_result, _get_stt_section, _lazy_ensure_quietly, _log_prompt_unsupported, _ok_result,
-    normalize_xai_stt_model)
+    normalize_xai_stt_model, stt_provider_label)
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("speech.transcription.transcriber")
@@ -87,11 +88,21 @@ def _with_openai_client(api_key: str, base_url: Optional[str], file_path: str, l
 
 
 def _status_error_detail(exc) -> str:
-    """The provider's own message from an SDK status error body (``{"error": {"message": ...}}``)."""
+    """The provider's own message from an SDK HTTP error body: OpenAI-style ``{"error": {"message"}}``,
+    or a flat ``{"message"}`` / ``{"detail"}`` (Mistral), given as a dict or as JSON text."""
     body = getattr(exc, "body", None)
-    error = body.get("error", body) if isinstance(body, dict) else None
-    message = error.get("message") if isinstance(error, dict) else error
-    return message if isinstance(message, str) and message else str(getattr(exc, "message", exc))
+    if isinstance(body, str):
+        try:
+            body = json.loads(body)
+        except ValueError:
+            body = None
+    if isinstance(body, dict):
+        error = body.get("error")
+        for message in ((error.get("message") if isinstance(error, dict) else error), body.get("message"),
+                        body.get("detail")):
+            if isinstance(message, str) and message:
+                return message
+    return str(getattr(exc, "message", exc))
 
 
 def _cloud_failure(exc: BaseException, file_path: str, label: str, detail: Optional[str] = None) -> dict[str, Any]:
@@ -135,7 +146,7 @@ def _transcribe_groq(
         logger.info("Transcribed %s via Groq API (%s, lang=%s, %d chars)",
                      Path(file_path).name, model_name, language or "auto", len(transcript_text))
         return _ok_result(transcript_text, "groq")
-    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, "Groq", _run)
+    return _with_openai_client(api_key, GROQ_BASE_URL, file_path, stt_provider_label("groq"), _run)
 
 
 def _transcribe_openai(
@@ -202,7 +213,7 @@ def _transcribe_openai(
         logger.info("Transcribed %s via %s (%s, %d chars)",
                     Path(file_path).name, provider_label, model_name, len(transcript_text))
         return _ok_result(transcript_text, provider_label)
-    return _with_openai_client(api_key, base_url, file_path, provider_label, _run)
+    return _with_openai_client(api_key, base_url, file_path, stt_provider_label(provider_label), _run)
 
 
 def _transcribe_mistral(
@@ -227,7 +238,11 @@ def _transcribe_mistral(
                     Path(file_path).name, model_name, len(transcript_text))
         return _ok_result(transcript_text, "mistral")
     except Exception as e:
-        return _cloud_failure(e, file_path, "Mistral transcription", type(e).__name__)
+        status = getattr(e, "status_code", None)
+        if isinstance(status, int):
+            # The SDK's HTTP errors carry the provider's own refusal; name it like every other provider.
+            return _error_result(f"{stt_provider_label('mistral')} STT error (HTTP {status}): {_status_error_detail(e)}")
+        return _cloud_failure(e, file_path, f"{stt_provider_label('mistral')} transcription", type(e).__name__)
 
 
 # ---- REST multipart backends (xAI, ElevenLabs) ----------------------------
@@ -242,7 +257,7 @@ def _rest_provider(
     file_path: str, provider: str, label: str, post: Callable[[], Any], extract_detail,
     extract_text, log: Callable[[str, dict[str, Any]], None]) -> dict[str, Any]:
     """Shared multipart REST flow: ``post()`` -> ``log(text, body)`` -> ok envelope. Non-200 ->
-    ``"<label> API error (HTTP n): detail"`` (JSON detail via *extract_detail*, else the first 300
+    ``"<label> STT error (HTTP n): detail"`` (JSON detail via *extract_detail*, else the first 300
     body chars); empty text -> the ``no_speech`` envelope (silence is non-fatal); exceptions ->
     ``_cloud_failure``."""
     try:
@@ -252,7 +267,7 @@ def _rest_provider(
                 detail = extract_detail(response.json()) or response.text[:300]
             except Exception:
                 detail = response.text[:300]
-            return _error_result(f"{label} API error (HTTP {response.status_code}): {detail}")
+            return _error_result(f"{label} STT error (HTTP {response.status_code}): {detail}")
         body = response.json()
         transcript_text = extract_text(body)
         if not transcript_text:
@@ -333,7 +348,7 @@ def _transcribe_xai(
         logger.info("Transcribed %s via xAI Grok STT (lang=%s, %.1fs audio, %d chars)", Path(file_path).name,
                     result.get("language", language), result.get("duration", 0), len(transcript_text))
 
-    return _rest_provider(file_path, "xai", "xAI STT", _post, lambda body: body.get("error", {}).get("message", ""),
+    return _rest_provider(file_path, "xai", stt_provider_label("xai"), _post, lambda body: body.get("error", {}).get("message", ""),
                           lambda body: body.get("text", "").strip(), _log)
 
 
@@ -375,7 +390,7 @@ def _transcribe_elevenlabs(
         logger.info("Transcribed %s via ElevenLabs Scribe (%s, %d chars)",
                     Path(file_path).name, model_name, len(transcript_text))
 
-    return _rest_provider(file_path, "elevenlabs", "ElevenLabs STT", _post, _elevenlabs_error_detail,
+    return _rest_provider(file_path, "elevenlabs", stt_provider_label("elevenlabs"), _post, _elevenlabs_error_detail,
                           _extract_transcript_text, _log)
 
 

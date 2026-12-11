@@ -14,14 +14,14 @@ export const esContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'Ver prompt del sistema y herramientas',
     description:
-      'El prompt del sistema y las definiciones de herramientas que se envían antes de esta conversación, tal como los recibe el modelo.',
+      'El prompt del sistema y las definiciones de herramientas que Hermes envía antes de esta conversación. Algunos proveedores adaptan los esquemas de herramientas al enviarlos.',
     failed: 'No se pudieron cargar el prompt del sistema y las herramientas',
     filterTools: 'Filtrar herramientas',
     noTools: 'Ninguna herramienta coincide',
     preamble: 'Inicio',
     sourceLive: 'Del chat en curso.',
     sourceNone: 'Aún no hay prompt del sistema. Se crea al enviar el primer mensaje.',
-    sourceStored: 'Guardado con este chat. El próximo mensaje envía el mismo texto.',
+    sourceStored: 'La última instantánea guardada de este chat. El próximo mensaje puede reconstruirla.',
     systemPrompt: 'Prompt del sistema',
     title: 'Lo que recibe el modelo',
     tokens: tokens => `~${tokens} tokens`,

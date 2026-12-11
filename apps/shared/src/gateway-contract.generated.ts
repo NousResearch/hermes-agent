@@ -3863,7 +3863,7 @@ export interface PromptCacheWindow {
 }
 /** ``agent.context_breakdown.context_prelude``: the system prompt as sent and every tool definition. ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``. */
 export interface SessionContextInspectResult {
-  source: string
+  source: 'live' | 'stored' | 'none'
   system_prompt: string
   system_prompt_tokens: number
   tools: ContextPreludeTool[]

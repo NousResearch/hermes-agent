@@ -15,6 +15,7 @@ _profile_scoped = _registry.profile_scoped
 
 
 @method("session.context_inspect")
+@_profile_scoped
 def _(rid, params: dict) -> dict:
     """The resident agent's cached prompt and tools[] as sent; agentless, the stored row's frozen prompt
     and tools pin. Nothing is rebuilt, so the provider's cached prefix is untouched."""
@@ -29,11 +30,11 @@ def _(rid, params: dict) -> dict:
 
 
 def _context_inspect_prelude(session: dict) -> dict:
-    from agent.context_breakdown import context_prelude
+    from agent.context_breakdown import context_prelude, sent_system_prompt
     from agent.tool_snapshot import pinned_tool_defs
     agent = session.get("agent")
     tools = list(getattr(agent, "tools", None) or [])
-    if agent is not None and (prompt := getattr(agent, "_cached_system_prompt", None)):
+    if agent is not None and (prompt := sent_system_prompt(agent)):
         return context_prelude(prompt, tools, source="live")
     with _session_db(session) as db, _persistence_for(db) as store:  # ty: ignore[unresolved-reference]
         row = store.sessions.get(session["session_key"]) if store is not None else None

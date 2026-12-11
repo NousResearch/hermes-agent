@@ -211,9 +211,9 @@ async def context_inspect(connection, ref, params) -> dict:
     from gateway.session_authorities import owner_scope
 
     def build():
-        from agent.context_breakdown import context_prelude
+        from agent.context_breakdown import context_prelude, sent_system_prompt
         from agent.tool_snapshot import pinned_tool_defs
-        if agent is not None and (prompt := getattr(agent, '_cached_system_prompt', None)):
+        if agent is not None and (prompt := sent_system_prompt(agent)):
             return context_prelude(prompt, list(getattr(agent, 'tools', None) or []), source='live')
         with owner_scope(authority):
             row = authority_persistence(authority).sessions.get(_context_id(authority, ref))

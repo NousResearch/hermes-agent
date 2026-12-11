@@ -40326,6 +40326,11 @@
         "description": "``agent.context_breakdown.context_prelude``: the system prompt as sent and every tool definition.\n``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``.",
         "properties": {
           "source": {
+            "enum": [
+              "live",
+              "stored",
+              "none"
+            ],
             "title": "Source",
             "type": "string"
           },

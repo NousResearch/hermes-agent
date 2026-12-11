@@ -14,14 +14,14 @@ export const deContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'Systemprompt und Tools anzeigen',
     description:
-      'Der Systemprompt und die Tool-Definitionen, die vor diesem Gespräch gesendet werden, genau so, wie das Modell sie erhält.',
+      'Der Systemprompt und die Tool-Definitionen, die Hermes vor diesem Gespräch sendet. Manche Anbieter passen Tool-Schemas beim Senden an.',
     failed: 'Systemprompt und Tools konnten nicht geladen werden',
     filterTools: 'Tools filtern',
     noTools: 'Keine passenden Tools',
     preamble: 'Einleitung',
     sourceLive: 'Aus dem laufenden Chat.',
     sourceNone: 'Noch kein Systemprompt. Er entsteht mit der ersten Nachricht.',
-    sourceStored: 'Mit diesem Chat gespeichert. Die nächste Nachricht sendet denselben Text.',
+    sourceStored: 'Der zuletzt gespeicherte Stand dieses Chats. Die nächste Nachricht kann ihn neu aufbauen.',
     systemPrompt: 'Systemprompt',
     title: 'Was das Modell erhält',
     tokens: tokens => `~${tokens} Tokens`,

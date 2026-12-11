@@ -303,8 +303,8 @@ async def test_context_breakdown_follows_an_in_place_row_rewrite(owner, monkeypa
 
 @pytest.mark.asyncio
 async def test_context_inspect_serves_the_prompt_and_tools_the_model_receives(owner):
-    """Desktop's context inspector (``session.context_inspect``): the resident agent's cached prompt and
-    tools[] verbatim; with no agent, the session row's frozen prompt and tools pin; before any build, empty."""
+    """Desktop's context inspector (``session.context_inspect``): the resident agent's sent system text (cached
+    prompt + ephemeral tier) and tools[]; with no agent, the row's frozen prompt and tools pin; before any build, empty."""
     sid = (await owner.call('session.create', request_id='i', source='cli', cwd=str(owner.workdir)))['session_id']
     assert await owner.call('session.context_inspect', session_id=sid) == {
         'source': 'none', 'system_prompt': '', 'system_prompt_tokens': 0, 'tools': []}
@@ -319,9 +319,10 @@ async def test_context_inspect_serves_the_prompt_and_tools_the_model_receives(ow
     assert frozen['source'] == 'stored' and frozen['system_prompt'] == '# Frozen\nstored prompt', frozen
     assert [t['name'] for t in frozen['tools']] == ['read_file'] and frozen['tools'][0]['tokens'] > 0
     agent = SimpleNamespace(model='fake-model', provider='custom', _cached_system_prompt='# Live\nas sent',
+                            ephemeral_system_prompt='Be terse.',
                             tools=[tool, {'type': 'function', 'function': {'name': 'terminal', 'description': 'Run.'}}])
     owner.authority.runner._cached_agent_for = lambda route: agent
     live = await owner.call('session.context_inspect', session_id=sid)
-    assert live['source'] == 'live' and live['system_prompt'] == '# Live\nas sent', live
+    assert live['source'] == 'live' and live['system_prompt'] == '# Live\nas sent\n\nBe terse.', live
     assert [t['name'] for t in live['tools']] == ['read_file', 'terminal']
     assert live['tools'][0]['parameters'] == tool['function']['parameters'] and live['tools'][1]['parameters'] is None

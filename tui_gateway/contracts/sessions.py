@@ -5,6 +5,8 @@ listing/browsing stored rows, spawn-tree snapshots, event replay and the statele
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field
 
 from .base import JsonValue, Params, Result, WireEnum
@@ -595,7 +597,7 @@ class SessionContextInspectResult(Result):
     """``agent.context_breakdown.context_prelude``: the system prompt as sent and every tool definition.
     ``source`` is ``live`` (resident agent), ``stored`` (frozen prompt + tools pin) or ``none``."""
 
-    source: str
+    source: Literal['live', 'stored', 'none']
     system_prompt: str
     system_prompt_tokens: int
     tools: list[ContextPreludeTool]

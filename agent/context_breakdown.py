@@ -172,6 +172,15 @@ def stored_context_breakdown(system_prompt: str, tools: Sequence[dict], messages
     return _categories(_strip_blocks(system_prompt, skills_index), skills_index, tools, messages)
 
 
+def sent_system_prompt(agent: Any) -> str:
+    """The system text a resident agent sends: its cached prompt plus the ephemeral tier (personality,
+    ``agent.system_prompt``, launch-time skills), joined as ``turn_context`` joins them per request.
+    '' until the agent has built its prompt (its first turn)."""
+    cached = getattr(agent, "_cached_system_prompt", None) or ""
+    ephemeral = getattr(agent, "ephemeral_system_prompt", None) or ""
+    return (cached + "\n\n" + ephemeral).strip() if cached and ephemeral else cached
+
+
 def context_prelude(system_prompt: Optional[str], tools: Sequence[dict], *, source: str) -> dict[str, Any]:
     """What the model receives ahead of the conversation (``session.context_inspect``): the system
     prompt text as sent and one row per tool definition, each with its chars/4 estimate. *source* is

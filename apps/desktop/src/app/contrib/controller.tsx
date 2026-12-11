@@ -926,6 +926,7 @@ export function ContribController() {
           // [data-hermes-glass] rules in styles.css clear them so the tint
           // painted by <body> is the only thing between the page and the
           // vibrancy material.
+          data-auxiliary-window={isAuxiliaryWindow() ? '' : undefined}
           data-contrib-shell=""
           style={{ '--titlebar-height': '0px' } as CSSProperties}
         >

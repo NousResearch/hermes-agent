@@ -181,3 +181,40 @@ async def test_direct_redaction_failure_refuses_durably(monkeypatch):
         assert status == 202 and result['status'] == 'refused'
         saved, = records(authority)
         assert saved['message'] == '' and 'PRIVATE' not in json.dumps(saved)
+
+
+@pytest.mark.asyncio
+async def test_pre_upgrade_github_bot_chat_admission_dedupes_without_reinvoking_hooks(monkeypatch):
+    import hashlib
+    import hmac
+    from gateway.platforms.webhook import WebhookAdapter
+    from hermes_cli.plugins import get_plugin_manager
+    from tests.gateway.fixtures.webhook_route_authority import earlier_webhook_build
+    body = json.dumps({'text': 'pre-upgrade prompt'}).encode()
+    headers = {
+        'X-GitHub-Delivery': 'legacy-gh-id',
+        'X-GitHub-Event': 'push',
+        'X-Hub-Signature-256': 'sha256=' + hmac.new(b'owned-secret', body, hashlib.sha256).hexdigest(),
+    }
+    hook_calls = []
+    def pre_hook(**kwargs):
+        hook_calls.append(kwargs)
+    async with ingress(direct=False) as (client, adapter, authority):
+        with earlier_webhook_build():
+            # Simulate a v1.0.0 admission committed directly without an origin record.
+            event_status = await WebhookAdapter._admit_agent_run(
+                adapter, json.loads(body), 'pre-upgrade prompt', 'legacy-gh-id', 0.0,
+                route_config=adapter._routes['fixture'], route_name='fixture', profile=None, event_type='push')
+            assert event_status == 'accepted'
+        first_row, = raw_holder(authority.persistence)._read_all('SELECT admission_id, request_id FROM session_admissions')
+        assert first_row['request_id'] == 'legacy-gh-id'
+        manager = get_plugin_manager()
+        manager.discover_and_load()
+        monkeypatch.setitem(manager._hooks, 'pre_gateway_dispatch', [pre_hook])
+        response = await client.post('/webhooks/fixture', data=body, headers=headers)
+        assert response.status == 202
+        replay = await response.json()
+        assert replay['status'] == 'linked_native_admission'
+        assert replay['source_admission_id'] == first_row['admission_id']
+        assert len(raw_holder(authority.persistence)._read_all('SELECT * FROM session_admissions')) == 1
+        assert hook_calls == []

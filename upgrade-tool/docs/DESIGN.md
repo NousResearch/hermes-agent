@@ -429,11 +429,15 @@ of the current migration.
 ## 10. Testing
 
 - `tests/engine`: journal, recovery and the crash matrix on toy migrations.
-- `tests/migrations/<pair>`: each step on hand-built inputs, plus the differential test against the
-  golden fixture pair when one exists.
+- `tests/routines/<area>`: each routine variant on hand-built inputs.
+- `tests/golden`: each migration against golden data, when a pair exists: a home as the real
+  release FROM leaves it, and the same home after the real release TO has fully processed it,
+  compared as canonical snapshots. The builder that produces the pairs runs historical releases
+  inside a sandbox (the real home not mounted, no network). It is a research-time tool and is not
+  part of the final tree (rule 1); its output, the snapshots, stays as static data.
 - `tests/chain`: every start release to 1.0.2; a second run changes nothing; from-insensitivity
   (starting earlier than the true release gives the same result); crash matrix over the chain.
-- `tests/test_independence.py`: the AST import check of rule 1.
+- `tests/test_independence.py`: the AST import check of rule 1, over every Python file in the tree.
 - Tests never touch a real Hermes home; they build one under `tmp_path`.
 
 Run them with:

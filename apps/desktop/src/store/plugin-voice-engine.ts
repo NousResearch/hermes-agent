@@ -7,7 +7,7 @@ import { activeGatewayConnectionId, activeGatewayProfileKey } from '@/store/gate
 /**
  * Which PLUGIN voice engine the start-voice button runs, per (connection, profile).
  *
- * The core engines (`chained`, `gpt-live`) are `voice.voice_chat_mode` on the backend, which
+ * The core engines (`chained`, `gemini-live`) are `voice.voice_chat_mode` on the backend, which
  * refuses any other value; a plugin engine is a renderer-side choice layered on top. While one is
  * chosen and still registered it wins; choosing a core engine clears it. Scoped by the same key as
  * the voice-live status so one profile's choice never leaks into another's composer.

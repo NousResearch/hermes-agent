@@ -537,7 +537,7 @@ export const esOverrides = {
       liveError: 'Voz en vivo',
       liveDelegationFailed: 'No se pudo pasar la solicitud a Hermes',
       liveUnavailable: reason =>
-        `El chat de voz GPT-Live no está disponible: ${reason}. Se usará voz a texto en su lugar.`
+        `El chat de voz en vivo no está disponible: ${reason}. Se usará voz a texto en su lugar.`
     },
     native: {
       approvalTitle: 'Se necesita aprobación',
@@ -1294,10 +1294,6 @@ export const esOverrides = {
         maxRecordingSeconds: 'Duración máxima de grabación',
         autoTts: 'Leer respuestas en voz alta',
         voiceChatMode: 'Modo de chat de voz',
-        gptLive: {
-          voice: 'Voz de GPT-Live',
-          instructions: 'Personalidad de GPT-Live'
-        }
       },
       stt: {
         enabled: 'Voz a texto',
@@ -1474,12 +1470,7 @@ export const esOverrides = {
       voice: {
         autoTts: 'Lee automáticamente en voz alta las respuestas del asistente.',
         voiceChatMode:
-          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gpt-live: un modelo de voz full-duplex de OpenAI (gpt-live-1) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Requiere una clave API de OpenAI; la capa de voz cuesta 0,05 US$ por minuto.',
-        gptLive: {
-          voice: 'Voz del modo GPT-Live. Se aceptan ID de voz personalizados.',
-          instructions:
-            'Frases adicionales para la personalidad de voz en vivo (tono, ritmo, idioma). Hermes mantiene su propio prompt de sistema.'
-        }
+          'chained: voz a texto → Hermes → texto a voz con los proveedores de abajo. gemini-live: un modelo de voz full-duplex de Google (Gemini Live) escucha y habla, y pasa cada solicitud real a Hermes; el modelo que hayas seleccionado responde con todas las herramientas. Requiere una clave API de Gemini.',
       },
       tts: {
         xai: {
@@ -3991,11 +3982,11 @@ export const esOverrides = {
     sessionControls: 'Controles de sesión',
     voiceEngine: 'Motor del chat de voz',
     voiceEngineChained: 'Voz a texto + voz de Hermes',
-    voiceEngineLive: 'GPT-Live (full-duplex, delega en Hermes)',
-    voiceEngineLiveNeedsKey: 'Requiere una clave API de OpenAI',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Requiere una clave API de Gemini',
     voiceEngineChangeFailed: 'No se pudo cambiar el motor del chat de voz',
     voiceEngineChainedShort: 'voz a texto',
-    voiceEngineLiveShort: 'GPT-Live',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceDictation: 'Dictado por voz',
     speakReplies: 'Leer las respuestas en voz alta',
     stopSpeakingReplies: 'Dejar de leer las respuestas en voz alta',

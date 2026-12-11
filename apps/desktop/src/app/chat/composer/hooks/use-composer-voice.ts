@@ -19,7 +19,14 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
-import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
+import {
+  $voiceLiveStatus,
+  isLiveVoiceMode,
+  type LiveVoiceChatMode,
+  providerStatusFor,
+  refreshVoiceLiveStatus,
+  selectedVoiceChatMode
+} from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { resumeWakeAfterVoice } from '@/store/wake-word'
@@ -106,7 +113,8 @@ export function useComposerVoice({
   useEffect(() => (voiceConversationActive ? retainVoiceStreamPaint() : undefined), [voiceConversationActive])
   // Engine selection is latched at conversation START (a Settings change
   // applies to the next conversation, never mid-call).
-  const [liveEngineActive, setLiveEngineActive] = useState(false)
+  const [activeLiveMode, setActiveLiveMode] = useState<null | LiveVoiceChatMode>(null)
+  const liveEngineActive = activeLiveMode !== null
   // Barge-in can retain a submit callback from a render where the interrupted
   // turn was still busy. Read the current gate when its transcript arrives so
   // that stale closure does not silently drop the next voice turn.
@@ -195,7 +203,7 @@ export function useComposerVoice({
     await onSubmit(text, { voiceTurn: true })
   }
 
-  /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
+  /** A Gemini Live delegation → Hermes turn. The bubble and the persisted row are
    *  what the user said; the transcript window rides the model input only. */
   const submitLiveDelegation = async (text: string, voiceContext: string) => {
     triggerHaptic('submit')
@@ -204,7 +212,7 @@ export function useComposerVoice({
     await onSubmit(text, { surface: 'voice-live', voiceContext })
   }
 
-  /** Recent text turns of this chat, as GPT-Live startup history. */
+  /** Recent text turns of this chat, as Gemini Live startup history. */
   const seedLiveHistory = () =>
     toLiveHistory(
       $messages
@@ -256,7 +264,7 @@ export function useComposerVoice({
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && liveEngineActive,
+    enabled: voiceConversationActive && activeLiveMode !== null,
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
     onStopWord: () => setVoiceConversationActive(false),
@@ -269,25 +277,28 @@ export function useComposerVoice({
 
   /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
    *  decided in the same state batch so the other engine never sees a frame of
-   *  `enabled`. gpt-live selected but not startable (no OpenAI key on the
-   *  gateway) falls back to chained with a notice rather than a dead button. */
+   *  `enabled`. A live mode selected without its API key configured on the
+   *  gateway falls back to chained with a notice rather than a dead button. */
   const activateConversation = useCallback(() => {
     const status = $voiceLiveStatus.get()
-    let live = false
+    const mode = selectedVoiceChatMode(status)
+    let liveMode: null | LiveVoiceChatMode = null
 
-    if (selectedVoiceChatMode(status) === 'gpt-live') {
-      if (status?.available) {
-        live = true
+    if (isLiveVoiceMode(mode)) {
+      const provider = providerStatusFor(status, mode)
+
+      if (provider?.available) {
+        liveMode = mode
       } else {
         notify({
           id: 'voice-live-unavailable',
           kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
+          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured')
         })
       }
     }
 
-    setLiveEngineActive(live)
+    setActiveLiveMode(liveMode)
     setVoiceConversationActive(true)
     recordFeatureUse('voice_conversation')
   }, [t])

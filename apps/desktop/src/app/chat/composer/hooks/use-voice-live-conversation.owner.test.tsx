@@ -9,7 +9,7 @@ import { ComposerScopeProvider, MAIN_COMPOSER_SCOPE } from '../scope'
 
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 
-// A Bot chat's GPT-Live session must dial the Bot's own (connection, profile)
+// A Bot chat's Gemini Live session must dial the Bot's own (connection, profile)
 // — the same owner route the TTS legs already trust (#117014) — so the voice
 // configured on the Bot's profile is the voice that answers (#117401).
 
@@ -17,25 +17,27 @@ const constructed = vi.hoisted(() => ({
   owners: [] as Array<null | { connectionId?: null | string; profile?: null | string }>
 }))
 
-vi.mock('@/lib/voice-live', async importOriginal => {
-  const actual = (await importOriginal()) as Record<string, unknown>
+vi.mock('@/lib/gemini-live', () => ({
+  GeminiLiveSession: class {
+    activeDelegationId: null | string = null
+    close = vi.fn()
+    connected = true
+    instruct = vi.fn()
+    sessionId: null | string = null
+    setMuted = vi.fn()
+    speak = vi.fn()
+    think = vi.fn()
 
-  return {
-    ...actual,
-    VoiceLiveSession: class {
-      close = vi.fn()
-
-      constructor(
-        _handlers: VoiceLiveHandlers,
-        owner: null | { connectionId?: null | string; profile?: null | string } = null
-      ) {
-        constructed.owners.push(owner)
-      }
-
-      async start(): Promise<void> {}
+    constructor(
+      _handlers: VoiceLiveHandlers,
+      owner: null | { connectionId?: null | string; profile?: null | string } = null
+    ) {
+      constructed.owners.push(owner)
     }
+
+    async start(): Promise<void> {}
   }
-})
+}))
 
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 

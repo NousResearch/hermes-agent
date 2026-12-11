@@ -746,7 +746,7 @@ export const enRedesign: RedesignOverlay = {
       agent => `Make a routine with ${agent}`
     ],
     voiceEngineChained: 'Speech-to-text + agent voice',
-    voiceEngineLive: 'GPT-Live (full-duplex, delegates to the agent)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to the agent)',
     commandDescs: {
       '/export': 'Export an agent (settings, skills, theme) to a shareable archive',
       '/import': 'Import an agent archive as a new agent',

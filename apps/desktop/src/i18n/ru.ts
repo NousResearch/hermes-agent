@@ -763,7 +763,7 @@ export const ruOverrides = {
       },
       voice: {
         maxRecordingSeconds: 'Макс. длительность записи',
-        autoTts: 'Зачитывать ответы вслух'
+        autoTts: 'Зачитывать ответы вслух',
       },
       stt: {
         enabled: 'Распознавание речи',
@@ -933,7 +933,7 @@ export const ruOverrides = {
         }
       },
       voice: {
-        autoTts: 'Автоматически зачитывать ответы ассистента.'
+        autoTts: 'Автоматически зачитывать ответы ассистента.',
       },
       tts: {
         xai: {
@@ -2793,6 +2793,9 @@ export const ruOverrides = {
     transcribingDictation: 'Расшифровка диктовки',
     voiceControls: 'Голос',
     sessionControls: 'Управление сеансом',
+    voiceEngineGeminiLive: 'Gemini Live (полнодуплексный, делегирует Hermes)',
+    voiceEngineGeminiLiveNeedsKey: 'Требуется API-ключ Gemini',
+    voiceEngineGeminiLiveShort: 'Gemini Live',
     voiceDictation: 'Голосовая диктовка',
     speakReplies: 'Зачитывать ответы вслух',
     stopSpeakingReplies: 'Перестать зачитывать ответы вслух',

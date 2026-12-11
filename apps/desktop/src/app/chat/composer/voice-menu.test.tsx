@@ -75,7 +75,19 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
   it('offers an enabled menu item opening Voice settings when live voice is unavailable', () => {
-    $voiceLiveStatus.set({ available: false, mode: 'chained', model: 'gpt-realtime', reason: 'Add OPENAI_API_KEY in settings', voice: 'alloy' })
+    $voiceLiveStatus.set({
+      available: false,
+      gemini_live: {
+        available: false,
+        model: 'gemini-3.8-live',
+        reason: 'Add GEMINI_API_KEY in settings',
+        voice: 'Laomedeia'
+      },
+      mode: 'chained',
+      model: 'gemini-3.8-live',
+      reason: 'Add GEMINI_API_KEY in settings',
+      voice: 'Laomedeia'
+    })
     render(
       <I18nProvider configClient={null} initialLocale="en">
         <DropdownMenu open>
@@ -86,7 +98,7 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       </I18nProvider>
     )
 
-    const reason = screen.getByText('Add OPENAI_API_KEY in settings')
+    const reason = screen.getByText('Add GEMINI_API_KEY in settings')
     const actionItem = reason.closest('[role="menuitem"]')
     expect(actionItem).not.toBeNull()
     expect(actionItem?.getAttribute('aria-disabled')).not.toBe('true')

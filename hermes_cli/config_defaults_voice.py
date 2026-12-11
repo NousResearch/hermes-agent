@@ -2,17 +2,19 @@
 
 VOICE_DEFAULTS = {
     # How the Desktop voice conversation is wired:
-    #   chained  — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
-    #   gpt-live — one full-duplex voice model (OpenAI GPT-Live) owns the mic and speaker and
-    #              DELEGATES every real request to Hermes (any model / provider you have
-    #              selected); needs an OpenAI API key. $0.05/min voice layer billing.
+    #   chained     — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
+    #   gemini-live — one full-duplex voice model (Google Gemini Live) owns the mic and speaker
+    #                 over a constrained WebSocket with a server-minted ephemeral token and
+    #                 DELEGATES real work to Hermes; needs a Gemini API key.
     "voice_chat_mode": "chained",
-    "gpt_live": {
-        "model": "gpt-live-1",
-        "voice": "marin",  # marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
-        # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
+    "gemini_live": {
+        "model": "gemini-3.8-live",
+        "voice": "Laomedeia",  # Laomedeia | Puck | Kore | Charon | Fenrir | Aoede | Zephyr | ...
+        # Extra sentences appended to the Gemini Live voice persona (tone, pacing, language).
         "instructions": "",
-        # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
+        "google_search": True,  # allow built-in Google Search grounding alongside Hermes delegation
+        "turn_detection": "balanced",  # patient | balanced | snappy
+        # optional "api_key" key overrides GEMINI_LIVE_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

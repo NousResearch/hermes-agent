@@ -223,21 +223,30 @@ voice:
 
 Client-direct wire support: OpenAI (incl. Nous-managed audio), Groq, Mistral, and DeepInfra via the OpenAI-compatible shapes, xAI Grok STT, and ElevenLabs STT + TTS. xAI configured through OAuth stays on the relay (the OAuth bearer refreshes server-side).
 
-### Desktop: GPT-Live voice chat mode (full duplex, delegates to Hermes)
+### Desktop: Gemini Live voice chat mode (full duplex, delegates to Hermes)
 
-The chained loop above is one of two voice chat modes in the desktop app. The other replaces the whole STT → turn → TTS chain with **one full-duplex voice model**, OpenAI's `gpt-live-1`: it listens while it speaks, handles interruptions, backchannels and background noise itself, and has **no tools of its own**. Whenever you ask for real work it *delegates* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals — and the voice paraphrases the answer aloud.
+The chained loop above is one of two voice chat modes in the desktop app. The other replaces the whole STT → turn → TTS chain with **one full-duplex voice model**, Google's Gemini Live: it listens while it speaks, handles interruptions, backchannels and background noise itself, and has **no tools of its own** besides delegation. Whenever you ask for real work it *delegates* to Hermes, which answers as usual — with whatever model and provider the session has selected, the full toolset, memory and approvals — and the voice paraphrases the answer aloud.
 
 ```yaml
 voice:
-  voice_chat_mode: gpt-live     # chained (default) | gpt-live
-  gpt_live:
-    voice: marin                # marin, cedar, quartz, ripple, vesper, willow, stone, gleam, meridian, …
-    instructions: ""            # optional extra persona sentences (tone, pace, language)
+  voice_chat_mode: gemini-live     # chained (default) | gemini-live
+  gemini_live:
+    model: gemini-3.8-live         # Gemini Live model id
+    voice: Laomedeia               # Laomedeia, Puck, Kore, Charon, Fenrir, Aoede, Zephyr, …
+    instructions: ""               # optional extra persona sentences (tone, pace, language)
+    google_search: true            # optional Google Search grounding alongside Hermes delegation
+    turn_detection: balanced       # patient | balanced | snappy — how eagerly the voice model decides you finished
 ```
 
-Requirements: an OpenAI API key (`OPENAI_API_KEY`, `VOICE_TOOLS_OPENAI_KEY`, or `voice.gpt_live.api_key`). The voice layer is billed by OpenAI at **$0.05 per minute of session time** (idle time counts); the Hermes turn is billed on its own provider as always. The mode is also in Settings → Voice → *Voice Chat Mode*.
+Requirements: a Gemini API key (`GEMINI_LIVE_API_KEY`, `GEMINI_API_KEY`, or `GOOGLE_API_KEY` in `~/.hermes/.env`, or `voice.gemini_live.api_key` in `config.yaml`). The mode is also in Settings → Voice → *Voice Chat Mode*.
 
-How it works: pressing the voice button opens a WebRTC session from the desktop to GPT-Live; the desktop only ever receives a session id and an SDP answer — the key stays on the machine, which performs the session creation (`POST /api/audio/voice-live/session`). Each `session.delegation.created` becomes a normal turn on the open chat (the bubble shows what you said; the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose). Tool activity is fed to the voice as quiet context ("Hermes is working: terminal") so it can tell you what is happening if you ask; the final answer is streamed back sentence by sentence. Saying the stop phrase ends the conversation. If `gpt-live` is selected but no key resolves, the button falls back to the chained mode with a notice.
+How it works: pressing the voice button opens a constrained WebSocket from the desktop renderer directly to Gemini Live; the mic/audio stream goes straight between the renderer and Google, never through the Hermes machine. The long-lived Gemini key stays on the machine, which mints a single-use ephemeral token for the session (`POST /v1beta/auth_tokens`) — the renderer only ever receives that short-lived token. When you ask for real work, the voice model calls one of the delegation tools — `ask_hermes`, `steer_hermes`, or `cancel_hermes` — and each call becomes a normal Hermes turn on the open chat (surface `voice-live`; the bubble shows what you said, and the recent spoken exchange rides the model input as a per-turn note, never the system prompt, so the reply is speakable prose). Tool activity is fed to the voice as quiet context ("Hermes is working: terminal") so it can tell you what is happening if you ask; the final answer is streamed back sentence by sentence. Saying the stop phrase ends the conversation.
+
+`google_search: true` (the default) additionally allows Gemini Live's built-in Google Search grounding for factual questions the voice model answers itself; set it to `false` to keep every answer delegated to Hermes. `turn_detection` tunes turn-taking: `patient` waits longer before deciding you finished speaking, `balanced` is the default, and `snappy` responds as soon as you pause.
+
+:::note[Migration]
+Existing configs with `voice_chat_mode: gpt-live` are treated as `gemini-live`. Rename the `gpt_live:` block to `gemini_live:` and update `model`/`voice` to Gemini Live values (or delete the block to use the defaults above).
+:::
 
 Not supported in this mode: the Nous-managed audio proxy (direct key only), the CLI/TUI (`/voice` keeps the chained loop), and the `tts` tool (it keeps using `tts.provider`).
 
@@ -257,7 +266,7 @@ An unset or empty voice effort inherits the live session's thinking, even when a
 
 It applies to every chained voice turn: CLI and TUI voice mode, the Desktop voice conversation, and voice notes on messaging platforms. The voice turn has the full toolset; only the model answering it changes. The next typed message goes back to the session's model, and so do memory and skill reviews after the turn. Usage is recorded under the `voice_chat` task, so the session keeps the model you picked as its own.
 
-The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. GPT-Live voice chat ignores this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
+The voice model never forces a compaction: when the conversation is already larger than its context window, that turn runs on the session's model and a one-time notice says so. Gemini Live voice chat ignores this slot, because there the voice layer already is the fast model and delegates real work to the session's model.
 
 ### Barge-in
 

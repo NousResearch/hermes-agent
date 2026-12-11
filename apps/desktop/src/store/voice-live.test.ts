@@ -26,10 +26,10 @@ vi.mock('@/lib/voice-live', () => ({
     })
 }))
 
-const { $voiceLiveStatus, refreshVoiceLiveStatus, setVoiceChatMode } = await import('./voice-live')
+const { $voiceLiveStatus, isLiveVoiceMode, providerStatusFor, refreshVoiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } = await import('./voice-live')
 
 function status(mode: VoiceLiveStatus['mode']): VoiceLiveStatus {
-  return { available: true, mode, model: 'gpt-live-1', reason: null, voice: 'alloy' }
+  return { available: true, mode, model: 'gemini-3.1-flash-live-preview', reason: null, voice: 'Aoede' }
 }
 
 // Settle every outstanding fetch so no in-flight slot leaks into the next test.
@@ -49,7 +49,7 @@ beforeEach(async () => {
 
 describe('setVoiceChatMode', () => {
   it('routes the write through the viewed profile, not the bare active socket', async () => {
-    const pending = setVoiceChatMode('gpt-live')
+    const pending = setVoiceChatMode('gemini-live')
 
     await vi.waitFor(() => expect(fetches).toHaveLength(1))
     fetches[0].resolve(null)
@@ -60,23 +60,23 @@ describe('setVoiceChatMode', () => {
     expect(requestAgent).toHaveBeenCalledWith('conn-a', 'work', 'config.set', {
       key: 'voice.voice_chat_mode',
       profile: 'work',
-      value: 'gpt-live'
+      value: 'gemini-live'
     })
   })
 
   it('re-reads the status after the write instead of joining a pre-write fetch', async () => {
     void refreshVoiceLiveStatus()
-    const pending = setVoiceChatMode('gpt-live')
+    const pending = setVoiceChatMode('gemini-live')
 
     // Let the mocked config.set settle so the post-write re-read is issued.
     await new Promise(resolve => setTimeout(resolve, 0))
     expect(fetches).toHaveLength(2)
 
     fetches[0].resolve(status('chained'))
-    fetches[1].resolve(status('gpt-live'))
+    fetches[1].resolve(status('gemini-live'))
 
-    expect((await pending)?.mode).toBe('gpt-live')
-    expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+    expect((await pending)?.mode).toBe('gemini-live')
+    expect($voiceLiveStatus.get()?.mode).toBe('gemini-live')
   })
 })
 
@@ -89,7 +89,7 @@ describe('refreshVoiceLiveStatus', () => {
     expect(fetches).toHaveLength(2)
     fetches[1].resolve(status('chained'))
     await current
-    fetches[0].resolve(status('gpt-live'))
+    fetches[0].resolve(status('gemini-live'))
     await previous
 
     expect($voiceLiveStatus.get()?.mode).toBe('chained')
@@ -100,9 +100,47 @@ describe('refreshVoiceLiveStatus', () => {
     const second = refreshVoiceLiveStatus()
 
     expect(fetches).toHaveLength(1)
-    fetches[0].resolve(status('gpt-live'))
+    fetches[0].resolve(status('gemini-live'))
 
     expect(await first).toEqual(await second)
-    expect($voiceLiveStatus.get()?.mode).toBe('gpt-live')
+    expect($voiceLiveStatus.get()?.mode).toBe('gemini-live')
+  })
+})
+
+describe('gemini-live mode helpers', () => {
+  it('supports selecting and writing gemini-live mode', async () => {
+    const pending = setVoiceChatMode('gemini-live')
+
+    await vi.waitFor(() => expect(fetches).toHaveLength(1))
+    fetches[0].resolve({
+      available: true,
+      gemini_live: { available: true, model: 'gemini-3.1-flash-live-preview', reason: null, voice: 'Aoede' },
+      mode: 'gemini-live',
+      model: 'gemini-3.1-flash-live-preview',
+      reason: null,
+      voice: 'Aoede'
+    })
+    const result = await pending
+
+    expect(requestAgent).toHaveBeenCalledWith('conn-a', 'work', 'config.set', {
+      key: 'voice.voice_chat_mode',
+      profile: 'work',
+      value: 'gemini-live'
+    })
+    expect(selectedVoiceChatMode(result)).toBe('gemini-live')
+    expect(isLiveVoiceMode('gemini-live')).toBe(true)
+    expect(isLiveVoiceMode('chained')).toBe(false)
+    expect(providerStatusFor(result, 'gemini-live')?.available).toBe(true)
+  })
+
+  it('maps the legacy gpt-live backend value to gemini-live', () => {
+    const legacy = { ...status('chained'), mode: 'gpt-live' } as unknown as VoiceLiveStatus
+
+    expect(selectedVoiceChatMode(legacy)).toBe('gemini-live')
+  })
+
+  it('falls back to top-level fields for backends that omit gemini_live, and null otherwise', () => {
+    expect(providerStatusFor(status('gemini-live'), 'gemini-live')?.available).toBe(true)
+    expect(providerStatusFor(status('chained'), 'gemini-live')).toBeNull()
   })
 })

@@ -35,7 +35,7 @@ const copy = {
     voiceGroups: { conversation: 'Conversation', listening: 'Listening', speaking: 'Speaking' },
     voiceAdvancedDescription: 'Recording, transcription, and provider options',
     voiceModeDescription:
-      'Chained: speech-to-text, the agent, then text-to-speech. GPT-Live: one live voice model that hands real tasks to the agent.',
+      'Gemini Live: one live voice model that hands real tasks to the agent. Chained: speech-to-text, the agent, then text-to-speech.',
     descriptions: {
       general: 'Name, color, and where this agent runs.',
       instructions: 'The system prompt and persona for this agent. Every new chat starts from it.',
@@ -69,7 +69,7 @@ const copy = {
     voiceGroups: { conversation: 'Conversation', listening: 'Écoute', speaking: 'Parole' },
     voiceAdvancedDescription: 'Enregistrement, transcription et options des fournisseurs',
     voiceModeDescription:
-      'Chained : transcription, agent, puis synthèse vocale. GPT-Live : un modèle vocal en direct qui confie les tâches à l’agent.',
+      'Gemini Live : un modèle vocal en continu qui transmet les tâches réelles à l’agent. Chained : reconnaissance vocale, agent, synthèse vocale.',
     descriptions: {
       general: 'Le nom, la couleur et l’emplacement d’exécution de cet agent.',
       instructions:
@@ -104,7 +104,7 @@ const copy = {
     voiceGroups: { conversation: 'Gespräch', listening: 'Zuhören', speaking: 'Sprechen' },
     voiceAdvancedDescription: 'Aufnahme, Transkription und Anbieteroptionen',
     voiceModeDescription:
-      'Chained: Spracherkennung, Agent, dann Sprachausgabe. GPT-Live: ein Live-Sprachmodell, das Aufgaben an den Agenten übergibt.',
+      'Gemini Live: ein durchgehend aktives Sprachmodell, das echte Aufgaben an den Agenten übergibt. Chained: Spracherkennung, Agent, dann Sprachausgabe.',
     descriptions: {
       general: 'Name, Farbe und Ausführungsort dieses Agenten.',
       instructions: 'Systemanweisungen und Persönlichkeit dieses Agenten. Jeder neue Chat beginnt damit.',
@@ -138,7 +138,7 @@ const copy = {
     voiceGroups: { conversation: 'Conversación', listening: 'Escucha', speaking: 'Habla' },
     voiceAdvancedDescription: 'Grabación, transcripción y opciones del proveedor',
     voiceModeDescription:
-      'Chained: transcripción, agente y síntesis de voz. GPT-Live: un modelo de voz en directo que delega las tareas en el agente.',
+      'Gemini Live: un modelo de voz continuo que pasa las tareas reales al agente. Chained: transcripción, agente y síntesis de voz.',
     descriptions: {
       general: 'El nombre, el color y dónde se ejecuta este agente.',
       instructions:
@@ -173,7 +173,7 @@ const copy = {
     voiceGroups: { conversation: '会話', listening: '聞き取り', speaking: '読み上げ' },
     voiceAdvancedDescription: '録音、文字起こし、プロバイダーの設定',
     voiceModeDescription:
-      'Chained：音声をテキストに変換し、エージェントが処理して読み上げます。GPT-Live：リアルタイム音声モデルが実際のタスクをエージェントに渡します。',
+      'Gemini Live：リアルタイム音声モデルが実際のタスクをエージェントに渡します。Chained：音声をテキストに変換し、エージェントが処理して読み上げます。',
     descriptions: {
       general: 'このエージェントの名前、色、実行場所。',
       instructions: 'このエージェントのシステムプロンプトとペルソナ。新しいチャットは毎回これを基に始まります。',
@@ -206,7 +206,7 @@ const copy = {
     characters: '字符数',
     voiceGroups: { conversation: '对话', listening: '聆听', speaking: '朗读' },
     voiceAdvancedDescription: '录音、转录和提供商选项',
-    voiceModeDescription: 'Chained：语音转文字、智能体处理、文字转语音。GPT-Live：实时语音模型将实际任务交给智能体。',
+    voiceModeDescription: 'Gemini Live：实时语音模型将实际任务交给智能体。Chained：语音转文字、智能体处理、文字转语音。',
     descriptions: {
       general: '此智能体的名称、颜色和运行位置。',
       instructions: '此智能体的系统提示词与角色设定。每次新对话都会以此为基础。',
@@ -239,7 +239,7 @@ const copy = {
     characters: '字元數',
     voiceGroups: { conversation: '對話', listening: '聆聽', speaking: '朗讀' },
     voiceAdvancedDescription: '錄音、轉錄和供應商選項',
-    voiceModeDescription: 'Chained：語音轉文字、智慧體處理、文字轉語音。GPT-Live：即時語音模型將實際工作交給智慧體。',
+    voiceModeDescription: 'Gemini Live：即時語音模型會把實際任務交給智慧體。Chained：語音轉文字、智慧體處理、文字轉語音。',
     descriptions: {
       general: '此智慧體的名稱、顏色與執行位置。',
       instructions: '此智慧體的系統提示詞與角色設定。每次新對話都會以此為基礎。',
@@ -273,7 +273,7 @@ const copy = {
     voiceGroups: { conversation: 'Разговор', listening: 'Распознавание', speaking: 'Озвучивание' },
     voiceAdvancedDescription: 'Запись, распознавание речи и настройки провайдера',
     voiceModeDescription:
-      'Chained: распознавание речи, агент, затем озвучивание. GPT-Live: голосовая модель в реальном времени передаёт задачи агенту.',
+      'Gemini Live: голосовая модель в реальном времени передаёт настоящие задачи агенту. Chained: распознавание речи, агент, затем озвучивание.',
     descriptions: {
       general: 'Имя, цвет и место запуска этого агента.',
       instructions: 'Системные инструкции и роль этого агента. Каждый новый чат начинается с них.',
@@ -307,7 +307,7 @@ const copy = {
     voiceGroups: { conversation: 'المحادثة', listening: 'الاستماع', speaking: 'التحدث' },
     voiceAdvancedDescription: 'خيارات التسجيل والتفريغ ومزود الخدمة',
     voiceModeDescription:
-      'Chained: تحويل الكلام إلى نص، ثم الوكيل، ثم تحويل النص إلى كلام. GPT-Live: نموذج صوتي مباشر يسلّم المهام الفعلية إلى الوكيل.',
+      'Gemini Live: نموذج صوتي مباشر يسلّم المهام الحقيقية إلى الوكيل. Chained: تحويل الكلام إلى نص، ثم الوكيل، ثم تحويل النص إلى كلام.',
     descriptions: {
       general: 'اسم هذا الوكيل ولونه ومكان تشغيله.',
       instructions: 'تعليمات النظام وشخصية هذا الوكيل. تبدأ كل محادثة جديدة بها.',

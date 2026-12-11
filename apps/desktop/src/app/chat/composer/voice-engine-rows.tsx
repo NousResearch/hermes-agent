@@ -16,7 +16,7 @@ import {
   resolvePluginVoiceEngine
 } from '@/store/plugin-voice-engine'
 import { requestRoute } from '@/store/recovery-requests'
-import { $voiceLiveStatus, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
+import { $voiceLiveStatus, providerStatusFor, selectedVoiceChatMode, setVoiceChatMode } from '@/store/voice-live'
 
 import { type RegisteredVoiceEngine, useComposerVoiceEngines } from './contrib'
 
@@ -52,7 +52,7 @@ export function useVoiceStart(coreStart: () => void): () => void {
 
 /**
  * Which engine the next voice conversation mounts: the chained
- * speech-to-text → Hermes → speech loop, or GPT-Live delegating to Hermes.
+ * speech-to-text → Hermes → speech loop, or Gemini Live delegating to Hermes.
  *
  * Radio rows, not a toggle: the user is choosing between two named things and
  * the checked row tells them which one the next press starts. Rendered inside
@@ -74,7 +74,14 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
     return null
   }
 
-  const liveAvailable = status.available
+  const geminiLive = providerStatusFor(status, 'gemini-live')
+  const geminiLiveSupported = geminiLive !== null
+  const geminiLiveAvailable = geminiLive?.available ?? false
+
+  const missingHints: string[] = []
+  if (geminiLiveSupported && !geminiLiveAvailable) {
+    missingHints.push(geminiLive?.reason ?? c.voiceEngineGeminiLiveNeedsKey)
+  }
 
   return (
     <>
@@ -88,7 +95,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
             return
           }
 
-          if (value !== 'chained' && value !== 'gpt-live') {
+          if (value !== 'chained' && value !== 'gemini-live') {
             return
           }
 
@@ -101,9 +108,15 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
         <DropdownMenuRadioItem className={dropdownMenuRow} disabled={disabled} value="chained">
           {c.voiceEngineChained}
         </DropdownMenuRadioItem>
-        <DropdownMenuRadioItem className={dropdownMenuRow} disabled={disabled || !liveAvailable} value="gpt-live">
-          {c.voiceEngineLive}
-        </DropdownMenuRadioItem>
+        {geminiLiveSupported ? (
+          <DropdownMenuRadioItem
+            className={dropdownMenuRow}
+            disabled={disabled || !geminiLiveAvailable}
+            value="gemini-live"
+          >
+            {c.voiceEngineGeminiLive}
+          </DropdownMenuRadioItem>
+        ) : null}
         {engines.map(engine => (
           <DropdownMenuRadioItem
             className={dropdownMenuRow}
@@ -118,7 +131,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
           </DropdownMenuRadioItem>
         ))}
       </DropdownMenuRadioGroup>
-      {liveAvailable ? null : (
+      {missingHints.length === 0 ? null : (
         <DropdownMenuItem
           className={dropdownMenuRow}
           onSelect={() => {
@@ -128,9 +141,7 @@ export function VoiceEngineRows({ disabled }: { disabled: boolean }) {
         >
           <span className="flex min-w-0 flex-col">
             <span>{t.settings.subpages.voiceConversation}</span>
-            <span className="text-muted-foreground truncate text-xs">
-              {status.reason ?? c.voiceEngineLiveNeedsKey}
-            </span>
+            <span className="text-muted-foreground truncate text-xs">{missingHints.join(' · ')}</span>
           </span>
         </DropdownMenuItem>
       )}
@@ -152,7 +163,7 @@ export function useVoiceEngineName(): null | string {
     return plugin.shortLabel
   }
 
-  return selectedVoiceChatMode(status) === 'gpt-live'
-    ? t.composer.voiceEngineLiveShort
+  return selectedVoiceChatMode(status) === 'gemini-live'
+    ? t.composer.voiceEngineGeminiLiveShort
     : t.composer.voiceEngineChainedShort
 }

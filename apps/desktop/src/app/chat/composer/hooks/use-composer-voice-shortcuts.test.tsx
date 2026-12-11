@@ -68,6 +68,8 @@ vi.mock('@/store/voice-live', async () => {
 
   return {
     $voiceLiveStatus: atom(null),
+    isLiveVoiceMode: (mode: string) => mode === 'gemini-live',
+    providerStatusFor: () => null,
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
     selectedVoiceChatMode: vi.fn(() => 'chained')
   }

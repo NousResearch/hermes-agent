@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { micError } from '@/app/chat/composer/hooks/use-mic-recorder'
 import { en } from '@/i18n/en'
 
+import { GeminiLiveSession } from './gemini-live'
 import { monitorSpeechDuringPlayback } from './voice-barge-in'
-import { VoiceLiveSession } from './voice-live'
 
 // A Webapp opened over plain HTTP from another machine has no navigator.mediaDevices; nor has jsdom.
 afterEach(() => vi.unstubAllGlobals())
@@ -20,7 +20,7 @@ it('live voice fails with "microphone unsupported" without mediaDevices, before 
     close() {}
   })
 
-  const session = new VoiceLiveSession({ onClosed: vi.fn(), onDelegation: vi.fn(), onError: vi.fn() })
+  const session = new GeminiLiveSession({ onClosed: vi.fn(), onDelegation: vi.fn(), onError: vi.fn() })
   const failure = await session.start([]).catch((error: unknown) => error)
 
   expect(micError(failure, en.notifications.voice).message).toBe(en.notifications.voice.microphoneUnsupported)

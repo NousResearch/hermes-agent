@@ -728,7 +728,7 @@ export const esRedesign: RedesignOverlay = {
       'Empieza con un objetivo'
     ],
     voiceEngineChained: 'Voz a texto + voz del agente',
-    voiceEngineLive: 'GPT-Live (full-duplex, delega en el agente)',
+    voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega en el agente)',
     attachUrlDesc: 'El agente obtendrá la página y la incluirá como contexto para este turno.',
     queueDroppedBody:
       'Se descartó esta entrada en segundo plano porque su chat no se pudo reanudar tras varios intentos. El resto de la cola no se ha visto afectado.',

@@ -1,6 +1,6 @@
 """Dashboard audio routes never relay provider credentials to the HTTP/WS client (#37889).
 
-STT/TTS/GPT-Live providers echo the submitted key or bearer in their error text; every
+STT/TTS/Gemini Live providers echo the submitted key or bearer in their error text; every
 path that turns that text into a response body must pass it through forced redaction.
 """
 
@@ -70,8 +70,8 @@ def test_speak_exception_is_redacted(client, monkeypatch):
 
 
 def test_voice_live_session_vendor_error_is_redacted(client, monkeypatch):
-    monkeypatch.setattr("speech.voice.live.create_webrtc_session", _raise)
-    resp = client.post("/api/audio/voice-live/session", json={"sdp": "v=0\r\n"})
+    monkeypatch.setattr("speech.voice.gemini_live.create_gemini_session", _raise)
+    resp = client.post("/api/audio/voice-live/gemini/session", json={})
     assert resp.status_code == 502
     _assert_redacted(resp.json()["detail"])
 

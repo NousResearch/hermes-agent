@@ -3108,11 +3108,11 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     sessionControls: string
     voiceEngine: string
     voiceEngineChained: string
-    voiceEngineLive: string
-    voiceEngineLiveNeedsKey: string
+    voiceEngineGeminiLive: string
+    voiceEngineGeminiLiveNeedsKey: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
-    voiceEngineLiveShort: string
+    voiceEngineGeminiLiveShort: string
     voiceDictation: string
     speakReplies: string
     stopSpeakingReplies: string

@@ -8,8 +8,8 @@ sync, background review) so nothing outside the turn sees it. A turn whose reque
 under the voice model's compression threshold at turn start runs on the main model instead, so
 switching to voice never compacts the conversation to suit a smaller model.
 
-Surfaces mark the next turn with ``agent._voice_turn_pending = True``; it is consumed here. GPT-Live
-delegations are not voice turns in this sense: the live model already owns the voice layer and
+Surfaces mark the next turn with ``agent._voice_turn_pending = True``; it is consumed here. Live voice
+(Gemini Live) delegations are not voice turns in this sense: the live model already owns the voice layer and
 delegates real work to the session's model.
 """
 

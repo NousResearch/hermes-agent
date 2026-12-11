@@ -229,6 +229,40 @@ export const PROVIDER_GROUPS: ProviderPrefix[] = [
   }
 ]
 
+// Prebuilt Gemini voices shared by Gemini TTS and Gemini Live voice chat.
+const GEMINI_VOICES = [
+  'Zephyr',
+  'Puck',
+  'Charon',
+  'Kore',
+  'Fenrir',
+  'Leda',
+  'Orus',
+  'Aoede',
+  'Callirrhoe',
+  'Autonoe',
+  'Enceladus',
+  'Iapetus',
+  'Umbriel',
+  'Algieba',
+  'Despina',
+  'Erinome',
+  'Algenib',
+  'Rasalgethi',
+  'Laomedeia',
+  'Achernar',
+  'Alnilam',
+  'Schedar',
+  'Gacrux',
+  'Pulcherrima',
+  'Achird',
+  'Zubenelgenubi',
+  'Vindemiatrix',
+  'Sadachbia',
+  'Sadaltager',
+  'Sulafat'
+]
+
 // Schema-side select overrides for desktop-relevant enum fields whose
 // backend schema only declares a string type.
 export const ENUM_OPTIONS: Record<string, string[]> = {
@@ -252,24 +286,10 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   // speech/transcription/settings.py (local_command is auto-detected, not picked).
   'stt.provider': ['local', 'groq', 'openai', 'nous', 'mistral', 'xai', 'elevenlabs', 'deepinfra'],
   // How the desktop voice conversation is wired — speech/voice/live.py owns the
-  // gpt-live branch (one full-duplex voice model delegating to Hermes).
-  'voice.voice_chat_mode': ['chained', 'gpt-live'],
-  'voice.gpt_live.voice': [
-    'marin',
-    'cedar',
-    'quartz',
-    'ripple',
-    'vesper',
-    'willow',
-    'stone',
-    'gleam',
-    'meridian',
-    'bossa',
-    'tempo',
-    'beacon',
-    'delta',
-    'cinder'
-  ],
+  // full-duplex live branch (gemini-live, delegating to Hermes).
+  'voice.voice_chat_mode': ['chained', 'gemini-live'],
+  'voice.gemini_live.model': ['gemini-3.1-flash-live-preview', 'gemini-2.5-flash-native-audio-latest'],
+  'voice.gemini_live.voice': GEMINI_VOICES,
   // OpenAI TTS voices — the union across models (per the OpenAI TTS API
   // docs). Model-specific narrowing happens in enumOptionsFor():
   // tts-1 / tts-1-hd support 9 voices; gpt-4o-mini-tts supports all 13.
@@ -300,38 +320,7 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
   ],
   'tts.gemini.model': ['gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts'],
   // Gemini TTS prebuilt voice set.
-  'tts.gemini.voice': [
-    'Zephyr',
-    'Puck',
-    'Charon',
-    'Kore',
-    'Fenrir',
-    'Leda',
-    'Orus',
-    'Aoede',
-    'Callirrhoe',
-    'Autonoe',
-    'Enceladus',
-    'Iapetus',
-    'Umbriel',
-    'Algieba',
-    'Despina',
-    'Erinome',
-    'Algenib',
-    'Rasalgethi',
-    'Laomedeia',
-    'Achernar',
-    'Alnilam',
-    'Schedar',
-    'Gacrux',
-    'Pulcherrima',
-    'Achird',
-    'Zubenelgenubi',
-    'Vindemiatrix',
-    'Sadachbia',
-    'Sadaltager',
-    'Sulafat'
-  ],
+  'tts.gemini.voice': GEMINI_VOICES,
   'tts.xai.voice_id': ['eve'],
   'tts.minimax.model': ['speech-02-hd', 'speech-02-turbo'],
   'tts.mistral.model': ['voxtral-mini-tts-2603'],
@@ -392,7 +381,8 @@ export const ENUM_OPTIONS: Record<string, string[]> = {
 // suggestions rather than a gate for these keys.
 export const FREE_INPUT_KEYS = new Set([
   'tts.edge.voice',
-  'voice.gpt_live.voice',
+  'voice.gemini_live.model',
+  'voice.gemini_live.voice',
   'tts.openai.model',
   'tts.openai.voice',
   'tts.elevenlabs.voice_id',
@@ -482,9 +472,12 @@ export const FIELD_LABELS: Record<string, string> = defineFieldCopy({
     maxRecordingSeconds: 'Max Recording Length',
     autoTts: 'Read Responses Aloud',
     voiceChatMode: 'Voice Chat Mode',
-    gptLive: {
-      voice: 'GPT-Live Voice',
-      instructions: 'GPT-Live Persona'
+    geminiLive: {
+      model: 'Gemini Live Model',
+      voice: 'Gemini Live Voice',
+      instructions: 'Gemini Live Persona',
+      googleSearch: 'Gemini Live Google Search',
+      turnDetection: 'Gemini Live Turn Detection'
     }
   },
   stt: {
@@ -671,11 +664,14 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   voice: {
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
-      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gpt-live: one full-duplex OpenAI voice model (gpt-live-1) listens and talks, and hands every real request to Hermes — any model you have selected answers with the full toolset. Needs an OpenAI API key; the voice layer bills $0.05 per minute.',
-    gptLive: {
-      voice: 'Voice for GPT-Live mode. Custom voice IDs are accepted.',
+      'chained: speech-to-text → Hermes → text-to-speech with the providers below. gemini-live: Google Gemini Live native-audio voice model delegates real requests to Hermes — needs a Gemini API key.',
+    geminiLive: {
+      model: 'Gemini Live native-audio model used for full-duplex voice chat.',
+      voice: 'Voice for Gemini Live mode.',
       instructions:
-        'Extra sentences for the live voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+        'Extra sentences for the Gemini Live voice persona (tone, pace, language). Hermes keeps its own system prompt.',
+      googleSearch: 'Allow Gemini Live to ground quick spoken answers with Google Search.',
+      turnDetection: 'Voice activity detection sensitivity for Gemini Live turns.'
     }
   },
   tts: {
@@ -795,8 +791,11 @@ export const SECTIONS: DesktopConfigSection[] = [
     icon: Mic,
     keys: [
       'voice.voice_chat_mode',
-      'voice.gpt_live.voice',
-      'voice.gpt_live.instructions',
+      'voice.gemini_live.model',
+      'voice.gemini_live.voice',
+      'voice.gemini_live.instructions',
+      'voice.gemini_live.google_search',
+      'voice.gemini_live.turn_detection',
       'tts.provider',
       'stt.enabled',
       'stt.echo_transcripts',

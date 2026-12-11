@@ -7,7 +7,11 @@ import {
   resolvePortalAgentAvatar,
   setPortalAgentAvatar
 } from './portal-agent-avatar'
-import { persistPortalAgentAppearance, syncProfileAvatarFromGateway } from './portal-agent-avatar-sync'
+import {
+  persistPortalAgentAppearance,
+  syncAllProfileAvatarsFromGateway,
+  syncProfileAvatarFromGateway
+} from './portal-agent-avatar-sync'
 import { $profileColors } from './profile'
 
 const gatewayRequest = vi.hoisted(() => vi.fn())
@@ -180,5 +184,56 @@ describe('portal agent appearance sync', () => {
       clear: true,
       name: 'writer'
     })
+  })
+
+  it('hydrates custom photos for all profiles from one profiles.list call on boot/reconnect and retries after transient failure', async () => {
+    const photoDefault = `data:image/png;base64,${btoa('default-custom-photo-data')}`
+    const photoSecond = `data:image/png;base64,${btoa('second-custom-photo-data')}`
+
+    rows = [
+      { has_avatar: true, name: 'default', ui_meta: { 'hermes-bots': { imageKind: 'photo' } } },
+      { has_avatar: true, name: 'research', ui_meta: { 'hermes-bots': { imageKind: 'photo' } } },
+      { has_avatar: false, name: 'plain', ui_meta: { 'hermes-bots': { shape: 'orb:12' } } }
+    ]
+
+    gatewayRequest.mockRejectedValueOnce(new Error('gateway restarting'))
+    await syncAllProfileAvatarsFromGateway({ connectionId: 'conn-a', profile: 'default' })
+    expect($portalAgentPhotos.get()['conn-a:default']).toBeUndefined()
+
+    gatewayRequest.mockImplementation(
+      async (connectionId: null | string, profile: string, method: string, params: Record<string, unknown> = {}) => {
+        calls.push({ connectionId, method, params, profile })
+
+        if (method === 'profiles.list') {
+          return { profiles: rows }
+        }
+
+        if (method === 'profiles.get_asset') {
+          return {
+            data: params.name === 'default' ? photoDefault : photoSecond,
+            found: true
+          }
+        }
+
+        return { ok: true }
+      }
+    )
+
+    await syncAllProfileAvatarsFromGateway({ connectionId: 'conn-a', profile: 'default' })
+
+    expect($portalAgentPhotos.get()['conn-a:default']).toBe(photoDefault)
+    expect($portalAgentPhotos.get()['conn-a:research']).toBe(photoSecond)
+    expect($portalAgentAvatars.get()['conn-a:plain']).toMatchObject({ index: 12, inverted: false })
+    expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'profiles.get_asset').map(call => call.params.name)).toEqual([
+      'default',
+      'research'
+    ])
+
+    // Re-running while photos are already hydrated in memory skips redundant get_asset fetches.
+    calls = []
+    await syncAllProfileAvatarsFromGateway({ connectionId: 'conn-a', profile: 'default' })
+    expect(calls.filter(call => call.method === 'profiles.list')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'profiles.get_asset')).toHaveLength(0)
   })
 })

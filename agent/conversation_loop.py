@@ -17,6 +17,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
+from agent.context_engine import is_valid_context_selection
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
 from agent.iteration_budget import allows_another_model_call
 from agent.message_metadata import append_message, without_persistence_fields
@@ -1373,7 +1374,7 @@ def _apply_context_engine_selection(
     # containers into persisted history; only the request list is acted on (#80498).
     try:
         selected = engine.select_context(
-            api_messages,
+            [_clone_message_for_send(m) for m in api_messages],
             conversation_messages=(
                 [_clone_message_for_send(m) for m in conversation_messages]
                 if conversation_messages is not None else None
@@ -1393,17 +1394,15 @@ def _apply_context_engine_selection(
 
     if selected is None:
         return api_messages
-    # Require a NON-EMPTY list of dicts: ``all([])`` is ``True``, so a ``[]`` from a
-    # buggy engine would otherwise replace the request instead of failing open.
-    if isinstance(selected, list) and selected and all(isinstance(m, dict) for m in selected):
+    if is_valid_context_selection(selected, api_messages):
         # The engine may hand back the ``conversation_messages`` clones (or its own dicts) that still
         # carry persistence-only fields; the request copy was stripped BEFORE this hook, so strip the
         # selection too or those fields reach the provider. Dicts without them pass through as-is.
         stripped = [without_persistence_fields(m) for m in selected]
         return selected if all(a is b for a, b in zip(stripped, selected)) else stripped
     logger.warning(
-        "Context engine select_context returned an invalid value "
-        "(not a non-empty list of dicts); ignoring (session=%s)", session_label,
+        "Context engine select_context returned an invalid selection (not a non-empty list of dicts, a changed "
+        "or added system message, or a bad role, tool_call_id or name); ignoring (session=%s)", session_label,
     )
     return api_messages
 

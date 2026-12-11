@@ -102,15 +102,18 @@ credential env stripped from the spawned app.
 
 ## PR deflake gate (`--repeat-each=5`)
 
-Any pull request that adds, modifies, or renames 1–6 existing
+A pull request with fewer than 300 changed files that adds, modifies, or renames 1–6 existing
 `apps/desktop/e2e/core/*.spec.ts` files automatically triggers the required
 `Desktop core E2E / Desktop core E2E deflake (Linux)` job before it can merge.
 It builds the same packaged Linux app + Webapp renderer as the full sharded
 suite and runs only the touched spec files with `--repeat-each=5 --retries=0`,
 uploading failure traces and HTML reports on failure. Deleted specs and
-`*.unit.test.ts` files are ignored. PRs that touch more than 6 core specs (such
-as mass refactors or renames) skip the PR stress pass with a `::notice::` and
-step summary to avoid runner timeouts; pushes to `main`, manual dispatches, and
+`*.unit.test.ts` files are ignored.
+
+The stress pass skips PRs with more than 6 core specs to avoid runner timeouts.
+It also skips PRs with 300 or more changed files because GitHub's compare API
+may truncate the list. If a core spec is visible, the job summary and a
+`::notice::` explain the skip. Pushes to `main`, manual dispatches, and
 release runs never run this PR job. Releases and full dispatches run ten
 balanced shards. A direct dispatch with selected specs runs one shard and
 can reuse a saved app build.

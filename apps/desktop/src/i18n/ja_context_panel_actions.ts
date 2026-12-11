@@ -13,14 +13,15 @@ export const jaContextPanelActions: ContextPanelActionsCopy = {
   },
   inspect: {
     action: 'システムプロンプトとツールを表示',
-    description: 'この会話の前に送信されるシステムプロンプトとツール定義を、モデルが受け取るそのままの形で表示します。',
+    description:
+      'この会話の前に Hermes が送信するシステムプロンプトとツール定義です。プロバイダーによっては送信時にツールのスキーマを調整します。',
     failed: 'システムプロンプトとツールを読み込めませんでした',
     filterTools: 'ツールを絞り込む',
     noTools: '一致するツールはありません',
     preamble: '冒頭',
     sourceLive: '実行中のチャットから取得。',
     sourceNone: 'システムプロンプトはまだありません。最初のメッセージを送ると作成されます。',
-    sourceStored: 'このチャットに保存済み。次のメッセージで同じ内容が送信されます。',
+    sourceStored: 'このチャットに最後に保存された内容です。次のメッセージで再構築されることがあります。',
     systemPrompt: 'システムプロンプト',
     title: 'モデルが受け取る内容',
     tokens: tokens => `約 ${tokens} トークン`,

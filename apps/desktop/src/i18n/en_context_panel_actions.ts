@@ -14,14 +14,14 @@ export const enContextPanelActions: ContextPanelActionsCopy = {
   inspect: {
     action: 'View system prompt and tools',
     description:
-      'The system prompt and tool definitions sent ahead of this conversation, exactly as the model gets them.',
+      'The system prompt and tool definitions Hermes sends ahead of this conversation. Some providers adapt tool schemas on the way out.',
     failed: 'Could not load the system prompt and tools',
     filterTools: 'Filter tools',
     noTools: 'No tools match',
     preamble: 'Opening',
     sourceLive: 'Read from the chat as it runs now.',
     sourceNone: 'No system prompt yet. It is built when you send the first message.',
-    sourceStored: 'Saved with this chat. The next message sends the same text.',
+    sourceStored: 'The last saved snapshot for this chat. The next message can rebuild it.',
     systemPrompt: 'System prompt',
     title: 'What the model receives',
     tokens: tokens => `~${tokens} tokens`,

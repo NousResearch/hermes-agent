@@ -17,7 +17,8 @@ const BASE_WAKE = {
   listening: false,
   notice: '',
   pending: false,
-  phrase: 'hey hermes'
+  phrase: 'hey hermes',
+  unspellable: []
 }
 
 beforeEach(() => {

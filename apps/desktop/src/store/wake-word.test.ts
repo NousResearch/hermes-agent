@@ -9,7 +9,8 @@ import {
   resetWakeWordState,
   resumeWakeAfterVoice,
   toggleWakeWord,
-  type WakeRequester
+  type WakeRequester,
+  wakeWordUnheard
 } from './wake-word'
 
 const requester = (impl: (method: string, params?: Record<string, unknown>) => unknown) =>
@@ -19,6 +20,28 @@ const requester = (impl: (method: string, params?: Record<string, unknown>) => u
 
 beforeEach(() => {
   resetWakeWordState()
+})
+
+describe('phrases the armed ear cannot hear', () => {
+  const jose = [{ phrase: 'hey josé', profile: 'default' }]
+
+  it('carries the dropped phrases from wake.start and wake.status while listening', () => {
+    applyWakeStartResult({ phrase: 'hey worker', started: true, unspellable: jose })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
+
+    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unspellable: [] })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual([])
+
+    applyWakeStatus({ available: true, listening: true, phrase: 'hey worker', unspellable: jose })
+    expect(wakeWordUnheard($wakeWord.get())).toEqual(jose)
+  })
+
+  it('reports nothing once the ear is off', () => {
+    applyWakeStartResult({ phrase: 'hey worker', started: true, unspellable: jose })
+    applyWakeStopResult({ stopped: true })
+
+    expect(wakeWordUnheard($wakeWord.get())).toEqual([])
+  })
 })
 
 describe('applyWakeStatus', () => {

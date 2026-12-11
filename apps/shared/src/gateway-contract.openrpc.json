@@ -52995,6 +52995,21 @@
             ],
             "default": null,
             "title": "Frame Length"
+          },
+          "unspellable": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnspellablePhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unspellable"
           }
         },
         "required": [
@@ -53116,6 +53131,21 @@
           "frame_length": {
             "title": "Frame Length",
             "type": "integer"
+          },
+          "unspellable": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/WakeUnspellablePhrase"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unspellable"
           }
         },
         "required": [
@@ -53197,6 +53227,26 @@
           "disabled_persisted"
         ],
         "title": "WakeStopResult",
+        "type": "object"
+      },
+      "WakeUnspellablePhrase": {
+        "additionalProperties": false,
+        "description": "``speech/wake_word/listener.py::unspellable_phrases`` \u2014 an agent's wake phrase the armed\nengine's keyword model cannot spell, so it is never heard.",
+        "properties": {
+          "phrase": {
+            "title": "Phrase",
+            "type": "string"
+          },
+          "profile": {
+            "title": "Profile",
+            "type": "string"
+          }
+        },
+        "required": [
+          "phrase",
+          "profile"
+        ],
+        "title": "WakeUnspellablePhrase",
         "type": "object"
       },
       "WorkerExecution": {

@@ -3307,6 +3307,12 @@ export interface WakeStartResult {
   capture?: string | null
   sample_rate?: number | null
   frame_length?: number | null
+  unspellable?: WakeUnspellablePhrase[] | null
+}
+/** ``speech/wake_word/listener.py::unspellable_phrases`` — an agent's wake phrase the armed engine's keyword model cannot spell, so it is never heard. */
+export interface WakeUnspellablePhrase {
+  phrase: string
+  profile: string
 }
 export interface WakeStopParams {
   persist?: boolean | null
@@ -3350,6 +3356,7 @@ export interface WakeStatusResult {
   local_input_available: boolean
   sample_rate: number
   frame_length: number
+  unspellable?: WakeUnspellablePhrase[] | null
 }
 /** ``speech/wake_word/listener.py::_describe_input_device`` — PortAudio diagnostics for the configured mic. */
 export interface WakeInputDevice {

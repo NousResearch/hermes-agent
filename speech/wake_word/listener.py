@@ -887,6 +887,14 @@ def get_last_match() -> Optional[tuple[str, str]]:
     return None if (det := _current_detector()) is None else getattr(det.engine, "last_match", None)
 
 
+def unspellable_phrases() -> list[dict[str, str]]:
+    """``[{phrase, profile}]`` the armed engine dropped because its keyword model cannot spell
+    them: those agents' phrases are never heard, so the surfaces say so."""
+    if (det := _current_detector()) is None:
+        return []
+    return [{"phrase": phrase, "profile": profile} for phrase, profile in det.engine.unspellable]
+
+
 def feed_audio(*, owner: object, pcm_int16) -> bool:
     """Push client-captured PCM into ``owner``'s armed detector; True when accepted."""
     with _detector_lock:

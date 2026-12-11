@@ -135,7 +135,8 @@ export function useCwdActions({ activeSessionIdRef, onSessionRuntimeInfo, reques
           setCurrentBranch('')
         }
 
-        noteDraftTabFolder(sessionId, trimmed)
+        // Staged only: the tab keeps running in its old folder until a restart, so
+        // its recorded folder stays put.
         notify({
           kind: 'warning',
           title: copy.cwdStagedTitle,

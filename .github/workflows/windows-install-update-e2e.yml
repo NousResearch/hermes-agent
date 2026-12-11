@@ -169,6 +169,19 @@ jobs:
             Get-Content -LiteralPath $manifest
           }
 
+      - name: Record the measured journey wall
+        if: always()
+        # The runner's per-file walls of this job (test_durations.json), kept in the job's
+        # artifact beside the transcripts; scripts/ci/refresh_slice_weights.py reads the same
+        # walls from the job logs of any run.
+        shell: pwsh
+        run: |
+          if (Test-Path -LiteralPath 'test_durations.json') {
+            New-Item -ItemType Directory -Force -Path "${{ runner.temp }}\win-update-e2e" | Out-Null
+            Copy-Item -LiteralPath 'test_durations.json' -Destination "${{ runner.temp }}\win-update-e2e\measured-walls.json"
+            Get-Content -LiteralPath 'test_durations.json'
+          }
+
       - name: No machine install left behind
         if: always()
         # Each journey's teardown deletes its fake profile (a full install: checkout, venv with

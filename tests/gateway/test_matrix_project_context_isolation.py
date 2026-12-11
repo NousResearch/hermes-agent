@@ -260,6 +260,7 @@ def _make_runner(current_source: SessionSource, entries: list[SessionEntry]):
     runner.session_store._entries = {entry.session_key: entry for entry in entries}
     current = next((e for e in entries if e.origin and e.origin.chat_id == current_source.chat_id), entries[0])
     runner.session_store.get_or_create_session.return_value = current
+    runner.session_store.lookup_by_session_key.return_value = current
     runner.session_store.switch_session.return_value = current
     runner.session_store.load_transcript.return_value = [{"role": "user", "content": "hello"}]
     runner._running_agents = {}
@@ -277,11 +278,17 @@ def _make_runner(current_source: SessionSource, entries: list[SessionEntry]):
                 for entry in entries)),
             get_title=AsyncMock(side_effect=titles.get),
             get=AsyncMock(return_value=None),
-            resolve_by_title=AsyncMock(return_value=None)),
-        lineage=SimpleNamespace(resolve_resume_target=AsyncMock(side_effect=lambda sid: sid)),
+            title_candidates=AsyncMock(side_effect=lambda title: tuple(
+                SimpleNamespace(session_id=sid) for sid, value in titles.items() if value == title))),
+        lineage=SimpleNamespace(resolve_resume_target=AsyncMock(side_effect=lambda sid: sid),
+                                resume_lineage_ids=AsyncMock(side_effect=lambda sid: (sid,))),
         bindings=SimpleNamespace(handoff_head=AsyncMock(side_effect=lambda sid: (None, sid))),  # no local owner
         usage=SimpleNamespace(recent_route=AsyncMock(return_value=None))))
     return runner
+
+
+def _title_target(runner, session_id: str) -> None:
+    runner.persistence.aio.sessions.title_candidates = AsyncMock(return_value=(SimpleNamespace(session_id=session_id),))
 
 
 def _stored(runner, rows: dict[str, dict]) -> None:
@@ -335,7 +342,6 @@ async def test_matrix_resume_quoted_title_same_room():
         source_b, "session-b-current", "Current Project B"
     )
     runner.session_store.switch_session.return_value = entry_b
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-b-old"
     _stored(runner, _row(entry_b))
 
     result = await runner._handle_resume_command(
@@ -343,7 +349,7 @@ async def test_matrix_resume_quoted_title_same_room():
     )
 
     assert "Resumed session" in result
-    runner.persistence.aio.sessions.resolve_by_title.assert_called_once_with("Project B Plan")
+    runner.persistence.aio.sessions.title_candidates.assert_called_once_with("Project B Plan")
 
 
 @pytest.mark.asyncio
@@ -354,7 +360,6 @@ async def test_matrix_resume_cross_room_requires_explicit_flag_and_warns():
     entry_b = _entry(source_b, "session-b", "Project B Plan")
     runner = _make_runner(source_b, [entry_a, entry_b])
     runner.session_store.switch_session.return_value = entry_a
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
     _stored(runner, _row(entry_a))
 
     result = await runner._handle_resume_command(
@@ -390,7 +395,7 @@ async def test_matrix_cross_room_resume_reaches_only_the_callers_own_session(liv
     entry_b = _entry(caller_b, "session-b", "Project B Plan")
     runner = _make_runner(caller_b, [entry_a, entry_b] if live else [entry_b])
     runner.session_store.switch_session.return_value = entry_a
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _title_target(runner, "session-a")
     _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": SENDER,
                                    "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group",
                                    "session_key": entry_a.session_key}})
@@ -411,7 +416,7 @@ async def test_matrix_cross_room_resume_stays_on_matrix_sessions(live):
     entry_b = _entry(caller_b, "session-b", "Project B Plan")
     runner = _make_runner(caller_b, [entry_b, entry_t] if live else [entry_b])
     runner.session_store.get_or_create_session.return_value = entry_b
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
+    _title_target(runner, "session-t")
     _stored(runner, {"session-t": {"id": "session-t", "source": "telegram", "user_id": SENDER, "chat_id": "4242"}})
 
     result = await runner._handle_resume_command(_event("/resume --cross-room Private notes", caller_b))
@@ -430,7 +435,8 @@ async def test_matrix_cross_room_resume_of_another_users_session_takes_a_configu
     runner.config = GatewayConfig(platforms={Platform.MATRIX: PlatformConfig(
         enabled=True, extra={"group_allow_admin_from": admins} if admins else {})})
     runner.session_store.switch_session.return_value = entry_a
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _title_target(runner, "session-a")
+    _stored(runner, _row(entry_a))
 
     await runner._handle_resume_command(_event("/resume --cross-room Project A Plan", caller_b))
 
@@ -446,7 +452,7 @@ async def test_matrix_cross_room_resume_keeps_an_earlier_session_of_a_shared_roo
     current = _entry(bob, "session-current", "Current")
     runner = _make_runner(bob, [current])
     runner.config.group_sessions_per_user = False
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-old"
+    _title_target(runner, "session-old")
     _stored(runner, {"session-old": {"id": "session-old", "source": "matrix", "user_id": SENDER,
                                      "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group"}})
 
@@ -476,7 +482,7 @@ async def test_matrix_cross_room_resume_of_a_room_keyed_session_needs_the_same_r
     current, wanted = _entry(bob, "session-current", "Current"), _entry(target, "session-t", "Plan")
     wanted.session_key = "other-lane:" + wanted.session_key  # a DM room has one key: keep both entries in the routing table
     runner = _make_runner(bob, [current, wanted] if live else [current])
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
+    _title_target(runner, "session-t")
     _stored(runner, {"session-t": {"id": "session-t", "source": "matrix", "user_id": opener, "thread_id": thread,
                                    "chat_id": target.chat_id, "chat_type": chat_type}})
 
@@ -498,7 +504,7 @@ async def test_matrix_resume_after_the_room_changed_size(live, flag, then, now, 
     current, wanted = _entry(caller_now, "session-current", "Current"), _entry(alice_then, "session-t", "Plan")
     wanted.session_key = "other-lane:" + wanted.session_key
     runner = _make_runner(caller_now, [current, wanted] if live else [current])
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-t"
+    _title_target(runner, "session-t")
     _stored(runner, {"session-t": {"id": "session-t", "source": "matrix", "user_id": SENDER,
                                    "chat_id": PROJECT_A_ROOM_ID, "chat_type": then}})
 
@@ -513,7 +519,7 @@ async def test_matrix_resume_after_the_room_changed_size(live, flag, then, now, 
 async def test_matrix_cross_room_resume_without_proof_is_refused(user_id, unreadable):
     caller = _room_b_caller(user_id)
     runner = _make_runner(caller, [_entry(caller, "session-b", "Project B Plan")])
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _title_target(runner, "session-a")
     _stored(runner, {"session-a": {"id": "session-a", "source": "matrix", "user_id": user_id,
                                    "chat_id": PROJECT_A_ROOM_ID, "chat_type": "group"}})
     if unreadable:
@@ -531,7 +537,7 @@ async def test_matrix_resume_refusal_for_another_users_session_names_no_room_and
     caller_b = _room_b_caller(BOB)
     runner = _make_runner(caller_b, [_entry(source_a, "session-a", "Project A Plan"),
                                      _entry(caller_b, "session-b", "Project B Plan")])
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _title_target(runner, "session-a")
 
     result = await runner._handle_resume_command(_event("/resume Project A Plan", caller_b))
 
@@ -554,7 +560,7 @@ async def test_matrix_same_room_resume_follows_the_room_session_key(per_user):
     runner.config.group_sessions_per_user = per_user
     runner.session_store.get_or_create_session.return_value = _entry(bob, "session-bob", "Bob notes")
     runner.session_store.switch_session.return_value = entry_alice
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-alice"
+    _title_target(runner, "session-alice")
     _stored(runner, _row(entry_alice))
 
     visible = await runner._resume_row_visible(bob, {"id": "session-alice"}, allow_all=False)
@@ -605,7 +611,7 @@ async def test_matrix_cross_room_resume_from_another_room_needs_membership(
     adapter = _make_adapter()
     adapter._client = _RoomAMembers(joined)
     runner.adapters = {Platform.MATRIX: adapter}
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _title_target(runner, "session-a")
     _stored(runner, _row(wanted))
 
     await runner._handle_resume_command(_event("/resume --cross-room Plan", caller))
@@ -627,7 +633,7 @@ async def test_matrix_per_user_session_stays_private_after_the_room_is_shared(li
     private.session_key = build_session_key(alice, True, True)
     runner = _make_runner(bob, [current, private] if live else [current])
     runner.config.group_sessions_per_user = False
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-alice"
+    _title_target(runner, "session-alice")
     _stored(runner, _row(private))
 
     visible = await runner._resume_row_visible(bob, {"id": "session-alice"}, allow_all=False)
@@ -652,7 +658,7 @@ async def test_matrix_thread_of_a_shared_room_is_shared_whatever_the_thread_sett
     earlier.session_key = "other-lane:" + earlier.session_key  # keep both entries in the routing table
     runner = _make_runner(bob, [current, earlier] if live else [current])
     runner.config.group_sessions_per_user, runner.config.thread_sessions_per_user = False, True
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-old"
+    _title_target(runner, "session-old")
     _stored(runner, stored)
 
     visible = await runner._resume_row_visible(bob, {"id": "session-old"}, allow_all=False)
@@ -673,7 +679,7 @@ async def test_matrix_cross_room_resume_from_another_thread_of_the_same_room_ask
     adapter = _make_adapter()
     adapter._client = _RoomAMembers(None)
     runner.adapters = {Platform.MATRIX: adapter}
-    runner.persistence.aio.sessions.resolve_by_title.return_value = "session-a"
+    _title_target(runner, "session-a")
 
     await runner._handle_resume_command(_event("/resume --cross-room Plan", caller))
 

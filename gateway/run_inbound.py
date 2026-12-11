@@ -27,6 +27,7 @@ from gateway.run_topics import telegram_dm_io
 from gateway.inbound_reply_context import reply_pointer
 from gateway.platforms.base_delivery_ledger import reply_is_private
 from gateway.platforms.event import MessageEvent, MessageType, clean_attachment_filename
+from gateway.run_busy import _busy_accepted
 from gateway.run_inbound_media import (
     _build_document_context_note, clarify_reply, record_vision_note, rehome_inbound_media)
 from gateway.run_inbound_reaped import evict_if_reaped, evict_reaped_agent_off_loop, reaped_session_id
@@ -643,9 +644,10 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str]]:
         """Slash-command / photo-burst handling on the busy fast-path → ``(handled, result)``. Each
         command's mid-run behavior is declared on its CommandDef (busy_policy / busy_handler)."""
-        from hermes_cli.commands import resolve_command as _resolve_cmd_inner, retired_command_notice
+        from hermes_cli.commands import is_gateway_sessions_listing, resolve_command, retired_command_notice
         _evt_cmd = event.get_command()
-        _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
+        _sessions_listing = is_gateway_sessions_listing(_evt_cmd, event.get_command_args() or "")
+        _cmd_def_inner = resolve_command("resume" if _sessions_listing else _evt_cmd) if _evt_cmd else None
         if _cmd_def_inner is None and (retired := retired_command_notice(_evt_cmd)):
             return True, retired  # renamed: answered mid-run, never queued as the next turn
         if _cmd_def_inner:
@@ -662,6 +664,10 @@ class GatewayInboundMixin(
                 return True, _denied
             if _cmd_def_inner.name == "stop":
                 self._revoke_slash_confirm_for_stop(event, _quick_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if _sessions_listing:
+                # Only these read-only forms may use the session handler mid-run.
+                await _busy_accepted()
+                return await self._hm_dispatch_canonical_command(event, source, _quick_key, "resume")
             if _cmd_def_inner.name in ("stop", "new"):
                 self._hm_drop_held_input(event)  # before the fence: a burst flushing later would pass it
                 await self._hm_stop_owner_turn(_quick_key, arrival=getattr(event, '_relay_arrival', None))
@@ -909,10 +915,17 @@ class GatewayInboundMixin(
     ) -> tuple[bool, Optional[str], Optional[str], Optional[str]]:
         """Resolve the slash command (aliases, access gate, hooks) → ``(handled, result, command,
         canonical)``; when ``handled`` the caller returns ``result`` as-is (may be None)."""
-        from hermes_cli.commands import is_gateway_known_command, is_interrupt_then_dispatch, retired_command_notice
+        from hermes_cli.commands import (
+            is_gateway_known_command, is_gateway_sessions_listing, is_interrupt_then_dispatch, retired_command_notice,
+        )
+
+        def _canonical(cmd):
+            # Keep the typed command for hooks and the listing scope, but gate it as /resume.
+            listing = is_gateway_sessions_listing(cmd, event.get_command_args() or "")
+            return self._hm_canonical_command("resume" if listing else cmd)
 
         command = event.get_command()
-        _cmd_def, canonical = self._hm_canonical_command(command)
+        _cmd_def, canonical = _canonical(command)
         retired = retired_command_notice(command) if command and _cmd_def is None else None  # before any quick alias
 
         # Expand alias quick commands before built-in dispatch so targets like /model openai/gpt-5.5
@@ -924,7 +937,7 @@ class GatewayInboundMixin(
                 new_command = self._hm_expand_alias_quick_command(event, qcmd)
                 if new_command is not None:
                     command = new_command
-                    _cmd_def, canonical = self._hm_canonical_command(command)
+                    _cmd_def, canonical = _canonical(command)
                     retired = None if _cmd_def else retired_command_notice(command)  # retired alias target
         if retired:
             return True, retired, command, canonical
@@ -945,7 +958,7 @@ class GatewayInboundMixin(
             return True, _result, command, canonical
         if new_command is not None:
             command = new_command
-            _cmd_def, canonical = self._hm_canonical_command(command)
+            _cmd_def, canonical = _canonical(command)
             # The rewritten command is the one that runs: it meets the gate its typed form would.
             # Plugin and quick targets (one may share a CLI-only command's name) meet theirs at their own dispatch.
             if _cmd_def is not None and is_gateway_known_command(canonical):

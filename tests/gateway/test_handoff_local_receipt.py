@@ -381,7 +381,7 @@ async def test_a_delivery_racing_the_lanes_new_mints_the_fresh_bot_chat(tmp_path
 
 def _resume_gateway(runner, authority):
     """The platform's ``/resume`` handler (``GatewayRunner._handle_resume_command``) on the real store,
-    run by an admin (``--all`` widens it to every titled conversation)."""
+    run by an admin (``--all`` widens it to other conversations on the same platform)."""
     from gateway.run import GatewayRunner
     from gateway.session_persistence import authority_persistence
 
@@ -399,10 +399,9 @@ def _resume_gateway(runner, authority):
 
 @pytest.mark.asyncio
 async def test_a_platform_resume_of_a_local_conversation_continues_its_current_head(tmp_path):
-    """Bot Chat X, then a local ``/new`` (the receipt names the new segment X2), then an admin's
-    ``/resume --all Bot Chat`` on Telegram: the title still names X, the first segment. The lane
-    continues the conversation's head, as ``/handoff`` carries it, so X2 never stays a local row
-    whose receipt was released (refused ``storage_unavailable`` after a restart)."""
+    """Only an explicit handoff can move a local chat to Telegram. After a local ``/new``,
+    the handoff carries the receipt's current segment, which a later platform resume by title
+    must continue, still writable after a restart."""
     from gateway.platforms.event import MessageEvent
     from gateway.session_authority import initialize_session_authority
     from gateway.session_contract import SessionActor, SessionRef
@@ -417,14 +416,23 @@ async def test_a_platform_resume_of_a_local_conversation_continues_its_current_h
     runner.session_store.reset_session(warm.sessions[ref.session_id].route)
     head = SessionRef('fixture', warm.persistence.bindings.receipt(ref.session_id).entry['session_id'])
     telegram = _source()
-    reply = await _resume_gateway(runner, warm)._handle_resume_command(
-        MessageEvent(text='/resume --all Bot Chat', source=telegram))
     route = runner.session_store._generate_session_key(telegram)
+    gateway = _resume_gateway(runner, warm)
+    await gateway._handle_resume_command(MessageEvent(text='/resume --all Bot Chat', source=telegram))
+    assert runner.session_store.lookup_by_session_key(route) is None
+    assert warm.persistence.bindings.receipt(ref.session_id).entry['session_id'] == head.session_id
+    await _handoff(runner, warm, ref.session_id, telegram)
+    runner.session_store.reset_session(route)
+    assert runner.session_store.peek_session_id(route) != head.session_id
+    # The lane's /new moves the canonical title aside for the next Bot Chat.
+    title = f'Bot Chat (telegram {head.session_id})'
+    assert warm.persistence.sessions.get_title(head.session_id) == title
+    reply = await gateway._handle_resume_command(MessageEvent(text=f'/resume --all {title}', source=telegram))
     assert runner.session_store.lookup_by_session_key(route).session_id == head.session_id, reply
 
     cold = await initialize_session_authority(_Runner(tmp_path), profile_id='fixture', instance_id='cold')
     cold.authorize(owner, head, 'session:control')
-    assert resolve_titled_session(cold, owner, 'Bot Chat') == head
+    assert resolve_titled_session(cold, owner, title) == head
     assert cold.sessions[head.session_id].route == route
 
 
@@ -459,9 +467,13 @@ async def test_a_moved_conversation_stays_writable_once_its_lane_is_taken_over(t
     if door == '/handoff':
         route = await _handoff(runner, warm, ref.session_id, telegram)
     else:
+        # Release the local receipt via /handoff first: a platform admin can only resume
+        # sessions already on that platform. Move on so /resume must actually repoint it.
+        route = await _handoff(runner, warm, ref.session_id, telegram)
+        runner.session_store.reset_session(route)
+        assert runner.session_store.peek_session_id(route) != head.session_id
         await _resume_gateway(runner, warm)._handle_resume_command(
-            MessageEvent(text='/resume --all Bot Chat', source=telegram))
-        route = runner.session_store._generate_session_key(telegram)
+            MessageEvent(text=f'/resume --all Bot Chat (telegram {head.session_id})', source=telegram))
     assert runner.session_store.lookup_by_session_key(route).session_id == head.session_id
     if opened != 'followed by the Desktop':
         runner = _Runner(tmp_path)

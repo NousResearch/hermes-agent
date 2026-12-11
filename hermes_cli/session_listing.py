@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
@@ -99,37 +101,73 @@ def query_session_listing(
     interface handle) when given, else through ``session_db``.
     """
     search = (search_query or "").strip()
-    if persistence is not None:
-        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-        scoped = None if include_all_sources else source
-        entries = persistence.sessions.list_sessions(SessionQuery(
-            sources=(scoped,) if scoped else None,
-            session_key=session_key,
-            exclude_sources=tuple(exclude_sources or ()),
-            search_text=search or None,
-            order=SessionOrder.LAST_ACTIVE if search or order_by_last_active else SessionOrder.STARTED_AT,
-        ), SessionWindow(limit=max(limit * 4, limit)))
-        rows = [entry.as_list_row() for entry in entries]
-    else:
-        rows = session_db.list_sessions_rich(
-            source=None if include_all_sources else source,
-            session_key=session_key,
-            exclude_sources=exclude_sources,
-            limit=max(limit * 4, limit),
-            search_query=search or None,
-            order_by_last_active=bool(search) or order_by_last_active,
-        )
     result: list[dict[str, Any]] = []
-    for row in rows:
-        is_current = bool(current_session_id and row.get("id") == current_session_id)
-        if (is_current and not include_current_session) or (
-            not include_unnamed and not row.get("title") and not search and not is_current
-        ):
-            continue
-        result.append({**row, "is_current_session": True} if is_current else row)
-        if len(result) >= limit:
+    page_size, offset = max(limit * 4, 1), 0
+    while len(result) < limit:
+        rows = _session_listing_page(
+            session_db, persistence=persistence, source=None if include_all_sources else source,
+            session_key=session_key, exclude_sources=exclude_sources, search=search,
+            order_by_last_active=bool(search) or order_by_last_active, limit=page_size, offset=offset)
+        offset += len(rows)
+        for row in rows:
+            is_current = bool(current_session_id and row.get("id") == current_session_id)
+            if (is_current and not include_current_session) or (
+                not include_unnamed and not row.get("title") and not search and not is_current
+            ):
+                continue
+            result.append({**row, "is_current_session": True} if is_current else row)
+            if len(result) >= limit:
+                break
+        if len(rows) < page_size:
             break
     return result
+
+
+def _session_listing_page(session_db, *, persistence, source, session_key, exclude_sources,
+                          search, order_by_last_active, limit, offset) -> list[dict[str, Any]]:
+    """One raw page, with the offset applied before display filters."""
+    if persistence is not None:
+        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
+        entries = persistence.sessions.list_sessions(SessionQuery(
+            sources=(source,) if source else None, session_key=session_key,
+            exclude_sources=tuple(exclude_sources or ()), search_text=search or None,
+            order=SessionOrder.LAST_ACTIVE if order_by_last_active else SessionOrder.STARTED_AT,
+        ), SessionWindow(limit=limit, offset=offset))
+        return [entry.as_list_row() for entry in entries]
+    return session_db.list_sessions_rich(
+        source=source, session_key=session_key, exclude_sources=exclude_sources,
+        limit=limit, offset=offset, search_query=search or None, order_by_last_active=order_by_last_active)
+
+
+# Adapters parse different markup dialects and may derive mentions from raw
+# text. Replace syntax in data rather than relying on Markdown escapes.
+_LISTING_PUNCTUATION = str.maketrans({
+    "@": "ⓐ", "<": "‹", ">": "›", "&": "⅋", "`": "′", "*": "∗", "_": "‐",
+    "~": "∼", "|": "∣", "[": "⟦", "]": "⟧", "\\": "∖", "/": "∕", ":": "∶",
+    ".": "·", "。": "·", "$": "＄", "{": "❴", "}": "❵",
+})
+
+
+def _listing_text(value: object, *, code: bool = False) -> str:
+    """One inert gateway fragment, including any room label appended to a title."""
+    text = str(value or "")
+    if code and re.fullmatch(r"[a-zA-Z0-9_-]+", text):
+        return text  # Keep ordinary session IDs and source names copyable.
+    text = unicodedata.normalize("NFKC", text)
+    text = "".join(ch if ch.isprintable() else " " for ch in text)
+    # Keep numeric continuation suffixes such as "Plan #2".
+    text = re.sub(r"#(?![0-9]+\Z)", "♯", " ".join(text.split()))
+    return text.translate(_LISTING_PUNCTUATION)
+
+
+def _listing_usage(resume_command: str | None, *, display_labels: bool) -> str:
+    if display_labels:
+        # Sanitized titles and Matrix room labels are not lookup keys.
+        pick = f"`{resume_command} 1` · " if resume_command else ""
+        return t("cli.commands.shared.usage", usage=f"{pick}`/resume <{t('cli.session.column_id')}>`")
+    if resume_command:
+        return t("gateway.sessions.listing_footer_pick", command=resume_command)
+    return t("gateway.sessions.listing_footer_ids")
 
 
 def format_gateway_session_listing(
@@ -144,30 +182,35 @@ def format_gateway_session_listing(
 
     Rows other than the current session are numbered in order and ``resume_command`` (``/resume``
     with the listing's ``all``/``full`` words) plus a number picks that row; ``None`` (a search,
-    which numbers cannot re-run) offers titles and ids only. The current session is listed
+    which numbers cannot re-run) offers IDs and any unchanged titles. The current session is listed
     unnumbered. ``notice`` adds an explanatory line above the footer — e.g. when a requested scope widening
     (``all``) was declined, so the caller isn't left guessing why sessions are missing.
     """
     if not rows:
         return "\n".join([t("gateway.sessions.listing_empty"), *([notice] if notice else [])])
-    lines = [f"📋 **{title}**", ""]
+    lines = [f"📋 **{_listing_text(title)}**", ""]
     numbered = 0
+    display_labels = False
     for row in rows:
         current = bool(row.get("is_current_session"))
         numbered += not current
         marker = "•" if current else f"{numbered}."
         current_part = f" {t('gateway.sessions.listing_current')}" if current else ""
-        preview = str(row.get("preview") or "")[:40]
-        source = str(row.get("source") or "")
+        raw_title = row.get("title") or ""
+        label = _listing_text(raw_title)
+        if label != raw_title or (include_source and row.get("source") == "matrix"):
+            display_labels = True
+        preview = _listing_text(str(row.get("preview") or "")[:40])[:40]
+        source = _listing_text(row.get("source"), code=True)
+        session_id = _listing_text(row.get("id"), code=True)
         source_part = f" `{source}`" if include_source and source else ""
         preview_part = f" — _{preview}_" if preview else ""
         lines.append(
-            f"{marker} **{row.get('title') or '—'}**{current_part}{source_part}"
-            f" — `{row.get('id') or ''}`{preview_part}"
+            f"{marker} **{label or '—'}**{current_part}{source_part}"
+            f" — `{session_id}`{preview_part}"
         )
     return "\n".join([
         *lines, "", *([notice] if notice else []),
-        t("gateway.sessions.listing_footer_pick", command=resume_command) if resume_command
-        else t("gateway.sessions.listing_footer_ids"),
+        _listing_usage(resume_command, display_labels=display_labels),
         t("gateway.sessions.listing_footer_more"),
     ])

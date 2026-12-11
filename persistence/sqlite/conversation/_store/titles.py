@@ -6,7 +6,7 @@ import re
 from typing import Any, Optional
 from persistence.sqlite._schema import (
     TITLE_SOURCE_DERIVED, TITLE_SOURCE_LLM, TITLE_SOURCE_USER, _TITLE_SOURCE_RANK, _title_rank,
-    next_title_in_lineage,
+    _NUMBERED_TITLE_RE, next_title_in_lineage,
 )
 from persistence.sqlite._holder import StoreHolder
 from persistence.sqlite._schema_ddl import _COMPRESSION_CHILD_SQL, _non_continuation_child_sql
@@ -244,9 +244,10 @@ def get_session_by_title(holder: StoreHolder, title: str) -> Optional[dict[str, 
     return None if released else session
 
 
-def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
-    """Resolve a title to a session ID, preferring the latest "title #N" continuation."""
+def list_session_title_candidates(holder: StoreHolder, title: str) -> list[dict[str, Any]]:
+    """Numeric continuations newest first, then the exact title, with authorization provenance."""
     exact = get_session_by_title(holder, title)
+    fallback = [exact] if exact is not None else []
     # Exception to the "#N continuation" preference: the canonical Bot Chat's identity
     # IS its exact title (Bot Mode re-resolves it by name on every open, no id pointer).
     # A "<title> #N" sibling — a Desktop branch or a client-minted numbered row — is NOT
@@ -257,13 +258,22 @@ def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
     # A retired (deliberately archived) Bot Chat does not fall through to "#N" either:
     # the lookup returning None is what lets Desktop mint a fresh canonical chat.
     if title == CANONICAL_BOT_CHAT_TITLE:
-        return exact["id"] if exact is not None else None
-    # Escape LIKE wildcards so "%"/"_" in titles cannot false-match.
-    numbered = holder._read_all(
-        "SELECT id, title, started_at FROM sessions "
-        "WHERE title LIKE ? ESCAPE '\\' ORDER BY started_at DESC",
+        return fallback
+    # Escaped LIKE matches the literal base with SQLite's ASCII-only case folding.
+    # Require the numeric suffix right there, not later as in "Plan #archive #2".
+    rows = holder._read_all(
+        "SELECT s.*, COALESCE(sp.prompt, s.system_prompt) AS _system_prompt_resolved "
+        "FROM sessions s LEFT JOIN system_prompts sp ON sp.hash = s.system_prompt_hash "
+        "WHERE s.title LIKE ? ESCAPE '\\' ORDER BY s.started_at DESC, s.id DESC",
         (f"{_escape_like(title)} #%",))
-    return numbered[0]["id"] if numbered else (exact["id"] if exact else None)
+    return [_session_row_dict(row) for row in rows
+            if (match := _NUMBERED_TITLE_RE.fullmatch(row["title"])) and len(match.group(1)) == len(title)] + fallback
+
+
+def resolve_session_by_title(holder: StoreHolder, title: str) -> Optional[str]:
+    """Resolve a title to a session ID, preferring the latest "title #N" continuation."""
+    candidates = list_session_title_candidates(holder, title)
+    return candidates[0]["id"] if candidates else None
 
 
 def get_next_title_in_lineage(holder: StoreHolder, base_title: str) -> str:

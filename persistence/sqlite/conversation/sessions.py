@@ -62,7 +62,8 @@ from ._store.sessions import (
 from ._store.telegram import list_unlinked_telegram_sessions_for_user
 from ._store.titles import (
     _resolve_title_conflict, get_next_title_in_lineage, get_session_by_title, get_session_title,
-    get_session_title_source, resolve_session_by_title, sanitize_title, set_auto_title, set_session_title,
+    get_session_title_source, list_session_title_candidates, resolve_session_by_title, sanitize_title, set_auto_title,
+    set_session_title,
     set_session_title_source,
 )
 from ._errors import refusals
@@ -786,6 +787,12 @@ class SQLiteSessionRepository:
         with refusals(holder):
             found = resolve_session_by_title(holder, title)
         return SessionId(found) if found else None
+
+    def title_candidates(self, title: str) -> tuple[SessionRecord, ...]:
+        holder = self._store.holder()
+        with refusals(holder):
+            rows = list_session_title_candidates(holder, title)
+        return tuple(session_record(row) for row in rows)
 
     def next_title_in_lineage(self, base_title: str) -> str:
         holder = self._store.holder()

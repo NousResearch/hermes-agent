@@ -25,7 +25,7 @@ import { t } from '../i18n/runtime.js'
 
 import { mkdirUnderHome } from './profileHome.js'
 
-const directory = (home?: string) =>
+export const directory = (home?: string) =>
   join(home ?? process.env.HERMES_HOME ?? join(homedir(), '.hermes'), 'tui-pending-inputs')
 
 const recordName = /^[0-9a-f-]{36}\.json$/

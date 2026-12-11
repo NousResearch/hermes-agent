@@ -9,6 +9,9 @@ import time
 import pytest
 
 from hermes_cli import bundled_app, main_desktop
+from terminal_backends import local
+from tests.tools._child_env_fixtures import child_env as child_env  # noqa: PLC0414 -- pytest fixture import
+from tests.tools._child_env_fixtures import observe_terminal
 
 
 @pytest.mark.parametrize("node_mode", ["1", "0", ""])
@@ -54,3 +57,24 @@ def test_detached_app_launch_cleans_inherited_and_explicit_env(monkeypatch, tmp_
     assert os.environ["ELECTRON_RUN_AS_NODE"] == "1"
     if supplied is not None:
         assert supplied["ELECTRON_RUN_AS_NODE"] == "1"
+
+
+@pytest.mark.usefixtures("child_env")
+def test_agent_children_never_inherit_node_mode(tmp_path, monkeypatch):
+    """Commands the agent runs, and every Hermes-built child env, drop the launcher's Node mode."""
+    import tempfile
+
+    monkeypatch.setenv("ELECTRON_RUN_AS_NODE", "1")
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        monkeypatch.setenv(var, str(tmp_path))
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    mixed = {**os.environ, "electron_run_as_node": "1"}
+    for env in (local.hermes_subprocess_env(), local.hermes_subprocess_env(base_env=mixed),
+                local._sanitize_subprocess_env(mixed)):
+        assert not any(key.upper() == "ELECTRON_RUN_AS_NODE" for key in env)
+    terminal = local.LocalEnvironment(cwd=str(tmp_path), timeout=30)
+    try:
+        assert observe_terminal(terminal, ["ELECTRON_RUN_AS_NODE"]) == {"ELECTRON_RUN_AS_NODE": None}
+    finally:
+        terminal.cleanup()
+    assert os.environ["ELECTRON_RUN_AS_NODE"] == "1"

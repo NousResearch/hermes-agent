@@ -43,7 +43,8 @@ function Start-HermesAgain {
   catch { Write-WaiterLog ('could not start Hermes again: ' + ($_ | Out-String).Trim()) }
 }
 
-function Register-StagedPackage([string]$FullName) {
+# The WinRT setup and the single registration call, kept apart from the retry policy below.
+function New-PackageRegistrar {
   Add-Type -AssemblyName System.Runtime.WindowsRuntime
   $asTaskProg = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperationWithProgress`2'
@@ -54,7 +55,25 @@ function Register-StagedPackage([string]$FullName) {
   $null = [Windows.Management.Deployment.DeploymentOptions, Windows.Management.Deployment, ContentType = WindowsRuntime]
   $null = [Windows.Management.Deployment.DeploymentResult, Windows.Management.Deployment, ContentType = WindowsRuntime]
   $null = [Windows.Management.Deployment.DeploymentProgress, Windows.Management.Deployment, ContentType = WindowsRuntime]
-  $pm = New-Object Windows.Management.Deployment.PackageManager
+  return [pscustomobject]@{
+    Manager = New-Object Windows.Management.Deployment.PackageManager
+    AsTask = $asTaskProg.MakeGenericMethod(
+      [Windows.Management.Deployment.DeploymentResult],
+      [Windows.Management.Deployment.DeploymentProgress]
+    )
+  }
+}
+
+function Invoke-PackageRegistration($Registrar, [string]$FullName, [string]$Options) {
+  $op = $Registrar.Manager.RegisterPackageByFullNameAsync($FullName, $null, [Windows.Management.Deployment.DeploymentOptions]$Options)
+  $task = $Registrar.AsTask.Invoke($null, @($op))
+  $task.Wait(-1) | Out-Null
+  return $task.Result
+}
+
+function Register-StagedPackage([string]$FullName) {
+  $registrar = New-PackageRegistrar
+  $options = 'None'
 
   # Electron helper children can exit briefly after the main PID disappears;
   # retry ERROR_PACKAGES_IN_USE (0x80073D02) before giving up.
@@ -63,13 +82,7 @@ function Register-StagedPackage([string]$FullName) {
     $hr = 0
     $errText = ''
     try {
-      $op = $pm.RegisterPackageByFullNameAsync($FullName, $null, [Windows.Management.Deployment.DeploymentOptions]::None)
-      $task = $asTaskProg.MakeGenericMethod(
-        [Windows.Management.Deployment.DeploymentResult],
-        [Windows.Management.Deployment.DeploymentProgress]
-      ).Invoke($null, @($op))
-      $task.Wait(-1) | Out-Null
-      $res = $task.Result
+      $res = Invoke-PackageRegistration $registrar $FullName $options
       $sw.Stop()
       $hr = if ($res.ExtendedErrorCode) { $res.ExtendedErrorCode.HResult } else { 0 }
       $errText = [string]$res.ErrorText
@@ -82,9 +95,12 @@ function Register-StagedPackage([string]$FullName) {
     }
 
     $hrHex = '0x{0:X8}' -f ($hr -band 0xFFFFFFFF)
-    Write-WaiterLog "register attempt=$regTry fullName=$FullName hr=$hrHex sec=$([math]::Round($sw.Elapsed.TotalSeconds, 2)) err=$errText"
+    Write-WaiterLog "register attempt=$regTry options=$options fullName=$FullName hr=$hrHex sec=$([math]::Round($sw.Elapsed.TotalSeconds, 2)) err=$errText"
     if ($hr -eq 0) { return $true }
     if ($hrHex -ne '0x80073D02' -or $regTry -eq 5) { return $false }
+    # Paused gateways have had their drain window by now, so Windows itself closes whatever still holds
+    # the package, including processes that carry its identity from outside its folder.
+    $options = 'ForceTargetApplicationShutdown'
     Start-Sleep -Seconds 1
   }
   return $false

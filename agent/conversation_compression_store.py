@@ -88,7 +88,14 @@ def _capture_authoritative_cooldown_under_lease(
             raw = store.messages.read_compression_cooldown_snapshot(session_id)
             durable_state = {"session_exists": raw.present, "cooldown_until": raw.until, "error": raw.error}
         else:
-            raw_reader = getattr(type(session_db), "get_compression_failure_cooldown_row", None)
+            missing = object()
+            raw_reader = getattr(type(session_db), "get_compression_failure_cooldown_row", missing)
+            if raw_reader is missing:
+                # Legacy store: the raw-row reader does not exist. That is unknown
+                # state, not an authoritative empty row — report "no authoritative
+                # view" so the caller falls back to its normal cooldown handling
+                # instead of aborting compression for the life of the process.
+                return None, None
             if not callable(raw_reader):
                 return False, None
             durable_state = raw_reader(session_db, session_id)

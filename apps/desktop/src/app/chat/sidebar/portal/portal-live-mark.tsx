@@ -6,6 +6,7 @@ import { cn } from '@/lib/utils'
 import {
   $sessionDotStateById,
   type CollapsedLiveSummary,
+  hasLiveTurn,
   type SessionDotState,
   summarizeLiveDotStates
 } from '@/store/session-dot-state'
@@ -92,4 +93,19 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
       <PortalStatusGlyph state={state} />
     </span>
   )
+}
+
+/** A Portal chat tab's leading mark: the same glyph a sidebar row draws while
+ *  the conversation is live — running (incl. stalled, background, delegated)
+ *  or waiting on the user — or finished unread. Idle and draft tabs render
+ *  nothing, so the strip stays quiet (Figma 00 · Global). A canonical Bot
+ *  Chat's face is its lead instead (see `BotChatTabLead`). */
+export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null | string }) {
+  const state = useStoreSelector($sessionDotStateById, states =>
+    storedSessionId ? (states[storedSessionId] ?? 'idle') : 'idle'
+  )
+
+  return hasLiveTurn(state) || state === 'unread' ? (
+    <PortalRowMark slot="session-status" state={state} />
+  ) : null
 }

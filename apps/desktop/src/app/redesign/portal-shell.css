@@ -1133,6 +1133,13 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   padding-inline-start: 0.5rem;
 }
 
+/* A chat tab's live mark takes the same 13px lead lane as a tool icon: the label keeps the icon-lane
+   inset as it appears, and the 11px spinner never crowds the first glyph. */
+:root[data-shell='portal'] [data-zone-tabstrip] [role='tab'] .portal-row-mark {
+  inline-size: 0.8125rem;
+  block-size: 0.8125rem;
+}
+
 /* The leading tool icon keeps its 16px inset from the tab's edge (12px padding + 4px) so the wider
    padding leaves the icon lane — and the × the side-panel strip swaps over it — where it was. */
 :root[data-shell='portal']

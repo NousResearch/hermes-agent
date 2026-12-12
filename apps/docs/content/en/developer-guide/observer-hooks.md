@@ -162,6 +162,8 @@ API hooks describe provider attempts inside the agent loop:
 
 - `api_duration`, `started_at`, `ended_at`
 - `status_code`, `retry_count`, `max_retries`, `retryable`, `reason`
+- `response_headers`: `None`, or the allowlisted, lower-cased, 200-character-capped subset of the failed
+  response's headers (`request-id`, `retry-after`, `x-should-retry`, `cf-ray`, `date`, `anthropic-ratelimit-*`)
 - structured `error = {"type": ..., "message": ...}`
 - sanitized failed request payload: `request`
 

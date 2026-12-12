@@ -382,6 +382,13 @@ Xauthority, launcher log, per-agent xfconf).
 - **Display binding.** The launcher publishes `DISPLAY`, `XAUTHORITY` and the
   D-Bus address; every cua-driver and headed-browser spawn for that agent
   inherits them, so the agent never acts on a display a human is sitting at.
+- **Pluggable screens.** A plugin can serve an agent's screen itself instead of
+  core's Linux desktop — another host, another OS, a remote machine — through
+  `ctx.register_screen_provider()`; the pane, `/api/display/ws`, the ticket and
+  the control lease are unchanged. Such a provider is asked per agent and only
+  answers for the agents it opts into; see [Bot Screen Provider
+  Plugins](../../developer-guide/screen-provider-plugin.md). Without one, nothing
+  above changes.
 
 ## Troubleshooting
 

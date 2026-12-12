@@ -45,6 +45,7 @@ with a name allows that one name only.
 | `agent.vault_store` | `VaultItemMeta` | developer-guide / plugins docs |
 | `agent.video_gen_provider` | whole module | developer-guide / plugins docs |
 | `agent.web_search_provider` | whole module | developer-guide / plugins docs |
+| `bots.desktop.screen_provider` | whole module | developer-guide / plugins docs |
 | `cli` | whole module | developer-guide / plugins docs |
 | `gateway.config` | whole module | developer-guide / plugins docs |
 | `gateway.platform_registry` | whole module | developer-guide / plugins docs |

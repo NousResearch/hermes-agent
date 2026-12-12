@@ -1815,13 +1815,12 @@ def _ensure_dict(parent: dict[str, Any], key: str) -> dict[str, Any]:
 
 def write_platform_config_field(
     platform_key: str, field_key: str, value: Any, *, raw: bool = False) -> None:
-    """Persist one scalar field under ``platforms.<platform_key>``.
-    ``raw=True`` (CLI setup flows) edits only the user's raw file; dashboard routes use the
-    default loaded-config path to keep their profile-scoped ``load_config`` behavior."""
-    config = read_raw_config() if raw else load_config()
-    platforms = _ensure_dict(config, "platforms")
-    _ensure_dict(platforms, platform_key)[field_key] = value
-    save_config(config)
+    """Persist one scalar field under ``platforms.<platform_key>`` via key-level write."""
+    del raw  # kept for caller compatibility; key-level write edits only the target field in place
+    if is_managed():
+        managed_error("save configuration")
+        return
+    ConfigStore.active().set_key(f"platforms.{platform_key}.{field_key}", value)
 
 
 # Canonical terminal.* -> TERMINAL_* surface lives in hermes_cli.terminal_env.

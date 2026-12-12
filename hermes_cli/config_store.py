@@ -1,10 +1,10 @@
-"""Single layered read API for a Hermes profile's ``config.yaml`` (#151791 Step 5).
+"""Single layered read/write API for a Hermes profile's ``config.yaml`` (#151791 Steps 5 & 6).
 
 Replaces the scattered top-level read functions (``load_config``, ``load_config_readonly``,
 ``read_raw_config``, ``read_raw_config_readonly``, ``load_user_config_effective``,
 ``load_user_config_raw_last_good``, ``require_readable_config_before_write``, and
-``read_user_config_raw``) with one per-home :class:`ConfigStore` parameterized by
-:class:`ConfigLayer` and :class:`OnReadError`.
+``read_user_config_raw``) and ad-hoc key-level ``load_config → mutate → save_config`` writes
+with one per-home :class:`ConfigStore`.
 
 Existing top-level functions remain as thin compatibility facades delegating here so callers
 across the codebase keep working unchanged while new code (and post-move cleanups) target
@@ -14,6 +14,8 @@ across the codebase keep working unchanged while new code (and post-move cleanup
 from __future__ import annotations
 
 import copy
+import logging
+from collections.abc import Iterable, Mapping
 from contextlib import nullcontext
 from enum import Enum
 from functools import partial
@@ -21,6 +23,8 @@ from pathlib import Path
 from typing import Any, Callable, Optional
 
 from hermes_cli.config_backend import PathLike
+
+logger = logging.getLogger(__name__)
 
 
 class ConfigLayer(str, Enum):
@@ -122,7 +126,85 @@ def _refuse_worker_cross_profile(home: Path) -> None:
     from hermes_constants import hermes_home_key
 
     if hermes_home_key(home) != hermes_home_key():
-        raise PermissionError(f"a managed worker cannot read config for another profile: {home}")
+        raise PermissionError(f"a managed worker cannot access config for another profile: {home}")
+
+
+def _validate_patch_keys(
+    sets: dict[str, Any], unsets: tuple[str, ...],
+) -> None:
+    """Validate dotted key paths and forbid setting and unsetting the same key in one batch."""
+    from hermes_cli import config as _config
+    from hermes_cli.config_backend import ConfigValueError
+
+    for key in (*sets, *unsets):
+        if not isinstance(key, str) or key != key.strip() or not key.strip():
+            raise ConfigValueError(f"Invalid config key: {key!r} (empty or surrounding whitespace).")
+        if "" in _config._split_key_path(key):
+            raise ConfigValueError(
+                f"Invalid config key: {key!r} — contains an empty path segment "
+                "(leading, trailing, or doubled '.')."
+            )
+    overlap = sorted(set(sets).intersection(unsets))
+    if overlap:
+        raise ConfigValueError(
+            f"Cannot both set and unset the same config key(s) in one patch: {', '.join(overlap)}"
+        )
+
+
+def _check_write_locks(
+    home: Path,
+    sets: Mapping[str, Any],
+    unsets: tuple[str, ...],
+) -> None:
+    """Refuse whole-batch writes if the install is managed or any key is managed/locked."""
+    from hermes_cli import config as _config
+    from hermes_cli import managed_scope
+    from hermes_cli.config_backend import ConfigLockedError, get_config_backend
+
+    if _config.is_managed():
+        raise ConfigLockedError(
+            "*",
+            "managed",
+            "Cannot modify configuration: this Hermes installation is managed by your administrator.",
+        )
+    backend = get_config_backend()
+    for action, keys in (("set", sets.keys()), ("unset", unsets)):
+        for key in keys:
+            if managed_scope.is_key_managed(key):
+                raise ConfigLockedError(
+                    key,
+                    "managed",
+                    f"Cannot {action} '{key}': it is managed by your administrator "
+                    f"({_config._managed_source('config.yaml')}) and cannot be changed. "
+                    "Contact your administrator to modify it.",
+                )
+            level = backend.locked(home, key)
+            if level:
+                raise ConfigLockedError(
+                    key,
+                    level,
+                    f"Cannot {action} '{key}': it is locked by the {level} level of Remote Config "
+                    "and cannot be changed from this agent.",
+                )
+
+
+def _metrics_snapshot(target_path: Path) -> Optional[dict[str, Any]]:
+    """Best-effort raw snapshot for ``shared_metrics_disabled``; returns ``None`` when disabled."""
+    try:
+        from hermes_cli.observability import shared_metrics_disabled as smd
+
+        if smd._process_surface is None or smd._hermes_write.get():
+            return None
+        from hermes_cli.observability.relay_shared_metrics import enabled
+
+        if not enabled():
+            return None
+        from hermes_cli import config as _config
+
+        return _config.read_user_config_raw(target_path)
+    except Exception:
+        logger.debug("Config snapshot for feature-disabled skipped", exc_info=True)
+        return None
 
 
 class ConfigStore:
@@ -267,6 +349,82 @@ class ConfigStore:
         if snapshot is not None:
             return copy.deepcopy(snapshot)
         return _config.read_user_config_raw()
+
+    def set_key(self, key: str, value: Any, *, allow_managed: bool = False) -> None:
+        """Set one dotted key in ``config.yaml`` (comment-preserving, atomic).
+
+        Explicit ``value=None`` stores YAML ``null`` (use :meth:`unset_key` to remove a key).
+        """
+        self.patch_keys(set_keys={key: value}, allow_managed=allow_managed)
+
+    def unset_key(self, key: str, *, allow_managed: bool = False) -> None:
+        """Remove one dotted key from ``config.yaml`` (comment-preserving, atomic)."""
+        self.patch_keys(unset_keys=(key,), allow_managed=allow_managed)
+
+    def patch_keys(
+        self,
+        *,
+        set_keys: Optional[Mapping[str, Any]] = None,
+        unset_keys: Iterable[str] = (),
+        allow_managed: bool = False,
+    ) -> None:
+        """Apply a batch of dotted-key sets and unsets as ONE atomic write (#151791 Step 6).
+
+        Validates every key and checks managed/backend locks up front so a refusal changes
+        nothing, verifies the file on disk is readable/parseable before modifying it, serializes
+        concurrent writers under ``CONFIG_MUTATION_LOCK``, and evicts every in-process cache.
+        """
+        sets = dict(set_keys) if set_keys else {}
+        unsets = tuple(unset_keys)
+        if not sets and not unsets:
+            return
+        _validate_patch_keys(sets, unsets)
+
+        from hermes_cli import config as _config
+        from hermes_cli.config_backend import (
+            CONFIG_MUTATION_LOCK, Changes, keeping_read_base, refuse_ignored_write,
+            supports_file_tooling, write_changes,
+        )
+        from hermes_cli.config_effective import RootConfigUnavailable
+        from hermes_cli.config_strict_read import require_readable_strict_config
+        from hermes_constants import get_default_hermes_root, hermes_home_key, mkdir_under_hermes_home
+
+        if self._is_root:
+            root = get_default_hermes_root()
+            if _config._worker_config_snapshot() is not None and hermes_home_key() != hermes_home_key(root):
+                raise RootConfigUnavailable(
+                    "a managed worker serving a named profile cannot write the root config"
+                )
+        elif self._explicit_path is not None and _config._worker_config_snapshot() is not None:
+            _refuse_worker_cross_profile(self.home)
+
+        refuse_ignored_write()
+
+        target_path = self.config_path
+        target_home = self.home
+        same_home = hermes_home_key(target_home) == hermes_home_key()
+        before_metrics: Optional[dict[str, Any]] = None
+        after_metrics: Optional[dict[str, Any]] = None
+
+        with CONFIG_MUTATION_LOCK:
+            if not allow_managed:
+                _check_write_locks(target_home, sets, unsets)
+            if supports_file_tooling():
+                keeping_read_base(lambda: require_readable_strict_config(target_path))
+                if sets:
+                    mkdir_under_hermes_home(target_path.parent)
+            if same_home:
+                before_metrics = _metrics_snapshot(target_path)
+            try:
+                write_changes(target_path, Changes(set=sets, unset=unsets))
+            finally:
+                self.invalidate()
+            if before_metrics is not None:
+                after_metrics = _metrics_snapshot(target_path)
+
+        if before_metrics is not None and after_metrics is not None:
+            from hermes_cli.observability.shared_metrics_disabled import record_config_saved
+            record_config_saved(before_metrics, after_metrics)
 
     def invalidate(self) -> None:
         """Evict this store's path from every in-process config cache."""

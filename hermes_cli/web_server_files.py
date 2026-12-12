@@ -366,6 +366,24 @@ def _path_is_under(root: Path, target: Path) -> bool:
     return target == root or root in target.parents
 
 
+def _refuse_symlink_publish_outside(candidate: Path, root: Path) -> None:
+    """403 when a write would publish through a symlink to a path outside *root*.
+
+    A dangling link does not exist, so the missing-file branch would otherwise
+    judge the link's own name. ``atomic_replace`` then renames onto ``realpath``,
+    which is the missing target.
+    """
+    try:
+        is_link = candidate.is_symlink()
+    except OSError:
+        raise HTTPException(status_code=400, detail="Invalid path")
+    if not is_link:
+        return
+    publish = Path(os.path.realpath(candidate))
+    if not _path_is_under(root, publish):
+        raise HTTPException(status_code=403, detail="Path outside managed files root")
+
+
 def _path_text(raw_path: str | None) -> str:
     text = str(raw_path or "").strip()
     if "\x00" in text:
@@ -462,6 +480,9 @@ def _resolve_managed_path(
 
     if ".." in candidate.parts:
         raise HTTPException(status_code=400, detail="Path cannot contain '..'")
+
+    if for_write and root is not None:
+        _refuse_symlink_publish_outside(candidate, root)
 
     if for_write and not candidate.exists():
         parent = _canonical_path(candidate.parent)

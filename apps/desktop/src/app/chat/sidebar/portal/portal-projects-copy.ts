@@ -1,5 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
 
 /** Redesigned sidebar projects copy (portal-agent-projects.tsx & portal-create-project-dialog.tsx). */
 export interface PortalProjectsCopy {
@@ -385,7 +384,9 @@ const COPY: Record<BundledLocale, PortalProjectsCopy> = {
   }
 }
 
-export const portalProjectsCopy = redesignCopy('portalProjects', COPY)
+export function portalProjectsCopy(locale: string): PortalProjectsCopy {
+  return COPY[isBundledLocale(locale) ? locale : 'en']
+}
 
 export function usePortalProjectsCopy(): PortalProjectsCopy {
   return portalProjectsCopy(useI18n().locale)

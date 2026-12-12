@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 /** The kinds of thing a chat makes or finds. */
@@ -187,7 +186,9 @@ const ar: ChatItemsCopy = {
 
 const COPY: Record<BundledLocale, ChatItemsCopy> = { en, fr, de, es, ja, zh, 'zh-hant': zhHant, ru, ar }
 
-export const chatItemsCopy = redesignCopy('chatItems', COPY)
+export function chatItemsCopy(locale: string): ChatItemsCopy {
+  return COPY[isBundledLocale(locale) ? locale : 'en']
+}
 
 export function useChatItemsCopy(): ChatItemsCopy {
   return chatItemsCopy(useI18n().locale)

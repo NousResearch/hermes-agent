@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 /** Copy for the agent page's Overview, its sheets, collection pages and Instructions page
@@ -878,7 +877,7 @@ const copy = {
   }
 } satisfies Record<BundledLocale, AgentOverviewCopy>
 
-export const agentOverviewCopy = redesignCopy('agentOverview', copy)
+export const agentOverviewCopy = (locale: string) => (isBundledLocale(locale) ? copy[locale] : copy.en)
 
 export function useAgentOverviewCopy() {
   const { locale } = useI18n()

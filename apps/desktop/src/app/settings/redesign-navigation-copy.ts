@@ -1,5 +1,4 @@
-import type { BundledLocale } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocale, isBundledLocale } from '@/i18n'
 
 /** Destination names of the redesigned global Settings rail (Figma 856:1834). Classic keeps its own. */
 export interface RedesignNavigationCopy {
@@ -96,4 +95,6 @@ const COPY: Record<BundledLocale, RedesignNavigationCopy> = {
   }
 }
 
-export const redesignNavigationCopy = redesignCopy('settingsNavigation', COPY)
+export function redesignNavigationCopy(locale: string): RedesignNavigationCopy {
+  return COPY[isBundledLocale(locale) ? locale : 'en']
+}

@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 const en = {
@@ -189,10 +188,8 @@ const copy = {
   }
 } satisfies Record<BundledLocale, HiddenAgentCopy>
 
-export const hiddenAgentCopy = redesignCopy('hiddenAgent', copy)
-
 export function useHiddenAgentCopy(): HiddenAgentCopy {
   const { locale } = useI18n()
 
-  return hiddenAgentCopy(locale)
+  return isBundledLocale(locale) ? copy[locale] : copy.en
 }

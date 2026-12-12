@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 import { ar, ja, ru, zh, zhHant } from './connections-copy-intl'
@@ -472,18 +471,19 @@ const COPY: Record<BundledLocale, ConnectionsCopy> = {
   'zh-hant': zhHant
 }
 
-/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. Any other id passes
- *  through, so a language pack for it still reaches this page. */
-function catalogLocaleOf(locale: string): string {
+/** Figma names the locale `zhHant`; the i18n catalog spells it `zh-hant`. */
+function bundledLocaleOf(locale: string): BundledLocale {
   const normalized = locale.toLowerCase()
 
-  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : normalized
+  if (isBundledLocale(normalized)) {
+    return normalized
+  }
+
+  return normalized === 'zhhant' || normalized === 'zh_hant' ? 'zh-hant' : 'en'
 }
 
-export const connectionsCopyResolver = redesignCopy('connections', COPY)
-
 export function connectionsCopy(locale: string): ConnectionsCopy {
-  return connectionsCopyResolver(catalogLocaleOf(locale))
+  return COPY[bundledLocaleOf(locale)]
 }
 
 export function useConnectionsCopy(): ConnectionsCopy {

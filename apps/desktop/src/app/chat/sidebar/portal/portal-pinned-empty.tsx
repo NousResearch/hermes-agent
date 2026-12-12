@@ -1,6 +1,5 @@
 import { Codicon } from '@/components/ui/codicon'
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
@@ -15,13 +14,11 @@ const copy = {
   ar: ['ثبّت محادثاتك المفضلة.', 'أسقط محادثة هنا لتثبيتها.']
 } satisfies Record<BundledLocale, [string, string]>
 
-export const pinnedEmptyCopy = redesignCopy('pinnedEmpty', copy)
-
 /** What an empty Pinned shows while a session drag is in flight (HADESK-132): the section stands
  *  down at rest, so this hint comes out with its drop target and goes away with it. */
 export function PortalPinnedEmpty() {
   const { locale } = useI18n()
-  const [title, hint] = pinnedEmptyCopy(locale)
+  const [title, hint] = copy[isBundledLocale(locale) ? locale : 'en']
 
   return (
     <div className="portal-pinned-empty" data-slot="pinned-empty">

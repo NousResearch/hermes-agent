@@ -2730,6 +2730,9 @@ stt:
     model: "base"              # tiny, base, small, medium, large-v3, turbo
     language: ""               # blank inherits stt.language, then HERMES_LOCAL_STT_LANGUAGE
     initial_prompt: ""         # optional whisper prompt to bias vocabulary/script (e.g. Simplified Chinese)
+    device: "auto"             # auto | cuda | cpu — auto lets ctranslate2 pick
+    compute_type: "auto"       # auto | float16 | int8 | float32 — pair with device
+    cuda_lib_dir: ""           # dir holding libcublas*.so.12 / libcudnn*.so.9 when they are not on the loader path
     vad: true                  # Silero VAD filter (default on) — silence never reaches whisper; false = raw behavior (music/ambient)
     vad_min_silence_ms: 500    # min silence (ms) that splits speech chunks when vad is on
     no_speech_prob_threshold: 0.6  # drop a segment only when no_speech_prob > this...
@@ -2788,6 +2791,7 @@ Set `stt.echo_transcripts: false` when the gateway should transcribe voice notes
 Provider behavior:
 
 - `local` uses `faster-whisper` running on your machine. Install it separately with `python -c "import pm; pm.sync_venv(['stt-whisper'], explicit=True)"`. Silence-hallucination hardening is on by default: a Silero VAD filter keeps silence/noise from ever reaching Whisper, cross-window conditioning is disabled, and segments the model itself flags as probably-not-speech *and* low-confidence are dropped. Set `stt.local.vad: false` to transcribe non-speech audio (music, ambient) with the raw behavior. The model stays loaded in memory between voice messages for low-latency transcription; set `stt.local.unload_after_idle_seconds` (e.g. `300` for 5 minutes) to automatically release the model when idle. This frees GPU memory on CUDA hosts (the main win when a local LLM shares the GPU); on CPU the memory becomes reusable by the process, though the OS-visible footprint may not shrink until the process needs the space for something else. The next voice message reloads the model transparently.
+- `local` on NVIDIA hardware runs on the GPU when the CUDA runtime is reachable. `ctranslate2` opens `libcublas.so.12` / `libcudnn.so.9` by soname, so it depends on the loader finding them: install `nvidia-cublas-cu12` and `nvidia-cudnn-cu12` (their `site-packages/nvidia/*/lib` dirs are probed automatically), or point `stt.local.cuda_lib_dir` at a directory that holds the libs. Hermes preloads those files with `RTLD_GLOBAL` before the model is created, so no `LD_LIBRARY_PATH` needs to be exported. If the load still fails, the log names the missing lib and the model falls back to CPU/int8. Measured on an RTX 4060 laptop with `large-v3-turbo`/`float16`: 17.7 s of German audio transcribes in 0.87 s on CUDA versus 23.4 s on CPU/int8.
 - `groq` uses Groq's Whisper-compatible endpoint and reads `GROQ_API_KEY`. Set `stt.groq.language` or `stt.language` to pin a hint; `HERMES_LOCAL_STT_LANGUAGE` is used only when both are empty.
 - `openai` uses the OpenAI speech API and reads `VOICE_TOOLS_OPENAI_KEY`.
 

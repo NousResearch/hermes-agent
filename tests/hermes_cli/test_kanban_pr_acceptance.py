@@ -1,6 +1,7 @@
 """Two lifecycle invariants, using real SQLite and a local GitHub HTTP contract."""
 import json
 import os
+import subprocess
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,6 +10,7 @@ import pytest
 
 from hermes_cli import kanban_db as kb
 from hermes_cli.kanban_db_connect import connect
+from hermes_cli import kanban_pr_acceptance as acceptance
 
 
 @pytest.fixture
@@ -107,6 +109,123 @@ def test_pr_completion_requires_current_required_evidence(github):
         local = kb.create_task(conn, title="local", completion_contract="local-only")
         assert kb.complete_task(conn, local, summary="https://github.com/acme/repo/pull/7 is background context")
         assert len(github["requests"]) == before
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.parametrize("conclusion, expected", [("success", "success"), ("failure", "failure")])
+def test_github_free_private_repo_uses_exact_head_actions_checks(monkeypatch, conclusion, expected):
+    sha = "a" * 40
+
+    def fake_api(endpoint, **kwargs):
+        if endpoint == "graphql":
+            return {"data": {"repository": {"pullRequest": {
+                "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
+                "baseRef": {"branchProtectionRule": None}}}}}
+        if "/rules/branches/" in endpoint:
+            raise acceptance._GateFeatureUnavailable("repository rules require a paid plan")
+        if "/check-runs" in endpoint:
+            run = {"id": 42, "name": "CI", "head_sha": sha,
+                   "app": {"id": 15368}, "status": "completed",
+                   "conclusion": conclusion, "html_url": "https://github.com/acme/repo/actions/runs/42"}
+            return [{"total_count": 1, "check_runs": [run]}]
+        if "/statuses" in endpoint:
+            raise AssertionError("GitHub Free fallback must not fetch legacy statuses")
+        if "/pulls/" in endpoint:
+            return {"head": {"sha": sha}, "base": {"ref": "main"}, "state": "open"}
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(acceptance, "_api", fake_api)
+    receipt = acceptance.collect_acceptance(
+        "acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["acceptance_mode"] == "github-free-actions"
+    assert receipt["classification"] == expected
+    assert receipt["ok"] is (conclusion == "success")
+    assert receipt["required"] == [{"context": "CI", "app_id": 15368, "check_run_id": 42}]
+
+
+@pytest.mark.platforms("posix")
+def test_github_free_fallback_filters_skipped_duplicate_names_and_statuses(monkeypatch):
+    sha = "a" * 40
+
+    def fake_api(endpoint, **kwargs):
+        if endpoint == "graphql":
+            return {"data": {"repository": {"pullRequest": {
+                "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
+                "baseRef": {"branchProtectionRule": None}}}}}
+        if "/rules/branches/" in endpoint:
+            raise acceptance._GateFeatureUnavailable("repository rules require a paid plan")
+        if "/check-runs" in endpoint:
+            return [{"total_count": 3, "check_runs": [
+                {"id": 41, "name": "CI", "head_sha": sha, "app": {"id": 15368},
+                 "status": "completed", "conclusion": "success", "html_url": "https://example/41"},
+                {"id": 42, "name": "CI", "head_sha": sha, "app": {"id": 15368},
+                 "status": "completed", "conclusion": "skipped", "html_url": "https://example/42"},
+                {"id": 43, "name": "optional", "head_sha": sha, "app": {"id": 15368},
+                 "status": "completed", "conclusion": "neutral", "html_url": "https://example/43"},
+            ]}]
+        if "/statuses" in endpoint:
+            raise AssertionError("GitHub Free fallback must not fetch legacy statuses")
+        if "/pulls/" in endpoint:
+            return {"head": {"sha": sha}, "base": {"ref": "main"}, "state": "open"}
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(acceptance, "_api", fake_api)
+    receipt = acceptance.collect_acceptance(
+        "acme/repo", "https://github.com/acme/repo/pull/7")
+    assert receipt["ok"]
+    assert receipt["checks"] == [{"name": "CI", "id": 41, "url": "https://example/41",
+                                  "head_sha": sha, "classification": "success",
+                                  "conclusion": "success"}]
+
+
+@pytest.mark.platforms("posix")
+def test_github_free_private_repo_without_actions_job_fails_closed(monkeypatch):
+    sha = "a" * 40
+
+    def fake_api(endpoint, **kwargs):
+        if endpoint == "graphql":
+            return {"data": {"repository": {"pullRequest": {
+                "headRefOid": sha, "baseRefName": "main", "state": "OPEN",
+                "baseRef": {"branchProtectionRule": None}}}}}
+        if "/rules/branches/" in endpoint:
+            raise acceptance._GateFeatureUnavailable("repository rules require a paid plan")
+        if "/check-runs" in endpoint:
+            return [{"total_count": 0, "check_runs": []}]
+        raise AssertionError(endpoint)
+
+    monkeypatch.setattr(acceptance, "_api", fake_api)
+    receipt = acceptance.collect_acceptance(
+        "acme/repo", "https://github.com/acme/repo/pull/7")
+    assert not receipt["ok"]
+    assert receipt["classification"] == "missing"
+    assert receipt["acceptance_mode"] == "github-free-actions"
+    assert "at least one" in receipt["detail"]
+
+
+@pytest.mark.platforms("posix")
+def test_rules_plan_entitlement_is_not_classified_as_auth(monkeypatch):
+    error = subprocess.CalledProcessError(
+        1, ["gh"], stderr="gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)")
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+    with pytest.raises(acceptance._GateFeatureUnavailable):
+        acceptance._api("repos/acme/repo/rules/branches/main")
+
+
+@pytest.mark.platforms("posix")
+def test_rules_plan_message_on_non_403_remains_infrastructure_failure(monkeypatch):
+    error = subprocess.CalledProcessError(
+        1, ["gh"], stderr="gh: Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 500)")
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+    with pytest.raises(subprocess.CalledProcessError):
+        acceptance._api("repos/acme/repo/rules/branches/main")
+
+
+@pytest.mark.platforms("posix")
+def test_unrelated_rules_403_remains_auth_failure(monkeypatch):
+    error = subprocess.CalledProcessError(1, ["gh"], stderr="gh: Resource not accessible (HTTP 403)")
+    monkeypatch.setattr(acceptance.subprocess, "run", lambda *args, **kwargs: (_ for _ in ()).throw(error))
+    with pytest.raises(acceptance._GateAuthError):
+        acceptance._api("repos/acme/repo/rules/branches/main")
 
 
 @pytest.mark.platforms("linux")

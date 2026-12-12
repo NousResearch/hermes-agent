@@ -425,7 +425,9 @@ export class GrokLiveSession implements VoiceLiveTransport {
 
   private sendForcedMessage(text: string): void {
     // response.created marks it active; until then nothing else may start speaking over it.
+    // The never-started check reads this message's words, not the last reply's.
     this.responseActive = true
+    this.responseTranscript = ''
     window.clearTimeout(this.forcedStartTimer)
     this.forcedStartTimer = window.setTimeout(() => {
       if (!this.responseTranscript) {

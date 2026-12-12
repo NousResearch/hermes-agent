@@ -250,6 +250,35 @@ describe('GrokLiveSession', () => {
     session.close()
   })
 
+  it('a forced message that never starts frees the queue even after an earlier spoken reply', async () => {
+    vi.useFakeTimers()
+
+    try {
+      installApi('')
+      const session = new GrokLiveSession(handlers())
+      const started = session.start([])
+      await vi.waitFor(() => expect(FakeSocket.instances).toHaveLength(1))
+      const socket = FakeSocket.instances[0]
+      socket.open()
+      await started
+
+      // An earlier model reply leaves its transcript behind.
+      socket.receive({ type: 'response.created' })
+      socket.receive({ delta: 'Sure, one sec.', type: 'response.output_audio_transcript.delta' })
+      socket.receive({ type: 'response.done' })
+
+      session.speak('call_1', 'First result.')
+      // Dropped server-side: no response.created ever arrives for it.
+      vi.advanceTimersByTime(3_000)
+      session.speak('call_1', 'Second result.')
+
+      expect(forced(socket)).toEqual(['First result.', 'Second result.'])
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a hangup during the handshake settles start instead of hanging it', async () => {
     installApi('')
     const session = new GrokLiveSession(handlers())

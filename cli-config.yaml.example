@@ -1237,6 +1237,10 @@ agent:
   # API responses.  Only fires after the agent has been idle for this duration.
   # gateway_timeout: 1800
 
+  # Codex app-server deadline per turn and manual native compression (seconds).
+  # Must be finite and positive; default: 1800.
+  # codex_turn_timeout: 1800
+
   # Maximum time an alias routing key waits for an active turn holding the same
   # resolved session lease. On expiry Hermes rejects this inbound message and
   # asks the user to resend rather than running it without serialization.

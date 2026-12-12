@@ -34,6 +34,8 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
     snapshot = validate_prepared(holder, conn, session_id, prepared)
     policy = snapshot['receipt']['policy']
     target = snapshot['target']
+    if prepared.get('native') is True:
+        return _native_compress_in_transaction(conn, session_id, target, prepared)
     from ..workers._compression import archive_on_connection, publish_on_connection
     # No worker/turn/compactor can be active: validate_prepared checks those
     # obligations on this exact connection. No separate transaction runs.
@@ -55,6 +57,26 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
     return affected, {'target_session_id': child, 'previous_target_session_id': target,
                    'execution_generation': generation, 'message_count': len(prepared['messages']),
                    'summary': prepared.get('summary')}
+
+
+def _native_compress_in_transaction(conn, session_id, target, prepared):
+    """Receipt a provider boundary without archiving history or advancing either generation."""
+    from persistence.workers.vocabulary import (
+        CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY, CODEX_THREAD_ID_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY)
+    row = conn.execute('SELECT model_config FROM sessions WHERE id=?', (target,)).fetchone()
+    config = json.loads(row[0] or '{}')
+    if config.get(CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY) != prepared['native_claim']:
+        raise AuthorityRefusal('unknown_execution')
+    config.pop(CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY, None)
+    config[CODEX_THREAD_ID_MODEL_CONFIG_KEY] = prepared['native_thread_id']
+    if prepared.get('native_anchor') is None:
+        config.pop(USAGE_ANCHOR_MODEL_CONFIG_KEY, None)
+    else:
+        config[USAGE_ANCHOR_MODEL_CONFIG_KEY] = prepared['native_anchor']
+    conn.execute('UPDATE sessions SET model_config=? WHERE id=?', (_json(config), target))
+    return {session_id, target}, {'target_session_id': target, 'previous_target_session_id': target,
+        'native': True, 'status': 'completed', 'message_count': prepared['message_count'],
+        'summary': prepared['summary']}
 
 
 def _branch_boundary(conn, target, through):

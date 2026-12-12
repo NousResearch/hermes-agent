@@ -218,6 +218,17 @@ async def commit_refresh(authority, ref, *, mcp_only=False, adopt_only=False):
 
 
 async def _commit_refresh(authority, ref, mcp_only, adopt_only=False):
+    from persistence.core.errors import AuthorityRefusal
+    live = authority.sessions[ref.session_id]
+    # Compression can own the gate for a provider call. Resume keeps the old policy
+    # immediately rather than waiting for that call, and must never evict its adapter.
+    if live.compression_in_progress:
+        raise AuthorityRefusal('session_busy')
+    async with live.claim_gate, live.mutation_lock:
+        return await _commit_idle_refresh(authority, ref, mcp_only, adopt_only)
+
+
+async def _commit_idle_refresh(authority, ref, mcp_only, adopt_only):
     from gateway.session_persistence import authority_persistence
     from gateway.session_runtime_workers import tracked_write
     prepared = await asyncio.to_thread(_prepare, authority, ref.session_id, mcp_only, adopt_only)

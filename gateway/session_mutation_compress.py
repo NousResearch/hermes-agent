@@ -4,8 +4,11 @@ import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
+import uuid
 
 from persistence.core.errors import AuthorityRefusal
+from persistence.workers.vocabulary import (
+    CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY, CODEX_THREAD_ID_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY)
 
 logger = logging.getLogger(__name__)
 
@@ -63,9 +66,15 @@ async def prepare_compress(authority, live, payload, prepared):
     options = config.get('compression') or {}
     if options.get('checkpoint_required'):
         raise AuthorityRefusal('compression_checkpoint_required')
-    model, runtime = authority.runner._resolve_session_agent_runtime(source=live.source, session_key=live.route)
+    from hermes_cli.codex_runtime_switch import get_current_runtime
+    model_config = config.get('model') or {}
+    native = (get_current_runtime(config) == 'codex_app_server'
+              or isinstance(model_config, dict) and model_config.get('api_mode') == 'codex_app_server')
+    route_options = {'fallback': False, 'record_notice': False} if native else {}
+    model, runtime = authority.runner._resolve_session_agent_runtime(
+        source=live.source, session_key=live.route, **route_options)
     if runtime.get('api_mode') == 'codex_app_server':
-        raise AuthorityRefusal('runtime_coordination_required')
+        return prepare_native_compress(authority, live, request, prepared, policy, config, model, runtime)
     store = authority_persistence(authority)
     history = [m.as_openai_message() for m in store.messages.read_conversation(snapshot['target'])]
     messages = [m for m in history if m.get('role') in {'user', 'assistant', 'tool'}]
@@ -134,6 +143,169 @@ async def prepare_compress(authority, live, payload, prepared):
     # with boundary_reason="compression"), as the agent path does after its own commit.
     return dict(prepared, messages=compressed, summary=summary, post_compaction=hook, engine_owner=owner,
                 in_place=is_truthy_value(options.get('in_place'), default=True))
+
+
+def prepare_native_compress(authority, live, request, prepared, policy, config, model, runtime):
+    """Native preparation is read-only; the irreversible RPC runs under the commit lock."""
+    from gateway.session_persistence import authority_persistence
+    if request.partial or request.focus_topic:
+        raise AuthorityRefusal('unsupported_compress_options', detail='Codex native compression supports full threads only')
+    if request.preview:
+        return {'status': 'preview', 'native': True,
+                'lines': ['Preview: Codex will compact its existing thread; Hermes chat history is preserved.']}
+    store = authority_persistence(authority)
+    target = prepared['snapshot']['target']
+    cached_agent = getattr(authority.runner, '_cached_agent_for', None)
+    resident = cached_agent(live.route) if callable(cached_agent) else None
+    session = getattr(resident, '_codex_session', None)
+    thread_id = store.sessions.get_model_config_value(target, CODEX_THREAD_ID_MODEL_CONFIG_KEY)
+    # An idle, resident thread may not yet have a durable binding (no projected rows).
+    active_id = getattr(session, '_thread_id', None)
+    thread_id = thread_id or active_id
+    if not isinstance(thread_id, str) or not thread_id:
+        raise AuthorityRefusal('runtime_coordination_required', detail='No existing Codex thread to compress')
+    if active_id is not None and active_id != thread_id:
+        raise AuthorityRefusal('runtime_coordination_required', detail='Resident Codex thread differs from the saved binding')
+    if session is not None and active_id is None and getattr(session, '_resume_thread_id', None) != thread_id:
+        raise AuthorityRefusal('runtime_coordination_required',
+            detail='The unstarted Codex adapter is not bound to the saved thread')
+    if session is None and policy.ignore_user_config:
+        # These sessions execute in a private managed worker. The owner cannot install that
+        # process-wide bootstrap policy in a thread without changing its other sessions.
+        raise AuthorityRefusal('runtime_coordination_required',
+            detail='Cold config-only/safe sessions require their isolated worker for native compression')
+    if store.sessions.get_model_config_value(target, CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY):
+        raise AuthorityRefusal('unknown_execution', detail='A previous native compression has no confirmed outcome')
+    return dict(prepared, native=True, native_policy=policy, native_config=config, native_model=model,
+                native_runtime=runtime, native_thread_id=thread_id, native_resident=resident,
+                native_session=session, native_live=live)
+
+
+async def run_native_compress(authority, prepared):
+    """Keep ownership until the synchronous native RPC AND subprocess cleanup have finished.
+
+    A durable pending marker makes a process crash an unknown outcome rather than permission to
+    repeat a possibly completed provider operation. The receipt transaction removes it on success.
+    """
+    from agent.codex_runtime import _ensure_codex_session, codex_turn_timeout
+    from agent.runtime_scope import bind_profile_scope
+    from agent.transports.codex_app_server import CodexAppServerError
+    from gateway.session_context import scoped_current_session_id, scoped_session_key
+    from gateway.session_persistence import authority_persistence
+    from gateway.session_policy import policy_scope
+    store = authority_persistence(authority)
+    target = prepared['snapshot']['target']
+    claim = uuid.uuid4().hex
+    prepared['native_claim'] = claim
+
+    def compact():
+        policy = prepared['native_policy']
+        # Bind even on a single-profile host: off-turn work must never borrow launch-home state.
+        with bind_profile_scope(Path(authority.profile_id), hydrate_secrets=not policy.ignore_user_config):
+            with (policy_scope(policy, authority=authority),
+                  scoped_session_key(prepared['native_live'].route), scoped_current_session_id(target)):
+                session = prepared['native_session']
+                owned = session is None
+                owner = None
+                if owned:
+                    runtime = prepared['native_runtime']
+                    owner = SimpleNamespace(
+                        model=prepared['native_model'], provider=runtime.get('provider') or '',
+                        requested_provider=(prepared['native_config'].get('model') or {}).get('provider'),
+                        # Resume keeps the thread's original developer instructions, including
+                        # ephemeral launch additions absent from sessions.system_prompt.
+                        session_cwd=policy.cwd, _cached_system_prompt='',
+                        session_id=target, _session_db=store, persistence=store,
+                        # _ensure_codex_session reads the existing durable binding; a live-only
+                        # thread with no binding cannot be recovered by a new connection.
+                    )
+                    _ensure_codex_session(owner, config=prepared['native_config'])
+                    session = owner._codex_session
+                try:
+                    live = prepared['native_live']
+                    # Share Stop's lock: it either latches before registration or reaches
+                    # the bound adapter, with no unchecked gap between the two paths.
+                    with live.event_stream.lock:
+                        live.native_compression = session
+                        if live.compression_interrupt_requested:
+                            raise AuthorityRefusal('runtime_coordination_required', detail='Codex compression interrupted')
+                    # Unlike an ordinary new turn, compression MUST NOT recover a failed resume
+                    # by starting an empty thread. ensure_started raises on a different/missing ID.
+                    if session.ensure_started() != prepared['native_thread_id']:
+                        raise AuthorityRefusal('runtime_coordination_required', detail='Codex thread identity changed')
+                    store.sessions.patch_model_config(target, {
+                        CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY: claim, USAGE_ANCHOR_MODEL_CONFIG_KEY: None})
+                    resident = prepared['native_resident']
+                    if resident is not None:
+                        resident._usage_anchor = resident._turn_base_usage_anchor = None
+                        compressor = getattr(resident, 'context_compressor', None)
+                        if compressor is not None:
+                            compressor.last_prompt_tokens, compressor.last_completion_tokens = -1, 0
+                            compressor.awaiting_real_usage_after_compression = True
+                    result = session.compact_thread(turn_timeout=codex_turn_timeout())
+                    if result.interrupted or result.error or result.should_retire:
+                        if not result.interrupted and not result.should_retire:
+                            # A confirmed provider failure is retryable; an interrupted/retired
+                            # connection cannot prove whether the remote operation finished.
+                            store.sessions.patch_model_config(target, {CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY: None})
+                        raise AuthorityRefusal('runtime_coordination_required', detail=result.error or 'Codex compression interrupted')
+                    prepared['native_result'] = result
+                except BaseException:
+                    # Closing joins/kills this subprocess before the claim gate can be released.
+                    session.close()
+                    resident = prepared['native_resident']
+                    if resident is not None and getattr(resident, '_codex_session', None) is session:
+                        resident._codex_session = None
+                    raise
+                finally:
+                    if owned:
+                        session.close()
+                    with live.event_stream.lock:
+                        live.native_compression = None
+
+    task = asyncio.create_task(asyncio.to_thread(compact))
+    try:
+        await asyncio.shield(task)
+    except (CodexAppServerError, TimeoutError) as exc:
+        # Provider diagnostics can contain private thread/configuration data. Cleanup
+        # already retired the failed adapter; never retry ensure_started on it here.
+        raise AuthorityRefusal('runtime_coordination_required', detail=(
+            'Codex native compression failed while restoring or compacting the existing thread')) from exc
+    except asyncio.CancelledError:
+        # Cancellation of a waiter never releases a thread still executing compact_thread.
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+        task.exception()  # observe a failure that completed alongside cancellation
+        raise
+    messages = [m.as_openai_message() for m in store.messages.read_conversation(target)]
+    from agent.usage_anchor import capture_usage_anchor
+    result = prepared['native_result']
+    usage = result.token_usage_last or {}
+    prepared['native_anchor'] = capture_usage_anchor(
+        usage.get('inputTokens', 0), usage.get('outputTokens', 0), messages)
+    prepared['message_count'] = len(messages)
+    prepared['summary'] = {'headline': 'Codex native compression completed; chat history preserved.',
+                           'native': True, 'noop': False}
+
+
+def project_native_compress(authority, ref, live, result, prepared):
+    """Only the just-committed operation updates live gauges; receipt replays do nothing."""
+    resident = prepared.get('native_resident')
+    if resident is not None:
+        resident._usage_anchor = resident._turn_base_usage_anchor = prepared.get('native_anchor')
+        compressor = getattr(resident, 'context_compressor', None)
+        if compressor is not None:
+            compressor.compression_count = getattr(compressor, 'compression_count', 0) + 1
+            compressor.last_prompt_tokens = (prepared.get('native_anchor') or {}).get('prompt_tokens', -1)
+            compressor.last_completion_tokens = 0
+            compressor.awaiting_real_usage_after_compression = prepared.get('native_anchor') is None
+    if live is not None:
+        from gateway.session_usage import carried_compression_count
+        live.compression_count = max(getattr(live, 'compression_count', 0) + 1,
+                                     carried_compression_count(live, resident))
 
 
 def _engine_compress(engine, head, tail, messages, request, memory_context):

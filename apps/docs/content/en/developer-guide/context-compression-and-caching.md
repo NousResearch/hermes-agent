@@ -499,6 +499,29 @@ Hermes' local transcript is never rewritten on this runtime — state.db records
 the compaction boundary while the visible transcript stays intact. All other
 routes (including Codex OAuth chat sessions) keep Hermes' summary compressor.
 
+Desktop `session.mutate(compress)` uses this native operation too. It preserves the
+physical session, transcript rows, runtime generation, thread binding and resident
+agent. The durable mutation receipt returns `native: true` and `status: completed`;
+an exact retry replays that receipt without compacting again. `--preview` is read-only.
+Partial compression (`here N`) and focus topics are refused because the native
+operation compacts the entire thread.
+
+A cold session resumes its saved `model_config.codex_thread_id`, retaining the native
+thread's original instructions and using its session workspace and runtime route. Missing or failed resumes are errors;
+compression never starts an empty replacement thread. Cold safe/config-only sessions
+require their isolated managed worker and are refused by this owner-side path.
+An interrupted or uncertain operation leaves `_codex_compaction_pending` in the
+session model config and further native compression reports `unknown_execution`
+until an operator verifies the original thread and resolves that marker. Provider
+usage anchors are cleared before compaction and restored only from usage reported
+by the completed native operation. Hermes never estimates a smaller provider context
+by removing local history.
+
+Each app-server turn reads the owning profile's current `agent.codex_turn_timeout`
+in seconds. Only finite positive YAML numbers are accepted; missing or invalid
+values (including booleans and numeric strings) use 1800 seconds. Desktop native
+compression uses the same deadline.
+
 ### Native Responses compaction (gpt-5.6 and Astra on supported routes)
 
 OpenAI's Responses API supports server-side compaction: when a request includes

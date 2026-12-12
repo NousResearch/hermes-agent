@@ -332,33 +332,34 @@ def hold_refresh_commit(monkeypatch, authority):
 
 
 async def admit_during_refresh(authority, actor, sid, refresh, barrier):
-    """Run *refresh* to its commit seam, commit a queued admission there, then let the write transaction run
-    while that admission is still queued: the owner loop is held until it finishes, so the drain (a task the
-    admission scheduled) cannot start the turn first. The refused transaction left the stored policy and its
-    generation as they were. ``(refresh result, admission)``."""
+    """An admission arriving during refresh waits for its commit AND publication."""
     from gateway.session_contract import SessionRef, Submission
-    from persistence.core.errors import AuthorityRefusal
-    entered, release, done, outcome = barrier
+    entered, release, *_ = barrier
     task = asyncio.create_task(refresh)
     await async_wait_until(entered.is_set, what='the refresh to reach its commit')
-    stored = authority.persistence.bindings.receipt(sid).policy
-    turn = await authority.submit(actor, Submission('queued-1', SessionRef(authority.profile_id, sid),
-                                                    {'text': 'one'}, 'queue'))
-    assert authority.persistence.admissions.get(admission_id=turn.admission_id).status == 'queued'
-    generation = session_row(authority.persistence, sid)['runtime_generation']
-    release.set()
-    assert done.wait(10)  # blocks the loop on purpose
-    assert isinstance(outcome[0], AuthorityRefusal) and outcome[0].reason == 'session_busy', outcome
-    assert authority.persistence.admissions.get(admission_id=turn.admission_id).status == 'queued'
-    assert authority.persistence.bindings.receipt(sid).policy == stored
-    assert session_row(authority.persistence, sid)['runtime_generation'] == generation
-    return await task, turn
+    attempting = asyncio.Event()
+
+    async def submit():
+        attempting.set()
+        return await authority.submit(actor, Submission('queued-1', SessionRef(authority.profile_id, sid),
+                                                       {'text': 'one'}, 'queue'))
+
+    admission = asyncio.create_task(submit())
+    try:
+        await attempting.wait()
+        assert authority.sessions[sid].mutation_lock.locked()
+        assert not admission.done()
+        release.set()
+        async with asyncio.timeout(10):
+            return await task, await admission
+    finally:
+        release.set()
+        await asyncio.gather(task, admission, return_exceptions=True)
 
 
 @pytest.mark.asyncio
-async def test_an_admission_queued_during_an_attach_refresh_keeps_the_old_policy(tmp_path, monkeypatch):
-    """The idle check is inside the refresh's write transaction: a turn queued after the refresh read the
-    stored policy refuses the commit, and that turn runs the policy it was admitted under."""
+async def test_an_admission_arriving_during_an_attach_refresh_uses_the_published_policy(tmp_path, monkeypatch):
+    """Refresh publishes under the admission lock, so the next turn sees the complete new policy."""
     home = _home(monkeypatch)
     seen = []
 
@@ -371,16 +372,15 @@ async def test_an_admission_queued_during_an_attach_refresh_keeps_the_old_policy
     owner, later = _connect(authority), _connect(authority)
     try:
         sid = (await _call(owner, 'session.create', request_id='q', source='cli', cwd=str(tmp_path)))['session_id']
-        stored = store.persistence.bindings.receipt(sid).policy
         (home / 'config.yaml').write_text(AFTER)
         barrier = hold_refresh_commit(monkeypatch, authority)
         resume = later.dispatch({'id': 1, 'method': 'session.resume', 'params': {'session_id': sid}})
         reply, turn = await admit_during_refresh(authority, owner.actor, sid, resume, barrier)
-        assert 'result' in reply, reply  # the refusal never fails the attach
-        assert store.persistence.bindings.receipt(sid).policy == stored
+        assert 'result' in reply, reply
+        assert _policy(authority, sid).max_turns == 7
         await async_wait_until(lambda: store.persistence.admissions.get(admission_id=turn.admission_id).status
                                == 'terminal', what='the queued turn to run')
-        assert seen == [True] and 'web' in _policy(authority, sid).toolsets
+        assert seen == [False] and 'web' not in _policy(authority, sid).toolsets
     finally:
         for connection in (owner, later):
             await connection.close()

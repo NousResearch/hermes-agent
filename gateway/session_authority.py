@@ -14,6 +14,7 @@ from functools import partial
 import sqlite3
 import threading
 from types import SimpleNamespace
+from typing import TYPE_CHECKING
 import uuid
 
 from gateway.session_contract import (
@@ -31,6 +32,9 @@ from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
 from persistence.core.errors import STORE_FAILURES, AuthorityRefusal, CorruptStoreError, StoreReplaced
+
+if TYPE_CHECKING:
+    from agent.transports.codex_app_server_session import CodexAppServerSession
 
 # Capped backoff for a claim refused by transient storage (writer lock, full disk).
 _CLAIM_RETRY_MIN_S, _CLAIM_RETRY_MAX_S = 0.25, 5.0
@@ -75,6 +79,11 @@ class LiveSession:
     # ``mutation_lock`` because its transcript write cannot be rolled back): no turn is claimed
     # under a compression that is still preparing its replacement transcript.
     claim_gate: asyncio.Lock = field(default_factory=asyncio.Lock)
+    compression_in_progress: bool = False
+    # Stop covers the whole claim, including profile binding and executor queueing.
+    compression_interrupt_requested: bool = False
+    # Off-turn native compaction is not an admitted turn; Stop still needs its adapter.
+    native_compression: CodexAppServerSession | None = None
     # Set by ``_schedule`` while a drain is alive. The claim commits off-loop, so input admitted
     # after its transaction read the FIFO would otherwise be stranded by a drain that exits idle.
     rescan: bool = False
@@ -1268,6 +1277,11 @@ class SessionAuthority:
         if handle.execution_generation != generation:
             raise AuthorityRefusal('stale_generation')
         live, agent = self.sessions[ref.session_id], None
+        with live.event_stream.lock:
+            if live.compression_in_progress:
+                live.compression_interrupt_requested = True
+            if live.native_compression is not None:
+                live.native_compression.request_interrupt()
         if handle.execution_state == 'running':
             # Latches are written under the lock adopt_agent takes on the executor thread, BEFORE the
             # agent is called: an adoption racing the call consumes them. The agent is called outside it.

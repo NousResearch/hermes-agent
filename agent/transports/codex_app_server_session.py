@@ -631,7 +631,18 @@ class CodexAppServerSession:
         result = TurnResult()
         if not self._start_for(result):
             return result
-        self._interrupt_event.clear()
+        try:
+            # Stop may arrive during cold-thread resume, before compact/start is sent.
+            if self._interrupt_event.is_set():
+                result.interrupted = True
+                return result
+            return self._compact_started_thread(result, turn_timeout, notification_poll_timeout)
+        finally:
+            self._interrupt_event.clear()
+
+    def _compact_started_thread(self, result: TurnResult, turn_timeout: float,
+                                notification_poll_timeout: float) -> TurnResult:
+        """Compact the bound thread; the caller owns interrupt-latch cleanup."""
         projector = CodexEventProjector()
 
         if self._request_for(result, "thread/compact/start", {"threadId": self._thread_id}, "thread/compact/start") is None:
@@ -649,8 +660,8 @@ class CodexAppServerSession:
                     logger.debug("ignoring compact turn/started without a turn id")
                     return False
                 result.turn_id = str(observed_turn_id)
-            elif observed_turn_id is not None or method in {"item/completed", "turn/completed"}:
-                # Before the new turn/started, terminal/projectable events are stale or unattributable.
+            elif observed_turn_id is not None or method in {"item/completed", "turn/completed", "thread/tokenUsage/updated"}:
+                # Before turn/started, usage and terminal/projectable events cannot belong to this compaction.
                 logger.debug("ignoring codex notification before compact turn start: method=%s", method)
                 return False
             return True

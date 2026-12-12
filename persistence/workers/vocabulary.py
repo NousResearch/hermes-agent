@@ -8,6 +8,7 @@ from typing import Any, Mapping, Sequence
 __all__ = [
     "ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY",
     "CHILD_SEPARATOR",
+    "CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY",
     "CODEX_THREAD_ID_MODEL_CONFIG_KEY",
     "CONTEXT_ROUTE_MODEL_CONFIG_KEY",
     "FALLBACK_PROBE_AT_MODEL_CONFIG_KEY",
@@ -65,6 +66,7 @@ ANTHROPIC_REJECTED_THINKING_MODEL_CONFIG_KEY = "_anthropic_rejected_thinking"
 WORKTREES_MODEL_CONFIG_KEY = "_worktrees"
 FALLBACK_PROBE_AT_MODEL_CONFIG_KEY = "_fallback_probe_at"
 CODEX_THREAD_ID_MODEL_CONFIG_KEY = "codex_thread_id"
+CODEX_COMPACTION_PENDING_MODEL_CONFIG_KEY = "_codex_compaction_pending"
 REASONING_REJECTED_CARRIERS_MODEL_CONFIG_KEY = "reasoning_rejected_carriers"
 
 #: The ``model_config`` keys a worker may patch (``patch_session_sidecars`` and a compaction's ``model_config_patch``).

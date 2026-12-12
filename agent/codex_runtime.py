@@ -8,6 +8,7 @@ import contextvars
 import functools
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -32,6 +33,21 @@ _codex_watchdog_state_var: contextvars.ContextVar[Any | None] = contextvars.Cont
 )
 
 _DEFAULT_STREAM_DRAIN_TIMEOUT = 2.0
+
+
+def codex_turn_timeout() -> float:
+    """Read the owning profile's current deadline for each app-server turn."""
+    from hermes_cli.config import load_config_readonly
+    agent_config = load_config_readonly().get("agent")
+    value = agent_config.get("codex_turn_timeout") if isinstance(agent_config, dict) else None
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        try:
+            seconds = float(value)
+        except OverflowError:
+            return 1800.0
+        if math.isfinite(seconds) and seconds > 0:
+            return seconds
+    return 1800.0
 
 
 def _stream_drain_timeout() -> float:
@@ -631,7 +647,7 @@ def _codex_turn_service_tier(agent) -> str | None:
     return CODEX_TIER_WORDS.get(effective_request_overrides(agent).get("service_tier"))
 
 
-def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -> None:
+def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None, *, config=None) -> None:
     """Lazily spawn one CodexAppServerSession per AIAgent (reused across turns, closed by the _cleanup hook).
     A live session whose thread was started with a different prompt composition (TUI/Desktop ``/personality``
     or a prompt mirror mutate the agent in place) is retired first so the new thread carries the current one.
@@ -689,7 +705,7 @@ def _ensure_codex_session(agent, messages: list[dict[str, Any]] | None = None) -
     # so omitting it ran codex's own default instead of the selection.
     agent._codex_session = CodexAppServerSession(
         cwd=getattr(agent, "session_cwd", None) or str(resolve_agent_cwd()), approval_callback=approval_callback,
-        codex_bin=get_configured_codex_binary(load_config()),
+        codex_bin=get_configured_codex_binary(load_config() if config is None else config),
         request_routing=_ServerRequestRouting(auto_approve_exec=auto_approve_requests, auto_approve_apply_patch=auto_approve_requests),
         on_event=make_codex_app_server_event_bridge(agent),
         developer_instructions=developer_instructions or None,
@@ -811,6 +827,7 @@ def run_codex_app_server_turn(agent, *, user_message: str, original_user_message
         wire_model = _codex_wire_model(agent, getattr(agent, "_codex_session_model_provider", None))
         turn = agent._codex_session.run_turn(
             user_input=user_message,
+            turn_timeout=codex_turn_timeout(),
             model=wire_model, reasoning_effort=_codex_turn_effort(agent, wire_model),
             service_tier=_codex_turn_service_tier(agent))
     except Exception as exc:

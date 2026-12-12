@@ -148,7 +148,13 @@ async def _owned_mutation(authority, actor, ref, params):
         # Messaging /compress holds ``commit_lock`` across its write because its transcript rewrite
         # cannot be rolled back before ``commit_chat_pick``. Claims wait on ``claim_gate`` either way.
         async with live.claim_gate:
-            result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
+            live.compression_interrupt_requested = False
+            live.compression_in_progress = True
+            try:
+                result = await _mutate_session(authority, actor, ref, params, commit_lock=live.mutation_lock, owner=owner)
+            finally:
+                live.compression_in_progress = False
+                live.compression_interrupt_requested = False
     else:
         async with live.mutation_lock:
             try:
@@ -297,6 +303,17 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
     applied = False
     result = None
     async with commit_lock or nullcontext():
+        if prepared is not None and prepared.get('native') is True:
+            # A provider mutation cannot be rolled back after a metadata/policy edit wins.
+            # Recheck under the lock and keep it through native completion and the receipt.
+            checked = await prepare_only()
+            if 'snapshot' not in checked:
+                prepared = checked
+            else:
+                if checked['snapshot'] != prepared['snapshot']:
+                    raise AuthorityRefusal('revision_conflict')
+                from gateway.session_mutation_compress import run_native_compress
+                await run_native_compress(authority, prepared)
         if prepared is not None and 'snapshot' not in prepared:
             # Exact retry: the durable receipt is the result. Never re-prepare (compress
             # would summarize again); the runtime repairs below still run, because the
@@ -332,6 +349,9 @@ async def write_mutation(authority, ref, params, editor_servers, *, principal_id
                     from gateway.session_mutation_compress import finish_compress_engine
                     await finish_compress_engine(authority, prepared, result if applied else None)
         try:
+            if operation == 'compress' and applied and result.get('native') is True:
+                from gateway.session_mutation_compress import project_native_compress
+                project_native_compress(authority, ref, live, result, prepared)
             await _project_result(authority, ref, live, params, result, editor_servers, applied=applied)
         finally:
             # The receipt is committed: a failed projection must not swallow the hook, and an exact
@@ -355,7 +375,7 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
     current = authority_persistence(authority).sessions.get(ref.session_id)
     owns_projection = current is not None and (
         current.runtime_generation == result.get('execution_generation', params.get('expected_generation')))
-    if operation == 'compress' and applied and owns_projection and live is not None:
+    if operation == 'compress' and applied and owns_projection and live is not None and result.get('native') is not True:
         # Before the boundary evicts the agent whose compressor holds the running count.
         from gateway.session_usage import note_compression
         note_compression(authority, ref, live)
@@ -393,6 +413,8 @@ async def _project_result(authority, ref, live, params, result, editor_servers, 
 
 def _project_committed(authority, ref, operation, result):
     """Publish a committed receipt's runtime projections (safe to repeat on exact retry)."""
+    if operation == 'compress' and result.get('native') is True:
+        return
     if operation in _POLICY:
         from gateway.session_local import publish_local_policy
         # The edit policy is read per edit, never by the built agent: it keeps its agent (and prompt cache).

@@ -1,4 +1,4 @@
-"""Renewable invitations traverse the standalone request validator and owning gateway."""
+"""Hosted room capabilities and renewable invitations on the standalone and owning gateways."""
 
 import asyncio
 from types import SimpleNamespace
@@ -35,3 +35,8 @@ def test_renewable_invitation_through_standalone_dispatch(gateway, monkeypatch):
     monkeypatch.setattr(methods_groups_forward, '_discover', lambda home: SimpleNamespace(state='absent'))
     local = server.handle_request({'id': 3, 'method': 'groups.capabilities', 'params': {}})['result']
     assert 'peer_renewal_horizon' not in local['features']
+
+    # Mobile requires these features to open hosted rooms on either route.
+    required = {'room_identity', 'monotonic_log', 'idempotent_send'}
+    assert required <= set(local['features'])
+    assert required <= set(capabilities['features'])

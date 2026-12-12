@@ -41,6 +41,7 @@ import {
   profileSshOverride,
   remoteRequestMatchesBaseUrl,
   resolveAuthMode,
+  resolveExplicitRequestProfile,
   resolveProfileApiRequest,
   resolveProfileBackendRoute,
   resolveRemoteSshDashboardProfile,
@@ -586,7 +587,7 @@ test('resolveProfileBackendRoute only tags a descriptor when the backend is shar
   }
 })
 
-test('GitHub PR previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+test('GitHub PR previews keep ?profile= on the local primary, and pool isolated secondary profiles', () => {
   const path = '/api/git/github-pr?owner=NousResearch&repo=hermes-agent&number=165012'
 
   const primary = resolveProfileApiRequest('work', path, {
@@ -595,6 +596,9 @@ test('GitHub PR previews keep ?profile= on the local primary, including an isola
     requestMethod: 'GET'
   })
 
+  assert.ok(primary.requestPath.includes('profile=work'), primary.requestPath)
+  assert.equal(primary.backendProfile, null)
+
   const isolatedSecondary = resolveProfileApiRequest('work', path, {
     globalRemote: false,
     isolatedBackend: true,
@@ -602,14 +606,11 @@ test('GitHub PR previews keep ?profile= on the local primary, including an isola
     requestMethod: 'GET'
   })
 
-  for (const resolved of [primary, isolatedSecondary]) {
-    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
-    // Served by the primary backend (no pooled per-profile backend is spawned for it).
-    assert.equal(resolved.backendProfile, null)
-  }
+  assert.equal(isolatedSecondary.backendProfile, 'work')
+  assert.equal(isolatedSecondary.requestPath, path)
 })
 
-test('Linear issue previews keep ?profile= on the local primary, including an isolated secondary profile', () => {
+test('Linear issue previews keep ?profile= on the local primary, and pool isolated secondary profiles', () => {
   const path = '/api/linear/issue?identifier=HADESK-455&workspace=hermes'
 
   const primary = resolveProfileApiRequest('work', path, {
@@ -618,6 +619,10 @@ test('Linear issue previews keep ?profile= on the local primary, including an is
     requestMethod: 'GET'
   })
 
+  assert.ok(primary.requestPath.includes('profile=work'), primary.requestPath)
+  assert.ok(primary.requestPath.includes('identifier=HADESK-455'), primary.requestPath)
+  assert.equal(primary.backendProfile, null)
+
   const isolatedSecondary = resolveProfileApiRequest('work', path, {
     globalRemote: false,
     isolatedBackend: true,
@@ -625,12 +630,89 @@ test('Linear issue previews keep ?profile= on the local primary, including an is
     requestMethod: 'GET'
   })
 
-  for (const resolved of [primary, isolatedSecondary]) {
-    assert.ok(resolved.requestPath.includes('profile=work'), resolved.requestPath)
-    assert.ok(resolved.requestPath.includes('identifier=HADESK-455'), resolved.requestPath)
-    // Served by the primary backend (no pooled per-profile backend is spawned for it).
-    assert.equal(resolved.backendProfile, null)
+  assert.equal(isolatedSecondary.backendProfile, 'work')
+  assert.equal(isolatedSecondary.requestPath, path)
+})
+
+test('HERMES_DESKTOP_ISOLATED_BACKEND keeps local non-primary REST routes on their own pooled backend', () => {
+  const base = {
+    globalRemote: false,
+    isolatedBackend: true,
+    primaryProfile: 'coder',
+    profileRemoteOverride: false
   }
+
+  for (const [method, requestPath] of [
+    ['GET', '/api/sessions/20261211_190442_20e2157d/messages?profile=charlie'],
+    ['GET', '/api/profiles/sessions?limit=200&profile=charlie'],
+    ['GET', '/api/profiles/sessions/sidebar?recents_profile=charlie'],
+    ['GET', '/api/config'],
+    ['PATCH', '/api/sessions/20261211_190442_20e2157d']
+  ]) {
+    assert.deepEqual(
+      resolveProfileBackendRoute('charlie', { ...base, requestMethod: method, requestPath }),
+      { backend: 'pool', descriptorProfile: null, scopePath: false },
+      `${method} ${requestPath}`
+    )
+  }
+
+  // Own primary stays on primary; remote primary/override precedence is preserved.
+  assert.equal(
+    resolveProfileBackendRoute('coder', { ...base, requestMethod: 'GET', requestPath: '/api/sessions' }).backend,
+    'primary'
+  )
+  assert.deepEqual(
+    resolveProfileBackendRoute('charlie', {
+      ...base,
+      globalRemote: true,
+      requestMethod: 'GET',
+      requestPath: '/api/sessions'
+    }),
+    { backend: 'primary', descriptorProfile: 'charlie', scopePath: true }
+  )
+})
+
+test('resolveExplicitRequestProfile extracts concrete selectors and ignores collections or conflicts', () => {
+  assert.equal(
+    resolveExplicitRequestProfile('/api/profiles/sessions?limit=200&profile=charlie', 'GET'),
+    'charlie'
+  )
+  assert.equal(
+    resolveExplicitRequestProfile('/api/profiles/sessions/sidebar?recents_profile=charlie&recents_limit=40', 'GET'),
+    'charlie'
+  )
+  assert.equal(
+    resolveExplicitRequestProfile('/api/sessions/s1/messages?profile=charlie', 'GET'),
+    'charlie'
+  )
+  assert.equal(
+    resolveExplicitRequestProfile('/api/profiles/charlie/soul', 'GET'),
+    'charlie'
+  )
+  assert.equal(
+    resolveExplicitRequestProfile('/api/sessions/s1', 'PATCH', { pinned: true, profile: 'charlie' }),
+    'charlie'
+  )
+  assert.equal(
+    resolveExplicitRequestProfile('/api/profiles/sessions', 'DELETE'),
+    'sessions'
+  )
+
+  // Collection sentinels and absent selectors return null.
+  assert.equal(resolveExplicitRequestProfile('/api/profiles/sessions?profile=all', 'GET'), null)
+  assert.equal(resolveExplicitRequestProfile('/api/profiles/sessions/sidebar?recents_profile=all', 'GET'), null)
+  assert.equal(resolveExplicitRequestProfile('/api/config?profile=current', 'GET'), null)
+  assert.equal(resolveExplicitRequestProfile('/api/config', 'GET'), null)
+
+  // Conflicting concrete selectors return null so the gateway fails closed.
+  assert.equal(
+    resolveExplicitRequestProfile('/api/profiles/sessions/sidebar?recents_profile=charlie&profile=coder', 'GET'),
+    null
+  )
+  assert.equal(
+    resolveExplicitRequestProfile('/api/sessions/s1?profile=charlie', 'PATCH', { profile: 'coder' }),
+    null
+  )
 })
 
 // --- registry-pinned REST routing (cron run history on remote gateways, #87882) ---

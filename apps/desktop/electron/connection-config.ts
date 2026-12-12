@@ -992,6 +992,18 @@ function resolveProfileBackendRoute(profile, opts: ProfileRouteOptions = {}): Pr
     return { backend: 'pool', descriptorProfile: null, scopePath: false }
   }
 
+  // An isolated local backend (`HERMES_DESKTOP_ISOLATED_BACKEND=1`, used when
+  // profiles run standalone gateways alongside or instead of a host
+  // multiplexer) cannot share the primary's canonical gateway for sibling
+  // profiles: a standalone primary refuses tickets for profiles it does not
+  // serve (`PermissionError: bootstrap binding rejected`). Keep local
+  // non-primary profiles on their own pooled canonical descriptor BEFORE
+  // `localPrimaryRequestScope` collapses REST routes onto the primary.
+  // Remote cases and `primaryLaunched` have already returned above.
+  if (opts.isolatedBackend) {
+    return { backend: 'pool', descriptorProfile: null, scopePath: false }
+  }
+
   const localScope = localPrimaryRequestScope(opts)
 
   if (localScope !== null) {
@@ -1180,6 +1192,79 @@ export interface ProfileApiRequestRoute {
 }
 
 /**
+ * Extract an explicit concrete target profile named by a REST request's path,
+ * query selector (`profile` / sidebar `recents_profile`), or JSON `body.profile`.
+ * Mirrors the gateway's native-http profile-scope rules (`native_http.py` /
+ * `local-gateway.ts`): collection sentinels (`all`, `current`), empty values,
+ * and conflicting concrete selectors return `null` so callers keep their
+ * fallback routing or let the gateway fail closed.
+ */
+function resolveExplicitRequestProfile(path: unknown, method?: string, body?: unknown): null | string {
+  const rawPath = String(path || '').trim()
+
+  if (!rawPath) {
+    return null
+  }
+
+  let parsed: URL
+
+  try {
+    parsed = new URL(rawPath, 'http://hermes.local')
+  } catch {
+    return null
+  }
+
+  const candidates = new Set<string>()
+  const addConcrete = (value: unknown) => {
+    if (typeof value !== 'string') {
+      return
+    }
+
+    const trimmed = value.trim()
+
+    if (!trimmed) {
+      return
+    }
+
+    const lower = trimmed.toLowerCase()
+
+    if (lower === 'all' || lower === 'current') {
+      return
+    }
+
+    candidates.add(trimmed)
+  }
+
+  const collection = profileCollectionRoute(parsed.pathname, method)
+
+  if (collection === 'sessions/sidebar') {
+    for (const value of parsed.searchParams.getAll('recents_profile')) {
+      addConcrete(value)
+    }
+  } else {
+    const segment = profileRouteSuffix(parsed.pathname).split('/', 1)[0]
+
+    if (segment && !collection) {
+      try {
+        addConcrete(decodeURIComponent(segment))
+      } catch {
+        return null
+      }
+    }
+  }
+
+  for (const value of parsed.searchParams.getAll('profile')) {
+    addConcrete(value)
+  }
+
+  if (body && typeof body === 'object' && !Array.isArray(body) && 'profile' in body) {
+    addConcrete((body as { profile?: unknown }).profile)
+  }
+
+  return candidates.size === 1 ? [...candidates][0] : null
+}
+
+/**
  * Resolve the two decisions made by the `hermes:api` IPC handler from the same
  * routing table: which backend serves the request, and whether its URL needs a
  * profile query scope.
@@ -1312,6 +1397,7 @@ export {
   profileSshOverride,
   remoteRequestMatchesBaseUrl,
   resolveAuthMode,
+  resolveExplicitRequestProfile,
   resolveProfileApiRequest,
   resolveProfileBackendRoute,
   resolveRemoteSshDashboardProfile,

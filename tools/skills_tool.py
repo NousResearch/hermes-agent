@@ -16,6 +16,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from hermes_constants import get_hermes_home
 from tools.registry import registry, tool_error
 from hermes_cli.config import cfg_get
+from agent import skill_utils as _skill_utils
 from agent.skill_utils import (
     EXCLUDED_SKILL_DIRS as _EXCLUDED_SKILL_DIRS,
     SKILL_SUPPORT_DIRS as _SKILL_SUPPORT_DIRS,
@@ -41,6 +42,9 @@ logger = logging.getLogger(__name__)
 # edits, which no directory signature can see.
 _SKILLS_CACHE: dict = {}
 _SKILLS_CACHE_TTL_SECONDS = 30.0
+# Per-root skill lookup index keyed by root path -> (sig, timestamp, by_name, flat_by_stem).
+# Keeps `skill_view(name)` O(1) instead of re-walking and YAML-parsing every SKILL.md twice per call.
+_SKILL_LOOKUP_INDEX: dict[str, tuple[tuple, float, dict[str, list[tuple[Path, Path]]], dict[str, list[Path]]]] = {}
 # Deepest directory the signature descends to below a root (a skill sits at <cat>/<sub>/<skill>/).
 _SIGNATURE_MAX_DEPTH = 6
 
@@ -48,6 +52,7 @@ _SIGNATURE_MAX_DEPTH = 6
 def clear_skills_cache() -> None:
     """Drop the scanned catalog so the next listing re-scans (explicit reloads must not wait out the TTL)."""
     _SKILLS_CACHE.clear()
+    _SKILL_LOOKUP_INDEX.clear()
 
 
 def _walk_dir_tree_signature(
@@ -541,12 +546,46 @@ def _is_package_owned_markdown(path: Path, search_root: Path) -> bool:
     )
 
 
+def _root_lookup_index(search_dir: Path) -> tuple[dict[str, list[tuple[Path, Path]]], dict[str, list[Path]]]:
+    """Cached ``(by_name, flat_by_stem)`` index for one skill search root, invalidated by the
+    root's directory tree signature (and bounded by ``_SKILLS_CACHE_TTL_SECONDS`` for in-place
+    frontmatter ``name:`` edits). Eliminates two full recursive tree walks + YAML parses of
+    every SKILL.md on every ``skill_view()`` call."""
+    root_key = str(search_dir)
+    sig_parts: list = []
+    _dir_tree_signature(root_key, sig_parts)
+    sig = tuple(sig_parts)
+    now = time.monotonic()
+    cached = _SKILL_LOOKUP_INDEX.get(root_key)
+    if cached is not None and cached[0] == sig and (now - cached[1]) < _SKILLS_CACHE_TTL_SECONDS:
+        return cached[2], cached[3]
+
+    by_name: dict[str, list[tuple[Path, Path]]] = {}
+    for found_skill_md in _skill_utils.iter_skill_index_files(search_dir, "SKILL.md"):
+        parent = found_skill_md.parent
+        by_name.setdefault(parent.name, []).append((parent, found_skill_md))
+        fm_name = _safe_frontmatter(found_skill_md).get("name")
+        if isinstance(fm_name, str) and fm_name and fm_name != parent.name:
+            by_name.setdefault(fm_name, []).append((parent, found_skill_md))
+
+    flat_by_stem: dict[str, list[Path]] = {}
+    if search_dir.is_dir():
+        for found_md in search_dir.rglob("*.md"):
+            if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
+                    and not _is_package_owned_markdown(found_md, search_dir)):
+                flat_by_stem.setdefault(found_md.stem, []).append(found_md)
+
+    if len(_SKILL_LOOKUP_INDEX) > 64:
+        _SKILL_LOOKUP_INDEX.clear()
+    _SKILL_LOOKUP_INDEX[root_key] = (sig, now, by_name, flat_by_stem)
+    return by_name, flat_by_stem
+
+
 def _collect_skill_candidates(name, local_category_name, all_dirs):
     """ALL (skill_dir, skill_md) candidates across every dir and lookup strategy (direct path,
     recursive by dir / frontmatter name, legacy flat <name>.md), deduped by resolved path.
     Every copy is returned so the caller resolves them via ``agent.skill_utils.pick_skill_candidate``
     (cross-tier precedence; a same-tier tie of different skills is refused, never guessed)."""
-    from agent.skill_utils import iter_skill_index_files
     candidates: list[tuple[Optional[Path], Path]] = []
     seen_md: set = set()
 
@@ -569,18 +608,11 @@ def _collect_skill_candidates(name, local_category_name, all_dirs):
     for search_dir in all_dirs:
         for direct in filter(None, (name, local_category_name)):  # "p:x" with no plugin p → "p/x"
             _record_direct(search_dir / direct, search_dir)
-        # Recursive by directory name plus frontmatter `name:` — skills_list()
-        # exposes the frontmatter name, so skill_view(name) must accept it too.
-        for found_skill_md in iter_skill_index_files(search_dir, "SKILL.md"):
-            if (found_skill_md.parent.name == name
-                    or _safe_frontmatter(found_skill_md).get("name") == name):
-                _record(found_skill_md.parent, found_skill_md)
-        # Legacy flat <name>.md anywhere under the dir. Markdown owned by an ancestor
-        # directory skill loads through file_path and must not shadow a real skill.
-        for found_md in search_dir.rglob(f"{name}.md"):
-            if (found_md.name != "SKILL.md" and not _is_skill_support_path(found_md)
-                    and not _is_package_owned_markdown(found_md, search_dir)):
-                _record(None, found_md)
+        by_name, flat_by_stem = _root_lookup_index(search_dir)
+        for sd, smd in by_name.get(name, ()):
+            _record(sd, smd)
+        for found_md in flat_by_stem.get(name, ()):
+            _record(None, found_md)
     return candidates
 
 

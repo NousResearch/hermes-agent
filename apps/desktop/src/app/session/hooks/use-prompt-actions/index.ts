@@ -147,13 +147,7 @@ async function attachFileWithLocalReadFallback(
       throw err
     }
 
-    let fallbackDataUrl: null | string
-
-    try {
-      fallbackDataUrl = await readFileDataUrlForAttach(path)
-    } catch (readErr) {
-      throw readErr instanceof Error ? readErr : new Error(String(readErr))
-    }
+    const fallbackDataUrl = await readFileDataUrlForAttach(path)
 
     if (!fallbackDataUrl) {
       throw err

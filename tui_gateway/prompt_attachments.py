@@ -340,7 +340,6 @@ def _stage_session_file_attachment(
             filename = resolved.name
         except PermissionError as exc:
             if not data_url:
-                from tui_gateway.prompt_attachments import AttachmentReadPermissionError
                 raise AttachmentReadPermissionError(resolved, exc) from exc
             resolved = None
     if resolved is None:

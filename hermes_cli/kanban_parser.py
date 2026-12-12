@@ -362,6 +362,11 @@ _SPECS = [
         _arg("--rm", dest="purge_ids", nargs="+",
              help="Permanently delete already-archived task ids from the board"),
     ], help="Archive one or more tasks"),
+    _cmd("restore", [_TASK_ID], help="Move an archived task back to todo", description=(
+        "The one way back from `archive`: the card returns to todo, the parent-gated phase, "
+        "and normally settles to ready on the next promotion pass. Its branch, run history, "
+        "comments and events are kept; the retry budget and terminal stamp are cleared."
+    )),
     _cmd("tail", [_TASK_ID, _arg("--interval", type=float, default=1.0)], help="Follow a task's event stream"),
     _cmd("dispatch", [
         _arg("--dry-run", action="store_true", help="Don't actually spawn processes; just print what would happen"),

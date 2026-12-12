@@ -11,6 +11,7 @@ import errno
 import shutil
 import threading
 import time
+from decimal import Decimal
 
 from agent.i18n import t
 from agent import terminal_image
@@ -25,6 +26,20 @@ _AGENT_COUNTERS = (
     "session_input_tokens", "session_output_tokens", "session_cache_read_tokens",
     "session_cache_write_tokens", "session_prompt_tokens", "session_completion_tokens",
     "session_total_tokens", "session_api_calls")
+
+
+def _truthy_display_flag(cli, name: str, *, default: bool = False) -> bool:
+    """A boolean ``display.<name>`` flag from the resolved CLI display config. YAML 1.1 parses a bare
+    ``off``/``no`` as False, so string spellings are honoured too."""
+    try:
+        from cli import CLI_CONFIG
+        display = CLI_CONFIG.get("display") if isinstance(CLI_CONFIG, dict) else None
+        value = (display or {}).get(name, default) if isinstance(display, dict) else default
+    except Exception:
+        return default
+    if isinstance(value, str):
+        return value.strip().lower() not in {"", "off", "false", "no", "0", "none"}
+    return bool(value)
 
 
 def _threshold_style(value, ladder, fallback: str) -> str:
@@ -283,7 +298,25 @@ class CLIStatusBarMixin:
             "git_branch": "",
             "goal_active": False,
             "goal_turns_used": 0,
-            "goal_max_turns": 0}
+            "goal_max_turns": 0,
+            "cost_label": ""}
+
+        # Session cost — opt-in via display.show_cost. Reads the agent's own running tally, which
+        # every main-agent response updates (agent/turn_usage.py); no re-pricing per repaint.
+        try:
+            if _truthy_display_flag(self, "show_cost", default=False):
+                from agent.usage_pricing import format_cost_label
+
+                _cost = float(getattr(agent, "session_estimated_cost_usd", 0.0) or 0.0)
+                _status = getattr(agent, "session_cost_status", None) or "unknown"
+                if _status == "included":
+                    snapshot["cost_label"] = "included"
+                elif _cost > 0:
+                    snapshot["cost_label"] = format_cost_label(Decimal(str(_cost)))
+                elif _status in {"unknown", "none", None} and _cost == 0:
+                    snapshot["cost_label"] = ""  # no priced call yet — never a fake $0.00
+        except Exception:
+            pass
 
         try:
             from hermes_cli.focus_view import focus_statusbar_segment
@@ -370,7 +403,7 @@ class CLIStatusBarMixin:
                 if _anchored is not None and _anchored > 0:
                     context_tokens = _anchored
                     anchor = agent._turn_base_usage_anchor
-                    delta = _msgs[int(anchor["base_count"]):] if isinstance(_msgs, list) and isinstance(anchor, dict) else []
+                    delta = _msgs[int(anchor["base_count"]):]
                     if delta and delta[0].get("role") == "assistant":
                         delta = delta[1:]
                     snapshot["context_estimated"] = bool(delta)
@@ -1049,7 +1082,8 @@ class CLIStatusBarMixin:
         Fields: model, context_detail, context_pct, cache_hit, cache_state, latency, tps, compressions,
         bg_tasks, bg_processes, bg_subagents, goal, git_branch (opt-in only), duration,
         prompt_elapsed, idle_since, focus, yolo, stash, battery, title, total_tokens
-        (opt-in only). Order is fixed; the config controls visibility only.
+        (opt-in only), cost (opt-in only; also needs display.show_cost). Order is fixed; the config
+        controls visibility only.
         """
         from cli import CLI_CONFIG
         if hasattr(self, "_status_bar_field_set_cache"):
@@ -1104,6 +1138,12 @@ class CLIStatusBarMixin:
             percent = snapshot["context_percent"]
             mark = "~" if snapshot.get("context_estimated") else ""
             percent_label = f"{mark}{percent}%" if percent is not None else "--"
+            # Session $ sits with the context meter but AHEAD of the used/total figure: in one
+            # unbroken glyph run the bar/pct/4.2M→10.0M cost chain read as one token count.
+            # Only while priced — an unpriced session stays blank, never "$0.00".
+            cost_label = snapshot.get("cost_label") or ""
+            if cost_label:
+                add("cost", _DIM, f"⛁ {cost_label}")
             if wide and _ok("context_detail"):
                 if snapshot["context_length"]:
                     ctx_total = _format_context_length(snapshot["context_length"])

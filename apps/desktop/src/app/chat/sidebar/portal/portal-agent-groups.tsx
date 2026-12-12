@@ -20,6 +20,7 @@ import { useContributions } from '@/contrib'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { ChevronDown, Plus } from '@/lib/icons'
+import { useStoreSelector } from '@/lib/use-session-slice'
 import { cn } from '@/lib/utils'
 import { $botMeta, $lastRoster, type BotMetaSnapshot } from '@/plugins/hermes-bots/data'
 import { isBotPinned } from '@/plugins/hermes-bots/hidden-bots'
@@ -114,7 +115,9 @@ interface PortalAgentGroupsProps {
 
 interface AgentCardProps extends Pick<PortalAgentGroupsProps, 'onNewSessionSplit' | 'onToggle' | 'onOpenAgent' | 'pending'> {
   agent: SimplifiedAgent
-  selected: boolean
+  /** The agent key the focused chat belongs to: each card asks it for itself, so a click
+   *  re-renders the card it leaves and the card it lands on, not the whole list. */
+  viewedAgentKeyOf: (focused: null | string) => string
   open: boolean
   /** Whether the machine around this agent is open: its outline only shows while the device shows. */
   deviceOpen: boolean
@@ -192,7 +195,7 @@ function useCondensedChatCount(chats: AgentChatCount): string | undefined {
  *  menu and a new chat (hover/focus affordances) and the disclosure, with its chats underneath. */
 function AgentCard({
   agent,
-  selected,
+  viewedAgentKeyOf,
   open,
   deviceOpen,
   forcedOpen,
@@ -210,6 +213,7 @@ function AgentCard({
 }: AgentCardProps) {
   const { t } = useI18n()
   const c = useHiddenAgentCopy()
+  const selected = useStoreSelector($focusedStoredSessionId, focused => viewedAgentKeyOf(focused) === agentKey(agent))
   const caretRef = useCaretFlip(open)
   const outlineRef = useAgentOutline(open, deviceOpen)
   const headingRef = useRevealWhenSelected<HTMLDivElement>(selected)
@@ -360,6 +364,31 @@ function AgentCard({
       </PortalDisclosure>
     </div>
   )
+}
+
+/** The agent the focused chat belongs to: its tile's owner, else its row's, else the active one. */
+function viewedAgentKey(input: {
+  activeConnection: ReturnType<typeof $activeConnectionId.get>
+  activeProfile: ReturnType<typeof $activeGatewayProfile.get>
+  allSessions: SessionInfo[]
+  focused: null | string
+  owner: null | string
+  tiles: ReturnType<typeof $sessionTiles.get>
+}): string {
+  const { focused } = input
+  const viewedOwner = focused
+    ? (tileOwnerRoute(input.tiles, input.allSessions, focused) ?? knownSessionOwner(input.allSessions, focused))
+    : undefined
+
+  const viewedProfile =
+    typeof viewedOwner === 'string'
+      ? viewedOwner
+      : viewedOwner?.targetProfile || viewedOwner?.profile || input.activeProfile
+
+  const viewedConnection =
+    viewedOwner && typeof viewedOwner === 'object' ? viewedOwner.connectionId : (input.activeConnection ?? input.owner)
+
+  return agentSidebarKey({ connectionId: viewedConnection, profile: viewedProfile })
 }
 
 /** Listed agents per machine: hidden agents are not listed, so they do not count (HADESK-435). */
@@ -571,7 +600,6 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
   const allProjects = useStore($portalAgentProjects)
   const activeConnection = useStore($activeConnectionId)
   const activeProfile = useStore($activeGatewayProfile)
-  const focused = useStore($focusedStoredSessionId)
   const { agents, sessionsByAgent, owner } = props.agents
   const tiles = useStore($sessionTiles)
   const truncated = useStore($sessionProfilesTruncated)
@@ -630,17 +658,8 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     )
   }
 
-  const viewedOwner = focused
-    ? (tileOwnerRoute(tiles, props.allSessions, focused) ?? knownSessionOwner(props.allSessions, focused))
-    : undefined
-
-  const viewedProfile =
-    typeof viewedOwner === 'string' ? viewedOwner : viewedOwner?.targetProfile || viewedOwner?.profile || activeProfile
-
-  const viewedConnection =
-    viewedOwner && typeof viewedOwner === 'object' ? viewedOwner.connectionId : (activeConnection ?? owner)
-
-  const activeAgentKey = agentSidebarKey({ connectionId: viewedConnection, profile: viewedProfile })
+  const viewedAgentKeyOf = (focused: null | string) =>
+    viewedAgentKey({ activeConnection, activeProfile, allSessions: props.allSessions, focused, owner, tiles })
 
   const isHidden = (agent: SimplifiedAgent) => hidden.has(agentKey(agent))
 
@@ -741,7 +760,7 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
             ? 0
             : activePortalProjects(agentPortalProjectsFor(allProjects, agentOwner(agent)).projects).length
         }
-        selected={agentKey(agent) === activeAgentKey}
+        viewedAgentKeyOf={viewedAgentKeyOf}
       />
     )
   }

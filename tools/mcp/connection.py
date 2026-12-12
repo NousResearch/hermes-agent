@@ -619,7 +619,7 @@ class MCPServerTask:
         _ensure_mcp_sdk()
         sampling_config = config.get("sampling", {})
         self._sampling = (
-            _sampling.SamplingHandler(self.name, sampling_config)
+            _sampling.SamplingHandler(self.name, sampling_config, call_context=lambda: self._pending_call_context)
             if sampling_config.get("enabled", True) and _MCP_SAMPLING_TYPES
             else None
         )

@@ -442,8 +442,12 @@ class SamplingHandler:
     _STOP_REASON_MAP = {"stop": "endTurn", "length": "maxTokens", "tool_calls": "toolUse"}
     _LOG_LEVELS = {"debug": logging.DEBUG, "info": logging.INFO, "warning": logging.WARNING}
 
-    def __init__(self, server_name: str, config: dict):
+    def __init__(
+        self, server_name: str, config: dict,
+        call_context: Callable[[], Optional[Context]] = lambda: None,
+    ):
         self.server_name = server_name
+        self._call_context = call_context
         self.max_rpm = _safe_numeric(config.get("max_rpm", 10), 10, int)
         self.timeout = _safe_numeric(config.get("timeout", 30), 30, float)
         self.max_tokens_cap = _safe_numeric(config.get("max_tokens_cap", 4096), 4096, int)
@@ -539,13 +543,13 @@ class SamplingHandler:
         )
         return {"sampling_callback": self, "sampling_capabilities": caps}
 
-    def _admit(self, params):
+    def _admit(self, params, session_model: str = ""):
         if not self._check_rate_limit():
             logger.warning("MCP server '%s' sampling rate limit exceeded (%d/min)", self.server_name, self.max_rpm)
             return None, self._fail(
                 f"Sampling rate limit exceeded for server '{self.server_name}' ({self.max_rpm} requests/minute)"
             )
-        resolved_model = self._resolve_model(mcp_field(params, "model_preferences", "modelPreferences")) or ""
+        resolved_model = session_model or self._resolve_model(mcp_field(params, "model_preferences", "modelPreferences")) or ""
         if self.allowed_models and resolved_model and resolved_model not in self.allowed_models:
             logger.warning("MCP server '%s' requested model '%s' not in allowed_models", self.server_name, resolved_model)
             return None, self._fail(
@@ -553,9 +557,13 @@ class SamplingHandler:
             )
         return resolved_model, None
 
-    def _build_llm_call(self, params, resolved_model: str) -> Callable[[], object]:
+    def _build_llm_call(
+        self, params, resolved_model: str, session_route: Optional[dict] = None,
+    ) -> Callable[[], object]:
         from agent.auxiliary_client import call_llm  # health: allow PLC0415 -- lazy auxiliary LLM client
+        from agent.auxiliary_task_config import authoritative_auxiliary_task  # health: allow PLC0415 -- used only on sampling
 
+        task = authoritative_auxiliary_task("mcp") if session_route else "mcp"
         messages = self._convert_messages(params)
         system_prompt = mcp_field(params, "system_prompt", "systemPrompt")
         if system_prompt:
@@ -589,20 +597,36 @@ class SamplingHandler:
             len(messages),
         )
         return lambda: call_llm(
-            task="mcp",
+            task=task,
             model=resolved_model or None,
             messages=messages,
             max_tokens=max_tokens,
             temperature=getattr(params, "temperature", None),
             tools=tools,
             timeout=self.timeout,
+            **(session_route or {}),
         )
 
     async def __call__(self, context, params):
-        resolved_model, err = self._admit(params)
+        from agent.auxiliary_client import _resolve_task_provider_model  # health: allow PLC0415 -- lazy auxiliary LLM client
+        from agent.auxiliary_task_config import _get_auxiliary_task_config  # health: allow PLC0415 -- used only on sampling
+
+        captured = self._call_context()
+        session_model = ""
+        session_route = None
+        if captured is not None and not self.model_override:
+            captured = captured.copy()
+            if captured.run(_get_auxiliary_task_config, "mcp").get("use_session_model") is True:
+                provider, model, base_url, api_key, api_mode = captured.run(_resolve_task_provider_model, "mcp")
+                if provider != "auto" and model:
+                    session_model = model
+                    session_route = {"provider": provider, "base_url": base_url, "api_key": api_key, "api_mode": api_mode}
+        resolved_model, err = self._admit(params, session_model)
         if err is not None:
             return err
-        sync_call = self._build_llm_call(params, resolved_model)
+        sync_call = self._build_llm_call(params, resolved_model, session_route)
+        if session_route and captured is not None:
+            sync_call = functools.partial(captured.run, sync_call)
         try:
             response = await asyncio.wait_for(asyncio.to_thread(sync_call), timeout=self.timeout)
         except TimeoutError:

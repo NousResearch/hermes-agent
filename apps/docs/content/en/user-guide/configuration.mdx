@@ -1662,6 +1662,8 @@ Hermes uses "auxiliary" models for side tasks like image analysis, browser scree
 Earlier builds split aggregator users (OpenRouter, Nous Portal) onto a cheap provider-side default. That was surprising — users who paid for an aggregator subscription would see a different model handling their auxiliary traffic. `auto` now uses the main model for everyone, and per-task overrides in `config.yaml` still win (see [Full auxiliary config reference](#full-auxiliary-config-reference) below).
 :::
 
+Set `auxiliary.<task>.use_session_model: true` to use the active session's model and connection for that task. For example, `auxiliary.compression.use_session_model: true` uses the conversation's model for compaction. Task limits such as timeouts still apply. Calls without a session use Auto. For MCP sampling, an explicit server model takes precedence, and the selected model must satisfy the server's `allowed_models` setting.
+
 ### Configuring auxiliary models interactively
 
 Instead of hand-editing YAML, run `hermes model` and pick **"Configure auxiliary models"** from the menu. You'll get an interactive per-task picker:

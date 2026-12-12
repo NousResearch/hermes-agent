@@ -9,10 +9,16 @@ from __future__ import annotations
 
 import contextlib
 import logging
+import os
 from contextvars import ContextVar
 from typing import Any, Dict
 
+from agent.secret_scope import UnscopedSecretError, get_secret
+from hermes_cli.config_providers import _canonical_api_mode
+
 logger = logging.getLogger(__name__)
+
+SUPPORTS_AUXILIARY_SESSION_MODEL = True
 
 # A bypass session's (``--ignore-user-config``, safe mode) own saved ``auxiliary:`` section (code defaults
 # only), set by its ``policy_scope`` so its side tasks never read the profile. None (the default) reads
@@ -53,7 +59,42 @@ def _get_auxiliary_task_config(task: str, _seen: frozenset = frozenset()) -> dic
     config = _task_config(str(task), _seen)
     if getattr(task, "route_authoritative", False):
         return {key: value for key, value in config.items() if key not in _AUX_ROUTE_KEYS}
+    if config.get("use_session_model") is True:
+        return {key: value for key, value in config.items() if key not in _SESSION_MODEL_IGNORED_KEYS}
     return config
+
+
+def _scoped_key_env(name: str) -> str:
+    """Read a provider API key (or its paired base-URL) env var through the profile secret scope.
+
+    In agent turns the scope's verdict is authoritative (a scoped miss must not borrow another
+    profile's key); only the unscoped default-profile path (``UnscopedSecretError``) reads
+    ``os.environ`` -- any other scope failure propagates instead of borrowing the ambient env.
+    """
+    if not name:
+        return ""
+    try:
+        return (get_secret(name) or "").strip()
+    except UnscopedSecretError:
+        return (os.getenv(name) or "").strip()
+
+
+def _task_route_fields(
+    task_config: dict[str, Any],
+) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+    """Read the configured route, resolving a scoped key and canonical transport."""
+    cfg_provider = str(task_config.get("provider", "")).strip() or None
+    cfg_model = str(task_config.get("model", "")).strip() or None
+    cfg_base_url = str(task_config.get("base_url", "")).strip() or None
+    cfg_api_key = str(task_config.get("api_key", "")).strip() or None
+    if not cfg_api_key:  # key_env → env var when api_key is not set directly
+        cfg_key_env = str(task_config.get("key_env") or task_config.get("api_key_env") or "").strip()
+        if cfg_key_env:
+            cfg_api_key = _scoped_key_env(cfg_key_env) or None
+    # User-facing spellings (``responses``, ``anthropic``, …) canonicalize here so every
+    # branch downstream compares against the transport names only (#39750).
+    resolved_api_mode = _canonical_api_mode(str(task_config.get("api_mode") or "")).lower() or None
+    return cfg_provider, cfg_model, cfg_base_url, cfg_api_key, resolved_api_mode
 
 
 def _task_config(task: str, _seen: frozenset) -> dict[str, Any]:
@@ -112,8 +153,9 @@ def _holds_task_override(plugin_id: Any) -> bool:
 # The fields that together pick WHERE a call goes. They travel as one unit: a provider pinned on an
 # inheriting task must never pick up the base's base_url/api_key (that would send one vendor's key
 # to another's endpoint).
-_AUX_ROUTE_KEYS = frozenset({"provider", "model", "base_url", "api_key", "api_mode", "key_env",
+_AUX_ROUTE_KEYS = frozenset({"provider", "model", "base_url", "api_key", "api_mode", "key_env", "use_session_model",
                              "api_key_env", "reasoning_effort"})
+_SESSION_MODEL_IGNORED_KEYS = (_AUX_ROUTE_KEYS - {"use_session_model"}) | {"extra_body"}
 # What a plugin task inheriting a core block gets only with ``llm.allow_task_override``: the route,
 # plus the fields that can steer it (``extra_body`` carries provider routing and model lists,
 # ``fallback_chain`` names alternative routes). Non-route policy (timeout, ...) always inherits.
@@ -130,7 +172,7 @@ def _layer_over_inherited(inherited: dict[str, Any], user: dict[str, Any]) -> di
     block. Non-route keys (timeout, extra_body, ...) override per key; only ``""`` is dropped,
     never other falsy values (``reasoning_effort: false`` is an explicit choice)."""
     provider = str(user.get("provider") or "").strip().lower()
-    pinned = (provider not in ("", "auto") or bool(str(user.get("model") or "").strip())
+    pinned = (user.get("use_session_model") is True or provider not in ("", "auto") or bool(str(user.get("model") or "").strip())
               or bool(str(user.get("base_url") or "").strip()))
     merged = {k: v for k, v in inherited.items() if not (pinned and k in _AUX_ROUTE_KEYS)}
     for key, value in user.items():

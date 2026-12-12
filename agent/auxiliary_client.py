@@ -1043,23 +1043,6 @@ def _nous_min_key_ttl_seconds() -> int:
         return 1800
 
 
-def _scoped_key_env(name: str) -> str:
-    """Read a provider API key (or its paired base-URL) env var through the profile secret scope.
-
-    In agent turns the scope's verdict is authoritative (a scoped miss must not borrow another
-    profile's key); only the unscoped default-profile path (``UnscopedSecretError``) reads
-    ``os.environ`` -- any other scope failure propagates instead of borrowing the ambient env.
-    """
-    if not name:
-        return ""
-    from agent.secret_scope import UnscopedSecretError, get_secret
-
-    try:
-        return (get_secret(name) or "").strip()
-    except UnscopedSecretError:
-        return (os.getenv(name) or "").strip()
-
-
 def _attempt_stream_socket(stream: Any) -> Any:
     """The raw socket under an SDK event stream (``stream.response`` is the ``httpx.Response``;
     httpcore publishes its connection as the ``network_stream`` extension), or None."""
@@ -5244,7 +5227,7 @@ def resolve_provider_client(
 
 def get_text_auxiliary_client(task: str = "", *, main_runtime: Optional[dict[str, Any]] = None) -> tuple[Optional[OpenAI], Optional[str]]:
     """Return (client, default_model_slug) for text-only aux tasks; ``task`` selects auxiliary.<task> overrides."""
-    provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None)
+    provider, model, base_url, api_key, api_mode = _resolve_task_provider_model(task or None, main_runtime=main_runtime)
     return resolve_provider_client(
         provider, model=model, explicit_base_url=base_url, explicit_api_key=api_key,
         api_mode=api_mode, main_runtime=main_runtime,
@@ -5426,7 +5409,7 @@ def resolve_vision_provider_client(
     """
     runtime = _normalize_main_runtime(main_runtime)
     requested, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
-        "vision", provider, model, base_url, api_key
+        "vision", provider, model, base_url, api_key, main_runtime=runtime
     )
     # The raw name keeps a llama.cpp alias distinguishable from bare ``custom`` for the last resolve.
     raw_requested, requested = requested, _normalize_vision_provider(requested)
@@ -5903,7 +5886,7 @@ def _named_custom_provider_present(name: str) -> bool:
 
 def _resolve_task_provider_model(
     task: str | None = None, provider: str | None = None, model: str | None = None, base_url: Optional[str] = None,
-    api_key: Optional[str] = None,
+    api_key: Optional[str] = None, *, main_runtime: Optional[dict[str, Any]] = None,
 ) -> tuple[str, Optional[str], Optional[str], Optional[str], Optional[str]]:
     """Determine (provider, model, base_url, api_key, api_mode) for a call.
 
@@ -5914,17 +5897,13 @@ def _resolve_task_provider_model(
     cfg_provider = cfg_model = cfg_base_url = cfg_api_key = resolved_api_mode = None
     if task:
         task_config = _get_auxiliary_task_config(task)
-        cfg_provider = str(task_config.get("provider", "")).strip() or None
-        cfg_model = str(task_config.get("model", "")).strip() or None
-        cfg_base_url = str(task_config.get("base_url", "")).strip() or None
-        cfg_api_key = str(task_config.get("api_key", "")).strip() or None
-        if not cfg_api_key:  # key_env → env var when api_key is not set directly
-            cfg_key_env = str(task_config.get("key_env") or task_config.get("api_key_env") or "").strip()
-            if cfg_key_env:
-                cfg_api_key = _scoped_key_env(cfg_key_env) or None
-        # User-facing spellings (``responses``, ``anthropic``, …) canonicalize here so every
-        # branch downstream compares against the transport names only (#39750).
-        resolved_api_mode = _canonical_api_mode(str(task_config.get("api_mode") or "")).lower() or None
+        if (task_config.get("use_session_model") is True and provider in (None, "", "auto")
+                and (not model or model.lower() == "auto") and not base_url and not api_key):
+            runtime = _normalize_main_runtime(main_runtime)
+            if runtime.get("model") and runtime.get("provider") not in (None, "auto"):
+                session_provider, session_model, endpoint, key, mode = _main_route_target(runtime, None)
+                return session_provider, session_model, endpoint or None, key or None, mode or None
+        cfg_provider, cfg_model, cfg_base_url, cfg_api_key, resolved_api_mode = _task_route_fields(task_config)
     # 'auto' is a sentinel ("inherit / auto-detect"), not a model id — leaking it to the wire
     # yields a 200 with an error-text body that consumers accept as output. The explicit `model`
     # kwarg needs the same normalization: MoA slots forward preset `model:` fields through it.
@@ -5993,7 +5972,7 @@ _COMPRESSION_TIMEOUT_FLOOR_SECONDS = 300.0
 
 # Read-time resolution of auxiliary.<task> (plugin defaults, inherit_from) lives in its own module;
 # re-exported here because callers and tests reach it as agent.auxiliary_client._get_auxiliary_task_config.
-from agent.auxiliary_task_config import _get_auxiliary_task_config
+from agent.auxiliary_task_config import _get_auxiliary_task_config, _scoped_key_env, _task_route_fields
 
 
 class CompressionFastLane(NamedTuple):
@@ -7121,6 +7100,16 @@ def _resolve_call_client(
     explicit-provider fallback_chain / auto-chain rescue; RuntimeError when nothing is configured."""
     effective_provider = resolved_provider
     if task == "vision":
+        # Resolve vision from the original request so the session mode keeps its
+        # runtime transport and credentials instead of reinterpreting them as overrides.
+        if _get_auxiliary_task_config(task).get("use_session_model") is True:
+            effective_provider, client, final_model = resolve_vision_provider_client(
+                provider=provider, model=model, base_url=base_url, api_key=api_key,
+                async_mode=async_mode, main_runtime=main_runtime,
+            )
+            if client is not None:
+                selected_provider = effective_provider or resolved_provider
+                return _ResolvedAuxRoute(client, final_model, selected_provider, selected_provider)
         effective_provider, client, final_model = resolve_vision_provider_client(
             provider=resolved_provider if resolved_provider != "auto" else provider,
             model=resolved_model or model, base_url=resolved_base_url or base_url,
@@ -7198,7 +7187,7 @@ def _prepare_aux_request(
     Sync-only: compression fast lane, per-request ``extra_headers``, and ``base_info`` falling
     back to the resolved base_url when the client exposes none."""
     resolved_provider, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
-        task, provider, model, base_url, api_key)
+        task, provider, model, base_url, api_key, main_runtime=main_runtime)
     if api_mode:
         resolved_api_mode = api_mode
     effective_extra_body = _get_task_extra_body(task)

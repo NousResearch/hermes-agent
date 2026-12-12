@@ -23,7 +23,7 @@ from hermes_platform.resolver.app import AppDef, AppResolver
 from hermes_platform.resolver.availability import Availability, availability
 from hermes_platform.resolver.base import Effort
 from hermes_platform.resolver.core import CheckState
-from typing import Any, List, Optional
+from typing import Any, Callable, List, Optional
 from urllib.parse import urlparse
 from tools.mcp.models import _exc_str, _sanitize_error
 
@@ -202,7 +202,7 @@ def _tools_call_id(request):
     return rid if isinstance(rid, (int, str)) else None
 
 
-def _make_http_rejection_recorder(sink: dict):
+def _make_http_rejection_recorder(sink: dict, on_session_id: Optional[Callable[[], None]] = None):
     """httpx response hook for the owned Streamable HTTP client: remembers the last 4xx/5xx the server
     sent (status, method, URL, head of the body). mcp >= 2.0 folds a non-2xx whose body it cannot
     parse as a JSON-RPC error into the opaque ``-32603 Server returned an error response`` — the
@@ -220,6 +220,8 @@ def _make_http_rejection_recorder(sink: dict):
         if statuses is not None and (rid := _tools_call_id(response.request)) is not None:
             statuses[rid] = response.status_code
         if response.status_code < 400:
+            if on_session_id is not None and response.headers.get("mcp-session-id"):
+                on_session_id()
             return
         body = ""
         if response.headers.get("content-type", "").split(";")[0].strip().lower() != "text/event-stream":

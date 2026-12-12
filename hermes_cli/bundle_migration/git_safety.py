@@ -21,6 +21,8 @@ _SEMVER_RE = re.compile(
     r"(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$"
 )
 _GIT_TIMEOUT_S = 10.0
+# pyproject.toml's version in trees whose release identity lives in git tags, not the package metadata.
+_PLACEHOLDER_VERSIONS = frozenset({"0.0.0"})
 
 _DISPOSABLE_IGNORED_NAMES = frozenset(
     {
@@ -171,24 +173,73 @@ def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple
     return (proc.returncode, (proc.stdout or "").strip())
 
 
-def read_checkout_version(source_root: Path) -> str | None:
-    """Read the version declared by *source_root* from ``pyproject.toml`` or ``hermes_cli/__init__.py``."""
+def _concrete_version(value: object) -> str | None:
+    """*value* as a version string, or None for blanks and the ``0.0.0`` source placeholder."""
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if not value or value in _PLACEHOLDER_VERSIONS:
+        return None
+    return value
+
+
+def _release_tag_version_at_head(source_root: Path, *, git_cmd: str | None = None) -> str | None:
+    """Highest stable release tag pointing exactly at *source_root*'s HEAD, or None.
+
+    Source installs check out a release tag while ``pyproject.toml`` carries the ``0.0.0``
+    placeholder. Only a checkout with its own ``.git`` is asked, and ``--git-dir`` pins git to it
+    so a broken checkout never falls through to an enclosing repository. Local refs only: no
+    fetch, no describe walk. Without a usable git (an explicit *git_cmd*, else the pm-managed or
+    PATH git) the version is unknown.
+    """
+    git_entry = source_root / ".git"
+    if not git_entry.exists():
+        return None
+    if git_cmd is None:
+        from hermes_cli.boot_bootstrap import _git_binary
+
+        git_cmd = _git_binary()
+        if not git_cmd:
+            return None
+    from hermes_cli.update_channel import STABLE_TAG_RE
+
+    rc, out = _run_git(
+        source_root, f"--git-dir={git_entry}", "tag", "--points-at", "HEAD", "--list", "v[0-9]*", git_cmd=git_cmd
+    )
+    if rc != 0:
+        return None
+    versions = [
+        tuple(int(part) for part in tag[1:].split("."))
+        for tag in (line.strip() for line in out.splitlines())
+        if STABLE_TAG_RE.fullmatch(tag)
+    ]
+    versions = [v for v in versions if any(v)]  # a v0.0.0 tag is the placeholder too
+    return ".".join(map(str, max(versions))) if versions else None
+
+
+def read_checkout_version(source_root: Path, *, git_cmd: str | None = None) -> str | None:
+    """The version of the inspected checkout at *source_root*, or None when it cannot be proven.
+
+    A concrete version declared in ``pyproject.toml`` or ``hermes_cli/__init__.py`` (older trees)
+    wins. Current trees declare the ``0.0.0`` placeholder, which is never reported; their version
+    is the stable release tag at HEAD of the checkout's own repository.
+    """
     pyproject = source_root / "pyproject.toml"
     if pyproject.is_file():
         with suppress(OSError, ValueError):
             with pyproject.open("rb") as fh:
-                version = tomllib.load(fh).get("project", {}).get("version")
-            if isinstance(version, str) and version.strip():
-                return version.strip()
+                project = tomllib.load(fh).get("project", {})
+            version = _concrete_version(project.get("version") if isinstance(project, dict) else None)
+            if version:
+                return version
     init_file = source_root / "hermes_cli" / "__init__.py"
     if init_file.is_file():
-        try:
+        with suppress(OSError, UnicodeError):
             match = re.search(r"""__version__\s*=\s*['"]([^'"]+)['"]""", init_file.read_text(encoding="utf-8-sig"))
-            if match:
-                return match.group(1).strip()
-        except (OSError, UnicodeError):
-            return None
-    return None
+            version = _concrete_version(match.group(1)) if match else None
+            if version:
+                return version
+    return _release_tag_version_at_head(source_root, git_cmd=git_cmd)
 
 
 def _has_unpushed_commits(source_root: Path, *, git_cmd: str | None = None) -> tuple[bool, str | None]:
@@ -261,7 +312,7 @@ def inspect_git_state(
     default_redirected = _default_path_redirects_outside_home(default_candidate, hermes_home)
     is_symlinked = _is_link_or_junction(source_root) or (default_redirected and matches_default_target)
     default_managed = not is_symlinked and matches_default_target
-    version = read_checkout_version(source_root)
+    version = read_checkout_version(source_root, git_cmd=git_cmd)
 
     if not is_git_repo:
         return SourceGitState(

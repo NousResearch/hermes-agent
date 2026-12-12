@@ -198,6 +198,8 @@ export function pullServerAvatars(roster: RosterRow[]) {
 
     avatarFetchInflight.add(key)
 
+    const requestedAt = Date.now()
+
     const assetRequest = requestAssetOnActiveSource<ProfilesGetAssetResult>(bot, 'profiles.get_asset', {
       name: bot.name,
       asset: 'avatar'
@@ -208,6 +210,12 @@ export function pullServerAvatars(roster: RosterRow[]) {
         // A definitive answer — including "no asset" — is what closes this
         // row for the session; a transport failure must stay retryable.
         avatarValidated.add(key)
+
+        // A save that landed while this read was in flight is newer than its
+        // answer (the save pushes its own asset): never put the old photo back.
+        if ((botMetaWriteAt.get(key) || 0) >= requestedAt) {
+          return
+        }
 
         if (res?.found && res.data) {
           const current = $botMeta.get()

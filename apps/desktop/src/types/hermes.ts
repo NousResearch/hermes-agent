@@ -2,6 +2,7 @@ import type { ConnectionRequestPayload, FreeTierChallengePayload, ToolLabel } fr
 
 import type { ToolResultMetadata } from '@/lib/tool-result-metadata'
 import type { ApprovalKindFields } from '@/types/hermes-approval'
+import type { LocalHardwareGpu } from '@/types/local-models'
 
 export type StoredToolCallLabels = Record<string, ToolLabel[]>
 
@@ -1557,16 +1558,6 @@ export interface LocalModelsStatus {
   placement?: Record<string, LocalModelPlacement>
   models: { id: string; size_bytes: number; size_label: string }[]
   models_dir: string
-}
-
-export interface LocalHardwareGpu {
-  /** Driver index (nvidia-smi), not a compacted list position. */
-  index: number
-  name: string
-  util_percent: number | null
-  vram_used_bytes: number | null
-  vram_total_bytes: number | null
-  vram_free_bytes: number | null
 }
 
 export interface LocalHardware {

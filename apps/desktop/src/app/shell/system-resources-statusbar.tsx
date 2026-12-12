@@ -7,7 +7,8 @@ import { useI18n } from '@/i18n'
 import { Activity } from '@/lib/icons'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
-import type { LocalHardware, LocalHardwareGpu } from '@/types/hermes'
+import type { LocalHardware } from '@/types/hermes'
+import type { LocalHardwareGpu } from '@/types/local-models'
 
 // Live host-resource readout for the bottom bar: GPU utilization + VRAM +
 // RAM, fed by /api/local-models/hardware. Hidden by default (an item most
@@ -61,6 +62,178 @@ function gpuReadings(hardware: LocalHardware | null): LocalHardwareGpu[] {
       vram_free_bytes: null
     }
   ]
+}
+
+// All-or-nothing projection over the per-card readings: null when there are
+// no cards or any reading is missing, so an aggregate stays unknown instead
+// of silently becoming a partial sum.
+function allOrNothing(gpus: LocalHardwareGpu[], pick: (gpu: LocalHardwareGpu) => number | null): number[] | null {
+  if (!gpus.length || gpus.some(gpu => pick(gpu) == null)) {
+    return null
+  }
+
+  return gpus.map(gpu => pick(gpu) as number)
+}
+
+function meanOrNull(gpus: LocalHardwareGpu[], pick: (gpu: LocalHardwareGpu) => number | null): number | null {
+  const values = allOrNothing(gpus, pick)
+  return values ? Math.round(values.reduce((sum, value) => sum + value, 0) / values.length) : null
+}
+
+function sumOrNull(gpus: LocalHardwareGpu[], pick: (gpu: LocalHardwareGpu) => number | null): number | null {
+  const values = allOrNothing(gpus, pick)
+  return values ? values.reduce((sum, value) => sum + value, 0) : null
+}
+
+// Compact bar label: the numbers a local-inference user glances at.
+// One card keeps "GPU 34% · 18G/32G" byte-identically. Several cards show
+// the aggregate only — mean utilization plus the summed physical VRAM;
+// the per-card detail belongs in the popover, and the tooltip says the
+// VRAM total is physical memory, not pooled inference capacity.
+function compactBarLabel(input: {
+  loading: string
+  hardware: LocalHardware | null
+  multi: boolean
+  hasGpu: boolean
+  meanUtil: number | null
+  usedVram: number | null
+  totalVram: number | null
+  ramUsed: number | null
+}): string {
+  const { hardware } = input
+
+  if (!hardware) {
+    return input.loading
+  }
+
+  if (input.multi) {
+    return `Σ GPU ${input.meanUtil == null ? '—' : `${input.meanUtil}%`} · VRAM ${gib(input.usedVram)}/${gib(input.totalVram)} GiB`
+  }
+
+  if (input.hasGpu) {
+    return `GPU ${hardware.gpu_util_percent ?? 0}%${hardware.vram_used_bytes != null ? ` · ${gb(hardware.vram_used_bytes)}/${gb(hardware.vram_total_bytes)}` : ''}`
+  }
+
+  return `RAM ${gb(input.ramUsed)}/${gb(hardware.ram_total_bytes)}`
+}
+
+// Popover body, split out of the hook so its branch points stay under the
+// complexity cap: the per-GPU sections and the single-card rows render
+// through the same primitives as before, byte-identically.
+function SystemResourcesPanel({
+  aggregateTitle,
+  copy,
+  gpus,
+  hardware,
+  hasGpu,
+  meanUtil,
+  multi,
+  ramPercent,
+  ramUsed,
+  singleVramPercent,
+  totalVram,
+  usedVram
+}: {
+  aggregateTitle: string
+  copy: { gpuMemory: string; gpuUtilization: string; ram: string; title: string; unifiedNote: string }
+  gpus: LocalHardwareGpu[]
+  hardware: LocalHardware | null
+  hasGpu: boolean
+  meanUtil: number | null
+  multi: boolean
+  ramPercent: number | null
+  ramUsed: number | null
+  singleVramPercent: number | null
+  totalVram: number | null
+  usedVram: number | null
+}) {
+  return (
+    <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3 text-[0.75rem]" data-slot="system-resources-panel">
+      {/* min-w-0 everywhere a flex/grid child must shrink: grid items
+          default min-width:auto, so a long GPU name's nowrap min-content
+          props the track open past the menu box and overflow-x:hidden
+          shears off every right-aligned value. With the track clamped,
+          `truncate` can finally act. */}
+      <div className="flex min-w-0 items-baseline justify-between gap-2">
+        <p className="shrink-0 font-medium text-foreground">{copy.title}</p>
+
+        {!multi && hardware?.gpu_name && (
+          <span className="min-w-0 truncate text-[0.6875rem] text-muted-foreground">{hardware.gpu_name}</span>
+        )}
+      </div>
+
+      {multi ? (
+        <>
+          {/* Grouped, bordered per-GPU sections: the card name is the
+              section heading, and unknown readings show — instead of
+              masquerading as 0. */}
+          {gpus.map(gpu => (
+            <section
+              aria-label={`GPU ${gpu.index} · ${gpu.name}`}
+              className="grid min-w-0 gap-2 rounded-md border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary) p-2.5"
+              key={gpu.index}
+            >
+              <h3 className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]" title={gpu.name}>
+                GPU {gpu.index} · {gpu.name}
+              </h3>
+
+              <MultiMeterRow
+                label={copy.gpuUtilization}
+                percent={gpu.util_percent}
+                value={gpu.util_percent == null ? '—' : `${gpu.util_percent}%`}
+              />
+
+              <MultiMeterRow
+                label={copy.gpuMemory}
+                percent={vramPercent(gpu.vram_used_bytes, gpu.vram_total_bytes)}
+                value={`${gibLong(gpu.vram_used_bytes)} / ${gibLong(gpu.vram_total_bytes)}`}
+              />
+            </section>
+          ))}
+
+          {gpus.length > 1 && (
+            <section aria-label="GPU aggregate" className="grid min-w-0 gap-2" title={aggregateTitle}>
+              <h3 className="font-medium text-foreground">Σ All GPUs</h3>
+
+              <MultiMeterRow
+                label="Mean utilization"
+                percent={meanUtil}
+                value={meanUtil == null ? '—' : `${meanUtil}%`}
+              />
+
+              <MultiMeterRow
+                label="Total VRAM"
+                percent={null}
+                value={`${gibLong(usedVram)} / ${gibLong(totalVram)}`}
+              />
+            </section>
+          )}
+        </>
+      ) : hasGpu && (
+        <>
+          <MeterRow
+            label={copy.gpuUtilization}
+            percent={hardware?.gpu_util_percent ?? null}
+            value={`${hardware?.gpu_util_percent ?? 0}%`}
+          />
+
+          <MeterRow
+            label={copy.gpuMemory}
+            percent={singleVramPercent}
+            value={`${gbLong(hardware?.vram_used_bytes)} / ${gbLong(hardware?.vram_total_bytes)}`}
+          />
+        </>
+      )}
+
+      <MeterRow
+        label={copy.ram}
+        percent={ramPercent}
+        value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
+      />
+
+      {hardware?.uma && <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>}
+    </div>
+  )
 }
 
 function MeterRow({ label, percent, value }: { label: string; percent: number | null; value: string }) {
@@ -196,40 +369,23 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
 
   // Aggregates across the physical cards; a missing reading keeps the
   // aggregate unknown rather than silently becoming zero or a partial sum.
-  const meanUtil =
-    gpus.length && gpus.every(gpu => gpu.util_percent != null)
-      ? Math.round(gpus.reduce((sum, gpu) => sum + gpu.util_percent!, 0) / gpus.length)
-      : null
-
-  const usedVram =
-    gpus.length && gpus.every(gpu => gpu.vram_used_bytes != null)
-      ? gpus.reduce((sum, gpu) => sum + gpu.vram_used_bytes!, 0)
-      : null
-
-  const totalVram =
-    gpus.length && gpus.every(gpu => gpu.vram_total_bytes != null)
-      ? gpus.reduce((sum, gpu) => sum + gpu.vram_total_bytes!, 0)
-      : null
+  const meanUtil = meanOrNull(gpus, gpu => gpu.util_percent)
+  const usedVram = sumOrNull(gpus, gpu => gpu.vram_used_bytes)
+  const totalVram = sumOrNull(gpus, gpu => gpu.vram_total_bytes)
 
   const aggregateTitle =
     'GPU utilization: arithmetic mean across all GPUs. VRAM: sum of physical used/total memory, not pooled inference capacity. Missing readings are shown as —.'
 
-  // Compact bar label: the numbers a local-inference user glances at.
-  // One card keeps "GPU 34% · 18G/32G" byte-identically. Several cards show
-  // the aggregate only — mean utilization plus the summed physical VRAM;
-  // the per-card detail belongs in the popover, and the tooltip says the
-  // VRAM total is physical memory, not pooled inference capacity.
-  const label = !hardware
-    ? copy.loading
-    : multi
-      ? `Σ GPU ${meanUtil == null ? '—' : `${meanUtil}%`} · VRAM ${gib(usedVram)}/${gib(totalVram)} GiB`
-      : hasGpu
-        ? `GPU ${hardware.gpu_util_percent ?? 0}%${
-            hardware.vram_used_bytes != null
-              ? ` · ${gb(hardware.vram_used_bytes)}/${gb(hardware.vram_total_bytes)}`
-              : ''
-          }`
-        : `RAM ${gb(ramUsed)}/${gb(hardware.ram_total_bytes)}`
+  const label = compactBarLabel({
+    loading: copy.loading,
+    hardware,
+    multi,
+    hasGpu,
+    meanUtil,
+    usedVram,
+    totalVram,
+    ramUsed
+  })
 
   return {
     detail: undefined,
@@ -241,91 +397,20 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
     menuAlign: 'end',
     menuClassName: multi ? 'w-80 p-0' : 'w-64 p-0',
     menuContent: (
-      <div className="grid grid-cols-[minmax(0,1fr)] gap-3 p-3 text-[0.75rem]" data-slot="system-resources-panel">
-        {/* min-w-0 everywhere a flex/grid child must shrink: grid items
-            default min-width:auto, so a long GPU name's nowrap min-content
-            props the track open past the menu box and overflow-x:hidden
-            shears off every right-aligned value. With the track clamped,
-            `truncate` can finally act. */}
-        <div className="flex min-w-0 items-baseline justify-between gap-2">
-          <p className="shrink-0 font-medium text-foreground">{copy.title}</p>
-
-          {!multi && hardware?.gpu_name && (
-            <span className="min-w-0 truncate text-[0.6875rem] text-muted-foreground">{hardware.gpu_name}</span>
-          )}
-        </div>
-
-        {multi ? (
-          <>
-            {/* Grouped, bordered per-GPU sections: the card name is the
-                section heading, and unknown readings show — instead of
-                masquerading as 0. */}
-            {gpus.map(gpu => (
-              <section
-                aria-label={`GPU ${gpu.index} · ${gpu.name}`}
-                className="grid min-w-0 gap-2 rounded-md border border-(--ui-stroke-tertiary) bg-(--ui-bg-tertiary) p-2.5"
-                key={gpu.index}
-              >
-                <h3 className="min-w-0 font-medium text-foreground [overflow-wrap:anywhere]" title={gpu.name}>
-                  GPU {gpu.index} · {gpu.name}
-                </h3>
-
-                <MultiMeterRow
-                  label={copy.gpuUtilization}
-                  percent={gpu.util_percent}
-                  value={gpu.util_percent == null ? '—' : `${gpu.util_percent}%`}
-                />
-
-                <MultiMeterRow
-                  label={copy.gpuMemory}
-                  percent={vramPercent(gpu.vram_used_bytes, gpu.vram_total_bytes)}
-                  value={`${gibLong(gpu.vram_used_bytes)} / ${gibLong(gpu.vram_total_bytes)}`}
-                />
-              </section>
-            ))}
-
-            {gpus.length > 1 && (
-              <section aria-label="GPU aggregate" className="grid min-w-0 gap-2" title={aggregateTitle}>
-                <h3 className="font-medium text-foreground">Σ All GPUs</h3>
-
-                <MultiMeterRow
-                  label="Mean utilization"
-                  percent={meanUtil}
-                  value={meanUtil == null ? '—' : `${meanUtil}%`}
-                />
-
-                <MultiMeterRow
-                  label="Total VRAM"
-                  percent={null}
-                  value={`${gibLong(usedVram)} / ${gibLong(totalVram)}`}
-                />
-              </section>
-            )}
-          </>
-        ) : hasGpu && (
-              <>
-                <MeterRow
-                  label={copy.gpuUtilization}
-                  percent={hardware?.gpu_util_percent ?? null}
-                  value={`${hardware?.gpu_util_percent ?? 0}%`}
-                />
-
-                <MeterRow
-                  label={copy.gpuMemory}
-                  percent={singleVramPercent}
-                  value={`${gbLong(hardware?.vram_used_bytes)} / ${gbLong(hardware?.vram_total_bytes)}`}
-                />
-              </>
-            )}
-
-        <MeterRow
-          label={copy.ram}
-          percent={ramPercent}
-          value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
-        />
-
-        {hardware?.uma && <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>}
-      </div>
+      <SystemResourcesPanel
+        aggregateTitle={aggregateTitle}
+        copy={copy}
+        gpus={gpus}
+        hardware={hardware}
+        hasGpu={hasGpu}
+        meanUtil={meanUtil}
+        multi={multi}
+        ramPercent={ramPercent}
+        ramUsed={ramUsed}
+        singleVramPercent={singleVramPercent}
+        totalVram={totalVram}
+        usedVram={usedVram}
+      />
     ),
     toggleLabel: enabled ? copy.toggle : undefined,
     variant: 'menu'

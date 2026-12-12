@@ -2693,6 +2693,7 @@ class _StreamingCall(StreamingWaitMonitor):
         with self.stream_attempt_lock:
             self.stream_attempt_state["current"] += 1
             attempt_id = int(self.stream_attempt_state["current"])
+        self.last_chunk_time["t"] = time.time()
         # Attempt-local: a dead attempt's prompt progress must not mask the next load notice, and
         # its tool name (died before any text) must not label a later partial stub or retry.
         self.provider_tool_in_flight["yes"], self.prompt_progress["progress"] = False, None
@@ -3651,9 +3652,10 @@ class _StreamingCall(StreamingWaitMonitor):
                 try:
                     self.result["response"] = _with_stream_emitters(
                         self.agent, lambda: self._call_wire(stream_attempt_id))
+                    self._release_stream_attempt(stream_attempt_id)
                     return  # success
                 except Exception as e:
-                    self._released_attempt = stream_attempt_id  # unwound: kills during the backoff are not wedge kills
+                    self._release_stream_attempt(stream_attempt_id)  # unwound: kills during backoff/teardown are not stale kills
                     self._close_managed_stream()
                     if not self._handle_stream_error(e, _stream_attempt, _max_stream_retries):
                         return
@@ -3706,13 +3708,11 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.debug("Stale stream socket shutdown failed", exc_info=True)
 
     def _uncounted_stale_attempt(self) -> int:
-        """The started attempt the circuit breaker (see ``_stale_streak()``) has not counted
-        yet, else 0. Like the non-streaming and inline watchdogs, each attempt counts once:
-        the stale timer re-fires every window while the worker has not dispatched yet or is
-        still unwinding a kill, and none of those re-kills is another unresponsive attempt."""
+        """The live started attempt the circuit breaker (``_stale_streak()``) has not counted yet,
+        else 0. Each attempt counts once, and an attempt that already unwound is never counted."""
         with self.stream_attempt_lock:
             attempt = int(self.stream_attempt_state["current"])
-        return 0 if attempt in self._stale_counted_attempts else attempt
+        return 0 if (self._stale_kill_suppressed() or attempt in self._stale_counted_attempts) else attempt
 
     def _count_stale_attempt(self) -> None:
         attempt = self._uncounted_stale_attempt()
@@ -3722,10 +3722,12 @@ class _StreamingCall(StreamingWaitMonitor):
 
     def _kill_stale_stream(self, elapsed: float) -> None:
         """SSE pings but no chunks: cancel the attempt and abort the request-local
-        client so the retry loop opens a fresh one. The shared client is never
-        closed from this (stranger) thread — earlier stale-killed workers may
-        still be unwinding SSL BIOs (FD-recycle corruption); the OpenAI primary
-        is replaced lazily."""
+        client so the retry loop opens a fresh one. Shared clients are never closed
+        from this stranger thread (SSL BIO FD-recycle hazard); OpenAI primary resets lazily."""
+        if self._stale_kill_suppressed():
+            return
+        # Count BEFORE close_once/shutdown wakes the worker to unwind and mark _released_attempt.
+        self._count_stale_attempt()
         _est_ctx = estimate_request_context_tokens(self.api_kwargs)
         logger.warning(
             "Stream stale for %.0fs (threshold %.0fs) — no chunks received. model=%s context=~%s tokens. Killing connection.",
@@ -3735,14 +3737,12 @@ class _StreamingCall(StreamingWaitMonitor):
             f"⚠️ No response from provider for {int(elapsed)}s (model: {self.api_kwargs.get('model', 'unknown')}, "
             f"context: ~{_est_ctx:,} tokens). Reconnecting...")
         # Captured BEFORE the cancel/abort: the pool sweep can miss a checked-out
-        # connection, so shut down the killed attempt's own socket too — still
-        # shutdown-only, never close (see the helper).
+        # connection, so shut down the killed attempt's own socket too (#30858).
         _killed_response = self._attempt_stream_response
         with contextlib.suppress(Exception):
             self._cancel_current_stream_attempt("stale_stream_kill")
             self.clients.close_once("stale_stream_kill")
         self._shutdown_stale_attempt_socket(_killed_response)
-        self._count_stale_attempt()
         self._rearm_or_abandon_after_kill(elapsed)
 
     def _abort_for_interrupt(self, stale_elapsed: float) -> None:

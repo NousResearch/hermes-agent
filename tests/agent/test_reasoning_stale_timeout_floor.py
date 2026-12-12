@@ -179,3 +179,71 @@ def test_explicit_provider_stale_timeout_wins_over_context_tier_and_reasoning_fl
 
     _write_config(tmp_path, "")
     assert _derive_stream_stale_timeout(agent, api_kwargs) == 600.0
+
+
+def test_gemini_reasoning_models_get_stale_floor_and_disconnect_timeout_classification(monkeypatch, tmp_path):
+    """Gemini 2.5 Pro and Gemini 3/4 thinking models buffer tool-call JSON on streamGenerateContent,
+    so they need reasoning stale-timeout floors on stream + non-stream paths and must classify
+    mid-stream gateway disconnects on large sessions as transport timeouts rather than overflow."""
+    import httpx
+    import openai
+
+    import run_agent
+    from agent.chat_completion_helpers import _cloud_stale_timeout
+    from agent.error_classifier import FailoverReason, classify_api_error
+    from agent.reasoning_timeouts import get_reasoning_stale_timeout_floor as floor
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("HERMES_API_CALL_STALE_TIMEOUT", raising=False)
+    _write_config(tmp_path, "")
+    monkeypatch.setattr(run_agent, "get_provider_stale_timeout", lambda *a, **k: None)
+
+    for pro_slug in (
+        "gemini-2.5-pro",
+        "google/gemini-2.5-pro-preview-06-05",
+        "google/gemini-3-pro-preview",
+        "google/gemini-3.1-pro-preview",
+        "gemini-3.1-pro:nitro",
+        "google/gemini-4-carbon",
+    ):
+        assert floor(pro_slug) == 600.0, pro_slug
+        assert _cloud_stale_timeout(180.0, {"model": pro_slug, "messages": []}) == 600.0, pro_slug
+
+    for flash_3_slug in (
+        "gemini-3-flash",
+        "google/gemini-3-flash-preview",
+        "google/gemini-3.8-flash",
+        "google/gemini-3.1-flash-lite-preview",
+    ):
+        assert floor(flash_3_slug) == 300.0, flash_3_slug
+        assert _cloud_stale_timeout(180.0, {"model": flash_3_slug, "messages": []}) == 300.0, flash_3_slug
+
+    agent = _make_agent(tmp_path, provider="openrouter", base_url="https://openrouter.ai/api/v1", model="google/gemini-3.1-pro-preview")
+    assert agent._resolved_api_call_stale_timeout_base() == (600.0, False)
+
+    for non_reasoning in ("gemini-2.0-flash", "google/gemini-2.0-flash-001", "gemini-1.5-pro", "google/gemma-3-27b-it", "vendor/my-gemini-3-pro", "gemini-30-flash"):
+        assert floor(non_reasoning) is None, non_reasoning
+
+    disconnect = openai.APIError("Network connection lost.", request=httpx.Request("POST", "https://openrouter.ai/api/v1/chat/completions"), body=None)
+    for thinking_model in ("google/gemini-2.5-pro", "google/gemini-3.1-pro-preview", "google/gemini-3-flash-preview"):
+        verdict = classify_api_error(
+            disconnect,
+            provider="openrouter",
+            model=thinking_model,
+            approx_tokens=180_000,
+            context_length=200_000,
+            num_messages=250,
+        )
+        assert verdict.reason == FailoverReason.timeout, thinking_model
+        assert verdict.should_compress is False, thinking_model
+
+    control_verdict = classify_api_error(
+        disconnect,
+        provider="openrouter",
+        model="google/gemini-2.0-flash-001",
+        approx_tokens=180_000,
+        context_length=200_000,
+        num_messages=250,
+    )
+    assert control_verdict.reason == FailoverReason.context_overflow
+    assert control_verdict.should_compress is True

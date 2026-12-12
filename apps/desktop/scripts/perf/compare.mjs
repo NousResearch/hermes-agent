@@ -1,11 +1,10 @@
-// Same-VM base-vs-head comparator and hot-path detector for Desktop perf runs.
+// Same-VM base-vs-head comparator for Desktop perf runs (.github/workflows/desktop-perf.yml).
 //
 // Compare two `scripts/perf/run.mjs --json` reports captured on the same runner:
 //   node scripts/perf/compare.mjs <base.json> <head.json> [--markdown] [--fail-on-regression]
 //
-// Detect whether a newline-delimited list of changed repo paths (stdin) hits hot
-// Desktop rendering/CSS/state paths:
-//   git diff --name-only origin/main...HEAD | node scripts/perf/compare.mjs --detect-hot
+// Exit 2 when the reports share no comparable scenario, 1 on a regression with
+// --fail-on-regression, else 0.
 
 import { readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -23,33 +22,6 @@ const COUNT_METRICS = new Set([
 ])
 
 const EVENT_SPIKE_METRICS = new Set(['keystroke_slow_16', 'longtasks_n', 'slow_frames_33'])
-
-const HOT_PERF_PATTERNS = [
-  /^apps\/desktop\/src\/.+\.css$/,
-  /^apps\/desktop\/src\/components\/assistant-ui\//,
-  /^apps\/desktop\/src\/components\/pane-shell\//,
-  /^apps\/desktop\/src\/app\/chat\/composer\//,
-  /^apps\/desktop\/src\/app\/chat\/sidebar\//,
-  /^apps\/desktop\/src\/store\//
-]
-
-const TEST_FILE_RE = /\.(?:test|spec)\.[cm]?[jt]sx?$/
-
-export function isHotPerfPath(filePath) {
-  const normalized = String(filePath || '')
-    .trim()
-    .replace(/\\/g, '/')
-
-  if (!normalized || TEST_FILE_RE.test(normalized)) {
-    return false
-  }
-
-  return HOT_PERF_PATTERNS.some(rx => rx.test(normalized))
-}
-
-export function matchHotPerfPaths(files) {
-  return files.map(f => String(f || '').trim()).filter(isHotPerfPath)
-}
 
 function classifyMetricDelta(metric, base, head) {
   const delta = Math.round((head - base) * 10) / 10
@@ -139,7 +111,6 @@ export function renderMarkdownReport(comparison, options = {}) {
   const baseLabel = options.baseLabel ?? 'base'
   const headLabel = options.headLabel ?? 'head'
   const runUrl = options.runUrl ?? ''
-  const marker = '<!-- desktop-perf-report -->'
   const emptyComparison = comparison.scenarios.length === 0
   const headline = emptyComparison
     ? '### ⚠️ Desktop Perf Check — No Matching Scenarios'
@@ -148,10 +119,9 @@ export function renderMarkdownReport(comparison, options = {}) {
       : '### ✅ Desktop Perf Check — No Regressions'
 
   const lines = [
-    marker,
     headline,
     '',
-    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, median of runs). Advisory only — does not block merge.`
+    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, median of runs). Advisory only — never blocks a release.`
   ]
 
   if (emptyComparison) {
@@ -189,7 +159,6 @@ export function parseCliArgs(argv) {
     args: argv,
     options: {
       'base-label': { type: 'string' },
-      'detect-hot': { default: false, type: 'boolean' },
       'fail-on-regression': { default: false, type: 'boolean' },
       'head-label': { type: 'string' },
       markdown: { default: false, type: 'boolean' },
@@ -203,13 +172,6 @@ export function parseCliArgs(argv) {
 
 function runCli() {
   const { flags, positional } = parseCliArgs(process.argv.slice(2))
-
-  if (flags['detect-hot']) {
-    const stdin = readFileSync(0, 'utf8')
-    const matched = matchHotPerfPaths(stdin.split(/\r?\n/))
-    console.log(JSON.stringify({ hot: matched.length > 0, matched }))
-    return
-  }
 
   const [basePath, headPath] = positional
 

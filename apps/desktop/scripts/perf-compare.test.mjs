@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { compareRuns, isHotPerfPath, matchHotPerfPaths, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
+import { compareRuns, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
 
 describe('desktop perf same-VM comparator', () => {
   it('flags the #165125 multitab regression (13.3ms / 1 slow -> 39.9ms / 133 slow)', () => {
@@ -29,7 +29,6 @@ describe('desktop perf same-VM comparator', () => {
     expect(comparison.scenarios[0].rows.find(r => r.metric === 'slow_frames_33')?.status).toBe('REGRESSED')
 
     const md = renderMarkdownReport(comparison, { baseLabel: 'abb24703', headLabel: '7847a8e6' })
-    expect(md).toContain('<!-- desktop-perf-report -->')
     expect(md).toContain('Regression Detected')
     expect(md).toContain('`multitab`')
   })
@@ -91,26 +90,6 @@ describe('desktop perf same-VM comparator', () => {
     expect(comparison.scenarios[0].rows.find(r => r.metric === 'sidebar_renders')?.status).toBe('REGRESSED')
     expect(comparison.scenarios[0].rows.find(r => r.metric === 'wasted_renders')?.status).toBe('REGRESSED')
     expect(comparison.scenarios[0].rows.find(r => r.metric === 'total_renders')?.status).toBe('ok')
-  })
-
-  it('detects hot desktop rendering/CSS/state paths and ignores tests and non-desktop files', () => {
-    const changed = [
-      'apps/desktop/src/app/redesign/portal-shell.css',
-      'apps/desktop/src/components/assistant-ui/thread/list.tsx',
-      'apps/desktop/src/components/assistant-ui/thread/list.test.tsx',
-      'apps/desktop/src/store/session.ts',
-      'apps/desktop/src/store/session.test.ts',
-      'gateway/run.py',
-      'website/docs/README.md'
-    ]
-
-    expect(matchHotPerfPaths(changed)).toEqual([
-      'apps/desktop/src/app/redesign/portal-shell.css',
-      'apps/desktop/src/components/assistant-ui/thread/list.tsx',
-      'apps/desktop/src/store/session.ts'
-    ])
-    expect(isHotPerfPath('apps/desktop/src/app/settings/settings-home.tsx')).toBe(false)
-    expect(isHotPerfPath('apps/desktop/src/app/settings/global-overviews.css')).toBe(true)
   })
 
   it('handles boolean flags placed before positional paths without consuming them', () => {

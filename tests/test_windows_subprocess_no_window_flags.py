@@ -620,8 +620,8 @@ def test_cached_nvidia_gpu_query_lists_every_card(monkeypatch):
     def fake_run(cmd, **kwargs):
         return _Completed(
             stdout=(
-                "32768, 20000, NVIDIA GeForce RTX 5090, 0x2F0410DE, 12000, 34\n"
-                "24576, 16000, NVIDIA GeForce RTX 4090, 0x268410DE, 8000, 12\n"
+                "8192, 5192, NVIDIA GeForce RTX 4060 Ti, 0x250410DE, 3000, 34\n"
+                "12288, 5288, NVIDIA GeForce RTX 3060, 0x248410DE, 7000, 12\n"
             ),
             returncode=0,
         )
@@ -632,14 +632,14 @@ def test_cached_nvidia_gpu_query_lists_every_card(monkeypatch):
     monkeypatch.setattr(hardware.subprocess, "run", fake_run)
 
     facts = local_models._nvidia_smi_facts()
-    assert facts["gpu_name"] == "NVIDIA GeForce RTX 5090"  # primary row identity
+    assert facts["gpu_name"] == "NVIDIA GeForce RTX 4060 Ti"  # primary row identity
     assert facts["gpu_util_percent"] == 34
-    assert facts["vram_used_bytes"] == 12000 << 20  # primary row: flat fields unchanged
+    assert facts["vram_used_bytes"] == 3000 << 20  # primary row: flat fields unchanged
     assert facts["gpus"] == [
-        dict(name="NVIDIA GeForce RTX 5090", util_percent=34,
-             vram_total_bytes=32768 << 20, vram_used_bytes=12000 << 20),
-        dict(name="NVIDIA GeForce RTX 4090", util_percent=12,
-             vram_total_bytes=24576 << 20, vram_used_bytes=8000 << 20),
+        dict(name="NVIDIA GeForce RTX 4060 Ti", util_percent=34,
+             vram_total_bytes=8192 << 20, vram_used_bytes=3000 << 20),
+        dict(name="NVIDIA GeForce RTX 3060", util_percent=12,
+             vram_total_bytes=12288 << 20, vram_used_bytes=7000 << 20),
     ]
 
 

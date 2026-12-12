@@ -175,8 +175,8 @@ class OptionalSkillSource(SkillSource):
         if tree is None:
             return None
         files: dict[str, str | bytes] = {}
-        for rel_file, item_path, regular in _tree_members(tree[1], f"{self.OPTIONAL_SKILLS_PREFIX}/{rel}/"):
-            if not regular or _skip_bundle_file(rel_file):
+        for rel_file, item_path, regular, is_dir in _tree_members(tree[1], f"{self.OPTIONAL_SKILLS_PREFIX}/{rel}/"):
+            if not regular or is_dir or _skip_bundle_file(rel_file):
                 continue
             content = github._fetch_file_bytes(self.OFFICIAL_REPO, item_path)
             if content is None:

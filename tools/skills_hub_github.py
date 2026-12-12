@@ -192,13 +192,18 @@ def _skip_bundle_file(rel_path: str) -> bool:
 
 
 def _tree_members(entries: list[dict], prefix: str):
-    """``(rel_path, item_path, is_regular_blob)`` for every git-tree entry under ``prefix``. Symlinks
-    (mode 120000) and non-blobs report ``is_regular_blob=False`` so callers can reject a SKILL.md-linked
-    symlink instead of silently following it."""
+    """``(rel_path, item_path, is_regular_blob, is_dir)`` for every git-tree entry under ``prefix``.
+    Symlinks (mode 120000) report ``is_regular_blob=False`` so callers can reject a SKILL.md-linked
+    symlink instead of silently following it; plain ``tree`` entries report ``is_dir=True`` — a
+    directory is not an escape attempt, and a referenced directory (e.g. ``references/api/`` in a
+    grep-instruction example) is satisfied by the blobs fetched under it."""
     for item in entries:
         item_path = item.get("path", "")
         if item_path.startswith(prefix):
-            yield item_path[len(prefix):], item_path, item.get("type") == "blob" and item.get("mode") != "120000"
+            item_type = item.get("type")
+            yield (item_path[len(prefix):], item_path,
+                   item_type == "blob" and item.get("mode") != "120000",
+                   item_type == "tree")
 
 
 class GitHubSource(SkillSource):
@@ -348,8 +353,12 @@ class GitHubSource(SkillSource):
         An empty ``skill_path`` is the repo-root skill layout, so the whole repo root is its directory."""
         prefix = f"{skill_path}/" if skill_path else ""
         symlinked: set = set()
+        directories: set = set()
         complete = True
-        for rel_path, item_path, regular in _tree_members(entries, prefix):
+        for rel_path, item_path, regular, is_dir in _tree_members(entries, prefix):
+            if is_dir:
+                directories.add(rel_path)
+                continue
             if not regular:
                 symlinked.add(rel_path)
                 continue
@@ -367,10 +376,13 @@ class GitHubSource(SkillSource):
             # rather than aborting the whole install (#66760/#90081): the skill body still works, and the
             # gap is visible in the log. A referenced path that IS in the tree but as a symlink (or any
             # non-regular entry) stays a hard rejection — that shape is an escape attempt, not a forgotten
-            # file.
+            # file. A referenced *directory* (a grep-instruction example like ``references/api/``) is not
+            # an escape attempt: it is satisfied by the blobs fetched under it, or empty and harmless.
             if rel_path in symlinked:
                 logger.warning("Rejected non-regular referenced file in skill bundle: %s%s", prefix, rel_path)
                 return None
+            if rel_path in directories or any(f.startswith(rel_path + "/") for f in files):
+                continue
             if rel_path not in files:
                 logger.warning(
                     "Referenced skill support file is missing; continuing without it: %s%s", prefix, rel_path)

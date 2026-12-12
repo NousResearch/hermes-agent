@@ -7,8 +7,6 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Callable, Optional
 
-import httpx
-
 from agent.anthropic_credentials import _is_oauth_token
 from agent.allowance.anthropic import resolve_anthropic_usage_token as resolve_anthropic_token
 from agent.retry_utils import parse_retry_after_seconds
@@ -21,6 +19,20 @@ if TYPE_CHECKING:
     from typing import TypeGuard
 
 logger = logging.getLogger(__name__)
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~50ms) off gateway startup
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def _utc_now() -> datetime:
@@ -57,6 +69,7 @@ def _as_rate_limited(exc: BaseException) -> Optional[AccountUsageRateLimited]:
     usage endpoint's HTTP 429 (built-in fetchers and plugin hooks alike raise ``httpx`` errors)."""
     if isinstance(exc, AccountUsageRateLimited):
         return exc
+    httpx = _httpx()
     if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
         retry_after = parse_retry_after_seconds(exc.response.headers)
         return AccountUsageRateLimited(DEFAULT_RATE_LIMIT_S if retry_after is None else retry_after)
@@ -429,7 +442,7 @@ def _codex_headers(token: str, account_id: Optional[str]) -> dict[str, str]:
 
 
 def _get_json(url: str, headers: dict[str, str], *, timeout: float) -> dict:
-    with httpx.Client(timeout=timeout) as client:
+    with _httpx().Client(timeout=timeout) as client:
         response = client.get(url, headers=headers)
         response.raise_for_status()
     return response.json() or {}
@@ -507,6 +520,7 @@ def _fetch_codex_account_usage_impl(
         token, resolved_base_url, account_id = _resolve_codex_usage_credentials(base_url, api_key)
     except NoCodexUsageCredential:
         return None  # not signed in: the same None as every fetcher with no credential, and not logged
+    httpx = _httpx()
     try:
         if attempt is not None:
             attempt.bind("openai-codex", token, resolved_base_url)
@@ -636,6 +650,7 @@ def redeem_codex_reset_credit(
     except Exception:
         return _unavailable("No Codex credentials available. Run `hermes auth` to sign in with your ChatGPT account.")
     redeem_request_id = str(uuid.uuid4())
+    httpx = _httpx()
     try:
         for attempt in range(2):
             usage_url, _credits_url, consume_url = _codex_backend_urls(resolved_base_url)
@@ -755,6 +770,7 @@ def _fetch_anthropic_account_usage(
         return _snapshot("anthropic", "oauth_usage_api", [], [],
                          unavailable_reason="Anthropic account limits are only available for OAuth-backed Claude accounts.")
     attempt = attempt or _UsageAttempt()
+    httpx = _httpx()
     try:
         payload = attempt.anthropic_payload(token)
     except httpx.HTTPStatusError as exc:
@@ -796,6 +812,7 @@ def _fetch_openrouter_account_usage(base_url: Optional[str], api_key: Optional[s
     if attempt is not None:
         attempt.bind("openrouter", token, normalized)
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
+    httpx = _httpx()
     with httpx.Client(timeout=10.0) as client:
         def _data(path: str) -> dict:
             resp = client.get(f"{normalized}/{path}", headers=headers)
@@ -881,6 +898,7 @@ def describe_fetch_error(exc: BaseException) -> str:
     contributes only its class name: its message is free text a transport or plugin chose, and an
     opaque credential in it is something no redaction pattern can recognize."""
     name = type(exc).__name__
+    httpx = _httpx()
     if isinstance(exc, httpx.HTTPStatusError):
         # The standard phrase, not the server's status line: a remote party controls that text.
         code = exc.response.status_code

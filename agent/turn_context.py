@@ -1434,9 +1434,10 @@ def build_turn_context(
     active_system_prompt = compaction.active_system_prompt
     conversation_history = compaction.conversation_history
     current_turn_user_idx = compaction.current_turn_user_idx
-    # Every turn, not only on a prompt restore: a long-lived agent (CLI, TUI, Desktop) keeps its
-    # prompt in memory for the whole conversation and would never re-check its skills index.
-    stage_skills_index_note(agent, active_system_prompt, messages)
+    # Check every allowed turn, even on a warm prompt. Staging marks the change as announced,
+    # but a vetoed turn never delivers its notes to the model.
+    if not plugin_block_message:
+        stage_skills_index_note(agent, active_system_prompt, messages)
     from agent.voice_turn_route import voice_turn_note
     spoken_reply_note = voice_turn_note(agent)
     plugin_user_context = _merge_gateway_notes(

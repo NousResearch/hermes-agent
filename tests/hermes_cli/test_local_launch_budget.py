@@ -358,6 +358,40 @@ def test_growth_refuses_a_rung_other_programs_leave_no_room_for(hermes_home, mon
     assert not growth.load_window_overrides()
 
 
+def test_growth_holds_a_zero_spill_model_rather_than_growing_it_into_a_spill(
+        hermes_home, monkeypatch, capacity_probe, caplog):
+    """A model running zero-spill never grows into a window that would displace its weights.
+
+    The next rung can price under VRAM+RAM together yet spill on the card alone (an MoE expert
+    placement pushed to the host, say). Growing into it would trade the model's zero-spill
+    guarantee for a decode cliff; the window holds and compression stays the alternative.
+    """
+    from hermes_cli.local_runtime import bootstrap, growth, presets
+    from hermes_cli.local_runtime.presets import PresetEntry
+
+    _mdir, gguf = _stage_27b(hermes_home, monkeypatch)
+    monkeypatch.setattr(bootstrap, "get_supervisor", lambda: SimpleNamespace(is_idle=lambda m: True))
+    monkeypatch.setattr(growth, "is_managed_endpoint", lambda url: True)
+    from hermes_cli.local_runtime import estimator, gguf as gguf_mod
+
+    monkeypatch.setattr(gguf_mod, "read_gguf_header", presets.read_gguf_header)
+    monkeypatch.setattr(estimator, "profile_from_gguf", presets.profile_from_gguf)
+    _card(monkeypatch, 0.0)  # roomy card: the rung prices fine, it is the placement that spills
+    # The running instance holds its window zero-spill; the granted next rung comes back spilled.
+    monkeypatch.setattr(presets, "read_preset_decisions", lambda p=None: {
+        MODEL_ID: PresetEntry(model_id=MODEL_ID, window=144 * 1024, spilled=False, keys={})})
+    monkeypatch.setattr(presets, "preset_for_model", lambda *a, **k: PresetEntry(
+        model_id=MODEL_ID, window=216 * 1024, spilled=True,
+        keys={"override-tensor": "blk.*=CPU"}))
+    monkeypatch.setattr(bootstrap, "refresh_local_runtime", lambda: pytest.fail("bounced"))
+    import logging
+    with caplog.at_level(logging.INFO, logger="hermes_cli.local_runtime.growth"):
+        assert growth.maybe_grow_window(MODEL_ID, base_url="http://127.0.0.1:1/v1",
+                                        session_tokens=140 * 1024, current_window=144 * 1024) is None
+    assert "holding the zero-spill window" in caplog.text
+    assert not growth.load_window_overrides()
+
+
 # ── budget source ────────────────────────────────────────────
 
 

@@ -26,7 +26,11 @@ import { appendUniquePathEntries, delimiterForPlatform, pathEnvKey } from './bac
 
 const PATH_START = '__HERMES_LOGIN_PATH_START__'
 const PATH_END = '__HERMES_LOGIN_PATH_END__'
-const PROBE_COMMAND = "printf '%s' \"" + PATH_START + '${PATH}' + PATH_END + '"'
+// The probe runs in the user's own login shell, so it must parse in fish as well as in POSIX shells.
+// fish rejects bracketed variables (`${PATH}` exits 127 with no output) and joins list variables with
+// spaces, so the value comes from `printenv PATH`, which prints the exported, colon-joined PATH in every
+// shell. extractSentinelPath trims the newline printenv adds before PATH_END.
+const PROBE_COMMAND = `printf '%s' ${PATH_START}; printenv PATH; printf '%s' ${PATH_END}`
 const ATTEMPT_TIMEOUT_MS = 5000
 
 function loginShellExecutable(env: any = process.env, platform = process.platform) {

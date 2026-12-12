@@ -1082,6 +1082,121 @@ describe('Live voice while Hermes works', () => {
     expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
   })
 
+  it.each([
+    ['had started its answer', ['a1', 'Paris will be 15 degrees.'] as [string, string]],
+    ['had said nothing yet', null]
+  ])('a redirected answer that shows before the steer is acknowledged is spoken (the old turn %s)', async (_, oldWords) => {
+    let accept: (accepted: boolean) => void = () => {}
+    let reply: null | VoiceReply = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        mode: 'gemini-live',
+        onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
+        onSubmit: vi.fn(),
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.geminiHandlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+    const old: [string, string][] = oldWords ? [oldWords] : []
+
+    act(() => {
+      handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
+    })
+    hook.rerender({ busy: true })
+    reply = old.length ? voiceReply(true, ...old) : null
+    await wait(3_000)
+
+    act(() => {
+      handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
+    })
+    // The redirect took effect and its answer streams in before the acknowledgement arrives.
+    await wait(2_000)
+    reply = voiceReply(true, ...old, ['a2', 'Rome will be 22 degrees.'])
+    await wait(1_000)
+    await act(async () => {
+      accept(true)
+    })
+    reply = voiceReply(false, ...old, ['a2', 'Rome will be 22 degrees.'])
+    hook.rerender({ busy: false })
+    await wait(6_000)
+
+    const said = spokenSentences(session.speak, 'd1')
+    expect(said.join(' ')).not.toContain('Paris')
+    expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
+  })
+
+  it('an aside newer speech overtakes while the voice answers it does not start the older request', async () => {
+    const onSubmit = vi.fn()
+    let reply: null | VoiceReply = null
+    const hook = renderHook(({ busy }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          reply = null
+        },
+        enabled: true,
+        onAside: vi.fn(async () => true),
+        onSubmit,
+        pendingResponse: () => reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+    const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
+
+    act(() => {
+      handlers.onDelegation('d1', [fragment('user', 'Weekend weather in Lisbon, Madrid and Paris')])
+    })
+    hook.rerender({ busy: true })
+    await wait(3_000)
+    reply = voiceReply(false, ['a1', 'Lisbon is warmest at 15 degrees.'])
+    hook.rerender({ busy: false })
+    await wait(3_000)
+    act(() => handlers.onSpeakingChange?.(true))
+    await wait(2_000)
+    act(() => handlers.onSpeakingChange?.(false))
+    await wait(3_000)
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // Heard in full; GPT-Live keeps "Thanks" to itself, and while it answers, the user asks for
+    // something new, which it promises to check: that promise is not the old words' request.
+    act(() => handlers.onTranscript?.(fragment('user', 'Thanks, that sounds great.')))
+    transport.context = [fragment('user', 'Thanks, that sounds great.')]
+    await wait(1_600)
+    act(() => {
+      void handlers.onDelegation('d1', transport.context, { action: 'aside', request: 'Thanks, that sounds great.' })
+    })
+    await wait(400)
+    act(() => handlers.onTranscript?.(fragment('user', 'What about Berlin?')))
+    transport.context = [
+      fragment('user', 'Thanks, that sounds great.'),
+      fragment('user', 'What about Berlin?'),
+      fragment('assistant', "Let me check Berlin's weekend weather.")
+    ]
+    await wait(5_000)
+
+    expect(onSubmit).not.toHaveBeenCalledWith('Thanks, that sounds great.', expect.any(String))
+  })
+
   it('words GPT-Live keeps to itself reach the task while it runs, when they break into its result or win a promise of work', async () => {
     const onAside = vi.fn(async () => true)
     const onSubmit = vi.fn()

@@ -26,6 +26,7 @@ import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
 import { useComposerScope } from '../scope'
 
 import { LiveVoiceCaptions } from './live-voice-captions'
+import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -48,30 +49,6 @@ const PROGRESS_NOTE_HOLD_MS = 2_500
 // result) and then for a quiet moment, so it never lands over the result itself.
 const FINISHED_NOTE_HOLD_MS = 2_000
 const FINISHED_NOTE_POLL_MS = 300
-
-interface PendingVoiceResponse {
-  /** The reply's bubbles in order (`text` is them joined on a blank line). */
-  bubbles: readonly { id: string; text: string }[]
-  id: string
-  pending: boolean
-  text: string
-}
-
-/** The part of the reply after the bubble a steer cut off. The cut bubble is tracked by id, so the
- *  words it still gains before the redirect seals it are never voiced either; nor is anything above
- *  it (the answer the user steered away from). Null when nothing follows it yet. */
-function afterSteerCut(response: null | PendingVoiceResponse, cutId: null | string): null | PendingVoiceResponse {
-  const cut = cutId && response ? response.bubbles.findIndex(bubble => bubble.id === cutId) : -1
-
-  if (!response || cut < 0) {
-    return response
-  }
-
-  const bubbles = response.bubbles.slice(cut + 1)
-  const first = bubbles[0]
-
-  return first ? { ...response, bubbles, id: first.id, text: bubbles.map(bubble => bubble.text).join('\n\n') } : null
-}
 
 interface VoiceLiveConversationOptions {
   busy: boolean
@@ -115,31 +92,6 @@ interface VoiceLiveConversationOptions {
 const BACKCHANNEL_MAX_WORDS = 3
 /** How many recent texts handed to the voice are kept to tell its own words from them. */
 const SHOWN_TEXTS_KEPT = 12
-/** "Okay." / "Thanks!" said over a result is a reaction, not a change to the task. */
-const ASIDE_MIN_WORDS = 3
-/** GPT-Live stops talking when the user breaks in, before their words transcribe: an utterance
- *  starting this soon after the voice went quiet on a result broke into it. */
-const OVER_RESULT_GRACE_MS = 1_500
-/** How long the voice's own reply to words it did not hand off is awaited before judging them. */
-const ASIDE_REPLY_WAIT_MS = 4_000
-const ASIDE_REPLY_QUIET_MS = 700
-
-/** The voice answered with a promise of work it cannot do itself (it has no tools): "Sure, I'll
- *  compare Lisbon, Madrid and Rome", "Okay, checking Rome". Live, GPT-Live says exactly this both
- *  when it hands the change off and when it forgets to. */
-const PROMISED_WORK = /\b(i'll|i will|let me|checking|comparing)\b/i
-
-/** What the voice said after the user's last words in `context`. */
-function voiceReplyAfterUser(context: readonly LiveTranscriptFragment[]): string {
-  const lastUser = context.findLastIndex(fragment => fragment.speaker === 'user')
-
-  return context
-    .slice(lastUser + 1)
-    .map(fragment => fragment.text)
-    .join('')
-    .trim()
-}
-
 /** A short acknowledgement the voice model makes while the user is still talking. */
 function isBackchannel(text: string): boolean {
   return text.split(' ').filter(Boolean).length <= BACKCHANNEL_MAX_WORDS
@@ -288,15 +240,8 @@ export function useVoiceLiveConversation({
   const ledgerRef = useRef<null | SpokenLedger>(null)
   ledgerRef.current ??= new SpokenLedger()
   const ledger = ledgerRef.current
-  /** The bubble the last steer cut off (see `afterSteerCut`); once that reply is consumed it matches nothing. */
-  const steerCutRef = useRef<null | string>(null)
-  // A redirect not yet accepted: whatever the old turn writes meanwhile is still the abandoned answer.
-  const steerPendingRef = useRef(false)
-  // Hermes' result was handed to the voice and it has not finished saying it yet.
-  const resultAiringRef = useRef(false)
-  // The user's current (or last) utterance started over a result the voice was still saying.
-  const overResultRef = useRef(false)
-  const resultEndedAtRef = useRef(0)
+  // Steer cuts and the asides the voice kept to itself (live-voice-corrections.ts).
+  const [corrections] = useState(() => new LiveVoiceCorrections())
   // Submitted while the superseded turn still ran: its busy is not this request's.
   const awaitingFreshTurnRef = useRef(false)
   // How long idle must hold before the turn counts as over (longer right after a steer).
@@ -484,14 +429,14 @@ export function useVoiceLiveConversation({
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
   const unheardFinishedAnswer = useCallback((): string[] => {
-    const response = afterSteerCut(latest.current.pendingResponse(), steerCutRef.current)
+    const response = corrections.speakable(latest.current.pendingResponse())
 
     if (!response || response.pending || busyRef.current) {
       return []
     }
 
     return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
-  }, [ledger])
+  }, [corrections, ledger])
 
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
@@ -566,9 +511,7 @@ export function useVoiceLiveConversation({
       submit: () => void
     ) => {
       idleHoldMsRef.current = STEER_SETTLE_MS
-      const cutNow = () => latest.current.pendingResponse()?.bubbles.at(-1)?.id ?? steerCutRef.current
-      steerCutRef.current = cutNow()
-      steerPendingRef.current = true
+      corrections.steerSent(latest.current.pendingResponse(), Date.now())
       ledger.clear()
       void Promise.resolve(steer(prompt))
         .catch(() => false)
@@ -577,13 +520,9 @@ export function useVoiceLiveConversation({
             return
           }
 
-          steerPendingRef.current = false
+          corrections.steerSettled(accepted, latest.current.pendingResponse(), Date.now())
 
-          if (accepted) {
-            // The boundary is where the redirect took effect, not where it was asked for: a turn
-            // steered before it said anything writes its first words while the redirect is pending.
-            steerCutRef.current = cutNow()
-          } else if (sessionRef.current === session) {
+          if (!accepted && sessionRef.current === session) {
             submit()
           }
         })
@@ -627,32 +566,13 @@ export function useVoiceLiveConversation({
         })
     }
 
-    /** Words the voice did not hand off belong to the task while it is open (Hermes on it, or its
-     *  result not said yet), when they broke into its result, or when the voice answered them with
-     *  a promise of work; anything else the voice handled itself. */
-    const asideConcernsTask = async (text = ''): Promise<boolean> => {
-      if (text.split(/\s+/).filter(Boolean).length < ASIDE_MIN_WORDS || isVoiceStopCommand(text)) {
-        return false
-      }
-
-      if (delegationRef.current !== null || overResultRef.current) {
-        return true
-      }
-
-      const since = Date.now()
-      let reply = ''
-
-      // The voice answers a beat after the user stops: wait for that reply to finish.
-      while (Date.now() - since < ASIDE_REPLY_WAIT_MS && sessionRef.current === session) {
-        await new Promise(resolve => window.setTimeout(resolve, 200))
-        reply = voiceReplyAfterUser(session.contextWindow())
-
-        if (reply && !speakingRef.current && floor.quietFor(Date.now()) >= ASIDE_REPLY_QUIET_MS) {
-          break
-        }
-      }
-
-      return sessionRef.current === session && delegationRef.current === null && PROMISED_WORK.test(reply)
+    const asideView = {
+      contextWindow: () => session.contextWindow(),
+      generation: () => delegationGenRef.current,
+      live: () => sessionRef.current === session,
+      quietFor: (now: number) => floor.quietFor(now),
+      speaking: () => speakingRef.current,
+      taskOpen: () => delegationRef.current !== null
     }
 
     const handlers: VoiceLiveHandlers = {
@@ -672,10 +592,7 @@ export function useVoiceLiveConversation({
         resultFlowingRef.current = false
         sendFinishedNote()
 
-        overResultRef.current =
-          (Boolean(userUtteranceRef.current) && overResultRef.current) ||
-          resultAiringRef.current ||
-          Date.now() - resultEndedAtRef.current < OVER_RESULT_GRACE_MS
+        corrections.userHeard(Boolean(userUtteranceRef.current), Date.now())
         userUtteranceRef.current += fragment.text
 
         // More words after a bare stop phrase: it was an interruption.
@@ -732,7 +649,7 @@ export function useVoiceLiveConversation({
 
         // Words the voice did not hand off (GPT-Live keeps a correction to the task in its own
         // transcript): they concern the task only while it is open, or when they broke into its result.
-        if (options?.action === 'aside' && !(await asideConcernsTask(options.request))) {
+        if (options?.action === 'aside' && !(await corrections.concernsTask(options.request ?? '', asideView))) {
           return
         }
 
@@ -788,7 +705,7 @@ export function useVoiceLiveConversation({
         }
 
         const submit = () => {
-          steerPendingRef.current = false
+          corrections.steerDropped()
 
           // A newer request supersedes an in-flight turn: stop it so the answer
           // the voice speaks is for what the user asked last.
@@ -838,10 +755,7 @@ export function useVoiceLiveConversation({
         floor.mouthSpeakingChange(speaking, Date.now())
         speakingRef.current = speaking
 
-        if (!speaking && resultAiringRef.current) {
-          resultAiringRef.current = false
-          resultEndedAtRef.current = Date.now()
-        }
+        corrections.voiceSpeaking(speaking, Date.now())
         levelStore.set(speaking ? 0.6 : 0)
         refreshStatus()
       }
@@ -891,6 +805,7 @@ export function useVoiceLiveConversation({
     }
   }, [
     answerAskedPrompt,
+    corrections,
     end,
     ledger,
     levelStore,
@@ -979,7 +894,7 @@ export function useVoiceLiveConversation({
         sayShown(session, delegationId, unsaid.join(' '))
         ledger.mark(unsaid)
         resultFlowingRef.current = true
-        resultAiringRef.current = true
+        corrections.resultHandedOff()
       }
 
       // Settled only once the turn has stayed over AND every sentence has been handed over.
@@ -1010,12 +925,15 @@ export function useVoiceLiveConversation({
       trackBusy()
       sendProgressNote()
 
-      if (steerPendingRef.current) {
+      const now = Date.now()
+
+      if (corrections.steerPending) {
+        corrections.observe(latest.current.pendingResponse(), now)
+
         return
       }
 
-      const response = afterSteerCut(latest.current.pendingResponse(), steerCutRef.current)
-      const now = Date.now()
+      const response = corrections.speakable(latest.current.pendingResponse())
       speakWhileWaiting(now, Boolean(response))
 
       // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
@@ -1054,6 +972,7 @@ export function useVoiceLiveConversation({
   }, [
     activeDelegation,
     busy,
+    corrections,
     ledger,
     refreshStatus,
     sayShown,

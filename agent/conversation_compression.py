@@ -3728,10 +3728,10 @@ def _run_summary_phase(
         for _name, _value in zip(_ATTEMPT_TELEMETRY_FIELDS, (None, None, dict(attempt.seed))):
             with contextlib.suppress(Exception):
                 setattr(agent.context_compressor, _name, _value)
-        from agent.native_manual_compaction import dispatch_native_or_local_summary
-        compressed = dispatch_native_or_local_summary(
-            agent, messages, _run_summary_dispatch, compress_fn, compress_kwargs, system_message=system_message,
-            force=force, focus_topic=focus_topic, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
+        from agent.native_manual_compaction import wrap_compress_with_native_manual
+        compressed = _run_summary_dispatch(
+            agent, messages, wrap_compress_with_native_manual(agent, compress_fn, system_message=system_message, force=force, focus_topic=focus_topic),
+            compress_kwargs, commit_fence=commit_fence, attempt_generation=attempt.generation, hard_cancel_event=hard_cancel_event)
     except AuxiliaryExplicitCancellation:
         try:
             attempt.restore_compressor(agent.context_compressor)

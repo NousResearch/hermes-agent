@@ -48,26 +48,25 @@ def _held_media_paths(conn, media_root):
 
 
 def _history_mentions(conn, references, after_id=0):
-    """Candidate paths any transcript row (id > after_id) mentions raw or JSON-escaped, in ONE
-    messages pass. Rows are prefiltered in SQL on the literal text before each candidate's digest
-    directory, so only rows that could name a candidate reach Python's exact substring test."""
-    # Matched by the content-addressed tail ``<sha256>/<name>`` with either separator, so every
-    # spelling a note can carry (the host path, a sandbox backend's ``to_agent_visible_cache_path``)
-    # counts as a mention.
+    """Find retained path tails in one messages pass, independent of candidate count."""
     needles = {}
     for reference in references:
         raw = reference['path']
-        for tail in (reference['sha256'] + sep + Path(raw).name for sep in ('/', '\\')):
-            needles[tail] = needles[json.dumps(tail)[1:-1]] = raw
-    prefixes = sorted({reference['sha256'] for reference in references})
-    # The digests are ONE bound JSON array, never one ``instr`` term each: the statement's size
-    # must not grow with the candidate count (SQLite's expression-depth limit fails at ~1000 terms).
-    query = ('WITH digests(value) AS MATERIALIZED (SELECT value FROM json_each(?)) SELECT content FROM messages '
-             'WHERE EXISTS (SELECT 1 FROM digests WHERE instr(content, digests.value))' + (' AND id>?' if after_id else ''))
+        digest = reference['sha256']
+        tails = needles.setdefault(digest, {})
+        for tail in (digest + sep + Path(raw).name for sep in ('/', '\\')):
+            tails[tail] = tails[json.dumps(tail)[1:-1]] = raw
+    if not needles:
+        return set()
+    # Scanning each message once PER candidate stalls startup on large histories. Extract
+    # digest directories once, then check only the matching candidates' exact path tails.
+    digest_directory = re.compile(r'[0-9a-f]{64}(?=[/\\])')
+    query = 'SELECT content FROM messages' + (' WHERE id>?' if after_id else '')
     mentioned = set()
-    for (content,) in conn.execute(query, (json.dumps(prefixes), *((after_id,) if after_id else ()))):
+    for (content,) in conn.execute(query, (after_id,) if after_id else ()):
         text = content.decode('utf-8', 'replace') if isinstance(content, bytes) else str(content)
-        mentioned.update(raw for needle, raw in needles.items() if needle in text)
+        for digest in {match.group() for match in digest_directory.finditer(text)}:
+            mentioned.update(raw for needle, raw in needles.get(digest, {}).items() if needle in text)
     return mentioned
 
 

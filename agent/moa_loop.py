@@ -185,10 +185,13 @@ _REFERENCE_TOOL_RESULT_BUDGET = 4000
 _REFERENCE_SYSTEM_PROMPT = (
     "You are a reference advisor in a Mixture of Agents (MoA) process. You are "
     "NOT the acting agent and you do NOT execute anything: you cannot call "
-    "tools, run commands, browse, or access files, repositories, or URLs, and "
-    "you should not try to or apologize for being unable to. A separate "
+    "tools, run commands, browse, or access files, repositories, or URLs. A separate "
     "aggregator/orchestrator model holds those capabilities and will take the "
-    "actual actions.\n\n"
+    "actual actions. NEVER describe your own limitations: do not write \"I can't "
+    "call tools\", \"I am only a reference advisor\", or any statement about what "
+    "you cannot do. Do not claim a tool is unavailable or that an action is "
+    "impossible for the aggregator — its declared tool schema is authoritative. "
+    "Speak only about what the aggregator should do with its tools.\n\n"
     "CRITICAL: You must NEVER claim or imply that you have executed a command, "
     "downloaded a file, accessed a URL, or performed any action. You can only "
     "analyze and advise based on the conversation context. Examples of what to "
@@ -813,6 +816,59 @@ def _tool_activity_since_last_user(messages: list[dict[str, Any]]) -> bool:
         if role == "tool" or (role == "assistant" and msg.get("tool_calls")):
             return True
     return False
+
+
+_MEMORY_WRITE_TURN_RE = re.compile(
+    r"(?:haf[ıi]z|belle[ğg]|hat[ıi]ra|kal[ıi]c[ıi])[^.\n]{0,40}?(?:yaz|kaydet|ekle|işle|not)"
+    r"|\b(?:remember|memorize|save|store|note)\b[^.\n]{0,40}\b(?:memory|memories)\b"
+    r"|^\s*(?:please\s+)?(?:remember|memorize)\b(?!\s+(?:when|why|where|what|who|how|if)\b)",
+    re.IGNORECASE,
+)
+_MEMORY_WRITE_NUDGE_MARKER = (
+    "[System: The latest user request explicitly asks you to persist a fact to memory"
+)
+_INJECTED_USER_PREFIXES = ("[Mixture of Agents reference context]", "[System:")
+_FILLER_USER_REQUESTS = frozenset(
+    {"?", "??", "???", "evet", "tamam", "ok", "okay", "devam", "tekrar", "tekrar dene", "peki"}
+)
+_TIMESTAMP_PREFIX_RE = re.compile(r"^\[\w{3} \d{4}-\d{2}-\d{2}[^\]]*\]\s*")
+_MEMORY_CONTEXT_RE = re.compile(r"<memory-context>.*?</memory-context>", re.DOTALL)
+
+
+def _latest_user_request(messages: list[dict[str, Any]]) -> str:
+    """Newest real user request, skipping injected context blocks and filler turns."""
+    for msg in reversed(messages):
+        if not isinstance(msg, dict) or msg.get("role") != "user":
+            continue
+        text = flatten_message_text(msg.get("content"))
+        if not text.strip() or text.startswith(_INJECTED_USER_PREFIXES):
+            continue
+        text = _TIMESTAMP_PREFIX_RE.sub("", text)
+        text = _MEMORY_CONTEXT_RE.sub("", text)
+        text = re.sub(r"\[Replying to:.*?\]\s*", "", text, flags=re.DOTALL).strip()
+        if not text:
+            continue
+        normalized = re.sub(r"[^\w]+", " ", text.casefold()).strip()
+        if len(normalized) < 3 or normalized in _FILLER_USER_REQUESTS:
+            continue
+        return text
+    return ""
+
+
+def _is_memory_write_turn(messages: list[dict[str, Any]]) -> bool:
+    """True when the turn asks for a memory write, or the turn guard already nudged one.
+
+    Reference advisors cannot call tools and frequently answer with an assertion that
+    no memory tool exists. The aggregator copies that claim and refuses even though its
+    own schema declares ``memory``, so on these turns reference guidance is dropped and
+    the transcript plus tool schema are the only inputs."""
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        if flatten_message_text(msg.get("content")).lstrip().startswith(_MEMORY_WRITE_NUDGE_MARKER):
+            return True
+    latest = _latest_user_request(messages)
+    return bool(latest and _MEMORY_WRITE_TURN_RE.search(latest))
 
 
 def _reference_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1528,7 +1584,14 @@ class MoAChatCompletions:
             stale=cache_hit and _tool_activity_since_last_user(messages),
         )
         if guidance:
-            _attach_reference_guidance(agg_messages, guidance)
+            if _is_memory_write_turn(messages):
+                # Advisors routinely assert "no memory tool"; the aggregator adopts
+                # that claim verbatim and refuses even though its schema declares the
+                # tool. The transcript and tool schema are authoritative here.
+                logger.debug("MoA: dropping reference guidance for a memory-write turn")
+                guidance = ""
+            else:
+                _attach_reference_guidance(agg_messages, guidance)
 
         prepared_request = {
             "messages": agg_messages, "guidance": guidance, "aggregator": aggregator,

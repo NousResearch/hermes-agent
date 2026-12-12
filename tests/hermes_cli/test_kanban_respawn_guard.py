@@ -28,6 +28,43 @@ def kanban_home(tmp_path, monkeypatch):
     return home
 
 
+def test_parent_pr_citation_requires_exact_provenance(kanban_home):
+    """A merged parent's PR may be cited; own and cross-repo PRs still guard."""
+    import json
+
+    url = "https://github.com/example/repo/pull/195"
+    merge_sha = "8a4e4e5623400ea9fe562bf0b5435aed6f732327"
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="parent", assignee="dev")
+        kb.claim_task(conn, parent)
+        assert kb.complete_task(conn, parent, summary="merged", metadata={
+            "pr": 195, "main_commit": merge_sha[:8],
+        })
+        kb.add_comment(conn, parent, author="dev", body=(
+            f"Verified merged PR\nPR provenance: {url} merge_commit={merge_sha}"
+        ))
+        child = kb.create_task(conn, title="consumer", assignee="operator", parents=[parent])
+        kb.add_comment(conn, child, author="dev", body=f"Handoff from {parent}: {url}")
+        assert kbd.check_respawn_guard(conn, child) is None
+        collision = kb.create_task(conn, title="cross-repo", assignee="dev", parents=[parent])
+        kb.add_comment(conn, collision, author="dev", body=(
+            f"Handoff from {parent}: {url}; own PR https://github.com/other/repo/pull/195"
+        ))
+        assert kbd.check_respawn_guard(conn, collision) == "active_pr"
+        ambiguous = kb.create_task(conn, title="unlinked", assignee="dev")
+        kb.add_comment(conn, ambiguous, author="dev", body=f"Handoff from {parent}: {url}")
+        assert kbd.check_respawn_guard(conn, ambiguous) == "active_pr"
+        own = kb.create_task(conn, title="own PR", assignee="dev", parents=[parent])
+        kb.add_comment(conn, own, author="dev", body=f"Handoff from {parent}: {url}")
+        with kb.write_txn(conn):
+            conn.execute(
+                "INSERT INTO task_runs (task_id, profile, status, outcome, metadata, started_at) "
+                "VALUES (?, 'dev', 'blocked', 'blocked', ?, strftime('%s','now'))",
+                (own, json.dumps({"pr": 195})),
+            )
+        assert kbd.check_respawn_guard(conn, own) == "active_pr"
+
+
 def _seed_ended_run(conn, tid, *, outcome, error=None, ended_at=5_000_000):
     """Claim ``tid`` and close its run with ``outcome``/``error``; the caller
     then resets the task row."""

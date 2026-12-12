@@ -2368,6 +2368,8 @@ export const deOverrides = {
       removeExternalGeneric: provider => `${provider} wird von einer eigenen CLI verwaltet – entfernen Sie ihn dort.`,
       removeKeyManaged: provider =>
         `${provider} ist über einen API-Key konfiguriert. Entfernen Sie ihn unter API-Keys.`,
+      removeInherited: (provider, command) =>
+        `${provider} ist über das Standardprofil angemeldet – trennen Sie die Verbindung dort. „${command}“ gibt diesem Profil eine eigene Anmeldung.`,
       removeTerminalConfirm: (provider, command) =>
         `${provider} trennen? Dadurch wird "${command}" im Terminal ausgeführt, um die Zugangsdaten zu löschen.`,
       removeTerminalRunning: provider => `${provider}-Trennung wird im Terminal ausgeführt…`,

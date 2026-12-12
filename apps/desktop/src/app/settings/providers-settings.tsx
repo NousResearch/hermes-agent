@@ -540,10 +540,15 @@ function ConnectedProviderRow({
   // An API-key-configured account is managed on the Keys page; an inherited
   // login belongs to the default profile and must never be deleted from here.
   const keyConfigured = provider.status?.source === 'env_var'
+  // An inherited login's hint is localized here: the backend's own text is
+  // English-only, and this profile cannot disconnect a login it doesn't own.
+  const inherited = provider.status?.inherited === true
+  const inheritedCommand = `hermes -p <profile> auth add ${provider.id}`
   // Only fall back to a static hint when the backend supplies none.
-  const hint =
-    provider.disconnect_hint?.trim() ||
-    (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
+  const hint = inherited
+    ? copy.removeInherited(title, inheritedCommand)
+    : provider.disconnect_hint?.trim() ||
+      (provider.flow === 'external' ? copy.removeExternalGeneric(title) : copy.removeKeyManaged(title))
   const showHint = !canDisconnect && !terminalDisconnect
   const open = () => {
     if (terminalDisconnect) {

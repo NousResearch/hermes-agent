@@ -2356,6 +2356,8 @@ export const esOverrides = {
       removeConfirm: provider => `¿Eliminar ${provider}?`,
       removeExternalGeneric: provider => `${provider} se gestiona con su propia CLI; elimínalo allí.`,
       removeKeyManaged: provider => `${provider} se configura con una clave API. Quítalo en Claves API.`,
+      removeInherited: (provider, command) =>
+        `${provider} inició sesión con el perfil predeterminado; desconéctalo allí. «${command}» le da a este perfil su propio inicio de sesión.`,
       removeTerminalConfirm: (provider, command) =>
         `¿Desconectar ${provider}? Esto ejecutará “${command}” en el terminal para borrar la credencial.`,
       removeTerminalRunning: provider => `Ejecutando la desconexión de ${provider} en el terminal…`,

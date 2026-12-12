@@ -1995,6 +1995,8 @@ export const zhOverrides = {
       removeConfirm: provider => `移除 ${provider}？`,
       removeExternalGeneric: provider => `${provider} 由其自身的 CLI 管理 — 请在那里移除。`,
       removeKeyManaged: provider => `${provider} 由 API 密钥配置。请从 API Keys 中移除。`,
+      removeInherited: (provider, command) =>
+        `${provider} 通过默认配置档案登录，请在默认配置档案中断开连接。运行 "${command}" 可为当前配置档案添加独立登录。`,
       removeTerminalConfirm: (provider, command) => `断开 ${provider}？这将在终端中运行 "${command}" 以清除凭据。`,
       removeTerminalRunning: provider => `正在终端中断开 ${provider}…`,
       removedTitle: '账号已移除',

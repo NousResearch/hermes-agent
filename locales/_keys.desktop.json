@@ -4623,6 +4623,7 @@
     "settings.providers.otherProviders",
     "settings.providers.removeConfirm",
     "settings.providers.removeExternalGeneric",
+    "settings.providers.removeInherited",
     "settings.providers.removeKeyManaged",
     "settings.providers.removeTerminalConfirm",
     "settings.providers.removeTerminalRunning",

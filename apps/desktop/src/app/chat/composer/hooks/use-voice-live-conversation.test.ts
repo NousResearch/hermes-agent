@@ -847,7 +847,7 @@ describe('Live voice while Hermes works', () => {
     }
     const said = () => session.speak.mock.calls.map(([, text]) => String(text)).join(' ')
 
-    return { aside, hook, onAside, said, session, wait }
+    return { aside, handlers, hook, onAside, said, session, wait }
   }
 
   const PARIS = voiceReply(false, ['a1', 'Lisbon will be warmest at 15 degrees. Paris reaches 11.'])
@@ -870,6 +870,31 @@ describe('Live voice while Hermes works', () => {
     hook.rerender({ busy: true })
     await wait(2_000)
     turn.reply = voiceReply(false, ['a1', PARIS.text], ROME)
+    hook.rerender({ busy: false })
+    await wait(6_000)
+
+    expect(said()).not.toContain('Paris')
+    expect(said()).toContain('Rome reaches 14.')
+  })
+
+  // glr-fix-02: GPT-Live delegated the steer itself just as the Paris answer finished; the new
+  // request's turn ran, and the Paris answer, delivered again below its prompt row, was read first.
+  it('a request that supersedes a finished, unheard answer never has that answer voiced for it', async () => {
+    const turn: Turn = { reply: null, steps: 2, tool: null }
+    const { handlers, hook, said, wait } = await delegatingWithAside(turn)
+
+    await wait(4_000)
+    act(() => handlers.onSpeakingChange?.(true))
+    turn.reply = PARIS
+    hook.rerender({ busy: false })
+    await wait(300)
+    act(() => {
+      handlers.onDelegation('d2', [{ endMs: 3, speaker: 'user', startMs: 2, text: 'Actually, swap Paris for Rome.' }])
+    })
+    act(() => handlers.onSpeakingChange?.(false))
+    hook.rerender({ busy: true })
+    await wait(2_000)
+    turn.reply = voiceReply(false, ['a1-again', PARIS.text], ROME)
     hook.rerender({ busy: false })
     await wait(6_000)
 

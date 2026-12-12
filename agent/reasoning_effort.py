@@ -409,7 +409,7 @@ def chat_endpoint_efforts(model: Optional[str], base_url: Optional[str]) -> tupl
     """Levels an OpenAI-compatible chat request to ``base_url`` may carry for ``model``. The endpoint
     decides, whatever provider name the route carries: the managed local server answers with the
     levels the model's chat template accepts, every other endpoint with the OpenAI-compatible set."""
-    return route_supported_efforts("custom", model, None, base_url)
+    return route_supported_efforts("custom", model, "chat_completions", base_url)
 
 
 def route_effort_overrides(

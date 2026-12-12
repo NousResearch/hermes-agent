@@ -31,7 +31,7 @@ const EFFORT_LABELS: Record<ReasoningEffortValue, string> = {
   ultra: "Ultra",
 };
 
-/** `none` first, then the seven levels ascending — the shared value order. */
+/** `none` first, then the eight levels ascending — the shared value order. */
 export const EFFORT_OPTIONS: ReadonlyArray<EffortOption> = REASONING_EFFORT_VALUES.map(
   (value) => ({ value, label: EFFORT_LABELS[value] }),
 );

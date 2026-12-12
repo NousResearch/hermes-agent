@@ -35,6 +35,7 @@ import {
   sourceByConnection,
   useRoster
 } from './data'
+import { $requestedProfileEdit } from './edit-profile-request'
 import { $groupChats, $groupChatWorkspace, $groupClarify, $groupNeedsYou } from './group-chat'
 import { GroupChatWorkspace, openGroupChat } from './group-chat-view'
 import { groupChatMemberBots } from './group-membership'
@@ -244,6 +245,12 @@ export function BotsPane() {
   const [createOpen, setCreateOpen] = useState(false)
   const [groupCreateOpen, setGroupCreateOpen] = useState(false)
   const [editing, setEditing] = useState<null | RosterRow>(null)
+  // Another plugin — or this pane — can ask for THIS editor instead of shipping a
+  // look-alike that drifts. The request is received at plugin scope (so it lands
+  // while this pane is parked) and left here as `$requestedProfileEdit`; the pane
+  // answers it once it has a roster to resolve the name against, and only for a row
+  // it actually holds — a dialog open on nothing is worse than none.
+  const requestedProfileEdit = useValue($requestedProfileEdit)
   // `path` is the profile directory the gateway reports on a profiles.list row;
   // it is not part of the shared RosterRow model, so it rides as an extra here.
   const [deleting, setDeleting] = useState<null | (RosterRow & { path?: string })>(null)
@@ -301,6 +308,31 @@ export function BotsPane() {
     selectionHydrated && rosterHydrated ? rosterWithSelectedOwner(source, sourceSnapshot, selectedRosterKey) : source
 
   const { roster, activityOf, isPinned } = sortRosterBots(sourceWithSelectedOwner, allMeta)
+
+  // Answer a profile-edit request the plugin scope received. Runs on the wish and on
+  // every roster change, so a request that arrived while this pane was parked waits
+  // for the roster that can resolve it instead of opening nothing. Cleared after one
+  // attempt either way: a name the roster does not hold is a stale request, and
+  // re-opening that dialog on a later poll would be worse than ignoring it.
+  useEffect(() => {
+    if (!requestedProfileEdit) {
+      return
+    }
+
+    // A cold pane has no roster yet: keep the wish until the query has answered, so a
+    // request that mounts the pane is not eaten by the first empty render.
+    if (roster.length === 0 && !data && !error) {
+      return
+    }
+
+    const row = roster.find(entry => entry.name === requestedProfileEdit)
+
+    if (row) {
+      setEditing(row)
+    }
+
+    $requestedProfileEdit.set(null)
+  }, [requestedProfileEdit, roster, data, error])
 
   // Sections made on ANOTHER desktop arrive as id + name on each member's
   // ui_meta; rebuild the records this machine has never seen so the roster

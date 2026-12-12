@@ -306,3 +306,75 @@ def test_a_loss_recorded_against_a_superseded_run_is_dropped(board):
     board.conn.commit()
     record_worker_loss(policy, "managed_worker_failed", pid=1234, bound=False)
     assert count() == 1
+
+
+# --- one owner restart is one cause, not N systemic card failures ---------------------------
+# Managed workers are children of their owner (normally the gateway), so an owner stop/restart
+# ends all of its bound runs in the same tick with the same error. ``_account_crashes`` read
+# ">= 3 identical fingerprints" as a systemic card failure and blocked each card at its FIRST
+# failure, sticky. Owner-gone runs still charge their own breaker (A3) but skip the fast-trip.
+
+_CARDS = ("t_a", "t_b", "t_c")
+
+
+def _gave_up(board, tid):
+    return [json.loads(r[0]) for r in board.conn.execute(
+        "SELECT payload FROM task_events WHERE task_id = ? AND kind = 'gave_up'", (tid,))]
+
+
+def test_an_owner_restart_ending_three_runs_does_not_sticky_block_them(board):
+    for tid in _CARDS:
+        board.running(tid)  # the receipt's owner pid is gone: the gateway went away
+    board.tick(failure_limit=2)
+    for tid in _CARDS:
+        row = board.state(tid)
+        assert row["status"] == "ready", (tid, row["status"], row["last_failure_error"])
+        assert row["consecutive_failures"] == 1  # A3: still charged
+        assert _gave_up(board, tid) == []
+    crashed = board.conn.execute("SELECT payload FROM task_events WHERE task_id = 't_a' AND kind = 'crashed'").fetchone()
+    assert json.loads(crashed[0])["owner_gone"] is True
+
+
+def test_the_same_error_under_a_live_owner_still_trips_as_systemic(board):
+    import os
+    for tid in _CARDS:
+        board.running(tid, owner_pid=os.getpid())  # owner alive: the cards themselves failed alike
+    board.tick(failure_limit=2)
+    for tid in _CARDS:
+        assert board.state(tid)["status"] == "blocked"
+        assert _gave_up(board, tid)[0]["sticky"] is True
+
+
+def test_owner_gone_runs_still_block_at_the_failure_limit(board):
+    for tid in _CARDS:
+        board.running(tid)
+        board.conn.execute("UPDATE tasks SET consecutive_failures = 1 WHERE id = ?", (tid,))
+    board.conn.commit()
+    board.tick(failure_limit=2)
+    for tid in _CARDS:
+        row = board.state(tid)
+        assert row["status"] == "blocked" and row["consecutive_failures"] == 2
+        assert "sticky" not in _gave_up(board, tid)[0]
+
+
+def test_a_mixed_tick_trips_only_the_live_owner_cards(board):
+    import os
+    for tid in ("t_x", "t_y"):
+        board.running(tid)  # owner gone
+    for tid in _CARDS:
+        board.running(tid, owner_pid=os.getpid())  # same error under a live owner
+    board.tick(failure_limit=2)
+    assert all(board.state(tid)["status"] == "blocked" for tid in _CARDS)
+    for tid in ("t_x", "t_y"):
+        assert board.state(tid)["status"] == "ready" and _gave_up(board, tid) == []
+
+
+def test_a_recycled_owner_pid_reads_as_owner_gone(board):
+    import os
+    for tid in _CARDS:
+        board.running(tid, owner_pid=os.getpid())  # the pid is live, but it is not the admitting owner
+    board.conn.execute("UPDATE task_events SET payload = json_set(payload, '$.birth', 1.0) WHERE kind = 'owner_admitted'")
+    board.conn.commit()
+    board.tick(failure_limit=2)
+    for tid in _CARDS:
+        assert board.state(tid)["status"] == "ready" and _gave_up(board, tid) == []

@@ -55,9 +55,13 @@ export const $updateSignal = computed(
   }
 )
 
-/** The version an update installs: the staged build, the release it moves to, else the commit. */
+/** The version an update installs: the staged build, the release it moves to, else the commit. A
+ *  backend check names no commit (its `targetSha` is a `backend:<version>` news token), so a
+ *  main-channel backend update has no version to show. */
 function updateVersion(status: DesktopUpdateStatus): string | undefined {
   const prepared = status.preparedVersion?.replace(/^(\d)/, 'v$1')
+  const sha = status.targetSha
+  const commit = sha && /^[0-9a-f]{7,40}$/i.test(sha) ? sha.slice(0, 7) : undefined
 
-  return prepared || updateReleaseTag(status) || status.targetSha?.slice(0, 7) || undefined
+  return prepared || updateReleaseTag(status) || commit
 }

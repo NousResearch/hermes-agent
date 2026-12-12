@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { MemoryRouter, useLocation } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -133,6 +133,10 @@ describe('the full-page Settings home (HADESK-440)', () => {
     fireEvent.click(row)
     expect($updateOverlayOpen.get()).toBe(true)
     expect($updateOverlayTarget.get()).toBe('client')
+
+    // A check that names no version (a backend's `backend:<version>` news token) shows none.
+    act(() => $updateStatus.set({ behind: 3, supported: true, targetSha: 'backend:1.0.2', updateAvailable: true }))
+    expect(updateRow()?.textContent).toBe(`${updateItem.title}${updateItem.description}`)
   })
 
   it('renders at /settings with no tab and lists every destination the popover held, in order', () => {

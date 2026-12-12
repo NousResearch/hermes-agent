@@ -131,7 +131,8 @@ export function sshFailureMessage(
   }
 
   const text = raw.toLowerCase()
-  const key = SSH_FAILURE_COPY.find(([phrases]) => phrases.some(phrase => text.includes(phrase)))?.[1] ?? 'sshErrUnknown'
+  const key =
+    SSH_FAILURE_COPY.find(([phrases]) => phrases.some(phrase => text.includes(phrase)))?.[1] ?? 'sshErrUnknown'
 
   return copy[key] || raw
 }

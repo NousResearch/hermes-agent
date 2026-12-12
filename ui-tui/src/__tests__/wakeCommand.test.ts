@@ -65,7 +65,7 @@ describe('/wake slash command', () => {
     await run('on')
 
     expect(printed(sys)).toBe(
-      'wake: listening for “hey hermes” · sherpa · couldn\'t save the setting: read-only file system'
+      "wake: listening for “hey hermes” · sherpa · couldn't save the setting: read-only file system"
     )
   })
 

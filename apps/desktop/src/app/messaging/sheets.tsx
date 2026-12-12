@@ -164,7 +164,6 @@ export function MessagingField({
   )
 }
 
-
 export function PlatformHint({ platform }: { platform: MessagingPlatformInfo }) {
   const { t } = useI18n()
 
@@ -194,7 +193,6 @@ export function PlatformHint({ platform }: { platform: MessagingPlatformInfo }) 
 
   return hint ? <p className="mt-2 text-xs leading-5 text-muted-foreground">{hint}</p> : null
 }
-
 
 /** The portal list's first paint: the loaded sections' shape on the token surfaces. */
 export function MessagingPortalSkeleton({ label }: { label: string }) {
@@ -320,7 +318,9 @@ export function PlatformSheet({
             </div>
             <p className="msg-sheet-desc">{platform.description}</p>
             <PlatformHint platform={platform} />
-            {platform.error_message ? <ErrorBanner className="msg-sheet-error">{platform.error_message}</ErrorBanner> : null}
+            {platform.error_message ? (
+              <ErrorBanner className="msg-sheet-error">{platform.error_message}</ErrorBanner>
+            ) : null}
           </header>
 
           <div className="msg-sheet-body">
@@ -428,19 +428,12 @@ export function PlatformSheet({
               />
             ) : null}
 
-            {!viaRelay && telegramReady ? (
-              <footer className="msg-sheet-footer" ref={setTelegramFooter} />
-            ) : null}
+            {!viaRelay && telegramReady ? <footer className="msg-sheet-footer" ref={setTelegramFooter} /> : null}
 
             {!viaRelay && !telegramReady ? (
               <footer className="msg-sheet-footer">
                 <span className="msg-sheet-status">{hasEdits ? m.unsavedChanges : m.noChanges}</span>
-                <button
-                  className="msg-sheet-save"
-                  disabled={!hasEdits || isSavingEnv}
-                  onClick={onSave}
-                  type="button"
-                >
+                <button className="msg-sheet-save" disabled={!hasEdits || isSavingEnv} onClick={onSave} type="button">
                   {isSavingEnv ? m.saving : m.saveChanges}
                 </button>
               </footer>
@@ -514,11 +507,7 @@ function SheetSetupSections({
         <h3 className="msg-sheet-section-title">{m.getCredentials}</h3>
         <p className="msg-sheet-help">{introCopy(platform, m)}</p>
         {platform.docs_url ? (
-          <button
-            className="msg-quiet-link"
-            onClick={() => openExternalLink(platform.docs_url)}
-            type="button"
-          >
+          <button className="msg-quiet-link" onClick={() => openExternalLink(platform.docs_url)} type="button">
             {m.openSetupGuide}
             <ExternalLink className="size-3.5" />
           </button>
@@ -567,12 +556,7 @@ function SheetSetupSections({
 
       {hiddenCount > 0 ? (
         <section className="msg-sheet-section">
-          <button
-            aria-expanded={showAdvanced}
-            className="msg-advanced-toggle"
-            onClick={toggleAdvanced}
-            type="button"
-          >
+          <button aria-expanded={showAdvanced} className="msg-advanced-toggle" onClick={toggleAdvanced} type="button">
             <span className="msg-sheet-section-title">{m.advanced(hiddenCount)}</span>
             <DisclosureCaret open={showAdvanced} size="0.875rem" />
           </button>
@@ -635,10 +619,15 @@ export function CatalogSheet({
         side="right"
       >
         <div className="msg-sheet-scroll" data-sheet-scroll="">
-          <CatalogPlatformDetail {...catalogInstall} onCancel={onClose} row={row} scopeProfile={scopeProfile} variant="sheet" />
+          <CatalogPlatformDetail
+            {...catalogInstall}
+            onCancel={onClose}
+            row={row}
+            scopeProfile={scopeProfile}
+            variant="sheet"
+          />
         </div>
       </SheetContent>
     </Sheet>
   )
 }
-

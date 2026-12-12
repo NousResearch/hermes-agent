@@ -1,0 +1,17 @@
+name: ctx-hop
+repo: https://github.com/Mesh-Node/ctx-hop-plugin
+sha: d9eeba50c1eb4330f709f6891756b655e01f37f8
+description: "Deterministic stepped sliding attention window. The transcript stays on disk; a cursor marks where the next request starts reading after billed prompt tokens cross 80% of the window. Disclosure — reads the session transcript through the Hermes store and writes only ctx-hop/state.sqlite3 and ctx-hop/frames.jsonl (the frame header quotes the start of the user request). No network calls, no shell, no credentials, no telemetry. Default mode is dry_run; active mode changes which stored rows each request carries. Signed GarageAGI."
+maintainer: GarageAGI
+tier: community
+category: general
+requires_hermes: ">=1.0.0"
+version: "0.2.0"
+docs_url: https://github.com/Mesh-Node/ctx-hop-plugin
+readme: true
+capabilities:
+  provides_tools:
+    - hop_fetch
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

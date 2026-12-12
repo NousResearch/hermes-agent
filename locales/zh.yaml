@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "语音输入不可用：{error}"
       paused: "实时监听已暂停 — 按 {shortcut} 恢复。"
       idle_paused: "一段时间未检测到语音 — 实时监听已暂停（按 {shortcut} 恢复）。"
+      unsaid: "未朗读（语音聊天在暂停时结束）：{text}"
       ready: "🎙 实时语音已就绪 — 直接说话即可。"
       ready_hint: "（{shortcut} 暂停）"
       reconnecting: "实时语音正在重新连接…"

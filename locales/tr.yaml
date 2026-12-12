@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "Ses girişi kullanılamıyor: {error}"
       paused: "Gerçek zamanlı dinleme duraklatıldı — sürdürmek için {shortcut}."
       idle_paused: "Bir süredir konuşma yok — gerçek zamanlı dinleme duraklatıldı (sürdürmek için {shortcut})."
+      unsaid: "Söylenmedi (sesli sohbet duraklatılmışken sona erdi): {text}"
       ready: "🎙 Gerçek zamanlı ses hazır — sadece konuşun."
       ready_hint: "({shortcut} duraklatır)"
       reconnecting: "Gerçek zamanlı ses yeniden bağlanıyor…"

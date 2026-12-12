@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "Steminvoer nie beskikbaar nie: {error}"
       paused: "Intydse luister onderbreek — {shortcut} om te hervat."
       idle_paused: "'n Ruk lank geen spraak nie — intydse luister onderbreek ({shortcut} om te hervat)."
+      unsaid: "Nie gesê nie (die stemgesprek het geëindig terwyl dit onderbreek was): {text}"
       ready: "🎙 Intydse stem gereed — praat net."
       ready_hint: "({shortcut} onderbreek)"
       reconnecting: "Intydse stem koppel weer…"

@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "Níl ionchur gutha ar fáil: {error}"
       paused: "Éisteacht fíor-ama ar sos — {shortcut} chun atosú."
       idle_paused: "Gan chaint le tamall — éisteacht fíor-ama ar sos ({shortcut} chun atosú)."
+      unsaid: "Níor labhraíodh (chríochnaigh an comhrá gutha agus é ar sos): {text}"
       ready: "🎙 Guth fíor-ama réidh — níl le déanamh ach labhairt."
       ready_hint: "({shortcut} chun sos a chur air)"
       reconnecting: "Guth fíor-ama á athnascadh…"

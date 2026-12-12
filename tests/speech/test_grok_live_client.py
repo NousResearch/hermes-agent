@@ -148,6 +148,7 @@ def test_an_answer_finished_during_a_reconnect_is_said_on_the_next_connection(st
                                                "session_update": SESSION_UPDATE},
                        on_state=lambda state, detail: states.append(state))
     session.start()
+    session.set_armed(True)
     try:
         assert standin.connected.wait(5)
         standin.wait_for(lambda e: True)
@@ -167,3 +168,49 @@ def test_an_answer_finished_during_a_reconnect_is_said_on_the_next_connection(st
         assert [_text(e) for e in said] == ["The build passed."]
     finally:
         session.stop()
+
+
+def test_an_answer_finished_while_paused_is_said_on_resume(standin):
+    session = _session(lambda voice, history: {"url": standin.url, "token": "eph",
+                                               "session_update": SESSION_UPDATE})
+    session.start()
+    session.set_armed(True)
+    try:
+        assert standin.connected.wait(5)
+        standin.wait_for(lambda e: True)
+        standin.push({"type": "session.updated"})
+        standin.wait_for(_forced)  # the greeting
+        standin.push({"type": "response.done"})
+        wait_until(lambda: not session._active_response, what="the greeting to finish")  # an idle call
+
+        session.set_armed(False)  # Ctrl+B: its audio would be dropped while paused
+        assert session.speak_verbatim("The build passed.")
+        session.system_note("sync")  # sent in order after anything speak_verbatim sent
+        standin.wait_for(lambda e: e.get("item", {}).get("role") == "system")
+        assert [_text(e) for e in standin.received if _forced(e)] == ["Hey, what can I do?"]
+
+        session.set_armed(True)  # resume
+        said = standin.wait_for(lambda e: _forced(e) and _text(e) == "The build passed.")
+        assert len(said) == 1
+        assert session.take_unsaid() == []
+    finally:
+        session.stop()
+
+
+def test_an_answer_still_waiting_when_the_paused_call_ends_is_handed_back(standin):
+    session = _session(lambda voice, history: {"url": standin.url, "token": "eph",
+                                               "session_update": SESSION_UPDATE})
+    session.start()
+    session.set_armed(True)
+    try:
+        assert standin.connected.wait(5)
+        standin.wait_for(lambda e: True)
+        standin.push({"type": "session.updated"})
+        standin.wait_for(_forced)
+        standin.push({"type": "response.done"})
+        session.set_armed(False)
+        assert session.speak_verbatim("The build passed.")
+    finally:
+        session.stop()
+    assert session.take_unsaid() == ["The build passed."]
+    assert session.take_unsaid() == []  # handed back once

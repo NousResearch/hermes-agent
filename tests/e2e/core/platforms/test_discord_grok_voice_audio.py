@@ -14,6 +14,7 @@ pytest.importorskip("discord")
 np = pytest.importorskip("numpy")
 
 from plugins.platforms.discord.voice.grok_audio import DiscordMicBridge, MixerPlayoutSink
+from plugins.platforms.discord.voice.grok_voice import DiscordVoiceCallTransport
 from plugins.platforms.discord.voice_mixer import SILENCE_FRAME, VoiceMixer
 
 
@@ -43,3 +44,42 @@ def test_two_speakers_reach_the_voice_as_one_16k_mono_stream():
     pcm = b"".join(frames)
     assert len(pcm) == int(16000 * window) * 2  # one window of 16 kHz mono int16, not two
     assert np.abs(np.frombuffer(pcm, dtype=np.int16)).max() > 8000  # summed, not concatenated
+
+
+class _Receiver:
+    def __init__(self):
+        self.pending: list[tuple[int, bytes]] = []
+
+    def drain_pending(self):
+        out, self.pending = self.pending, []
+        return out
+
+
+class _Adapter:
+    _client = None
+    _voice_sources = {7: {"user_id": "555"}}
+
+    def _is_allowed_user(self, user_id, guild=None, is_dm=False):
+        return True
+
+
+def test_the_utterance_speaker_is_who_spoke_most_since_it_started():
+    """Alice's long turn is over; in Bob's utterance Bob outweighs Alice's short overlap."""
+    transport = DiscordVoiceCallTransport(_Adapter())
+    transport.open_mic(7, lambda frame: None)
+    receiver = _Receiver()
+    alice, bob = _tone(48000, 0.5, channels=2), _tone(48000, 0.2, channels=2)
+    receiver.pending = [(1001, alice)]
+    transport.feed(7, receiver)
+    assert transport.utterance_speaker(7) == 1001
+
+    transport.utterance_started(7)  # Bob starts; Alice's earlier audio no longer counts
+    for _ in range(3):
+        receiver.pending = [(2002, bob)]
+        transport.feed(7, receiver)
+    receiver.pending = [(1001, _tone(48000, 0.1, channels=2))]
+    transport.feed(7, receiver)
+    assert transport.utterance_speaker(7) == 2002
+
+    transport.forget(7)
+    assert transport.utterance_speaker(7) == 555  # nothing heard: whoever ran /voice join

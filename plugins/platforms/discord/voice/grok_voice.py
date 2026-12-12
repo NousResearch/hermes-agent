@@ -12,9 +12,11 @@ From Jaaneek's Discord realtime voice in #163685, moved out of ``adapter.py``.
 from __future__ import annotations
 
 import logging
-from typing import Any
+import threading
+from typing import TYPE_CHECKING, Any
 
-from plugins.platforms.discord.voice.grok_audio import DiscordMicBridge, MixerPlayoutSink
+if TYPE_CHECKING:  # the audio bridges pull in discord.py; the adapter imports this module at top
+    from plugins.platforms.discord.voice.grok_audio import DiscordMicBridge, MixerPlayoutSink
 
 logger = logging.getLogger(__name__)
 
@@ -26,14 +28,22 @@ class DiscordVoiceCallTransport:
         self._adapter = adapter
         self._mics: dict[int, DiscordMicBridge] = {}
         self.last_speaker: dict[int, int] = {}  # guild -> user who contributed the most audio
+        # guild -> {user: bytes} since the current utterance started (fed on the loop, read on the
+        # session thread at speech_stopped).
+        self._utterance_audio: dict[int, dict[int, int]] = {}
+        self._audio_lock = threading.Lock()
         self._drain_errors: set[int] = set()  # once-per-guild latch: the listen loop ticks at 20 Hz
 
     def open_mic(self, guild_id: int, on_frame) -> DiscordMicBridge:
+        from plugins.platforms.discord.voice.grok_audio import DiscordMicBridge
+
         bridge = DiscordMicBridge(on_frame)
         self._mics[guild_id] = bridge
         return bridge
 
     def open_speaker(self, guild_id: int) -> MixerPlayoutSink:
+        from plugins.platforms.discord.voice.grok_audio import MixerPlayoutSink
+
         adapter = self._adapter
         return MixerPlayoutSink(lambda: adapter._voice_mixers.get(guild_id),
                                 gain=float(adapter._voice_fx_cfg.get("speech_gain", 1.0)))
@@ -41,6 +51,8 @@ class DiscordVoiceCallTransport:
     def forget(self, guild_id: int) -> None:
         self._mics.pop(guild_id, None)
         self.last_speaker.pop(guild_id, None)
+        with self._audio_lock:
+            self._utterance_audio.pop(guild_id, None)
         self._drain_errors.discard(guild_id)
 
     def feed(self, guild_id: int, receiver: Any) -> None:
@@ -59,11 +71,25 @@ class DiscordVoiceCallTransport:
             # One chunk per speaker for the same window; the bridge sums them. Attribution follows
             # whoever contributed the most audio this drain.
             self.last_speaker[guild_id] = max(drained, key=lambda item: len(item[1]))[0]
+            with self._audio_lock:
+                counts = self._utterance_audio.setdefault(guild_id, {})
+                for user_id, pcm in drained:
+                    counts[user_id] = counts.get(user_id, 0) + len(pcm)
             bridge.feed([pcm for _, pcm in drained])
         except Exception:
             if guild_id not in self._drain_errors:
                 self._drain_errors.add(guild_id)
                 logger.warning("Grok Voice drain failed (guild=%d); keep listening", guild_id, exc_info=True)
+
+    def utterance_started(self, guild_id: int) -> None:
+        with self._audio_lock:
+            self._utterance_audio[guild_id] = {}
+
+    def utterance_speaker(self, guild_id: int) -> int:
+        """Who spoke most since the current utterance started, else the latest speaker."""
+        with self._audio_lock:
+            counts = dict(self._utterance_audio.get(guild_id) or {})
+        return max(counts, key=lambda user: counts[user]) if counts else self.speaker_id(guild_id)
 
     def speaker_id(self, guild_id: int) -> int:
         """The latest speaker, else whoever ran ``/voice join``."""

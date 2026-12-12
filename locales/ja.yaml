@@ -2261,6 +2261,7 @@ cli:
       input_unavailable: "音声入力を利用できません: {error}"
       paused: "リアルタイムの待ち受けを一時停止しました — {shortcut} で再開します。"
       idle_paused: "しばらく発話がないため、リアルタイムの待ち受けを一時停止しました（{shortcut} で再開）。"
+      unsaid: "読み上げられませんでした（一時停止中に音声チャットが終了しました）: {text}"
       ready: "🎙 リアルタイム音声の準備ができました — そのまま話してください。"
       ready_hint: "（{shortcut} で一時停止）"
       reconnecting: "リアルタイム音声に再接続しています…"

@@ -43,6 +43,10 @@ _SYSTEMD_RUN_NO_EXPAND = True
 _MIN_WORKER_MEMORY_MAX_BYTES = 64 * 1024 * 1024
 _DEFAULT_WORKER_MEMORY_MAX_BYTES = 1024 * 1024 * 1024
 _WORKER_MEMORY_MAX_CAP_BYTES = 4 * 1024 * 1024 * 1024
+# Opt-in raise knob for compile-heavy workers on high-RAM hosts:
+# ``TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB`` may lift the 4 GiB cap up to this hard
+# ceiling, still clamped by half of physical RAM and the enclosing cgroup.
+_WORKER_MEMORY_MAX_RAISE_CEILING_BYTES = 32 * 1024 * 1024 * 1024
 
 
 def _worker_memory_max_bytes() -> int:
@@ -53,7 +57,28 @@ def _worker_memory_max_bytes() -> int:
 
     The proposed local-memory-guard environment override is honored when it tightens the safe bound, so this
     isolation composes with PR #57121 instead of inventing a second knob.
+
+    ``TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB`` is the symmetric opt-in that *raises*
+    the 4 GiB cap for compile-heavy workers on high-RAM hosts, up to a hard
+    32 GiB ceiling and still clamped by half of physical RAM and the enclosing
+    cgroup — the raise can never exceed what the host slice itself allows.
+    Unset = behavior byte-identical to before.
     """
+    cap_bytes = _WORKER_MEMORY_MAX_CAP_BYTES
+    raise_env = os.getenv("TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB", "").strip()
+    if raise_env:
+        try:
+            raise_parsed = int(raise_env) * 1024 * 1024
+        except ValueError:
+            raise_parsed = -1
+        if raise_parsed >= _WORKER_MEMORY_MAX_CAP_BYTES:
+            cap_bytes = min(raise_parsed, _WORKER_MEMORY_MAX_RAISE_CEILING_BYTES)
+        else:
+            logger.warning(
+                "Ignoring invalid TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB=%r; "
+                "expected an integer representing at least %d MiB "
+                "(use TERMINAL_LOCAL_MEMORY_MAX_MB to tighten)",
+                raise_env, _WORKER_MEMORY_MAX_CAP_BYTES // (1024 * 1024))
     override_bound: Optional[int] = None
     override = os.getenv("TERMINAL_LOCAL_MEMORY_MAX_MB", "").strip()
     if override:
@@ -89,7 +114,7 @@ def _worker_memory_max_bytes() -> int:
             os.sysconf("SC_PAGE_SIZE")
         )
         physical_bound = min(
-            _WORKER_MEMORY_MAX_CAP_BYTES,
+            cap_bytes,
             max(_MIN_WORKER_MEMORY_MAX_BYTES, physical_bytes // 2),
         )
         candidates.append(physical_bound)

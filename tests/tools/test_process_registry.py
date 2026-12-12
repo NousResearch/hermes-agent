@@ -2416,6 +2416,53 @@ class TestSystemdCgroupIsolation:
 
         assert systemd_scope._worker_memory_max_bytes() == systemd_scope._DEFAULT_WORKER_MEMORY_MAX_BYTES
 
+    def test_worker_memory_raise_override_lifts_cap_within_ceiling(
+        self, monkeypatch
+    ):
+        from gateway import systemd_scope
+
+        monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB", "32768")
+        monkeypatch.setattr(
+            systemd_scope.Path,
+            "read_text",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("no cgroup")),
+        )
+        # A host with enough RAM (64 GiB physical = 16 Mi pages of 4 KiB) must see the raised cap.
+        monkeypatch.setattr(
+            systemd_scope.os, "sysconf",
+            lambda name: 16 * 1024**2 if name == "SC_PHYS_PAGES" else 4096,
+        )
+
+        assert systemd_scope._worker_memory_max_bytes() == 32 * 1024**3
+
+    def test_worker_memory_raise_override_still_clamped_by_ram_and_ceiling(
+        self, monkeypatch
+    ):
+        from gateway import systemd_scope
+
+        # The raise can never exceed half of physical RAM (8 GiB host -> 4 GiB)...
+        monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB", "32768")
+        monkeypatch.setattr(
+            systemd_scope.Path,
+            "read_text",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("no cgroup")),
+        )
+        monkeypatch.setattr(
+            systemd_scope.os, "sysconf",
+            lambda name: 2 * 1024**2 if name == "SC_PHYS_PAGES" else 4096,
+        )
+        assert systemd_scope._worker_memory_max_bytes() == 4 * 1024**3
+
+        # ...nor the hard 32 GiB ceiling (64 GiB host), and an invalid value is ignored.
+        monkeypatch.setattr(
+            systemd_scope.os, "sysconf",
+            lambda name: 16 * 1024**2 if name == "SC_PHYS_PAGES" else 4096,
+        )
+        monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB", "999999")
+        assert systemd_scope._worker_memory_max_bytes() == 32 * 1024**3
+        monkeypatch.setenv("TERMINAL_LOCAL_MEMORY_MAX_RAISE_MB", "not-a-number")
+        assert systemd_scope._worker_memory_max_bytes() == 4 * 1024**3
+
     def test_kill_recovered_detached_already_exited_stops_persisted_scope(
         self, registry, monkeypatch
     ):

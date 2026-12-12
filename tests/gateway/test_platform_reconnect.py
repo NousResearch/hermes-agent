@@ -373,7 +373,7 @@ class TestPlatformReconnectWatcher:
         runner._update_platform_runtime_status = MagicMock()
         runner._install_reconnected_adapter = AsyncMock()
         platform = Platform("irc")  # bundled plugin platform (not a builtin adapter)
-        monkeypatch.setattr(runner, "_adapter_may_heal", lambda p, c: True)
+        monkeypatch.setattr(runner, "_adapter_may_heal", lambda p, c, *_: True)
         runner._failed_platforms[platform] = {
             "config": PlatformConfig(enabled=True), "attempts": 0, "next_retry": 0,
         }

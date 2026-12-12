@@ -235,12 +235,15 @@ class TestEmailConnectClassification:
         assert adapter.fatal_error_retryable is True
 
     @pytest.mark.asyncio
-    async def test_smtp_auth_failure_is_terminal(self, monkeypatch):
+    async def test_smtp_auth_failure_is_retryable_before_the_streak_limit(self, monkeypatch):
+        """A single 535 stays retryable: providers emit it for transient throttling too, and the
+        IMAP leg already authenticated the same credentials (#161791). A success resets the count."""
         import smtplib
 
         adapter = self._make_adapter(monkeypatch)
         from plugins.platforms.email import adapter as email_adapter
 
+        monkeypatch.setattr(email_adapter.EmailAdapter, "_smtp_auth_streak", {}, raising=False)
         imap = MagicMock()
         imap.uid.return_value = ("OK", [b""])
         monkeypatch.setattr(email_adapter.imaplib, "IMAP4_SSL", lambda *a, **k: imap)
@@ -253,7 +256,41 @@ class TestEmailConnectClassification:
 
         assert ok is False
         assert adapter.fatal_error_code == "email_auth_error"
-        assert adapter.fatal_error_retryable is False
+        assert adapter.fatal_error_retryable is True
+        assert email_adapter.EmailAdapter._smtp_auth_streak[adapter._address] == 1
+        # The next successful login clears the streak, so only CONSECUTIVE rejections add up.
+        monkeypatch.setattr(adapter, "_connect_smtp", lambda: MagicMock())
+        assert await adapter.connect() is True
+        assert adapter._address not in email_adapter.EmailAdapter._smtp_auth_streak
+        await adapter.disconnect()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("code", [535, 454])
+    async def test_smtp_auth_failure_is_terminal_after_the_streak_limit(self, monkeypatch, code):
+        """Only a permanent 5xx rejection spends the bounded budget; a temporary 4xx (454) is the
+        provider asking for a later retry, so it stays retryable and leaves the streak untouched."""
+        import smtplib
+
+        adapter = self._make_adapter(monkeypatch)
+        from plugins.platforms.email import adapter as email_adapter
+
+        limit = email_adapter.EmailAdapter._SMTP_AUTH_RETRY_LIMIT
+        monkeypatch.setattr(email_adapter.EmailAdapter, "_smtp_auth_streak",
+                            {adapter._address: limit - 1}, raising=False)
+        imap = MagicMock()
+        imap.uid.return_value = ("OK", [b""])
+        monkeypatch.setattr(email_adapter.imaplib, "IMAP4_SSL", lambda *a, **k: imap)
+
+        def _smtp_fail():
+            raise smtplib.SMTPAuthenticationError(code, b"authentication failed")
+
+        monkeypatch.setattr(adapter, "_connect_smtp", _smtp_fail)
+        ok = await adapter.connect()
+
+        assert ok is False
+        assert adapter.fatal_error_code == "email_auth_error"
+        assert adapter.fatal_error_retryable is (code < 500)
+        assert email_adapter.EmailAdapter._smtp_auth_streak[adapter._address] == limit - (code < 500)
 
     @pytest.mark.asyncio
     async def test_smtp_transient_failure_stays_retryable(self, monkeypatch):

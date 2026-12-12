@@ -409,7 +409,12 @@ class TelegramFallbackTransport(httpx.AsyncBaseTransport):
         raise last_error
 
     async def _retire_path(self, ip: Optional[str], transport: PoolGeneration) -> None:
-        """Unpin ``ip`` and retire the pool generation that failed on it."""
+        """Unpin ``ip`` and retire the pool generation that failed on it.
+
+        A late failure from a generation already replaced on this path changes nothing: the
+        replacement may have succeeded since, and its pin must survive."""
+        if transport is not (self._primary if ip is None else self._fallbacks.get(ip)):
+            return
         async with self._sticky_lock:
             if self._sticky_ip is not _UNSET and self._sticky_ip == ip:
                 self._sticky_ip = _UNSET

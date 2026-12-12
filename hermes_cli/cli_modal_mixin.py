@@ -333,6 +333,10 @@ class CLIModalMixin:
             _done()
             return
 
+        # `\!foo` opted out of shell mode: drop the escape so the model sees `!foo`.
+        from hermes_cli.bang_shell import unescape_bang
+        text = unescape_bang(text)
+
         if _looks_like_slash_command(text):
             try:
                 if not self.process_command(text):

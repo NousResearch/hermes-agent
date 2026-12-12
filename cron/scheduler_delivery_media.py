@@ -2,22 +2,47 @@
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
+
+logger = logging.getLogger("cron.scheduler")
 
 # Audio routing is centralized in gateway.platforms.base.should_send_media_as_audio().
 _VIDEO_EXTS = frozenset({'.mp4', '.mov', '.avi', '.mkv', '.webm', '.3gp'})
 _IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.png', '.webp', '.gif'})
 
 
+def _standalone_media_confirmed(result) -> bool:
+    """A standalone warning may mean an omitted upload, without per-file receipts."""
+    return (
+        isinstance(result, dict) and result.get("success") is True
+        and result.get("delivered") is not False and result.get("delivery", "delivered") == "delivered"
+        and not result.get("warnings") and not result.get("ambiguous") and not result.get("skipped")
+    )
+
+
+def _mirror_with_media(text: str, media_files: list) -> str:
+    """Append a path-free summary. A mirror failure must never cause a resend."""
+    if not media_files:
+        return text
+    try:
+        from gateway.outbound.send import _describe_media_for_mirror
+        return "\n".join(filter(None, (text, _describe_media_for_mirror(media_files))))
+    except Exception:
+        logger.debug("Could not summarize cron attachments for the session mirror", exc_info=True)
+        return text
+
+
 def _send_media_via_adapter(
     adapter, chat_id: str, media_files: list, metadata: dict | None, loop, job: dict, platform=None,
-    *, force_document: bool = False,
+    *, force_document: bool = False, confirmed: list | None = None,
 ) -> list:
     """Send MEDIA files as native attachments (routed by extension, as in
     _process_message_background). ``force_document`` (``[[as_document]]``) sends images as
     documents, unrecompressed, as the gateway does. Returns per-file error strings so a dropped
-    attachment surfaces in run status, not just the gateway log."""
-    from cron.scheduler_delivery import _note_target_error
+    attachment surfaces in run status, not just the gateway log. Collect only confirmed
+    receipts for this target's session mirror."""
+    from cron.scheduler_delivery import _confirm_adapter_delivery, _note_target_error, _result_field
     from cron import scheduler_script as _script
     from gateway.platforms.base import (
         BasePlatformAdapter, should_send_media_as_audio, validate_media_delivery_path)
@@ -65,8 +90,8 @@ def _send_media_via_adapter(
             except TimeoutError:
                 future.cancel()
                 raise
-            raw = getattr(result, "raw_response", None)
-            if result and getattr(result, "success", False) and isinstance(raw, dict) and raw.get("ambiguous"):
+            raw = _result_field(result, "raw_response")
+            if _result_field(result, "success") and isinstance(raw, dict) and raw.get("ambiguous"):
                 # Sent but the ack was lost: possibly delivered, so never an error (a re-run
                 # would duplicate it); _live_send_media records the target as unverified.
                 job["_media_ack_lost"] = True
@@ -76,6 +101,9 @@ def _send_media_via_adapter(
                     f"media send failed for {media_path}: {getattr(result, 'error', 'unknown')}",
                     errors,
                 )
+            elif (confirmed is not None and (_result_field(result, "message_id") is not None or raw)
+                  and _confirm_adapter_delivery(result, job_ref["id"])):
+                confirmed.append((media_path, _is_voice))
         except Exception as e:
             # TimeoutError etc. have an empty str(); fall back to the class name.
             _note_target_error(

@@ -20,7 +20,7 @@ import asyncio
 import logging
 import time
 from concurrent.futures import Future
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -127,7 +127,7 @@ def _record_verification(job, unverified_targets):
     RECORDED_VERIFICATION.append((job["id"], list(unverified_targets)))
 
 
-def _run(job, content, send_result, relay=False, standalone_result=None, cron_cfg=None):
+def _run(job, content, send_result, relay=False, standalone_result=None, cron_cfg=None, adapters=None):
     """Drive ``_deliver_result`` over the live lane with a stubbed router.
 
     Returns ``(error, router_calls, standalone_calls)``. ``cron_cfg`` extends
@@ -167,8 +167,53 @@ def _run(job, content, send_result, relay=False, standalone_result=None, cron_cf
          patch("gateway.delivery.DeliveryRouter", return_value=router), \
          patch("gateway.outbound.send._send_to_platform", _fake_send_to_platform), \
          patch("asyncio.run_coroutine_threadsafe", side_effect=fake_run_coro):
-        error = _deliver_result(job, content, adapters=_adapters(relay), loop=loop)
+        if adapters is None:
+            adapters = _adapters(relay)
+        error = _deliver_result(job, content, adapters=adapters, loop=loop)
     return error, router_calls, standalone_calls
+
+
+class TestMirrorAttachments:
+    @pytest.mark.parametrize("caption", ["Daily chart ready.", ""])
+    def test_live_mirror_keeps_only_confirmed_attachments(self, tmp_path, caption):
+        chart = tmp_path / "chart.png"
+        chart.write_bytes(b"image")
+        report = tmp_path / "report.pdf"
+        report.write_bytes(b"report")
+        adapters = _adapters()
+        adapter = adapters[Platform.TELEGRAM]
+        adapter.send_image_file = AsyncMock(return_value=_SendResult(message_id=2))
+        adapter.send_document = AsyncMock(return_value=_SendResult(success=False, error="upload failed"))
+        job = {**_job(thread_id="42"), "attach_to_session": True}
+
+        with patch("gateway.mirror.mirror_to_session", return_value=True) as mirror:
+            error, _, fallback = _run(
+                job, f"{caption}\nMEDIA:{chart}\nMEDIA:{report}", _SendResult(message_id=1),
+                adapters=adapters,
+            )
+
+        assert "upload failed" in error
+        assert not fallback
+        mirror.assert_called_once()
+        assert mirror.call_args.kwargs["thread_id"] == "42"
+        body = f"{caption}\n" if caption else ""
+        assert mirror.call_args.args[2] == f"[Cron delivery: Ghost Delivery]\n{body}[Sent image attachment]"
+
+    @pytest.mark.parametrize("status", [
+        {}, {"warnings": ["upload failed"]}, {"delivered": False}, {"ambiguous": True},
+        {"delivery": "partial"}, {"delivery": "uncertain"},
+    ])
+    def test_standalone_mirror_requires_a_clean_upload(self, tmp_path, status):
+        chart = tmp_path / "chart.png"
+        chart.write_bytes(b"image")
+        job = {**_job(), "attach_to_session": True}
+        with patch("gateway.mirror.mirror_to_session", return_value=True) as mirror:
+            _run(job, f"Daily chart ready.\nMEDIA:{chart}", None, adapters={},
+                 standalone_result={"success": True, **status})
+
+        mirror.assert_called_once()
+        suffix = "" if status else "\n[Sent image attachment]"
+        assert mirror.call_args.args[2] == f"[Cron delivery: Ghost Delivery]\nDaily chart ready.{suffix}"
 
 
 class TestFilteredResultIsNotDelivered:
@@ -265,7 +310,7 @@ class TestLiveDeliveryIsAFinalNotification:
         sent = []
 
         def fake_send_media(adapter, chat_id, media_files, metadata, loop, job, platform=None,
-                            force_document=False):
+                            force_document=False, confirmed=None):
             sent.append({"media": list(media_files), "metadata": metadata})
             return []
 
@@ -306,7 +351,7 @@ class TestNotifyIsConfigurable:
         sent = []
 
         def fake_send_media(adapter, chat_id, media_files, metadata, loop, job, platform=None,
-                            force_document=False):
+                            force_document=False, confirmed=None):
             sent.append(metadata)
             return []
 

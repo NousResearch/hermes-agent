@@ -1469,7 +1469,7 @@ def _resolve_named_dm_topic(t: _TargetDelivery, topic_name: str, metadata: dict,
 
 def _live_send_media(
     t: _TargetDelivery, media_metadata: dict, media_files: list, delivery_errors: list,
-    unverified_targets: list, topic_name: Optional[str] = None) -> None:
+    unverified_targets: list, topic_name: Optional[str] = None) -> list:
     """Send extracted media as native attachments with the same routing as the text send."""
     routed_media_metadata = dict(media_metadata or {})
     if t.is_relay:
@@ -1480,22 +1480,23 @@ def _live_send_media(
                 routed_media_metadata["user_id"] = logical_home.user_id
             if logical_home.scope_id:
                 routed_media_metadata["scope_id"] = logical_home.scope_id
+    confirmed = []
     _media_errors = _send_media_via_adapter(
         t.runtime_adapter, t.chat_id, media_files, routed_media_metadata or None, t.loop, t.job,
-        platform=t.platform, force_document=t.force_document,
-    )
+        platform=t.platform, force_document=t.force_document, confirmed=confirmed)
     if (topic_name and len(media_files) == sum("thread not found" in e.lower() for e in _media_errors)
             and _resolve_named_dm_topic(t, topic_name, routed_media_metadata, delivery_errors,
                                         len(media_files), refresh=True)):
         # The named topic vanished (a media-only job never runs the router's text refresh): recreate once.
         _media_errors = _send_media_via_adapter(
             t.runtime_adapter, t.chat_id, media_files, routed_media_metadata, t.loop, t.job,
-            platform=t.platform, force_document=t.force_document)
+            platform=t.platform, force_document=t.force_document, confirmed=confirmed)
     if t.job.pop("_media_ack_lost", False) and t.where not in unverified_targets:
         unverified_targets.append(t.where)
     # Surface per-file failures into run status: text delivered but attachment lost is not ok.
     for _me in _media_errors:
         delivery_errors.append(f"{_me} (target {t.where})")
+    return confirmed
 
 
 def _seed_live_delivery_sessions(t: _TargetDelivery, delivered_message_id) -> None:
@@ -1575,17 +1576,15 @@ def _deliver_via_live_adapter(
                 unverified_targets=unverified_targets,
             )
 
-        # Send extracted media files as native attachments via the live adapter, using the same
-        # DM-topic-aware routing as the text send (#22773 — media previously used a bare thread_id and
-        # landed in the General lane for private DM topics). Skip on an in-flight confirmation timeout: the
-        # gateway loop is contended, so each media send would also block its 30s budget, and the text
-        # payload is already assumed delivered (#38922). Record the skipped attachments so the drop is
-        # visible rather than silently lost.
+        # Preserve the text's DM-topic routing (#22773). On an in-flight timeout (#38922)
+        # the loop is contended: report skipped attachments instead of blocking again.
+        confirmed_media = []
         if (topic_name := _named_dm_topic(t)) is not None and adapter_ok and not timed_out:
             adapter_ok = _resolve_named_dm_topic(
                 t, topic_name, media_metadata, delivery_errors, len(media_files), refresh=False) or bool(text_to_send)
         if adapter_ok and not timed_out and media_files:
-            _live_send_media(t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
+            confirmed_media = _live_send_media(
+                t, media_metadata, media_files, delivery_errors, unverified_targets, topic_name)
         elif timed_out and media_files:
             _note_target_error(job, f"{len(media_files)} media attachment(s) not delivered to {t.where} "
                                "(live adapter confirmation timed out)", delivery_errors)
@@ -1598,6 +1597,7 @@ def _deliver_via_live_adapter(
                 route_thread_id if route_thread_id is not None else "-",
                 delivered_message_id if delivered_message_id is not None else "-")
             delivered = True
+            t.mirror_text = _mirror_with_media(t.mirror_text, confirmed_media)
             _seed_live_delivery_sessions(t, delivered_message_id)
     except Exception as e:
         err_msg = f"live adapter delivery to {t.where} failed: {e}"
@@ -1659,11 +1659,11 @@ def _deliver_standalone(
         delivery_errors.append(msg)
     logger.info("Job '%s': delivered to %s:%s", job["id"], t.platform_name, t.chat_id)
     record_cron_delivery(t.platform_name, t.chat_id, content.strip(), result)  # replies to ANY chunk framed
-    # Thread seeding only happens on the live lane, so no thread_seeded gate applies here.
+    if t.mirror_this_target and _standalone_media_confirmed(result):
+        t.mirror_text = _mirror_with_media(t.mirror_text, media_files)
     _maybe_mirror_cron_delivery(
         job, t.platform_name, t.chat_id, t.mirror_text, thread_id=t.thread_id,
-        user_id=t.origin_user_id,
-        enabled=t.mirror_this_target)
+        user_id=t.origin_user_id, enabled=t.mirror_this_target)
     return True
 
 
@@ -1992,7 +1992,7 @@ from cron import scheduler as _sched
 from cron.scheduler_delivery_room import (
     ROOM_PLATFORM, deliver_to_room, parse_room_deliver_token, resolve_room_target)
 from cron import scheduler_delivery_origin as _origin
-from cron.scheduler_delivery_media import _send_media_via_adapter
+from cron.scheduler_delivery_media import _mirror_with_media, _send_media_via_adapter, _standalone_media_confirmed
 from cron import scheduler_preflight as _preflight
 from cron import scheduler_script as _script
 from cron.scheduler_delivery_standalone import (

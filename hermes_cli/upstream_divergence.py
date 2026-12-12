@@ -9,12 +9,15 @@ the house intent dies silently and lands in production unreviewed.
 The ledger (``.upstream/divergence.yaml``) names every region of divergence with the
 reason it differs (``intent``) and the card that made it (``card``). Each entry carries a
 ``house: <card-id>`` marker comment at the divergence point in the code itself, so the
-ledger and the tree must agree or the gate fails (drift check).
+ledger and the tree must agree or the gate fails (drift check). Entries with
+``status: house-deleted`` invert the promise: the house deleted the path on purpose, so
+no marker is required — the guard instead refuses any tree where the path reappears.
 
-This module answers three questions and nothing else:
+This module answers four questions and nothing else:
 
 * which ledger entries are in a change's blast radius (``intersect``),
 * do markers and ledger entries still match (``drift_problems``),
+* is a ``house-deleted`` path back in the tree (``deleted_path_problems``),
 * may a merge of ``ref`` proceed without review (``premerge_verdict`` — only when it
   touches ZERO ledger paths).
 
@@ -59,6 +62,14 @@ class LedgerError(ValueError):
     """The ledger is missing required shape. A broken ledger must fail the gate closed."""
 
 
+#: ``Entry.status`` values. ``""`` is the normal class: a path the house keeps, marked
+#: in-tree. ``house-deleted`` is the inverse class (card t_f19ab9cf): a path the house
+#: DELETED on purpose — it carries no marker (a deleted path cannot hold one) and the
+#: guard refuses any tree where the path reappears (``deleted_path_problems``).
+ENTRY_STATUSES = frozenset({"", "house-deleted"})
+HOUSE_DELETED = "house-deleted"
+
+
 @dataclass(frozen=True)
 class Entry:
     """One ledger row: a path (file, or directory ending in ``/``) the house diverges on."""
@@ -68,6 +79,7 @@ class Entry:
     intent: str
     area: str = ""
     date: str = ""
+    status: str = ""
 
     def covers(self, rel_path: str) -> bool:
         """True when ``rel_path`` is this entry's file, or lives under its directory."""
@@ -139,12 +151,19 @@ def _entry_from(fields: dict[str, str]) -> Entry:
         raise LedgerError(f"ledger entry missing field(s): {', '.join(missing)}")
     if not re.fullmatch(r"t_[0-9a-f]{8}", fields["card"]):
         raise LedgerError(f"ledger entry card is not a card id: {fields['card']!r}")
+    status = fields.get("status", "")
+    if status not in ENTRY_STATUSES:
+        raise LedgerError(
+            f"ledger entry {fields['path']} has unknown status {status!r} "
+            f"(allowed: '', 'house-deleted')"
+        )
     return Entry(
         path=fields["path"],
         card=fields["card"],
         intent=fields["intent"],
         area=fields.get("area", ""),
         date=fields.get("date", ""),
+        status=status,
     )
 
 
@@ -187,9 +206,15 @@ def scan_markers(
 
 def drift_problems(ledger: list[Entry], markers: dict[tuple[str, str], list[int]]) -> list[str]:
     """Marker/ledger disagreements. Either direction fails: a marker nobody promised to
-    keep (it will be deleted without a thought), or a promise the code no longer keeps."""
+    keep (it will be deleted without a thought), or a promise the code no longer keeps.
+
+    ``house-deleted`` entries are exempt from the forward requirement: a deleted path
+    cannot carry a marker, and their anti-resurrection check is ``deleted_path_problems``.
+    The reverse direction (a marker with no entry) stays unconditional."""
     problems: list[str] = []
     for entry in ledger:
+        if entry.status == HOUSE_DELETED:
+            continue
         if not any(file == entry.path or _under(file, entry) for (file, card) in markers
                    if card == entry.card):
             problems.append(
@@ -207,6 +232,33 @@ def drift_problems(ledger: list[Entry], markers: dict[tuple[str, str], list[int]
 
 def _under(file: str, entry: Entry) -> bool:
     return entry.path.endswith("/") and file.startswith(entry.path)
+
+
+def deleted_path_problems(
+    ledger: list[Entry], root: Path | str, *, git_cmd: Sequence[str] = ("git",)
+) -> list[str]:
+    """``house-deleted`` entries whose path is back in the tracked tree (card t_f19ab9cf).
+
+    The counterpart of the marker check for the inverse class: upstream must not
+    resurrect what the house deliberately deleted (GitHub Actions, after the fork moved
+    its CI to Woodpecker). Tracked files are the right census — a clean merge re-adds
+    files INTO the index, so ``git ls-files`` sees the resurrection the moment it is
+    committed, with no dependency on the working tree being dirty. A git failure raises
+    (fail closed): a guard that cannot look must not report a clean tree.
+    """
+    problems: list[str] = []
+    for entry in ledger:
+        if entry.status != HOUSE_DELETED:
+            continue
+        files = _git_lines([*git_cmd, "ls-files", "--", entry.path], root)
+        if files:
+            problems.append(
+                f"{entry.path} is house-deleted [{entry.card}] but "
+                f"{len(files)} file(s) are tracked under it again "
+                f"(intent: {entry.intent}) — delete the resurrected files; "
+                f"never annotate-and-ship a house-deleted path"
+            )
+    return problems
 
 
 def intersect(ledger: list[Entry], files: list[str]) -> dict[str, list[Entry]]:

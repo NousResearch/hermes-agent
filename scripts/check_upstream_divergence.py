@@ -10,6 +10,9 @@ where the house is deliberately better than upstream. This step decides, mechani
   at-risk path WITH its ledger intent line, so the reviewer reads WHY before approving;
 * drift either way fails: a ``# house:`` marker with no ledger entry, or a ledger entry
   whose marker disappeared (both mean the guard no longer describes the tree);
+* a ``house-deleted`` ledger entry whose path is tracked again fails the build, naming
+  the path, card, file count, and intent (card t_f19ab9cf: the fork deleted GitHub
+  Actions; a merge that resurrects them must die here, not in review);
 * ``--pre-merge REF`` answers the updater's question — may REF merge unreviewed? Exit 0
   yes, exit 3 no (a distinct code so the updater never confuses "no" with "broken").
 
@@ -81,8 +84,18 @@ def main(argv: list[str] | None = None) -> int:
         for problem in problems:
             print(f"  - {problem}")
         return 1
+    try:
+        deleted = ud.deleted_path_problems(ledger, root)
+    except ud.LedgerError as exc:
+        print(f"✗ deleted-path guard cannot run: {exc}")
+        return 1
+    if deleted:
+        print("✗ house-deleted paths are back in the tracked tree:")
+        for problem in deleted:
+            print(f"  - {problem}")
+        return 1
     if args.drift:
-        print(f"✓ drift: {len(ledger)} ledger entries, all marked")
+        print(f"✓ drift: {len(ledger)} ledger entries, all marked or house-deleted-clean")
         return 0
     return _ci(root, args, ledger)
 

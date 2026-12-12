@@ -1187,4 +1187,115 @@ mod tests {
         assert!(*shutdown_rx.borrow());
         shutdown_tx.send(true).unwrap();
     }
+
+    #[tokio::test]
+    async fn openai_route_creates_real_agent_session_with_workspace_system_prompt() {
+        let fixture = scripted_agent_fixture(&["openai real reply"]);
+        let cron = Arc::new(
+            CronScheduler::new(Arc::clone(&fixture.store), 1, MissedRunPolicy::RunOnce).unwrap(),
+        );
+        let state = Arc::new(GatewayState {
+            agent: fixture.agent.clone(),
+            store: fixture.store.clone(),
+            cron,
+            coordinator: Arc::new(crate::guard::SessionTurnCoordinator::new()),
+            pairing: Arc::new(Mutex::new(PairingGate::new(b"openai-real").unwrap())),
+            bearer_token: None,
+            webhook_secret: None,
+            config: GatewayConfig::default(),
+        });
+        let router = build_router(state);
+        let body = json!({
+            "model": "hermes",
+            "messages": [{ "role": "user", "content": "hello real agent" }]
+        })
+        .to_string();
+        let response = request(
+            router,
+            "POST",
+            "/v1/chat/completions",
+            &body,
+            &[("x-hermes-session-id", "openai-real-session".to_owned())],
+        )
+        .await;
+        assert_eq!(response.status, 200);
+        let session_id = SessionId("openai-real-session".to_owned());
+        let metadata = fixture.store.get_session(&session_id).unwrap().unwrap();
+        assert_ne!(metadata.cwd, "/");
+        let messages = fixture.store.load_messages(&session_id).unwrap();
+        assert!(
+            messages
+                .first()
+                .is_some_and(|message| message.content.contains("# Hermes Agent")),
+            "gateway OpenAI route must initialize sessions via AIAgent::ensure_session"
+        );
+    }
+
+    #[tokio::test]
+    async fn real_agent_gateway_streams_are_isolated_per_session() {
+        let fixture = scripted_agent_fixture(&["stream-one", "stream-two"]);
+        let s1 = fixture
+            .agent
+            .ensure_session(&SessionId("iso-one".to_owned()), "ws")
+            .unwrap();
+        let s2 = fixture
+            .agent
+            .ensure_session(&SessionId("iso-two".to_owned()), "ws")
+            .unwrap();
+        let (tx1, mut rx1) = mpsc::unbounded_channel();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        let backend: Arc<dyn GatewayAgent> = fixture.agent.clone();
+        let controls = Arc::new(TurnControls::default());
+
+        let (r1, r2) = tokio::join!(
+            run_controlled_turn(
+                Arc::clone(&backend),
+                Arc::clone(&controls),
+                s1.id.clone(),
+                "first".to_owned(),
+                Some(tx1),
+            ),
+            run_controlled_turn(
+                backend,
+                controls,
+                s2.id.clone(),
+                "second".to_owned(),
+                Some(tx2),
+            ),
+        );
+        r1.unwrap();
+        r2.unwrap();
+
+        let mut events1 = Vec::new();
+        while let Ok(event) = rx1.try_recv() {
+            events1.push(event);
+        }
+        let mut events2 = Vec::new();
+        while let Ok(event) = rx2.try_recv() {
+            events2.push(event);
+        }
+
+        assert!(events1.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnCompleted { session_id, .. } if session_id == &s1.id
+        )));
+        assert!(!events1.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnStarted { session_id, .. }
+                | AgentEvent::TurnCompleted { session_id, .. }
+                | AgentEvent::TurnFailed { session_id, .. }
+                if session_id == &s2.id
+        )));
+        assert!(events2.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnCompleted { session_id, .. } if session_id == &s2.id
+        )));
+        assert!(!events2.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnStarted { session_id, .. }
+                | AgentEvent::TurnCompleted { session_id, .. }
+                | AgentEvent::TurnFailed { session_id, .. }
+                if session_id == &s1.id
+        )));
+    }
 }

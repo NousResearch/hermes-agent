@@ -181,8 +181,6 @@ const LOW_RISK_PREFIXES: &[&str] = &[
     "git blame",
     "git describe",
     "git shortlog",
-    "go test",
-    "go build",
     "go vet",
     "go fmt",
 ];

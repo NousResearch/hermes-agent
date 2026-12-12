@@ -596,6 +596,8 @@ mod tests {
             "jest",
             "cargo build",
             "cargo test",
+            "go build ./...",
+            "go test ./...",
             "npm test",
             "pnpm test",
             "yarn test",

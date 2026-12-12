@@ -118,11 +118,14 @@ where
     };
     let child = agent.create_child_session(&title, platform, &parent_session_id)?;
 
-    agent.emit_event(AgentEvent::SubagentUpdated {
-        child_id: child.id.clone(),
-        label: spec.role.clone(),
-        state: "running".to_owned(),
-    });
+    agent.emit_for_session(
+        &parent_session_id,
+        AgentEvent::SubagentUpdated {
+            child_id: child.id.clone(),
+            label: spec.role.clone(),
+            state: "running".to_owned(),
+        },
+    );
 
     let result = agent
         .run_turn_with_delegation_limit(
@@ -142,11 +145,14 @@ where
             } else {
                 truncate_head_tail(&outcome.final_response, MAX_SUMMARY_CHARS)
             };
-            agent.emit_event(AgentEvent::SubagentUpdated {
-                child_id: child.id.clone(),
-                label: spec.role.clone(),
-                state: "completed".to_owned(),
-            });
+            agent.emit_for_session(
+                &parent_session_id,
+                AgentEvent::SubagentUpdated {
+                    child_id: child.id.clone(),
+                    label: spec.role.clone(),
+                    state: "completed".to_owned(),
+                },
+            );
             Ok(SubagentOutcome {
                 child_session_id: child.id,
                 summary,
@@ -165,11 +171,14 @@ where
                     "failed to persist subagent failure transcript"
                 );
             }
-            agent.emit_event(AgentEvent::SubagentUpdated {
-                child_id: child.id.clone(),
-                label: spec.role.clone(),
-                state: "failed".to_owned(),
-            });
+            agent.emit_for_session(
+                &parent_session_id,
+                AgentEvent::SubagentUpdated {
+                    child_id: child.id.clone(),
+                    label: spec.role.clone(),
+                    state: "failed".to_owned(),
+                },
+            );
             Ok(SubagentOutcome {
                 child_session_id: child.id,
                 summary,

@@ -134,7 +134,6 @@ pub struct AgentTuiDriver {
     agent: Arc<AIAgent>,
     store: Arc<StateStore>,
     approval: Arc<InteractiveApprovalHandler>,
-    secrets: Arc<SecretScope>,
     active_session: AsyncRwLock<SessionId>,
     active_model: AsyncRwLock<String>,
     cancel_tx: watch::Sender<bool>,
@@ -155,27 +154,29 @@ impl AgentTuiDriver {
         agent: Arc<AIAgent>,
         store: Arc<StateStore>,
         approval: Arc<InteractiveApprovalHandler>,
-        secrets: Arc<SecretScope>,
+        _secrets: Arc<SecretScope>,
         active_session: SessionId,
     ) -> Self {
         let (event_tx, event_rx) = mpsc::channel(EVENT_CAPACITY);
         let mut broadcast_rx = agent.subscribe();
         let bridge_tx = event_tx.clone();
         let event_bridge = tokio::spawn(async move {
-            forward_events(&mut broadcast_rx, &bridge_tx).await;
+            // `approval_bridge` below is the single authoritative emitter of
+            // `ApprovalRequested` for interactive TUI sessions so prompts are
+            // never delivered twice.
+            forward_events(&mut broadcast_rx, &bridge_tx, true).await;
         });
         let mut approval_rx = approval.subscribe();
         let approval_tx = event_tx.clone();
         let approval_bridge = tokio::spawn(async move {
-            forward_events(&mut approval_rx, &approval_tx).await;
+            forward_events(&mut approval_rx, &approval_tx, false).await;
         });
         let (cancel_tx, _cancel_rx) = watch::channel(false);
-        let active_model = agent.config().model.clone();
+        let active_model = agent.current_model();
         Self {
             agent,
             store,
             approval,
-            secrets,
             active_session: AsyncRwLock::new(active_session),
             active_model: AsyncRwLock::new(active_model),
             cancel_tx,
@@ -232,27 +233,15 @@ impl TuiDriver for AgentTuiDriver {
             self.cancel_tx.send_replace(false);
 
             let agent = Arc::clone(&self.agent);
-            let events = self.event_tx.clone();
-            let secrets = Arc::clone(&self.secrets);
             let cancel = self.cancel_tx.clone();
             let running = Arc::clone(&self.running);
             tokio::spawn(async move {
-                let result = agent
+                // `AIAgent::run_turn` emits a single redacted `TurnFailed` event
+                // on error, so the driver avoids duplicating it here.
+                let _ = agent
                     .run_turn(&session_id, &prompt, cancel.subscribe())
                     .await;
                 running.store(false, Ordering::Release);
-                if let Err(error) = result {
-                    // Failed or cancelled turns must clear the TUI busy flag,
-                    // so the error is reported as `TurnFailed` rather than a
-                    // plain status banner.
-                    let message = Redactor::redact_text(&error.to_string(), Some(secrets.as_ref()));
-                    let _ = events
-                        .send(AgentEvent::TurnFailed {
-                            session_id,
-                            error: message,
-                        })
-                        .await;
-                }
             });
             Ok(())
         })
@@ -265,7 +254,8 @@ impl TuiDriver for AgentTuiDriver {
                     "steering instructions must not be empty".to_owned(),
                 ));
             }
-            self.agent.queue_steer(prompt);
+            let session_id = self.active_session.read().await.clone();
+            self.agent.steer_session(&session_id, prompt);
             Ok(())
         })
     }
@@ -346,10 +336,7 @@ impl TuiDriver for AgentTuiDriver {
                     "model identifier must not be empty".to_owned(),
                 ));
             }
-            // `AIAgent` exposes no live model mutation and the state store has
-            // no model-update API, so the selection is tracked by the driver
-            // and confirmed back to the TUI, which already mirrors it in the
-            // composer state and status banner.
+            self.agent.set_model(model.clone())?;
             *self.active_model.write().await = model.clone();
             let message = format!("Active model set to {model}.");
             self.event_tx
@@ -378,10 +365,15 @@ impl Drop for AgentTuiDriver {
 async fn forward_events(
     source: &mut broadcast::Receiver<AgentEvent>,
     destination: &mpsc::Sender<AgentEvent>,
+    skip_approval_requested: bool,
 ) {
     loop {
         match source.recv().await {
             Ok(event) => {
+                if skip_approval_requested && matches!(event, AgentEvent::ApprovalRequested { .. })
+                {
+                    continue;
+                }
                 if destination.send(event).await.is_err() {
                     break;
                 }

@@ -775,7 +775,12 @@ async fn post_validated_json<B: Serialize>(
     payload: &B,
     operation: &str,
 ) -> HermesResult<()> {
-    let (url, addrs) = SsrfPolicy::resolve_and_validate_url(target, allow_private)?;
+    let owned_target = target.to_owned();
+    let (url, addrs) = tokio::task::spawn_blocking(move || {
+        SsrfPolicy::resolve_and_validate_url(&owned_target, allow_private)
+    })
+    .await
+    .map_err(|error| HermesError::Protocol(format!("DNS resolution task failed: {error}")))??;
     let client = pinned_http_client(url.domain(), &addrs)?;
     post_json(&client, url.as_str(), payload, operation).await
 }

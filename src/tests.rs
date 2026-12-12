@@ -758,4 +758,51 @@ mod driver_tests {
             ]
         );
     }
+
+    #[tokio::test]
+    async fn driver_set_model_and_steer_delegate_to_agent_without_duplicate_failures() {
+        let harness = DriverHarness::new();
+        let driver = Arc::new(AgentTuiDriver::new(
+            Arc::clone(&harness.agent),
+            Arc::clone(&harness.store),
+            Arc::clone(&harness.approval),
+            Arc::clone(&harness.secrets),
+            harness.session_id.clone(),
+        ));
+        let mut events = driver.subscribe_events().await.unwrap();
+
+        driver
+            .set_model("anthropic/claude-sonnet-4".to_owned())
+            .await
+            .unwrap();
+        assert_eq!(harness.agent.current_model(), "anthropic/claude-sonnet-4");
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap(),
+            AgentEvent::Status { level, .. } if level == "info"
+        ));
+
+        driver.steer("focus on tests".to_owned()).await.unwrap();
+        assert_eq!(
+            harness.agent.drain_steers_for(&harness.session_id),
+            vec!["focus on tests".to_owned()]
+        );
+
+        // `MockProvider` has no scripted responses, so submitting a prompt
+        // triggers an error and must emit `TurnFailed` exactly once.
+        driver
+            .submit_prompt("trigger error".to_owned())
+            .await
+            .unwrap();
+        let mut turn_failed_count = 0_usize;
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(500);
+        while let Ok(Some(event)) = tokio::time::timeout_at(deadline, events.recv()).await {
+            if matches!(event, AgentEvent::TurnFailed { .. }) {
+                turn_failed_count += 1;
+            }
+        }
+        assert_eq!(turn_failed_count, 1);
+    }
 }

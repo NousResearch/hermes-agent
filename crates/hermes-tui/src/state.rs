@@ -723,10 +723,6 @@ impl AppState {
             ModalKind::Approval {
                 call_id, selected, ..
             } => match key.code {
-                KeyCode::Esc => {
-                    self.modal = ModalKind::None;
-                    None
-                }
                 KeyCode::Left | KeyCode::Up => {
                     self.set_approval_selection(previous_selection(selected, 3));
                     None
@@ -750,7 +746,9 @@ impl AppState {
                 KeyCode::Char('2') => {
                     Some(self.decide_approval(call_id, ApprovalChoice::ApproveSession))
                 }
-                KeyCode::Char('3') => Some(self.decide_approval(call_id, ApprovalChoice::Deny)),
+                KeyCode::Esc | KeyCode::Char('3') => {
+                    Some(self.decide_approval(call_id, ApprovalChoice::Deny))
+                }
                 _ => None,
             },
             ModalKind::CommandPalette { query, selected } => match key.code {

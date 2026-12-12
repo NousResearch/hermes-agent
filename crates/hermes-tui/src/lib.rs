@@ -668,4 +668,26 @@ mod tests {
             Some("info")
         );
     }
+
+    #[test]
+    fn escape_in_approval_modal_denies_pending_prompt() {
+        let mut state = app_state();
+        state.apply_agent_event(AgentEvent::ApprovalRequested {
+            call_id: "call-esc".to_owned(),
+            tool: "terminal".to_owned(),
+            command_preview: "rm -rf build".to_owned(),
+            risk: "high".to_owned(),
+            reason: "destructive".to_owned(),
+        });
+        assert!(matches!(state.modal, ModalKind::Approval { .. }));
+        let action = state.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(
+            action,
+            Some(UiAction::ApprovalDecision {
+                call_id: "call-esc".to_owned(),
+                choice: hermes_core::ApprovalChoice::Deny,
+            })
+        );
+        assert_eq!(state.modal, ModalKind::None);
+    }
 }

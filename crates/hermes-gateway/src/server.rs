@@ -111,41 +111,27 @@ impl GatewayAgent for AIAgent {
         cancel: watch::Receiver<bool>,
     ) -> HermesResult<TurnOutput> {
         let output = if let Some(events) = events {
-            let mut receiver = self.subscribe();
+            let mut receiver = self.subscribe_session(session_id.clone());
             let (done_tx, mut done_rx) = watch::channel(false);
             let forwarder = tokio::spawn(async move {
                 loop {
                     tokio::select! {
                         changed = done_rx.changed() => {
                             if changed.is_err() || *done_rx.borrow() {
-                                loop {
-                                    match receiver.try_recv() {
-                                        Ok(event) => {
-                                            let _ = events.send(event);
-                                        }
-                                        Err(
-                                            tokio::sync::broadcast::error::TryRecvError::Lagged(_),
-                                        ) => {}
-                                        Err(
-                                            tokio::sync::broadcast::error::TryRecvError::Empty
-                                            | tokio::sync::broadcast::error::TryRecvError::Closed,
-                                        ) => break,
-                                    }
+                                while let Ok(event) = receiver.try_recv() {
+                                    let _ = events.send(event);
                                 }
                                 break;
                             }
                         }
                         event = receiver.recv() => {
                             match event {
-                                Ok(event) => {
+                                Some(event) => {
                                     if events.send(event).is_err() {
                                         break;
                                     }
                                 }
-                                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
-                                Err(tokio::sync::broadcast::error::RecvError::Closed) => {
-                                    break;
-                                }
+                                None => break,
                             }
                         }
                     }
@@ -538,7 +524,9 @@ async fn chat_completions(
         .and_then(|value| value.to_str().ok())
         .filter(|value| valid_session_id(value))
         .map_or_else(SessionId::generate, |value| SessionId(value.to_owned()));
-    if let Err(error) = ensure_session(&state.store, &session_id, "openai", &model) {
+    if let Err(error) =
+        ensure_session_for_agent(&state.agent, &state.store, &session_id, "openai", &model).await
+    {
         return hermes_error(&error);
     }
     let response_id = format!("chatcmpl-{}", Uuid::new_v4());
@@ -802,7 +790,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
                             }
                         };
                         if let Some(response) =
-                            handle_ws_request(&value, &state, &outgoing_tx, &mut tasks)
+                            handle_ws_request(&value, &state, &outgoing_tx, &mut tasks).await
                             && writer
                                 .send(WsMessage::Text(response.to_string().into()))
                                 .await
@@ -849,7 +837,7 @@ async fn serve_websocket(state: Arc<RuntimeState>, socket: WebSocket) {
     let _ = writer.close().await;
 }
 
-fn handle_ws_request(
+async fn handle_ws_request(
     value: &Value,
     state: &Arc<RuntimeState>,
     outgoing: &SharedSender,
@@ -877,7 +865,9 @@ fn handle_ws_request(
                 .get("model")
                 .and_then(Value::as_str)
                 .unwrap_or("hermes");
-            match ensure_session(&state.store, &session_id, "ws", model) {
+            match ensure_session_for_agent(&state.agent, &state.store, &session_id, "ws", model)
+                .await
+            {
                 Ok(metadata) => to_value(&metadata),
                 Err(error) => Err((-32603, error.to_string())),
             }
@@ -918,7 +908,8 @@ fn handle_ws_request(
                         session_id.clone(),
                         prompt.to_owned(),
                         response_id.clone(),
-                    );
+                    )
+                    .await;
                 }
                 _ => Err((
                     -32602,
@@ -987,7 +978,7 @@ fn handle_ws_request(
     Some(response)
 }
 
-fn spawn_ws_turn(
+async fn spawn_ws_turn(
     state: &Arc<RuntimeState>,
     outgoing: &SharedSender,
     tasks: &mut JoinSet<()>,
@@ -995,7 +986,9 @@ fn spawn_ws_turn(
     prompt: String,
     response_id: Value,
 ) -> Option<Value> {
-    if let Err(error) = ensure_session(&state.store, &session_id, "ws", "hermes") {
+    if let Err(error) =
+        ensure_session_for_agent(&state.agent, &state.store, &session_id, "ws", "hermes").await
+    {
         return Some(ws_rpc_error(response_id, -32603, &error.to_string(), None));
     }
     // Pre-book the active-turn slot synchronously so an immediately following
@@ -1213,7 +1206,9 @@ async fn webhook(
         )
             .into_response();
     }
-    if let Err(error) = ensure_session(&state.store, &session_id, &platform, "hermes") {
+    if let Err(error) =
+        ensure_session_for_agent(&state.agent, &state.store, &session_id, &platform, "hermes").await
+    {
         return hermes_error(&error);
     }
     match run_controlled_turn(
@@ -1294,6 +1289,17 @@ fn valid_session_id(id: &str) -> bool {
         && id.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
         })
+}
+
+async fn ensure_session_for_agent(
+    agent: &Arc<dyn GatewayAgent>,
+    store: &StateStore,
+    id: &SessionId,
+    platform: &str,
+    model: &str,
+) -> HermesResult<SessionMetadata> {
+    agent.create_session(id, platform).await?;
+    ensure_session(store, id, platform, model)
 }
 
 fn ensure_session(

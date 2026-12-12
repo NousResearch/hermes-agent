@@ -1514,14 +1514,18 @@ mod tests {
         let outcome = compressor.compress_deterministic(&messages, 1);
         assert!(outcome.compressed);
         assert_eq!(outcome.messages[0], messages[0]);
-        assert_eq!(outcome.messages[1], messages[1]);
+        assert_eq!(outcome.messages[1].role, Role::User);
+        assert!(
+            outcome.messages[1]
+                .content
+                .starts_with("INITIAL USER PROMPT")
+        );
+        assert!(outcome.messages[1].content.contains("<compressed_context>"));
+        assert_alternation(&outcome.messages);
         assert_eq!(
             &outcome.messages[outcome.messages.len() - 2..],
             &messages[messages.len() - 2..]
         );
-        assert!(outcome.messages.iter().any(|message| {
-            message.role == Role::User && message.content.contains("<compressed_context>")
-        }));
         for (index, message) in outcome.messages.iter().enumerate() {
             for call in &message.tool_calls {
                 assert!(
@@ -1849,5 +1853,99 @@ mod tests {
         assert!(messages.iter().any(|message| {
             message.role == Role::Tool && message.content.contains("child result")
         }));
+    }
+
+    #[tokio::test]
+    async fn session_event_subscriptions_do_not_bleed_across_sessions() {
+        let harness = TestHarness::new(
+            base_config(),
+            128_000,
+            vec![final_response("reply-alpha"), final_response("reply-beta")],
+            Vec::new(),
+            Arc::new(AllowAllApprovalHandler),
+        );
+        let alpha = harness.agent.new_session("Alpha", "ws").unwrap();
+        let beta = harness.agent.new_session("Beta", "ws").unwrap();
+        let mut rx_alpha = harness.agent.subscribe_session(alpha.id.clone());
+        let mut rx_beta = harness.agent.subscribe_session(beta.id.clone());
+
+        harness
+            .agent
+            .run_turn(&alpha.id, "from alpha", watch::channel(false).1)
+            .await
+            .unwrap();
+        harness
+            .agent
+            .run_turn(&beta.id, "from beta", watch::channel(false).1)
+            .await
+            .unwrap();
+
+        let mut alpha_events = Vec::new();
+        while let Ok(event) = rx_alpha.try_recv() {
+            alpha_events.push(event);
+        }
+        let mut beta_events = Vec::new();
+        while let Ok(event) = rx_beta.try_recv() {
+            beta_events.push(event);
+        }
+
+        assert!(alpha_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnCompleted { session_id, final_response, .. }
+                if session_id == &alpha.id && final_response == "reply-alpha"
+        )));
+        assert!(!alpha_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnStarted { session_id, .. }
+                | AgentEvent::TurnCompleted { session_id, .. }
+                | AgentEvent::TurnFailed { session_id, .. }
+                if session_id == &beta.id
+        )));
+        assert!(!alpha_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TextDelta { delta } if delta.contains("reply-beta")
+        )));
+
+        assert!(beta_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnCompleted { session_id, final_response, .. }
+                if session_id == &beta.id && final_response == "reply-beta"
+        )));
+        assert!(!beta_events.iter().any(|event| matches!(
+            event,
+            AgentEvent::TurnStarted { session_id, .. }
+                | AgentEvent::TurnCompleted { session_id, .. }
+                | AgentEvent::TurnFailed { session_id, .. }
+                if session_id == &alpha.id
+        )));
+    }
+
+    #[test]
+    fn compression_with_preserve_initial_user_keeps_strict_role_alternation() {
+        let compressor = ContextCompressor::new(hermes_core::CompressionConfig {
+            enabled: true,
+            threshold_pct: 10,
+            keep_recent_turns: 1,
+            model: None,
+        });
+        let call = tool_call("call-c1", "read_file", serde_json::json!({"path": "a"}));
+        let messages = vec![
+            Message::system("SYSTEM"),
+            Message::user("original task"),
+            Message::assistant("step 1", None, vec![call.clone()]),
+            Message::tool_result(call.id, call.name, "output 1"),
+            Message::assistant("step 2", None, Vec::new()),
+            Message::user("follow up"),
+            Message::assistant("final step", None, Vec::new()),
+        ];
+        let outcome = compressor.compress_deterministic(&messages, 1);
+        assert!(outcome.compressed);
+        assert_alternation(&outcome.messages);
+        for pair in outcome.messages.windows(2) {
+            assert!(
+                !(pair[0].role == Role::User && pair[1].role == Role::User),
+                "compression must never produce adjacent User messages"
+            );
+        }
     }
 }

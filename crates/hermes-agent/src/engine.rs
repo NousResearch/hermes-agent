@@ -103,6 +103,8 @@ pub struct AgentInner {
     interceptors: Vec<Arc<dyn ToolInterceptor>>,
     /// Live event broadcaster for CLI, TUI, and gateway subscribers.
     events: broadcast::Sender<AgentEvent>,
+    /// Per-session live event subscribers for multi-session transports.
+    session_events: Mutex<HashMap<SessionId, Vec<mpsc::UnboundedSender<AgentEvent>>>>,
     /// Pending session-scoped `/steer` instructions for the active turn.
     steer_queue: Mutex<HashMap<SessionId, Vec<String>>>,
     /// Backward-compatible global fallback steering queue.
@@ -199,6 +201,7 @@ impl AIAgent {
                 curator: Mutex::new(curator),
                 interceptors,
                 events,
+                session_events: Mutex::new(HashMap::new()),
                 steer_queue: Mutex::new(HashMap::new()),
                 global_steers: Mutex::new(Vec::new()),
                 trajectory: Mutex::new(trajectory),
@@ -404,6 +407,24 @@ impl AIAgent {
         self.events.subscribe()
     }
 
+    /// Subscribe to live [`AgentEvent`] updates scoped exclusively to `session_id`.
+    ///
+    /// Multi-session transports (HTTP SSE, WebSocket, ACP) should use this
+    /// instead of [`AIAgent::subscribe`] so concurrent turns on other sessions
+    /// never leak tokens, statuses, or tool events across clients.
+    pub fn subscribe_session(&self, session_id: SessionId) -> mpsc::UnboundedReceiver<AgentEvent> {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        match self.session_events.lock() {
+            Ok(mut map) => map.entry(session_id).or_default().push(sender),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .entry(session_id)
+                .or_default()
+                .push(sender),
+        }
+        receiver
+    }
+
     /// Run one complete user turn for `session_id`.
     ///
     /// The message at transcript index `0` is never rebuilt or mutated: it is the
@@ -436,8 +457,21 @@ impl AIAgent {
         &self.store
     }
 
-    /// Emit a live agent event, ignoring the absence of subscribers.
-    pub(crate) fn emit_event(&self, event: AgentEvent) {
+    /// Emit a live agent event to global subscribers and exclusively to
+    /// per-session subscribers registered for `session_id`.
+    pub(crate) fn emit_for_session(&self, session_id: &SessionId, event: AgentEvent) {
+        {
+            let mut map = match self.session_events.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(senders) = map.get_mut(session_id) {
+                senders.retain(|sender| sender.send(event.clone()).is_ok());
+                if senders.is_empty() {
+                    map.remove(session_id);
+                }
+            }
+        }
         let _ = self.events.send(event);
     }
 
@@ -486,10 +520,13 @@ impl AIAgent {
             if let Err(error) = &result {
                 let message =
                     Redactor::redact_text(&error.to_string(), Some(self.secrets.as_ref()));
-                self.emit_event(AgentEvent::TurnFailed {
-                    session_id: session_id.clone(),
-                    error: message,
-                });
+                self.emit_for_session(
+                    session_id,
+                    AgentEvent::TurnFailed {
+                        session_id: session_id.clone(),
+                        error: message,
+                    },
+                );
             }
             result
         })
@@ -520,12 +557,15 @@ impl AIAgent {
             .count()
             .saturating_add(1);
 
-        let rendered_user = self.render_user_input(user_input)?;
+        let rendered_user = self.render_user_input(session_id, user_input)?;
         self.append_user_message(session_id, &mut messages, rendered_user)?;
-        self.emit_event(AgentEvent::TurnStarted {
-            session_id: session_id.clone(),
-            turn: turn_number,
-        });
+        self.emit_for_session(
+            session_id,
+            AgentEvent::TurnStarted {
+                session_id: session_id.clone(),
+                turn: turn_number,
+            },
+        );
 
         let mut usage = TokenUsage::default();
         let mut iterations = 0_usize;
@@ -543,7 +583,7 @@ impl AIAgent {
 
             let response = Self::await_with_cancel(
                 &mut cancel,
-                self.complete(messages.clone(), self.tool_definitions()),
+                self.complete(session_id, messages.clone(), self.tool_definitions()),
             )
             .await??;
             usage.add_assign(response.usage);
@@ -615,9 +655,11 @@ impl AIAgent {
         if !completed {
             Self::ensure_not_cancelled(&cancel)?;
             self.maybe_compress(session_id, &mut messages, &mut compressed)?;
-            let response =
-                Self::await_with_cancel(&mut cancel, self.complete(messages.clone(), Vec::new()))
-                    .await??;
+            let response = Self::await_with_cancel(
+                &mut cancel,
+                self.complete(session_id, messages.clone(), Vec::new()),
+            )
+            .await??;
             iterations = iterations.saturating_add(1);
             usage.add_assign(response.usage);
 
@@ -635,12 +677,15 @@ impl AIAgent {
             );
             self.store.append_message(session_id, &assistant)?;
             messages.push(assistant);
-            self.emit_event(AgentEvent::Status {
-                level: "warn".to_owned(),
-                message: format!(
-                    "maximum iterations ({max_iterations}) reached; completed one tools-disabled grace turn"
-                ),
-            });
+            self.emit_for_session(
+                session_id,
+                AgentEvent::Status {
+                    level: "warn".to_owned(),
+                    message: format!(
+                        "maximum iterations ({max_iterations}) reached; completed one tools-disabled grace turn"
+                    ),
+                },
+            );
         }
 
         let message_count = self.store.load_messages(session_id)?.len();
@@ -664,11 +709,14 @@ impl AIAgent {
             )?;
         }
 
-        self.emit_event(AgentEvent::TurnCompleted {
-            session_id: session_id.clone(),
-            final_response: final_response.clone(),
-            usage,
-        });
+        self.emit_for_session(
+            session_id,
+            AgentEvent::TurnCompleted {
+                session_id: session_id.clone(),
+                final_response: final_response.clone(),
+                usage,
+            },
+        );
 
         Ok(TurnOutcome {
             session_id: session_id.clone(),
@@ -765,15 +813,18 @@ impl AIAgent {
     }
 
     /// Render slash-skill invocation into the user channel, never the system prompt.
-    fn render_user_input(&self, user_input: &str) -> HermesResult<String> {
+    fn render_user_input(&self, session_id: &SessionId, user_input: &str) -> HermesResult<String> {
         let Some((name, task)) = parse_slash_skill(user_input) else {
             return Ok(user_input.to_owned());
         };
         let Some((record, body)) = self.skills.get(name)? else {
-            self.emit_event(AgentEvent::Status {
-                level: "warn".to_owned(),
-                message: format!("skill '{name}' was not found; forwarding raw user input"),
-            });
+            self.emit_for_session(
+                session_id,
+                AgentEvent::Status {
+                    level: "warn".to_owned(),
+                    message: format!("skill '{name}' was not found; forwarding raw user input"),
+                },
+            );
             return Ok(user_input.to_owned());
         };
         Ok(build_user_message_injection(&record, &body, task).rendered_user_message)
@@ -957,10 +1008,13 @@ impl AIAgent {
             .replace_messages_compressed(session_id, &outcome.messages, &note)?;
         *messages = outcome.messages;
         *compressed = true;
-        self.emit_event(AgentEvent::ContextCompressed {
-            before_messages,
-            after_messages,
-        });
+        self.emit_for_session(
+            session_id,
+            AgentEvent::ContextCompressed {
+                before_messages,
+                after_messages,
+            },
+        );
         Ok(())
     }
 
@@ -980,6 +1034,7 @@ impl AIAgent {
     /// Execute one streaming completion while translating chunks into events.
     async fn complete(
         &self,
+        session_id: &SessionId,
         messages: Vec<Message>,
         tools: Vec<ToolDefinition>,
     ) -> HermesResult<ChatResponse> {
@@ -992,15 +1047,19 @@ impl AIAgent {
             stream: self.config.config.display.streaming,
         };
         let (sender, mut receiver) = mpsc::channel::<StreamChunk>(128);
-        let events = self.events.clone();
+        let agent = self.clone();
+        let target_session = session_id.clone();
         let forwarder = tokio::spawn(async move {
             while let Some(chunk) = receiver.recv().await {
                 match chunk {
                     StreamChunk::TextDelta(delta) => {
-                        let _ = events.send(AgentEvent::TextDelta { delta });
+                        agent.emit_for_session(&target_session, AgentEvent::TextDelta { delta });
                     }
                     StreamChunk::ReasoningDelta(delta) => {
-                        let _ = events.send(AgentEvent::ReasoningDelta { delta });
+                        agent.emit_for_session(
+                            &target_session,
+                            AgentEvent::ReasoningDelta { delta },
+                        );
                     }
                     StreamChunk::ToolCallDelta { .. }
                     | StreamChunk::Usage(_)
@@ -1036,11 +1095,14 @@ impl AIAgent {
     ) -> (Message, bool) {
         let started = Instant::now();
         let summary = self.redacted_preview(&call.arguments.to_string(), 240);
-        self.emit_event(AgentEvent::ToolStarted {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            summary: summary.clone(),
-        });
+        self.emit_for_session(
+            session_id,
+            AgentEvent::ToolStarted {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                summary: summary.clone(),
+            },
+        );
 
         let mut outcome: HermesResult<ToolResult> = Ok(ToolResult::ok(String::new()));
         let mut blocked_by_interceptor = false;
@@ -1074,13 +1136,16 @@ impl AIAgent {
         let ok = !result.is_error;
         let output = Redactor::redact_text(&result.output, Some(self.secrets.as_ref()));
         let duration_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.emit_event(AgentEvent::ToolCompleted {
-            call_id: call.id.clone(),
-            name: call.name.clone(),
-            ok,
-            duration_ms,
-            preview: truncate_head_tail(&output, 240),
-        });
+        self.emit_for_session(
+            session_id,
+            AgentEvent::ToolCompleted {
+                call_id: call.id.clone(),
+                name: call.name.clone(),
+                ok,
+                duration_ms,
+                preview: truncate_head_tail(&output, 240),
+            },
+        );
         let message = Message::tool_result(call.id.clone(), call.name.clone(), output);
         (message, ok)
     }
@@ -1132,19 +1197,22 @@ impl AIAgent {
                     risk,
                 );
                 let summary = self.redacted_preview(&call.arguments.to_string(), 240);
-                self.emit_event(AgentEvent::ApprovalRequested {
-                    call_id: call.id.clone(),
-                    tool: call.name.clone(),
-                    command_preview: summary,
-                    risk: match request.risk {
-                        RiskLevel::Low => "low",
-                        RiskLevel::Medium => "medium",
-                        RiskLevel::High => "high",
-                        RiskLevel::Critical => "critical",
-                    }
-                    .to_owned(),
-                    reason: request.reason.clone(),
-                });
+                self.emit_for_session(
+                    session_id,
+                    AgentEvent::ApprovalRequested {
+                        call_id: call.id.clone(),
+                        tool: call.name.clone(),
+                        command_preview: summary,
+                        risk: match request.risk {
+                            RiskLevel::Low => "low",
+                            RiskLevel::Medium => "medium",
+                            RiskLevel::High => "high",
+                            RiskLevel::Critical => "critical",
+                        }
+                        .to_owned(),
+                        reason: request.reason.clone(),
+                    },
+                );
                 match self.approval_handler.request_approval(request).await {
                     Ok(ApprovalChoice::ApproveOnce) => {
                         self.run_registered_tool(

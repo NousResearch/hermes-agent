@@ -306,12 +306,22 @@ impl Default for ToolsetsConfig {
 impl ToolsetsConfig {
     /// Whether the toolset named `name` is enabled.
     ///
-    /// The `disabled` list always wins: a toolset is enabled only when it appears in
-    /// `enabled` and does not appear in `disabled`, so any registered toolset name
-    /// can be toggled without touching the defaults.
+    /// Matches names case-insensitively. The `disabled` list always wins; when
+    /// `enabled` is empty, every non-disabled toolset is enabled (matching
+    /// `ToolRegistry::filtered`).
     pub fn is_enabled(&self, name: &str) -> bool {
-        self.enabled.iter().any(|entry| entry == name)
-            && !self.disabled.iter().any(|entry| entry == name)
+        if self
+            .disabled
+            .iter()
+            .any(|entry| entry.eq_ignore_ascii_case(name))
+        {
+            return false;
+        }
+        self.enabled.is_empty()
+            || self
+                .enabled
+                .iter()
+                .any(|entry| entry.eq_ignore_ascii_case(name))
     }
 }
 

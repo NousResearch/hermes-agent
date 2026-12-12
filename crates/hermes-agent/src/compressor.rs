@@ -190,8 +190,9 @@ impl ContextCompressor {
         let first_user = messages
             .iter()
             .position(|message| message.role == Role::User);
-        // In a single-user tool loop, keep the original request byte-for-byte
-        // and summarize only the repetition that follows it.
+        // In a single-user tool loop, keep the original request ahead of the
+        // compressed summary in a single user turn so providers requiring
+        // strict role alternation never see consecutive `Role::User` messages.
         let preserve_initial_user = first_user.filter(|index| {
             *index < start
                 && messages
@@ -208,8 +209,13 @@ impl ContextCompressor {
 
         let recent = &messages[start..];
         if let Some(index) = preserve_initial_user {
-            output.push(messages[index].clone());
-            output.push(summary_message(messages, start, summary));
+            let mut initial = messages[index].clone();
+            if initial.content.is_empty() {
+                summary.clone_into(&mut initial.content);
+            } else {
+                initial.content = format!("{}\n\n{summary}", initial.content);
+            }
+            output.push(initial);
             output.extend(recent.iter().cloned());
         } else if recent.is_empty() {
             output.push(summary_message(messages, start, summary));

@@ -5,7 +5,13 @@ import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useI18n } from '@/i18n'
 import { catalogProviderMatches } from '@/lib/model-options'
 import { withCustomModels } from '@/store/custom-models'
-import type { ModelFamily } from '@/store/model-visibility'
+import {
+  $visibleModels,
+  effectiveVisibleKeys,
+  type ModelFamily,
+  seedKnownModels,
+  switchedOffProviders
+} from '@/store/model-visibility'
 
 import type { ModelMenuController } from '../model-catalog-menu'
 
@@ -294,23 +300,47 @@ export function usePickerProviders({
 export function useCustomSlugProviders({
   currentProvider,
   customSlug,
-  providers
+  explicit,
+  providers,
+  switchedOff
 }: {
   currentProvider: string
   customSlug: null | string
+  /** Add custom model was picked: offer every provider, including ones switched off in Edit models. */
+  explicit: boolean
   providers: readonly ModelOptionProvider[]
+  switchedOff: ReadonlySet<string>
 }): ModelOptionProvider[] {
   return useMemo(
     () =>
       customSlug
         ? providers
-            .filter(provider => (provider.models ?? []).length > 0)
+            .filter(provider => (provider.models ?? []).length > 0 && (explicit || !switchedOff.has(provider.slug)))
             .sort(
               (a, b) =>
                 Number(catalogProviderMatches(b, currentProvider)) -
                 Number(catalogProviderMatches(a, currentProvider))
             )
         : [],
-    [customSlug, providers, currentProvider]
+    [customSlug, providers, currentProvider, explicit, switchedOff]
   )
+}
+
+/** The Edit models shortlist and the providers switched off there, seeded from the fetched catalog. */
+export function useModelShortlist(providers: readonly ModelOptionProvider[]) {
+  // Which models the user curated in Edit Models. Read HERE rather than taken
+  // as a prop: it's one global preference, so every surface that shows a
+  // catalog must show the same shortlist. A per-caller opt-in is how the board
+  // and the composer would end up disagreeing about what "my models" means.
+  const visibleModels = useStore($visibleModels)
+
+  // Resolve visibility HERE, against the catalog we actually fetched: an empty
+  // provider list would otherwise resolve to an empty key set that reads as
+  // "user hid everything" and blanks the menu on first open.
+  useEffect(() => seedKnownModels(providers), [providers])
+
+  const shownKeys = useMemo(() => effectiveVisibleKeys(visibleModels, providers), [visibleModels, providers])
+  const switchedOff = useMemo(() => switchedOffProviders(visibleModels), [visibleModels])
+
+  return { shownKeys, switchedOff }
 }

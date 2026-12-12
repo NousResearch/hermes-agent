@@ -66,14 +66,11 @@ import {
 } from '@/store/local-runtime-jobs'
 import { $showModelPricing } from '@/store/model-pricing'
 import {
-  $visibleModels,
   collapseModelFamilies,
   DEFAULT_VISIBLE_PER_PROVIDER,
-  effectiveVisibleKeys,
   familyModelIds,
   type ModelFamily,
   modelVisibilityKey,
-  seedKnownModels,
   setModelVisibilityOpen
 } from '@/store/model-visibility'
 import { $collapsedProviders, toggleCollapsedProvider } from '@/store/provider-collapse'
@@ -98,6 +95,7 @@ import {
   useFilteredPickerProviders,
   useModelPickerFilterState,
   useModelPickerSearchTelemetry,
+  useModelShortlist,
   usePickerProviders,
   useSelectModelFamily
 } from './model-picker/use-model-picker-filters'
@@ -353,11 +351,6 @@ export function ModelCatalogMenu({
   const [slugEntry, setSlugEntry] = useState(false)
   const collapsedProviders = useStoreCollapsed()
   const defaultEffort = useDefaultEffort()
-  // Which models the user curated in Edit Models. Read HERE rather than taken
-  // as a prop: it's one global preference, so every surface that shows a
-  // catalog must show the same shortlist. A per-caller opt-in is how the board
-  // and the composer would end up disagreeing about what "my models" means.
-  const visibleModels = useStore($visibleModels)
   const customModels = useStore($customModels)
 
   const modelOptions = useQuery({
@@ -424,15 +417,7 @@ export function ModelCatalogMenu({
   const hasLocalGroup =
     localProviderVisible && pickerProviders.some(provider => provider.slug === LOCAL_PROVIDER_SLUG)
 
-  // Resolve visibility HERE, against the catalog we actually fetched: an empty
-  // provider list would otherwise resolve to an empty key set that reads as
-  // "user hid everything" and blanks the menu on first open.
-  useEffect(() => seedKnownModels(pickerProviders), [pickerProviders])
-
-  const shownKeys = useMemo(
-    () => effectiveVisibleKeys(visibleModels, pickerProviders),
-    [visibleModels, pickerProviders]
-  )
+  const { shownKeys, switchedOff } = useModelShortlist(pickerProviders)
 
   // Favorites paint their own section ABOVE the provider groups — the whole
   // point of starring one. Resolved against the catalog we actually fetched,
@@ -469,10 +454,11 @@ export function ModelCatalogMenu({
         search,
         { model: current.model, provider: current.provider },
         shownKeys,
-        q ? null : favoriteSet,
+        favoriteSet,
+        switchedOff,
         !(portal && filterState.favoritesOnly)
       ),
-    [displayedProviders, search, current.model, current.provider, shownKeys, q, favoriteSet, portal, filterState]
+    [displayedProviders, search, current.model, current.provider, shownKeys, favoriteSet, switchedOff, portal, filterState]
   )
 
   // Presets are searchable rows like everything else — an unfiltered preset
@@ -499,7 +485,13 @@ export function ModelCatalogMenu({
   const customSlug =
     slugEntry || (!hasList && shownMoaPresets.length === 0) ? customModelCandidate(search, pickerProviders) : null
 
-  const customProviders = useCustomSlugProviders({ currentProvider: current.provider, customSlug, providers: displayedProviders })
+  const customProviders = useCustomSlugProviders({
+    currentProvider: current.provider,
+    customSlug,
+    explicit: slugEntry,
+    providers: displayedProviders,
+    switchedOff
+  })
 
   const selectFamily = useSelectModelFamily({ controller, defaultEffort, recordRecent: portal, trackSelection })
 
@@ -1437,15 +1429,18 @@ function DownloadingModelRow({
 }
 
 // Collapsed we show the user's chosen models (or the curated default); typing
-// spans every available model so anything is reachable past the cut. A search
-// is itself a narrowing action, so we do NOT cap per-provider matches.
+// spans every available model of a provider that is switched on, so anything
+// is reachable past the cut. A search is itself a narrowing action, so we do
+// NOT cap per-provider matches.
 function groupModels(
   providers: readonly ModelOptionProvider[],
   search: string,
   current: { model: string; provider: string },
   visible: Set<string> | null,
-  /** Favorites to leave out (they paint in their own section); null lists every row. */
-  favorites: ReadonlySet<string> | null,
+  /** Starred models. Left out with no query, since they paint in their own section. */
+  favorites: ReadonlySet<string>,
+  /** Providers switched off in Edit models. */
+  switchedOff: ReadonlySet<string>,
   /** False under Favorites only: a non-favorite current model must not be re-pinned. */
   includeCurrent = true
 ): ProviderGroup[] {
@@ -1477,11 +1472,24 @@ function groupModels(
         q
       )
 
+    const activeId =
+      catalogProviderMatches(provider, current.provider) && current.model
+        ? allFamilies.find(family => familyModelIds(family).includes(current.model))?.id
+        : undefined
+
+    const starred = (family: ModelFamily) => favorites.has(favoriteModelKey(provider.slug, family.id))
+
     let shown: Set<string>
 
     if (q) {
-      // Search spans every family, regardless of visibility.
-      shown = new Set(allFamilies.filter(matches).map(family => family.id))
+      // Search spans every family regardless of the shortlist, except on a
+      // provider switched off in Edit models: there a query only narrows what
+      // the menu shows without one, its favorites and the active model.
+      const reachable = switchedOff.has(provider.slug)
+        ? (family: ModelFamily) => starred(family) || family.id === activeId
+        : () => true
+
+      shown = new Set(allFamilies.filter(family => matches(family) && reachable(family)).map(family => family.id))
     } else if (visible) {
       // User has customized which models show — honor their selection exactly.
       shown = new Set(
@@ -1494,16 +1502,10 @@ function groupModels(
     // Always include the active model — but keep every row in the provider's
     // stable curated order, so selecting a model can't shuffle the list. While
     // SEARCHING the pin is skipped: a query means "show me matches".
-    const activeId =
-      !q && catalogProviderMatches(provider, current.provider) && current.model
-        ? allFamilies.find(family => familyModelIds(family).includes(current.model))?.id
-        : undefined
-
     // Favorites already paint in the Favorites section, so drop them here:
     // an open menu never lists the same model twice.
     const families = allFamilies.filter(
-      family =>
-        (shown.has(family.id) || family.id === activeId) && !favorites?.has(favoriteModelKey(provider.slug, family.id))
+      family => (shown.has(family.id) || (!q && family.id === activeId)) && (q || !starred(family))
     )
 
     if (families.length > 0) {

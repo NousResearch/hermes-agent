@@ -1,0 +1,22 @@
+name: pixelflow
+repo: https://github.com/PixelFlow-org/mcp
+sha: ffaf682bf590f0d3bf1db744d44d409c057a02a3
+subdir: plugins/hermes
+description: Server-side conversion tracking for Meta, Google Ads, TikTok, ChatGPT Ads, Snapchat,
+  Reddit and Pinterest through the hosted PixelFlow MCP (Streamable HTTP, OAuth sign-in, no token
+  pasted). Portable Agent Plugins v1 package with three skills (set up tracking, audit tracking,
+  weekly report). Disclosure: calls only https://api.pixelflow.so/mcp; edits to triggers and site
+  settings wait for user approval; it never changes ad campaigns or website code. Requires a
+  PixelFlow account (paid plans from $29/month, 7-day free trial).
+maintainer: PixelFlow
+title: PixelFlow
+tier: community
+category: tools
+docs_url: https://pixelflow.so/features/mcp
+version: "2.1.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

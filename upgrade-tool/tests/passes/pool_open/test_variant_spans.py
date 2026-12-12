@@ -16,7 +16,7 @@ def test_locally_seeded_provider_keeps_source_reference(tmp_path: Path, target: 
     auth = tmp_path / "auth.json"
     (tmp_path / ".env").write_text("export OPENROUTER_API_KEY=fixture-not-a-token\n", encoding="utf-8")
     src = RELEASES[RELEASES.index(target) - 1]
-    result, skipped = execute(tmp_path, src, target)
+    result, skipped = execute(tmp_path, src, target, modeled_start=True)
     assert skipped == [False]
     assert not result.owed
     (row,) = json.loads(auth.read_bytes())["credential_pool"]["openrouter"]
@@ -34,7 +34,7 @@ def test_merged_custom_lookup_begins_at_0_20_6(tmp_path: Path, target: str):
         encoding="utf-8",
     )
     src = RELEASES[RELEASES.index(target) - 1]
-    result, skipped = execute(tmp_path, src, target)
+    result, skipped = execute(tmp_path, src, target, modeled_start=True)
     assert not result.owed
     assert skipped == [target == "0.20.5"]
     auth = tmp_path / "auth.json"
@@ -49,7 +49,7 @@ def test_0_21_0_seeds_new_statically_declared_provider(tmp_path: Path):
     auth = tmp_path / "auth.json"
     (tmp_path / ".env").write_text("TOKENPLAN_API_KEY=fixture-not-a-token\n", encoding="utf-8")
     assert execute(tmp_path, "0.20.5", "0.20.6")[1] == [True]
-    result, skipped = execute(tmp_path, "0.20.6", "0.21.0")
+    result, skipped = execute(tmp_path, "0.20.6", "0.21.0", modeled_start=True)
     assert skipped == [False]
     assert not result.owed
     (row,) = json.loads(auth.read_bytes())["credential_pool"]["tencent-tokenplan"]

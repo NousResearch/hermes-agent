@@ -67,6 +67,13 @@ def test_owned_profile_row_uses_effective_root_block(tmp_path, provider, source,
     put(auth, {"providers": {}, "credential_pool": {provider: [row]}})
     result, _ = execute(tmp_path, source, target)
     assert not result.owed
+    if provider in {"openai-codex", "xai-oauth"} and target == "0.21.2":
+        # The root seed ran first; the typed profile seed now shares a grant with it.
+        # v2026.9.11:hermes_cli/auth_oauth_grants.py:270-292 and
+        # agent/credential_pool.py:2712-2784 (last local row removed, root writes by ID).
+        assert provider not in view(auth)["credential_pool"]
+        assert execute(tmp_path, source, target)[1] == [True]
+        return
     (actual,) = view(auth)["credential_pool"][provider]
     assert actual["id"] == "profile-owner" and actual["priority"] == 4
     assert {key: actual[key] for key in material} == material
@@ -91,7 +98,7 @@ def test_same_byte_diagnostic_receives_source_mode(tmp_path):
         path.chmod(mode)
     if S_IMODE(copy.stat().st_mode) != 0o640:
         pytest.skip("filesystem does not expose POSIX permission bits")
-    execute(tmp_path)
+    execute(tmp_path, modeled_start=True)
     assert copy.read_bytes() == auth.read_bytes()
     assert S_IMODE(copy.stat().st_mode) == 0o600
 

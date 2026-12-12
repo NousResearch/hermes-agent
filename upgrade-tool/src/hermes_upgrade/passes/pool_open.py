@@ -81,14 +81,17 @@ provider blocks (v2026.9.21 A:741-765; v1.0.2 hermes_cli/auth_xai.py:44-68).
 
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, replace
 
-from hermes_upgrade.engine.api import StepContext
+from hermes_upgrade.engine.api import HomeView, Step, StepContext
 from hermes_upgrade.passes.api import Binding, Member, NoticePredicate, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
     AUTH,
     SINGLETONS,
+    Fork,
     Memory,
     Work,
     auth_document,
@@ -105,6 +108,7 @@ from hermes_upgrade.passes.pool_open_memory import (
     read_pkce,
     reconcile,
     save_auth,
+    singleton_sources,
     typed,
 )
 from hermes_upgrade.routines import (
@@ -170,7 +174,7 @@ def _members(ctx: StepContext) -> Iterator[Member]:
         if home.is_file(ANTHROPIC):
             ordered["anthropic"] = None
         for key in ordered:
-            if key and key == key.strip().lower():
+            if key and key == key.strip().lower() and key not in _BLOCKED_GRAPHS.get():
                 yield Member(home, f"{AUTH}#{key}")
 
 
@@ -217,7 +221,8 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     if doc is None:
         yield (
             Work(provider, {}, [], []),
-            Memory(damage=True, diagnostic=diagnostic_copy_needed(home, ctx.target)),
+            Memory(damage=True, diagnostic=diagnostic_copy_needed(home, ctx.target),
+                   modeled_start=_MODELED_START.get()),
         )
         return
     pool = mapping(doc.get("credential_pool"))
@@ -236,11 +241,12 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
         singleton if isinstance(singleton, dict) else None,
         bool(isinstance(fallback, list) and fallback),
         env_inputs=provider_env_inputs(ctx.target),
+        modeled_start=_MODELED_START.get(),
     )
     state = PassState(ctx.target, home, member.key, memory, ctx, machine)
     borrowed_rows = None
     if ctx.target in FORK_TARGETS:
-        fork = fork_0211.project(work, state)
+        fork = fork_0211.project(work, state, reseed=singleton_sources(work, state)[0])
         memory.fork = fork
         if fork is not None and not fork.damaged:
             doc = work.doc = fork.local
@@ -262,6 +268,9 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
         work.raw_rows = []  # Only the raw fork snapshot may be used after the typed opener stops.
     else:
         work.rows = [typed(row, provider, machine, ctx.target) for row in typed_input]
+    memory.defer_creation = (
+        memory.modeled_start is not True and not home.exists(AUTH) and not memory.fallback_update_only
+    )
     yield work, memory
 
 
@@ -279,7 +288,7 @@ def _save(work: Work, state: PassState[Memory], stopped: bool) -> None:
         fork_0211.publish(state)
     if stopped:
         return
-    if memory.fork is not None and memory.fork.block_adopted and not memory.fallback_update_only:
+    if memory.fork is not None and memory.fork.root_changed and not memory.fallback_update_only:
         root_member = Member(ctx.root, state.key)
         with _open(ctx, root_member, True, machine) as (root_work, root_memory):
             root_state = PassState(ctx.target, ctx.root, state.key, root_memory, ctx, machine)
@@ -332,4 +341,180 @@ def _undated_forks(ctx: StepContext) -> Iterator[str]:
 
 NOTICES = {"credentials-grant-era": NoticePredicate(entries=_undated_forks)}
 
-BINDING = Binding(_open, members=_members, writes=_writes, save=_save)
+# A probe and its writes share a migration-local ambiguity decision. The raw
+# search below is read-only and uses the same one-profile transition as _open.
+_BLOCKED_GRAPHS: ContextVar[frozenset[str]] = ContextVar("pool_open_blocked_graphs", default=frozenset())
+_MODELED_START: ContextVar[bool | None] = ContextVar("pool_open_modeled_start", default=None)
+
+
+@dataclass(frozen=True, repr=False)
+class _ForkInput:
+    home: HomeView
+    doc: dict
+    single: dict | None
+    cfg: dict | None
+    env: dict
+
+
+def _graph_inputs(ctx: StepContext, provider: str) -> list[_ForkInput]:
+    found = []
+    seen = set()
+    key = f"{AUTH}#{provider}"
+    for home in ctx.homes[1:]:
+        if home.id in ctx.held or any(
+            ctx.evidence.later_than(home.id, name, ctx.target) for name in (AUTH, key)
+        ):
+            continue
+        doc = auth_document(home, ctx.target)
+        if doc is None or fork_0211.same_file(home, ctx.root, AUTH):
+            continue
+        info = home.info(AUTH)
+        if info and info.ino is not None:
+            identity = (info.dev, info.ino)
+            if identity in seen:
+                continue
+            seen.add(identity)
+        single = (
+            fork_0211.singleton_row(home)
+            if provider == "anthropic" and not fork_0211.same_file(home, ctx.root, ANTHROPIC)
+            else None
+        )
+        if fork_0211.rows(doc, provider) or mapping(doc.get("providers")).get(provider) or single:
+            found.append(_ForkInput(home, doc, single, read_config(home, ctx.target), read_env(home)))
+    return found
+
+
+def _single_projection(fork: Fork, current: dict | None) -> dict | None:
+    if fork.singleton is None:
+        return current
+    return {
+        "access_token": fork.singleton.get("accessToken"),
+        "refresh_token": fork.singleton.get("refreshToken"),
+        "expires_at_ms": fork.singleton.get("expiresAt"),
+    }
+
+
+def _fork_ambiguous(ctx: StepContext, provider: str, machine: Machine) -> bool:
+    key = f"{AUTH}#{provider}"
+    if ctx.root.id in ctx.held or any(
+        ctx.evidence.later_than(ctx.root.id, name, ctx.target) for name in (AUTH, key)
+    ):
+        return False
+    inputs = _graph_inputs(ctx, provider)
+    root = auth_document(ctx.root, ctx.target)
+    if root is None or len(inputs) < 2:
+        return False
+    single = fork_0211.singleton_row(ctx.root) if provider == "anthropic" else None
+    frontier = [(root, single, tuple((item.doc, item.single) for item in inputs))]
+    seen: set[str] = set()
+    terminal = None
+    while frontier:
+        root, single, locals_ = frontier.pop()
+        marker = repr((root, single, locals_))
+        if marker in seen:
+            continue
+        seen.add(marker)
+        advanced = False
+        for i, (item, (doc, pkce)) in enumerate(zip(inputs, locals_, strict=True)):
+            singleton = (
+                read_pkce(item.home) if provider == "anthropic" else effective_block(doc, root, provider)
+            )
+            mem = Memory(item.cfg, item.env, singleton=singleton if pkce or provider != "anthropic" else None)
+            state = PassState(ctx.target, item.home, key, mem, ctx, machine)
+            work = Work(provider, doc, fork_0211.rows(doc, provider), [])
+            fork = fork_0211.visit(
+                doc, root, provider, state, single, pkce, singleton_sources(work, state)[0]
+            )
+            if not fork.pending:
+                continue
+            advanced = True
+            updated = (fork.local, None if fork.drop_local_singleton else pkce)
+            next_locals = (*locals_[:i], updated, *locals_[i + 1:])
+            frontier.append((fork.root, _single_projection(fork, single), next_locals))
+        if not advanced:
+            image = (root, single, locals_)
+            if terminal is not None and image != terminal:
+                return True
+            terminal = image
+    return False
+
+
+def _blocked_graphs(ctx: StepContext, machine: Machine) -> frozenset[str]:
+    if ctx.target not in FORK_TARGETS:
+        return frozenset()
+    return frozenset(
+        provider for provider in sorted(fork_0211.SINGLE_USE) if _fork_ambiguous(ctx, provider, machine)
+    )
+
+
+def _admit(work: Work, state: PassState[Memory]) -> bool:
+    return not state.extra.defer_creation
+
+
+def _deferred_creations(ctx: StepContext, machine: Machine) -> dict[str, list[str]]:
+    owed: dict[str, list[str]] = {}
+    for member in _members(ctx):
+        _, separator, provider = member.key.partition("#")
+        if not separator or member.home.exists(AUTH):
+            continue
+        if any(
+            out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
+            for out in (member, *_writes(ctx, member))
+        ):
+            continue
+        with _open(ctx, member, False, machine) as (work, memory):
+            state = PassState(ctx.target, member.home, member.key, memory, ctx, machine)
+            if memory.defer_creation and reconcile(work, state, apply=False):
+                owed.setdefault(member.home.id, []).append(provider)
+    return owed
+
+
+@dataclass(frozen=True)
+class _PoolBinding(Binding):
+    modeled_start: bool | None = None
+
+    def step(self, target, spec, actions) -> Step:
+        bound = super().step(target, spec, actions)
+
+        def needed(ctx: StepContext) -> bool:
+            machine = self.machine or Machine.current()
+            blocked = _blocked_graphs(ctx, machine)
+            with _BLOCKED_GRAPHS.set(blocked), _MODELED_START.set(self.modeled_start):
+                return bool(blocked) or bound.needed(ctx) or bool(_deferred_creations(ctx, machine))
+
+        def apply(ctx: StepContext) -> None:
+            machine = self.machine or Machine.current()
+            blocked = _blocked_graphs(ctx, machine)
+            for provider in sorted(blocked):
+                ctx.owe("pool-open", f"{AUTH}#{provider}: Ambiguous credential fork order; left unchanged.")
+            with _BLOCKED_GRAPHS.set(blocked), _MODELED_START.set(self.modeled_start):
+                bound.apply(ctx)
+                # A profile with no pending work in the first census can now
+                # match material adopted later in that census. Rescan safely.
+                while _raw_fork_pending(ctx, machine):
+                    bound.apply(ctx)
+                for home_id, providers in _deferred_creations(ctx, machine).items():
+                    names = ", ".join(providers)
+                    ctx.owe("pool-open", f"{home_id}/{AUTH}: Hermes will seed {names} at its next start.")
+
+        return replace(bound, needed=needed, apply=apply)
+
+
+def _raw_fork_pending(ctx: StepContext, machine: Machine) -> bool:
+    for member in _members(ctx):
+        provider = member.key.partition("#")[2]
+        if member.home.is_root or provider not in fork_0211.SINGLE_USE:
+            continue
+        if any(
+            out.home.id in ctx.held or ctx.evidence.later_than(out.home.id, out.key, ctx.target)
+            for out in (member, *_writes(ctx, member))
+        ):
+            continue
+        with _open(ctx, member, False, machine) as (_, memory):
+            fork = memory.fork
+            if not memory.defer_creation and fork is not None and fork.pending and not fork.damaged:
+                return True
+    return False
+
+
+BINDING = _PoolBinding(_open, members=_members, writes=_writes, save=_save, admit=_admit)

@@ -3,9 +3,9 @@
 from hermes_upgrade.passes.api import Deviation, Variant
 
 from . import since_0_21_1 as entry
-from .since_0_21_1 import SINGLE_USE, project, publish, rows
+from .since_0_21_1 import SINGLE_USE, project, publish, rows, same_file, singleton_row, visit
 
-__all__ = ["SINGLE_USE", "VARIANTS", "project", "publish", "rows"]
+__all__ = ["SINGLE_USE", "VARIANTS", "project", "publish", "rows", "same_file", "singleton_row", "visit"]
 
 VARIANTS = (
     Variant(

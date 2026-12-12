@@ -27,6 +27,7 @@ def execute(
     *,
     machine: Machine | None = None,
     evidence: api.Evidence | None = None,
+    modeled_start: bool | None = None,
 ):
     from hermes_upgrade.passes.pool_open import BINDING, NOTICES, VARIANTS
 
@@ -34,6 +35,8 @@ def execute(
     keys = {(slot.routine, slot.since) for slot in slots}
     variants = [v for v in VARIANTS if (v.routine, v.since) in keys]
     binding = replace(BINDING, machine=machine)
+    if modeled_start is not None:
+        binding = replace(binding, modeled_start=modeled_start)
     only = Registry(
         {target: {PASS: slots}},
         plan.PASSES,

@@ -34,7 +34,7 @@ def test_numbered_candidates_stop_at_gap_but_persisted_names_rehydrate(tmp_path)
 
 def test_numbered_candidate_can_discover_pool_without_base_value(tmp_path):
     (tmp_path / ".env").write_bytes(b"OPENAI_API_KEY_2=fixture only\n")
-    result, skipped = execute(tmp_path, "0.21.3", "0.21.4")
+    result, skipped = execute(tmp_path, "0.21.3", "0.21.4", modeled_start=True)
     assert not result.owed and skipped == [False]
     (row,) = view(tmp_path / "auth.json")["credential_pool"]["openai-api"]
     assert row["source"] == "env:OPENAI_API_KEY_2"

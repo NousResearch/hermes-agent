@@ -24,7 +24,7 @@ def stage_forks(root: Path, expiries: tuple[int, ...]) -> list[Path]:
         home = root if not i else root / "profiles" / f"profile-{i}"
         home.mkdir(parents=True, exist_ok=True)
         (home / "config.yaml").write_bytes(b"model:\n  provider: anthropic\n")
-        pair = f"fixture-not-a-credential-{i}"
+        pair = f"PLACEHOLDER-{expiry}"
         singleton = home / FILE
         singleton.touch(mode=0o600)
         singleton.write_text(json.dumps({"accessToken": pair, "expiresAt": expiry}), encoding="utf-8")

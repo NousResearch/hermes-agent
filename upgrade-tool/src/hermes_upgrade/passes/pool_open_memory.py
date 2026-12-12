@@ -24,15 +24,30 @@ AUTH = "auth.json"
 
 
 def save_auth(home: HomeView, doc: dict, state: PassState) -> None:
+    if not home.exists(AUTH) and state.extra.modeled_start is not True:
+        return
     machine = state.machine
     image = jsonfiles.auth(state.target, doc, machine.now().isoformat(), platform=machine.platform)
     path = home.writable(AUTH) if home.exists(AUTH) else home.create(AUTH)
     if image.mode is not None:
         home.chmod(AUTH, image.mode)
-        info = home.info()
-        if info and info.mode != 0o700 and len(PurePosixPath(home.location()).parts) >= 3:
-            home.chmod("", 0o700)
+        if state.extra.modeled_start is True:
+            _secure_auth_parent(home, state)
     path.write_bytes(image.data)
+
+
+def _secure_auth_parent(home: HomeView, state: PassState) -> None:
+    # v2026.8.13:hermes_constants.py:811-828; install-tree guard starts at
+    # v2026.9.7:hermes_constants.py:748-767. Unknown containment cannot authorize chmod.
+    location = home.location()
+    if len(PurePosixPath(location).parts) < 3:
+        return
+    has_tree_guard = index_of(state.target) >= index_of("0.21.1")
+    if has_tree_guard and state.machine.inside_install_tree(location) is not False:
+        return
+    info = home.info()
+    if info is not None and info.mode is not None and info.mode != 0o700 and info.owned_by_effective_user:
+        home.chmod("", 0o700)
 
 
 ANTHROPIC = ".anthropic_oauth.json"
@@ -256,6 +271,8 @@ class Memory:
     fork: Fork | None = None
     fallback_update_only: bool = False
     custom_candidates: bool = False
+    modeled_start: bool | None = None
+    defer_creation: bool = False
 
 
 type State = PassState[Memory]
@@ -568,7 +585,10 @@ def stage_diagnostic(state: State) -> None:
             if image.mode is not None:
                 home.chmod(rel, image.mode)
             stage.write_bytes(image.data)
-        elif old.kind == "file" and image.mode is not None and old.mode != image.mode:
+        elif (
+            old.kind == "file" and state.extra.modeled_start is True
+            and image.mode is not None and old.mode != image.mode
+        ):
             home.chmod(rel, image.mode)
     except OSError:
         # The release's best-effort copy cannot turn bad input into a writable empty store.
@@ -789,10 +809,16 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
         if not explicit_anthropic(work, memory):
             return [], {"hermes_pkce", "claude_code"}, set()
         oauth_names = ANTHROPIC_ENV[:2]
-        api_only = env_value(memory.env, "ANTHROPIC_API_KEY") and all(
-            not text(memory.env.get(name)) for name in oauth_names
+        api_key = env_value(memory.env, "ANTHROPIC_API_KEY")
+        scoped_unknown = index_of(state.target) >= index_of("0.21.4") and not any(
+            env_value(memory.env, name) for name in oauth_names
         )
-        if api_only:
+        if api_key and scoped_unknown:
+            # v2026.9.21:agent/credential_pool.py:2529-2539 uses scoped fallback
+            # even for an empty dotenv assignment. Until it is known, neither
+            # dropping these references nor replacing their material is justified.
+            return [], {"hermes_pkce", "claude_code"}, set()
+        if api_key and all(not text(memory.env.get(name)) for name in oauth_names):
             return [], set(), {"hermes_pkce", "claude_code"}
         external_disabled = index_of(state.target) >= index_of("0.21.4") and not bool(
             mapping(mapping(memory.cfg).get("auth")).get("adopt_external_logins", True)

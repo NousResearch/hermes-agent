@@ -128,9 +128,9 @@ def heal_block(fork: Fork, provider: str, state: State, dated: bool, lineage: bo
         return
     p = {**mapping(left.get("tokens")), "last_refresh": left.get("last_refresh")}
     r = {**mapping(right.get("tokens")), "last_refresh": right.get("last_refresh")}
-    shared = any(text(p.get(key)) and p[key] == r.get(key) for key in TOKEN_FIELDS[:2])
+    shared = any(p.get(key) and p.get(key) == r.get(key) for key in TOKEN_FIELDS[:2])
     if state.target != "0.21.1":
-        if not (lineage or any(p.get(key) and p.get(key) == r.get(key) for key in TOKEN_FIELDS[:2])):
+        if not (lineage or shared):
             return
     else:
         pi, ri = identity(p), identity(r)
@@ -158,9 +158,18 @@ def singleton_row(home: HomeView) -> dict | None:
     }
 
 
+# Original: recognize the persisted fixed point of a raw strip followed by a typed reseed.
+def settled_reseed(row: dict, root: dict, peers: list, reseed: list[dict], state: State) -> bool:
+    return (
+        freshness(row, state) <= freshness(root, state)
+        and any(isinstance(peer, dict) and not oauth(peer) for peer in peers)
+        and any(all(row.get(key) == value for key, value in seed.items()) for seed in reseed)
+    )
+
+
 # Match the lock-held scan initiated at v2026.9.7 hermes_cli/auth_oauth_grants.py:461-529.
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:324-440; changes: dry run only.
-def project(work: Work, state: State) -> Fork | None:
+def project(work: Work, state: State, *, reseed: list[dict] | None = None) -> Fork | None:
     provider, home, root_home = work.provider, state.home, state.ctx.root
     if home.is_root or provider not in SINGLE_USE or root_home.id in state.ctx.held:
         return None
@@ -169,10 +178,23 @@ def project(work: Work, state: State) -> Fork | None:
     root = auth_document(root_home, state.target)
     if root is None:
         return Fork(work.doc, {}, damaged=True)
-    fork = Fork(deepcopy(work.doc), root)
+    single = singleton_row(root_home) if provider == "anthropic" else None
+    local_single = (
+        singleton_row(home) if provider == "anthropic" and not same_file(home, root_home, ANTHROPIC) else None
+    )
+    return visit(work.doc, root, work.provider, state, single, local_single, reseed)
+
+
+# Copied from hermes-agent v2026.9.21 hermes_cli/auth_oauth_grants.py:608-635; changes: in-memory visit.
+def visit(
+    local: dict, root: dict, provider: str, state: State,
+    single: dict | None, local_single: dict | None, reseed: list[dict] | None = None,
+) -> Fork:
+    home, root_home = state.home, state.ctx.root
+    fork = Fork(deepcopy(local), deepcopy(root))
+    root = fork.root
     r_rows, p_rows = rows(root, provider), rows(fork.local, provider)
     initial_root_grant = any(map(oauth, r_rows))
-    single = singleton_row(root_home) if provider == "anthropic" else None
     original_single = single
     levels = (state.ctx.evidence.level(view.id, state.key) for view in (home, root_home))
     dated = all(level is not None and index_of(level) <= index_of("0.21.0") for level in levels)
@@ -184,17 +206,11 @@ def project(work: Work, state: State) -> Fork | None:
             kept.append(row)
             continue
         index, weak = counterpart(row, r_rows, strict=strict)
-        # A profile with no device block materializes its own row from the effective root block.
-        # Equal generated material is not evidence that an independently indexed row was cloned.
-        if (
-            index is not None
-            and provider != "anthropic"
-            and row.get("source") == r_rows[index].get("source") == "device_code"
-            and row.get("id") != r_rows[index].get("id")
-            and not isinstance(mapping(fork.local.get("providers")).get(provider), dict)
-            and isinstance(mapping(fork.root.get("providers")).get(provider), dict)
+        if reseed and index is not None and not weak and settled_reseed(
+            row, r_rows[index], p_rows, reseed, state
         ):
-            index = None
+            kept.append(row)
+            continue
         if index is not None and weak and not dated:
             fork.ambiguous = True
             fork.protected_rows.append(row)
@@ -216,19 +232,17 @@ def project(work: Work, state: State) -> Fork | None:
             del pool[provider]
         fork.local_changed = True
     heal_block(fork, provider, state, dated, lineage)
-    if provider == "anthropic" and not same_file(home, root_home, ANTHROPIC):
-        local_single = singleton_row(home)
-        if local_single is not None and (single is not None or initial_root_grant):
-            if single is not None:
-                single = adopt(single, local_single, state)
-            else:
-                for i, row in enumerate(r_rows):
-                    if oauth(row) and pkce(row):
-                        merged = adopt(row, local_single, state)
-                        fork.root_changed |= merged is not row
-                        r_rows[i] = merged
-                        break
-            fork.drop_local_singleton = True
+    if provider == "anthropic" and local_single is not None and (single is not None or initial_root_grant):
+        if single is not None:
+            single = adopt(single, local_single, state)
+        else:
+            for i, row in enumerate(r_rows):
+                if oauth(row) and pkce(row):
+                    merged = adopt(row, local_single, state)
+                    fork.root_changed |= merged is not row
+                    r_rows[i] = merged
+                    break
+        fork.drop_local_singleton = True
     if single is not None and (single is not original_single or fork.root_changed):
         for i, row in enumerate(r_rows):
             if not oauth(row) or row.get("source") != "hermes_pkce":

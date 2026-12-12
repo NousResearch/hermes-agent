@@ -23,7 +23,7 @@ def test_ambiguous_row_does_not_block_independent_copied_id(tmp_path):
     assert skipped == [True] and len(result.owed) == 1
 
 
-@pytest.mark.parametrize("source,target", [("0.21.1", "0.21.2"), ("0.21.2", "0.21.3")])
+@pytest.mark.parametrize("source,target", [("0.21.0", "0.21.1"), ("0.21.1", "0.21.2"), ("0.21.2", "0.21.3")])
 def test_device_block_lineage_accepts_truthy_non_string_material(tmp_path, source, target):
     p = tmp_path / "profiles" / "named"
     put(p / "config.yaml", {})
@@ -76,3 +76,18 @@ def test_ant_api_key_selection_prunes_autodiscovered_oauth(tmp_path, oauth_lines
     result, _ = execute(tmp_path)
     assert not result.owed
     assert [row["source"] for row in view(auth)["credential_pool"]["anthropic"]] == ["env:ANTHROPIC_API_KEY"]
+
+
+@pytest.mark.parametrize("oauth", [b"", b"ANTHROPIC_TOKEN=${MISSING_FIXTURE}\n"])
+def test_undeclared_scoped_oauth_does_not_prune_sign_in_references(tmp_path, oauth):
+    # v2026.9.21:agent/credential_pool.py:2529-2539 consults scoped fallback for both
+    # OAuth names; an absent/unresolved local binding doesn't prove the fallback empty.
+    auth = tmp_path / "auth.json"
+    put(auth, {"providers": {}, "credential_pool": {"anthropic": [
+        {"id": "pkce", "source": "hermes_pkce", "auth_type": "oauth", "priority": 0},
+        {"id": "external", "source": "claude_code", "auth_type": "oauth", "priority": 1},
+    ]}})
+    (tmp_path / ".env").write_bytes(b"ANTHROPIC_API_KEY=PLACEHOLDER-A\n" + oauth)
+    result, _ = execute(tmp_path, "0.21.3", "0.21.4")
+    assert not result.owed
+    assert {row["id"] for row in view(auth)["credential_pool"]["anthropic"]} >= {"pkce", "external"}

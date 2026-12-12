@@ -20,6 +20,10 @@ vi.mock('@/hermes', () => ({
   }
 }))
 
+vi.mock('../hooks/use-host-support', () => ({
+  useHostSupport: () => ({ configFile: true, realBrowserProfile: true })
+}))
+
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: {

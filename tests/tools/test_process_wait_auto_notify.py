@@ -4,7 +4,8 @@ import json
 
 import pytest
 
-import tools.process_registry as pr
+from tools import process_manage_tool
+import terminal_backends.process_registry as pr
 
 
 @pytest.fixture
@@ -19,7 +20,7 @@ def sleeper(tmp_path, monkeypatch):
 
 
 def _wait(sid):
-    return json.loads(pr._handle_process({"action": "wait", "session_id": sid, "timeout": 1}))
+    return json.loads(process_manage_tool._handle_process({"action": "wait", "session_id": sid, "timeout": 1}))
 
 
 def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
@@ -47,14 +48,16 @@ def test_opt_out_keeps_plain_polling(sleeper, tmp_path, monkeypatch):
 
 
 def test_caller_that_does_not_own_the_completion_keeps_plain_polling(tmp_path, monkeypatch):
-    """Session B polling session A's process must not be told to stop: the completion is routed to A."""
+    """A caller acting through the owning task but bound to session B must not be told to stop:
+    the completion is routed to session A. (Session B alone cannot reach A's process at all, #108413.)"""
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     session = pr.process_registry.spawn_local("sleep 30", cwd=str(tmp_path), task_id="owner-a", session_key="owner-a")
     session.notify_on_complete = False
     monkeypatch.setenv("HERMES_SESSION_KEY", "caller-b")
     try:
         for _ in range(3):
-            result = _wait(session.id)
+            result = json.loads(process_manage_tool._handle_process(
+                {"action": "wait", "session_id": session.id, "timeout": 1}, task_id="owner-a"))
             assert "Poll again later" in result["timeout_note"] and "notify_on_complete" not in result
         assert session.notify_on_complete is False
     finally:
@@ -79,3 +82,34 @@ def test_exit_racing_promotion_is_never_lost(sleeper, monkeypatch):
     result = _wait(session.id)
     queued = [e for e in list(pr.process_registry.completion_queue.queue) if e.get("session_id") == session.id]
     assert queued or result["status"] == "exited", result
+
+
+def test_a_finite_turn_its_stop_gate_does_not_serve_is_never_promised_a_later_turn(tmp_path, monkeypatch):
+    """A one-shot turn has no later turn. Where its own stop gate delivers the completion the promise
+    holds; where it does not (a hosted agent's turn), a repeated check must get the wait hint, never
+    "end your turn, the exit arrives as a message"."""
+    from agent.runtime_scope import bind_state
+    from gateway.session_finite import finite_turn_scope
+    from terminal_backends.conformance import hosted_scope_for
+    import tools.process_registry_wait_policy as policy
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    with finite_turn_scope(True):
+        assert policy._can_deliver_completion(), "the finite stop gate delivers it"
+        with bind_state(hosted_scope_for("agent-finite")):
+            assert not policy._can_deliver_completion()
+
+
+def test_a_finite_turn_promised_an_already_notifying_job_holds_it(sleeper, monkeypatch):
+    """A resumed session (``chat -q -c``) polls a job an earlier turn already set to notify. The finite
+    note promises this turn the result, so the gateway watcher and drain must leave it to the turn."""
+    from gateway.session_finite import finite_turn_scope, held_for_finite_turn
+    import tools.process_registry_wait_policy as policy
+
+    _home, session = sleeper
+    session.notify_on_complete = True
+    monkeypatch.setattr(policy, "_count_unchanged", lambda _session: policy._PROMOTE_AFTER)
+    with finite_turn_scope(True):
+        result = policy.apply_wait_poll_policy("poll", session.id, {"status": "running"})
+        assert result.get("notify_on_complete") is True
+        assert held_for_finite_turn(session.id)

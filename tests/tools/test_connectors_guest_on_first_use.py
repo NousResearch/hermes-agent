@@ -67,7 +67,7 @@ def test_first_hosted_action_creates_one_connectors_only_guest(nas, monkeypatch)
 
 def test_tool_search_without_an_identity_sends_nothing(nas, monkeypatch):
     from tools.connectors.tool import MANAGE_CONNECTIONS_SCHEMA
-    from tools.tool_search import dispatch_tool_search
+    from tools.deferral import dispatch_tool_search
 
     def no_client(**_):
         raise AssertionError("no gateway client may be built before an identity exists")

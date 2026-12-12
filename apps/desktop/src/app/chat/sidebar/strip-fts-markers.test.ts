@@ -1,10 +1,10 @@
 // Regression: the backend's session-search FTS layer wraps matched terms in
-// literal '>>>' / '<<<' snippet() delimiters (hermes_state_search.py). The
+// literal '>>>' / '<<<' snippet() delimiters (persistence/sqlite/conversation/_store/search.py). The
 // sidebar paints the snippet as plain text, so an unstripped marker renders
 // rows titled ">>>foo<<<" (Aug 2026 desktop audit).
 import { describe, expect, it } from 'vitest'
 
-import { stripFtsMarkers } from './index'
+import { stripFtsMarkers } from './search-result-to-session'
 
 describe('stripFtsMarkers', () => {
   it('strips highlight markers around the matched term', () => {

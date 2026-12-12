@@ -10,11 +10,14 @@ Verifies that the agent cache correctly:
 """
 
 import threading
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
 from hermes_cli.config import DEFAULT_CONFIG, cfg_get
-from tools import browser_session_lifecycle as bt_lifecycle
+from tests.fixtures.storage_seed import seed_messages, seed_session
+from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
+from browser import session_lifecycle as bt_lifecycle
 
 def _make_runner():
     """Create a minimal GatewayRunner with just the cache infrastructure."""
@@ -24,6 +27,49 @@ def _make_runner():
     runner._agent_cache = {}
     runner._agent_cache_lock = threading.Lock()
     return runner
+
+
+def test_cached_desktop_agent_adopts_native_settings_without_rebuilding(tmp_path, monkeypatch):
+    from agent.native_compaction import native_compaction_context_management
+    from gateway.run_turn_runner import TurnRunner
+    from gateway.session_policy import build_policy, policy_scope
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    path = tmp_path / "config.yaml"
+    frozen = {"compression": {"codex_responses_native": False}}
+    policy = build_policy({"source": "gui", "cwd": str(tmp_path)}, frozen)
+    runner = _make_runner()
+    runner._refresh_fallback_model = lambda: None
+    runner._idle_compact_after_for_source = lambda *_: 0
+    ctx = SimpleNamespace(session_key="desktop", session_id="chat", source=None, _interrupt_depth=0,
+                          user_config=frozen, enabled_toolsets=[])
+    turn = TurnRunner(runner, ctx)
+    runtime = {"api_mode": "codex_responses", "provider": "openai-codex", "base_url": "https://chatgpt.com/backend-api/codex"}
+    route = {"model": "gpt-6.3-astra-900k", "runtime": runtime}
+    agent = SimpleNamespace(model=route["model"], **runtime, codex_responses_native_compaction=False,
+                            context_compressor=SimpleNamespace(threshold_tokens=436_000))
+    sig = runner._agent_config_signature(agent.model, runtime, [], "", cache_keys=runner._extract_cache_busting_config(frozen))
+    runner._agent_cache[ctx.session_key] = (agent, sig, None, ctx.session_id)
+
+    def after_edit(text):
+        path.write_text(text, encoding="utf-8")
+        with policy_scope(policy, home=tmp_path):
+            resolved, reused = turn._resolve_turn_agent(route, "desktop", "", 10, None, {})
+        assert reused and resolved is agent
+        payload = native_compaction_context_management(agent, is_codex_backend=True)
+        return payload[0]["compact_threshold"] if payload else None
+
+    assert after_edit("compression:\n  codex_responses_native: auto\n") == 427_808
+    assert after_edit("compression:\n  codex_responses_compact_threshold: 2048\n") == 2048
+    assert after_edit("compression:\n  enabled: false\n") is None
+    assert after_edit("compression:\n  checkpoint_required: true\n") is None
+    assert after_edit("compression: {}\n") == 427_808
+    # A fallback can still be active at cache lookup. The primary is restored later in the turn.
+    agent.api_mode, agent._fallback_activated = "chat_completions", True
+    assert after_edit("compression:\n  codex_responses_native: false\n") is None
+    agent.api_mode, agent._fallback_activated = "codex_responses", False
+    assert after_edit("compression: [") is None  # A torn write must not undo the opt-out.
+
 
 class TestAgentConfigSignature:
     """Config signature produces stable, distinct keys."""
@@ -511,7 +557,7 @@ class TestAgentCacheIdleResume:
     def test_release_clients_does_not_touch_terminal_or_browser(self, monkeypatch):
         """release_clients must not call cleanup_vm or cleanup_browser."""
         from run_agent import AIAgent
-        from tools import terminal_tool_lifecycle as _tt
+        from terminal_backends import lifecycle as _tt
 
         agent = AIAgent(
             model="anthropic/claude-sonnet-4", api_key="test",
@@ -575,7 +621,7 @@ class TestAgentCacheIdleResume:
 
         vm_calls: list = []
         # AIAgent.close() calls the ``cleanup_vm`` name bound into
-        # ``run_agent`` at import time, not ``tools.terminal_tool_lifecycle.cleanup_vm``
+        # ``run_agent`` at import time, not ``terminal_backends.lifecycle.cleanup_vm``
         # directly — so patch the ``run_agent`` reference.
         original_vm = _ra.cleanup_vm
         _ra.cleanup_vm = lambda tid: vm_calls.append(tid)
@@ -718,15 +764,27 @@ class TestAgentCacheMessageCountRebaseline:
     ``_refresh_agent_cache_message_count`` re-baselines the stored count to
     the now-current value after each turn, so the guard fires ONLY when a
     different process changed the transcript.  These tests pin both halves of
-    the invariant against the REAL SessionDB + the REAL guard condition.
+    the invariant against the REAL store + the REAL guard condition.
     """
 
-    def _runner_with_db(self, db):
-        from hermes_state import AsyncSessionDB
+    @pytest.fixture
+    def attach_store(self, monkeypatch):
+        from persistence_assembly import open_persistence, profile_scope
 
+        opened = []
+
+        def attach(runner, home):
+            opened.append(open_persistence(profile_scope(home=home)))
+            monkeypatch.setattr(type(runner), "persistence", opened[-1])
+
+        yield attach
+        for store in opened:
+            store.close()
+
+    def _runner_with_db(self, db, attach_store):
         runner = _make_runner()
-        # The gateway holds the async facade; the production refresh awaits it.
-        runner._session_db = AsyncSessionDB(db)
+        # The production refresh awaits the storage interface handle over the same state.db.
+        attach_store(runner, db.scope.profile_dir)
         return runner
 
     @staticmethod
@@ -737,8 +795,8 @@ class TestAgentCacheMessageCountRebaseline:
         the cached agent (or either side is None / it's a legacy 2-tuple).
         """
         try:
-            row = runner._session_db._db.get_session(session_id)
-            live = row.get("message_count", 0) if row else None
+            row = runner.persistence.sessions.get(session_id)
+            live = row.message_count if row else None
         except Exception:
             live = None
         with runner._agent_cache_lock:
@@ -752,38 +810,36 @@ class TestAgentCacheMessageCountRebaseline:
         return not invalidate
 
     @pytest.mark.asyncio
-    async def test_cross_process_write_still_invalidates(self, tmp_path):
+    async def test_cross_process_write_still_invalidates(self, tmp_path, attach_store):
         """After the re-baseline, a DIFFERENT process appending to the same
         session must still flip the guard to rebuild (the #45966 fix holds).
         """
-        from hermes_state import SessionDB
-
-        db = SessionDB(db_path=tmp_path / "sessions.db")
-        db.create_session("s1", source="telegram")
-        runner = self._runner_with_db(db)
+        db = storage_handle(tmp_path)
+        seed_session(db, "s1", "telegram")
+        runner = self._runner_with_db(db, attach_store)
         agent = object()
 
         with runner._agent_cache_lock:
-            _row = db.get_session("s1")
+            _row = db.sessions.get("s1")
             runner._agent_cache["telegram:s1"] = (
-                agent, "sig", (_row.get("message_count", 0) if _row else 0),
+                agent, "sig", (_row.message_count if _row else 0),
             )
 
         # Our own turn + re-baseline -> reuse next turn.
-        db.append_message("s1", role="user", content="u")
-        db.append_message("s1", role="assistant", content="a")
+        seed_messages(db, "s1", {"role": "user", "content": "u"})
+        seed_messages(db, "s1", {"role": "assistant", "content": "a"})
         await runner._refresh_agent_cache_message_count("telegram:s1", "s1")
         assert self._guard_would_reuse(runner, "telegram:s1", "s1") is True
 
         # ANOTHER process (e.g. the desktop dashboard backend) appends a turn
         # to the SAME session in the shared DB — we have NOT re-baselined for it.
-        db.append_message("s1", role="user", content="external from dashboard")
+        seed_messages(db, "s1", {"role": "user", "content": "external from dashboard"})
 
         # Guard must now reject reuse so the agent rebuilds from fresh disk.
         assert self._guard_would_reuse(runner, "telegram:s1", "s1") is False
 
     @pytest.mark.asyncio
-    async def test_in_band_followup_reuses_cached_agent(self, tmp_path):
+    async def test_in_band_followup_reuses_cached_agent(self, tmp_path, attach_store):
         """Behavioral regression for the in-band queued (/queue) follow-up.
 
         #46237 re-baselines the snapshot only on the EXTERNAL-turn boundary
@@ -801,22 +857,20 @@ class TestAgentCacheMessageCountRebaseline:
         cache-hit guard, which reads ``get_session(session_id)`` with the same
         ``session_id`` the recursive ``_run_agent`` call is given.
         """
-        from hermes_state import SessionDB
-
-        db = SessionDB(db_path=tmp_path / "sessions.db")
-        db.create_session("s1", source="telegram")
-        runner = self._runner_with_db(db)
+        db = storage_handle(tmp_path)
+        seed_session(db, "s1", "telegram")
+        runner = self._runner_with_db(db, attach_store)
         agent = object()
 
         # First turn: cache miss -> build. Snapshot is the pre-turn count.
-        _row = db.get_session("s1")
-        build_count = _row.get("message_count", 0) if _row else 0
+        _row = db.sessions.get("s1")
+        build_count = _row.message_count if _row else 0
         with runner._agent_cache_lock:
             runner._agent_cache["telegram:s1"] = (agent, "sig", build_count)
 
         # First turn flushes its own user + assistant rows.
-        db.append_message("s1", role="user", content="u")
-        db.append_message("s1", role="assistant", content="a")
+        seed_messages(db, "s1", {"role": "user", "content": "u"})
+        seed_messages(db, "s1", {"role": "assistant", "content": "a"})
 
         # Bug reproduction: re-entering the guard at the in-band follow-up
         # boundary WITHOUT the re-baseline sees the grown count and rebuilds.

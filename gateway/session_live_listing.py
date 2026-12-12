@@ -6,18 +6,20 @@ Walking it one row at a time on the loop cost three full hydrations plus a recei
 session: the loop stalled past 10 s, WS writes and the Telegram adapter's ``updater.stop()`` missed
 their deadlines (#141236).
 
-Here the loop does only in-memory work (authorization and liveness from ``LiveSession``); the store
-facts for a batch of sessions are ONE worker-thread read: picker columns, runtime revision and
-generation, pending admissions, and the local receipt target's ``ended_at``.
+Here the loop does only in-memory work (authorization, and the handle built from the batch read); the
+store facts for a batch of sessions are ONE worker-thread read: picker columns, runtime revision and
+generation, pending admissions, and the local receipt target's ``ended_at``. That hop also masks the
+pending admissions under each session's stream lock, which a turn's thread holds while it publishes, and
+a history mount's binding (the one store read ``authorize`` makes for a session in memory) is read in a
+hop before the batch is authorized.
 """
 from __future__ import annotations
 
 import asyncio
-import json
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 
 from gateway.session_contract import SessionHandle, SessionRef
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 # Sessions per worker-thread read; each batch is one await, so the loop serves other work between them.
 LISTING_BATCH = 256
@@ -35,38 +37,36 @@ class LiveEntry:
     closed: bool
 
 
-def _store_facts(db, session_ids):
-    """Worker thread: ``{sid: row}`` and ``{sid: [pending admission]}`` for *session_ids*, in two reads.
+def _store_facts(store, session_ids):
+    """Worker thread: ``{sid: row}`` and ``{sid: [pending admission]}`` for *session_ids*, in one read.
 
-    ``target_ended_at`` is the local receipt target's ``ended_at`` (``closed_and_unviewed``'s read):
-    SQLite extracts the target from the receipt, so no receipt is parsed in Python. A malformed or
-    non-local receipt reads as no target, as ``_local_target`` does."""
-    from hermes_state_local import POLICY_PREFIX
-    ids = json.dumps(list(session_ids))
-    with db._read_ctx() as conn:
-        rows = conn.execute(
-            "SELECT s.id, s.source, s.title, s.started_at, s.ended_at, s.message_count, s.model, s.hidden, "
-            "s.archived, s.runtime_revision, s.runtime_generation, "
-            "(SELECT t.ended_at FROM state_meta m JOIN sessions t ON t.id = CASE WHEN json_valid(m.value) "
-            "THEN json_extract(m.value, '$.entry.session_id') END WHERE m.key = ? || s.id) AS target_ended_at "
-            "FROM sessions s WHERE s.id IN (SELECT value FROM json_each(?))", (POLICY_PREFIX, ids)).fetchall()
-        pending = conn.execute(
-            "SELECT target_session_id, admission_id, seq, status FROM session_admissions "
-            "WHERE target_session_id IN (SELECT value FROM json_each(?)) "
-            "AND status IN ('queued','started','unknown') ORDER BY seq", (ids,)).fetchall()
-    by_session: dict[str, list] = {}
-    for row in pending:
-        by_session.setdefault(row['target_session_id'], []).append(dict(row))
-    return {row['id']: dict(row) for row in rows}, by_session
+    ``target_ended_at`` is the local receipt target's ``ended_at`` (``closed_and_unviewed``'s read). A
+    malformed or non-local receipt reads as no target, as ``_local_target`` does."""
+    facts = store.sessions.live_listing_facts(session_ids)
+    pending = {sid: [{'target_session_id': sid, **asdict(ref)} for ref in refs] for sid, refs in facts.pending.items()}
+    return {sid: asdict(row) for sid, row in facts.rows.items()}, pending
 
 
-def _masked_pending(live, rows):
-    """``SessionAuthority._pending_rows``: a settlement not yet published still reads as its started claim."""
-    if not live.settling:
+def shown_before_read(live) -> frozenset:
+    """The admissions a full disk ended unsaved (``LiveSession.shown``), taken BEFORE a pending read:
+    their settlement commits, then clears ``shown``, so a row the read saw as started may have no entry
+    left by the time ``masked_pending`` runs."""
+    if live is None:
+        return frozenset()
+    with live.event_stream.lock:
+        return frozenset(live.shown)
+
+
+def masked_pending(live, rows, shown_before):
+    """``SessionAuthority._pending_rows``: a settlement not yet published still reads as its started claim,
+    and a reply a full disk ended unsaved (``LiveSession.shown``, now or before the read) is no longer pending."""
+    with live.event_stream.lock:
+        settling, shown = dict(live.settling), shown_before | set(live.shown)
+    if not settling and not shown:
         return rows
     merged = {row['admission_id']: row for row in rows}
-    merged.update(live.settling)
-    return sorted(merged.values(), key=lambda row: row['seq'])
+    merged.update(settling)
+    return sorted((row for row in merged.values() if row['admission_id'] not in shown), key=lambda row: row['seq'])
 
 
 def _execution_state(pending) -> str:
@@ -81,7 +81,7 @@ def _readable(authority, actor, session_id) -> bool:
     token = LISTING_READ.set(True)
     try:
         authority.authorize(actor, SessionRef(actor.profile_id, session_id), 'session:read')
-    except RuntimeStoreError as exc:
+    except AuthorityRefusal as exc:
         if exc.reason not in _SKIPPED_REASONS:
             raise
         return False
@@ -90,23 +90,66 @@ def _readable(authority, actor, session_id) -> bool:
     return True
 
 
+def _masks(lives, pending, shown):
+    """Worker thread: each session's pending admissions masked by its stream state (takes the stream lock)."""
+    return {sid: masked_pending(live, pending.get(sid, []), shown[sid]) for sid, live in lives.items()}
+
+
+def _read_batch(store, lives):
+    """Worker thread: the batch's store facts, and each session's pending admissions masked by its
+    stream state (both masks take the stream lock)."""
+    shown = {sid: shown_before_read(live) for sid, live in lives.items()}
+    rows, pending = _store_facts(store, list(lives))
+    return rows, pending, shown, _masks(lives, pending, shown)
+
+
+def _mounts(authority, chunk, read):
+    from gateway.session_history_mount import is_history_mount
+    return [sid for sid in chunk
+            if sid not in read and (live := authority.sessions.get(sid)) is not None and is_history_mount(live)]
+
+
 async def live_entries(authority, actor) -> list[LiveEntry]:
     """Every live session *actor* may read, with its handle, picker row and closed-and-unviewed verdict."""
+    from gateway.session_history_mount import LISTED_BINDINGS
     from gateway.session_local_close import closed_idle_unviewed
+    from gateway.session_persistence import authority_persistence
     entries = []
+    store = authority_persistence(authority)
     snapshot = tuple(authority.sessions)
     for start in range(0, len(snapshot), LISTING_BATCH):
-        batch = [sid for sid in snapshot[start:start + LISTING_BATCH] if _readable(authority, actor, sid)]
+        chunk = snapshot[start:start + LISTING_BATCH]
+        bindings = {}
+        # A retired authority skips the read: ``authorize`` refuses it (``runtime_retired``) as before. A
+        # session mounted during a hop is read in the next one, so no binding is read on the loop.
+        while not authority.retired and (mounts := _mounts(authority, chunk, bindings)):
+            bindings |= await asyncio.to_thread(store.bindings.history_bindings, mounts)
+            if authority.retiring or authority.retired:
+                return []
+        token = LISTED_BINDINGS.set(bindings)
+        try:
+            batch = [sid for sid in chunk if _readable(authority, actor, sid)]
+        finally:
+            LISTED_BINDINGS.reset(token)
         if not batch:
             continue
-        rows, pending = await asyncio.to_thread(_store_facts, authority.db, batch)
+        lives = {sid: authority.sessions[sid] for sid in batch}
+        rows, pending, shown, masked_by_sid = await asyncio.to_thread(_read_batch, store, lives)
         if authority.retiring or authority.retired:
             return []  # parked or unserved during the read: nothing here is this profile's to list any more
+        # Retired and restored anew during the read: mask by the new entry's stream, as before the hop.
+        renewed = {sid: live for sid in batch
+                   if (live := authority.sessions.get(sid)) is not None and live is not lives[sid]}
+        if renewed:
+            masked_by_sid |= await asyncio.to_thread(_masks, renewed, pending, shown)
+            if authority.retiring or authority.retired:
+                return []
+            lives |= renewed
         for sid in batch:
             live, row = authority.sessions.get(sid), rows.get(sid)
-            if live is None or row is None:
-                continue  # retired during the read, or its row was deleted (``_handle``'s not_found)
-            masked = _masked_pending(live, pending.get(sid, []))
+            if live is not lives[sid] or row is None:
+                continue  # retired (or replaced again) during the read, or its row was deleted (``_handle``'s not_found)
+            masked = masked_by_sid[sid]
             state = _execution_state(masked)
             handle = SessionHandle(SessionRef(authority.profile_id, sid), authority.instance_id, authority.epoch,
                                    row['runtime_revision'], row['runtime_generation'], state)

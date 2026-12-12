@@ -37,11 +37,11 @@ describe('KEYBIND_ACTIONS', () => {
     expect(KEYBIND_ACTIONS.filter(candidate => candidate.id === 'session.archive')).toHaveLength(1)
   })
 
-  it('registers dictation with an English label and no default chord', () => {
+  it('binds dictation to ⌃⇧D / Ctrl+Shift+D and keeps it editable on modified combos', () => {
     const action = keybindAction('composer.dictate')
 
-    expect(action).toMatchObject({ category: 'composer', defaults: [] })
-    expect(defaultBindings()['composer.dictate']).toEqual([])
+    expect(action).toMatchObject({ category: 'composer', defaults: ['ctrl+shift+d'], editableTargetPolicy: 'modified' })
+    expect(defaultBindings()['composer.dictate']).toEqual(['ctrl+shift+d'])
     expect(en.keybinds.actions['composer.dictate']).toBe('Start / stop dictation')
     expect(KEYBIND_ACTIONS.filter(candidate => candidate.id === 'composer.dictate')).toHaveLength(1)
   })

@@ -27,10 +27,38 @@ Two things are deliberately NOT failed on:
   home's own tree and every profile's. It changes on an ordinary release, so it
   is advisory-only. The exception is ``skills/.archive/**``, which holds
   restorable *user* skills and therefore is judged like everything else.
+* ``profiles/<name>/cache/**`` mostly holds derived data the product rebuilds
+  (the schema-columns memo moves whenever a release changes the session schema),
+  so it is advisory, except the subdirs backup keeps because nothing can rebuild
+  them (delivered media, the citations ledger), which stay judged.
+* ``profiles/<name>/logs/**`` is the product's own diagnostics, as the home's
+  ``logs/`` is (never walked here): a gateway serving every profile appends to a
+  profile's ``agent.log`` whenever it logs for that profile, inside the verified
+  window or not, so it is advisory.
+* Rotated ``backups/config/config.yaml.good.<YYYYMMDD-HHMMSS>`` snapshots under
+  a profile: ``hermes_cli.config_backups.backup_config`` keeps only the newest
+  ``DEFAULT_KEEP`` copies per reason, so legitimate config saves and migrations
+  during an upgrade prune older ``.good.*`` copies. Such a deletion is tolerated
+  only when the same directory retains at least ``DEFAULT_KEEP`` strictly newer
+  non-empty regular ``.good.*`` copies including a newly added one; losing all
+  backups, pruning below the cap, modifying a backup, or deleting any other file
+  under ``backups/`` still fails.
 
 Ownership: the ``plugins/**`` trees belong to verify-plugin-preservation.py —
 that contract (nothing deleted or modified, additions tolerated) is already
 enforced separately, so this tool does not double-own them.
+
+Both modes first wait (up to ``INSTALL_SETTLE_SECONDS``) for every automatic
+plugin install the product started to finish: while its
+``cache/default-plugins.installing-<name>`` (or ``left-core.installing-<name>``)
+marker exists in the home or any profile (``verify`` reads the profiles root
+the snapshot recorded), that install is still writing config and its
+timestamped ``backups/config`` copy, so a walk then records half-written files
+and the verify reports them as modified. One installer pass clears each
+plugin's marker before the next plugin, home or phase starts, so the wait also
+lasts while a live process holds the installer lock
+(``cache/default-plugins.lock``). An install that outlives the wait is a hard
+error (exit 2) naming it, as is a profiles or cache directory it cannot list.
 
 Unreadable paths are a hard error (exit 2), never a silent skip: a scanner that
 cannot see a file cannot defend it. An empty snapshot is refused as
@@ -48,9 +76,11 @@ import ast
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat
 import sys
+import time
 from pathlib import Path
 
 SCHEMA_VERSION = 1
@@ -58,6 +88,14 @@ PROFILES_DIR = "profiles"
 PLUGIN_ROOT = "plugins"
 SKILLS_ROOT = "skills"
 SKILL_ARCHIVE = ".archive"
+CACHE_DIR = "cache"
+LOGS_DIR = "logs"
+BACKUPS_DIR = "backups"
+CONFIG_BACKUPS_SUBDIR = "config"
+_GOOD_CONFIG_BACKUP_RE = re.compile(r"^config\.yaml\.good\.(\d{8}-\d{6})$")
+# hermes_cli.backup._KEPT_CACHE_SUBDIRS: durable artifacts nothing can rebuild.
+KEPT_PROFILE_CACHE_SUBDIRS = frozenset({
+    "images", "audio", "videos", "documents", "screenshots", "citations", "generated"})
 CHUNK = 1 << 20
 
 # Top-level files whose content must survive verbatim.
@@ -76,11 +114,16 @@ ADVISORY_ROOTS = (SKILLS_ROOT,)
 # var cannot drift out of this set; unreadable source retires nothing, which
 # keeps every .env change fatal.
 MIGRATION_SOURCE = Path(__file__).resolve().parents[3] / "hermes_cli" / "config_migrations.py"
+CONFIG_BACKUPS_SOURCE = Path(__file__).resolve().parents[3] / "hermes_cli" / "config_backups.py"
 EMPTY_VALUE_DIGEST = hashlib.sha256(b"").hexdigest()[:12]
 # state.db tables whose row counts stand in for "the user's data is still here".
 # Counting rows rather than hashing bytes: a live SQLite file changes for
 # benign reasons (WAL checkpoint, migration, a later turn).
 COUNTED_TABLES = ("sessions", "messages", "usage", "cron_jobs")
+# hermes_cli.default_plugins.installing_marker / left_core_migration.homes: present
+# while an automatic plugin install into that home runs, removed once it reported.
+INSTALL_MARKER_PREFIXES = ("default-plugins.installing-", "left-core.installing-")
+INSTALL_SETTLE_SECONDS = 120.0
 
 
 class ScanError(Exception):
@@ -149,14 +192,38 @@ def _owns_plugins(rel: str, *, profiles: bool) -> bool:
 
 
 def _is_bundled_skill(rel: str, *, profiles: bool) -> bool:
-    """skills/** except skills/.archive/**, at both roots (see module docstring)."""
+    """skills/** except skills/.archive/**, at both roots (see module docstring),
+    plus a profile's rebuildable cache (see _is_profile_cache)."""
     parts = rel.split("/")
     if not profiles:
         return parts[0] == SKILLS_ROOT and not (
             len(parts) > 1 and parts[1] == SKILL_ARCHIVE)
+    if _is_profile_cache(parts) or _is_profile_logs(parts):
+        return True
     if len(parts) >= 3 and parts[2] == SKILLS_ROOT:
         return not (len(parts) > 3 and parts[3] == SKILL_ARCHIVE)
     return False
+
+
+def _is_profile_cache(parts: list[str]) -> bool:
+    """A profile's cache/ entry the product rebuilds: advisory, not user state.
+
+    Every entry under profiles/ is judged, so a profile's cache was, and its files
+    move on an ordinary release: cache/schema_columns.json is keyed by a hash of the
+    session schema and rewritten whenever a release changes that schema. Only
+    rebuildable entries are advisory. The subdirs hermes_cli/backup.py keeps because
+    nothing can rebuild them (delivered media, the citations ledger) stay judged, as
+    does the cache/ dir itself. *parts* is always ``profiles/<name>/...``: a
+    --profiles-dir walk is keyed under the same prefix (see _walk_root).
+    """
+    return (len(parts) >= 4 and parts[0] == PROFILES_DIR and parts[2] == CACHE_DIR
+            and parts[3] not in KEPT_PROFILE_CACHE_SUBDIRS)
+
+
+def _is_profile_logs(parts: list[str]) -> bool:
+    """An entry under a profile's logs/ (see the module docstring); *parts* as in
+    _is_profile_cache."""
+    return len(parts) >= 4 and parts[0] == PROFILES_DIR and parts[2] == LOGS_DIR
 
 
 def _env_key_hashes(path: str) -> dict[str, str]:
@@ -257,6 +324,95 @@ def retired_env_clear(rel: str, pair: dict, retired: frozenset[str] | None = Non
     return diff["keys_changed"]
 
 
+def _const_positive_int(node: ast.AST | None) -> int | None:
+    if isinstance(node, ast.Constant) and type(node.value) is int and node.value >= 1:
+        return node.value
+    return None
+
+
+def config_backup_keep(source: Path | None = None) -> int | None:
+    """Retention cap (``DEFAULT_KEEP``) from ``hermes_cli/config_backups.py``.
+
+    Unreadable or unparseable source returns ``None``, keeping every deleted
+    config backup fatal.
+    """
+    path = CONFIG_BACKUPS_SOURCE if source is None else source
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
+    except (OSError, SyntaxError, UnicodeError):
+        return None
+    keep: int | None = None
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = node.targets
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        else:
+            continue
+        if any(isinstance(t, ast.Name) and t.id == "DEFAULT_KEEP" for t in targets):
+            keep = _const_positive_int(node.value)
+    return keep
+
+
+def _good_config_backup(rel: str) -> tuple[str, str] | None:
+    parts = rel.split("/")
+    is_profile_backup = (
+        len(parts) == 5
+        and parts[0] == PROFILES_DIR
+        and bool(parts[1])
+        and parts[2] == BACKUPS_DIR
+        and parts[3] == CONFIG_BACKUPS_SUBDIR
+    )
+    is_root_backup = (
+        len(parts) == 3
+        and parts[0] == BACKUPS_DIR
+        and parts[1] == CONFIG_BACKUPS_SUBDIR
+    )
+    if not (is_profile_backup or is_root_backup):
+        return None
+    match = _GOOD_CONFIG_BACKUP_RE.match(parts[-1])
+    if match is None:
+        return None
+    return "/".join(parts[:-1]), match.group(1)
+
+
+def _rotated_config_backups(
+    deleted: list[str],
+    before: dict[str, dict],
+    after: dict[str, dict],
+    added: list[str],
+    *,
+    keep: int | None = None,
+) -> set[str]:
+    cap = config_backup_keep() if keep is None else keep
+    if cap is None or cap < 1:
+        return set()
+    added_set = set(added)
+    after_by_dir: dict[str, list[tuple[str, str]]] = {}
+    for rel, record in after.items():
+        if record.get("kind") != "file" or record.get("size", 0) <= 0:
+            continue
+        parsed = _good_config_backup(rel)
+        if parsed is not None:
+            after_by_dir.setdefault(parsed[0], []).append((rel, parsed[1]))
+    rotated: set[str] = set()
+    for rel in deleted:
+        if before.get(rel, {}).get("kind") != "file":
+            continue
+        parsed = _good_config_backup(rel)
+        if parsed is None:
+            continue
+        backup_dir, stamp = parsed
+        surviving = after_by_dir.get(backup_dir, ())
+        if len(surviving) < cap:
+            continue
+        if not all(after_stamp > stamp for _, after_stamp in surviving):
+            continue
+        if any(after_rel in added_set for after_rel, _ in surviving):
+            rotated.add(rel)
+    return rotated
+
+
 def _env_line_summary(path: str) -> dict:
     """Line-level shape of a .env without any content: totals, blanks, key order.
 
@@ -335,7 +491,7 @@ def _read_entry_record(abs_path: str) -> dict:
     return {"kind": "other"}
 
 
-def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
+def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool, prefix: str = ""):
     """Yield (rel_path, abs_path, judged) for every entry under a root, pruning
     the trees owned elsewhere (plugins).
 
@@ -344,11 +500,14 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
     roots (``tools.skills_sync``), so it is advisory-only -- except
     ``<skills>/.archive/**``, which holds restorable USER skills and therefore
     stays judged.
+
+    *prefix* keys a walk of a tree that lives elsewhere as if it sat in the home
+    (``profiles/`` for --profiles-dir), so every classifier sees one path shape.
     """
     root_abs = os.path.join(home, root_rel.replace("/", os.sep))
     if not _lexists(root_abs):
         return
-    yield root_rel, root_abs, judged and not _is_bundled_skill(root_rel, profiles=profiles)
+    yield prefix + root_rel, root_abs, judged and not _is_bundled_skill(prefix + root_rel, profiles=profiles)
     # Top-level entries include plain FILES (config.yaml, state.db): only a real
     # directory can be descended, and a symlink must never be followed.
     if _is_link(root_abs) or not os.path.isdir(root_abs):
@@ -362,7 +521,7 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
             raise ScanError(f"unreadable under {home}: {exc}") from exc
         for name in names:
             abs_path = os.path.join(current, name)
-            rel = os.path.relpath(abs_path, home).replace(os.sep, "/")
+            rel = prefix + os.path.relpath(abs_path, home).replace(os.sep, "/")
             if _owns_plugins(rel, profiles=profiles):
                 continue
             # The judged skills/.archive tree is walked as its own root, so the
@@ -378,6 +537,65 @@ def _walk_root(home: str, root_rel: str, *, profiles: bool, judged: bool):
                 stack.append(abs_path)
             else:
                 yield rel, abs_path, entry_judged
+
+
+def in_flight_installs(home: str, profiles_dir: str | None = None) -> list[str]:
+    """Install markers in *home* and in every profile under it (or under *profiles_dir*)."""
+    home = os.path.abspath(home)
+    homes = [home]
+    for root in dict.fromkeys([os.path.join(home, PROFILES_DIR),
+                               os.path.abspath(profiles_dir or os.path.join(home, PROFILES_DIR))]):
+        if os.path.isdir(root):
+            homes.extend(os.path.join(root, name) for name in sorted(os.listdir(root)))
+    markers = []
+    for profile_home in homes:
+        cache = os.path.join(profile_home, CACHE_DIR)
+        if os.path.isdir(cache) and not _is_link(cache):
+            markers.extend(os.path.join(cache, name) for name in sorted(os.listdir(cache))
+                           if name.startswith(INSTALL_MARKER_PREFIXES))
+    return markers
+
+
+def installer_pass_running(home: str) -> bool:
+    """A live process holds *home*'s installer lock (hermes_cli.default_plugins.installer_lock):
+    a pass, the left-core migrator or a platform install runs, between its plugins too.
+
+    A holder stamps its pid into the lock file and clears it on release. A Windows (msvcrt)
+    lock is mandatory, so a readable lock file there has no holder; a POSIX flock is not, so
+    a stamp a killed holder left is told apart by its pid."""
+    try:
+        with open(os.path.join(os.path.abspath(home), CACHE_DIR, "default-plugins.lock"),
+                  encoding="utf-8-sig") as handle:
+            stamp = handle.read().split()
+    except FileNotFoundError:
+        return False
+    except PermissionError:
+        if os.name == "nt":
+            return True
+        raise
+    if os.name == "nt" or not stamp or not stamp[0].isdigit() or int(stamp[0]) <= 0:
+        return False
+    try:
+        os.kill(int(stamp[0]), 0)  # windows-footgun: ok — POSIX-only (Windows returned above)
+    except PermissionError:
+        return True
+    except ProcessLookupError:
+        return False
+    return True
+
+
+def wait_for_plugin_installs(home: str, profiles_dir: str | None = None,
+                             timeout: float = INSTALL_SETTLE_SECONDS) -> list[str]:
+    """Poll until no install marker remains and no installer pass holds the lock; return what
+    still runs at *timeout* (empty = settled)."""
+    deadline = time.monotonic() + timeout
+    while True:
+        markers = in_flight_installs(home, profiles_dir)
+        if installer_pass_running(home):
+            markers.append(os.path.join(os.path.abspath(home), CACHE_DIR, "default-plugins.lock (held)"))
+        if not markers or time.monotonic() >= deadline:
+            return markers
+        time.sleep(0.2)
 
 
 def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
@@ -410,12 +628,13 @@ def snapshot_home(home: str, profiles_dir: str | None = None) -> dict:
                 entries[rel] = _entry_record(abs_path)
                 if os.path.isdir(abs_path) and not _is_link(abs_path):
                     for sub_rel, sub_abs, sub_judged in _walk_root(
-                            override_abs, name, profiles=True, judged=True):
-                        if sub_rel == name:
+                            override_abs, name, profiles=True, judged=True,
+                            prefix=PROFILES_DIR + "/"):
+                        if sub_rel == rel:
                             continue
                         record = _entry_record_unless_vanished(sub_rel, sub_abs)
                         if record is not None:
-                            (entries if sub_judged else advisory)[f"{PROFILES_DIR}/{sub_rel}"] = record
+                            (entries if sub_judged else advisory)[sub_rel] = record
 
     return {
         "schema": SCHEMA_VERSION,
@@ -488,8 +707,14 @@ def verify_home(home: str, snap: dict) -> dict:
 
     failing_modified = {k: v for k, v in judged["modified"].items()
                         if not _modification_allowed(k)}
-    failing_deleted = sorted(k for k in judged["deleted"] if not _volatile_sidecar(k))
-    tolerated_deleted = sorted(k for k in judged["deleted"] if _volatile_sidecar(k))
+    rotated_backups = _rotated_config_backups(
+        judged["deleted"], snap["entries"], fresh["entries"], judged["added"])
+    failing_deleted = sorted(
+        k for k in judged["deleted"]
+        if not _volatile_sidecar(k) and k not in rotated_backups)
+    tolerated_deleted = sorted(
+        k for k in judged["deleted"]
+        if _volatile_sidecar(k) or k in rotated_backups)
     shrank = sorted(k for k, v in judged["modified"].items()
                     if _rows_shrank(k, v["before"], v["after"]))
     tolerated_modified = sorted(set(judged["modified"]) - set(failing_modified))
@@ -524,6 +749,7 @@ def verify_home(home: str, snap: dict) -> dict:
         },
         "deleted": failing_deleted,
         "tolerated_deleted": tolerated_deleted,
+        "rotated_config_backups": sorted(rotated_backups),
         "modified": failing_modified,
         "added": judged["added"],
         "tolerated_modified": tolerated_modified,
@@ -568,8 +794,10 @@ def _render(report: dict) -> str:
         if rel in report.get("retired_env_cleared", {}):
             continue
         lines.append(f"  tolerated (config rewrite) {rel}")
+    rotated_backups = set(report.get("rotated_config_backups", []))
     for rel in report.get("tolerated_deleted", []):
-        lines.append(f"  tolerated (sidecar or lock) {rel}")
+        reason = "config backup rotation" if rel in rotated_backups else "sidecar or lock"
+        lines.append(f"  tolerated ({reason}) {rel}")
     advisory = report["advisory"]
     for label, key in (("advisory deleted", "deleted"), ("advisory modified", "modified")):
         for rel in advisory[key]:
@@ -634,6 +862,26 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         return 0
 
+    snap: dict = {}
+    profiles_dir = args.profiles_dir
+    if args.mode == "verify":
+        with open(args.snapshot, "r", encoding="utf-8") as handle:
+            snap = json.load(handle)
+        if args.profiles_dir:
+            snap["_profiles_dir"] = args.profiles_dir
+        profiles_dir = snap.get("_profiles_dir")
+
+    try:
+        unsettled = wait_for_plugin_installs(args.home, profiles_dir)
+    except (OSError, ScanError) as exc:
+        print(f"{args.mode} failed: {exc}", file=sys.stderr)
+        return 2
+    if unsettled:
+        print(f"{args.mode} failed: an automatic plugin install was still running after "
+              f"{INSTALL_SETTLE_SECONDS:.0f}s, so its files are not final: " + ", ".join(unsettled),
+              file=sys.stderr)
+        return 2
+
     if args.mode == "snapshot":
         try:
             snap = snapshot_home(args.home, args.profiles_dir)
@@ -653,10 +901,6 @@ def main(argv: list[str] | None = None) -> int:
               f"({len(snap['advisory'])} advisory) -> {args.out}")
         return 0
 
-    with open(args.snapshot, "r", encoding="utf-8") as handle:
-        snap = json.load(handle)
-    if args.profiles_dir:
-        snap["_profiles_dir"] = args.profiles_dir
     try:
         report = verify_home(args.home, snap)
     except (OSError, ScanError) as exc:

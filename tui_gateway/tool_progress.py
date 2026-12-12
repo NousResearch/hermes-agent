@@ -7,6 +7,7 @@ import json
 import logging
 
 from .method_ctx import bind_module
+from .store_handles import _persistence_for
 
 # Bound copies resolve these on server.py; the module's own (imported directly) needs them too.
 logger = logging.getLogger(__name__)
@@ -63,7 +64,7 @@ def _tool_args_text(args: dict) -> str:
 
 def _tool_result_text(result: object) -> str:
     def render():
-        from agent.tool_dispatch_helpers import _multimodal_text_summary
+        from session_rules.turns import _multimodal_text_summary
         return _multimodal_text_summary(result)
 
     return _verbose_text(render, lambda: str(result))
@@ -109,7 +110,9 @@ def _tool_summary(name: str, result: str, duration_s: float | None) -> str | Non
     if warning:
         return f"{warning}{suffix}"
     entry = _SUMMARY_COUNTERS.get(name)
-    n = entry[0](data) if entry else None
+    if entry is None:
+        return None
+    n = entry[0](data)
     return f"{entry[1]} {n} {entry[2] if n == 1 else entry[3]}{suffix}" if n is not None else None
 
 
@@ -164,19 +167,19 @@ def _attach_todo_state(payload: dict, session: dict) -> dict:
 def _todo_state_from_db(db, session_id: str) -> dict | None:
     """Cold-resume Todo snapshot without the REST page or model-history limits."""
     from tools.todo_tool import MAX_TODO_RESULT_CHARS
-    getter = getattr(db, "get_latest_todo_result", None)
-    if not callable(getter):
-        return None
-    try:
-        content = getter(session_id)
-        if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
+    with _persistence_for(db) as persistence:
+        if persistence is None:
             return None
-        return _normalize_todo_state(json.loads(content))
-    except (TypeError, ValueError):
-        return None
-    except Exception:
-        logger.debug("failed to read persisted todo state", exc_info=True)
-        return None
+        try:
+            content = persistence.messages.latest_todo_result(session_id, max_chars=MAX_TODO_RESULT_CHARS)
+            if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
+                return None
+            return _normalize_todo_state(json.loads(content))
+        except (TypeError, ValueError):
+            return None
+        except Exception:
+            logger.debug("failed to read persisted todo state", exc_info=True)
+            return None
 
 
 def _todo_state_from_history(history) -> dict | None:
@@ -388,7 +391,7 @@ def _on_tool_complete(sid: str, tool_call_id: str, name: str, args: dict, result
 def _progress_tool_progress(sid, name, preview, kw):
     # Live MCP progress on a running tool row: tool chrome, so it follows display.tool_progress.
     if _tool_progress_enabled(sid):
-        from agent.tool_progress_relay import tool_progress_payload
+        from tools.context import tool_progress_payload
         _emit("tool.progress", sid, tool_progress_payload(name, preview, kw))
 
 

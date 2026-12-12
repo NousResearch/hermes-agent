@@ -5,7 +5,7 @@ import { SLASH_COMMAND_RE } from '@hermes/shared'
 import type { QuickModelOption } from '@/app/chat/composer/types'
 import type { ClientSessionState } from '@/app/types'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
+import { branchRowSessions, type ChatMessage, type ChatMessagePart, chatMessageText, textPart } from '@/lib/chat-messages'
 import { foldPersonalityName } from '@/lib/personalities'
 import type { ComposerAttachment } from '@/store/composer'
 import type { SessionInfo } from '@/types/hermes'
@@ -425,12 +425,59 @@ export function messageCreatedAt(message: Pick<ChatMessage, 'timestamp'>, nowMs 
     : new Date(nowMs)
 }
 
+function pluginCardMeta(message: ChatMessage): { pluginCard?: ChatMessage['pluginCard'] } {
+  return message.pluginCard ? { pluginCard: message.pluginCard } : {}
+}
+
 // The safety-refused notice rides metadata.custom on the system row, like
 // asyncResult — extracted so toRuntimeMessage keeps its complexity in budget.
 function contentRefusedMeta(
   message: ChatMessage
 ): { contentRefused: NonNullable<ChatMessage['contentRefused']> } | Record<string, never> {
   return message.contentRefused ? { contentRefused: message.contentRefused } : {}
+}
+
+// The failure notice's original-prompt payload rides metadata.custom on the
+// system row (the inline retry owns the resend; the row stays the notice).
+function failedTurnRetryMeta(
+  message: ChatMessage
+): { failedTurnRetry: NonNullable<ChatMessage['failedTurnRetry']> } | Record<string, never> {
+  return message.failedTurnRetry ? { failedTurnRetry: message.failedTurnRetry } : {}
+}
+
+// The thread's stopped mark (AssistantMessage's StoppedNotice). A reply the next
+// turn went on with keeps `interrupted` but is not drawn as stopped.
+const stoppedMark = (message: ChatMessage) => (message.interrupted && !message.continued ? { interrupted: true } : {})
+
+// Every stored row of the turn and its user rows (prompt, then steers), from its
+// completion receipt. The live copy of a turn binds stored ids to few of its
+// bubbles (a stopped turn to none), so this is what ties it to the stored copy a
+// newest-page re-read brings in its place (thread/row-keys.ts `receiptRows`).
+function turnRowsMeta(
+  message: ChatMessage
+): { turnRowIds: number[]; turnUserRowIds: number[] } | Record<string, never> {
+  const receipt = message.persistedTurn
+  const rowIds = (values: unknown[]) =>
+    values.filter((row): row is number => typeof row === 'number' && Number.isInteger(row))
+  const rows = rowIds(receipt?.row_ids ?? [])
+  const listed = rowIds(receipt?.user_row_ids ?? [])
+
+  return rows.length
+    ? { turnRowIds: rows, turnUserRowIds: listed.length ? listed : rowIds([receipt?.user_row_id]) }
+    : {}
+}
+
+/** What AssistantMessage's footer gates on: sealed interims drop the footer, and Branch reads the
+ *  sessions of the reply's active stored rows (branchableAt). */
+function footerGates(message: ChatMessage): { branchRowSessions?: string[]; interim?: true } {
+  const sessions = branchRowSessions(message)
+
+  return { ...(message.interim ? { interim: true as const } : {}), ...(sessions ? { branchRowSessions: sessions } : {}) }
+}
+
+// A prompt's send identity, which outlives its live → stored re-key (voice captions anchor on it).
+function submissionMeta(message: ChatMessage): { submissionId?: string } {
+  return message.submissionId ? { submissionId: message.submissionId } : {}
 }
 
 export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
@@ -458,7 +505,14 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       content: message.parts.filter((part): part is Extract<ChatMessagePart, { type: 'text' }> => part.type === 'text'),
       attachments: [],
       createdAt,
-      metadata: { custom: { attachmentRefs: message.attachmentRefs ?? [], ...reactionMeta, ...timelineMeta } }
+      metadata: {
+        custom: {
+          attachmentRefs: message.attachmentRefs ?? [],
+          ...reactionMeta,
+          ...timelineMeta,
+          ...submissionMeta(message)
+        }
+      }
     } as ThreadMessage
   }
 
@@ -475,7 +529,9 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
           ...timelineMeta,
           ...(message.asyncResult ? { asyncResult: message.asyncResult } : {}),
           ...(message.asyncResultKind ? { asyncResultKind: message.asyncResultKind } : {}),
-          ...contentRefusedMeta(message)
+          ...pluginCardMeta(message),
+          ...contentRefusedMeta(message),
+          ...failedTurnRetryMeta(message)
         }
       }
     } as ThreadMessage
@@ -496,15 +552,15 @@ export function toRuntimeMessage(message: ChatMessage): ThreadMessage {
       unstable_annotations: [],
       unstable_data: [],
       steps: [],
-      // Carries ChatMessage.interim to AssistantMessage's footer gate.
       custom: {
-        ...(message.interim ? { interim: true } : {}),
-        ...(message.interrupted ? { interrupted: true } : {}),
+        ...footerGates(message),
+        ...stoppedMark(message),
         ...timelineMeta,
         ...(message.completedAt !== undefined ? { timelineCompletedAt: message.completedAt } : {}),
         ...(message.durationS !== undefined ? { durationS: message.durationS } : {}),
         // Structured failure layer for the error card (see lib/error-surface).
         ...(message.errorSurface ? { errorSurface: message.errorSurface } : {}),
+        ...turnRowsMeta(message),
         ...reactionMeta
       }
     }
@@ -596,6 +652,10 @@ export function coalesceToolOnlyAssistants(messages: ChatMessage[], cache: ToolM
           ? cached.merged
           : {
               ...prev,
+              // The folded bubble is where the reply ends now, so a stop there is the reply's stop. It is not
+              // lost when the bubble above was never stopped, and not hidden by that bubble's `continued`
+              // (the reply went on after an earlier stop).
+              ...(message.interrupted ? { interrupted: true, continued: message.continued } : {}),
               completedAt: [prev.completedAt, message.completedAt, ...message.parts.map(part => part.completedAt)]
                 .filter((value): value is number => value !== undefined)
                 .reduce<number | undefined>(

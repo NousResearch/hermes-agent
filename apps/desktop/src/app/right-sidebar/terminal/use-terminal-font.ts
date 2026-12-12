@@ -4,7 +4,12 @@ import type { Terminal } from '@xterm/xterm'
 import { useEffect, useRef } from 'react'
 import type { RefObject } from 'react'
 
-import { $terminalFontFamily, applyTerminalFontFamily, resolveTerminalFontFamily } from './terminal-font'
+import {
+  $terminalFontFamily,
+  applyTerminalFontFamily,
+  resolveTerminalFontFamily,
+  scaledTerminalFontSize
+} from './terminal-font'
 import { redrawAllTerminals } from './terminals'
 
 interface TerminalFontControllerOptions {
@@ -54,6 +59,68 @@ export function useTerminalFontController({ fitRef, termRef, webglRef }: Termina
       cancelled = true
     }
   }, [fitRef, fontFamily, termRef, webglRef])
+
+  useEffect(() => {
+    let frame = 0
+    let settleFrame = 0
+
+    const cancelFrames = () => {
+      if (frame) {
+        cancelAnimationFrame(frame)
+        frame = 0
+      }
+
+      if (settleFrame) {
+        cancelAnimationFrame(settleFrame)
+        settleFrame = 0
+      }
+    }
+
+    const syncFontSize = () => {
+      frame = 0
+      const term = termRef.current
+
+      if (!mountedRef.current || !term) {
+        return
+      }
+
+      const nextSize = scaledTerminalFontSize()
+
+      if (term.options.fontSize === nextSize) {
+        return
+      }
+
+      term.options.fontSize = nextSize
+
+      fitRef.current?.()
+      // Font size is part of the shared WebGL glyph atlas key; rebuild every
+      // live terminal so none draw from invalidated pages (see redrawAllTerminals).
+      redrawAllTerminals()
+
+      // Refit once more on the following frame after Blink settles the
+      // counter-zoomed host and PersistentTerminal's updated overlay bounds.
+      settleFrame = requestAnimationFrame(() => {
+        settleFrame = 0
+
+        if (!mountedRef.current || !termRef.current) {
+          return
+        }
+
+        fitRef.current?.()
+        redrawAllTerminals()
+      })
+    }
+
+    const unsubscribe = window.hermesDesktop?.zoom?.onChanged?.(() => {
+      cancelFrames()
+      frame = requestAnimationFrame(syncFontSize)
+    })
+
+    return () => {
+      unsubscribe?.()
+      cancelFrames()
+    }
+  }, [fitRef, termRef])
 
   return { latestFontFamilyRef, mountedRef }
 }

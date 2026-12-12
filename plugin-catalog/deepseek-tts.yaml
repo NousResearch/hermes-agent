@@ -1,0 +1,25 @@
+name: deepseek-tts
+title: "DeepSeek Text to Speech"
+repo: https://github.com/JasonSwindle/hermes-deepseek-tts
+sha: b21d40e56f60f702fe3d586f4f34bfd95e6e45d5
+description: "DeepSeek text to speech as a Hermes voice provider (tts.provider: deepseek), so read-aloud and voice mode speak through api.deepseek.com. The language is detected from the text — Mandarin, Cantonese, English, Japanese, Korean, Malay, Arabic, Indonesian, Thai and Vietnamese — and there are two voices, stella and tide. Audio starts streaming while it is being synthesized, so voice mode begins on the first sentence. Disclosure — sends the text being spoken and your DEEPSEEK_API_KEY to api.deepseek.com and receives the audio, which is written to Hermes's audio cache; synthesis is billed to your DeepSeek balance per 10,000 characters; no other endpoint, no tools, hooks or middleware, no telemetry, no file, shell or device access. WAV only, about 2.9 MB per minute; no speed control; at most 30 minutes of audio per request."
+maintainer: JasonSwindle
+tier: community
+category: voice
+requires_hermes: ">=0.22.0"
+docs_url: https://github.com/JasonSwindle/hermes-deepseek-tts#readme
+version: "1.0.0"
+readme: true
+image: https://raw.githubusercontent.com/JasonSwindle/hermes-deepseek-tts/b21d40e56f60f702fe3d586f4f34bfd95e6e45d5/docs/banner.png
+platforms: []
+known_issues:
+  - "Billed by DeepSeek per 10,000 characters: $0.45 at list, $0.225 at the current limited-time price, and a Chinese character counts as two."
+  - "WAV only, about 2.9 MB per minute — the endpoint has no compressed container, so Hermes converts to Opus itself for messaging voice notes; on a host without ffmpeg a 4,000-character chunk exceeds the 10 MB delivery cap."
+  - "Two fixed voices (stella, tide) and no speed control; any other tts.voice value falls back to stella with a warning."
+  - "At most 30 minutes of audio per request, and text over 10,000 billed characters is clamped rather than rejected."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - DEEPSEEK_API_KEY

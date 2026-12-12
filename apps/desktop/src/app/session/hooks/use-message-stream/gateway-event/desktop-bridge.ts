@@ -1,6 +1,7 @@
 import { writeAgentTerminalChunk } from '@/app/right-sidebar/terminal/agent-terminal-stream'
 import { closeAgentTerminalByProc } from '@/app/right-sidebar/terminal/terminals'
-import { revealDesktopPane } from '@/store/pane-focus'
+import { ensureBackgroundProcessListed } from '@/store/composer-status'
+import { revealDesktopPaneForSession } from '@/store/pane-focus'
 import { reactionOverlayScope, recordAgentReaction } from '@/store/reactions-local'
 import { setMessages } from '@/store/session'
 import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
@@ -8,9 +9,14 @@ import { $tipsEnabled, type ActiveTip, agentTipId, showTip } from '@/store/tips'
 import type { GatewayEventContext } from './types'
 
 const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void> = {
-  'agent.terminal.output': ({ payload }) => {
+  'agent.terminal.output': ({ payload, sessionId }) => {
+    const processId = payload?.process_id ?? ''
     // Live chunk from a background process → its read-only agent terminal tab.
-    writeAgentTerminalChunk(payload?.process_id ?? '', payload?.chunk ?? '')
+    writeAgentTerminalChunk(processId, payload?.chunk ?? '')
+
+    if (sessionId && processId) {
+      ensureBackgroundProcessListed(sessionId, processId)
+    }
   },
 
   'terminal.close': ({ payload }) => {
@@ -44,14 +50,12 @@ const DESKTOP_BRIDGE_HANDLERS: Record<string, (ctx: GatewayEventContext) => void
     }
   },
 
-  'pane.reveal': ({ payload, isActiveEvent }) => {
+  'pane.reveal': ({ payload, isActiveEvent, sessionId }) => {
     // Agent revealed a pane via the desktop-gated focus_pane tool, in
-    // response to an explicit user request. Active session only — a
-    // background turn must never move the user's focus (desktop AGENTS.md:
-    // offer, don't hijack).
-    if (isActiveEvent) {
-      revealDesktopPane(payload?.pane ?? '')
-    }
+    // response to an explicit user request. Only a chat on screen (the main
+    // chat or a visible split tile) — a background turn must never move the
+    // user's focus (desktop AGENTS.md: offer, don't hijack).
+    revealDesktopPaneForSession(payload?.pane ?? '', sessionId, isActiveEvent)
   },
 
   'message.reaction': ({ payload, isActiveEvent, fromActiveSource, event }) => {

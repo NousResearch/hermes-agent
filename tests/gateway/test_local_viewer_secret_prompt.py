@@ -61,7 +61,7 @@ def test_local_viewer_turn_prompts_and_saves_the_secret(monkeypatch):
     out = {}
     with secret_prompt_scope(turn, SimpleNamespace()):
         # A tool worker thread, started the way the agent starts them (context propagated).
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'Enter the key'}]))))
         worker.start()
@@ -83,7 +83,7 @@ def test_skipped_secret_stays_missing(monkeypatch):
     out = {}
     with secret_prompt_scope(turn, SimpleNamespace()):
         # A tool worker thread, started the way the agent starts them (context propagated).
-        from tools.thread_context import propagate_context_to_thread
+        from tools.context import propagate_context_to_thread
         worker = threading.Thread(target=propagate_context_to_thread(lambda: out.update(
             _capture_required_environment_variables('hab-skill', [{'name': 'HAB_KEY', 'prompt': 'Enter the key'}]))))
         worker.start()

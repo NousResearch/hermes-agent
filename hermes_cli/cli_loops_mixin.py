@@ -54,6 +54,11 @@ _QUEUE_VERBS: dict[str, tuple[str, bool]] = {
 }
 
 
+# ``/statusbar <sub> [args]`` -> the handler that owns what the status bar shows for <sub>.
+_STATUSBAR_SUBCOMMANDS: dict[str, str] = {
+    "battery": "_handle_battery_command", "indicator": "_handle_indicator_command"}
+
+
 def _print_decision_message(decision: dict) -> bool:
     """Print a manager decision's ``message`` (if any) via _cprint; True when one was printed."""
     from cli import _cprint
@@ -142,15 +147,17 @@ class CLILoopsMixin:
 
     def _cmd_title(self, cmd_original: str):
         from cli import _cprint
-        from hermes_state import format_session_db_unavailable
+        from storage_user_copy import format_session_db_unavailable
         parts = cmd_original.split(maxsplit=1)
+        # The title lives on the conversation's live segment (its compression tip).
+        title_id = self._title_session_id()
         if len(parts) == 1:
             # No argument: show current title and session ID.
             if not self._session_db:
                 _cprint(f"  {format_session_db_unavailable(details=True)}")
                 return
             _cprint(f"  {t('cli.title.session_id', session_id=self.session_id)}")
-            session = self._session_db.get_session(self.session_id)
+            session = self._session_db.get_session(title_id)
             if session and session.get("title"):
                 _cprint(f"  {t('cli.title.current', title=session['title'])}")
             elif self._pending_title:
@@ -169,16 +176,16 @@ class CLILoopsMixin:
         # long) prints that one reason and stops — never a second, contradictory
         # "empty after cleanup" error (SC-05).
         try:
-            from hermes_state import SessionDB
-            new_title = SessionDB.sanitize_title(raw_title)
+            from persistence.conversation.sessions import sanitize_title
+            new_title = sanitize_title(raw_title)
         except ValueError as e:
             _cprint(f"  {e}")
             return True
         if not new_title:
             _cprint(f"  {t('cli.title.empty_after_cleanup')}")
-        elif self._session_db.get_session(self.session_id):
+        elif self._session_db.get_session(title_id):
             try:
-                if self._session_db.set_session_title(self.session_id, new_title):
+                if self._session_db.set_session_title(title_id, new_title):
                     self._status_bar_title_checked_at = 0.0
                     _cprint(f"  {t('cli.title.set', title=new_title)}")
                 else:
@@ -254,12 +261,13 @@ class CLILoopsMixin:
         with self._busy_command(self._slow_command_status(cmd_original)):
             self._handle_skills_command(cmd_original)
 
-    def _cmd_egress(self, cmd_original: str):
-        from hermes_cli.slash_exec import CommandContext, execute_command
-        text = execute_command("egress", CommandContext(surface="cli")).text
-        self._console_print(text, highlight=False, markup=False)
-
     def _cmd_statusbar(self, cmd_original: str):
+        # ``/statusbar battery|indicator [args]`` are what /battery and /indicator do.
+        parts = cmd_original.split(None, 2)
+        sub = parts[1].lower() if len(parts) > 1 else ""
+        if sub in _STATUSBAR_SUBCOMMANDS:
+            rest = parts[2] if len(parts) > 2 else ""
+            return getattr(self, _STATUSBAR_SUBCOMMANDS[sub])(f"/{sub} {rest}".strip())
         self._status_bar_visible = not self._status_bar_visible
         self._console_print(
             f"  {t('cli.display.status_bar_visible') if self._status_bar_visible else t('cli.display.status_bar_hidden')}")
@@ -273,9 +281,8 @@ class CLILoopsMixin:
         _print_version_info(check_updates=True)
 
     def _cmd_reload(self, cmd_original: str):
-        from hermes_cli.config import reload_env
-        count = reload_env()
-        print(f"  {t('cli.reload.env_reloaded', count=count)}")
+        from hermes_cli.cli_reload_command import run_reload_command
+        run_reload_command(self, cmd_original)
 
     def _cmd_reload_skills(self, cmd_original: str):
         with self._busy_command(self._slow_command_status(cmd_original)):
@@ -714,6 +721,13 @@ class CLILoopsMixin:
                 return
             mgr = self._get_goal_manager()
             state = getattr(mgr, "state", None) if mgr is not None else None
+            if state is not None and mgr.blocker_check_due():
+                # Waiting on the user: the due re-check is one short verify turn, judged after it.
+                decision = mgr.start_blocker_verify()
+                _print_decision_message(decision)
+                if (pending := getattr(self, "_pending_input", None)) is not None and decision.get("continuation_prompt"):
+                    pending.put(decision["continuation_prompt"])
+                return
             if state is None or state.status != "active":
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
@@ -836,7 +850,8 @@ class CLILoopsMixin:
         via ``/goal resume``. Empty-response skip mirrors ``gateway/run.py``."""
         from cli import _DIM, _RST, _cprint, _looks_like_slash_command
         mgr = self._get_goal_manager()
-        if mgr is None or not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if mgr is None or not mgr.judges_after_turn():
             return
 
         # Slash commands don't count as "real user messages": they're dispatched via
@@ -858,6 +873,11 @@ class CLILoopsMixin:
         except Exception:
             pass
         if getattr(self, "_last_turn_interrupted", False):
+            if not mgr.is_active():
+                # Already paused on the user: an interrupted reply is no blocker check, and an
+                # interrupted verify turn is a failed one (the next check is scheduled).
+                _print_decision_message(mgr.abandon_blocker_verify())
+                return
             try:
                 mgr.pause(reason="user-interrupted (Ctrl+C)")
             except Exception as exc:
@@ -869,10 +889,10 @@ class CLILoopsMixin:
         # empty stream): judging would say "continue" and trip the parse-failure backstop.
         # A failed turn (a refused one: its folder is gone) never reached the model, so the judge
         # would grade the previous reply and burn the whole budget; same rule as the TUI's hook.
-        if getattr(self, "_last_turn_failed", False):
-            return
-        last_response = self._last_assistant_response_text()
+        last_response = "" if getattr(self, "_last_turn_failed", False) else self._last_assistant_response_text()
         if not last_response.strip():
+            if not mgr.is_active():
+                _print_decision_message(mgr.abandon_blocker_verify())  # a verify turn with no report
             return
         _active_deleg = 0
         try:
@@ -882,8 +902,10 @@ class CLILoopsMixin:
             _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
         except Exception:
             _bg_procs = None
+        # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
-            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg,
+            count_reply_misses=False)
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")

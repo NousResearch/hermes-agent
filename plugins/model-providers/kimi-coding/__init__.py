@@ -1,6 +1,3 @@
-"""Kimi / Moonshot provider profiles (chat_completions path; sk-kimi-* keys are
-redirected to api.kimi.com/coding by core)."""
-
 from typing import Any
 from urllib.parse import urlparse
 
@@ -8,6 +5,8 @@ from agent.reasoning_effort import KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, thinking_
 from hermes_cli.version_info import hermes_user_agent
 from providers import register_provider
 from providers.base import OMIT_TEMPERATURE, LazyHeaders, ProviderProfile
+
+KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
 
 _HEADERS = {
     "HTTP-Referer": "https://hermes-agent.nousresearch.com",
@@ -36,6 +35,13 @@ def _is_confirmed_kimi_coding_url(base_url: str) -> bool:
 
 class KimiProfile(ProviderProfile):
     """Kimi/Moonshot — temperature omitted, thinking xor reasoning_effort."""
+
+    def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str:
+        if env_url:
+            return env_url
+        if api_key and api_key.startswith("sk-kimi-"):
+            return KIMI_CODE_BASE_URL
+        return default
 
     def fetch_models(
         self, *, api_key: str | None = None, base_url: str | None = None, timeout: float = 8.0

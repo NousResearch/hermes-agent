@@ -1,13 +1,14 @@
 """``message_agent`` coordination: fan-out with one combined reply, notify-only, cancel, live
-teammate state, and the single reply path (tools/bot_mode_dm.py + tools/bot_mode_dm_coordination.py)."""
+teammate state, and the single reply path (bots/dm_delivery.py + bots/dm_coordination.py)."""
 
 import json
 import os
 import shlex
 import sys
 
-from tools import bot_live_delivery as live
-from tools import bot_mode_dm, bot_mode_dm_coordination as coordination
+from bots import live_delivery as live
+from bots import dm_delivery as bot_mode_dm, dm_coordination as coordination
+from tools.message_agent_tool import message_agent_tool
 
 # _fresh_probe_cache is the autouse probe-cache reset; importing it applies it here too.
 from tests.tools.test_bot_mode_dm import (
@@ -26,7 +27,7 @@ def test_fan_out_spawns_one_runner_for_every_teammate(tmp_path, monkeypatch):
     _canonical_target(monkeypatch, home / "profiles" / "researcher", home / "profiles" / "scribe")
     calls = _capture_spawn(monkeypatch)
 
-    ack = json.loads(bot_mode_dm.message_agent_tool("researcher, @scribe", "status?", agent=_FakeAgent(home)))
+    ack = json.loads(message_agent_tool("researcher, @scribe", "status?", agent=_FakeAgent(home)))
 
     assert len(calls) == 1 and calls[0]["notify_on_complete"] is True  # one wake, not one per teammate
     assert [entry["label"] for entry in _spec(calls)] == ["@researcher", "@scribe"]
@@ -62,7 +63,7 @@ def test_notify_only_never_starts_a_waiter_and_marks_the_message(tmp_path, monke
     calls = _capture_spawn(monkeypatch)
     before = set(os.listdir(bot_mode_dm._dm_dir()))
 
-    ack = json.loads(bot_mode_dm.message_agent_tool("researcher", "FYI: build is green", agent=_FakeAgent(home),
+    ack = json.loads(message_agent_tool("researcher", "FYI: build is green", agent=_FakeAgent(home),
                                                     expects_reply=False))
 
     assert calls == [] and ack["expects_reply"] is False and ack["delivery_id"]
@@ -77,7 +78,7 @@ def test_a_reply_to_the_turns_sender_goes_in_the_final_response(tmp_path, monkey
     agent = _FakeAgent(home)
     agent._turn_author = {"id": "bot:researcher", "name": "researcher", "is_bot": True}
 
-    out = json.loads(bot_mode_dm.message_agent_tool("researcher", "here is my answer", agent=agent))
+    out = json.loads(message_agent_tool("researcher", "here is my answer", agent=agent))
 
     assert "final response already goes back" in out["error"]
     assert authority.calls == [] and calls == []
@@ -88,7 +89,7 @@ def test_cancel_is_the_senders_own_and_reaches_the_owner(tmp_path, monkeypatch):
     target = home / "profiles" / "researcher"
     _canonical_target(monkeypatch, target)
     _capture_spawn(monkeypatch)
-    ack = json.loads(bot_mode_dm.message_agent_tool("researcher", "long job", agent=_FakeAgent(home)))
+    ack = json.loads(message_agent_tool("researcher", "long job", agent=_FakeAgent(home)))
     with live._locked(target) as root:  # the owner's receipt records who sent it
         path = root / f"{ack['delivery_id']}.json"
         record = json.loads(path.read_text(encoding="utf-8-sig"))
@@ -98,9 +99,9 @@ def test_cancel_is_the_senders_own_and_reaches_the_owner(tmp_path, monkeypatch):
                         {"delivery_id": params["id"], "status": "cancelled", "receipt_status": "cancelled"})
 
     stranger = _FakeAgent(home)
-    stranger._session_db.db_path = str(target / "state.db")  # @researcher itself asks
-    refused = json.loads(bot_mode_dm.message_agent_tool("researcher", cancel=ack["delivery_id"], agent=stranger))
-    done = json.loads(bot_mode_dm.message_agent_tool("researcher", cancel=ack["delivery_id"], agent=_FakeAgent(home)))
+    stranger.persistence.scope.profile_dir = target  # @researcher itself asks
+    refused = json.loads(message_agent_tool("researcher", cancel=ack["delivery_id"], agent=stranger))
+    done = json.loads(message_agent_tool("researcher", cancel=ack["delivery_id"], agent=_FakeAgent(home)))
 
     assert "Only the agent that sent" in refused["error"]
     assert done["status"] == "cancelled"
@@ -115,7 +116,7 @@ def test_ack_reports_a_teammate_parked_on_its_user(tmp_path, monkeypatch):
     monkeypatch.setattr(live, "authority_delivery", lambda h, p: {**plain(h, p), "target_state": "waiting_approval"})
     _capture_spawn(monkeypatch)
 
-    ack = json.loads(bot_mode_dm.message_agent_tool("researcher", "deploy?", agent=_FakeAgent(home)))
+    ack = json.loads(message_agent_tool("researcher", "deploy?", agent=_FakeAgent(home)))
 
     assert ack["target_state"] == "waiting_approval"
     assert "waiting for its user to approve" in ack["detail"]
@@ -151,8 +152,8 @@ def test_one_name_for_one_bot_sends_once_and_a_comma_name_resolves_whole(tmp_pat
     authority = _canonical_target(monkeypatch, home / "profiles" / "researcher", home / "profiles" / "scribe")
     _capture_spawn(monkeypatch)
 
-    bot_mode_dm.message_agent_tool("researcher, RESEARCHER", "status?", agent=_FakeAgent(home))
-    bot_mode_dm.message_agent_tool("QA, Release", "ship?", agent=_FakeAgent(home))
+    message_agent_tool("researcher, RESEARCHER", "status?", agent=_FakeAgent(home))
+    message_agent_tool("QA, Release", "ship?", agent=_FakeAgent(home))
 
     assert [target.name for target, _ in authority.calls] == ["researcher", "scribe"]
 
@@ -169,7 +170,7 @@ def test_one_targets_setup_failure_keeps_the_others_combined_reply(tmp_path, mon
         return dispatch(target, *args, **kwargs)
 
     monkeypatch.setattr(bot_mode_dm, "_dispatch", flaky)
-    ack = json.loads(bot_mode_dm.message_agent_tool("researcher, scribe", "status?", agent=_FakeAgent(home)))
+    ack = json.loads(message_agent_tool("researcher, scribe", "status?", agent=_FakeAgent(home)))
 
     assert [entry["label"] for entry in _spec(calls)] == ["@researcher"]
     assert "disk full" in ack["fan_out"][1]["error"] and not ack["fan_out"][0].get("error")
@@ -178,7 +179,7 @@ def test_one_targets_setup_failure_keeps_the_others_combined_reply(tmp_path, mon
 def test_a_peer_and_a_local_bot_sharing_a_name_are_two_recipients(tmp_path):
     from types import SimpleNamespace
 
-    from tools import bot_mode_probe as probe
+    from bots import roster_probe as probe
 
     home = _managed_home(tmp_path, teammates=("qa",), peers=("mini",))
     (home / "profiles" / "qa" / "profile.yaml").write_text("display_name: Mini\n", encoding="utf-8")

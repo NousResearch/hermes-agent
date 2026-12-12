@@ -8,20 +8,54 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import hmac
+import ipaddress
 import json
 import logging
 import os
+import sys
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 # Profile-scoped secret reader for multiplexing support (PR #50094)
 from agent.secret_scope import UnscopedSecretError as _UnscopedSecretError
 from agent.secret_scope import get_secret as _scoped_get_secret
-from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest
+from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, bridged_text, check_bridged_env
 from gateway.bridged_env import YAML_ENV_LOCK as _YAML_ENV_LOCK
 
 logger = logging.getLogger(__name__)
+
+# How far a signed webhook/callback timestamp may drift from now (either way) before the request is
+# treated as a replay. Providers retry within seconds; per-message dedup caches expire long before
+# a captured request stops verifying, so the signature alone never bounds replay.
+WEBHOOK_REPLAY_WINDOW_SECONDS = 300
+
+
+def bearer_token(authorization: str) -> str:
+    """Token of an ``Authorization: Bearer <token>`` field; ``""`` for any other scheme or none."""
+    return authorization[7:].strip() if authorization.startswith("Bearer ") else ""
+
+
+def secrets_match(provided: Any, expected: Any) -> bool:
+    """Timing-safe equality of a remote-supplied secret or signature against the configured one.
+
+    Fails closed on a missing/non-str value or an unset ``expected``. Compared as UTF-8 bytes with
+    ``surrogatepass``: ``compare_digest`` raises TypeError on non-ASCII str, and aiohttp
+    surrogate-escapes undecodable header bytes, which a plain ``.encode()`` turns into a 500.
+    """
+    if not isinstance(provided, str) or not isinstance(expected, str) or not expected:
+        return False
+    return hmac.compare_digest(provided.encode("utf-8", "surrogatepass"), expected.encode("utf-8", "surrogatepass"))
+
+
+def timestamp_fresh(raw: Any, window: float = WEBHOOK_REPLAY_WINDOW_SECONDS) -> bool:
+    """True when epoch-seconds *raw* lies within *window* of now; unparseable → False."""
+    try:
+        return abs(time.time() - int(raw)) <= window
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 def get_scoped_secret(name: str, default: Any = None, *, external_fallback: bool = False) -> Any:
@@ -353,6 +387,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
     skip = bridge_env_skipped()
 
     def set_env(name: str, value: Any) -> None:
+        check_bridged_env(name, value)
         if value is None or skip:
             return
         with _YAML_ENV_LOCK:
@@ -361,7 +396,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
                 if fallback and name in load.seen:
                     return  # The plugin already resolved authored/managed precedence this load.
                 load.seen.add(name)
-            bridged = ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
+            bridged = bridged_text(value)
             marker = bridged_env_marker(name)
             current = os.getenv(name)
             if current is not None and current.strip():
@@ -376,7 +411,7 @@ def yaml_env_setter(*, fallback: bool = False) -> Callable[[str, Any], None]:
             if load is not None:
                 load.prior.setdefault(name, (current, os.getenv(marker)))
             os.environ[name] = bridged
-            os.environ[marker] = bridged_env_digest(bridged)
+            os.environ[marker] = bridged_env_digest(bridged) or ""
 
     return set_env
 
@@ -528,7 +563,7 @@ def send_error(message: Any, *, nothing_sent: bool = False) -> dict:
     (no credential, or the connection failed before the request left). Only that marker lets cron
     queue the payload for a post-reconnect replay; any other failure may already be on screen, so
     a replay would post it twice."""
-    from tools.send_message_senders import _error
+    from gateway.outbound.senders import _error
     return {**_error(str(message)), **({"retryable": True} if nothing_sent else {})}
 
 
@@ -702,3 +737,45 @@ def coerce_port(value: Any, default: int) -> int:
         return int(value)
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def loopback_peer_uid(client: tuple[str, int], server: tuple[str, int]) -> int | None:
+    """Owner UID of the client end of a local TCP connection, from Linux ``/proc/net/tcp*``.
+
+    Both ends of a loopback connection are listed with their socket owner; the client's is
+    the row whose local address is *client* and remote address is *server*. None when absent
+    (another network namespace, a closed connection, a record no process owns any more) or
+    unreadable.
+    """
+    def _normal(host: str | bytes, port: int):
+        address = ipaddress.ip_address(host)
+        return getattr(address, "ipv4_mapped", None) or address, port
+
+    def _row_address(field: str):
+        host_hex, port_hex = field.split(":")
+        raw = bytes.fromhex(host_hex)
+        # The kernel prints each 32-bit word of the address in host byte order.
+        packed = b"".join(int.from_bytes(raw[i:i + 4], "big").to_bytes(4, sys.byteorder)
+                          for i in range(0, len(raw), 4))
+        return _normal(packed, int(port_hex, 16))
+
+    try:
+        wanted = (_normal(*client), _normal(*server))
+    except ValueError:
+        return None
+    for table in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(table, encoding="ascii") as stream:
+                rows = stream.read().splitlines()[1:]
+        except OSError:
+            continue
+        for row in rows:
+            fields = row.split()
+            try:
+                # Inode 0 is a record no process owns (TIME_WAIT, an orphaned FIN_WAIT2): the kernel
+                # prints uid 0 for it, which must not read as a root-owned socket.
+                if (_row_address(fields[1]), _row_address(fields[2])) == wanted and int(fields[9]) != 0:
+                    return int(fields[7])
+            except (IndexError, ValueError):
+                continue
+    return None

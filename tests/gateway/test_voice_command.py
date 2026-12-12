@@ -90,6 +90,7 @@ def _make_runner(tmp_path):
     runner = object.__new__(GatewayRunner)
     runner.adapters = {}
     runner._voice_mode = {}
+    runner._voice_realtime_controllers = {}
     runner._VOICE_MODE_PATH = tmp_path / "gateway_voice_mode.json"
     runner._session_db = None
     runner.session_store = MagicMock()
@@ -315,7 +316,7 @@ class TestSendVoiceReply:
         tts_result = json.dumps({"success": True, "file_path": "/tmp/test.ogg"})
 
         with patch("tools.tts_tool.text_to_speech_tool", return_value=tts_result) as mock_tts, \
-             patch("tools.tts_text_normalize._strip_markdown_for_tts", side_effect=lambda t: t), \
+             patch("speech.synthesis.text_normalize._strip_markdown_for_tts", side_effect=lambda t: t), \
              patch("os.path.isfile", return_value=True), \
              patch("os.unlink"), \
              patch("os.makedirs"):
@@ -343,7 +344,7 @@ class TestSendVoiceReply:
         tts_result = json.dumps({"success": True, "file_path": "/tmp/test.ogg"})
 
         with patch("tools.tts_tool.text_to_speech_tool", return_value=tts_result), \
-             patch("tools.tts_text_normalize._strip_markdown_for_tts", side_effect=lambda t: t), \
+             patch("speech.synthesis.text_normalize._strip_markdown_for_tts", side_effect=lambda t: t), \
              patch("os.path.isfile", return_value=True), \
              patch("os.unlink"), \
              patch("os.makedirs"):
@@ -371,7 +372,7 @@ class TestVoiceReceiver:
     """Test VoiceReceiver silence detection, SSRC mapping, and lifecycle."""
 
     def _make_receiver(self):
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         mock_vc = MagicMock()
         mock_vc._connection.secret_key = [0] * 32
         mock_vc._connection.dave_session = None
@@ -429,7 +430,7 @@ class TestVoiceReceiver:
 
         monkeypatch.delenv("FFMPEG_PATH", raising=False)
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-        # Discovery delegates to tools.transcription_tools; simulate "not found".
+        # Discovery delegates to speech.transcription.transcriber; simulate "not found".
         monkeypatch.setattr(ffmpeg_utils, "_shared_find_ffmpeg", lambda: None)
 
         assert ffmpeg_utils.resolve_ffmpeg_executable() == str(ffmpeg)
@@ -495,6 +496,29 @@ class TestVoiceChannelCommands:
         assert runner._voice_mode["discord:123"] == "all"
         assert mock_adapter._voice_sources[111]["chat_id"] == "123"
         assert mock_adapter._voice_sources[111]["chat_type"] == "group"
+
+    @pytest.mark.asyncio
+    async def test_join_announces_active_voice_pipeline(self, runner):
+        """The join reply says which pipeline engaged: Grok Voice falls back to classic
+        silently, so users need this to tell."""
+        mock_channel = MagicMock()
+        mock_channel.name = "General"
+        mock_adapter = AsyncMock()
+        mock_adapter.join_voice_channel = AsyncMock(return_value=True)
+        mock_adapter.get_user_voice_channel = AsyncMock(return_value=mock_channel)
+        mock_adapter._voice_text_channels = {}
+        mock_adapter._voice_sources = {}
+        mock_adapter._voice_input_callback = None
+        event = self._make_discord_event()
+        runner.adapters[event.source.platform] = mock_adapter
+
+        mock_adapter.voice_realtime_session = MagicMock(return_value=object())
+        result = await runner._handle_voice_channel_join(event)
+        assert "realtime supervisor" in result
+
+        mock_adapter.voice_realtime_session = MagicMock(return_value=None)
+        result = await runner._handle_voice_channel_join(event)
+        assert "classic transcription" in result
 
 
     @pytest.mark.asyncio
@@ -566,6 +590,9 @@ class TestVoiceChannelCommands:
             "gateway.run._multiplex_profile_homes",
             lambda _config: [("team-bot", None), ("first", None), ("second", None)],
         )
+        from hermes_constants import get_hermes_home
+        (get_hermes_home() / "profiles" / "second").mkdir(parents=True, exist_ok=True)
+        (get_hermes_home() / "profiles" / "second" / "config.yaml").write_text("{}\n", encoding="utf-8")
         mock_adapter = AsyncMock()
         mock_adapter._owner_profile = "team-bot"
         mock_adapter._voice_text_channels = {111: 123}
@@ -633,6 +660,60 @@ class TestVoiceChannelCommands:
         assert event.source.chat_type == "group"
         assert event.source.chat_name == "Hermes Server / #general"
         assert event.source.user_id == "42"
+
+    @pytest.mark.asyncio
+    async def test_consult_shares_bound_session_and_channel_prompt(self, runner):
+        """A Grok Voice hand-off is a normal TEXT turn in the bound text channel's session (same
+        key as typed messages) and still gets the channel's operator prompt."""
+        from gateway.config import Platform
+        from gateway.session import build_session_key
+
+        bound_source = SessionSource(
+            chat_id="123", chat_name="Hermes Server / #general", chat_type="group",
+            user_id="user1", user_name="user1", platform=Platform.DISCORD,
+        )
+        mock_adapter = AsyncMock()
+        mock_adapter._voice_text_channels = {111: 123}
+        mock_adapter._voice_sources = {111: bound_source.to_dict()}
+        mock_adapter._client = MagicMock()
+        mock_adapter._client.get_channel = MagicMock(return_value=AsyncMock())
+        mock_adapter.handle_message = AsyncMock()
+        mock_adapter._resolve_channel_prompt = MagicMock(return_value="Be terse in #dev.")
+        runner.adapters[Platform.DISCORD] = mock_adapter
+
+        await runner._handle_voice_channel_input(111, 42, "check disk usage", consult=True)
+
+        event = mock_adapter.handle_message.call_args[0][0]
+        assert event.message_type == MessageType.TEXT
+        assert event.voice_consult is True
+        assert event.channel_prompt == "Be terse in #dev."
+        typed = SessionSource.from_dict(bound_source.to_dict())
+        typed.user_id = typed.user_name = "42"
+        assert build_session_key(event.source) == build_session_key(typed)
+
+    @pytest.mark.asyncio
+    async def test_consult_skips_transcript_echo_and_dedup(self, runner):
+        """Hand-offs are the voice model's restatement, not the user's words: no [Voice] caption,
+        and repeating the same task is not an STT duplicate."""
+        from gateway.config import Platform
+        bound_source = SessionSource(
+            chat_id="123", chat_name="Hermes Server / #general", chat_type="group",
+            user_id="user1", user_name="user1", platform=Platform.DISCORD,
+        )
+        mock_adapter = AsyncMock()
+        mock_adapter._voice_text_channels = {111: 123}
+        mock_adapter._voice_sources = {111: bound_source.to_dict()}
+        mock_channel = AsyncMock()
+        mock_adapter._client = MagicMock()
+        mock_adapter._client.get_channel = MagicMock(return_value=mock_channel)
+        mock_adapter.handle_message = AsyncMock()
+        runner.adapters[Platform.DISCORD] = mock_adapter
+
+        await runner._handle_voice_channel_input(111, 42, "check disk usage", consult=True)
+        await runner._handle_voice_channel_input(111, 42, "check disk usage", consult=True)
+
+        mock_channel.send.assert_not_called()
+        assert mock_adapter.handle_message.call_count == 2
 
 
     # -- _get_guild_id --
@@ -818,10 +899,10 @@ class TestDiscordVoiceChannelMethods:
 
         pcm_data = b"\x00" * 96000
 
-        with patch("plugins.platforms.discord.adapter.VoiceReceiver.pcm_to_wav"), \
-             patch("tools.transcription_tools.transcribe_audio",
+        with patch("plugins.platforms.discord.voice.receiver.VoiceReceiver.pcm_to_wav"), \
+             patch("speech.transcription.transcriber.transcribe_audio",
                    return_value={"success": True, "transcript": "Hello"}), \
-             patch("tools.voice_mode_transcript.is_whisper_hallucination", return_value=False):
+             patch("speech.voice_mode_transcript.is_whisper_hallucination", return_value=False):
             await adapter._process_voice_input(111, 42, pcm_data, None)
 
         callback.assert_called_once_with(guild_id=111, user_id=42, transcript="Hello")
@@ -894,7 +975,7 @@ class TestStreamTtsToSpeaker:
 
     def test_none_sentinel_flushes_buffer(self):
         """None sentinel causes remaining buffer to be spoken."""
-        from tools.tts_tool_speaker import stream_tts_to_speaker
+        from speech.synthesis.speaker import stream_tts_to_speaker
         text_q = queue.Queue()
         stop_evt = threading.Event()
         done_evt = threading.Event()
@@ -912,7 +993,7 @@ class TestStreamTtsToSpeaker:
 
     def test_stop_event_aborts_early(self):
         """Setting stop_event causes early exit."""
-        from tools.tts_tool_speaker import stream_tts_to_speaker
+        from speech.synthesis.speaker import stream_tts_to_speaker
         text_q = queue.Queue()
         stop_evt = threading.Event()
         done_evt = threading.Event()
@@ -928,7 +1009,7 @@ class TestStreamTtsToSpeaker:
 
     def test_done_event_set_on_exception(self):
         """tts_done_event is set even when an exception occurs."""
-        from tools.tts_tool_speaker import stream_tts_to_speaker
+        from speech.synthesis.speaker import stream_tts_to_speaker
         text_q = queue.Queue()
         stop_evt = threading.Event()
         done_evt = threading.Event()
@@ -950,7 +1031,7 @@ class TestStopAcquiresLock:
 
     @staticmethod
     def _make_receiver():
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         vc = MagicMock()
         vc._connection.secret_key = [0] * 32
         vc._connection.dave_session = None
@@ -1205,7 +1286,7 @@ class TestVoiceReception:
 
     @staticmethod
     def _make_receiver(allowed_ids=None, members=None, dave=False, bot_id=9999):
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         vc = MagicMock()
         vc._connection.secret_key = [0] * 32
         vc._connection.dave_session = MagicMock() if dave else None
@@ -1216,6 +1297,7 @@ class TestVoiceReception:
         vc.user = SimpleNamespace(id=bot_id)
         vc.channel = MagicMock()
         vc.channel.members = members or []
+        vc.channel.voice_states = {m.id: MagicMock() for m in members or []}
         receiver = VoiceReceiver(vc, allowed_user_ids=allowed_ids)
         return receiver
 
@@ -1250,22 +1332,23 @@ class TestVoiceReception:
     # -- SSRC auto-mapping --
 
 
-    def test_automap_persists_across_calls(self):
-        """Auto-mapped SSRC stays mapped for subsequent checks."""
+    def test_inferred_speaker_is_per_utterance_not_cached(self):
+        """Each utterance is attributed from its own packets; no SSRC mapping is cached."""
         members = [
             SimpleNamespace(id=9999, name="Bot"),
             SimpleNamespace(id=42, name="Alice"),
         ]
         receiver = self._make_receiver(allowed_ids={"42"}, members=members)
         receiver.start()
-        self._fill_buffer(receiver, 100)
-        receiver.check_silence()
-        assert receiver._ssrc_to_user[100] == 42
-        # Second utterance — should use cached mapping
-        self._fill_buffer(receiver, 100)
-        completed = receiver.check_silence()
-        assert len(completed) == 1
-        assert completed[0][0] == 42
+        self._inject_mock_decoder(receiver, 100)
+        for _ in range(2):
+            with patch("nacl.secret.Aead") as mock_aead:
+                mock_aead.return_value.decrypt.return_value = b"\xf8\xff\xfe"
+                receiver._on_packet(self._build_rtp_packet(ssrc=100))
+            self._fill_buffer(receiver, 100)
+            completed = receiver.check_silence()
+            assert [uid for uid, _ in completed] == [42]
+            assert 100 not in receiver._ssrc_to_user
 
     # -- Stale buffer cleanup --
 
@@ -1285,7 +1368,7 @@ class TestVoiceReception:
 
     def _make_receiver_with_nacl(self, dave_session=None, mapped_ssrcs=None):
         """Create a receiver that can process _on_packet with mocked NaCl + Opus."""
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         vc = MagicMock()
         vc._connection.secret_key = [0] * 32
         vc._connection.dave_session = dave_session
@@ -1329,7 +1412,7 @@ class TestVoiceReception:
     def test_on_packet_dave_unencrypted_error_passthrough(self):
         """DAVE decrypt 'Unencrypted' error → use data as-is, don't drop."""
         dave = MagicMock()
-        dave.decrypt.side_effect = Exception(
+        dave.decrypt.side_effect = ValueError(
             "Failed to decrypt: DecryptionFailed(UnencryptedWhenPassthroughDisabled)"
         )
         receiver = self._make_receiver_with_nacl(
@@ -1343,6 +1426,26 @@ class TestVoiceReception:
 
         assert 100 in receiver._buffers
         assert len(receiver._buffers[100]) > 0
+
+    @pytest.mark.parametrize("error", [
+        RuntimeError("session lock poisoned"),
+        ValueError("Failed to decrypt: DecryptionFailed(NoValidCryptorFound)"),
+    ])
+    def test_on_packet_dave_unexpected_error_drops_frame(self, error):
+        """Only davey's missing-decryptor / plaintext errors mean plain Opus; anything else is dropped."""
+        dave = MagicMock()
+        dave.decrypt.side_effect = error
+        receiver = self._make_receiver_with_nacl(
+            dave_session=dave, mapped_ssrcs={100: 42}
+        )
+        decoder = self._inject_mock_decoder(receiver, 100)
+
+        with patch("nacl.secret.Aead") as mock_aead:
+            mock_aead.return_value.decrypt.return_value = b"\xf8\xff\xfe"
+            receiver._on_packet(self._build_rtp_packet(ssrc=100))
+
+        decoder.decode.assert_not_called()
+        assert len(receiver._buffers.get(100, b"")) == 0
 
 
 class TestVoiceTTSPlayback:
@@ -1471,7 +1574,7 @@ class TestUDPKeepalive:
         adapter._voice_clients[111] = mock_vc
         mock_vc._connection = mock_conn
 
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         mock_receiver_vc = MagicMock()
         mock_receiver_vc._connection.secret_key = [0] * 32
         mock_receiver_vc._connection.dave_session = None
@@ -1555,8 +1658,8 @@ class TestStreamTtsTempfileFallback:
     def test_tempfile_handle_closed_before_playback(self, monkeypatch):
         import wave
         import tools.tts_tool as tts_mod
-        import tools.voice_mode as vm
-        from tools.tts_tool_speaker import stream_tts_to_speaker
+        import speech.voice.mode as vm
+        from speech.synthesis.speaker import stream_tts_to_speaker
 
         # Fake registry streamer so resolve_streaming_provider yields chunked
         # PCM regardless of which real providers are configured in the env.
@@ -1569,7 +1672,7 @@ class TestStreamTtsTempfileFallback:
                 yield b"\x00\x00" * 240
 
         monkeypatch.setattr(
-            "tools.tts_streaming.resolve_streaming_provider",
+            "speech.synthesis.streaming.resolve_streaming_provider",
             lambda tts_config, preferred=None: _FakeStreamer(),
         )
 
@@ -1643,7 +1746,7 @@ class TestPcmToWav:
         import struct
         import wave
 
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
 
         frames = 48000  # 1s @ 48kHz stereo
         pcm = b"".join(

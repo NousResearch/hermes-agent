@@ -1,0 +1,27 @@
+name: hermes-ultramarine
+title: Ultramarine
+repo: https://github.com/Adolanium/hermes-ultramarine
+sha: 8183bfa461337960e136755daf8c56e3faf1e8d4
+description: "A Hermes Desktop theme in warm near-black greys and one loud ultramarine blue, with light Inter headlines, IBM Plex Mono labels, tight 5px corners, flat panels, and the app's own wing reprinted on the new chat as a moving riso-style dither. Install once, then switch with /skin ultramarine. Unofficial; not affiliated with Nous Research. Disclosure — theme-only desktop plugin: it registers one theme through the plugin SDK, and its stylesheet restyles parts of Desktop's own UI (palette, type, corners, panel textures and shadows, page titles, selected rows, the composer's position on the new chat) only while the theme is active. While active it also adds two elements to <body> (a WebGL canvas layer and an empty box, placed over the new-chat surface and its composer by CSS anchor positioning that the theme's stylesheet declares) and one <style> of its own variables, reads the app's loaded stylesheets once to find the URL of the app's wing art and loads that image from the app bundle, watches the root element's theme, shell, mode and accent attributes, and reads pointer moves and clicks to steer the wing, kept in memory only. Inter and IBM Plex Mono load from Google Fonts through the theme's fontUrl. No other network requests, no storage, no agent tools or hooks."
+maintainer: Adolanium
+tier: community
+category: desktop
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/Adolanium/hermes-ultramarine#readme
+version: "0.1.1"
+image: https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/ed9b007f9007cbcbd5e80cd9e361a773f08a74b9/media/catalog-banner.png
+screenshots:
+  - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/dark-new-chat.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/dark-chat.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/light-new-chat.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/light-chat.png
+  - https://raw.githubusercontent.com/Adolanium/hermes-ultramarine/8183bfa461337960e136755daf8c56e3faf1e8d4/media/dark-library.png
+known_issues:
+  - "Most of the theme is written for Desktop's redesigned interface, which ships in builds after v0.23.6 (canary at the time of writing). On v0.23.6 and earlier, or in the classic interface, it applies its palette, fonts and corner radius only."
+  - "The wing finds the app's wing art by reading the app's own stylesheet for its URL. If an update renames that file or the new-chat attributes, the wing is absent and the rest of the theme is unchanged."
+  - "Inter and IBM Plex Mono load from Google Fonts. Offline, headlines fall back to Mona Sans and labels to the system mono."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

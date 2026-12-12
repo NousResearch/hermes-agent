@@ -161,8 +161,9 @@ def _user_image_display_text(content: Any) -> str | None:
         if not caption or caption == "What do you see in this image?":
             return None
         hints, placeholders = _strip_trailing_screenshot_placeholders(hints)
-        matches = [_IMAGE_HINT_RE.fullmatch(line) for line in ("[Image attached at: " + hints).split("\n")]
-        if not all(matches):
+        raw_matches = [_IMAGE_HINT_RE.fullmatch(line) for line in ("[Image attached at: " + hints).split("\n")]
+        matches = [m for m in raw_matches if m is not None]
+        if len(matches) != len(raw_matches):
             return None
         paths = [match[1] for match in matches]
         if placeholders not in (0, len(paths)):
@@ -172,8 +173,9 @@ def _user_image_display_text(content: Any) -> str | None:
         body, placeholders = _strip_trailing_screenshot_placeholders(text)
         lines = body.splitlines()
         ref_lines = [line for line in lines if line.startswith("@image:")]
-        matches = [_IMAGE_REF_RE.fullmatch(line) for line in ref_lines]
-        if not matches or not all(matches) or lines[-len(matches):] != ref_lines:
+        raw_matches = [_IMAGE_REF_RE.fullmatch(line) for line in ref_lines]
+        matches = [m for m in raw_matches if m is not None]
+        if not matches or len(matches) != len(raw_matches) or lines[-len(matches):] != ref_lines:
             return None
         paths = [match[1][1:-1] if match[1][0] in ('`', '"', "'") else match[1] for match in matches]
         if any(format_reference_value(p) != match[1] for p, match in zip(paths, matches)):
@@ -192,7 +194,7 @@ def _user_image_display_text(content: Any) -> str | None:
     if len(image_parts) != len(paths) or len(content) not in (1 + len(paths), 2 + len(paths)):
         return None
     if len(content) > 1 + len(paths):
-        from agent.memory_context import sanitize_context
+        from session_rules.turns import sanitize_context
         memory = content[-1]
         if not isinstance(memory, dict) or memory.get("type") != "text" or not isinstance(memory.get("text"), str) or sanitize_context(memory["text"]).strip():
             return None
@@ -298,7 +300,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
     """``image_urls=False`` is the ``inline_images=false`` projection (#116511): image parts render ``[image]``
     so a remote client's history read stays kilobytes instead of re-transmitting every stored attachment."""
     from agent.history_commentary import project_history_commentary
-    from agent.message_metadata import withheld_prompt_text
+    from session_rules.turns import withheld_prompt_text
+    from tui_gateway.display_bounds import bounded_display_metadata, bounded_display_text
 
     messages = []
     tool_call_args = {}
@@ -328,8 +331,8 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             content_text = withheld_prompt_text(m) or content_text
         if role == "user" and m.get("display_kind") == STEER_DISPLAY_KIND:
             # Mid-turn /steer: show the user's own words, not the model-facing marker wrapper.
-            from agent.conversation_compression import _extract_steer_text_from_message
-            content_text = _extract_steer_text_from_message(m) or content_text
+            from session_rules.turns import steer_display_text
+            content_text = steer_display_text(m) or content_text
         if role == "tool":
             tc_name, tc_args = tool_call_args.get(m.get("tool_call_id") or "", (None, None))
             name = tc_name or m.get("tool_name") or "tool"
@@ -337,13 +340,16 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
             # `context` is an 80-char preview; ship args so a full-call renderer isn't truncated.
             labels = _bridged_tool_labels(name, args)
             messages.append({"role": "tool", "name": name, "context": _tool_ctx(name, args),
-                             # Edit cards need the original result; other tool outputs
-                             # remain omitted from this compact display projection.
-                             **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage"} else {}),
+                             # Edit cards and settled clarify cards need the original result; other
+                             # tool outputs remain omitted from this compact display projection.
+                             **({"content": m.get("content")} if name in {"write_file", "patch", "skill_manage", "clarify"} else {}),
                              **{key: m[key] for key in ("tool_call_id", "timestamp", "display_metadata")
                                 if m.get(key) is not None},
                              **({"args": args} if args else {}), **({"labels": labels} if labels else {})})
             continue
+        # Verified native images already projected as refs; bound every remaining inline payload
+        # (including captions, withheld prompts and /steer text) before emitting the display row.
+        content_text = bounded_display_text(content_text)
         # Assistant detail sidecars can carry the only visible reply or reasoning after resume/reload.
         has_assistant_detail = role == "assistant" and any(m.get(key) for key in _HISTORY_ASSISTANT_DETAIL_KEYS)
         if not content_text.strip() and not has_assistant_detail:
@@ -368,7 +374,7 @@ def _history_to_messages(history: list[dict], *, profile_home=None, image_urls: 
         if display_kind:
             msg["display_kind"] = display_kind
         if m.get("display_metadata"):
-            msg["display_metadata"] = m["display_metadata"]
+            msg["display_metadata"] = bounded_display_metadata(m["display_metadata"])
         messages.append(msg)
     return project_history_commentary(messages, home=profile_home)
 

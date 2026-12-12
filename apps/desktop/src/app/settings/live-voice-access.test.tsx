@@ -1,0 +1,139 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import { I18nProvider } from '@/i18n'
+import { fetchVoiceLiveStatus, type VoiceLiveStatus } from '@/lib/voice-live'
+import { clearPendingProviderOAuth, closeManualOnboarding, peekPendingProviderOAuth } from '@/store/onboarding'
+import { stubMenuDomApis } from '@/test/jsdom'
+
+import { LiveVoiceAccess } from './live-voice-access'
+
+const engine = (credentials: { apiKey: boolean; subscription: boolean }) => ({
+  available: credentials.apiKey || credentials.subscription,
+  credentials,
+  model: '',
+  reason: null,
+  source: null,
+  voice: ''
+})
+
+const status: VoiceLiveStatus = {
+  available: true,
+  engines: {
+    'gemini-live': { ...engine({ apiKey: true, subscription: false }), auth: 'api_key' },
+    'gpt-live': { ...engine({ apiKey: true, subscription: true }), auth: 'auto' },
+    'grok-live': { ...engine({ apiKey: true, subscription: false }), auth: 'auto' }
+  },
+  greeting: true,
+  mode: 'gpt-live',
+  model: '',
+  reason: null,
+  selected: 'auto',
+  voice: ''
+}
+
+vi.mock('@/lib/voice-live', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  fetchVoiceLiveStatus: vi.fn(async () => status)
+}))
+
+beforeEach(stubMenuDomApis)
+
+afterEach(() => {
+  cleanup()
+  clearPendingProviderOAuth()
+  closeManualOnboarding()
+})
+
+function renderPanel(config: Record<string, string>, onAuthChange = vi.fn()) {
+  render(
+    <I18nProvider configClient={null} initialLocale="en">
+      <LiveVoiceAccess authFor={key => config[key]} onAuthChange={onAuthChange} />
+    </I18nProvider>
+  )
+
+  return onAuthChange
+}
+
+const row = async (mode: string) => {
+  const panel = await screen.findByTestId('live-voice-access')
+
+  return within(panel.querySelector(`[data-engine="${mode}"]`) as HTMLElement)
+}
+
+describe('LiveVoiceAccess', () => {
+  it('runs a signed-in engine on the subscription first, the key after, and writes the choice', async () => {
+    const onAuthChange = renderPanel({})
+    const gpt = await row('gpt-live')
+
+    expect(gpt.getByText('ChatGPT sign-in: connected')).toBeTruthy()
+    expect(gpt.getByText('OpenAI API key: added')).toBeTruthy()
+    expect(gpt.getByText('Next call: your ChatGPT plan, then your API key if it runs out')).toBeTruthy()
+
+    fireEvent.click(gpt.getByRole('combobox', { name: 'GPT-Live runs on' }))
+    fireEvent.click(await screen.findByRole('option', { name: 'OpenAI API key only' }))
+    expect(onAuthChange).toHaveBeenCalledWith('voice.gpt_live.auth', 'api_key')
+  })
+
+  it('names the credential each preference leaves the next call on', async () => {
+    renderPanel({ 'voice.gpt_live.auth': 'api_key', 'voice.grok_live.auth': 'subscription' })
+
+    expect((await row('gpt-live')).getByText('Next call: your OpenAI API key (billed per minute)')).toBeTruthy()
+    // Grok pinned to a subscription nobody signed in to: nothing to start on, and a sign-in to fix it.
+    const grok = await row('grok-live')
+    expect(
+      grok.getByText('Next call: not available with this choice. Sign in, or pick another option above.')
+    ).toBeTruthy()
+    fireEvent.click(grok.getByRole('button', { name: 'Sign in with xAI' }))
+    expect(peekPendingProviderOAuth()).toBe('xai-oauth')
+  })
+
+  it('offers Gemini Live no subscription choice: no Google plan covers it', async () => {
+    renderPanel({})
+    const gemini = await row('gemini-live')
+
+    expect(gemini.getByText('No subscription covers Gemini Live: it needs a Gemini API key.')).toBeTruthy()
+    expect(gemini.queryByRole('combobox')).toBeNull()
+    expect(gemini.getByText('Next call: your Gemini API key (billed per minute)')).toBeTruthy()
+  })
+})
+
+describe('LiveVoiceAccess against other backends and slow replies', () => {
+  it('shows nothing for a backend that predates the choice (no credentials reported)', async () => {
+    const legacy = {
+      ...status,
+      engines: { 'gpt-live': { available: true, model: '', reason: null, source: null, voice: '' } }
+    }
+    vi.mocked(fetchVoiceLiveStatus).mockResolvedValueOnce(legacy)
+    renderPanel({})
+    await act(async () => undefined)
+    expect(screen.queryByTestId('live-voice-access')).toBeNull()
+  })
+
+  it('never lets an older read overwrite a newer one (a read begun before a sign-in)', async () => {
+    let finishOld: (value: VoiceLiveStatus) => void = () => undefined
+    const signedOut = {
+      ...status,
+      engines: {
+        ...status.engines,
+        'grok-live': { ...status.engines['grok-live']!, credentials: { apiKey: true, subscription: false } }
+      }
+    }
+    const signedIn = {
+      ...status,
+      engines: {
+        ...status.engines,
+        'grok-live': { ...status.engines['grok-live']!, credentials: { apiKey: true, subscription: true } }
+      }
+    }
+    vi.mocked(fetchVoiceLiveStatus)
+      .mockImplementationOnce(() => new Promise(resolve => (finishOld = resolve)))
+      .mockResolvedValueOnce(signedIn)
+    renderPanel({})
+    await act(async () => window.dispatchEvent(new Event('focus')))
+    expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
+    await act(async () => finishOld(signedOut))
+    expect((await row('grok-live')).getByText('xAI sign-in: connected')).toBeTruthy()
+  })
+})

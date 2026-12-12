@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 
 BACKUPS_SUBDIR = Path("backups") / "config"
 DEFAULT_KEEP = 5
+_LARGE_BACKUP_MIN_BYTES = 1024
+_SHRINK_ANCHOR_KEYS = frozenset({"model", "plugins", "delegation"})
 
 # Names earlier code wrote next to config.yaml (setup wizard, corrupt snapshot, xai migration).
 # Moved into the backups dir on first use so they stop accumulating in the home root; hand-named
@@ -57,6 +59,13 @@ def backup_config(config_path: Path, reason: str, *, keep: int = DEFAULT_KEEP) -
         root = backups_dir(config_path)
         root.mkdir(parents=True, exist_ok=True)
         _sweep_legacy_siblings(config_path, root)
+        # Copies written before backups were secured kept their source's (often 0644) mode, and a
+        # reason that never fires again never rotates them out. Drop only the world bits, as for
+        # config.yaml writes: a shared-group home may keep its backups group-readable on purpose.
+        from hermes_cli.config_backend import drop_other_access
+        for old in list_config_backups(config_path):
+            if not old.is_symlink():
+                drop_other_access(old)
         existing = list_config_backups(config_path, reason)
         # Not filecmp.cmp: its process-wide cache keys on (size, mtime), so an equal-size edit
         # within one mtime tick of an earlier comparison is reported identical and never backed up.
@@ -66,12 +75,56 @@ def backup_config(config_path: Path, reason: str, *, keep: int = DEFAULT_KEEP) -
         if dest.is_symlink() or dest.exists():  # never write through a planted link
             return None
         shutil.copy2(config_path, dest)  # config-reader: ok — file tooling, gated above
-        for stale in [dest, *existing][keep:]:
-            stale.unlink(missing_ok=True)
+        # copy2 carries the source mode over, so a config.yaml left 0644 by an editor would yield a
+        # world-readable copy of the user's credentials. Apply the same owner-only policy as config.yaml.
+        from hermes_cli.config import _secure_file
+        _secure_file(dest)
+        _prune_backups([dest, *existing], reason, keep)
         return dest
     except OSError as exc:
         logger.warning("Could not back up %s (%s): %s", config_path, reason, exc)
         return None
+
+
+def _file_size(path: Path) -> int:
+    try:
+        return path.stat().st_size
+    except OSError:
+        return 0
+
+
+def _prune_backups(backups: list[Path], reason: str, keep: int) -> None:
+    """Keep the newest *keep* backups; for ``good``, spare one older large copy if a shrink
+    clobber would otherwise rotate the last full-size config out of the ring buffer."""
+    stale = backups[keep:]
+    if not stale:
+        return
+    spared: Optional[Path] = None
+    if reason == "good" and backups[:keep]:
+        max_kept = max(_file_size(p) for p in backups[:keep])
+        threshold = max(_LARGE_BACKUP_MIN_BYTES, max_kept * 2)
+        qualifying = [p for p in stale if _file_size(p) >= threshold]
+        spared = max(qualifying, key=lambda p: (_file_size(p), p.name)) if qualifying else None
+    for path in stale:
+        if path != spared:
+            path.unlink(missing_ok=True)
+
+
+def backup_before_shrink(
+    config_path: Path, existing: dict, proposed: dict,
+) -> Optional[Path]:
+    """Snapshot *config_path* (reason ``pre-shrink``) before a write that drops most top-level
+    sections or wipes anchor sections (``model``/``plugins``/``delegation``) from a populated file."""
+    if not existing or _file_size(config_path) < _LARGE_BACKUP_MIN_BYTES:
+        return None
+    dropped = set(existing) - set(proposed)
+    if not dropped:
+        return None
+    drops_anchor = bool(dropped & _SHRINK_ANCHOR_KEYS)
+    drops_half = len(dropped) * 2 >= len(existing)
+    if not (drops_anchor or drops_half):
+        return None
+    return backup_config(config_path, "pre-shrink")
 
 
 def load_newest_good_backup(config_path: Path) -> Optional[dict]:
@@ -98,11 +151,13 @@ def load_newest_good_backup(config_path: Path) -> Optional[dict]:
 
 
 def _sweep_legacy_siblings(config_path: Path, root: Path) -> None:
+    from hermes_cli.config import _secure_file
     for pattern in _LEGACY_SIBLING_GLOBS:
         for old in config_path.parent.glob(pattern):
             if not old.is_file() or old.is_symlink():
                 continue
             try:
                 old.replace(root / old.name)
+                _secure_file(root / old.name)  # pre-backups-dir copies were often written 0644
             except OSError as exc:
                 logger.debug("Could not move legacy backup %s: %s", old, exc)

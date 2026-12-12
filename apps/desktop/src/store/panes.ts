@@ -126,7 +126,22 @@ export function setPaneHeightOverride(id: string, height: number | undefined) {
   $paneStates.set({ ...current, [id]: { ...existing, heightOverride: height } })
 }
 
-export const clearPaneWidthOverride = (id: string) => setPaneWidthOverride(id, undefined)
+type PaneWidthResetListener = (id: string | null) => void
+
+const widthResetListeners = new Set<PaneWidthResetListener>()
+
+export function onPaneWidthReset(listener: PaneWidthResetListener): () => void {
+  widthResetListeners.add(listener)
+
+  return () => {
+    widthResetListeners.delete(listener)
+  }
+}
+
+export const clearPaneWidthOverride = (id: string) => {
+  setPaneWidthOverride(id, undefined)
+  widthResetListeners.forEach(listener => listener(id))
+}
 export const clearPaneHeightOverride = (id: string) => setPaneHeightOverride(id, undefined)
 
 /** Drop every pane's drag-resize override (open state untouched). Layout
@@ -148,6 +163,8 @@ export function clearAllPaneSizeOverrides() {
   if (changed) {
     $paneStates.set(next)
   }
+
+  widthResetListeners.forEach(listener => listener(null))
 }
 
 export const getPaneStateSnapshot = (id: string) => $paneStates.get()[id]

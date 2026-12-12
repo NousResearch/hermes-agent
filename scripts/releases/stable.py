@@ -17,10 +17,10 @@ from typing import Iterable
 from urllib.parse import unquote, urlsplit
 
 from hermes_cli.update_channel import STABLE_TAG_RE
-from scripts.releases import lanes as lane_set
+from scripts.releases import failure_report, lanes as lane_set, resume, waiver
 from scripts.releases.desktop_targets import MANIFEST_TARGETS
 from scripts.releases.draft_warning import strip_draft_warning
-from scripts.releases.versioning import tag_record
+from scripts.releases.versioning import parse_attempt_ref, tag_record
 SHA = re.compile(r"[a-f0-9]{40}")
 DIGEST = re.compile(r"[a-f0-9]{64}")
 DESKTOP_TARGETS = tuple(f"{platform}/{arch}" for platform, arch in MANIFEST_TARGETS)
@@ -80,6 +80,94 @@ def require_stable_identity(tag: str, commit: str) -> None:
         raise ValueError("Invalid stable payload identity")
 
 
+def is_canary_claim(tag: object) -> bool:
+    """A canary runs the stable pipeline on its own annotated ``canary.<stamp>-vX.Y.Z`` tag."""
+    from hermes_cli.update_channel import is_canary_tag
+
+    return is_canary_tag(tag)
+
+
+def is_commit_claim(tag: object) -> bool:
+    """A commit build runs the stable pipeline on its own annotated ``commit.<stamp>-vX.Y.Z`` tag."""
+    from hermes_cli.update_channel import is_commit_tag
+
+    return is_commit_tag(tag)
+
+
+def is_stamped_claim(tag: object) -> bool:
+    """A claim tag that is its own release identity and carries its build time (canary, commit)."""
+    return is_canary_claim(tag) or is_commit_claim(tag)
+
+
+def _deb_version(tag: str) -> str:
+    # Imported here: release.py's isolated entrypoint copies scripts/releases alone.
+    from scripts.termux.deb_version import deb_version_for_tag
+
+    return deb_version_for_tag(tag)
+
+
+def payload_version(tag: str) -> str:
+    """The version a stable or canary tag publishes (update_channel.release_version)."""
+    from hermes_cli.update_channel import release_version
+
+    version = release_version(tag)
+    if version is None:
+        raise ValueError("Invalid release payload identity")
+    return version
+
+
+def require_release_identity(tag: str, commit: str) -> None:
+    """A payload the pipeline may validate: a stable release, canary or commit claim.
+
+    Only the stable shape may ever receive a final receipt tag (require_stable_identity)."""
+    if not isinstance(tag, str) or not (STABLE_TAG_RE.fullmatch(tag) or is_stamped_claim(tag)) \
+            or not SHA.fullmatch(commit or ""):
+        raise ValueError("Invalid release payload identity")
+
+
+def canary_epoch(tag: str) -> int:
+    """The canary's immutable build time: the UTC stamp its tag name carries."""
+    if not is_canary_claim(tag):
+        raise ValueError("Invalid canary release identity")
+    return stamped_epoch(tag)
+
+
+def stamped_epoch(tag: str) -> int:
+    """A canary's or commit build's immutable build time: the UTC stamp its tag name carries."""
+    from hermes_cli.update_channel import canary_timestamp, commit_timestamp
+
+    stamp = canary_timestamp(tag) or commit_timestamp(tag)
+    if stamp is None:
+        raise ValueError("Invalid canary release identity")
+    try:
+        instant = datetime.strptime(stamp, "%Y%m%dT%H%M%SZ").replace(tzinfo=UTC)
+    except ValueError as error:
+        raise ValueError(f"Invalid canary calendar timestamp: {stamp}") from error
+    if instant.strftime("%Y%m%dT%H%M%SZ") != stamp:
+        raise ValueError("Invalid canary calendar timestamp")
+    return int(instant.timestamp())
+
+
+def canary_windows_version(tag: str) -> str:
+    """The canary package quad ``yy.mmdd.hh.mmss`` (scripts/msix-shared.mjs canaryPackageVersionAt)."""
+    if not is_canary_claim(tag):
+        raise ValueError("Invalid canary release identity")
+    return stamped_windows_version(tag)
+
+
+def stamped_windows_version(tag: str) -> str:
+    """The package quad ``yy.mmdd.hh.mmss`` of a canary or commit build, from its tag stamp."""
+    instant = datetime.fromtimestamp(stamped_epoch(tag), tz=UTC)
+    return (f"{instant.year % 100}.{instant.month * 100 + instant.day}.{instant.hour}."
+            f"{instant.minute * 100 + instant.second}")
+
+
+def release_windows_version(tag: str, epoch: object) -> str:
+    """The Windows package version a release must carry: a canary's or commit build's comes from its
+    tag stamp, a stable release's from its claim epoch."""
+    return stamped_windows_version(tag) if is_stamped_claim(tag) else stable_windows_version(epoch)
+
+
 def require_success(needs: dict, required: list[str]) -> None:
     if not required or len(set(required)) != len(required):
         raise ValueError("Invalid required-job list")
@@ -89,29 +177,36 @@ def require_success(needs: dict, required: list[str]) -> None:
         raise ValueError("Release blocked: " + ", ".join(failures))
 
 
-# Each signed-package upgrade arm and the transitions job that plans it.
+# Each packaged arm (and windows-packaged-wait) runs on its planner's "is there an OLD" decision;
+# the Windows arm starts at admit, so windows-baseline (not transitions-win32) is its planner.
 PACKAGED_BY = {"macos-packaged-arm64": "transitions-darwin-arm64",
-               "windows-packaged": "transitions-win32"}
+               "windows-packaged": "windows-baseline",
+               "windows-packaged-wait": "windows-baseline"}
+# A planner's `baseline` output that skips its upgrade arm: no published OLD (`none`), or an
+# OLD whose in-app update cannot work in the acceptance (`not-applicable`, windows_baseline).
+NO_UPGRADE_ARM = frozenset({"none", "not-applicable"})
 
 
-def gate_expectations(required: list[str], lanes: Iterable[str]) -> dict:
+def gate_expectations(required: list[str], lanes: Iterable[str], policy: str = "stable") -> dict:
     """Each gated job's required result under the claim's lanes: `skipped` for a job a
-    lane it needs is off for, `success` for every other."""
-    runs = lane_set.jobs_to_run(lanes)
+    lane it needs is off for (or that belongs to the other release policy), `success` for every other."""
+    runs = lane_set.jobs_to_run(lanes, policy)
     return {name: "success" if runs.get(name, True) else "skipped" for name in required}
 
 
-def require_gate(needs: dict, required: list[str], *, lanes: Iterable[str]) -> None:
+def require_gate(needs: dict, required: list[str], *, lanes: Iterable[str], policy: str = "stable") -> None:
     """``require_success`` that also demands a lane-removed job really was skipped."""
     if not required or len(set(required)) != len(required):
         raise ValueError("Invalid required-job list")
-    expected = gate_expectations(required, lanes)
+    expected = gate_expectations(required, lanes, policy)
     for packaged, planner in PACKAGED_BY.items():
-        # Without a published baseline there is no OLD package, so the planner
-        # skips the upgrade arm. Only that planner's own successful output can excuse it.
+        # Without a published baseline there is no OLD package, and an OLD that cannot update
+        # in-app is not applicable (windows_baseline), so the planner skips the upgrade arm.
+        # Only that planner's own successful output can excuse it, and then the arm must really
+        # have been skipped: a run arm is not read as a pass for an arm that did not apply.
         planned = needs.get(planner, {})
         if (expected.get(packaged) == "success" and planned.get("result") == "success"
-                and (planned.get("outputs") or {}).get("baseline") == "none"):
+                and (planned.get("outputs") or {}).get("baseline") in NO_UPGRADE_ARM):
             expected[packaged] = "skipped"
     failures = [f"{name}={needs.get(name, {}).get('result', 'missing')} (expected {want})"
                 for name, want in expected.items() if needs.get(name, {}).get("result") != want]
@@ -190,16 +285,54 @@ RECEIPT_HANDOFFS = {
 RECEIPT_INCLUDES = ("metadata-*.json",)
 
 
+def _validate_package_platform_row(item: dict, tag: str, expected_windows_version: str,
+                                   url) -> None:
+    """Validate platform-specific version and signing metadata for one candidate package row.
+
+    A commit claim built from a pre-PR commit (legacyCommitBuild=True) carries tagless commit
+    versions (X.Y.Z.0 / X.Y.Z / X.Y.Z+commit<sha12>); stable and canary releases never admit
+    legacyCommitBuild.
+    """
+    legacy = bool(item.get("legacyCommitBuild"))
+    if legacy and not is_commit_claim(tag):
+        raise ValueError("Legacy commit build metadata is only allowed for commit claims")
+    core = None
+    if legacy:
+        from hermes_cli.update_channel import tag_core
+
+        core = tag_core(tag)
+    if item["platform"] == "windows":
+        if legacy:
+            expected_quad = f"{core}.0"
+            if (item.get("version") != expected_quad
+                    or item.get("executableVersion") not in (core, expected_quad)):
+                raise ValueError("Windows legacy commit candidate version differs from the claim core")
+        elif (item.get("version") != expected_windows_version
+              or item.get("executableVersion") != expected_windows_version):
+            raise ValueError("Windows candidate version differs from the admitted release epoch")
+        windows_version(item["version"])
+        if not item.get("publisher") or not item.get("applicationId") or not url.path.endswith(".msixbundle"):
+            raise ValueError("Windows candidate needs publisher, applicationId and MSIX bundle")
+    elif item["platform"] == "macos":
+        expected_mac = core if legacy else payload_version(tag)
+        if item.get("version") != expected_mac or not re.fullmatch(r"[A-Z0-9]{10}", item.get("teamId", "")) or not url.path.endswith(".zip"):
+            raise ValueError("macOS candidate needs matching version, signing team and app ZIP")
+    else:
+        expected_deb = f"{core}+commit{item['commit'][:12]}" if legacy else _deb_version(tag)
+        if item.get("version") != expected_deb:
+            raise ValueError("Termux candidate version differs from the admitted release")
+
+
 def _validated_rows(manifest: dict, tag: str, commit: str, public_base: str,
                     release_epoch: int | None, *, archive: str) -> dict:
     """The per-row checks shared by the full-manifest and receipt validators."""
-    require_stable_identity(tag, commit)
+    require_release_identity(tag, commit)
     if manifest.get("schema") != 2 or manifest.get("tag") != tag or manifest.get("commit") != commit or not isinstance(manifest.get("packages"), list):
         raise ValueError("Candidate manifest does not match release identity")
     if manifest.get("archive") != archive:
         raise ValueError("Candidate manifest names a different release archive")
     admitted_epoch = manifest.get("releaseEpoch")
-    expected_windows_version = stable_windows_version(admitted_epoch)
+    expected_windows_version = release_windows_version(tag, admitted_epoch)
     if release_epoch is not None and admitted_epoch != release_epoch:
         raise ValueError("Candidate release epoch differs from the admitted claim")
     prefix = urlsplit(f"{public_base.rstrip('/')}/releases/tag/{archive}/")
@@ -219,18 +352,7 @@ def _validated_rows(manifest: dict, tag: str, commit: str, public_base: str,
             raise ValueError(f"Candidate package is outside its immutable tag archive: {target}")
         if not DIGEST.fullmatch(artifact.get("sha256", "")) or not item.get("identity"):
             raise ValueError(f"Invalid candidate digest or identity: {target}")
-        if item["platform"] == "windows":
-            if (item.get("version") != expected_windows_version
-                    or item.get("executableVersion") != expected_windows_version):
-                raise ValueError("Windows candidate version differs from the admitted release epoch")
-            windows_version(item["version"])
-            if not item.get("publisher") or not item.get("applicationId") or not url.path.endswith(".msixbundle"):
-                raise ValueError("Windows candidate needs publisher, applicationId and MSIX bundle")
-        elif item["platform"] == "macos":
-            if item.get("version") != tag[1:] or not re.fullmatch(r"[A-Z0-9]{10}", item.get("teamId", "")) or not url.path.endswith(".zip"):
-                raise ValueError("macOS candidate needs matching version, signing team and app ZIP")
-        elif item.get("version") != f"{tag[1:]}-1":
-            raise ValueError("Termux candidate version differs from the admitted release")
+        _validate_package_platform_row(item, tag, expected_windows_version, url)
         rows[target] = item
     return rows
 
@@ -351,10 +473,9 @@ def _receipt_manifest(root: Path, receipt: str, tag: str, commit: str, archive: 
             for file in sorted(root.glob("metadata-*.json"))]
     universal = None
     if receipt == "win32-bundle":
-        bundles = [name for name in digests if name.endswith(".msixbundle") and not name.startswith("Store-")]
-        if len(bundles) != 1:
-            raise ValueError(f"Expected one universal bundle, found {len(bundles)}")
-        universal = bundles[0]
+        from scripts.bundles.release_artifacts import select_windows_bundles
+
+        universal, _ = select_windows_bundles(digests)
     packages = []
     for row in rows:
         filename = universal if row["platform"] == "windows" else row.get("filename")
@@ -448,6 +569,67 @@ def validate_claim(metadata: object, *, version: str, attempt: int, commit: str)
     return {**metadata, "lanes": lane_set.claim_lanes(metadata)}
 
 
+def stamped_claim(raw: str, *, tag: str, commit: str) -> dict:
+    """A canary or commit claim message's exact shape: its lanes and its green policy, plus a
+    commit build's baked bundle defaults (``bundleEnv``).
+
+    ``scripts/release.py --canary`` / ``--build-commit`` write it. The kind is the tag's prefix. The
+    lanes are read exactly as a stable claim's (lanes.claim_lanes), then held to what that kind can
+    run (lanes.POLICY_REFUSED).
+    """
+    from hermes_cli.update_channel import tag_core, tag_kind
+
+    kind = tag_kind(tag)
+    if kind not in ("canary", "commit"):
+        raise ValueError("Claim tag is neither a canary nor a commit build")
+    label = kind.capitalize()
+    try:
+        metadata = tag_record(raw)
+    except (TypeError, AttributeError, json.JSONDecodeError) as error:
+        raise ValueError(f"{label} claim metadata is invalid") from error
+    expected = {"schema": 1, "kind": kind, "version": tag_core(tag), "commit": commit,
+                "lanesRevision": lane_set.LANES_REVISION}
+    keys = {*expected, "lanes", "requireGreen", *(("bundleEnv",) if kind == "commit" else ())}
+    if (not isinstance(metadata, dict) or set(metadata) != keys
+            or any(metadata[key] != value for key, value in expected.items())
+            or not isinstance(metadata["requireGreen"], bool)):
+        raise ValueError(f"{label} claim metadata is invalid")
+    if kind == "commit":
+        from scripts.releases.bundle_env import validate
+
+        try:
+            validate(metadata["bundleEnv"])
+        except ValueError as error:
+            raise ValueError(f"Commit claim metadata is invalid: {error}") from error
+    try:
+        lanes = lane_set.claim_lanes(metadata)
+        lane_set.require_allowed(lanes, kind)
+    except ValueError as error:
+        raise ValueError(f"{label} claim metadata is invalid: {error}") from error
+    return {**metadata, "lanes": lanes}
+
+
+def canary_claim(raw: str, *, tag: str, commit: str) -> dict:
+    """A canary claim message's exact shape (stamped_claim) for a canary tag only."""
+    if not is_canary_claim(tag):
+        raise ValueError("Canary claim metadata is invalid")
+    return stamped_claim(raw, tag=tag, commit=commit)
+
+
+def commit_actor_permissions(env: dict, run=output) -> None:
+    """A commit build of any pushed commit needs the dispatching and triggering actors to hold
+    write, maintain or admin on the repository (scripts/releases/commit_build.py's tagless rule)."""
+    repository = env.get("GITHUB_REPOSITORY", "")
+    actors = {env.get("GITHUB_ACTOR", ""), env.get("GITHUB_TRIGGERING_ACTOR") or env.get("GITHUB_ACTOR", "")}
+    for actor in sorted(actors):
+        if not actor or not repository:
+            raise ValueError("Commit builds require a repository maintainer")
+        permission = run(["gh", "api", f"repos/{repository}/collaborators/{actor}/permission",
+                          "--jq", ".permission"])
+        if permission not in {"write", "maintain", "admin"}:
+            raise ValueError("Commit builds require repository write, maintain or admin permission")
+
+
 def _claim_metadata(raw: str, *, version: str, attempt: int, commit: str) -> dict:
     try:
         metadata = tag_record(raw)
@@ -509,13 +691,38 @@ CONTROLLER_WORKFLOW = "stable-release.yml"
 
 def claim_run_title(claim_tag: str) -> str:
     """The run-name stable-release.yml sets. Every run is on the default branch, so this names the claim."""
-    return f"Stable release {claim_tag}"
+    prefix = "Canary" if is_canary_claim(claim_tag) else "Commit" if is_commit_claim(claim_tag) else "Stable"
+    return f"{prefix} release {claim_tag}"
+
+
+CONTROLLER_PATH = f".github/workflows/{CONTROLLER_WORKFLOW}"
+# Stable Release moved to the default-branch controller on 2026-10-14 (667e6639af). Runs
+# created before then sat on the claim tag at the claim commit.
+CONTROLLER_MOVED = "2026-10-15T00:00:00Z"
+
+
+def is_controller_dispatch(*, event: str | None, path: str | None, head_branch: str | None) -> bool:
+    """A ``workflow_dispatch`` run of the controller workflow on the default branch: reviewed code."""
+    return event == "workflow_dispatch" and path == CONTROLLER_PATH and head_branch == CONTROLLER_BRANCH
 
 
 def is_claim_run(*, title: str | None, head_branch: str | None, head_sha: str | None,
+                 event: str | None, path: str | None, created_at: str | None,
                  claim_tag: str, commit: str) -> bool:
-    """A Stable Release run for this claim. Runs started before the controller moved sat on the tag."""
-    return title == claim_run_title(claim_tag) or (head_branch == claim_tag and head_sha == commit)
+    """A Stable Release run for this claim that only reviewed code can have produced.
+
+    Only a ``workflow_dispatch`` of the controller workflow counts, and only from the default
+    branch (by its run-name): a run dispatched from any other branch runs that branch's
+    workflow, which can claim the run-name and pass any job, so it never decides a claim or
+    feeds a retry. Runs created before the controller moved sat on the claim tag at the claim
+    commit. ``path`` is the run's workflow file, ``created_at`` its ISO-8601 UTC creation time.
+    """
+    if event != "workflow_dispatch" or path != CONTROLLER_PATH:
+        return False
+    if is_controller_dispatch(event=event, path=path, head_branch=head_branch):
+        return title == claim_run_title(claim_tag)
+    return (head_branch == claim_tag and head_sha == commit
+            and isinstance(created_at, str) and created_at < CONTROLLER_MOVED)
 
 
 def check_controller(env: dict) -> None:
@@ -557,6 +764,26 @@ def check_claim(env: dict, run=output) -> dict:
         raise ValueError("Stable claim tag moved")
     run(["git", "fetch", "origin", *release_line_refspecs("origin")])
 
+    if is_stamped_claim(claim_tag):
+        # A canary's or commit build's tag prefix is its policy and its stamp is its build time;
+        # its claim message records the lanes it runs and whether a red suite holds its
+        # publication (and a commit build's bundle defaults). Only main may cut a canary. A commit
+        # build may build any commit: its claim tag on origin is what pushed it, and the actors
+        # who dispatched it must be able to write the repository.
+        policy = "canary" if is_canary_claim(claim_tag) else "commit"
+        if policy == "canary" and not run(["git", "for-each-ref", "--contains", commit,
+                                           "--format=%(refname)", "refs/remotes/origin/main"]):
+            raise ValueError(f"{commit} is not on main")
+        if policy == "commit":
+            commit_actor_permissions(env, run=run)
+        metadata = stamped_claim(run(["git", "tag", "-l", claim_tag, "--format=%(contents)"]),
+                                 tag=claim_tag, commit=commit)
+        return {"claim_tag": claim_tag, "tag": claim_tag, "version": payload_version(claim_tag),
+                "attempt": None, "commit": commit, "claim_object": local_object, "autopublish": True,
+                "lanes": metadata["lanes"], "require_green": metadata["requireGreen"],
+                "bundle_env": metadata.get("bundleEnv", {}),
+                "claim_epoch": stamped_epoch(claim_tag), "policy": policy}
+
     def on_main(sha: str) -> bool:
         return bool(run(release_line_contains(sha, "origin")))
 
@@ -569,7 +796,7 @@ def check_claim(env: dict, run=output) -> dict:
         raise ValueError("Stable claim epoch differs from its annotated tagger timestamp")
     return {**admitted, "claim_object": local_object,
             "autopublish": metadata["autopublish"], "lanes": metadata["lanes"],
-            "claim_epoch": claim_epoch}
+            "require_green": True, "claim_epoch": claim_epoch, "policy": "stable"}
 
 
 def stable_context(env: dict, run=output) -> tuple[str, str, dict]:
@@ -656,7 +883,7 @@ def read_admitted_candidate(tag: str, commit: str, public_base: str, digest: str
     """The page and package promoter consume the same pinned admission."""
     if not DIGEST.fullmatch(digest or ""):
         raise ValueError("Pinned candidate manifest digest is required")
-    require_stable_identity(tag, commit)
+    require_release_identity(tag, commit)
     manifest = read_manifest(f"{public_base.rstrip('/')}/releases/tag/{archive}/release-candidates.json",
                              digest, expected_origin=public_base)
     validate_candidates(manifest, tag, commit, public_base, archive=archive)
@@ -669,37 +896,117 @@ def summary(text: str, env: dict) -> None:
 
 
 def admit(env: dict) -> None:
-    """Admit the claim. The checkout carries 0.0.0, so the tag is the version."""
+    """Admit the claim. The checkout carries 0.0.0, so the tag is the version.
+
+    A canary tag admits the same pipeline with its claim's lanes; its GitHub release is a prerelease
+    (still a draft, or already published by an earlier attempt that advanced no head)."""
     admitted = check_claim(env)
     repository = env["GITHUB_REPOSITORY"]
-    release = json.loads(output([
+    policy = admitted["policy"]
+    # A commit build owns no GitHub release and publishes to no channel: its packages and builds
+    # page live only in its claim archive (releases/tag/<claim>/index.html).
+    release = {"databaseId": ""} if policy == "commit" else json.loads(output([
         "gh", "release", "view", admitted["claim_tag"], "--repo", repository,
         "--json", "databaseId,tagName,isDraft,isPrerelease",
     ]))
-    if (release.get("tagName") != admitted["claim_tag"] or release.get("isDraft") is not True
+    if policy == "commit":
+        pass
+    elif policy == "canary":
+        if (release.get("tagName") != admitted["claim_tag"] or not isinstance(release.get("isDraft"), bool)
+                or release.get("isPrerelease") is not True or not isinstance(release.get("databaseId"), int)):
+            raise ValueError("Canary must already own one prerelease")
+    elif (release.get("tagName") != admitted["claim_tag"] or release.get("isDraft") is not True
             or release.get("isPrerelease") is not False or not isinstance(release.get("databaseId"), int)):
         raise ValueError("Stable claim must already own one non-prerelease draft")
+    # A retry (release.py retry) takes earlier runs' verified results for the jobs before its
+    # stage: their run flags turn off here and `reused` tells the gates to read them as passed.
+    retry = resume.admit_resume(env, admitted, lane_set.jobs_to_run(admitted["lanes"], policy), output)
     emit({
         "claim-tag": admitted["claim_tag"], "claim-object": admitted["claim_object"],
         "tag": admitted["tag"], "commit": admitted["commit"], "version": admitted["version"],
         "release-id": release["databaseId"], "release-epoch": admitted["claim_epoch"],
+        # Which publication jobs run (lanes.POLICY_JOBS); every build and smoke job is shared.
+        "policy": policy,
         # `lanes` is every lane's flag; `jobs` is every lane-controlled job's run flag. Each
         # job's `if` reads `jobs`, so the lane table is the only place that says what runs.
-        "lanes": lane_set.flags(admitted["lanes"]), "jobs": lane_set.jobs_to_run(admitted["lanes"]),
+        "lanes": lane_set.flags(admitted["lanes"]),
+        "jobs": retry.pop("jobs"),
+        **retry,
+        # Whether the policy's publication job waits for acceptance (every suite green) or only
+        # for the accepted candidate. Always true for a stable release; a canary or commit claim
+        # chooses.
+        "require-green": "true" if admitted["require_green"] else "false",
+        # A commit build's baked bundle defaults (claim bundleEnv); empty for every release.
+        "bundle-env": json.dumps(admitted.get("bundle_env") or {}, sort_keys=True),
     }, env)
+    if retry["reused-from-run"]:
+        summary(f"## Retry from {env['RESUME_FROM']} reusing run {retry['reused-from-run']}\n"
+                f"Reused: {', '.join(json.loads(retry['reused'])) or 'nothing'}\n"
+                f"Test overlay: {retry['test-commit'] or 'none'}\n", env)
     summary(
-        f"## Stable candidate {admitted['claim_tag']}\nCommit: {admitted['commit']}\n"
+        f"## {policy.capitalize()} candidate {admitted['claim_tag']}\nCommit: {admitted['commit']}\n"
         f"Version: {admitted['version']}\nPayload tag: {admitted['tag']}\n"
-        f"Lanes {lane_set.describe(admitted['lanes'])}\n",
+        f"Lanes {lane_set.describe(admitted['lanes'])}\n"
+        f"Publication {'waits for every suite' if admitted['require_green'] else 'waits only for the built, smoked candidate'}\n",
         env,
     )
 
 
-def verify(env: dict) -> None:
+# Where a claimed tree declares the commit-claim build contract its packaging honours, and the
+# contracts this controller can build. A tree without the file builds through the tagless path.
+CLAIM_BUILD_FILE = "scripts/releases/commit_claim_build.txt"
+CLAIM_BUILD_VERSIONS = frozenset({"1"})
+
+
+def commit_supports_claim_tag(commit: str, run=output) -> bool:
+    """Whether ``commit`` declares a commit-claim build this controller can run (CLAIM_BUILD_FILE).
+
+    A commit without the declaration (every commit forked before commit claims could build)
+    still builds cleanly through the tagless ``--commit`` path while the trusted controller
+    records, stages, smokes and renders its candidate under the claim archive. Matching the
+    claim readers' source text let a tree that had the readers but not the packaging through. A
+    failed read, or a contract this controller doesn't know, raises rather than passing for an
+    old commit.
+    """
+    if not run(["git", "ls-tree", "--name-only", commit, "--", CLAIM_BUILD_FILE]):
+        return False
+    declared = [line.strip() for line in run(["git", "show", f"{commit}:{CLAIM_BUILD_FILE}"]).splitlines()
+                if line.strip() and not line.lstrip().startswith("#")]
+    if len(declared) != 1 or declared[0] not in CLAIM_BUILD_VERSIONS:
+        raise ValueError(f"{commit} declares commit-claim build {declared!r}; this controller builds "
+                         f"{', '.join(sorted(CLAIM_BUILD_VERSIONS))}")
+    return True
+
+
+def verify(env: dict, run=output) -> None:
     """Revalidate claim custody in a reusable privileged workflow."""
+    from hermes_cli.update_channel import tag_core
+
     tag, commit, claim = stable_context(env)
-    emit({"tag": tag, "sha": commit, "channel": "stable", "payload-version": tag[1:],
-          "release-epoch": claim["claim_epoch"]}, env)
+    # Bundle defaults reach the builds only from the claim: a commit build's bundleEnv, nothing for
+    # a release. A caller passing anything else is refused here, before any build.
+    from scripts.releases.bundle_env import decode
+
+    if decode(env.get("BUNDLE_ENV_JSON", "")) != (claim.get("bundle_env") or {}):
+        raise ValueError("Bundle environment differs from the admitted claim")
+    policy = claim.get("policy", "stable")
+    outputs = {
+        "tag": tag, "sha": commit, "channel": policy, "payload-version": payload_version(tag),
+        "release-epoch": claim["claim_epoch"],
+    }
+    if policy == "commit":
+        outputs["core-version"] = tag_core(tag) or ""
+        outputs["legacy-commit-build"] = "false" if commit_supports_claim_tag(commit, run=run) else "true"
+    emit(outputs, env)
+
+
+def transition_manifest_url(base: str, archive: str, target: str) -> str:
+    """Where transitions stages one target's OLD->NEW manifest (immutable per attempt archive).
+
+    windows-baseline names this URL before the build exists, so the early-started Windows leg
+    knows where its NEW half will appear.
+    """
+    return f"{base}/releases/tag/{archive}/acceptance-{target.replace('/', '-')}.json"
 
 
 def _stage_transition(env: dict, archive: str, base: str, row: dict) -> dict:
@@ -710,7 +1017,7 @@ def _stage_transition(env: dict, archive: str, base: str, row: dict) -> dict:
     file = Path(env["RUNNER_TEMP"]) / name
     file.write_text(json.dumps(transition), encoding="utf-8")
     put(tag=archive, key=name, file=str(file), immutable=True)
-    url = f"{base}/releases/tag/{archive}/{name}"
+    url = transition_manifest_url(base, archive, row["target"])
     if read_manifest(url) != transition:
         raise ValueError("Transition manifest read-back mismatch")
     return {"arch": transition["arch"], "manifest": url, "old": transition["old"]["tag"],
@@ -776,15 +1083,68 @@ def transitions(env: dict) -> None:
     emit({**matrices, "baseline": "published"}, env)
 
 
-# The candidate manifest is written after the smokes (decision 23): the smoke
-# results it records are the candidate calls' own workflow results — each
-# call's stable-phase-result only succeeds when its selected groups' smokes
-# did, so a failed smoke leaves no accepted manifest behind. The Windows MSIX
-# smokes run in the bundle call, beside assembly, not after each per-arch build.
+def windows_baseline(env: dict) -> None:
+    """Plan the Windows upgrade legs from the published baseline alone, right after admit.
+
+    OLD is an already-published release, so each leg can install it and seed its state while the
+    builds run; only NEW waits for transitions-win32, which stages each leg's manifest at the URL
+    emitted here. The same baseline rule as `transitions` decides whether there is an OLD at all,
+    and the leg refuses a staged manifest whose OLD differs from the row pinned here. An OLD
+    without the package-update drain plans no legs (`not-applicable`, old_has_update_drain).
+    """
+    _tag, _commit, claim = stable_context(env)
+    base = env["CLOUDFLARE_R2_PUBLIC_URL"].rstrip("/")
+    archive = claim["claim_tag"]
+    previous = _published_baseline(env, base)
+    if previous is None or not baseline_covers(previous, "win32-bundle", base):
+        emit({"windows": {"include": []}, "baseline": "none"}, env)
+        return
+    old = validate_candidates(previous, previous["tag"], previous["commit"], base,
+                              archive=previous["archive"])
+    if not old_has_update_drain(previous["commit"]):
+        _skip_not_applicable(env, f"skipped: OLD {previous['tag']} lacks the update drain (#168133); "
+                                  "v1.0.0-v1.0.2 cannot update in-app while its gateway runs")
+        return
+    rows = [{"arch": old[target]["arch"], "id": target.replace("/", "-"), "old": old[target]["tag"],
+             "old_row": old[target], "manifest": transition_manifest_url(base, archive, target)}
+            for target in RECEIPT_TARGETS["win32-bundle"]]
+    emit({"windows": {"include": rows}, "baseline": "published"}, env)
+
+
+# Before #168133 a packaged Windows app quits for an in-app update while the gateway `gateway
+# ensure` started keeps running from inside the package, so Windows refuses the swap (0x80073D02).
+# The swap runs OLD's code, so no NEW can fix it, and stopping that gateway by hand is user
+# advice, not a test of the update path. An OLD without the drain is therefore not an upgrade
+# arm to run: decided from OLD's own release tree, before any runner installs it.
+UPDATE_DRAIN_MODULE = "hermes_cli/windows_package_update_gateways.py"
+
+
+def old_has_update_drain(commit: str) -> bool:
+    """Whether the release commit's tree ships the package-update gateway drain.
+
+    The planner's checkout has the full history (fetch-depth 0), so a published release commit
+    is present; one that is not fails the planner, which blocks rather than skipping unread.
+    """
+    return bool(output(["git", "ls-tree", "--name-only", commit, "--", UPDATE_DRAIN_MODULE]))
+
+
+def _skip_not_applicable(env: dict, reason: str) -> None:
+    print(f"::notice title=Windows signed-package acceptance not applicable::{reason}")
+    summary = env.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(f"Windows signed-package acceptance {reason}\n")
+    emit({"windows": {"include": []}, "baseline": "not-applicable"}, env)
+
+
+# The candidate manifest is written after the smokes (decision 23): each native
+# smoke runs as its own top-level desktop-bundle-smoke.yml call in parallel with
+# bundle assembly and upgrade acceptance, so a failed smoke leaves no accepted
+# manifest behind without blocking downstream transitions on smoke latency.
 SMOKE_CALLS = {
-    "smoke-darwin-arm64": "candidates-darwin-arm64",
-    "smoke-win32-arm64": "candidates-win32-bundle",
-    "smoke-win32-x64": "candidates-win32-bundle",
+    "smoke-darwin-arm64": "smoke-darwin-arm64",
+    "smoke-win32-arm64": "smoke-win32-arm64",
+    "smoke-win32-x64": "smoke-win32-x64",
 }
 CANDIDATE_HANDOFFS = ("win32-x64", "win32-arm64", "darwin-arm64",
                       "termux", "windows-universal")
@@ -793,19 +1153,21 @@ CANDIDATE_INCLUDES = ("metadata-*.json",)
 
 def candidate_manifest(env: dict) -> None:
     """Merge the staged handoffs into the accepted candidate manifest."""
+    from scripts.bundles.msix_autoupdate import VERDICT_NAME
     from scripts.bundles.release_artifacts import assemble
     from scripts.releases.handoff import fetch
 
     needs = json.loads(env.get("RELEASE_NEEDS", "{}"))
     if not isinstance(needs, dict):
         raise ValueError("Candidate call results must be a needs object")
+    needs = resume.apply_reuse(needs)
     tag, commit, claim = stable_context(env)
     lanes = claim["lanes"]
     if not lane_set.has_bundles(lanes):
         raise ValueError("A claim that builds no bundle has no candidate manifest")
     handoffs = lane_set.handoffs(lanes, CANDIDATE_HANDOFFS)
     # A call the claim did not build never ran, so it has no smoke to record.
-    runs = lane_set.jobs_to_run(lanes)
+    runs = lane_set.jobs_to_run(lanes, claim.get("policy", "stable"))
     # A call whose package is not a target (the Store variant is not install-smoked) has no smoke.
     built = lane_set.targets(lanes)
     calls = {job: call for job, call in SMOKE_CALLS.items() if runs[call] and SMOKE_TARGETS[job] in built}
@@ -824,7 +1186,8 @@ def candidate_manifest(env: dict) -> None:
         root = Path(directory)
         # A Store-only claim stages no metadata: its receipts alone bind the bytes.
         fetch(tag=archive, commit=commit, names=list(handoffs), root=root,
-              includes=list(CANDIDATE_INCLUDES), require_files=False)
+              # The bundle job's uap13:AutoUpdate verdict stands in for the per-arch bundles it inspected.
+              includes=[*CANDIDATE_INCLUDES, VERDICT_NAME], require_files=False)
         out = root / "release-candidates.json"
         assemble(root, tag, commit, base, out, smoke_results=smoke,
                  release_epoch=claim["claim_epoch"], archive=archive, lanes=lanes)
@@ -916,13 +1279,16 @@ def ensure_final_tag(tag: str, commit: str, claim: dict, *, candidate_manifest_s
 
 
 def edit_draft_release(repository: str, release_id: int, tag: str, commit: str, *,
-                       run=output) -> None:
+                       waivers: Iterable[dict] = (), auto_waived: Iterable[str] = (), run_url: str = "",
+                       pending: Iterable[str] = (), run=output) -> None:
     """Retarget the draft onto the receipt tag and strip the warning blocks.
 
     Immutable releases take no edits after publication, so every edit happens
     here while the release is still a draft, and the tag name, draft flag, and
     body are read back before anything else touches the release. A release that
-    is already public is left alone: nothing can repair it.
+    is already public is left alone: nothing can repair it. An attempt published
+    past a waived or accepted auto-waived test ENDS its notes with one line per such job
+    (owner rule: the waiver note never goes at the top).
     """
     endpoint = f"repos/{repository}/releases/{release_id}"
     current = json.loads(run(["gh", "api", endpoint]))
@@ -934,6 +1300,9 @@ def edit_draft_release(repository: str, release_id: int, tag: str, commit: str, 
     if current.get("draft") is not True:
         raise ValueError("Stable release is no longer a draft and cannot be repaired")
     body = strip_draft_warning(current.get("body") or "")
+    note = waiver.release_note(list(waivers), list(auto_waived), run_url, list(pending))
+    if note and note not in body:
+        body = f"{body.rstrip()}\n\n{note}" if body.strip() else note
     run([
         "gh", "api", "--method", "PATCH", endpoint,
         "--raw-field", f"tag_name={tag}", "--raw-field", f"target_commitish={commit}",
@@ -991,7 +1360,9 @@ def publish_attempt(record: dict, *, repository: str, run=output, read_archive) 
                      candidate_manifest_sha256=manifest_sha256,
                      docker_manifest_digest=docker_digest,
                      release_id=record["release_id"], run=run)
-    edit_draft_release(repository, record["release_id"], record["tag"], record["commit"], run=run)
+    edit_draft_release(repository, record["release_id"], record["tag"], record["commit"],
+                       waivers=record.get("waivers", ()), auto_waived=record.get("auto_waived", ()),
+                       run_url=record.get("run_url") or "", pending=record.get("pending", ()), run=run)
     publish_release_draft(repository, record["release_id"], record["tag"], run=run)
     return {"candidate_manifest_sha256": manifest_sha256, "docker_manifest_digest": docker_digest}
 
@@ -1008,13 +1379,69 @@ def complete(env: dict) -> None:
     require_targets_match_claim(candidate, claim["lanes"])
 
 
+def gate(required: list[str], env: dict, run=output, *, read_log=None) -> None:
+    """The gate job: every required job's result as the claim's lanes expect.
+
+    When a waivable test job is red, a stable release's gate reads the run's job listing and
+    the manual waivers recorded on its claim (scripts/releases/waiver.py) if the workflow names
+    the claim. A red test caller reads as passed when a manual waiver clears it, or when every
+    red under it is an executed test leg or an aggregator of them: the leg is AUTO-WAIVED, the
+    run goes on to publication, and ``release.py publish`` must accept it explicitly. A red
+    planner or setup job, a job the graph cannot place, or an empty listing excuses nothing;
+    a failed listing fails the gate. A run with no such red reads nothing.
+
+    With ``FAILURE_REPORT_DIR`` set (the acceptance gate), any red required job also writes
+    the failure report (scripts/releases/failure_report.py) there and to the job summary.
+    """
+    # A retry's reused jobs skipped here; admission verified their earlier results.
+    observed = resume.apply_reuse(json.loads(env["RELEASE_NEEDS"]))
+    policy = env.get("POLICY") or "stable"
+    needs, notes = observed, []
+    stable_claim = policy == "stable" and bool(env.get("RELEASE_CLAIM_TAG"))
+    red = [name for name in required if observed.get(name, {}).get("result") in waiver.FAILED]
+    if stable_claim and (any(name in waiver.WAIVABLE for name in red)
+                         or (red and env.get("FAILURE_REPORT_DIR"))):
+        recorded = waiver.read(env["GITHUB_REPOSITORY"], env["RELEASE_CLAIM_TAG"], env["RELEASE_COMMIT"], run)
+        rows = waiver.latest_rows(env["GITHUB_REPOSITORY"], env["GITHUB_RUN_ID"], run)
+        jobs = {row["name"]: row.get("conclusion") for row in rows}
+        needs, notes = waiver.apply(observed, recorded, int(env["GITHUB_RUN_ID"]), jobs)
+        if env.get("FAILURE_REPORT_DIR"):
+            _failure_report(env, rows, jobs, recorded, read_log=read_log)
+    summary("\n".join([*(f"- {name}: {observed.get(name, {}).get('result', 'missing')}" for name in required),
+                       *(f"- WAIVED {note}" for note in notes)]), env)
+    for note in notes:
+        print(f"::warning title=Waived test::{note}", flush=True)
+    require_gate(needs, required, lanes=lane_set.from_flags(json.loads(env.get("LANES") or "null")), policy=policy)
+
+
+def _failure_report(env: dict, rows: list[dict], jobs: dict, recorded: list[dict], *, read_log=None) -> None:
+    repository, run_id = env["GITHUB_REPOSITORY"], int(env["GITHUB_RUN_ID"])
+    read_log = read_log or (lambda job_id: failure_report.fetch_log(repository, job_id))
+    verdict = waiver.verdicts(jobs, recorded, run_id)
+    failures = failure_report.collect(rows, verdict, read_log=read_log)
+    auto = waiver.auto_waived(jobs, recorded, run_id)
+    _excused, blocking = waiver.auto_waive(jobs)
+    lost = failure_report.lost_coverage(jobs)
+    claim_tag = env["RELEASE_CLAIM_TAG"]
+    version = (parse_attempt_ref(claim_tag) or ("X.Y.Z", 0))[0]
+    # A retry's reused jobs skipped in this run and are not red; name them so the reader knows
+    # their verdict is the earlier run's.
+    reused = resume.reused_jobs(json.loads(env["RELEASE_NEEDS"]))
+    text = failure_report.markdown(
+        failures, title=f"Stable release failure report: {claim_tag} (run {run_id})", auto=auto, lost=lost,
+        publish_hint=f"Read it, then `python scripts/release.py publish --version {version} --accept-waived`.",
+        reused=reused)
+    failure_report.write(env["FAILURE_REPORT_DIR"], text, failure_report.document(
+        failures, run_id=run_id, run_attempt=int(env.get("GITHUB_RUN_ATTEMPT") or 1), claim_tag=claim_tag,
+        auto=auto, blocking=blocking, lost=lost))
+    summary(text, env)
+
+
 def main(argv: list[str] | None = None, env: dict | None = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     env = os.environ if env is None else env
     if argv and argv[0] == "gate":
-        needs = json.loads(env["RELEASE_NEEDS"])
-        summary("\n".join(f"- {name}: {needs.get(name, {}).get('result', 'missing')}" for name in argv[1:]), env)
-        require_gate(needs, argv[1:], lanes=lane_set.from_flags(json.loads(env.get("LANES") or "null")))
+        gate(argv[1:], env)
         return
     if argv and argv[0] == "stage-receipt":
         if len(argv) != 3 or argv[1] != "--receipt" or argv[2] not in RECEIPT_TARGETS:
@@ -1022,9 +1449,11 @@ def main(argv: list[str] | None = None, env: dict | None = None) -> None:
         stage_receipt(env, argv[2])
         return
     commands = {"admit": admit, "verify": verify, "transitions": transitions,
+                "windows-baseline": windows_baseline,
                 "candidate-manifest": candidate_manifest, "complete": complete}
     if len(argv) != 1 or argv[0] not in commands:
-        raise ValueError("Expected admit, verify, gate, transitions, candidate-manifest, stage-receipt or complete")
+        raise ValueError("Expected admit, verify, gate, transitions, windows-baseline, candidate-manifest, "
+                         "stage-receipt or complete")
     commands[argv[0]](env)
 
 

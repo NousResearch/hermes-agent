@@ -27,15 +27,15 @@ def test_cli_completion_drain_uses_visible_session_identity(monkeypatch):
     completed = []
 
     monkeypatch.setattr(
-        "tools.process_registry.process_registry",
+        "terminal_backends.process_registry.process_registry",
         FakeRegistry(),
     )
     monkeypatch.setattr(
-        "tools.async_delegation.claim_event_delivery",
+        "agent.subagents.background.claim_event_delivery",
         lambda evt, consumer: claimed.append((evt, consumer)) or "claim-token",
     )
     monkeypatch.setattr(
-        "tools.async_delegation.complete_event_delivery",
+        "agent.subagents.background.complete_event_delivery",
         lambda evt, token: completed.append((evt, token)),
     )
 
@@ -61,12 +61,12 @@ def test_cli_completion_ownership_accepts_compression_lineage():
     cli = HermesCLI.__new__(HermesCLI)
     cli.session_id = "visible-session"
 
-    class FakeSessionDB:
+    class FakeSessionStore:
         def resolve_resume_session_id(self, session_id):
             assert session_id == "pre-compression-session"
             return "visible-session"
 
-    cli._session_db = FakeSessionDB()
+    cli._session_db = FakeSessionStore()
 
     assert cli._owns_process_notification(
         {

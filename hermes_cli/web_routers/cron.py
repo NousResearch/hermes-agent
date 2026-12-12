@@ -19,7 +19,6 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from hermes_cli.web_deps import late
-from hermes_cli.config import cfg_get
 from hermes_cli.isolated_scope import scope_to_launch_profile
 from hermes_cli.web_server_cron import (
     _create_cron_job_sync, _cron_optional_text, _cron_string_list, _keep_zero_tool_allowlist, _mutate_cron_for_profile, _normalize_dashboard_cron_script, _raise_if_cron_registration_error, _run_cron_dashboard_io, _validate_dashboard_cron_context_from, _validate_dashboard_cron_effective_job, _validate_dashboard_cron_security,
@@ -27,7 +26,8 @@ from hermes_cli.web_server_cron import (
 from hermes_cli.web_models import AutomationBlueprintInstantiate, CronJobCreate, CronJobUpdate
 from hermes_cli.web_routers._common import log as _log
 from hermes_time import get_timezone as _get_timezone
-from hermes_state_keys import legacy_cron_run_job
+from persistence.authority.bindings import legacy_cron_run_job
+from persistence.conversation.sessions import SessionWindow
 from hermes_constants import (
     get_hermes_home as _get_hermes_home,
     reset_hermes_home_override as _reset_hermes_home_override,
@@ -38,11 +38,11 @@ router = APIRouter()
 
 _find_cron_job_profile = late("_find_cron_job_profile", "hermes_cli.web_server_cron")
 _fire_cron_job_for_profile = late("_fire_cron_job_for_profile", "hermes_cli.web_server_cron")
+_run_cron_job_on_gateway = late("_run_cron_job_on_gateway", "hermes_cli.web_server_cron")
 _forward_cron_fire_to_gateway = late("_forward_cron_fire_to_gateway", "hermes_cli.web_server_cron")
 _gateway_intentionally_stopped = late("_gateway_intentionally_stopped", "hermes_cli.web_server_cron")
 _notify_cron_provider_for_profile = late("_notify_cron_provider_for_profile", "hermes_cli.web_server_cron")
 _call_cron_for_profile = late("_call_cron_for_profile", "hermes_cli.web_server_cron")
-load_config = late("load_config", "hermes_cli.config")
 _cron_profile_dicts = late("_cron_profile_dicts", "hermes_cli.web_server_cron")
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
 _open_session_db_for_profile = late("_open_session_db_for_profile", "hermes_cli.web_server_sessions")
@@ -101,7 +101,7 @@ def _normalize_dashboard_cron_updates(updates: dict[str, Any], profile_home: Pat
         normalized["base_url"] = _cron_optional_text(normalized["base_url"], strip_trailing_slash=True)
     # The tool path's canonicalizer: a JSON list joins to "a,b" instead of a
     # Python list repr that the bot-chat guard and the scheduler cannot parse.
-    from tools.cronjob_job_args import _normalize_deliver_param
+    from cron.job_args import _normalize_deliver_param
     if "deliver" in normalized:
         normalized["deliver"] = _normalize_deliver_param(normalized["deliver"]) or "local"
     if "failure_deliver" in normalized:
@@ -352,6 +352,7 @@ def _owner_profile_executions(canonical_job_id: str) -> list[dict[str, Any]]:
             "claimed_at": _iso_to_epoch(row.get("claimed_at")) or 0.0,
             "finished_at": _iso_to_epoch(row.get("finished_at")),
             "status": str(row.get("status") or ""),
+            "delivery_outcome": row.get("delivery_outcome"),
             "error": str(row.get("error") or "").strip(),
         })
     terminal.sort(key=lambda r: r["claimed_at"], reverse=True)
@@ -558,11 +559,12 @@ def _list_cron_job_runs_sync(job_id: str, profile: Optional[str] = None, limit: 
         limit_n = 20
 
     with _owner_home_scope(selected):
-        db = _open_session_db_for_profile(selected, read_only=True)
+        store = _open_session_db_for_profile(selected, read_only=True)
         try:
-            session_runs = db.list_cron_job_runs(canonical, limit=limit_n, offset=0)
+            session_runs = [run.as_cron_row() for run in
+                            store.sessions.list_cron_job_runs(canonical, SessionWindow(limit=limit_n))]
         finally:
-            db.close()
+            store.close()
 
         now = time.time()
         inflight = _live_inflight_execution(canonical)
@@ -609,7 +611,7 @@ def _reconcile_cron_runs(
     terminal = [(index, a) for index, a in enumerate(attempts) if a["status"] in _OUTCOME_STATES]
     represented = {index for index, a in terminal if a["id"] in by_execution}
     paired: set = set()
-    merged = _with_cancel_reasons(session_runs, terminal)
+    merged = _with_execution_outcomes(session_runs, terminal)
 
     for doc in docs:
         doc_ts = float(doc.get("started_at") or 0)
@@ -645,21 +647,30 @@ def _reconcile_cron_runs(
     return merged[:limit]
 
 
-def _with_cancel_reasons(
+def _with_execution_outcomes(
     session_runs: list[dict[str, Any]], terminal: list[tuple[int, dict[str, Any]]],
 ) -> list[dict[str, Any]]:
-    """Session rows, with a stopped agent run's title naming the stop and its reason.
+    """Attach a terminal attempt's verdict to the session that represents it.
 
-    The session stands in for its ledger attempt (richer record), so the attempt's own row is
-    dropped; without this, a cancelled agent run would read like any finished one.
+    Unlike output deduplication, verdicts require an exact execution ID; a legacy
+    session can overlap another attempt without belonging to it.
     """
-    cancelled = {a["id"]: a for _, a in terminal if a["status"] == "cancelled"}
-    return [
-        {**s, "title": _execution_status_title(
-            "cancelled", cancelled[s["cron_execution_id"]]["error"], s.get("title") or "")}
-        if s.get("cron_execution_id") in cancelled else s
-        for s in session_runs
-    ]
+    by_id = {a["id"]: a for _, a in terminal if a["id"]}
+    enriched = []
+    for session in session_runs:
+        attempt = by_id.get(session.get("cron_execution_id"))
+        if attempt is None:
+            enriched.append(session)
+            continue
+        status = attempt["status"]
+        outcome = {"status": status}
+        if delivery := attempt.get("delivery_outcome"):
+            outcome["delivery_outcome"] = delivery
+        row = {**session, "execution_outcome": outcome}
+        if status == "cancelled":  # keep the existing cancellation reason in the title
+            row["title"] = _execution_status_title(status, attempt["error"], session.get("title") or "")
+        enriched.append(row)
+    return enriched
 
 
 def _doc_writer(doc_ts: float, attempt: dict[str, Any], session: Optional[dict[str, Any]]) -> tuple:
@@ -718,14 +729,19 @@ def _update_cron_job_sync(job_id: str, body: CronJobUpdate, profile: Optional[st
 
 
 def _pause_cron_job_sync(job_id: str, profile: Optional[str] = None):
-    return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "pause_job", job_id))
+    try:
+        return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "pause_job", job_id))
+    except ValueError as exc:
+        # A finished job has nothing to pause: the job's state refuses it, not a server fault.
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 def _resume_cron_job_sync(job_id: str, profile: Optional[str] = None):
     return _found(_mutate_cron_for_profile(_job_profile(job_id, profile), "resume_job", job_id))
 
 
-def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None):
+def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None, app: Any = None):
+    """``app``: serve's app; while it relays its chats to the gateway, the gateway runs the job."""
     selected = _job_profile(job_id, profile)
     job = _found(_call_cron_for_profile(selected, "resolve_job_ref", job_id))
     # Never expose the job as due before claiming it: the built-in ticker and
@@ -733,7 +749,13 @@ def _trigger_cron_job_sync(job_id: str, profile: Optional[str] = None):
     # this run even racing across processes. Active jobs keep the legacy call
     # shape; paused jobs need the explicit force flag to resume + claim atomically.
     force = not job.get("enabled", True) or job.get("state") == "paused"
-    ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
+    # The relay serve started with owns the decision (config is read once, at startup, as for the
+    # chats); per-profile attach-only and gateway ensure are handled in _run_cron_job_on_gateway.
+    relay = getattr(app.state, "session_relay", None) if app is not None else None
+    if relay is not None:
+        ran = _run_cron_job_on_gateway(selected, job["id"], force=force, relay=relay)
+    else:
+        ran = _fire_cron_job_for_profile(selected, job["id"], force=force)
     refreshed = _call_cron_for_profile(selected, "get_job", job["id"])
     if refreshed and refreshed.get("last_run_at") != job.get("last_run_at"):
         return refreshed
@@ -835,8 +857,10 @@ async def resume_cron_job(job_id: str, profile: Optional[str] = None):
 
 
 @router.post("/api/cron/jobs/{job_id}/trigger")
-async def trigger_cron_job(job_id: str, profile: Optional[str] = None):
-    return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile)
+async def trigger_cron_job(job_id: str, profile: Optional[str] = None,
+                           request: Request = None):  # type: ignore[assignment]  # None when awaited in-process
+    return await _run_cron_dashboard_io(_trigger_cron_job_sync, job_id, profile,
+                                        request.app if request is not None else None)
 
 
 @router.post("/api/cron/jobs/{job_id}/cancel")
@@ -856,22 +880,19 @@ async def cron_fire_webhook(request: Request):
     Gated by the NAS-minted JWT (path is in ``PUBLIC_API_PATHS``), not the
     dashboard cookie. Execution belongs to the GATEWAY process (it owns the live
     platform adapters relay-fronted and E2EE targets need), so the fire is
-    forwarded to the gateway api_server's own ``/api/cron/fire`` on loopback
-    and its response passed through (the gateway re-verifies the JWT). Gateway
-    unreachable -> 503 so NAS retries; deliberately NO local-execution fallback.
+    handed to the gateway's ``cron-fire`` control-socket verb (never the API
+    server channel) and its answer passed through (the gateway re-verifies the
+    JWT). Gateway unreachable -> 503 so NAS retries; deliberately NO
+    local-execution fallback.
     """
-    from plugins.cron_providers.chronos.verify import get_fire_verifier
+    from plugins.cron_providers.chronos.verify import fire_verification_settings, get_fire_verifier
 
     auth = request.headers.get("Authorization", "")
     token = auth[7:].strip() if auth.startswith("Bearer ") else ""
 
-    cfg = await asyncio.to_thread(load_config)
-    claims = get_fire_verifier()(
-        token=token,
-        expected_audience=cfg_get(cfg, "cron", "chronos", "expected_audience", default=""),
-        jwks_or_key=cfg_get(cfg, "cron", "chronos", "nas_jwks_url", default="") or None,
-        issuer=cfg_get(cfg, "cron", "chronos", "portal_url", default="") or None,
-    )
+    # Same root-config settings the gateway re-verifies with; never a profile's config.
+    settings = await asyncio.to_thread(fire_verification_settings)
+    claims = get_fire_verifier()(token=token, **settings)
     if claims is None:
         return JSONResponse({"error": "invalid fire token"}, status_code=401)
 
@@ -888,7 +909,9 @@ async def cron_fire_webhook(request: Request):
     if not profile:  # job is gone (cancelled / completed): 200 so NAS does not retry
         return JSONResponse({"status": "gone", "job_id": job_id}, status_code=200)
 
-    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth)
+    # The slot NAS armed this fire for: the gateway refuses a redelivery of a slot a run already took.
+    fire_at = body.get("fire_at") if isinstance(body.get("fire_at"), str) else None
+    forwarded = await _forward_cron_fire_to_gateway(profile, job_id, auth, **({"fire_at": fire_at} if fire_at else {}))
     if forwarded is None:
         # Stamp the miss on the job record (last_fire_error) so the dead hop is
         # visible in `cronjob list` / the dashboard. Best-effort: visibility
@@ -899,10 +922,9 @@ async def cron_fire_webhook(request: Request):
                 profile,
                 "note_fire_forward_failure",
                 job_id,
-                "scheduled fire could not be forwarded to the gateway "
-                "api_server (127.0.0.1 loopback unreachable); the gateway "
-                "process may be down or its api_server adapter not bound "
-                "(missing API_SERVER_KEY)",
+                "scheduled fire could not be handed to the gateway (its "
+                "control socket did not answer); the gateway process may be "
+                "down, restarting or still starting",
             )
         except Exception:
             _log.debug("could not stamp last_fire_error for %s", job_id, exc_info=True)
@@ -944,7 +966,7 @@ def _blueprint_catalog_sync(profile: Optional[str]) -> list:
     """Built-in + ``profile``'s plugin blueprints, with the ``deliver`` slot's options rewritten
     from that profile's configured gateway platforms. Plugin discovery can import plugin code, so
     this runs off the event loop, inside the profile scope that picks the plugin manager."""
-    from cron.blueprint_catalog import blueprint_catalog_entry, list_blueprints
+    from cron.blueprint_catalog import blueprint_catalog_entry, blueprint_prefill, list_blueprints
 
     with _config_profile_scope(profile):  # an unknown ?profile= raises the scope's 404
         catalog = list_blueprints()
@@ -960,6 +982,7 @@ def _blueprint_catalog_sync(profile: Optional[str]) -> list:
     entries = []
     for r in catalog:
         entry = blueprint_catalog_entry(r)
+        entry["prefill"] = blueprint_prefill(r)
         if deliver_options:
             for f in entry.get("fields", []):
                 if f.get("name") == "deliver":

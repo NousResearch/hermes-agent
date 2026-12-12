@@ -54,6 +54,19 @@ describe('sameCronSignature', () => {
     const b = [session('a', 't', { archived: true })]
     expect(sameCronSignature(a, b)).toBe(false)
   })
+
+  // Another device filing, detaching or un-filing a chat changes only project_id; a page
+  // gated out on that froze this window's row on the old project until something else moved.
+  it.each([
+    ['moved to another project', { project_id: 'p_a' }, { project_id: 'p_b' }],
+    ['detached', { project_id: 'p_a' }, { project_id: '' }],
+    ['returned to folder inference', { project_id: 'p_a' }, { project_id: null }],
+    ['first reported by a capable backend', {}, { project_id: null }]
+  ])('is false when only project membership changed: %s', (_label, before, after) => {
+    expect(sameCronSignature([session('a', 't', before)], [session('a', 't', after)])).toBe(false)
+    expect(sameCronSignature([session('a', 't', after)], [session('a', 't', before)])).toBe(false)
+    expect(sameCronSignature([session('a', 't', after)], [session('a', 't', { ...after })])).toBe(true)
+  })
 })
 
 describe('sessionMessagesSignature', () => {

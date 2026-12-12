@@ -43,6 +43,15 @@ it('closing Settings opened from the Agents page returns to Agents, and Agents k
   expect(path).toBe('/session-a')
 })
 
+it('revisiting Settings over Agents never loops: Back runs out to the chat', () => {
+  mount('/session-a')
+  go('/settings')
+  go('/profiles')
+  go('/settings?tab=about')
+  close()
+  expect(path).toBe('/session-a')
+})
+
 it('a Settings deep link with nothing before it falls back to a new chat', () => {
   mount('/settings')
   close()

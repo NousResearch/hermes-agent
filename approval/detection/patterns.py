@@ -223,14 +223,22 @@ HARDLINE_PATTERNS = [
 _RE_FLAGS = re.IGNORECASE | re.DOTALL
 # Positionless hardline rules matched against quote-masked variants (see above).
 _QUOTE_MASKED_HARDLINE_DESCRIPTIONS = frozenset({"redirect to raw block device", "fork bomb"})
-HARDLINE_PATTERNS_COMPILED = [
-    (re.compile(p, _RE_FLAGS), d, d in _QUOTE_MASKED_HARDLINE_DESCRIPTIONS) for p, d in HARDLINE_PATTERNS
-]
-_WHATIF_STRICT = windows_whatif_strict_patterns(_CMDPOS)
-_HARDLINE_PATTERNS_NO_WHATIF = [
-    (re.compile(_WHATIF_STRICT[d], _RE_FLAGS), d, q) if d in _WHATIF_STRICT else (r, d, q)
-    for r, d, q in HARDLINE_PATTERNS_COMPILED
-]
+@functools.lru_cache(maxsize=1)
+def _hardline_patterns_compiled() -> list:
+    """Compile hardline patterns once on first check rather than at import (~90 ms saved across
+    agent, gateway, and TUI startup when combined with lazy dangerous-pattern compilation)."""
+    return [
+        (re.compile(p, _RE_FLAGS), d, d in _QUOTE_MASKED_HARDLINE_DESCRIPTIONS) for p, d in HARDLINE_PATTERNS
+    ]
+
+
+@functools.lru_cache(maxsize=1)
+def _hardline_patterns_no_whatif() -> list:
+    strict = windows_whatif_strict_patterns(_CMDPOS)
+    return [
+        (re.compile(strict[d], _RE_FLAGS), d, q) if d in strict else (r, d, q)
+        for r, d, q in _hardline_patterns_compiled()
+    ]
 # Commands that hand a quoted argument to another shell to EXECUTE: quoted text is code, not
 # prose, so quote-masked hardline rules scan the raw string.
 _SHELL_CARRIER_NAMES = frozenset({"eval", "sh", "bash", "zsh", "ksh", "dash", "source", "."})
@@ -406,7 +414,7 @@ def _hardline_fallback(command: str) -> str | None:
         unquoted = lowered.replace("'", "").replace('"', "")
         for variant in (lowered, _FALLBACK_COMMAND_START_RE.sub("\n", lowered),
                         unquoted, _FALLBACK_UNQUOTED_START_RE.sub("\n", unquoted)):
-            for pattern_re, description, _quote_masked in HARDLINE_PATTERNS_COMPILED:
+            for pattern_re, description, _quote_masked in _hardline_patterns_compiled():
                 if pattern_re.search(variant):
                     return description
     return None
@@ -465,9 +473,10 @@ def _detect_hardline_command(command: str) -> tuple:
 
     # The -WhatIf preview exemption holds only when every guarded statement previews on its own (judged on the raw
     # command: masking a quoted newline joins statements); otherwise those rules apply without it.
-    patterns = HARDLINE_PATTERNS_COMPILED
     if "whatif" in command.lower() and not whatif_preview_is_real(command):
-        patterns = _HARDLINE_PATTERNS_NO_WHATIF
+        patterns = _hardline_patterns_no_whatif()
+    else:
+        patterns = _hardline_patterns_compiled()
     capped: list[str] = []
     for command_variant in hardline_detection_variants(command, capped=capped):
         variant_lower = command_variant.lower()
@@ -890,10 +899,13 @@ _CUSTOM_MATCHERS = {
     _DEV_TCP_REDIRECT_DESCRIPTION: _DevSocketRedirectMatcher,
     _DOWNLOAD_THEN_RUN_DESCRIPTION: lambda: DownloadThenRunMatcher(_SHELL_NAMES_RE),
 }
-DANGEROUS_PATTERNS_COMPILED = [
-    (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
-    for p, d in DANGEROUS_PATTERNS
-]
+@functools.lru_cache(maxsize=1)
+def _dangerous_patterns_compiled() -> list:
+    """Compile dangerous-command patterns once on first command check rather than at import."""
+    return [
+        (_CUSTOM_MATCHERS[d]() if d in _CUSTOM_MATCHERS else re.compile(p, _RE_FLAGS), d)
+        for p, d in DANGEROUS_PATTERNS
+    ]
 # Dynamic-word rules look for glob/brace characters, which are ordinary data inside quotes
 # (`find . -name 'log-del*'`), so they scan the quote-masked variant like the positionless hardline rules.
 _QUOTE_MASKED_DANGEROUS_DESCRIPTIONS = frozenset({
@@ -1827,8 +1839,9 @@ def _iter_dangerous_descriptions(command: str, only: frozenset[str] | None = Non
         # First, on the raw command: the osascript keys are manual-only, so they must lead the findings
         # (`do shell script "rm ..."` would otherwise surface as a guardian-reviewable rm rule).
         yield from sorted(classify_osascript(unicodedata.normalize("NFKC", command.replace("\x00", ""))))
-    patterns = DANGEROUS_PATTERNS_COMPILED if only is None else [
-        (pattern_re, description) for pattern_re, description in DANGEROUS_PATTERNS_COMPILED if description in only
+    compiled = _dangerous_patterns_compiled()
+    patterns = compiled if only is None else [
+        (pattern_re, description) for pattern_re, description in compiled if description in only
     ]
     capped: list[str] = []
     for command_variant in _command_detection_variants(command, capped=capped):
@@ -1895,3 +1908,19 @@ def detect_content_rule_keys(command: str) -> list[str]:
         # Safe only because the hardline scan walks every variant under an equal budget, so it ran
         # out too, and the gates then require a one-shot approval for the whole command (pinned).
         return []
+
+
+_LAZY_COMPILED_TABLES = {
+    "HARDLINE_PATTERNS_COMPILED": _hardline_patterns_compiled,
+    "_HARDLINE_PATTERNS_NO_WHATIF": _hardline_patterns_no_whatif,
+    "DANGEROUS_PATTERNS_COMPILED": _dangerous_patterns_compiled,
+}
+
+
+def __getattr__(name: str):
+    builder = _LAZY_COMPILED_TABLES.get(name)
+    if builder is not None:
+        value = builder()
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

@@ -111,8 +111,9 @@ def _fuzzy_basename_items(root: str, path_part: str, prefix_tag: str) -> list[di
             seen.add(rel)
             ranked.append((rank, rel, name, is_dir))
 
-    # Seed with root's immediate children: `_list_repo_files` is capped at _FUZZY_CACHE_MAX_FILES
-    # and the non-git fallback walk can burn the whole budget on one deep subtree.
+    # Seed with root's immediate children: `_list_repo_files` is capped at _FUZZY_CACHE_MAX_FILES,
+    # so a top-level folder none of whose files made the cut (empty, or behind a level wider than the
+    # cap) is otherwise unseen.
     with contextlib.suppress(OSError):
         for entry in os.listdir(root):
             if entry not in _FUZZY_FALLBACK_EXCLUDES:

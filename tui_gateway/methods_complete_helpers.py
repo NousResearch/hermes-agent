@@ -6,6 +6,8 @@ method_ctx.bind_module), so they reference server.py globals bare.
 
 from __future__ import annotations
 
+import os
+import sys
 import threading
 
 from .method_ctx import HandlerRegistry, bind_module
@@ -52,16 +54,48 @@ def _git_repo_files(root: str):
 
 
 def _walk_repo_files(root: str):
-    """Non-git fallback: ``os.walk`` skipping vendor/build dirs + dot-dirs; dotfiles survive
-    (the ranker decides based on whether the query starts with `.`)."""
-    try:
-        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-            dirnames[:] = [d for d in dirnames if d not in _FUZZY_FALLBACK_EXCLUDES and not d.startswith(".")]
-            rel_dir = os.path.relpath(dirpath, root)
-            for f in filenames:
-                yield (f if rel_dir == "." else f"{rel_dir}/{f}").replace(os.sep, "/")
-    except OSError:
-        return
+    """Non-git fallback: a breadth-first walk skipping vendor/build dirs + dot-dirs; dotfiles survive
+    (the ranker decides based on whether the query starts with `.`).
+
+    Breadth-first because the caller keeps only the first ``_FUZZY_CACHE_MAX_FILES`` paths: walked
+    depth-first, one deep subtree (a copied checkout, a dataset under a home folder) used up the
+    whole budget and every later folder's files were missing from bare ``@name`` search. Like
+    ``os.walk(followlinks=False)``, a symlinked directory is neither listed nor entered.
+
+    On macOS the home folder's ``Library`` is not entered: ``Library/Group Containers`` alone holds
+    over a hundred folders that each refuse ``scandir`` after several milliseconds, which made a
+    breadth-first walk of ``~`` take over a second. ``@Library/...`` still lists it directly."""
+    from collections import deque
+    home_library = (os.path.realpath(os.path.join(os.path.expanduser("~"), "Library"))
+                    if sys.platform == "darwin" else None)
+    pending = deque([""])
+    while pending:
+        rel_dir = pending.popleft()
+        try:
+            with os.scandir(os.path.join(root, rel_dir) if rel_dir else root) as entries:
+                listed = sorted(entries, key=lambda entry: entry.name)
+        except OSError:
+            continue
+        for entry in listed:
+            rel = f"{rel_dir}/{entry.name}" if rel_dir else entry.name
+            # Mirrors os.walk(followlinks=False): an entry that can't be stat'ed is listed as a file,
+            # a directory symlink is neither listed nor entered.
+            try:
+                is_dir = entry.is_dir()
+            except OSError:
+                is_dir = False
+            if not is_dir:
+                yield rel
+                continue
+            try:
+                walk_into = not entry.is_symlink()
+            except OSError:
+                walk_into = False
+            if not walk_into or entry.name in _FUZZY_FALLBACK_EXCLUDES or entry.name.startswith("."):
+                continue
+            if entry.name == "Library" and os.path.realpath(entry.path) == home_library:
+                continue
+            pending.append(rel)
 
 
 def _list_repo_files(root: str) -> list[str]:

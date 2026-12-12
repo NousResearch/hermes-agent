@@ -242,6 +242,20 @@ vision:
 - **`embed_target_bytes`** — images above the budget (or wider than 1568 px) are downscaled to a JPEG that fits. 256 KB keeps ordinary screenshots cheap; dense phone screenshots of tables can come out unreadable at that size, so raise it (say `1048576`) when the model keeps calling figures "unreadable". Browser screenshots delivered natively use the same budget.
 - **`max_calls_per_image`** — how often the *same* image (region crops of it included; local paths compare by resolved path) may be embedded per session. Once the cap is hit the tool returns `"vision_analyze refused: this image has already been loaded into context N time(s) …"` instead of another embed, so the model answers from what it already sees. Left unset, only delegated `delegate_task` subagents are capped (at 3): they run unattended and cannot be steered mid-loop from the CLI, and a re-load loop there once burned 158 calls on five files. Set a number to cap every session, or `0` for unlimited everywhere.
 
+### Screenshots kept per request: `vision.outbound_image_limit`
+
+Every screenshot a tool returns (computer use, browser) is re-sent on each later API call until it is retired. By default Hermes keeps up to the provider-derived ceiling, 20 images (100 when every image is small), and retires the oldest in batches. A local vision model has no such provider cap but pays for every frame in context and prefill, so a long computer-use loop on a 128K local model can fill its context with stale frames well before 20. Lower the ceiling:
+
+```yaml
+vision:
+  outbound_image_limit: 5   # unset or 0 = the provider-derived ceiling
+```
+
+- The value can only **lower** the ceiling. A number above it is clamped, so it never produces a request the provider rejects.
+- Both send paths (chat-completions and the Anthropic Messages wire) use the same setting, read per request.
+- Values close to 3 (the satisfiability floor) retire one frame per turn instead of a batch at a time, so the cached prompt prefix is rewritten every turn. For llama.cpp and other local servers that means re-processing the prompt from the retired frame onward. A value of 6–8 keeps batch retirement.
+- User-attached images are never retired by this setting; they are counted against the ceiling as before.
+
 ### Images in follow-up turns: `vision.replay_recent_images`
 
 The session database stores user messages as text, with one `[screenshot]` line per attached image. A turn whose history is rebuilt from the database (every request to the [API server](api-server.md) that continues a session with `X-Hermes-Session-Id`, `hermes chat --resume`, a gateway restart) used to show the model that placeholder, so a follow-up question about a photo sent one message earlier got a guess.

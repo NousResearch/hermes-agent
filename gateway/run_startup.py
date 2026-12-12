@@ -1110,22 +1110,38 @@ class GatewayStartupMixin:
 
     @staticmethod
     def _register_launch_profile_config_hooks() -> None:
-        """The launch profile's ``hooks:`` block, registered under ITS runtime scope when multiplexing.
+        """The ``hooks:`` blocks the secondary-profile loop does not cover, each under ITS runtime scope.
 
         Startup runs before any turn scope exists and ``get_secret`` fails closed outside a scope
         while multiplexing is on, so the launch profile needs the scope secondaries already get
         (``_start_secondary_profile_adapters``) or its ``secret_env`` targets cannot resolve.
+
+        A multiplex host's primary is always the default profile, and the secondary loop skips it
+        as handled here. When a NAMED profile launched the process, that loop serves the launcher as
+        a secondary (registering its hooks), so the default root is the home nothing else registers:
+        register it here too, like ``recover_left_core_at_gateway_start`` does for left-core installs.
         """
         from agent.secret_scope import is_multiplex_active
+        fail_fmt = "shell-hook/webhook registration failed at gateway startup for %s"
         if not is_multiplex_active():
             GatewayStartupMixin._register_config_hooks(
                 "shell-hook/webhook registration failed at gateway startup", level=logging.WARNING)
             return
         from gateway.run import _profile_runtime_scope
-        from hermes_constants import get_process_hermes_home
-        with _profile_runtime_scope(get_process_hermes_home()):
-            GatewayStartupMixin._register_config_hooks(
-                "shell-hook/webhook registration failed at gateway startup", level=logging.WARNING)
+        from hermes_constants import get_default_hermes_root, get_process_hermes_home
+        launch = Path(get_process_hermes_home())
+        homes = [launch]
+        root = Path(get_default_hermes_root())
+        if root.resolve() != launch.resolve():
+            homes.append(root)
+        for home in homes:
+            # One boundary per home: entering a scope hydrates that home's secret sources, and one
+            # home's broken .env must not leave the other's hooks (and fail-closed guards) unarmed.
+            try:
+                with _profile_runtime_scope(home):
+                    GatewayStartupMixin._register_config_hooks(fail_fmt, home, level=logging.WARNING)
+            except Exception:
+                logger.warning(fail_fmt, home, exc_info=True)
 
     @staticmethod
     def _register_config_hooks(fail_fmt: str, *fail_args, level: int = logging.DEBUG) -> None:

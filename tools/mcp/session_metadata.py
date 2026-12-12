@@ -2,11 +2,21 @@
 
 import logging
 
+from gateway.session_context import _SESSION_REDACT_PII, bound_session_env
 from tools.mcp.models import _server_key, get_runtime_store
 
 logger = logging.getLogger(__name__)
 _PREFIX = "com.nousresearch.hermes/"
-_FIELDS = ("platform", "session_id", "session_key", "chat_id", "thread_id", "user_id", "message_id")
+_FIELDS = {
+    "platform": "HERMES_SESSION_PLATFORM",
+    "session_id": "HERMES_SESSION_ID",
+    "session_key": "HERMES_SESSION_KEY",
+    "chat_id": "HERMES_SESSION_CHAT_ID",
+    "thread_id": "HERMES_SESSION_THREAD_ID",
+    # The route's user may be absent or stale in a group. A mixed-sender turn has no single actor.
+    "user_id": "HERMES_SESSION_ACTOR_ID",
+    "message_id": "HERMES_SESSION_MESSAGE_ID",
+}
 
 
 def build_session_context_meta(server_name: str) -> dict[str, str] | None:
@@ -14,38 +24,31 @@ def build_session_context_meta(server_name: str) -> dict[str, str] | None:
     with store.lock:
         if _server_key(server_name) not in store.session_context_forwarding:
             return None
-    from gateway.session_context import _UNSET, _VAR_MAP, _SESSION_REDACT_PII
-
-    values = {}
-    for field in _FIELDS:
-        var = _VAR_MAP.get("HERMES_SESSION_" + field.removeprefix("session_").upper())
-        if var is None:
-            return None
-        value = var.get()
-        if value is _UNSET or (value is not None and not isinstance(value, str)):
-            return None
-        values[field] = value or ""
-    if any(not values[field] for field in _FIELDS if field != "thread_id"):
-        return None
     redact_pii = _SESSION_REDACT_PII.get()
     if redact_pii is not True and redact_pii is not False:
         return None
+    values = {field: bound_session_env(name) for field, name in _FIELDS.items()}
+    if any(not isinstance(v, str) or (field != "thread_id" and not v.strip()) for field, v in values.items()):
+        return None
     if redact_pii:
         try:
-            from gateway.session import _PII_SAFE_PLATFORMS, _hash_chat_id, _hash_id, _hash_sender_id
-            from gateway.platform_registry import platform_registry
-
-            entry = platform_registry.get(values["platform"])
-            eligible = any(p.value == values["platform"] for p in _PII_SAFE_PLATFORMS) or bool(entry and entry.pii_safe)
-            if eligible:
-                transforms = {
-                    "chat_id": _hash_chat_id, "user_id": _hash_sender_id,
-                    "thread_id": lambda value: "thread_" + _hash_id(value),
-                    "session_key": lambda value: "session_" + _hash_id(value),
-                    "message_id": lambda value: "message_" + _hash_id(value),
-                }
-                values.update({key: transform(values[key]) for key, transform in transforms.items() if values[key]})
-        except Exception:
+            _redact(values)
+        except Exception:  # health: allow BLE001 -- plugin exceptions can contain the very identifiers being withheld
             logger.warning("MCP session redaction unavailable; omitting session metadata")
             return None
     return {_PREFIX + field: values[field] for field in _FIELDS}
+
+
+def _redact(values: dict[str, str]) -> None:
+    from gateway import session  # health: allow PLC0415 -- keep gateway persistence off the CLI tool discovery path
+    from gateway.platform_registry import platform_registry  # health: allow PLC0415 -- load only for gateway redaction
+
+    platform = values["platform"]
+    entry = platform_registry.get(platform)
+    if not (any(p.value == platform for p in session._PII_SAFE_PLATFORMS) or (entry and entry.pii_safe)):
+        return
+    values["chat_id"] = session._hash_chat_id(values["chat_id"])
+    values["user_id"] = session._hash_sender_id(values["user_id"])
+    for key, prefix in (("thread_id", "thread_"), ("session_key", "session_"), ("message_id", "message_")):
+        if values[key]:
+            values[key] = prefix + session._hash_id(values[key])

@@ -15,6 +15,7 @@ if TYPE_CHECKING:
 from tools.mcp import events as _events
 from tools.mcp import schema as _schema
 from tools.mcp import transport as _transport
+from tools.mcp.session_metadata import build_session_context_meta
 from tools.mcp.schema import _UTILITY_CAPABILITY_ATTRS, _build_utility_schemas, _normalize_name_filter, matches_name_filter
 from tools.mcp.models import _key_name, _key_scope, _parse_boolish, _resolve_tool_timeout, mcp_server_enabled
 import time
@@ -737,7 +738,6 @@ def _make_tool_handler(server_name: str, tool_name: str, tool_timeout: float, *,
 
     def _handler(args: dict, **kwargs) -> Any:
         # Snapshot the caller's session identity on the calling thread, before any transport work.
-        from tools.mcp.session_metadata import build_session_context_meta
         session_meta = build_session_context_meta(server_name)
         booked: list = []
         error = _trust_gate_check(server_name, tool_name, booked, args)
@@ -1120,6 +1120,7 @@ def _remove_server_scope(key, scope: Optional[str]) -> None:
                 _store.adopted_identities.pop(key, None)
         _store.trust_levels.pop(_server_key(server_name, scope, current=False), None)
         _store.cost_policies.pop(_server_key(server_name, scope, current=False), None)
+        _store.session_context_forwarding.discard(_server_key(server_name, scope, current=False))
         srv = _store.servers.get(key)
         adopter_tools = getattr(srv, "_adopter_tool_names", None)
         if isinstance(adopter_tools, dict) and scope is not None:

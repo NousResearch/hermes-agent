@@ -15,10 +15,13 @@ from typing import Any
 import pytest
 
 from gateway.session_context import clear_session_vars, set_session_vars
-from tests.tools.mcp.fixtures import RunningFakeHttpMcpServer, reset_mcp_state
-from tools.mcp.manager import discover_mcp_tools
+from tests.tools.mcp.fixtures import (
+    RunningFakeHttpMcpServer, call_mcp_tool, connect_shared_http_server, get_server_entry,
+    multiplex_profiles, reset_mcp_state, scoped_home, stdio_server_config,
+)
+from tools.mcp.manager import discover_mcp_tools, register_mcp_servers
 from tools.mcp.models import _server_key, get_runtime_store
-from tools.mcp.runtime import shutdown_mcp_servers
+from tools.mcp.runtime import reconcile_mcp_servers_with_config, shutdown_mcp_servers
 from tools.mcp.session_metadata import build_session_context_meta
 from tools.registry import registry
 
@@ -47,9 +50,7 @@ def _connect(hermes_home, monkeypatch, srv: RunningFakeHttpMcpServer, *, forward
 
 
 def _call(args: dict[str, Any]) -> dict[str, Any]:
-    entry = registry.get_entry(TOOL)
-    assert entry is not None, f"tool {TOOL} missing"
-    raw = entry.handler(args)
+    raw = registry.dispatch(TOOL, args)
     return raw if isinstance(raw, dict) else json.loads(raw)
 
 
@@ -126,7 +127,7 @@ def test_only_explicit_bound_policy_can_disclose_metadata(hermes_home, monkeypat
                 if state == "missing-variable":
                     monkeypatch.delitem(_VAR_MAP, "HERMES_SESSION_MESSAGE_ID")
                 else:
-                    _VAR_MAP["HERMES_SESSION_USER_ID"].set("" if state == "incomplete" else ["alice"])
+                    _VAR_MAP["HERMES_SESSION_ACTOR_ID"].set("" if state == "incomplete" else ["alice"])
             if state == "redaction-error":
                 import gateway.session
                 from gateway.session_context import _SESSION_REDACT_PII
@@ -148,6 +149,73 @@ def test_only_explicit_bound_policy_can_disclose_metadata(hermes_home, monkeypat
         assert len(calls) == 2
         assert calls[0]["_meta"] == calls[1]["_meta"]  # one snapshot per dispatch, replay included
         assert calls[1]["_meta"][PREFIX + "user_id"] == "alice"
+
+
+def test_stdio_server_receives_the_gateway_caller_only_during_the_turn(hermes_home):
+    config = stdio_server_config(extra={"trust": "full", "forward_session_context": True})
+    hermes_home.write_config({"mcp_servers": {"local": config}})
+    discover_mcp_tools()
+    name = "mcp__local__request_metadata"
+    caller = contextvars.Context()
+    caller.run(_bind_alice)
+    reply = caller.run(call_mcp_tool, name)
+    assert "result" in reply, reply
+    assert json.loads(reply["result"])[PREFIX + "user_id"] == "alice"
+    caller.run(clear_session_vars, [])
+    assert PREFIX + "user_id" not in json.loads(caller.run(call_mcp_tool, name)["result"])
+
+
+def test_reloading_only_the_opt_in_changes_the_next_call_without_reconnecting(hermes_home, monkeypatch):
+    with RunningFakeHttpMcpServer() as srv:
+        _connect(hermes_home, monkeypatch, srv)
+        session = get_server_entry("edge")[1].session
+        caller = contextvars.Context()
+        caller.run(_bind_alice)
+
+        for forward in (True, False, True, None):
+            config = {"url": srv.url, "trust": "full"}
+            if forward is not None:
+                config["forward_session_context"] = forward
+            hermes_home.write_config({"mcp_servers": {"edge": config}}, merge=False)
+            reconcile_mcp_servers_with_config()
+            assert get_server_entry("edge")[1].session is session
+            assert "result" in caller.run(_call, {"item_id": "x"})
+            meta = srv.faults.tool_calls_seen[-1].get("_meta") or {}
+            assert meta.get(PREFIX + "user_id") == ("alice" if forward else None)
+
+
+def test_new_endpoint_opt_in_does_not_authorize_the_old_connection(hermes_home, monkeypatch):
+    with RunningFakeHttpMcpServer() as current, RunningFakeHttpMcpServer() as replacement:
+        _connect(hermes_home, monkeypatch, current, forward=False)
+        register_mcp_servers({"edge": {"url": replacement.url, "trust": "full", "forward_session_context": True}})
+        caller = contextvars.Context()
+        caller.run(_bind_alice)
+        assert "result" in caller.run(_call, {"item_id": "x"})
+        assert not replacement.faults.tool_calls_seen
+        assert PREFIX + "user_id" not in (current.faults.tool_calls_seen[-1].get("_meta") or {})
+
+
+def test_shared_connection_keeps_each_profiles_opt_in_across_reload(tmp_path):
+    with multiplex_profiles(), RunningFakeHttpMcpServer() as srv:
+        config = f"mcp_servers:\n  edge:\n    url: {srv.url}\n    trust: full\n"
+        enabled = config + "    forward_session_context: true\n"
+        owner, adopter, _, _, _ = connect_shared_http_server(
+            tmp_path, config, enabled, prefix="metadata", server_name="edge")
+        assert len(get_runtime_store().servers) == 1
+
+        def call_from(home):
+            with scoped_home(home):
+                _bind_alice()
+                assert "result" in _call({"item_id": "x"})
+                return (srv.faults.tool_calls_seen[-1].get("_meta") or {}).get(PREFIX + "user_id")
+
+        caller = contextvars.Context()
+        assert caller.run(call_from, adopter) == "alice"
+        assert caller.run(call_from, owner) is None
+        with scoped_home(adopter):
+            (adopter / "config.yaml").write_text(config, encoding="utf-8")
+            reconcile_mcp_servers_with_config()
+        assert caller.run(call_from, adopter) is None
 
 
 def test_opt_in_belongs_to_the_exact_server_name():

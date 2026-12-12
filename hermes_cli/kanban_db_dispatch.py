@@ -388,6 +388,32 @@ def _kill_fn(signal_fn) -> Optional[Callable[[int, int], None]]:
     return os.kill if hasattr(os, "kill") else None
 
 
+def _signal_worker_process_group(pid: int, sig: int) -> None:
+    """Signal a verified worker's private process group, falling back to its PID.
+
+    POSIX workers are spawned as session leaders, but verify that topology at
+    signal time so a dispatcher or unrelated process group can never be hit.
+    A vanished/zombie leader may make ``killpg`` report ESRCH while a direct
+    PID check still has useful semantics, so always try the PID fallback when
+    group signalling fails.
+    """
+    pid = int(pid)
+    killpg = getattr(os, "killpg", None)
+    getpgid = getattr(os, "getpgid", None)
+    if killpg is not None and getpgid is not None:
+        try:
+            is_group_leader = getpgid(pid) == pid
+        except OSError:
+            is_group_leader = False
+        if is_group_leader:
+            try:
+                killpg(pid, sig)
+                return
+            except OSError:
+                pass
+    os.kill(pid, sig)
+
+
 def _poll_worker_exit(pid: int, started_at: Optional[int] = None) -> bool:
     """Poll ~5 s (10 x 0.5 s) for ``pid`` to die; True once it is gone."""
     for _ in range(10):
@@ -441,10 +467,19 @@ def _terminate_reclaimed_worker(
         info["signal_refused"] = True
         info["terminated"] = not _kb._pid_alive(pid)
         return info
-    if _kb._pid_alive(pid) and _pid_recycled(pid, started_at):
+    pid_alive = _kb._pid_alive(pid)
+    if signal_fn is None and not pid_alive:
+        info["terminated"] = True
+        return info
+    if pid_alive and _pid_recycled(pid, started_at):
         info["terminated"] = True
         info["pid_recycled"] = True
         return info
+
+    # A non-NULL fingerprint has just been verified above. Only that proven
+    # identity authorizes reaching descendants through the worker's PGID.
+    if signal_fn is None and started_at is not None:
+        kill = _signal_worker_process_group
 
     info["termination_attempted"] = True
     try:
@@ -660,7 +695,11 @@ def enforce_max_runtime(conn: sqlite3.Connection, *, signal_fn=None) -> list[str
         # mismatch) is never signalled: the worker is already gone.
         killed = False
         kill = _kill_fn(signal_fn)
-        if kill is not None and not (_kb._pid_alive(pid) and _pid_recycled(pid, started_at)):
+        worker_alive = _kb._pid_alive(pid)
+        pid_recycled = worker_alive and _pid_recycled(pid, started_at)
+        if kill is not None and (signal_fn is not None or worker_alive) and not pid_recycled:
+            if signal_fn is None and started_at is not None:
+                kill = _signal_worker_process_group
             with contextlib.suppress(ProcessLookupError, OSError):
                 kill(pid, signal.SIGTERM)
             # Short polling wait — no time.sleep on the write txn.

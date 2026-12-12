@@ -25,7 +25,7 @@ logger = logging.getLogger("agent.conversation_loop")
 
 
 def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
-    """True when ``messages[idx]`` is this turn's user row (verbatim, or its user-originated view)."""
+    """True when ``messages[idx]`` is this turn's user row (verbatim, merged tail, or its user-originated view)."""
     if not isinstance(idx, int) or not 0 <= idx < len(messages):
         return False
     msg = messages[idx]
@@ -33,8 +33,10 @@ def _anchors_current_turn(messages: Any, idx: Any, user_message: Any) -> bool:
         return False
     if msg.get("content") == user_message:
         return True
-    from session_rules.turns import user_originated_turn_view
+    from session_rules.turns import merged_turn_tail_matches, user_originated_turn_view
 
+    if merged_turn_tail_matches(msg, user_message):
+        return True
     view = user_originated_turn_view(msg)
     return view is not None and view.get("content") == user_message
 

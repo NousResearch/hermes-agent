@@ -1,14 +1,14 @@
 name: hermes-egress-proxy
 repo: https://github.com/Kernien/hermes-egress-proxy
-sha: 2ee85d527d4461741afb3d038c3f724114e44bcf
+sha: b8587dc55539d5c1764ebe07f78946d62b8731bf
 title: "Hermes Egress Proxy"
-description: "Route supported Hermes model traffic (openai-codex, gemini) through profile-scoped HTTP(S)/SOCKS5 proxies with Desktop status, profile management (/hermes-egress-proxy-settings), and an optional Windows IPv4/TCP process-tree helper. Disclosure — sends supported model traffic through the user's configured proxy, probes https://www.cloudflare.com/cdn-cgi/trace through that proxy on status checks, reads optional MODEL_PROXY_CREDENTIALS via agent.secret_scope, and on explicit user action on Windows downloads a checksum-pinned and build-attested helper archive (hermes-redirect.exe + WinDivert) from GitHub Releases and launches it with UAC."
+description: "Route supported Hermes model traffic across all registered chat_completions and codex_responses providers (40+ providers, bypassing local loopback/lmstudio) through profile-scoped HTTP(S)/SOCKS5 proxies with Desktop status, profile management (/hermes-egress-proxy-settings), and an optional Windows IPv4/TCP process-tree helper. Disclosure — sends supported model traffic through the user's configured proxy, probes https://www.cloudflare.com/cdn-cgi/trace through that proxy on status checks, reads optional MODEL_PROXY_CREDENTIALS via agent.secret_scope, and on explicit user action on Windows downloads a checksum-pinned and build-attested helper archive (hermes-redirect.exe + WinDivert) from GitHub Releases and launches it with UAC."
 maintainer: Kernien
 tier: community
 category: models
 requires_hermes: ">=0.23.6"
 docs_url: https://github.com/Kernien/hermes-egress-proxy#readme
-version: "0.1.6"
+version: "0.1.7"
 platforms: []
 capabilities:
   provides_tools: []

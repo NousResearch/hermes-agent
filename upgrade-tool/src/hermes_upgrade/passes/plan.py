@@ -651,6 +651,11 @@ NOTICES = {
         'Browser automation was off under the stored backend setting. That setting was removed. To keep '
         'browsing off, disable the `browser` toolset in `hermes tools`.',
     ),
+    'config-below-supported-floor': (
+        'C58', 'config-migration', '0.20.1', '1.0.2', '(b)',
+        'The `config.yaml` version stamp is older than the supported floor (33). The config was left '
+        'unchanged.',
+    ),
 }
 
 NOTICE_TRIGGERS = {'config-browser-backend-off': 'save-result'}
@@ -2484,6 +2489,7 @@ _RESPONSES_OPEN_0_22_1 = (
     Slot('response-schema', None, '0.22.1'),
     Slot('response-replay-settlement', None, '0.22.1'),
     Slot('response-admission-settlement', None, '0.22.1'),
+    Slot('response-constructor-retention', None, '0.22.1'),
 )
 
 _OWNER_BOOT_0_22_1 = (
@@ -2819,6 +2825,7 @@ _CHECKPOINT_OPEN_0_23_0 = (
 _ROOM_OPEN_0_23_0 = (
     Slot('rooms-reconcile-authority', None, '0.22.7'),
     Slot('rooms-import-pre-isolation', None, '0.23.0'),
+    Slot('rooms-router-claims-schema', None, '0.23.0'),
 )
 
 _ROOM_HANDOFF_0_23_0 = (
@@ -2969,6 +2976,7 @@ _NATIVE_ADOPTION_0_23_1 = (
 _ROOM_OPEN_0_23_1 = (
     Slot('rooms-reconcile-authority', None, '0.23.1'),
     Slot('rooms-import-pre-isolation', None, '0.23.0'),
+    Slot('rooms-router-claims-schema', None, '0.23.0'),
 )
 
 _ROOM_REPLAY_0_23_1 = (

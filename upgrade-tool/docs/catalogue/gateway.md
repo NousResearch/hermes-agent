@@ -266,7 +266,7 @@ Left for Hermes (G08): Keep the old Slack DM key and matching session, without a
 
 ### telegram-topics-v2
 
-Left for Hermes (G22): The current `telegram-open` slot stays no-write until the [EAGER](EAGER.md) follow-up for existing families. For the live operation itself, the target opens/repairs on a real enable/bind (including explicit feature preparation) or, where carried, an active feature read that reaches the missing-column heal below. Mere table presence, config, idle adapter/session-store startup or an old stamp is not that caller. A real handoff can enter the topic path, but its live destination is not reproducible offline. Preserve absence and all bindings not changed by the tagged schema conversion. No notice.
+Left for Hermes (G22): The `telegram-open` pass converts recognized existing families eagerly; no feature activation or seed. For the live operation itself, the target opens/repairs on a real enable/bind (including explicit feature preparation) or, where carried, an active feature read that reaches the missing-column heal below. Mere table presence, config, idle adapter/session-store startup or an old stamp is not that caller. A real handoff can enter the topic path, but its live destination is not reproducible offline. Preserve absence and all bindings not changed by the tagged schema conversion. No notice.
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|
@@ -363,6 +363,11 @@ Fresh branch (FRESH.md §3, Room placement and first touch): Count the first sta
 - Algorithm: (1) FK on, BEGIN IMMEDIATE; copy target `_SCHEMA_DDL` in order. Add missing room authority_gateway_id DEFAULT 'legacy', authority_epoch DEFAULT 1, event_bytes DEFAULT 0; events actor_json compact sorted `{id:'legacy',kind:'system'}`, nullable authority_epoch. **Only first ADD** of event_bytes computes sum BLOB lengths of event_id,kind,actor_json,payload_json per room, empty→0. (2) INSERT OR IGNORE disbanded ids with disbanded_at as retired_at. Missing lineage or wrong remote PK: staged `_migrating` rebuild using explicit named receipt fields, absent home/gateway/epoch get `'legacy','legacy',1` (not COALESCE for present NULL); INSERT OR IGNORE, swap, create cursor/kind indexes, verify readiness. Preserve evidence/report if inputs would cause loss. `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_schema.py:29-126,147-248`. Fixture old disbanded R, non-ASCII event → corresponding byte (not char) total, permanent R; existing zero counter remains zero. Latest marker owed table, earlier markers from delta. Absorbs `0.20.6__0.21.0.stores.md:L51`, `0.22.2__0.22.1.stores.md:L70`, `0.22.6__0.22.7.md:L25`, `0.23.0__0.23.1.stores.md:L83`, `1.0.1__1.0.2.md:L194`–`L198`.
 
 - Absorbs: `0.22.1__0.22.3.stores.md:L101`.
+
+### rooms-router-claims-schema
+
+- Datum / trigger: admitted existing hosted placement / fixed router DDL. Introduced 0.23.0 and carried through 1.0.2. Declare `hosted_room_router_claims(room_id TEXT NOT NULL, discussion_event_id TEXT NOT NULL, owner TEXT NOT NULL, expires_at REAL NOT NULL, PRIMARY KEY(room_id, discussion_event_id))` with the tagged `CREATE TABLE IF NOT EXISTS` SQL; preserve existing table/rows, do not create an absent store or synthesize a claim, owner, release or expired-claim takeover.
+- Witnesses: `v0.23.0:tui_gateway/hosted_room_router_call.py:85–87,105–110`; `v1.0.2:persistence/sqlite/gateway/hosted_rooms.py:863–884`.
 
 ### rooms-import-pre-isolation
 
@@ -715,6 +720,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |gateway-displace-superseded-bot-title|||||||||||||||||||||0.22.6|0.22.6|0.22.6|0.23.1|0.23.1|0.23.1|0.23.1|0.23.1|0.23.6|0.23.6|0.23.6|0.23.6|
 |gateway-create-directory|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|
 |delivery-create-base|0.20.0|0.20.0|0.20.0|0.20.0|0.20.0|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|0.20.6|
+|rooms-router-claims-schema|||||||||||||||||||||||0.23.0|0.23.0|0.23.0|0.23.0|0.23.0|0.23.0|0.23.0|0.23.0|0.23.0|0.23.0|
 
 ## 6. Left to Hermes
 

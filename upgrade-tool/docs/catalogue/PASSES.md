@@ -186,7 +186,7 @@ Datum: fixed auth.json
 ### Pass `pool-open`
 Datum: family auth.json#<provider>; enumerate existing provider pools and proven seed source providers, preserve ownership.
 **root** · json document · FAMILY auth.json#<provider>; enumerate existing provider pools and proven seed source providers, preserve ownership.  
-**Trigger:** credential_pool.load_pool(provider). Original raw owner rows, disk ids and token types; recompute root singleton seed view after cross-profile single-use OAuth consolidation. Do not copy root fallback into a profile. Read config, root/sibling auth files and known file-backed seed sources; stage all changed grant owners together.
+**Trigger:** Class (c): batch admitted owned sources, allocate only under tagged absent-ID branches, use the complete tagged merge/save including migration-clock cooldown decisions when an eligible save is due. No selection, refresh, sign-in or stamp-only save.
 
 **Operations / exact per-variant input, side effects and termination:** [oauth-consolidate-forks](credentials.md#oauth-consolidate-forks), [pool-normalize-auth-type](credentials.md#pool-normalize-auth-type), [pool-strip-borrowed-secrets](credentials.md#pool-strip-borrowed-secrets), [pool-reconcile-seeds](credentials.md#pool-reconcile-seeds), [pool-seed-custom](credentials.md#pool-seed-custom), [pool-prune-borrowed-grants](credentials.md#pool-prune-borrowed-grants), [pool-normalize-priorities](credentials.md#pool-normalize-priorities).
 
@@ -294,7 +294,7 @@ Datum: fixed cron/executions.db
 ### Pass `deliveries-open`
 Datum: fixed cron/deliveries.db
 **each-home** · sqlite connection · cron/deliveries.db  
-**Trigger:** delivery queue open. An idle start does not create this family. From 1.0.0 a modeled scheduler START that actually reaches the nested J15 lookup follows the tagged queue opener, including its creation or mode branch when reached. Outside a modeled START, no request-only creation or chmod. See EAGER for separate existing-store declarations.
+**Trigger:** Class (c): declare/convert each existing admitted queue, including dormant stores, with original schema guards. Class (a): keep actual reached J15 creation/mode from 1.0.0 only under modeled START; do not settle an outcome here.
 
 **Operations / exact per-variant input, side effects and termination:** [deliveries-widen-status](cron.md#deliveries-widen-status), [delivery-tombstones-widen-status](cron.md#delivery-tombstones-widen-status), [deliveries-declared-schema](cron.md#deliveries-declared-schema).
 
@@ -303,7 +303,7 @@ Datum: fixed cron/deliveries.db
 ### Pass `notepad-open`
 Datum: fixed cron/notepad.db
 **each-home** · sqlite connection · cron/notepad.db  
-**Trigger:** cron notepad open; fixed declarations in an admitted existing store (EAGER). No offline request-only creation or mode change.
+**Trigger:** Class (c): fixed declarations on existing admitted notes stores. No absent creation, chmod or CRUD.
 
 **Operations / exact per-variant input, side effects and termination:** [notepad-declared-schema](cron.md#notepad-declared-schema).
 
@@ -321,9 +321,9 @@ Datum: fixed state.db
 ### Pass `responses-open`
 Datum: fixed response_store.db
 **each-home** · sqlite connection · response_store.db  
-**Trigger:** At a proved gateway boot, model only the reached enabled API adapter constructor in its actual home. Its `aiohttp.web` import success is a target-installation machine fact; unknown or unavailable means no START-only response-store effects or API payload sweep; see EAGER and other-stores §3 for the independent whole existing-store data unit. An existing database or a package declaration is not proof of importability. Constructor effects precede bind/publication; payload compaction additionally requires successful publication and the authority gates in state-backfills §3. From 0.22.1 enforce the constructor’s body/settled-identity bounds after tagged settlement; existing admitted stores are covered by the eager unit, without START-only effects.
+**Trigger:** Class (c): complete tagged constructor data unit on each recognized existing response store (other-stores §3), with known effective bounds; no split. Class (a): existing START gates still decide absent creation and chmod. No API read/write, and no expansion of api-compaction eligibility.
 
-**Operations / exact per-variant input, side effects and termination:** [response-schema](other-stores.md#response-schema), [response-replay-settlement](other-stores.md#response-replay-settlement), [response-admission-settlement](other-stores.md#response-admission-settlement).
+**Operations / exact per-variant input, side effects and termination:** [response-schema](other-stores.md#response-schema), [response-replay-settlement](other-stores.md#response-replay-settlement), [response-admission-settlement](other-stores.md#response-admission-settlement), [response-constructor-retention](other-stores.md#response-constructor-retention).
 
 **Anchor witnesses:** `v2026.8.3:gateway/platforms/api_server.py:768` (`ResponseStore`); `v0.22.0:gateway/platforms/api_server.py:695` (`ResponseStore`); `v1.0.2:gateway/platforms/api_server_response_store.py:33` (`ResponseStore`).
 
@@ -339,7 +339,7 @@ Datum: fixed runs_idempotency.db
 ### Pass `verification-open`
 Datum: fixed verification_evidence.db
 **each-home** · sqlite connection · verification_evidence.db  
-**Trigger:** current variant stays no-write this round; see EAGER for existing partial-ledger declarations. Permitted live evidence/status use does not authorize absent seed or repeated opener effects. Generic updater snapshot copy of an existing ledger is a separate, unassigned operation (WRITERS §2).
+**Trigger:** Class (c): declare missing stock objects and the absent version-1 marker in recognized partial existing ledgers only. Keep complete/absent stores byte-identical; no observations, chmod or same-value REPLACE.
 
 **Operations / exact per-variant input, side effects and termination:** [verification-schema](other-stores.md#verification-schema).
 
@@ -393,7 +393,7 @@ Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 ### Pass `metrics-latch`
 Datum: fixed telemetry/shared_metrics/metrics.sqlite3
 **each-home** · sqlite connection · telemetry/shared_metrics/metrics.sqlite3  
-**Trigger:** telemetry activity day latch. 
+**Trigger:** Class (c): carry recognized stored unsuffixed bases and their dependent UTC cutoff together; do not produce today’s observation or prune unrelated bases.
 
 **Operations / exact per-variant input, side effects and termination:** [metrics-daily-latch-keys](other-stores.md#metrics-daily-latch-keys).
 
@@ -465,7 +465,7 @@ Datum: fixed state.db
 ### Pass `telegram-open`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** current variant stays no-write this round; see EAGER for existing-topic conversion. Actual enable/bind and absent family creation remain class (b).
+**Trigger:** Class (c): on each recognized existing topic family reproduce the tagged schema conversion (including the old direct-read era). Actual enable/bind and absent family creation remain class (b). Preserve tagged already-profiled short circuits.
 
 **Operations / exact per-variant input, side effects and termination:** [telegram-topics-v2](gateway.md#telegram-topics-v2), [telegram-topics-v3](gateway.md#telegram-topics-v3).
 
@@ -484,9 +484,9 @@ Datum: fixed state.db
 ### Pass `room-open`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** room repository open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. Include only modeled START opens in FRESH.md §§2–3, even on an empty admitted home, when that start is itself a creator. No request-only DB creation. Router claim/release stays live; see EAGER for separate fixed DDL in an already admitted hosted store. See FRESH.md §3.
+**Trigger:** Run the tagged authority/schema and standalone import under their existing placement guards. Separately declare fixed router claims DDL where scheduled on each admitted existing hosted store; no routing claim/release, no feature-only file creation.
 
-**Operations / exact per-variant input, side effects and termination:** [rooms-reconcile-authority](gateway.md#rooms-reconcile-authority), [rooms-import-pre-isolation](gateway.md#rooms-import-pre-isolation).
+**Operations / exact per-variant input, side effects and termination:** [rooms-reconcile-authority](gateway.md#rooms-reconcile-authority), [rooms-import-pre-isolation](gateway.md#rooms-import-pre-isolation), [rooms-router-claims-schema](gateway.md#rooms-router-claims-schema).
 
 **Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0:gateway/hosted_rooms.py:373` (`_initialize_schema`); `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_schema.py:256` (`_initialize_store`).
 
@@ -502,7 +502,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-driver`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** driver verb. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+**Trigger:** Class (c): fixed driver DDL and tagged task CHECK rebuild on admitted existing hosted stores; no worker lease or request-only DB creation.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-driver-schema](gateway.md#rooms-driver-schema).
 
@@ -511,7 +511,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-replica`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** replica access. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+**Trigger:** Class (c): fixed replica DDL on admitted existing hosted stores; do not fetch, step or commit replica work.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-replica-schema](gateway.md#rooms-replica-schema).
 
@@ -520,7 +520,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-policy`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** policy service open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event. First creation is allowed only at a modeled START that actually creates the store (FRESH.md §§2–3); no request-only creation.
+**Trigger:** Class (c): fixed declarations on admitted existing hosted stores. Keep capacity changes under their separately proved inputs; no guessed caller budget or request-only creation.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-policy-schema](gateway.md#rooms-policy-schema).
 
@@ -529,7 +529,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-replay`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** eligible policy synchronization. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+**Trigger:** Class (c): replay all eligible local projections against complete stored events with proved placement and policy bound; no new remote page, acknowledgement, command, or lease.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-policy-replay](gateway.md#rooms-policy-replay).
 
@@ -538,7 +538,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-attachments`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** attachment feature open. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+**Trigger:** Class (c): on existing admitted families do tagged column/add-only fill/index sequence, no upload, blob/TTL grant action or new physical store.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-attachment-schema](gateway.md#rooms-attachment-schema).
 
@@ -547,7 +547,7 @@ Datum: family used or startup-opened hosted placements (child gates independent)
 ### Pass `room-work`
 Datum: family used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
 **root** · sqlite connection · FAMILY used or startup-opened hosted placements (child gates independent): root state.db (early), root shared-state.db once, and each eligible canonical home state.db. Key <home-relative-db>#<room-id> for per-room work; file path for DDL.
-**Trigger:** work capture/consumption. Root coordinator enumerates each eligible physical placement once. Only the root standalone opener consumes pre-isolation import; never import into a named home. Imports read source canonical rows, destination schema and receipts; handoff writes both root databases and reads existing install identity. Replay advances only eligible rooms through their proven persisted cursor; no synthetic remote event.
+**Trigger:** Class (c): on existing admitted families do tagged source/pending/authority variants; no capture, send or claim. 1.0.1+ do not migrate pending.
 
 **Operations / exact per-variant input, side effects and termination:** [rooms-work-source-schema](gateway.md#rooms-work-source-schema), [rooms-work-pending-schema](gateway.md#rooms-work-pending-schema), [rooms-work-authority-v3](gateway.md#rooms-work-authority-v3).
 
@@ -601,7 +601,7 @@ Datum: fixed cron/jobs.json
 ### Pass `jobs-redact`
 Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
-**Trigger:** tagged run-outcome save identifies the all-jobs retained-field conversion. Apply to eligible stored rows and save with the tagged clock only if scrubbed content changes; no outcome replay.
+**Trigger:** Class (c): scrub stored retained fields in target order under J13; on changed content save the whole existing jobs document with fresh tagged updated_at. No actual run outcome.
 
 **Operations / exact per-variant input, side effects and termination:** [jobs-scrub-retained-errors](cron.md#jobs-scrub-retained-errors).
 
@@ -664,7 +664,7 @@ Datum: fixed state.db
 ### Pass `display-read`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** tagged writable paged history repair. Current variant stays no-write until the EAGER follow-up.
+**Trigger:** Class (c): enumerate every eligible incomplete stored display session and apply the target’s writable history repair. Do not select or reopen a session. Preserve S09/S10/S22.
 
 **Operations / exact per-variant input, side effects and termination:** [messages-display-slots](state-backfills.md#messages-display-slots).
 
@@ -984,7 +984,7 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 
 ```sequence pass=responses-open
 0.20.1..0.22.2: response-schema
-0.22.1..1.0.2: response-schema response-replay-settlement response-admission-settlement
+0.22.1..1.0.2: response-schema response-replay-settlement response-admission-settlement response-constructor-retention
 ```
 
 ```sequence pass=idempotency-open
@@ -1066,7 +1066,8 @@ Read each line left to right with TO’s guards. Phases of one ID use the same m
 
 ```sequence pass=room-open
 0.21.0..0.21.3: rooms-reconcile-authority
-0.21.4..1.0.2: rooms-reconcile-authority rooms-import-pre-isolation
+0.21.4..0.22.7: rooms-reconcile-authority rooms-import-pre-isolation
+0.23.0..1.0.2: rooms-reconcile-authority rooms-import-pre-isolation rooms-router-claims-schema
 ```
 
 ```sequence pass=room-handoff
@@ -1338,6 +1339,7 @@ Kind (a) also occurs on an ordinary update. Kind (b) describes a difference from
 | `kanban-tui-reclaim-narrowed` | K13 | `tui-reclaim` | 0.23.6..1.0.2 | An available in-installation board selected by the ordinary explicit-slug poll has a case-insensitive tui subscription with an exact chat ID in the old-but-not-new delegate-descendant set of the same positively evidenced stored seed. Require the actual created_source column, tagged preferred chains and a stored delegate marker or marked physical-child relationship. Before any board copy or open, every present SQLite family member must be a regular in-scope file with no leaf symlink | Some Kanban notifications may remain tied to an older TUI session. This release no longer reclaims those subscriptions when you resume the former chat. The upgrade left the subscriptions and their cursors unchanged. | (b) | predicate |
 | `cron-retired-local-fallback` | J21 | `mail-drain` | 0.22.1..1.0.2 | Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no matching local canonical admission or definitive refusal receipt under cron §3 J21 | An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available. | (a) | predicate |
 | `config-browser-backend-off` | C57 | `config-migration` | 0.22.6..1.0.2 | Successful browser conversion save produced the tagged removed backend-off result (boolean false or trimmed case-insensitive off); no result on an unresolved or unsaved branch | Browser automation was off under the stored backend setting. That setting was removed. To keep browsing off, disable the `browser` toolset in `hermes tools`. | (a) | save-result |
+| `config-below-supported-floor` | C58 | `config-migration` | 0.20.1..1.0.2 | A forced run admits a home, but its raw `config.yaml` has an explicit supported stamp syntax with an integer value below 33; withhold the entire ladder including stamp-independent steps and stamp advance | The `config.yaml` version stamp is older than the supported floor (33). The config was left unchanged. | (b) | predicate |
 
 Input errors are not notices. Consult the owning §3 damaged-input rules and §6 before changing any gate. A successful tagged repair holds nothing back.
 

@@ -123,6 +123,11 @@ Left for Hermes (O02): Keep queued identity, admission and tombstone evidence. R
 
 **Order, 0.22.1+ (one unit).** (1) Run `response-schema`. (2) `_mark_settled('1', ())` takes **one** `machine.now()` value for that update of all previously unsettled matching replay keys, including a NULL replay response ID where the tag extracts NULL. (3) Run canonical `response-admission-settlement` with no `at`: acceptance fallback **is key `created_at`**, not a timestamp read from the admission row. A missing/unreadable authority gives no terminal proof under the tagged catch, not invented terminal rows or a partial successful batch. (4) Count **all** `responses`; if over bound select exact excess by `ORDER BY accessed_at ASC` (no additional tie breaker), delete pointing `conversations` first, then selected bodies. (5) Rebuild the remaining unsettled admission map and repeat canonical settlement with **one further** `machine.now()` sample taken by the eviction call. Do not collapse the two tagged clock call sites or reuse past launch time. (6) Count non-NULL `settled_at` keys only, select excess by `settled_at,rowid`, delete selected keys' output-order/admission mappings and matching replay bodies, then keys; only on this excess branch remove orphan output-order/admission rows. Do not add a conversation cleanup to identity eviction. (7) Commit. On unchanged content there is no replacement merely for housekeeping or stamps. Unsettled keys are never selected by the identity bound. `get(id)` touches LRU then may drop that selected corrupt body, and `put`, public `delete`, model labeling, and new identity/admission work are live-use branches, not part of this unit.
 
+### response-constructor-retention
+
+- Datum / trigger: R / constructor after `response-admission-settlement`, introduced 0.22.1 and carried through 1.0.2. Same transaction/group as replay and canonical settlement, no separate publication. Resolve known bounds before any data-unit work. Execute steps 4–7 in [Response constructor unit](#response-constructor-unit), including the second canonical read after body eviction and the conditional orphan cleanup. Do not perform public reads or change modes here.
+- Witnesses: `v0.22.1:gateway/platforms/api_server_response_store.py:179–212`; `v0.23.3` same path `:198–231`; `v1.0.2` `:201–234`.
+
 ### runs-idempotency-schema
 
 Fresh branch (FRESH.md §3, Other store opens): Proved enabled API construction under the same dependency/launch gate as responses can reach the durable store factory **before bind** (`v2026.8.31:gateway/platforms/api_server.py:1559–1561`; `v0.22.2` same path `:1225`, `api_server_runs.py:211–214`; `v1.0.2:gateway/platforms/api_server.py:1085`, `api_server_runs.py:298–301`). No successful publication is required for this constructor. `v1.0.2:tui_gateway/methods_groups.py:170–177` is a distinct live group RPC, never a seed. Existing admitted ledger: class (c) fixed DDL only; no request, write policy, or identity selection.
@@ -143,7 +148,7 @@ Damaged input (O18): the release handles duplicate run IDs by failing the unique
 
 ### verification-schema
 
-Left for Hermes (O04): Preserve absent stores and keep observations live. The current no-write variant also preserves existing ledgers; [EAGER](EAGER.md) specifies the follow-up for a recognized partial ledger. Disabled verification or denied hosted artifacts may skip opening it, and real permitted use initializes schema and reads prior events.
+Left for Hermes (O04): Preserve absent stores and keep observations live. On a recognized partial existing ledger apply fixed missing declarations only; preserve complete ledgers byte-for-byte. Disabled verification or denied hosted artifacts may skip opening it, and real permitted use initializes schema and reads prior events.
 
 Fresh branch (FRESH.md §3, Other store opens): On a permitted first ledger open create parents under target permissions and seed meta schema_version 1. Apply the ledger and hosted artifact gates; do not run verification or activate plugins.
 - Datum / trigger: V / class (b), actual permitted verification use; no offline write or ledger open, even on recognized existing data. The generic pre-update snapshot can separately open an existing ledger read-only without executing these declarations (WRITERS §2). No notice.
@@ -297,6 +302,7 @@ Cross-area prerequisites (base = target state declarations before their deferred
 |metrics-schema|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.20.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|0.21.1|
 |metrics-exported-body-compaction|||||||||||||0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|0.21.6|
 |metrics-daily-latch-keys||||||||||||||||||||||||||||||1.0.0|1.0.0|1.0.0|
+|response-constructor-retention|||||||||||||||||0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|0.22.1|
 
 ## 6. Left to Hermes
 

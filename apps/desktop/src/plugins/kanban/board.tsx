@@ -85,6 +85,7 @@ import {
 import { BoardSwitcher } from './board-switcher'
 import { TaskDrawer } from './drawer'
 import { EMPTY_OVERRIDE, ModelOverrideField, overrideCreateFields, type TaskModelOverride } from './model-override'
+import { readOpenCardRequest, stripOpenCardRequest } from './open-card-route'
 import { OrchestrationPanel } from './orchestration'
 import { columnMeta, type KanbanBoard, type KanbanTask, type TaskEstimate } from './types'
 import {
@@ -1136,6 +1137,35 @@ export function KanbanBoardPage() {
     setAddStatus(requestedLane)
     $newTaskLane.set(null)
   }, [requestedLane])
+
+  // `#/kanban?board=<slug>&task=<id>` (open-card-route.ts) opens that card,
+  // on arrival or while the page is already mounted: switch to its board,
+  // open the drawer, then drop the params so a reload can't reopen it.
+  useEffect(() => {
+    const take = () => {
+      const request = readOpenCardRequest(window.location.hash)
+
+      if (!request) {
+        return
+      }
+
+      if (request.board && request.board !== $boardSlug.get()) {
+        $boardSlug.set(request.board)
+      }
+
+      setOpenId(request.task)
+      window.history.replaceState(
+        window.history.state,
+        '',
+        `${window.location.pathname}${window.location.search}${stripOpenCardRequest(window.location.hash)}`
+      )
+    }
+
+    take()
+    window.addEventListener('hashchange', take)
+
+    return () => window.removeEventListener('hashchange', take)
+  }, [])
 
   const toggleSelect = (id: string) => {
     setSelected(prev => {

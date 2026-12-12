@@ -1188,7 +1188,7 @@ class TestGatewaySessionDbRecovery:
         store._lock = threading.RLock()
         store._entries = {"route": SimpleNamespace(session_id="parent")}
         store._loaded = True
-        store._save = lambda: None
+        store._routing_data_locked, store._persist_routing_data = dict, lambda data, generation: True
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
@@ -1226,7 +1226,7 @@ class TestGatewaySessionDbRecovery:
         store._lock = threading.RLock()
         store._entries = {"route": SimpleNamespace(session_id="root")}
         store._loaded = True
-        store._save = lambda: None
+        store._routing_data_locked, store._persist_routing_data = dict, lambda data, generation: True
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
@@ -1260,7 +1260,7 @@ class TestGatewaySessionDbRecovery:
         store._lock = threading.RLock()
         store._entries = {"route": SimpleNamespace(session_id="root")}
         store._loaded = True
-        store._save = lambda: None
+        store._routing_data_locked, store._persist_routing_data = dict, lambda data, generation: True
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {}
         store._transcript_append_failures = {}
@@ -1293,7 +1293,7 @@ class TestGatewaySessionDbRecovery:
         store._lock = threading.RLock()
         store._entries = {"route": SimpleNamespace(session_id="parent")}
         store._loaded = True
-        store._save = lambda: None
+        store._routing_data_locked, store._persist_routing_data = dict, lambda data, generation: True
         store._transcript_retry_lock = threading.Lock()
         store._dirty_transcripts = {
             "parent": [

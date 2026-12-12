@@ -77,20 +77,23 @@ def _describe(name: str, args: dict) -> tuple[str, str]:
 
 
 class _Refused(Exception):
-    def __init__(self, result: str) -> None:
-        self.result = result
+    def __init__(self, message: str) -> None:
+        self.message = message
+        self.result = _failure(message)
 
 
 def _failure(message: str) -> str:
     return json.dumps({"success": False, "error": message}, ensure_ascii=False)
 
 
-def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted) -> tuple[str, bool]:
-    """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise."""
+def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrupted,
+               described: tuple[str, str] | None = None) -> tuple[str, bool]:
+    """``(grant, once)`` for this call; raises :class:`_Refused` with the tool result otherwise.
+    *described* is the card's ``(summary, detail)`` when the call is not a registry tool's (a file transfer)."""
     grant = route.grants.session_grant()
     if grant:
         return grant, False
-    summary, detail = _describe(name, args)
+    summary, detail = described or _describe(name, args)
     params = {"device_id": route.descriptor.get("device_id"), "tool": name, "summary": summary, "detail": detail}
     if tool_call_id:
         params["tool_call_id"] = str(tool_call_id)[:200]
@@ -98,16 +101,16 @@ def _authorize(route, name: str, args: dict, tool_call_id, cancelled=is_interrup
         answer = route.request("device.authorize", params, timeout=_AUTHORIZE_TIMEOUT_S, cancelled=cancelled)
     except DeviceRequestError as exc:
         if exc.code == 0 and not route.connected():
-            raise _Refused(_failure(NOT_CONNECTED_ERROR)) from exc
-        raise _Refused(_failure(f"The user's computer did not allow this action ({exc.message}).")) from exc
+            raise _Refused(NOT_CONNECTED_ERROR) from exc
+        raise _Refused(f"The user's computer did not allow this action ({exc.message}).") from exc
     grant = answer.get("grant") if isinstance(answer, dict) else None
     if not grant or answer.get("denied"):
         reason = (answer or {}).get("reason") if isinstance(answer, dict) else None
         why = (" because \"Execution on this computer\" is turned off for you in the Hermes Desktop app" if reason == "off"
                else f" ({reason})" if reason else "")
-        raise _Refused(_failure(
+        raise _Refused(
             f"The user declined to let you {summary[:1].lower()}{summary[1:]} on their computer{why}. "
-            "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\"."))
+            "Do not retry the same action there unless the user asks; ask them, or use device=\"agent\".")
     if answer.get("scope") == "session":
         route.grants.keep_session(grant, answer.get("expires_in_s"))
         return grant, False

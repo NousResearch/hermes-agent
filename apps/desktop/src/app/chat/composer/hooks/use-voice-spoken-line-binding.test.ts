@@ -40,7 +40,7 @@ describe('useVoiceSpokenLineBinding', () => {
     expect(Object.keys(stored())).toEqual(['fresh::s1'])
   })
 
-  it('drops a draft line when the user opens another chat instead', () => {
+  it('drops a draft line when the user opens another chat instead', async () => {
     const $chat = atom<null | string>(null)
     const { result } = renderHook(() => useVoiceSpokenLineBinding($chat))
 
@@ -48,8 +48,27 @@ describe('useVoiceSpokenLineBinding', () => {
     act(() => chatOpened($chat, 'older', 's0'))
     act(() => $chat.set(null))
     // A fresh draft again, and the user sends from it by voice: the old line stays dropped.
-    return act(async () => {
+    await act(async () => {
       await result.current.submitFromVoice(() => chatOpened($chat, 'next', 's2'))
-    }).then(() => expect(stored()).toEqual({}))
+    })
+
+    expect(stored()).toEqual({})
+  })
+
+  it("a call that ended in an empty draft leaves nothing for the next call's chat", async () => {
+    const $chat = atom<null | string>(null)
+    const { result } = renderHook(() => useVoiceSpokenLineBinding($chat))
+
+    // Small talk only, then hang up; "New chat" on an empty draft changes nothing.
+    result.current.beginSpokenLine()('Hey, what can I do for you?')
+    result.current.endSpokenLines()
+
+    // The next call's first request creates the chat.
+    result.current.beginSpokenLine()("Sure, I'll check the forecast.")
+    await act(() => result.current.submitFromVoice(() => chatOpened($chat, 'second-call', 's1')))
+
+    expect(stored()['second-call::s1'].lines.map((line: { text: string }) => line.text)).toEqual([
+      "Sure, I'll check the forecast."
+    ])
   })
 })

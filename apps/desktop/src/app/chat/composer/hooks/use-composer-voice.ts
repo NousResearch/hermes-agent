@@ -65,7 +65,6 @@ interface UseComposerVoiceArgs {
   disabled: boolean
   focusInput: () => void
   insertText: (text: string) => void
-  maxRecordingSeconds: number
   /** Interrupt the in-flight agent turn (Stop-button seam) — fired when the
    *  user speaks over the model while it is still generating. */
   onInterrupt?: () => Promise<void> | void
@@ -100,7 +99,6 @@ export function useComposerVoice({
   disabled,
   focusInput,
   insertText,
-  maxRecordingSeconds,
   onInterrupt,
   onSteer,
   onSteerHidden,
@@ -117,7 +115,9 @@ export function useComposerVoice({
   const { $messages } = useComposerScope()
   // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
   // become a message, a submit or model input.
-  const { beginSpokenLine, submitFromVoice } = useVoiceSpokenLineBinding(useSessionView().$transcriptStoredId)
+  const { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice } = useVoiceSpokenLineBinding(
+    useSessionView().$transcriptStoredId
+  )
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -171,7 +171,6 @@ export function useComposerVoice({
     voiceStatus
   } = useVoiceRecorder({
     focusInput,
-    maxRecordingSeconds,
     onTranscript: insertText,
     onTranscriptAndSend,
     onTranscribeAudio
@@ -376,7 +375,7 @@ export function useComposerVoice({
     onInterrupt,
     // Words said while the turn runs join it as the user's own words, marked spoken: the backend frames
     // them for the model (it answers them briefly and keeps working).
-    onAside: onSteerHidden ? text => onSteerHidden(text, spokenAside('chained')) : undefined,
+    onAside: onSteerHidden ? text => sendSpokenAside(() => onSteerHidden(text, spokenAside('chained'))) : undefined,
     voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off
@@ -495,7 +494,9 @@ export function useComposerVoice({
     mode: activeLiveMode ?? 'gpt-live',
     // The user's own words, marked said to a live voice: the backend frames them for the model
     // (voice_turn_route.VOICE_LIVE_ASIDE_NOTE: the voice already replied).
-    onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
+    onAside: onSteerHidden
+      ? text => sendSpokenAside(() => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')))
+      : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
     onReconnect: callAgain,
@@ -515,9 +516,12 @@ export function useComposerVoice({
 
   useEffect(() => {
     if (!voiceConversationActive) {
+      // After the conversation hooks filed what the call was saying (their effects run first).
+      endSpokenLines()
       // Prefetch so the first press picks the right engine without a round trip.
       void refreshVoiceLiveStatus().catch(() => undefined)
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs on the call's on/off edge only
   }, [voiceConversationActive])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- ownership token used only by unmount cleanup

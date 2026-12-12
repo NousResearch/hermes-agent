@@ -3585,7 +3585,7 @@ export const en: Translations = {
     voiceEngineLiveNeedsKey: 'GPT-Live: sign in or add an OpenAI API key',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: add a Gemini API key',
-    voiceEngineNotInNous: 'Live voices run on your own OpenAI, xAI or Google account, not on your Nous subscription. Speech-to-text + Hermes voice works with Nous.',
+    voiceEngineNotInNous: 'Live voices run on your own OpenAI, xAI, Google or ElevenLabs account, not on your Nous subscription. Speech-to-text + Hermes voice works with Nous.',
     voiceAccessDescription: 'Live voices run on your subscription sign-in or your own API key. With both, the subscription goes first and the API key takes over when the plan\'s voice allowance runs out.',
     voiceAccessUse: engine => `${engine} runs on`,
     voiceAccessAuto: 'Subscription first, then API key',
@@ -3593,7 +3593,8 @@ export const en: Translations = {
     voiceAccessApiKeyOnly: vendor => `${vendor} API key only`,
     voiceAccessSignedIn: account => `${account} sign-in: connected`,
     voiceAccessNotSignedIn: account => `${account} sign-in: not connected`,
-    voiceAccessNoSubscription: 'No subscription covers Gemini Live: it needs a Gemini API key.',
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `${engine} has no sign-in option: it runs on your ${vendor} API key.`,
     voiceAccessKeyAdded: vendor => `${vendor} API key: added`,
     voiceAccessKeyMissing: vendor => `${vendor} API key: not added`,
     voiceAccessAddKey: 'Add API key',

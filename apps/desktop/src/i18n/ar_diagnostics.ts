@@ -115,7 +115,15 @@ export const arDiagnostics = {
       transcriptionFailed: 'فشل التفريغ النصي',
       transcriptionUnavailable: 'التفريغ النصي غير متاح.',
       tryRecordingAgain: 'حاول التسجيل مرة أخرى.',
-      unavailable: 'الصوت غير متاح'
+      unavailable: 'الصوت غير متاح',
+      liveEnded: 'انتهت جلسة الصوت المباشر',
+      liveEndedConnectionLost: 'فقدت جلسة الصوت المباشر اتصالها.',
+      liveEndedClosed: 'أغلقت الخدمة جلسة الصوت المباشر.',
+      liveEndedSessionLimit: 'بلغت المكالمة الصوتية المباشرة حد الخدمة البالغ 10 دقائق.',
+      liveCallAgain: 'اتصل مجددًا',
+      liveError: 'الصوت المباشر',
+      liveDelegationFailed: 'تعذّر تسليم الطلب إلى Hermes',
+      liveUnavailable: reason => `المحادثة الصوتية المباشرة غير متاحة: ${reason}. يُستخدم تحويل الكلام إلى نص بدلًا منها.`
     },
     native: {
       approvalTitle: 'مطلوب موافقة',

@@ -45,7 +45,11 @@ const { hostMock } = vi.hoisted(() => ({
     profileRoutes: undefined as unknown,
     request: vi.fn(),
     requestProfile: vi.fn(),
-    state: { connectionId: { get: vi.fn(() => 'local') }, profile: { get: vi.fn(() => 'default') } }
+    state: {
+      connectionId: { get: vi.fn(() => 'local') },
+      gatewayProfile: { get: vi.fn(() => 'default') },
+      profile: { get: vi.fn(() => 'default') }
+    }
   }
 }))
 
@@ -120,6 +124,7 @@ const identities = (rows: RowFixture[]) => rows.map(row => `${row.connectionId}:
 beforeEach(() => {
   vi.clearAllMocks()
   hostMock.state.profile.get.mockReturnValue('default')
+  hostMock.state.gatewayProfile.get.mockReturnValue('default')
   $lastRoster.set([])
 })
 
@@ -761,7 +766,7 @@ describe('progressive active-source roster', () => {
     async profile => {
       let finishUnion!: (value: Union) => void
       hostMock.state.connectionId.get.mockReturnValue('local')
-      hostMock.state.profile.get.mockReturnValue(profile)
+      hostMock.state.gatewayProfile.get.mockReturnValue(profile)
       hostMock.profileRoutes = vi.fn(async () => [
         { connectionId: 'local', mode: 'local', profile, targetProfile: 'default' }
       ])

@@ -1706,6 +1706,14 @@ export function useVoiceConversation({
         return
       }
 
+      // The user is still talking (a barge capture is open): the reply waits for their words.
+      // Started under them, its playback makes echo cancellation mute the rest of the sentence,
+      // so the capture hears a pause and ends on a fragment ("Actually, swap"). The capture's
+      // end moves the status, which runs this effect again.
+      if (response && bargeCapturePendingRef.current) {
+        return
+      }
+
       if (response) {
         openLiveSpeech(response.id)
 

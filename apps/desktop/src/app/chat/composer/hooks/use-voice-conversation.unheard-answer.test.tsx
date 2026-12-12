@@ -263,4 +263,54 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     await waitFor(() => expect(mocks.heard).toContain(STATUS_REPLY), { timeout: 4_000 })
     expect(submitted).toHaveLength(1)
   })
+
+  it.each([
+    ['its follow-up turn shows: only that reply is spoken', true],
+    ['no follow-up turn shows: the answer is spoken after all', false]
+  ])(
+    'an aside reaching the turn after its answer was written: %s',
+    async (_, followUp) => {
+      const onAside = vi.fn(async () => true)
+      const { chat, heard, setBusy, submitted } = await researchTurn(onAside)
+
+      heard.push('Actually, swap Paris for Rome.')
+      await act(async () => {
+        mocks.barge[0].onSpeech(false)
+      })
+      // The answer is written while the user is still talking; the turn has not ended yet.
+      await act(async () => {
+        chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
+      })
+      await act(async () => {
+        mocks.barge[0].onUtterance(new Blob(['a']))
+      })
+      await waitFor(() => expect(onAside).toHaveBeenCalledWith('Actually, swap Paris for Rome.'))
+      await act(async () => {
+        setBusy(false)
+      })
+
+      // The follow-up's row reaches the chat a beat after the turn ended.
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 1_500))
+      })
+
+      if (followUp) {
+        // The gateway runs the aside as a follow-up turn, which answers again.
+        await act(async () => {
+          setBusy(true)
+          chat.replies.push({ id: 'assistant-stream-2', pending: false, text: ROME_REPLY })
+        })
+        await act(async () => {
+          setBusy(false)
+        })
+        await waitFor(() => expect(mocks.heard).toContain(ROME_REPLY), { timeout: 4_000 })
+        expect(mocks.heard).not.toContain(ANSWER)
+      } else {
+        await waitFor(() => expect(mocks.heard).toContain(ANSWER), { timeout: 8_000 })
+      }
+
+      expect(submitted).toHaveLength(1)
+    },
+    15_000
+  )
 })

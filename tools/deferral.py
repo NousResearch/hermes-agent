@@ -342,6 +342,7 @@ def not_deferrable_error(name: str, session_tool_names: Optional[Iterable[str]] 
 # maps to one gateway request. Describe has no such remote limit.
 _MAX_QUERIES_PER_CALL = 7
 _MAX_DESCRIBE_NAMES_PER_CALL = 10
+_MAX_SEARCH_LIMIT = 50
 
 
 @dataclass(frozen=True)
@@ -368,7 +369,7 @@ class ToolSearchConfig:
         values fall back to safe defaults — a config typo must not break the agent."""
         if not isinstance(raw, dict):  # legacy bool / None
             raw = {"enabled": "off" if raw is False else "auto"}
-        max_search_limit = _clamped_int(raw.get("max_search_limit"), 25, 1, 50)
+        max_search_limit = _clamped_int(raw.get("max_search_limit"), 25, 1, _MAX_SEARCH_LIMIT)
         defer_raw = raw.get("defer")
         if defer_raw is not None and not isinstance(defer_raw, (list, tuple, set)):
             # Loud, then the curated default: a scalar here means the user tried to shrink the
@@ -579,10 +580,14 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
                 "queries": {
                     "type": "array",
                     "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": _MAX_QUERIES_PER_CALL,
                     "description": "One query per capability: service + action + object keywords (e.g. ['gmail send email', 'github create issue']), never a question; every word must match tool text. Searched in parallel.",
                 },
                 "limit": {
                     "type": "integer",
+                    "minimum": 1,
+                    "maximum": _MAX_SEARCH_LIMIT,
                     "description": "Max matches per query (default 5).",
                 },
             },
@@ -597,6 +602,8 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
                 "names": {
                     "type": "array",
                     "items": {"type": "string"},
+                    "minItems": 1,
+                    "maxItems": _MAX_DESCRIBE_NAMES_PER_CALL,
                     "description": "Exact tool names (as returned by tool_search). A single string is accepted and treated as one name.",
                 },
             },
@@ -610,6 +617,7 @@ def bridge_tool_schemas(deferred_count: int, listing: Optional[str] = None,
             {
                 "calls": {
                     "type": "array",
+                    "minItems": 1,
                     "items": {
                         "type": "object",
                         "properties": {

@@ -15,7 +15,6 @@ import threading
 import time
 
 from agent.i18n import t
-from agent.memory_provider import spawn_context_thread
 from hermes_constants import is_termux as _is_termux_environment
 from typing import Any, Optional
 
@@ -532,7 +531,7 @@ class CLIVoiceMixin:
         if _rt_ready:
             with self._voice_lock:  # ty: ignore[missing-attribute]
                 self._voice_continuous = True
-            spawn_context_thread(self._voice_realtime_start_or_fallback, name="voice-rt-start").start()  # ty: ignore[missing-attribute]
+            self._voice_realtime_schedule_start("voice-rt-start")  # ty: ignore[missing-attribute]
             _enabled = t('cli.voice.enabled', tts_status=tts_status) + t('cli.voice.realtime.enabled_suffix')
             _cprint(f"\n{_ACCENT}{_enabled}{_RST}")
             _cprint(f"  {_DIM}{t('cli.voice.realtime.auto_listen_hint')}{_RST}")

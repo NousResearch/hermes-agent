@@ -146,12 +146,22 @@ async def _hand_over_turn_marker(authority, admission_id, event):
     if adopter is not None:
         _move_marker(event, adopter)
         adopter._hermes_run_generation = getattr(event, '_hermes_run_generation', None)
+        _hand_back_delivery_choice(event, adopter)
         return
     if admission_id in authority.pending_deliveries:
         # Released by ``deliver_settled``, also when settlement failed and dropped the delivery.
         _held_markers(authority)[admission_id] = event
         return
     await _release_turn_marker(authority, event)
+
+
+def _hand_back_delivery_choice(event, adopter):
+    """The turn decided how its reply goes out on the restored copy it ran (a Grok Voice hand-off
+    the voice model already spoke: ``run_turn_persistence``); the waiting adapter sends from its
+    own event, so that choice moves to it, or the answer posts to the text channel as well."""
+    if event.voice_reply_consumed:
+        adopter.voice_reply_consumed = True
+        adopter.voice_text_mirror = event.voice_text_mirror
 
 
 def _move_marker(source, target):
@@ -514,6 +524,8 @@ async def deliver_settled(authority, admission_id):
         _hand_back_post_delivery(authority, admission_id)
         authority.pending_deliveries.pop(admission_id)
         adopter = _marker_adopters(authority).get(admission_id)
+        if adopter is not None:
+            _hand_back_delivery_choice(delivery[1], adopter)
         if held is not None and adopter is not None:
             _move_marker(held, adopter)
             adopter._hermes_run_generation = getattr(held, '_hermes_run_generation', None)

@@ -104,6 +104,9 @@ class CLIVoiceRealtimeMixin:
         self._voice_rt_ctrl = None
         self._voice_rt_full_duplex = False
         self._voice_rt_output_ended_at = None
+        # Call generation: every stop bumps it under ``_voice_rt_lock``, so a start scheduled
+        # before that stop finds it moved and never connects (``_voice_realtime_schedule_start``).
+        self._voice_rt_generation = 0
 
     # ── Grok Voice (speech/voice/grok_live_client.py owns the session) ────
     # While the session is alive it owns the mic: the classic recorder and RMS listener must not run.
@@ -128,11 +131,14 @@ class CLIVoiceRealtimeMixin:
         history = getattr(self, "conversation_history", None)
         return list(history[-16:]) if isinstance(history, list) else []
 
-    def _voice_realtime_start(self) -> bool:
+    def _voice_realtime_start(self, generation: Optional[int] = None) -> bool:
         """Ensure the realtime session exists and is armed (idempotent).
-        False → backend unavailable; caller decides the fallback."""
+        False → backend unavailable; caller decides the fallback. *generation*: the call this
+        start was scheduled for; a stop since then cancelled it (True: nothing to fall back to)."""
         _cprint, _DIM, _ACCENT, _RST = _ui()
         with self._voice_rt_lock:
+            if generation is not None and generation != getattr(self, "_voice_rt_generation", 0):
+                return True
             sess = self._voice_rt_session
             if sess is not None and sess.alive:
                 sess.set_armed(True)
@@ -187,10 +193,16 @@ class CLIVoiceRealtimeMixin:
             self._app.invalidate()
         return True
 
-    def _voice_realtime_start_or_fallback(self) -> None:
+    def _voice_realtime_start_or_fallback(self, generation: Optional[int] = None) -> None:
         """Thread target for /voice on and key-resume: realtime, else classic."""
-        if not self._voice_realtime_start():
+        if not self._voice_realtime_start(generation):
             self._voice_realtime_fallback_to_classic()
+
+    def _voice_realtime_schedule_start(self, name: str) -> None:
+        """Start (or re-arm) the call off the UI thread, for the call that is current NOW: a
+        /voice off before the thread takes the lock cancels it instead of leaving a call connected."""
+        spawn_context_thread(self._voice_realtime_start_or_fallback, name=name,
+                             args=(getattr(self, "_voice_rt_generation", 0),)).start()
 
     def _voice_realtime_fallback_to_classic(self) -> None:
         """Hand the mic to the classic recorder. A realtime-only setup (no
@@ -226,6 +238,7 @@ class CLIVoiceRealtimeMixin:
         if getattr(self, "_voice_rt_lock", None) is None:
             return  # a HermesCLI built without __init__ never started a session
         with self._voice_rt_lock:
+            self._voice_rt_generation = getattr(self, "_voice_rt_generation", 0) + 1
             sess, self._voice_rt_session = self._voice_rt_session, None
             self._voice_rt_failed = False  # fresh chance on the next /voice on
             ctrl, self._voice_rt_ctrl = self._voice_rt_ctrl, None
@@ -423,9 +436,7 @@ class CLIVoiceRealtimeMixin:
                 self._voice_tts_done.set()
             with self._voice_lock:
                 self._voice_continuous = True
-            spawn_context_thread(
-                self._voice_realtime_start_or_fallback, name="voice-rt-resume"
-            ).start()
+            self._voice_realtime_schedule_start("voice-rt-resume")
         app.invalidate()
         return True
 

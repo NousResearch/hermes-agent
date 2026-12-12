@@ -20,7 +20,9 @@ import { externalUrlTarget } from '../../shared/src/external-url'
 import { absolutizeProtocolRelativeUrl, looksLikeLocalFilesystemPath } from './local-filesystem-path'
 
 export type ExternalOpenResult =
-  { ok: true } | { ok: false; reason: 'invalid' } | { ok: false; reason: 'failed'; message: string }
+  | { ok: true }
+  | { ok: false; reason: 'invalid' }
+  | { ok: false; reason: 'failed'; message: string }
 
 export interface FileOpenGuardDeps {
   log: (line: string) => void

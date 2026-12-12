@@ -56,10 +56,16 @@ export const zhHantDiagnostics = {
     voice: {
       configureSpeechToText: '設定語音轉文字後即可使用語音模式。',
       couldNotStartSession: '無法啟動語音工作階段',
-      autoFallback: (engine, vendor, next) => `${engine} 無法使用你的 ${vendor} 帳戶啟動，因此這次通話自動改用${next}。`,
-      authFallbackQuota: (engine, account, vendor) => `你的 ${account} 語音額度已用完，因此這次 ${engine} 通話使用你的 ${vendor} API 金鑰（按分鐘計費）。`,
-      authFallbackRefused: (engine, account, vendor) => `你的 ${account} 方案拒絕了 ${engine}，因此這次通話使用你的 ${vendor} API 金鑰（按分鐘計費）。`,
-      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} 無法使用你的 ${account} 方案啟動：語音額度已用完或方案不含語音。將 ${engine} 切換到你的 ${vendor} API 金鑰即可繼續。` : `${engine} 無法使用你的 ${account} 方案啟動：語音額度已用完或方案不含語音。新增 ${vendor} API 金鑰即可繼續。`,
+      autoFallback: (engine, vendor, next) =>
+        `${engine} 無法使用你的 ${vendor} 帳戶啟動，因此這次通話自動改用${next}。`,
+      authFallbackQuota: (engine, account, vendor) =>
+        `你的 ${account} 語音額度已用完，因此這次 ${engine} 通話使用你的 ${vendor} API 金鑰（按分鐘計費）。`,
+      authFallbackRefused: (engine, account, vendor) =>
+        `你的 ${account} 方案拒絕了 ${engine}，因此這次通話使用你的 ${vendor} API 金鑰（按分鐘計費）。`,
+      subscriptionRefused: (engine, account, vendor, hasKey) =>
+        hasKey
+          ? `${engine} 無法使用你的 ${account} 方案啟動：語音額度已用完或方案不含語音。將 ${engine} 切換到你的 ${vendor} API 金鑰即可繼續。`
+          : `${engine} 無法使用你的 ${account} 方案啟動：語音額度已用完或方案不含語音。新增 ${vendor} API 金鑰即可繼續。`,
       useApiKey: vendor => `使用 ${vendor} API 金鑰`,
       microphoneAccessDenied: '麥克風存取被拒絕。',
       microphoneConstraintsUnsupported: '此裝置不支援目前的麥克風限制條件。',

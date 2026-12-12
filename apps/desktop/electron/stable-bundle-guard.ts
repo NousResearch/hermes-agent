@@ -59,7 +59,8 @@ function cliNameIsStable(
   stamp: Readonly<Partial<Pick<InstallStamp, 'runtime'>>> | null | undefined,
   explicitCliName?: string
 ): boolean {
-  const candidate = explicitCliName ?? (stamp?.runtime?.commands?.hermes ? path.basename(stamp.runtime.commands.hermes) : null)
+  const candidate =
+    explicitCliName ?? (stamp?.runtime?.commands?.hermes ? path.basename(stamp.runtime.commands.hermes) : null)
 
   return candidate === null ? true : STABLE_CLI_NAME_RE.test(candidate)
 }
@@ -69,14 +70,17 @@ function cliNameIsStable(
  * (macOS DMG/ZIP, Windows sideload MSIX or Microsoft Store MSIX, Linux AppImage).
  */
 export function isStableBundledStamp(
-  stamp: Readonly<
-    Partial<
-      Pick<
-        InstallStamp,
-        'payload' | 'distribution' | 'source' | 'updateMechanism' | 'tag' | 'channelBuild' | 'runtime'
+  stamp:
+    | Readonly<
+        Partial<
+          Pick<
+            InstallStamp,
+            'payload' | 'distribution' | 'source' | 'updateMechanism' | 'tag' | 'channelBuild' | 'runtime'
+          >
+        >
       >
-    >
-  > | null | undefined,
+    | null
+    | undefined,
   explicitCliName?: string
 ): boolean {
   if (!stamp) {

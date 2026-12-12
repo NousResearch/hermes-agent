@@ -20,7 +20,9 @@ describe('createWakeRecovery', () => {
       awaitActiveDial: () => Promise.resolve({ connected: true, reauthError: null })
     }
 
-    await expect(joinInFlightPrimaryReconnect(wake, { forceRevalidate: true, isCurrent: () => true })).resolves.toBe('redial')
+    await expect(joinInFlightPrimaryReconnect(wake, { forceRevalidate: true, isCurrent: () => true })).resolves.toBe(
+      'redial'
+    )
   })
 
   it('coalesces concurrent probes and rapid wakes during the 3s reprobe delay into one spaced two-strike sequence', async () => {

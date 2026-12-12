@@ -17,16 +17,14 @@
 # web provider "sluice-search", python deps httpx>=0.27,<1; trafilatura>=1.8,<3;
 # playwright>=1.45,<2; ddgs>=9,<10.
 #
-# Pin re-check: re-verify this sha against the tip of main at submit time. The tree
-# verified here: pytest 560 passed / 10 skipped, `hermes plugins validate` 16 checks
-# with no warnings, `hermes plugins doctor --ci` exit 0.
+# Verified at the pinned commit with pytest (658 passed, 10 skipped).
 name: sluice-search
 title: Sluice
 repo: https://github.com/abhigyan-chatterjee/sluice
-sha: 2737453c61497a22b8bfd533a726ddf3c79d9a30
-description: "Tiered free-first web search and extraction router and backend manager for Hermes Disclosure — routes web search and page extraction through third-party engines the user enables (keyless public endpoints such as DuckDuckGo via ddgs and the keyless modes of Exa, Parallel, Firecrawl, Tavily and Keenable; paid APIs with the user's own keys; an optional local SearXNG), so queries and fetched URLs go to those services; fetches pages itself with httpx and, when installed, a headless Playwright Chromium and a local Camofox server, refusing redirects and later navigations to private or metadata addresses on the httpx and Chromium paths (Camofox's own redirects are not checked); `hermes sluice-search install` runs npm/podman/docker/playwright installs (Camofox pinned by digest/version) with a minimal environment."
+sha: 830a776eb97667e3f27fcc0ae753c8f17b039941
+description: "Tiered free-first web search and extraction router and backend manager for Hermes. Disclosure — routes web search and page extraction through third-party engines the user enables (keyless public endpoints such as DuckDuckGo via ddgs and the keyless modes of Exa, Parallel, Firecrawl, Tavily and Keenable; paid/free-tier APIs with the user's own keys including Gemini Google Search grounding; an optional local SearXNG), so queries and fetched URLs go to those services; fetches pages itself with httpx (plus optional GitHub REST API repo fast path at api.github.com) and, when installed or configured, a headless Playwright Chromium, an optional user-run loopback Chrome/Chromium-family CDP browser (with isolated contexts except for explicitly lent tabs), or a local Camofox server, refusing redirects and later navigations to private or metadata addresses on the httpx and Chromium paths (Camofox's own redirects are not checked); strips sensitive form input values and redacts bearer/API tokens on extracted HTML, enforces allowed_domains/blocked_domains, and queues human-in-the-loop WAIT handoffs on auth/payment/challenge stops; optional ML decision models (Gemini, OpenAI, TypeSafe, or loopback llama.cpp) and result re-rankers (local BM25/RRF, Gemini, Cohere, Jina, loopback Ollama, or loopback llama.cpp cross-encoder GGUF downloaded from huggingface.co) only run when configured; `hermes sluice-search install` runs explicit playwright/camofox/llamacpp installs (Camofox pinned by digest/version; llama.cpp reuses Hermes/system installs or downloads SHA-256 verified prebuilt binaries from b13171) with a minimal environment."
 maintainer: Abhigyan Chatterjee
-version: "1.0.0"
+version: "1.1.0"
 tier: community
 category: web
 requires_hermes: ">=0.22.5"

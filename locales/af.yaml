@@ -63,6 +63,7 @@ gateway:
     current_label: "Huidig: `{model}` op {provider}"
     current_tag: " (huidig)"
     more_models_suffix: " (+{count} meer)"
+    picker_unavailable: "Die interaktiewe modelkieser is nie op hierdie platform beskikbaar nie. Verander modelle met 'n opdrag:"
     usage_switch_model: "`/model <name>` — verander model"
     usage_switch_provider: "`/model <name> --provider <slug>` — verander verskaffer"
     usage_persist: "`/model <name> --global` — stoor permanent"

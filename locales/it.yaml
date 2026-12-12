@@ -63,6 +63,7 @@ gateway:
     current_label: "Attuale: `{model}` su {provider}"
     current_tag: " (attuale)"
     more_models_suffix: " (+{count} altri)"
+    picker_unavailable: "Il selettore interattivo dei modelli non è disponibile su questa piattaforma. Cambia modello con un comando:"
     usage_switch_model: "`/model <name>` — cambia modello"
     usage_switch_provider: "`/model <name> --provider <slug>` — cambia provider"
     usage_persist: "`/model <name> --global` — rendi permanente"

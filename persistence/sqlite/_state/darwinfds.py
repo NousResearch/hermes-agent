@@ -29,6 +29,10 @@ _DARWIN_ALL_PIDS = 1
 _DARWIN_PIDLISTFDS = 1
 _DARWIN_PIDFDVNODEPATHINFO = 2
 _DARWIN_PROC_FD_INFO_SIZE = 8  # struct proc_fdinfo { int32 proc_fd; uint32 proc_fdtype; }
+# ``proc_fdtype`` of a file descriptor (PROX_FDTYPE_VNODE). Sockets, pipes, kqueues and the other
+# types cannot be a sidecar, so the walk skips them before ``proc_pidfdinfo`` instead of paying a
+# failing call for each one.
+_DARWIN_PROX_FDTYPE_VNODE = 1
 _DARWIN_FD_RECORD_SIZE = 1200  # PROC_PIDFDVNODEPATHINFO_SIZE
 # Field offsets inside that 1200-byte record.  libproc does not lay the header's structs out
 # verbatim (it pads ``vnode_info`` and sizes the record to 1200, not to ``sizeof``'s 1192), so
@@ -275,8 +279,12 @@ def iter_darwin_fd_targets():
             size *= 2
         else:
             continue
+        # ``.raw`` copies the whole buffer on every access, so read it once per process.
+        entries = listing.raw[:used]
         for offset in range(0, used - _DARWIN_PROC_FD_INFO_SIZE + 1, _DARWIN_PROC_FD_INFO_SIZE):
-            fd = struct.unpack_from("<i", listing.raw, offset)[0]
+            fd, fdtype = struct.unpack_from("<iI", entries, offset)
+            if fdtype != _DARWIN_PROX_FDTYPE_VNODE:
+                continue
             record = ctypes.create_string_buffer(_DARWIN_FD_RECORD_SIZE)
             if lib.proc_pidfdinfo(pid, fd, _DARWIN_PIDFDVNODEPATHINFO, record,
                                   _DARWIN_FD_RECORD_SIZE) <= 0:

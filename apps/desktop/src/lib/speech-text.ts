@@ -16,7 +16,33 @@ const LINE_FINAL_COLON_RE = /:\s*$/gm
 const THINKING_PREFIX_RE =
   /^\s*(?:\([^)\n]{1,48}\)\s*)?(?:processing|thinking|reasoning|analyzing|pondering|contemplating|musing|cogitating|ruminating|deliberating|mulling|reflecting|computing|synthesizing|formulating|brainstorming)\.\.\.\s*/i
 
-const URL_RE = /\bhttps?:\/\/\S+/gi
+// A link in brackets goes with its brackets ("(https://x)" was spoken as a lone "("); balanced brackets inside a
+// link stay part of it ("wiki/Mercury_(planet)"). Mirrors speech/synthesis/text_normalize.py _drop_urls.
+const BRACKETED_URL_RE = /[ \t]*\(\s*https?:\/\/[^\s()]*(?:\([^\s()]*\)[^\s()]*)*\s*\)/gi
+const URL_TAIL = `.,;:!?'"\u201d\u2019)]}>`
+const URL_OPENERS: Record<string, string> = { ')': '(', ']': '[', '}': '{' }
+
+const count = (text: string, ch: string) => text.split(ch).length - 1
+
+const URL_WITH_LEAD_RE = /([ \t]*)\bhttps?:\/\/\S+/gi
+
+/** Silence links but keep the punctuation they don't own: a sentence's full stop, a closing bracket. */
+function dropUrls(text: string): string {
+  return text.replace(BRACKETED_URL_RE, '').replace(URL_WITH_LEAD_RE, (match: string, lead: string) => {
+    let url = match.slice(lead.length)
+    let kept = ''
+    while (url && URL_TAIL.includes(url[url.length - 1])) {
+      const last = url[url.length - 1]
+      const opener = URL_OPENERS[last]
+      if (opener && count(url, opener) >= count(url, last)) {
+        break // balanced: the bracket belongs to the link
+      }
+      kept = last + kept
+      url = url.slice(0, -1)
+    }
+    return /^[.,;:!?]/.test(kept) ? kept : lead + kept // "Visit https://x." → "Visit.", not "Visit ."
+  })
+}
 
 // --- Identifier-dense tokens (#119207) --------------------------------------
 // Filenames with extensions, hashes, UUIDs, dense model/version IDs and paths
@@ -335,12 +361,13 @@ export function sanitizeTextForSpeech(text: string): string {
   // are not double-processed, and AFTER URLs/MEDIA: tokens, which own
   // themselves.
   const withoutIdentifiers = pruneIdentifierTokens(
-    normalizeLineBreaks(pre)
-      .replace(FENCED_CODE_RE, '')
-      .replace(THINKING_PREFIX_RE, ' ')
-      .replace(MARKDOWN_LINK_RE, '$1')
-      .replace(INLINE_CODE_RE, '$1')
-      .replace(URL_RE, '')
+    dropUrls(
+      normalizeLineBreaks(pre)
+        .replace(FENCED_CODE_RE, '')
+        .replace(THINKING_PREFIX_RE, ' ')
+        .replace(MARKDOWN_LINK_RE, '$1')
+        .replace(INLINE_CODE_RE, '$1')
+    )
       .replace(MEDIA_PATH_RE, '')
       .replace(EMOJI_RE, ' ')
   )

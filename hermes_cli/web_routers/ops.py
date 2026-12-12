@@ -552,6 +552,26 @@ async def set_memory_provider(body: MemoryProviderSelect, profile: Optional[str]
     return await asyncio.to_thread(_run)
 
 
+def _request_prompt_refresh(profile: Optional[str]) -> Optional[int]:
+    """Ask the profile's sessions to rebuild their stored prompt, which embeds the memory snapshot just erased.
+
+    Without it a continuing session keeps replaying the erased memory until its prompt is rebuilt for another reason.
+    The files are already gone, so a store failure is logged and reported as ``None`` rather than failing the reset.
+    """
+    from hermes_cli.web_server_sessions import _open_session_db_for_profile
+    from persistence.core.errors import PersistenceError
+
+    try:
+        store = _open_session_db_for_profile(profile, read_only=False)
+        try:
+            return store.sessions.request_prompt_refresh()
+        finally:
+            store.close()
+    except PersistenceError:
+        _log.warning("Memory reset could not request a system prompt refresh", exc_info=True)
+        return None
+
+
 @router.post("/api/memory/reset")
 async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
     target = (body.target or "all").strip().lower()
@@ -570,7 +590,8 @@ async def reset_memory(body: MemoryReset, profile: Optional[str] = None):
                     deleted.append(fname)
                 except OSError as exc:
                     raise HTTPException(status_code=500, detail=f"Could not delete {fname}: {exc}")
-        return {"ok": True, "deleted": deleted}
+        refresh_epoch = _request_prompt_refresh(profile) if deleted else None
+        return {"ok": True, "deleted": deleted, "prompt_refresh_epoch": refresh_epoch}
 
     return await config_scoped_to_thread(profile, _run)
 

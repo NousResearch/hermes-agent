@@ -48,7 +48,12 @@ class DeviceBackendSocket extends EventTarget {
         this.frame({
           id: frame.id,
           jsonrpc: '2.0',
-          result: { device_bridge: true, device_bridge_connections: true, device_bridge_profiles: true, server_requests: [] }
+          result: {
+            device_bridge: true,
+            device_bridge_connections: true,
+            device_bridge_profiles: true,
+            server_requests: []
+          }
         })
       )
     } else if (frame.method === 'ping' || frame.method === 'gateway.ping') {
@@ -94,7 +99,12 @@ const tower = {
   wsUrl: 'wss://tower.example.com/api/ws?token=t'
 }
 
-const spark = { ...tower, baseUrl: 'https://spark.example.com', connectionId: 'spark', wsUrl: 'wss://spark.example.com/api/ws' }
+const spark = {
+  ...tower,
+  baseUrl: 'https://spark.example.com',
+  connectionId: 'spark',
+  wsUrl: 'wss://spark.example.com/api/ws'
+}
 
 async function flushAsync() {
   for (let i = 0; i < 8; i += 1) {
@@ -148,7 +158,10 @@ describe('the primary socket speaks for the connection it was dialed for', () =>
       // Spark's default agent is Off; tower's is on the default (Ask).
       userDevice: {
         onChanged: () => () => undefined,
-        state: async () => ({ agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' }, descriptor })
+        state: async () => ({
+          agents: { [userDeviceAgentKey({ connectionId: 'spark', profile: 'default' })]: 'off' },
+          descriptor
+        })
       }
     }
   })

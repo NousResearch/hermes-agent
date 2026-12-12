@@ -85,8 +85,7 @@ export function useNativeWindowControlsReserve(): string {
     return `${measured}px`
   }
 
-  const custom =
-    connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
+  const custom = connection?.customWindowControls ?? window.hermesDesktop?.windowControls?.custom ?? false
 
   if (custom && !connection?.isFullscreen) {
     return WINDOW_CONTROLS_RESERVE_CSS

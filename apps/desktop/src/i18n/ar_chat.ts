@@ -353,6 +353,8 @@ export const arChat = {
       scopeUncommitted: 'غير مُودَع',
       scopeBranch: 'فرع',
       scopeLastTurn: 'آخر دور',
+      pinnedTo: title => `مثبّت على ${title}`,
+      pinnedToOtherChat: 'مثبّت على محادثة أخرى',
       readOnlyScope: 'عرض للقراءة فقط — التخزين المؤقت والاستعادة والإيداع تنطبق على غير المُودَع',
       commit: 'إيداع',
       commitAndPush: 'إيداع ودفع',

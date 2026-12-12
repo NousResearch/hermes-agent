@@ -401,7 +401,8 @@ def test_attachment_conflict_rolls_back_only_unedited_files(tmp_path, monkeypatc
     assert {p.name: p.read_bytes() for p in folder.iterdir()} == {"b.txt": b"my edit", "c.txt": b"existing"}
 
 
-@pytest.mark.skipif(sys.platform != "linux" or os.geteuid() == 0, reason="Requires unprivileged Linux permissions")
+@pytest.mark.platforms("linux")
+@pytest.mark.skipif(sys.platform == "linux" and os.geteuid() == 0, reason="Root can list search-only directories")
 def test_upload_from_search_only_directory(tmp_path, monkeypatch):
     # The home I/O guard wraps os.open and forwards dir_fd, but the capability set holds the original.
     monkeypatch.setattr(os, "supports_dir_fd", os.supports_dir_fd | {os.open})

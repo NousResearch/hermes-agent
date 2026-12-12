@@ -619,6 +619,8 @@ export const jaOverrides = {
       hideThreadTimelineTitle: 'スレッドのタイムラインバーを非表示',
       hideThreadTimelineDesc: '各会話の右端にあるナビゲーションバーを非表示にします。',
       reasoningCollapsedTitle: '思考ブロックをデフォルトで折りたたむ',
+      workFoldOpenTitle: 'ターンの作業展開ままにする',
+      workFoldOpenDesc: '完了したターンの作業行を「作業しました …」に折りたたまず表示します。',
       reasoningCollapsedDesc: 'ストリーミング中の推論を、開くまで折りたたんだまま利用できるようにします。',
       uiScaleTitle: 'UI スケール',
       uiScaleDesc: (percent: number) =>

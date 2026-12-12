@@ -844,6 +844,8 @@ export const zhOverrides = {
       hideThreadTimelineTitle: '隐藏对话时间线条',
       hideThreadTimelineDesc: '隐藏每个对话右侧边缘的导航条。',
       reasoningCollapsedTitle: '默认折叠推理过程',
+      workFoldOpenTitle: '保持回合工作展开',
+      workFoldOpenDesc: '将已完成回合的工作行显示在「工作了 …」行下，而不是折叠进去。',
       reasoningCollapsedDesc: '保留流式推理内容，但在您打开前保持折叠。',
       uiScaleTitle: '界面缩放',
       uiScaleDesc: (percent: number) =>

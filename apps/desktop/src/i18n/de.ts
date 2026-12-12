@@ -1103,6 +1103,8 @@ export const deOverrides = {
       hideThreadTimelineTitle: 'Zeitleistenbalken ausblenden',
       hideThreadTimelineDesc: 'Blendet die Navigationsbalken am rechten Rand jeder Unterhaltung aus.',
       reasoningCollapsedTitle: 'Gedanken standardmäßig einklappen',
+      workFoldOpenTitle: 'Turn-Arbeit ausgedehnt lassen',
+      workFoldOpenDesc: 'Die Arbeitsschritte eines abgeschlossenen Turns unter der "Gearbeitet für …"-Zeile sichtbar lassen, statt sie einzuklappen.',
       reasoningCollapsedDesc: 'Gestreamte Gedankengänge verfügbar halten, ohne sie aufzuklappen, bis Sie sie öffnen.',
       uiScaleTitle: 'UI-Skalierung',
       uiScaleDesc: (percent: number) =>

@@ -1107,6 +1107,8 @@ export const esOverrides = {
       hideThreadTimelineTitle: 'Ocultar las barras de la línea de tiempo',
       hideThreadTimelineDesc: 'Oculta las barras de navegación del borde derecho de cada conversación.',
       reasoningCollapsedTitle: 'Contraer el razonamiento por defecto',
+      workFoldOpenTitle: 'Mantener el trabajo del turno expandido',
+      workFoldOpenDesc: 'Muestra las filas de un turno terminado bajo la línea "Trabajó durante …" en lugar de plegarlas.',
       reasoningCollapsedDesc: 'Mantiene disponible el razonamiento transmitido sin expandirlo hasta que lo abras.',
       uiScaleTitle: 'Escala de la interfaz',
       uiScaleDesc: percent =>

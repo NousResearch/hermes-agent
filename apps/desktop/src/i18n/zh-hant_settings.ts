@@ -347,6 +347,8 @@ export const zhHantSettings = {
       hideThreadTimelineTitle: '隱藏對話時間軸列',
       hideThreadTimelineDesc: '隱藏每個對話右側邊緣的導覽列。',
       reasoningCollapsedTitle: '預設摺疊推理過程',
+      workFoldOpenTitle: '保持回合工作展開',
+      workFoldOpenDesc: '將已完成回合的工作行顯示在「工作了 …」行下，而不是摺疊進去。',
       reasoningCollapsedDesc: '保留串流推理內容，但在您開啟前維持摺疊。',
       uiScaleTitle: '介面縮放',
       uiScaleDesc: (percent: number) =>

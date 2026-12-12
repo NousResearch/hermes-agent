@@ -1046,6 +1046,8 @@ export const en: Translations = {
       hideThreadTimelineTitle: 'Hide thread timeline bars',
       hideThreadTimelineDesc: 'Hide the navigation bars along the right edge of each conversation.',
       reasoningCollapsedTitle: 'Collapse thinking by default',
+      workFoldOpenTitle: 'Keep turn work expanded',
+      workFoldOpenDesc: 'Keep a finished turn’s work rows visible under the "Worked for" line instead of folding them away.',
       reasoningCollapsedDesc: 'Keep streamed reasoning available without expanding it until you open it.',
       uiScaleTitle: 'UI Scale',
       uiScaleDesc: (percent: number) =>

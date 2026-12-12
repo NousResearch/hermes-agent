@@ -381,6 +381,8 @@ export const arSettings = {
       hideThreadTimelineTitle: 'إخفاء أشرطة المخطط الزمني للمحادثة',
       hideThreadTimelineDesc: 'إخفاء أشرطة التنقل على الحافة اليمنى لكل محادثة.',
       reasoningCollapsedTitle: 'طي التفكير افتراضيًا',
+      workFoldOpenTitle: 'إبقاء عمل الدور موسّعًا',
+      workFoldOpenDesc: 'إبقاء صفوف الدور المنتهي ظاهرة تحت سطر «عمل لمدة …» بدل طيها إليه.',
       reasoningCollapsedDesc: 'أبقِ التفكير المتدفق متاحًا دون توسيعه حتى تفتحه.',
       translucencyTitle: 'شفافية النافذة',
       translucencyDesc: 'إظهار سطح المكتب من خلال النافذة بالكامل، بما في ذلك النص.',

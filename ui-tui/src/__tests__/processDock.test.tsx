@@ -114,6 +114,16 @@ it("reads the shared gateway owner's process rows: elapsed from started_epoch, l
   expect(rows.find(r => r.id === 'done')).toMatchObject({ status: 'done', elapsedSeconds: 15 })
 })
 
+it('shows the latest redraw of a carriage-return progress line, not the first', () => {
+  const progress = Array.from({ length: 100 }, (_, i) => `progress ${i}%`).join('\r')
+  const [row] = buildProcessRows(
+    [{ command: 'download', output_tail: `${progress}\r`, session_id: 'p', started_epoch: NOW - 30, status: 'running' }],
+    NOW * 1000
+  )
+
+  expect(row?.detail).toBe('last: progress 99%')
+})
+
 it('draws every process glyph in one cell, so a ticking row repaints in place', () => {
   // Ink measures text-default emoji (⚙ ✔) as two cells where terminals draw one; a row whose
   // elapsed time ticks then repaints one column off (`019s · runnng`).

@@ -261,6 +261,8 @@ export function useVoiceLiveConversation({
   const ledger = ledgerRef.current
   /** The bubble the last steer cut off (see `afterSteerCut`); once that reply is consumed it matches nothing. */
   const steerCutRef = useRef<null | string>(null)
+  // A redirect not yet accepted: whatever the old turn writes meanwhile is still the abandoned answer.
+  const steerPendingRef = useRef(false)
   // Submitted while the superseded turn still ran: its busy is not this request's.
   const awaitingFreshTurnRef = useRef(false)
   // How long idle must hold before the turn counts as over (longer right after a steer).
@@ -641,6 +643,8 @@ export function useVoiceLiveConversation({
         }
 
         const submit = () => {
+          steerPendingRef.current = false
+
           // A newer request supersedes an in-flight turn: stop it so the answer
           // the voice speaks is for what the user asked last.
           if (busyRef.current) {
@@ -683,12 +687,24 @@ export function useVoiceLiveConversation({
           // It also cuts the answer off: the bubble streaming now (whatever words it still gains before
           // the redirect seals it) and everything above it are never spoken; the redirected answer is
           // a fresh reply after it.
-          steerCutRef.current = latest.current.pendingResponse()?.bubbles.at(-1)?.id ?? steerCutRef.current
+          const cutNow = () => latest.current.pendingResponse()?.bubbles.at(-1)?.id ?? steerCutRef.current
+          steerCutRef.current = cutNow()
+          steerPendingRef.current = true
           ledger.clear()
           void Promise.resolve(onSteer(prompt))
             .catch(() => false)
             .then(accepted => {
-              if (!accepted && sessionRef.current === session && delegationGenRef.current === generation) {
+              if (delegationGenRef.current !== generation) {
+                return
+              }
+
+              steerPendingRef.current = false
+
+              if (accepted) {
+                // The boundary is where the redirect took effect, not where it was asked for: a turn
+                // steered before it said anything writes its first words while the redirect is pending.
+                steerCutRef.current = cutNow()
+              } else if (sessionRef.current === session) {
                 submit()
               }
             })
@@ -878,6 +894,10 @@ export function useVoiceLiveConversation({
 
       trackBusy()
       sendProgressNote()
+
+      if (steerPendingRef.current) {
+        return
+      }
 
       const response = afterSteerCut(latest.current.pendingResponse(), steerCutRef.current)
       const now = Date.now()

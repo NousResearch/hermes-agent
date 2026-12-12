@@ -1218,6 +1218,15 @@ In the messaging gateway the compaction does not wait for you to come back: the 
 
 Archive files follow the spillover rules: a file is kept while any `state.db` row still points at it and is otherwise swept after `sessions.retention_days`. Rows keep pointing at it after a compaction (as inactive rows), so a referenced archive stays on disk until its session is deleted, and `sessions.auto_prune` is off by default: without it, archives are never removed. The prune never runs when `compression.checkpoint_required` is on (also after a live config change) or when the session has no store row to archive the originals into. This runs only under the built-in `compressor` engine; other context engines inherit a no-op.
 
+Both forms of proactive pruning retain successful native `read_file` results for
+`AGENTS.override.md`, `AGENTS.md`, `agents.md`, `CLAUDE.md`, `claude.md`, and `.cursorrules`.
+For the same absolute path and range from the start of the file, a later complete read can
+replace an earlier one; failed reads and repeat-read notices cannot. Truncated reads, reads
+from the end of the file, and relative paths are kept separately because they may cover
+different lines or files.
+Keeping these results reduces the tokens reclaimed. This does not pin files during full
+compaction or microcompaction, reload them, or preserve hints embedded in unrelated tool results.
+
 :::tip[Gateway hot-reload of compression and context length]
 As of recent releases, editing `model.context_length` or any `compression.*` key in `config.yaml` on a running gateway takes effect on the next message — no gateway restart, no `/reset`, no session rotation required. The cached-agent signature includes these keys, so the gateway transparently rebuilds the agent when it sees a change. API keys and tool/skill config still require the usual reload paths.
 :::

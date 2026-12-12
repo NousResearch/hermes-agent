@@ -479,23 +479,46 @@ describe('VersionHero bundle banners', () => {
     expect(relaunchApp).toHaveBeenCalledTimes(1)
   })
 
-  it('out-of-sync without a pending swap: keeps the get-installer banner', () => {
-    stubRelaunch()
+  const sourceBuild = version({
+    bundleOutOfSync: true,
+    distribution: 'desktop-app',
+    payload: 'bootstrap',
+    platform: 'darwin',
+    source: 'local',
+    updateMechanism: 'self'
+  })
 
-    render(<VersionHero version={version({ bundleOutOfSync: true })} />)
+  it('shows the checkout rebuild command for a stale source build', () => {
+    render(<VersionHero version={sourceBuild} />)
 
     expect(screen.getByText(en.updates.bundleOutOfSync)).toBeTruthy()
-    expect(screen.queryByText(en.updates.bundleSwapPending)).toBeNull()
-    expect(screen.queryByRole('button', { name: en.updates.bundleSwapPendingAction })).toBeNull()
+    expect(screen.getByText(en.boot.updateHold.quit)).toBeTruthy()
+    expect(screen.getByText('hermes desktop --force-build')).toBeTruthy()
+    expect(screen.queryByRole('link')).toBeNull()
+  })
+
+  it.each([
+    { channel: 'stable', payload: 'bundled' },
+    { channel: 'canary', payload: 'bootstrap' }
+  ] as const)('opens the $channel downloads for a released $payload build', ({ channel, payload }) => {
+    stubRelaunch()
+    const url = `https://hermes-assets.nousresearch.com/releases/${channel}/index.html`
+    render(<VersionHero version={version({ bundleOutOfSync: true, channel, payload, source: 'ci' })} />)
+
+    const link = screen.getByRole('link', { name: en.updates.bundleOutOfSyncAction })
+    expect(link.getAttribute('href')).toBe(url)
+    fireEvent.click(link)
+    expect(window.hermesDesktop?.openExternal).toHaveBeenCalledWith(url)
   })
 
   it('a pending swap wins over the out-of-sync banner — restart, not reinstall', () => {
     stubRelaunch()
 
-    render(<VersionHero version={version({ bundleOutOfSync: true, bundleSwapPending: true })} />)
+    render(<VersionHero version={{ ...sourceBuild, bundleSwapPending: true }} />)
 
     expect(screen.getByText(en.updates.bundleSwapPending)).toBeTruthy()
     expect(screen.queryByText(en.updates.bundleOutOfSync)).toBeNull()
+    expect(screen.queryByText('hermes desktop --force-build')).toBeNull()
   })
 
   it('no flags: no banner at all', () => {

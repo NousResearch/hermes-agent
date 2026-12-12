@@ -10,6 +10,7 @@ import { describe, expect, it } from 'vitest'
 
 import { SessionStatusDot } from '@/app/chat/session-status-dot'
 import { BotChatTabLead } from '@/components/chat-agent-tab'
+import { $workspaceOwnerLabels, setWorkspaceOwnerLabel } from '@/components/pane-shell/workspace-scope'
 import { I18nProvider, setRuntimeI18nLocale } from '@/i18n'
 import { $selectedStoredSessionId } from '@/store/session'
 import { $botChatScopes, $sessionTiles } from '@/store/session-states'
@@ -99,6 +100,39 @@ describe('the workspace tab lead', () => {
       $selectedStoredSessionId.set(null)
       $sessionTiles.set([])
       setPortalPreferred(false)
+    }
+  })
+
+  it('captions a hidden canonical bot chat by its bot name instead of falling back to the draft title (#150067)', () => {
+    const workspacePane = () => registry.getArea('panes').find(candidate => candidate.id === 'workspace')!
+
+    const prevLabels = $workspaceOwnerLabels.get()
+    setWorkspaceOwnerLabel('bot:ada', 'Ada')
+    $sessionTiles.set([])
+    $botChatScopes.set({
+      'bot-chat': { workspaceMode: 'bots', workspaceOwnerKey: 'bot:ada', workspaceTabTitle: 'Bot Chat' }
+    })
+    $selectedStoredSessionId.set('bot-chat')
+
+    try {
+      const pane = workspacePane()
+      const data = pane.data as { tabTitle?: () => ReactNode }
+
+      expect(pane.title).toBe('Ada')
+      // `tabTitle` wins over `title` in the strip renderer; a hidden bot chat
+      // has no sidebar row, so leaving `tabTitle` set would still render
+      // "New session" over the resolved bot caption.
+      expect(data.tabTitle).toBeUndefined()
+
+      // A plain session without a sidebar row still gets the live draft title.
+      $botChatScopes.set({})
+      const draftData = workspacePane().data as { tabTitle?: () => ReactNode }
+      expect(draftData.tabTitle).toBeTypeOf('function')
+    } finally {
+      $botChatScopes.set({})
+      $selectedStoredSessionId.set(null)
+      $sessionTiles.set([])
+      $workspaceOwnerLabels.set(prevLabels)
     }
   })
 })

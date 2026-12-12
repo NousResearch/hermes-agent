@@ -828,23 +828,18 @@
 
 :root[data-shell='portal']
   [data-page-surface]
-  :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls])::-webkit-scrollbar-track {
+  :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll)::-webkit-scrollbar-track {
   margin-block: var(--portal-radius-frame);
 }
 
-/* Under self-drawn caption controls (Windows/Linux/WSLg), full-height page scrollers start their
-   track below the fixed - □ × cluster (34px compact, 48px desktop) so the thumb at scroll-top
-   never sits behind the Close button or Electron's top-right frameless resize corner. */
-:root[data-shell='portal'][data-window-controls-end]
-  [data-page-surface]
-  :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls])::-webkit-scrollbar-track {
-  margin-block-start: 2.125rem;
-}
-
+/* Under self-drawn caption controls (Windows/Linux/WSLg), full-height desktop page scrollers start
+   their track below the fixed 48px - □ × cluster so the thumb at scroll-top never sits behind the
+   Close button or Electron's top-right frameless resize corner. Compact (<640px) surfaces are
+   already offset below the 34px caption bar by portal-shell.css. */
 @media (min-width: 640px) {
   :root[data-shell='portal'][data-window-controls-end]
     [data-page-surface]
-    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls])::-webkit-scrollbar-track {
+    :is(.agent-page-scroll, .agent-directory-scroll, .page-stage[data-scrolls], .page-scroll)::-webkit-scrollbar-track {
     margin-block-start: var(--portal-chat-bar-height);
   }
 }

@@ -612,15 +612,33 @@ def _real_profile_autoclose() -> bool:
     return bool(_browser_setting("real_profile_autoclose") or False)
 
 
+def _singleton_lock_pid(src: str) -> int | None:
+    """PID of the Chromium main process that owns ``src``, read from the ``SingletonLock`` symlink
+    (``<hostname>-<pid>``) Chromium keeps on Linux/macOS. ``None`` when the lock is absent,
+    malformed, or names another host (a shared volume: a remote PID means nothing here). Read-only
+    — a stale lock is left alone because Chromium discards one whose owner is gone."""
+    try:
+        target = os.readlink(os.path.join(src, "SingletonLock"))
+    except OSError:  # absent, not a symlink, or no symlinks at all (Windows)
+        return None
+    host, _, pid = target.rpartition("-")
+    if host != socket.gethostname() or not pid.isdecimal():
+        return None
+    return int(pid)
+
+
 def _processes_holding_profile(src: str):
     """Yield psutil.Process instances holding ``src`` open: Chromium-family binaries whose
-    cmdline references THIS user-data-dir — never an unrelated same-PID process. An unreadable
+    cmdline references THIS user-data-dir, or the one ``SingletonLock`` names as its owner — a
+    browser started normally runs its default dir with no ``--user-data-dir`` at all, so only
+    its helpers (crashpad) mention the dir. Never an unrelated same-PID process. An unreadable
     cmdline is skipped."""
     try:
         import psutil
     except ImportError:  # hard dep; defensive
         return
     norm = os.path.normcase(os.path.normpath(src))
+    lock_pid = _singleton_lock_pid(src)
     browser_bins = (
         "chrome", "chrome.exe", "chromium", "chromium.exe", "chrome_crashpad",
         "brave", "brave.exe", "msedge", "msedge.exe", "google chrome")
@@ -634,9 +652,12 @@ def _processes_holding_profile(src: str):
         argv0 = cmd[0].lower() if cmd else ""  # some platforms report a generic name
         if not any(b in name or b in argv0 for b in browser_bins):
             continue
-        # Binding: the exact user-data-dir must appear in the cmdline, normalized.
+        # Binding: the exact user-data-dir must appear in the cmdline, normalized — or this is
+        # the lock's owner and names no other dir (a recycled PID running another profile).
         if (norm in os.path.normcase(os.path.normpath(joined))
-                or f"--user-data-dir={src}".lower() in joined.lower()):
+                or f"--user-data-dir={src}".lower() in joined.lower()
+                or (lock_pid is not None and proc.pid == lock_pid
+                    and "--user-data-dir" not in joined)):
             yield proc
 
 
@@ -665,10 +686,18 @@ def close_browser_holding_profile(src: str, timeout: float = 15.0) -> tuple[bool
         with contextlib.suppress(*gone_errs):
             p.kill()
     psutil.wait_procs(alive, timeout=3.0)
-    # The lock releases slightly after the process exits on Windows; poll.
+    # Released = the cookie DB opens again (Windows holds it deny-all; the probe is always False
+    # on POSIX) AND no process still holds the profile. The lock releases slightly after the
+    # process exits on Windows; poll.
     source_profile = _resolve_source_profile(src)[0] or _last_used_profile(src)
-    if poll_until(lambda: not _profile_is_locked(src, source_profile), timeout, 0.5):
+    if poll_until(lambda: not _profile_is_locked(src, source_profile)
+                  and not any(_processes_holding_profile(src)), timeout, 0.5):
         return True, "closed the browser and the profile lock released."
+    survivors = sorted(p.pid for p in _processes_holding_profile(src))
+    if survivors:
+        return False, (
+            f"browser process {', '.join(map(str, survivors))} still running after close — "
+            "fully quit the browser and retry.")
     return False, (
         "closed the browser processes but the profile is still locked — "
         "another instance may have relaunched (background/tray mode).")

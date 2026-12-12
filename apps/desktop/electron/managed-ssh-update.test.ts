@@ -1242,7 +1242,10 @@ test('a connection attached to the remote host gateway is a per-row skip: Deskto
   assert.match(blocker?.message || '', /gateway running on the remote \(default, work\)/)
   assert.match(blocker?.message || '', /Run `hermes update` on the remote/)
 
-  const row: any = managedSshUpdateAllRow({ connectionId: 'box' }, refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason))
+  const row: any = managedSshUpdateAllRow(
+    { connectionId: 'box' },
+    refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason)
+  )
   assert.equal(row.skipped, true)
   assert.equal(row.error, undefined)
 })

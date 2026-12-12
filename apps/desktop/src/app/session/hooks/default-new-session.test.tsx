@@ -312,27 +312,30 @@ describe('generic new session default routing', () => {
   )
 
   // `/new <name>` keeps both halves: the chat's own agent and the pending title.
-  it.each(['/new', '/new Quarterly planning'])("starts %s typed in a chat with that chat's agent ahead of the saved default", async command => {
-    const { result } = mountActions()
-    await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
-    setSessionOwnerHint('open-chat', { connectionId: 'previous', profile: 'chosen' })
-    const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'open-chat')
+  it.each(['/new', '/new Quarterly planning'])(
+    "starts %s typed in a chat with that chat's agent ahead of the saved default",
+    async command => {
+      const { result } = mountActions()
+      await act(() => setDefaultProfile({ connectionId: 'lab', profile: 'research' }))
+      setSessionOwnerHint('open-chat', { connectionId: 'previous', profile: 'chosen' })
+      const slash = mountSlashCommand(result.current.startFreshSessionDraft, 'open-chat')
 
-    await act(() => slash.result.current(command))
-    await act(() => result.current.createBackendSessionForSend())
+      await act(() => slash.result.current(command))
+      await act(() => result.current.createBackendSessionForSend())
 
-    expect(requestGatewayForAgent).toHaveBeenCalledWith(
-      'previous',
-      'chosen',
-      'session.create',
-      expect.objectContaining({ profile: 'chosen' }),
-      ...FOREGROUND_CREATE_DIAL
-    )
-    const titled = vi.mocked(requestGatewayForAgent).mock.calls.filter(call => call[2] === 'session.title')
-    expect(titled.map(call => [call[0], call[1], (call[3] as { title?: string }).title])).toEqual(
-      command === '/new' ? [] : [['previous', 'chosen', 'Quarterly planning']]
-    )
-  })
+      expect(requestGatewayForAgent).toHaveBeenCalledWith(
+        'previous',
+        'chosen',
+        'session.create',
+        expect.objectContaining({ profile: 'chosen' }),
+        ...FOREGROUND_CREATE_DIAL
+      )
+      const titled = vi.mocked(requestGatewayForAgent).mock.calls.filter(call => call[2] === 'session.title')
+      expect(titled.map(call => [call[0], call[1], (call[3] as { title?: string }).title])).toEqual(
+        command === '/new' ? [] : [['previous', 'chosen', 'Quarterly planning']]
+      )
+    }
+  )
 
   it("keeps /new from a profile-only chat on that profile's legacy door, not the active remote", async () => {
     const { result, requestGateway } = mountActions()

@@ -274,11 +274,7 @@ function reconcileRowImage(
   }
 }
 
-function reconcileServerRow(
-  bot: RosterRow,
-  next: BotMetaSnapshot,
-  fetchedAt: number
-): null | ReconciledServerRow {
+function reconcileServerRow(bot: RosterRow, next: BotMetaSnapshot, fetchedAt: number): null | ReconciledServerRow {
   // A row retained from an earlier paint (its source did not answer this
   // fetch) is as old as that paint: it cannot correct anything.
   if (bot.retained || bot.sourceReachable === false) {

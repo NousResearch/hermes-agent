@@ -149,7 +149,13 @@ interface RedesignAboutProps {
 /** About & Updates (856:6778): one Version card naming this app, this computer's agent or the
  *  connected machine, and the update channel; build details under Advanced, then uninstall.
  *  Applying an update still runs in the updates overlay. */
-function RedesignAbout({ clientOwned, includeUninstall, remote, showBackend, version }: RedesignAboutProps): ReactElement {
+function RedesignAbout({
+  clientOwned,
+  includeUninstall,
+  remote,
+  showBackend,
+  version
+}: RedesignAboutProps): ReactElement {
   const { t } = useI18n()
   const pages = useSettingsPagesCopy()
   const clientStatus = useStore($updateStatus)
@@ -293,12 +299,7 @@ function LocalAgentVersionRow({ version }: { version: DesktopVersionInfo | null 
     return null
   }
 
-  return (
-    <ListRow
-      description={t.updates.version(shortVersion(agentVersion))}
-      title={pages.about.agentThisComputer}
-    />
-  )
+  return <ListRow description={t.updates.version(shortVersion(agentVersion))} title={pages.about.agentThisComputer} />
 }
 
 function GatewayVersionRow({ version }: { version: DesktopVersionInfo | null }): ReactElement {

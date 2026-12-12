@@ -413,7 +413,10 @@ describe('synthesizeSpeechClientDirect', () => {
     ['tts.openai.pcm_sample_rate when the server says nothing', {}, 44_100, 44_100],
     ['24 kHz when nothing says otherwise', {}, null, 24_000]
   ])('a PCM stream plays at %s', async (_case, headers, configured, expected) => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 })))
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(new Uint8Array([0, 0]), { headers, status: 200 }))
+    )
     const rates: number[] = []
     const tts = { ...openaiTts, base_url: 'http://localhost:8880/v1', pcm_sample_rate: configured }
 

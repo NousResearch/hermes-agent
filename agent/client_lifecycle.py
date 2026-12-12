@@ -17,6 +17,9 @@ from hermes_cli.timeouts import get_provider_request_timeout
 from utils import base_url_host_matches, env_float
 
 logger = logging.getLogger("run_agent")  # origin module's logger name: log records / caplog filters unchanged
+
+# Anthropic Console API-key families that ``_is_oauth_token`` classifies as static (#133856).
+_CONSOLE_KEY_PREFIXES = ("sk-ant-api", "sk-ant-usr", "sk-ant-svc", "sk-ant-admin")
 _QWEN_CODE_VERSION = "0.14.1"  # Qwen Portal mimics the QwenCode CLI
 # Per-request cache slot attribute names (OpenAI-style and Anthropic clients).
 _OPENAI_SLOT = "_request_client_cache"
@@ -997,6 +1000,17 @@ class ClientLifecycleMixin:
             # which answers with ANTHROPIC_API_KEY or another login. Only a 401 renews it, and only through
             # the credential that issued it.
             return after_401 and self._adopt_launch_key_refresh(launch_key, refresh_anthropic_token_for_failed_key)
+        # The global resolver below answers with
+        # env vars or the Claude Code login. A static Console key that reached this point (not pool-bound,
+        # not an explicit route key, not a launch key) may follow it only to another Console key (an
+        # ANTHROPIC_API_KEY rotation); adopting an OAuth/setup token would silently move a pay-per-token
+        # route onto the subscription. A callable key source is never materialized here. The key itself
+        # decides, never the possibly stale ``_is_anthropic_oauth`` flag.
+        from agent.anthropic_credentials import _is_oauth_token
+        raw_key = self._anthropic_api_key
+        if not isinstance(raw_key, str):
+            return False
+        static_key = not _is_oauth_token(raw_key)
         # One 401, one resolution: the second step reuses the first step's answer, because the resolver itself
         # refreshes an expired Claude Code login and asking again would spend that grant a second time.
         seen = self.__dict__.pop("_anthropic_401_resolution", None) if after_401 else None
@@ -1017,6 +1031,9 @@ class ClientLifecycleMixin:
             except Exception:
                 logger.debug("Anthropic credential refresh after 401 failed", exc_info=True)
                 return False
+        if static_key and new_token and not new_token.startswith(_CONSOLE_KEY_PREFIXES):
+            logger.info("Anthropic refresh kept the static API key: the resolver offered a non-Console credential")
+            return False
         return self._adopt_anthropic_token(new_token)
 
     def _adopt_launch_key_refresh(self, launch_key: str, refresh) -> bool:

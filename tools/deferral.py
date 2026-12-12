@@ -206,6 +206,118 @@ def validate_deferred_call_args(name: str, args: dict[str, Any]) -> Optional[str
         return None
 
 
+# A refusal is paid on every retry, so the echo is bounded: enough for the model to recognize
+# the payload it sent, short enough that an oversized one cannot bloat the correction.
+_ECHO_ENTRY_MAX_CHARS = 1000
+
+
+def _parse_error_text(error: Exception) -> str:
+    """The part of a json parse error worth showing a model.
+
+    json's own int-digit-limit message ends with advice to call
+    ``sys.set_int_max_str_digits()``, which is an instruction for the interpreter, not for the
+    caller re-sending a tool call. Say what was wrong instead.
+    """
+    text = str(error)
+    if "Exceeds the limit" in text:
+        return "a number in it is too many digits long to parse"
+    return text.split(": use ", 1)[0]
+
+
+def _truncate_echo(text: str, limit: int) -> str:
+    """Cut a free-text echoed payload at ``limit`` characters, marking the cut.
+
+    For refusals that quote the payload as prose (``Received: ...``). ``local_batch_error``
+    deliberately does not use this: its echo is embedded inside a JSON retry example, where a
+    ``...<truncated>`` suffix would make the example invalid JSON, so it replaces the arguments
+    with ``{...}`` instead.
+    """
+    if len(text) > limit:
+        return text[:limit] + "...<truncated>"
+    return text
+
+
+def _bounded_echo(payload: Any, limit: int) -> str:
+    """Serialize ``payload`` for inclusion in a refusal, bounded by ``limit`` characters.
+
+    Serialized once and cut once. Pre-cutting leaves saves nothing measurable — the dump runs
+    in C, and only a pathological payload pays for it — while a walk of its own can recurse on
+    a deeply nested payload and raise out of a refusal path that must never raise.
+    """
+    try:
+        text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), default=str)
+    except (TypeError, ValueError, RecursionError):  # never fail the refusal itself
+        return "<payload could not be echoed>"
+    return _truncate_echo(text, limit)
+
+
+_NAMELESS_HINT_KEYS = ("name", "tool", "tool_name")
+
+
+def _nested_name_key(inner: Any) -> Optional[str]:
+    """The key that makes a nameless entry LOOK named to its sender, or None.
+
+    A tool's own ``name``/``tool``/``tool_name`` parameter left inside ``arguments`` is the slip
+    behind most of these refusals. ``arguments`` may arrive as a dict or as a JSON string, so a
+    string is parsed rather than string-matched: a substring probe hits a *value* that merely
+    contains the word, or a key nested deeper, and would point the caller at a key they did not
+    send. Parsing is no worse than the echo beside it — that has already serialized the same
+    payload — and it can only match a real top-level key.
+    """
+    if isinstance(inner, str):
+        try:
+            inner = json.loads(inner, strict=False)  # as the entry parse does: control chars
+        except (ValueError, TypeError, RecursionError):
+            # ValueError covers JSONDecodeError and CPython's int-digit limit, which a long
+            # numeric argument trips — the refusal must not raise in either case.
+            return None
+    if isinstance(inner, dict):
+        return next((key for key in _NAMELESS_HINT_KEYS if key in inner), None)
+    return None
+
+
+def _nameless_entry_error(position: Optional[int], raw: dict[str, Any], *,
+                          single_shape: bool = False) -> str:
+    """Refusal for a call with no usable ``name``, stating the valid shape with the caller's
+    OWN payload echoed: a small model re-sends a byte-identical payload when told only the
+    constraint, so the echo is what gets it unstuck (#142677). Diagnostic only — the name is
+    never inferred from the arguments, which would dispatch a tool the caller did not name."""
+    received = _bounded_echo(raw, _ECHO_ENTRY_MAX_CHARS)
+    hint = ""
+    inner = raw.get("arguments")
+    if isinstance(inner, str):
+        # The double-wrapped reading has to see through a stringified `arguments` too, which is
+        # the shape small models emit; a failed parse just leaves the parameter reading.
+        try:
+            parsed = json.loads(inner, strict=False)
+        except (ValueError, TypeError, RecursionError):
+            parsed = None
+        if isinstance(parsed, dict):
+            inner = parsed
+    nested = _nested_name_key(inner)
+    if nested:
+        # Two shapes look identical here and mean opposite things: the target tool's own `name`
+        # parameter, or the whole call nested one level too deep. Do not assert which — name
+        # both, since guessing wrong sends the caller to a different tool name entirely.
+        likely = (" If that value is the tool you meant to call, the whole call was nested one "
+                  "level too deep. Rebuild it as one entry of 'calls': "
+                  '{"calls":[{"name":"<that value>","arguments":'
+                  + '<the arguments that were inside it>}]}. '
+                  if nested == "name" and isinstance(inner, dict)
+                  and isinstance(inner.get("arguments"), (dict, str)) else " ")
+        hint = (f" You sent a '{nested}' inside 'arguments'." + likely +
+                "If it is a parameter of the target tool, leave it there and name the tool "
+                "itself in 'name'.")
+    where = "tool_call" if single_shape else f"tool_call calls[{position}]"
+    return (
+        f"{where} requires a 'name'. "
+        f"Received: {received}. "
+        "Retry with 'name' (the exact tool name from tool_search) beside 'arguments': "
+        '{"calls":[{"name":"<tool name>","arguments":{}}]}, '
+        "moving the arguments you sent under that key." + hint
+    )
+
+
 def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, Any]], Optional[str]]:
     """Normalize ``tool_call`` arguments into a ``calls[]`` list of entries.
 
@@ -217,9 +329,16 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
     """
     raw_calls = args.get("calls")
     if raw_calls is None:
-        # Legacy single shape.
+        # Legacy single shape, or neither accepted shape. A payload that sent `arguments` or a
+        # `name` key (even blank) attempted the single shape, so the defect to report is its
+        # name; one carrying neither never named a call, so it gets the envelope. That message
+        # describes the envelope only: a caller who sent neither shape is being told what the
+        # wire format is, and advertising the tolerant single shape here would invite a payload
+        # the bridge does not take.
         if not str(args.get("name") or "").strip():
-            return [], "tool_call requires 'calls' (an array of {name, arguments})"
+            if "arguments" in args or "name" in args:
+                return [], _nameless_entry_error(None, args, single_shape=True)
+            return [], f"{TOOL_CALL_NAME} requires 'calls': an array of {{name, arguments}}"
         raw_calls = [{"name": args.get("name"), "arguments": args.get("arguments")}]
     if isinstance(raw_calls, str):
         # Tolerate the model emitting the batch envelope as a JSON string —
@@ -227,8 +346,10 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         # both sites: models leave literal newlines/tabs inside long string values.
         try:
             raw_calls = json.loads(raw_calls, strict=False)
-        except json.JSONDecodeError as e:
-            return [], f"tool_call 'calls' is not valid JSON: {e}"
+        except ValueError as e:  # JSONDecodeError, and the int-digit limit on a long number
+            return [], f"tool_call 'calls' is not valid JSON: {_parse_error_text(e)}"
+        except RecursionError:  # deep nesting: a parse failure, not a crash out of the caller
+            return [], "tool_call 'calls' is nested too deeply to parse"
     if isinstance(raw_calls, dict):
         raw_calls = [raw_calls]
     if not isinstance(raw_calls, list) or not raw_calls:
@@ -240,7 +361,7 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
             return [], f"tool_call calls[{position}] must be an object with 'name' and 'arguments'"
         name = str(raw.get("name") or "").strip()
         if not name:
-            return [], f"tool_call calls[{position}] requires a 'name'"
+            return [], _nameless_entry_error(position, raw)
         if name in BRIDGE_TOOL_NAMES:
             return [], f"tool_call cannot invoke '{name}' (it is itself a bridge tool)"
         raw_args = raw.get("arguments")
@@ -253,8 +374,11 @@ def normalize_tool_call_entries(args: dict[str, Any]) -> tuple[list[dict[str, An
         if isinstance(raw_args, str):
             try:
                 raw_args = json.loads(raw_args, strict=False)
-            except json.JSONDecodeError as e:
-                return [], f"tool_call calls[{position}].arguments is not valid JSON: {e}"
+            except ValueError as e:  # as above: a long numeric argument is a ValueError too
+                return [], (f"tool_call calls[{position}].arguments is not valid JSON: "
+                            f"{_parse_error_text(e)}")
+            except RecursionError:  # deep nesting: report it rather than raise past the caller
+                return [], f"tool_call calls[{position}].arguments is nested too deeply to parse"
         if not isinstance(raw_args, dict):
             return [], f"tool_call calls[{position}].arguments must be an object"
         entries.append({"name": name, "arguments": raw_args})
@@ -271,7 +395,7 @@ def local_batch_error(entries: list[dict[str, Any]]) -> str:
     first = entries[0]
     args = json.dumps(first.get("arguments", {}), ensure_ascii=False, separators=(",", ":"))
     if len(args) > _ECHO_ARGS_MAX_CHARS:
-        args = "{...}"  # keep the correction readable; the model still has its own arguments
+        args = "{...}"  # keep it readable; unterminated JSON here would be worse than losing it
     retry = '{{"calls":[{{"name":{},"arguments":{}}}]}}'.format(json.dumps(first["name"], ensure_ascii=False), args)
     remaining = (f" then issue the remaining {len(entries) - 1} call(s) as separate tool_call invocations"
                  if len(entries) > 1 else "")

@@ -270,6 +270,52 @@ def _exclude_store_args(base: Path, working_dir) -> list[str]:
     return ["--", *(f":(exclude){p}" for p in paths)] if paths else []
 
 
+# A working directory can hold any number of nested ``git init``-but-never-committed
+# projects, and git names only the first offender per ``add``. The real ~/workspace holds
+# ~30 nested repos, so the bound is set comfortably above that: a pathological tree must
+# not spin, but a normal project folder must never exhaust the budget.
+_MAX_NESTED_REPO_RETRIES = 64
+
+
+def _nested_repo_blockers(stderr: Optional[str]) -> list[str]:
+    """Paths git refused to traverse because they are their own repo with an unborn HEAD.
+
+    ``git add -A`` aborts the WHOLE tree on one of these ("'<path>' does not have a commit
+    checked out"), so a single uncommitted nested project would otherwise disable every
+    checkpoint for the working tree — silently, since the failure is only a debug log.
+    """
+    return re.findall(r"error: '([^']+)' does not have a commit checked out", stderr or "")
+
+
+# Git holds <index>.lock only for the duration of an index write, which this module bounds
+# at _GIT_TIMEOUT * 2 (60s). Anything older is debris from a crashed or timed-out git.
+_STALE_INDEX_LOCK_S = 600
+
+
+def _reap_stale_index_lock(index_file: Path) -> bool:
+    """Remove an index lock a crashed or timed-out git left behind.
+
+    Git creates ``<index>.lock`` next to the index and renames it into place; a process
+    killed mid-write leaves it behind, and every later checkpoint for that project then
+    fails with ``fatal: Unable to create '<index>.lock': File exists`` — permanently, and
+    only as a log line. Git's own advice is "remove the file manually to continue", which
+    is not something a checkpoint can ask of the user, so the debris is cleared here.
+    """
+    lock = index_file.with_name(index_file.name + ".lock")
+    try:
+        age = time.time() - lock.stat().st_mtime
+    except OSError:
+        return False
+    if age < _STALE_INDEX_LOCK_S:
+        return False  # young enough to belong to a live writer; leave it alone
+    try:
+        lock.unlink()
+    except OSError:
+        return False
+    logger.warning("Checkpoint cleared a stale index lock (%ds old): %s", int(age), lock)
+    return True
+
+
 def _unstage_store(store: Path, working_dir, index_file: Path) -> None:
     """Drop the base from an index re-seeded from a checkpoint taken before it was excluded.
 
@@ -1568,6 +1614,9 @@ class CheckpointManager:
         dir_hash = _project_hash(working_dir)
         index_file = _index_path(store, dir_hash)
         ref = _ref_name(dir_hash)
+        # Must run before the first index-writing command below: a leftover lock makes
+        # read-tree/add fail with "Unable to create ... File exists".
+        _reap_stale_index_lock(index_file)
 
         # Seed the per-project index from the last checkpoint, if any, so the
         # diff/commit machinery sees only changes since then.  On first call,
@@ -1717,32 +1766,68 @@ class CheckpointManager:
     def _stage_with_oversize_preflight(
         self, store: Path, working_dir: str, index_file: Path,
     ) -> tuple[bool, str]:
-        """Stage the worktree without opening files already over the size cap."""
-        add_args = _stage_all_args(store.parent, working_dir)
-        oversize_pathspec: Optional[Path] = None
+        """Stage the worktree without opening files already over the size cap.
+
+        Nested repos git cannot traverse are collected and retried as excludes (see
+        :func:`_nested_repo_blockers`), so an uncommitted project inside the working
+        directory degrades the snapshot instead of disabling checkpointing outright.
+        """
+        excludes: list[str] = []
         if self.max_file_size_mb > 0:
             oversize = self._oversize_paths_for_staging(store, working_dir, index_file)
             if oversize is None:
                 return False, "oversize preflight failed"
-            if oversize:
-                # git refuses command-line pathspecs beside --pathspec-from-file, so the
-                # store self-exclusion rides in the same file.
-                oversize_pathspec = self._write_oversize_pathspec(
-                    oversize + _store_pathspecs(store.parent, working_dir))
-                add_args = ["add", "-A"]
-                add_args.extend([
-                    f"--pathspec-from-file={oversize_pathspec}",
-                    "--pathspec-file-nul",
-                ])
+            excludes.extend(oversize)
+        nested = 0
+        while True:
+            ok, err = self._stage_excluding(store, working_dir, index_file, excludes)
+            if ok:
+                return ok, err
+            blockers = [p for p in _nested_repo_blockers(err) if p not in excludes]
+            if not blockers or nested >= _MAX_NESTED_REPO_RETRIES:
+                # Logged once here instead of per attempt: _stage_excluding suppresses
+                # rc=128 so an expected nested-repo refusal does not spam the log.
+                logger.error(
+                    "Checkpoint git-add failed%s: %s",
+                    f" after excluding {nested} nested repo(s)" if nested else "", err,
+                )
+                return ok, err
+            logger.debug(
+                "Checkpoint skipping %d nested repo(s) with no commit checked out: %s",
+                len(blockers), ", ".join(blockers),
+            )
+            excludes.extend(blockers)
+            nested += len(blockers)
+
+    def _stage_excluding(
+        self, store: Path, working_dir: str, index_file: Path, excludes: list[str],
+    ) -> tuple[bool, str]:
+        """``git add -A`` that never stages ``excludes``.
+
+        rc=128 is expected while the retry loop is still discovering offenders, so it is
+        not logged here; the caller logs the final failure exactly once.
+        """
+        if not excludes:
+            ok, _, err = _run_git(
+                _stage_all_args(store.parent, working_dir), store, working_dir,
+                timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                allowed_returncodes={128},
+            )
+            return ok, err
+        # git refuses command-line pathspecs beside --pathspec-from-file, so the store
+        # self-exclusion rides in the same file.
+        pathspec = self._write_exclude_pathspec(
+            excludes + _store_pathspecs(store.parent, working_dir))
         try:
             ok, _, err = _run_git(
-                add_args, store, working_dir,
+                ["add", "-A", f"--pathspec-from-file={pathspec}", "--pathspec-file-nul"],
+                store, working_dir,
                 timeout=_GIT_TIMEOUT * 2, index_file=index_file,
+                allowed_returncodes={128},
             )
             return ok, err
         finally:
-            if oversize_pathspec is not None:
-                _unlink_quiet(oversize_pathspec)
+            _unlink_quiet(pathspec)
 
     def _oversize_paths_for_staging(
         self, store: Path, working_dir: str, index_file: Path,
@@ -1761,8 +1846,11 @@ class CheckpointManager:
         ]
 
     @staticmethod
-    def _write_oversize_pathspec(paths: list[str]) -> Path:
-        """Write NUL-delimited literal excludes suitable for ``git add``."""
+    def _write_exclude_pathspec(paths: list[str]) -> Path:
+        """Write NUL-delimited literal excludes suitable for ``git add``.
+
+        Used both for paths over the size cap and for nested repos git cannot traverse.
+        """
         fd, raw_path = tempfile.mkstemp(prefix="hermes-checkpoint-", suffix=".pathspec")
         path = Path(raw_path)
         try:

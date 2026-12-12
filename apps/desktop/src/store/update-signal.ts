@@ -10,7 +10,13 @@ import { computed } from 'nanostores'
 import type { DesktopUpdateStage } from '@/global'
 import { $cloudOwnsUpdates, updateTargetFor } from '@/store/cloud-updates'
 import { $connection } from '@/store/session'
-import { $backendUpdateApply, $backendUpdateStatus, $updateApply, $updateStatus, type UpdateTarget } from '@/store/updates'
+import {
+  $backendUpdateApply,
+  $backendUpdateStatus,
+  $updateApply,
+  $updateStatus,
+  type UpdateTarget
+} from '@/store/updates'
 
 export type UpdateSignal =
   /** An update is waiting to be installed. */

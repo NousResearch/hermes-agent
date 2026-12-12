@@ -126,7 +126,9 @@ export async function runBundledSourceMigrationCli(
       }
     }
 
-    opts.log(`[migration] bundle_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`)
+    opts.log(
+      `[migration] bundle_migration ${args[0] ?? ''} failed: ${err.stderr?.trim() || err.message || String(error)}`
+    )
     throw error
   }
 }

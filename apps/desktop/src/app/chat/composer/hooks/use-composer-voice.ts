@@ -20,12 +20,7 @@ import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
 import { $todosBySession } from '@/store/todos'
-import {
-  $voiceLiveStatus,
-  engineStatusFor,
-  refreshVoiceLiveStatus,
-  selectedVoiceChatMode
-} from '@/store/voice-live'
+import { $voiceLiveStatus, engineStatusFor, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
@@ -137,7 +132,13 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
-  const { cancel: cancelDictation, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
+  const {
+    cancel: cancelDictation,
+    dictate,
+    stopAndSend,
+    voiceActivityState,
+    voiceStatus
+  } = useVoiceRecorder({
     focusInput,
     maxRecordingSeconds,
     onTranscript: insertText,
@@ -252,9 +253,12 @@ export function useComposerVoice({
     const messages = $messages.get()
     const turn = messages.slice(messages.findLastIndex(m => m.role === 'user') + 1)
     const assistant = turn.filter(m => m.role === 'assistant' && !m.hidden)
-    const stepsDone = assistant.flatMap(m => m.parts).filter(p => p.type === 'tool-call' && p.result !== undefined).length
+    const stepsDone = assistant
+      .flatMap(m => m.parts)
+      .filter(p => p.type === 'tool-call' && p.result !== undefined).length
     const lastText = assistant.length ? chatMessageText(assistant[assistant.length - 1]).trim() : ''
-    const todos = (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
+    const todos =
+      (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
 
     return {
       commentary: lastText.split(/(?<=[.!?])\s+/).at(-1) || undefined,

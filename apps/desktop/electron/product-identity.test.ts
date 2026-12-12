@@ -231,9 +231,7 @@ test('packaging isolates boot metadata and executable names without renaming rel
     assert.notEqual(config.extraMetadata.name, stableIdentity.appNamePascal)
     assert.equal(config.win.executableName, identity.windowsExecutableName)
 
-    const {
-      AppInfo
-    }: { AppInfo: typeof BuilderAppInfo } = require('app-builder-lib')
+    const { AppInfo }: { AppInfo: typeof BuilderAppInfo } = require('app-builder-lib')
 
     const appInfo: BuilderAppInfo = new AppInfo(
       { config, metadata: { ...pkg, ...config.extraMetadata } } as Packager,
@@ -247,9 +245,7 @@ test('packaging isolates boot metadata and executable names without renaming rel
     assert.equal(config.mac.extendInfo.CFBundleExecutable, config.executableName)
     assert.equal(
       config.artifactName,
-      build === 'canary'
-        ? 'HermesBundled-0.28.0_canary.20260818T000000Z-${os}-${arch}.${ext}'
-        : stable.artifactName
+      build === 'canary' ? 'HermesBundled-0.28.0_canary.20260818T000000Z-${os}-${arch}.${ext}' : stable.artifactName
     )
     assert.equal(config.msix.customManifestPath, 'build/msix-manifest.xml')
 

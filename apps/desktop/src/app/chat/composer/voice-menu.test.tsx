@@ -19,7 +19,9 @@ const BASE_WAKE = {
   notice: '',
   pending: false,
   phrase: 'hey hermes',
-  unheard: [], unsaved: '', unsavedIf: ''
+  unheard: [],
+  unsaved: '',
+  unsavedIf: ''
 }
 
 beforeEach(() => {

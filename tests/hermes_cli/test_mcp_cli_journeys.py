@@ -8,6 +8,7 @@ import sys
 
 import pytest
 
+from hermes_cli.config import read_raw_config
 from hermes_cli.mcp_config import (
     cmd_mcp_add,
     cmd_mcp_disable,
@@ -130,6 +131,28 @@ def test_cli_add_list_get_disable_enable_test_remove_preserves_yaml_comments(
 
         cmd_mcp_remove(_ns(name="nonexistent", as_json=True, yes=True))
         capsys.readouterr()
+
+
+def test_cli_add_query_auth_keeps_the_secret_in_profile_env(
+    hermes_home, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Query auth stores only an env reference in config.yaml and the secret in the profile ``.env``."""
+    monkeypatch.setattr("builtins.input", lambda _prompt="": "y")
+    monkeypatch.setattr("hermes_cli.cli_output.prompt", lambda *args, **kwargs: "query-secret")
+
+    with RunningFakeHttpMcpServer() as srv:
+        cmd_mcp_add(_ns(name="Windmill", url=srv.url, auth="query"))
+
+    assert "Saved" in capsys.readouterr().out
+    server = read_raw_config()["mcp_servers"]["Windmill"]
+    assert server == {
+        "url": srv.url,
+        "auth": "query",
+        "token": "${MCP_WINDMILL_API_KEY}",
+        "enabled": True,
+    }
+    assert "MCP_WINDMILL_API_KEY=query-secret" in hermes_home.env_path.read_text(encoding="utf-8")
+    assert "query-secret" not in str(server)
 
 
 def test_cli_add_stdio_command_error_paths_and_redaction(

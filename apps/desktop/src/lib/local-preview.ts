@@ -824,7 +824,10 @@ async function enrichPreviewTarget(target: PreviewTarget | null, scope?: Desktop
     !target ||
     target.kind !== 'file' ||
     target.previewKind === 'image' ||
-    target.previewKind === 'pdf'
+    target.previewKind === 'pdf' ||
+    // Documents are read as bytes by the pane and unpacked there; a text sniff
+    // over the gateway would flash "binary" for a container it can render.
+    target.previewKind === 'document'
   ) {
     return target
   }

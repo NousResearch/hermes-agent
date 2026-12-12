@@ -33,6 +33,7 @@ import {
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
+import { renderDocumentPreview } from '@/lib/document-preview'
 import { ExternalLink } from '@/lib/external-link'
 import { Check, Pencil, X } from '@/lib/icons'
 import { createMemoizedMathPlugin } from '@/lib/katex-memo'
@@ -61,6 +62,7 @@ import { setPreviewDirty } from '@/store/preview-edit'
 import { $connection, $currentCwd } from '@/store/session'
 import { notifyWorkspaceChanged } from '@/store/workspace-events'
 
+import { DocumentPreviewBody } from './preview-document'
 import { resolveBinaryPreviewDataUrl, useLocalFileAutoRefresh } from './preview-file-watch'
 
 const SHIKI_THEME = { dark: 'github-dark-default', light: 'github-light-default' } as const
@@ -176,6 +178,9 @@ interface LocalPreviewState {
   binary?: boolean
   byteSize?: number
   dataUrl?: string
+  /** Rendered Office/ODF fragment (`previewKind === 'document'`). */
+  documentHtml?: string
+  documentTruncated?: boolean
   /** Working-tree-vs-HEAD unified diff, when the file has uncommitted changes. */
   diff?: string
   error?: string
@@ -289,6 +294,35 @@ function dataUrlToBlob(dataUrl: string) {
   }
 
   return new Blob([bytes], { type: 'application/pdf' })
+}
+
+/** Bytes behind a `data:` URL, base64 or percent-encoded — the document renderer
+ *  needs the container, not a decoded string. */
+function dataUrlToBytes(dataUrl: string): Uint8Array {
+  const comma = dataUrl.indexOf(',')
+
+  if (comma < 0 || !dataUrl.startsWith('data:')) {
+    throw new Error('Invalid document data URL')
+  }
+
+  const metadata = dataUrl
+    .slice(5, comma)
+    .split(';')
+    .map(part => part.trim().toLowerCase())
+  const payload = dataUrl.slice(comma + 1)
+
+  if (!metadata.includes('base64')) {
+    return new TextEncoder().encode(decodeURIComponent(payload))
+  }
+
+  const binary = atob(payload)
+  const bytes = new Uint8Array(binary.length)
+
+  for (let index = 0; index < binary.length; index += 1) {
+    bytes[index] = binary.charCodeAt(index)
+  }
+
+  return bytes
 }
 
 async function readTextPreview(filePath: string, sessionId?: string) {
@@ -911,6 +945,9 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const renameAbortErrorRef = useRef(false)
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
+  // Office/ODF containers render from their own XML: the byte-level "binary"
+  // and "large" refusals are about unreadable bytes and must not gate them.
+  const isDocument = target.previewKind === 'document'
 
   useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
@@ -943,7 +980,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   // when the file is forcibly previewed past the binary refusal screen.
   const isText = target.previewKind === 'text' || target.previewKind === 'binary' || target.previewKind === 'html'
 
-  const blockedByTarget = !isImage && !isPdf && !forcePreview && (target.binary || target.large)
+  const blockedByTarget = !isImage && !isPdf && !isDocument && !forcePreview && (target.binary || target.large)
 
   useEffect(() => {
     let active = true
@@ -955,7 +992,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
         return
       }
 
-      if (!isImage && !isPdf && !isText) {
+      if (!isImage && !isPdf && !isText && !isDocument) {
         setState({ loading: false })
 
         return
@@ -964,6 +1001,19 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
       setState({ loading: true })
 
       try {
+        if (isDocument) {
+          // Office/ODF parts are ZIP archives: read the container, then let the
+          // renderer unpack and turn its XML into an HTML fragment.
+          const dataUrl = await resolveBinaryPreviewDataUrl(filePath, undefined, true, sessionId)
+          const rendered = renderDocumentPreview(dataUrlToBytes(dataUrl), filePath)
+
+          if (active) {
+            setState({ documentHtml: rendered.html, documentTruncated: rendered.truncated, loading: false })
+          }
+
+          return
+        }
+
         if (isImage || isPdf) {
           const dataUrl = await resolveBinaryPreviewDataUrl(
             filePath,
@@ -1039,6 +1089,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     filePath,
     forcePreview,
     fsCacheKey,
+    isDocument,
     isImage,
     isPdf,
     isText,
@@ -1300,9 +1351,20 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     return <PreviewEmptyState body={pdfError} primaryAction={closeAction} title={t.preview.unavailable} />
   }
 
+  if (isDocument && state.documentHtml !== undefined) {
+    return (
+      <DocumentPreviewBody
+        html={state.documentHtml}
+        truncated={state.documentTruncated}
+        truncatedLabel={t.preview.truncated}
+      />
+    )
+  }
+
   if (
     !isImage &&
     !isPdf &&
+    !isDocument &&
     !forcePreview &&
     (target.binary || target.large || state.binary || (state.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
   ) {

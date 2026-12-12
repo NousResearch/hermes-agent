@@ -44,9 +44,43 @@ ITERATION_BUDGET_WARNING_TEMPLATE = (
     "solely because of this warning."
 )
 
+# Kanban workers get two checkpoints when no explicit ratio is configured: a mid-run handoff
+# stage that buys one cheap round of insurance, and a final stage that says what the next call
+# has to be. A single 90% notice arrived with ~9 rounds left and said "continue" — the nine
+# nine audited budget-exhausted runs spent those rounds on more evidence and died with
+# the verdict only in the transcript, so the next attempt re-ran every expensive check.
+_KANBAN_BUDGET_CHECKPOINTS: tuple[tuple[float, str], ...] = ((0.7, "handoff"), (0.9, "final"))
+
+_KANBAN_HANDOFF_NOTICE = (
+    "[SYSTEM NOTICE — iteration budget checkpoint] You have used {used} of {maximum} "
+    "iterations. Before starting any new check, land what you already hold on the card with "
+    "ONE kanban_comment: your current conclusion (an interim one is fine), the evidence and "
+    "log paths behind it, and what is still unverified. Then continue. If what you hold is "
+    "already enough to decide, land the verdict and finish instead of gathering more."
+)
+
+_KANBAN_FINAL_NOTICE = (
+    "[SYSTEM NOTICE — iteration budget final checkpoint] You have used {used} of {maximum} "
+    "iterations. Your NEXT tool call must be the landing call: kanban_comment with your "
+    "conclusion and the evidence paths behind it, or kanban_complete / "
+    "kanban_request_review when the task is genuinely finished. After it, at most one more "
+    "verification round; do not start new long-running checks (test matrices, remote gates, "
+    "CI polling)."
+)
+
+
+def _iteration_budget_checkpoints(agent: Any, kanban_worker: bool) -> tuple[tuple[float, str], ...]:
+    """Budget checkpoints for this agent: an explicit ratio wins, kanban workers get two."""
+    ratio = getattr(agent, "budget_warning_ratio", None)
+    if ratio is not None:
+        return ((ratio, "configured"),)
+    if kanban_worker:
+        return _KANBAN_BUDGET_CHECKPOINTS
+    return ()
+
 
 def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
-    """Append the opt-in one-shot warning to the newest tool result."""
+    """Append the next unspent budget checkpoint to the newest tool result."""
     import os
     from agent.delegation_context import is_dispatcher_owned_worker_context
 
@@ -54,33 +88,37 @@ def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
     if getattr(agent, "_interrupt_requested", False):
         return False
 
-    ratio = getattr(agent, "budget_warning_ratio", None)
     kanban_worker = (
         bool(os.environ.get("HERMES_KANBAN_TASK"))
         and is_dispatcher_owned_worker_context()
         and "kanban_complete" in getattr(agent, "valid_tool_names", ())
     )
-    if ratio is None and kanban_worker:
-        ratio = 0.9
+    checkpoints = _iteration_budget_checkpoints(agent, kanban_worker)
     budget = getattr(agent, "iteration_budget", None)
+    stage = int(getattr(agent, "_iteration_budget_warning_stage", 0) or 0)
     if (
-        ratio is None
+        not checkpoints
         or budget is None
         or budget.max_total <= 1
         or budget.max_total >= sys.maxsize
-        or getattr(agent, "_iteration_budget_warning_injected", False)
-        or budget.used < min(ratio * budget.max_total, budget.max_total - 1)
+        or stage >= len(checkpoints)
     ):
+        return False
+    ratio, kind = checkpoints[stage]
+    if budget.used < min(ratio * budget.max_total, budget.max_total - 1):
         return False
     notice = ITERATION_BUDGET_WARNING_TEMPLATE.format(
         used=budget.used, maximum=budget.max_total
     )
-    if kanban_worker:
+    if kind == "handoff":
+        notice = _KANBAN_HANDOFF_NOTICE.format(used=budget.used, maximum=budget.max_total)
+    elif kind == "final":
+        notice = _KANBAN_FINAL_NOTICE.format(used=budget.used, maximum=budget.max_total)
         notice += (
             " While tools are still available, call kanban_complete only if all task "
             "requirements are verified, or kanban_request_review if it is ready for "
-            "review; otherwise persist a kanban_comment handoff and "
-            "continue. A diff or commit alone is not completion evidence."
+            "review; otherwise persist a kanban_comment handoff and continue. A diff or "
+            "commit alone is not completion evidence."
         )
     # Only the current tool-result tail is mutable; an older turn may already be cached.
     from agent.context_compressor import _DB_PERSISTED_MARKER
@@ -95,6 +133,7 @@ def _maybe_inject_iteration_budget_warning(agent: Any, messages: Any) -> bool:
         message["content"] = [*(content or []), {"type": "text", "text": notice}]
     else:
         return False
+    agent._iteration_budget_warning_stage = stage + 1
     agent._iteration_budget_warning_injected = True
     return True
 

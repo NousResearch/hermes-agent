@@ -60,3 +60,53 @@ def test_checkpoint_rearms_per_turn_without_changing_budget_or_durable_rows(
             assert not agent.iteration_budget.consume()
     finally:
         agent._session_db.close()
+
+
+def test_kanban_worker_checkpoints_at_70_and_90(monkeypatch):
+    """Kanban workers get a handoff stage at 70% and a final stage at 90%.
+
+    The single 90% notice said "continue" and arrived with ~9 rounds left; nine audited cards
+    Nine audited budget-exhausted runs spent those rounds on more evidence instead of landing the verdict.
+    """
+    from types import SimpleNamespace
+
+    from agent import delegation_context
+    from agent.iteration_budget import IterationBudget
+    from agent.turn_iteration_prep import _maybe_inject_iteration_budget_warning
+
+    monkeypatch.setenv("HERMES_KANBAN_TASK", "t_test")
+    monkeypatch.setattr(delegation_context, "is_dispatcher_owned_worker_context", lambda: True)
+    budget = IterationBudget(100)
+    agent = SimpleNamespace(
+        iteration_budget=budget,
+        budget_warning_ratio=None,
+        valid_tool_names=("kanban_complete", "kanban_comment", "terminal"),
+        _interrupt_requested=False,
+    )
+    messages = [{"role": "tool", "content": "result"}]
+
+    for _ in range(69):
+        budget.consume()
+    assert not _maybe_inject_iteration_budget_warning(agent, messages)
+
+    budget.consume()  # 70/100 — handoff stage
+    assert _maybe_inject_iteration_budget_warning(agent, messages)
+    assert "iteration budget checkpoint" in messages[-1]["content"]
+    assert "Before starting any new check" in messages[-1]["content"]
+
+    # Nothing repeats between the two stages.
+    messages = [{"role": "tool", "content": "result"}]
+    for _ in range(19):
+        budget.consume()
+    assert not _maybe_inject_iteration_budget_warning(agent, messages)
+
+    budget.consume()  # 90/100 — final stage
+    assert _maybe_inject_iteration_budget_warning(agent, messages)
+    text = messages[-1]["content"]
+    assert "iteration budget final checkpoint" in text
+    assert "NEXT tool call" in text
+
+    messages = [{"role": "tool", "content": "result"}]
+    for _ in range(9):
+        budget.consume()
+    assert not _maybe_inject_iteration_budget_warning(agent, messages)

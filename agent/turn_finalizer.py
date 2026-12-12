@@ -45,8 +45,83 @@ def _assistant_row_missing_visible_text(msg: dict) -> bool:
     return not flatten_message_text(msg.get("content")).strip()
 
 
+_BUDGET_HANDOFF_LIMIT = 12000
+
+
+def _budget_exhausted_handoff_text(final_response, interrupted, max_iterations: int = 0) -> str:
+    """The worker's last visible words, when they are worth landing on the card."""
+    if interrupted:
+        return ""
+    try:
+        text = flatten_message_text(final_response).strip() if final_response else ""
+    except Exception:
+        return ""
+    if not text:
+        return ""
+    # The two fallbacks ``handle_max_iterations`` emits when the summary call itself failed
+    # carry no evidence — landing them would only add noise to the card.
+    try:
+        from agent.chat_completion_helpers import _EMPTY_SUMMARY_RESPONSE
+        from agent.turn_failure_copy import site_copy
+        boilerplate = {
+            _EMPTY_SUMMARY_RESPONSE,
+            site_copy("max_iterations_no_summary", limit=max_iterations),
+        }
+        if text in boilerplate:
+            return ""
+    except Exception:
+        pass
+    if len(text) > _BUDGET_HANDOFF_LIMIT:
+        text = text[:_BUDGET_HANDOFF_LIMIT] + "\n\n…(truncated at the per-comment limit; the full text is in this run's session transcript)"
+    return text
+
+
+def _persist_budget_exhausted_handoff(
+    kanban_task: str, text: str, api_call_count: int, max_iterations: int, logger: logging.Logger
+) -> None:
+    """Land the out-of-budget worker's last answer on the card before the run closes.
+
+    A budget-exhausted kanban worker used to leave nothing behind but ``timed_out``: the
+    verdict it had already composed lived only in the session transcript, so the retry
+    re-ran every expensive check to arrive at the same words (nine such runs in one 24h
+    window, each paying a ~2,000s retry for a conclusion that already existed).
+
+    Written while this run is still open (``ended_at IS NULL``) so the settlement that
+    closes the run is what makes it the last write; a second exit path sees no open run
+    and adds nothing.
+    """
+    body = (
+        "## Final output before the iteration budget ran out (auto-posted)\n\n"
+        f"This run ended at {api_call_count}/{max_iterations} iterations. Below is the worker's last "
+        "reply verbatim — close out from here on the next attempt; evidence already gathered does "
+        "not need to be re-run.\n\n"
+        "---\n\n" + text
+    )
+    from hermes_cli import kanban_db as _kb
+    from hermes_cli import kanban_db_connect as _kbc
+    conn = _kbc.connect()
+    try:
+        with _kb.write_txn(conn):
+            open_run = conn.execute(
+                "SELECT id FROM task_runs WHERE task_id = ? AND ended_at IS NULL "
+                "ORDER BY id DESC LIMIT 1",
+                (kanban_task,),
+            ).fetchone()
+            if open_run is None:
+                return
+            _kb.add_comment(conn, kanban_task, author="kanban:worker", body=body)
+    finally:
+        with suppress(Exception):
+            conn.close()
+
+
 def _record_kanban_budget_exhausted(
-    kanban_task: str, api_call_count: int, max_iterations: int, logger: logging.Logger
+    kanban_task: str,
+    api_call_count: int,
+    max_iterations: int,
+    logger: logging.Logger,
+    final_response: Any = None,
+    interrupted: bool = False,
 ) -> None:
     """Record a terminal ``timed_out`` outcome for a kanban worker out of budget.
 
@@ -57,7 +132,17 @@ def _record_kanban_budget_exhausted(
     This is a bounded fallback (#87096): the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``)
     guarantees idempotence — if another path already closed the run this is a no-op — so it is safe to call
     from multiple exit paths.
+
+    Before that settlement runs, the worker's last answer is persisted as an auto comment
+    on the card, so the next attempt resumes from the verdict instead of re-running the
+    evidence that produced it.
     """
+    handoff = _budget_exhausted_handoff_text(final_response, interrupted, max_iterations)
+    if handoff:
+        with suppress(Exception):
+            _persist_budget_exhausted_handoff(
+                kanban_task, handoff, api_call_count, max_iterations, logger
+            )
     try:
         from hermes_cli import kanban_db as _kb
         from hermes_cli import kanban_db_connect as _kbc
@@ -192,7 +277,14 @@ def _resolve_budget_fallback(
     # closed via ``_record_task_failure`` (compare-and-swap receipt path) which is a no-op if another path
     # closed it — the CAS invariant in ``_end_run`` (``WHERE ended_at IS NULL``) guarantees idempotence.
     if _kanban_task:
-        _record_kanban_budget_exhausted(_kanban_task, api_call_count, agent.max_iterations, logger)
+        _record_kanban_budget_exhausted(
+            _kanban_task,
+            api_call_count,
+            agent.max_iterations,
+            logger,
+            final_response=final_response,
+            interrupted=interrupted,
+        )
     return final_response, _turn_exit_reason, preserved_verification_fallback, interrupted
 
 

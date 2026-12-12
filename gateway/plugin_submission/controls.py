@@ -44,20 +44,17 @@ async def apply(authority, request, record):
         raise AuthorityRefusal('stale_generation')
     # The caller has already established profile, current chat and exact plugin/request ownership.
     actor = SessionActor('automation:' + request.session_key, authority.profile_id,
-                         frozenset({'session:control', 'session:submit'}), 'plugin:' + request.plugin_id)
+                         frozenset({'session:control', 'session:submit', 'session:operator'}),
+                         'plugin:' + request.plugin_id)
     if action == 'cancel':
         await authority.cancel_queued(actor, ref, receipt.admission_id)
         return dict(action=action, status='accepted', delivery='none')
     authority.authorize(actor, ref, 'session:control')
     if action == 'interrupt':
-        await authority.interrupt(actor, ref, receipt.execution_generation)
-        delivered = authority.delivered_stops.get(ref.session_id) == receipt.execution_generation
-        pending = authority.pending_stops.get(ref.session_id) == receipt.execution_generation
-        return dict(action=action, status='accepted' if delivered or pending else 'rejected',
-                    delivery='agent' if delivered else 'pending' if pending else 'none')
-    live = authority.sessions[ref.session_id]
-    with live.event_stream.lock:
-        authority.check_approval_generation(ref.session_id, receipt.execution_generation)
+        delivery = await authority.interrupt(actor, ref, receipt.execution_generation, report_delivery=True)
+        return dict(action=action, status='accepted' if delivery != 'none' else 'rejected', delivery=delivery)
+    def steer():
+        live = authority.sessions[ref.session_id]
         agent, latched = authority.steer_agent(ref, receipt.execution_generation, params['text'])
         if latched:
             return dict(action=action, status='accepted', delivery='pending')
@@ -65,3 +62,5 @@ async def apply(authority, request, record):
             return dict(action=action, status='rejected', delivery='none')
         accepted = agent.steer(params['text'])
         return dict(action=action, status='accepted' if accepted else 'rejected', delivery='agent')
+
+    return authority.with_running_generation(ref.session_id, receipt.execution_generation, steer)

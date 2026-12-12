@@ -140,6 +140,30 @@ async def test_pinned_submission_distinguishes_reset_from_compression(submission
     else:
         assert result["ok"] and len(work) == 1
         assert result["session_id"] == root
+        current = runner.session_store.lookup_by_session_key(identity["session_key"])
+        replay = await asyncio.to_thread(ctx.submit_message, "pinned work",
+                                         **{**identity, "expected_session_id": current.session_id})
+        assert replay["admission_id"] == result["admission_id"]
+
+
+@pytest.mark.asyncio
+async def test_same_request_id_after_reset_does_not_replay_old_receipt(submission):
+    ctx, runner, authority, _, identity = submission
+    first = await asyncio.to_thread(ctx.submit_message, "repeat after reset", **identity)
+    assert first["ok"]
+
+    runner.session_store.reset_session(identity["session_key"])
+    current = runner.session_store.lookup_by_session_key(identity["session_key"])
+    second = await asyncio.to_thread(ctx.submit_message, "repeat after reset",
+                                     **{**identity, "expected_session_id": current.session_id})
+
+    assert second["ok"] and second["admission_id"] != first["admission_id"]
+    assert len([row for row in authority.persistence.admissions.list(
+        session_id=identity["expected_session_id"], pending_only=False)
+        if row.payload.get("text") == "repeat after reset"]) == 1
+    assert len([row for row in authority.persistence.admissions.list(
+        session_id=current.session_id, pending_only=False)
+        if row.payload.get("text") == "repeat after reset"]) == 1
 
 
 @pytest.mark.asyncio
@@ -309,6 +333,36 @@ async def test_plugin_controls_running_admission_and_refuses_old_generation(subm
         await asyncio.wait_for(task, 10)
     late = await asyncio.to_thread(ctx.control_submission, 'steer', **identity, **args, text='too late')
     assert late['error'] == 'stale_generation' and received == ['focus tests']
+
+
+@pytest.mark.asyncio
+async def test_interrupt_result_survives_adoption_consuming_pending_marker(submission, monkeypatch):
+    from gateway.session_contract import SessionRef
+
+    ctx, _, authority, _, identity = submission
+    queued = await asyncio.to_thread(ctx.submit_message, 'startup work', **identity)
+    ledger = authority.persistence.admissions
+    human = ledger.claim(epoch=authority.epoch, session_id=identity['expected_session_id'])
+    ledger.settle(epoch=authority.epoch, admission_id=human.admission_id,
+                  generation=human.generation, outcome='completed')
+    row = ledger.claim(epoch=authority.epoch, session_id=identity['expected_session_id'])
+    assert row.admission_id == queued['admission_id']
+    authority.executing[identity['expected_session_id']] = row.generation
+    authority.sessions[identity['expected_session_id']].event_stream.execution.update(
+        execution_generation=row.generation, state='running')
+
+    interrupt = authority.interrupt
+
+    async def consume_marker_before_response(actor, ref, generation, *, report_delivery=False):
+        delivery = await interrupt(actor, ref, generation, report_delivery=True)
+        authority.pending_stops.pop(ref.session_id, None)  # adopt_agent consumed it before the caller resumes
+        return delivery if report_delivery else authority._handle(ref)
+
+    monkeypatch.setattr(authority, 'interrupt', consume_marker_before_response)
+    response = await asyncio.to_thread(ctx.control_submission, 'interrupt', **identity,
+                                       authority_epoch=queued['authority_epoch'],
+                                       execution_generation=row.generation)
+    assert response['control'] == {'action': 'interrupt', 'status': 'accepted', 'delivery': 'pending'}
 
 
 @pytest.mark.asyncio

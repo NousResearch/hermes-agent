@@ -33,9 +33,9 @@ class Request:
     content: str | None = None
     control: dict | None = None
 
-    @property
-    def identity(self):
-        return json.dumps(['plugin', self.plugin_id, self.session_key, self.request_id], separators=(',', ':'))
+    def identity(self, conversation_scope):
+        return json.dumps(['plugin', self.plugin_id, self.session_key, conversation_scope, self.request_id],
+                          separators=(',', ':'))
 
     def refused(self, error, *, status='refused'):
         return dict(ok=False, status=status, error=error, request_id=self.request_id,
@@ -142,8 +142,11 @@ async def _dispatch_bound(runner, authority, request, entry, source, adapter, ch
     if not await asyncio.to_thread(_owned_by, store, request.expected_session_id, entry.session_id):
         raise AuthorityRefusal('admission_conflict')
     owner = _route_owner(authority, entry)
+    # Compression advances the transcript but retains its logical root. A reset starts a new
+    # compression lineage, so the same plugin request id cannot replay a receipt from before reset.
+    identity = request.identity(authority.logical_owner(entry.session_id))
     row = await asyncio.to_thread(store.admissions.find, principal_id='automation:' + request.session_key,
-                                  session_id=owner, request_id=request.identity)
+                                  session_id=owner, request_id=identity)
     if row is not None:
         check()
         if request.content is not None and row.payload.get('text') != request.content:
@@ -160,18 +163,18 @@ async def _dispatch_bound(runner, authority, request, entry, source, adapter, ch
     if not runner._plugin_injection_accepting():
         raise AuthorityRefusal('gateway_unavailable')
     event = MessageEvent(text=request.content, message_type=MessageType.TEXT, source=source,
-                         internal=True, allow_gateway_control=False, message_id=request.identity,
+                         internal=True, allow_gateway_control=False, message_id=identity,
                          metadata={'gateway_session_key': request.session_key,
                                    'gateway_session_id': request.expected_session_id})
     prime_revived_egress(adapter, event)
     try:
-        receipt = await authority.admit_automation(adapter, event, request.identity, check=check)
+        receipt = await authority.admit_automation(adapter, event, identity, check=check)
     except AuthorityRefusal as exc:
         if exc.reason != 'admission_conflict':
             raise
         # Another identical request may have committed while the human provenance advanced.
         row = await asyncio.to_thread(store.admissions.find, principal_id='automation:' + request.session_key,
-                                      session_id=owner, request_id=request.identity)
+                                      session_id=owner, request_id=identity)
         if row is None or row.payload.get('text') != request.content:
             raise
         check()

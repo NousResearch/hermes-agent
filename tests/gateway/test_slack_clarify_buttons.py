@@ -211,6 +211,28 @@ class TestSlackSendClarify:
         assert "&amp;" in section_text
 
     @pytest.mark.asyncio
+    async def test_question_keeps_mentions_and_links_and_converts_bold(self):
+        """A question carrying Slack entities and markdown renders like a normal reply: mentions
+        and links stay live, **bold** becomes mrkdwn *bold*, and @channel still can't ping."""
+        adapter = _make_adapter()
+        mock_client = adapter._team_clients["T1"]
+        mock_client.chat_postMessage = AsyncMock(return_value={"ts": "1.1"})
+
+        await adapter.send_clarify(
+            chat_id="C1",
+            question="<@U1> <@U2> **Create** #x for <mailto:a@b.c|a@b.c>? <!channel>",
+            choices=["yes"],
+            clarify_id="cid3",
+            session_key="sk3",
+        )
+        section_text = mock_client.chat_postMessage.call_args[1]["blocks"][0]["text"]["text"]
+        assert "<@U1> <@U2> *Create* #x" in section_text
+        assert "&lt;@U1&gt;" not in section_text
+        assert "<mailto:a@b.c|a@b.c>" in section_text
+        assert "**" not in section_text
+        assert "<!channel>" not in section_text
+
+    @pytest.mark.asyncio
     async def test_retire_clarify_card_drops_buttons_and_makes_a_late_click_a_noop(self):
         """Gateway-driven retirement (timeout / prose / reset) rewrites the card and wins the race
         against a later button click on the same message."""

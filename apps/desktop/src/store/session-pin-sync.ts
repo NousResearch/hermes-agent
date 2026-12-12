@@ -46,6 +46,12 @@ import type { SessionInfo } from '@/types/hermes'
 // pin ids we've successfully PATCHed pinned=true this session.
 const mirrored = new Set<string>()
 
+/** Pin ids loaded from storage that no server row has answered for yet (#152798). */
+const unverified = new Set<string>()
+
+/** True until the reconcile that follows a storage repaint has run. */
+let reseed = true
+
 /**
  * Per pin id, how many pins and unpins made in this app have reached the pin
  * set, not counting ones adopted from a page or settled from the sidebar. A
@@ -307,6 +313,26 @@ function writePin(id: string, pinned: boolean, profile?: null | string, connecti
  * (#74570). Remote pins adopted here are marked mirrored before the local set
  * changes, so the re-entrant reconcile doesn't echo them back as a PATCH.
  */
+/**
+ * Settle a pin read from storage against the first row that answers for it:
+ * adopt it (already pinned server-side) or drop it locally without a PATCH.
+ * Clearing it before the caller's branches keeps the nested reconcile an unpin
+ * fires from seeing it as a tracked pin to write (#152798).
+ */
+function settleCachedPin(pinId: string, row: { id: string; pinned?: boolean | null }): void {
+  const cachedId = unverified.has(pinId) ? pinId : unverified.has(row.id) ? row.id : null
+
+  if (!cachedId) {
+    return
+  }
+
+  unverified.delete(cachedId)
+
+  if (row.pinned) {
+    mirrored.add(cachedId)
+  }
+}
+
 function pullRemotePins(): void {
   const local = new Set($pinnedSessionIds.get())
 
@@ -352,6 +378,8 @@ function pullRemotePins(): void {
     if (pending.has(pinId) || pending.has(row.id)) {
       continue
     }
+
+    settleCachedPin(pinId, row)
 
     if (row.pinned && !heldLocally) {
       // Mark mirrored first: pinSession fires the pin listener synchronously,
@@ -408,11 +436,20 @@ function reconcileInner(): void {
   // the still-stale row from silently reverting the user's action (#74570).
   const current = new Set($pinnedSessionIds.get())
 
+  if (reseed) {
+    reseed = false
+
+    for (const id of current) {
+      unverified.add(id)
+    }
+  }
+
   // Unpinned: anything we were tracking that's no longer in the set.
-  for (const id of [...mirrored, ...pending]) {
+  for (const id of [...mirrored, ...pending, ...unverified]) {
     if (!current.has(id)) {
       mirrored.delete(id)
       pending.delete(id)
+      unverified.delete(id)
       countLocalToggle(id)
 
       // Removal owns the durable write; a separate unpin would race its
@@ -424,9 +461,24 @@ function reconcileInner(): void {
     }
   }
 
-  // Newly pinned: hold until we can resolve the row (for its profile).
+  // Newly pinned: hold until we can resolve the row (for its profile). A pin
+  // read from storage is not a click: it waits for its row to settle it.
   for (const id of current) {
-    if (!mirrored.has(id) && !pending.has(id)) {
+    if (mirrored.has(id) || pending.has(id)) {
+      continue
+    }
+
+    if (!unverified.has(id)) {
+      pending.add(id)
+      countLocalToggle(id)
+
+      continue
+    }
+
+    const row = loadedRowFor(id)
+
+    if (row && typeof row.pinned !== 'boolean') {
+      unverified.delete(id)
       pending.add(id)
       countLocalToggle(id)
     }
@@ -460,7 +512,19 @@ export function watchSessionPins(): void {
   // the PREVIOUS backend and must reset before that reload reconciles.
   onConnectionScopeChange(resetSessionPinMirror)
   reconcile()
-  $pinnedSessionIds.listen(reconcile)
+  $pinnedSessionIds.listen((next, previous) => {
+    if (!reseed) {
+      const before = new Set(previous)
+
+      for (const id of next) {
+        if (!before.has(id)) {
+          unverified.delete(id)
+        }
+      }
+    }
+
+    reconcile()
+  })
   $sessions.listen(reconcile)
   $cronSessions.listen(reconcile)
   $messagingSessions.listen(reconcile)
@@ -478,6 +542,12 @@ export function watchSessionPins(): void {
  * the same path that migrates pre-existing pins at boot.
  */
 export function resetSessionPinMirror(): void {
+  // The repaint that follows is storage, not a click; a pin the user adds after
+  // this tick is intent again, so the exemption must not outlive the tick.
+  reseed = true
+  queueMicrotask(() => {
+    reseed = false
+  })
   mirrored.clear()
   pending.clear()
   unconfirmed.clear()

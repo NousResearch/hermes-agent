@@ -1,0 +1,32 @@
+name: hardware
+title: Hardware
+repo: https://github.com/sergiudanstan/hermes-hardware
+sha: ca324388309ff19c2b1032a81e17f81d9ef40f72
+description: "Embedded hardware workbench for Arduino, ESP32, Raspberry Pi Pico/RP2040, STM32 Nucleo, and Raspberry Pi: USB board discovery, manufacturer-documented pinout profiles, deterministic wiring safety validation, 34-part I2C peripheral identification, bounded serial I/O, and confirm-gated arduino-cli compile/upload. Disclosure — enumerates local USB serial ports via pyserial; opens a connected serial port read-only (<=30s, <=64KB) or writes up to 4KB only with confirm=true; invokes arduino-cli (shell=False, minimal env, 180s timeout) for compile and confirm-gated upload; no network calls, no credential reads, no background daemons."
+maintainer: sergiudanstan
+tier: community
+category: tools
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/sergiudanstan/hermes-hardware#readme
+version: "0.1.0"
+image: https://raw.githubusercontent.com/sergiudanstan/hermes-hardware/ca324388309ff19c2b1032a81e17f81d9ef40f72/docs/banner.png
+readme: true
+platforms: []
+known_issues:
+  - "hw_compile_sketch and hw_upload_sketch require arduino-cli and the target board core to be installed separately."
+  - "On Linux, serial port access requires membership in the uucp (Arch/Omarchy) or dialout (Debian/Ubuntu) group."
+  - "Close Arduino Serial Monitor or other serial terminals before calling hw_serial_read or hw_serial_write."
+capabilities:
+  provides_tools:
+    - hw_list_boards
+    - hw_board_profile
+    - hw_check_wiring
+    - hw_identify_i2c
+    - hw_serial_read
+    - hw_serial_write
+    - hw_compile_sketch
+    - hw_upload_sketch
+    - hw_lab_report
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

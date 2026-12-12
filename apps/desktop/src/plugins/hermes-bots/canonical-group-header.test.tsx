@@ -38,7 +38,13 @@ vi.mock('@hermes/plugin-sdk', async importOriginal => {
 })
 
 const binding = { connectionId: 'local', profile: 'default', roomId: 'room-header' }
-const methods = new Set(['groups.rename', 'groups.disband', 'groups.stop', 'groups.members.update', 'groups.peer.register'])
+const methods = new Set([
+  'groups.rename',
+  'groups.disband',
+  'groups.stop',
+  'groups.members.update',
+  'groups.peer.register'
+])
 
 const member = (id: string, displayName: string): CanonicalRoomMember => ({
   display_name: displayName,
@@ -66,13 +72,15 @@ beforeEach(() => {
   $shellChoice.set(true)
   $canonicalGroupBindings.set({})
   $groupChats.set({})
-  request.mockReset().mockImplementation(async (_route, method) =>
-    method === 'groups.state'
-      ? { driver_status: {}, room: baseRoom() }
-      : method === 'groups.log'
-        ? { events: [] }
-        : { driver: true, methods: [...methods] }
-  )
+  request
+    .mockReset()
+    .mockImplementation(async (_route, method) =>
+      method === 'groups.state'
+        ? { driver_status: {}, room: baseRoom() }
+        : method === 'groups.log'
+          ? { events: [] }
+          : { driver: true, methods: [...methods] }
+    )
 })
 
 afterEach(() => {
@@ -162,9 +170,10 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
     const labels = CANONICAL_GROUP_LOCALES.en
 
     expect(groupHeaderStatusSummary(members, new Map(), [], false, labels)).toBeNull()
-    expect(
-      groupHeaderStatusSummary(members, new Map([['ma', { kind: 'queued' }]]), [], false, labels)
-    ).toEqual({ text: 'MA queued', tone: 'queued' })
+    expect(groupHeaderStatusSummary(members, new Map([['ma', { kind: 'queued' }]]), [], false, labels)).toEqual({
+      text: 'MA queued',
+      tone: 'queued'
+    })
     expect(
       groupHeaderStatusSummary(
         members,
@@ -175,13 +184,7 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
       )
     ).toEqual({ text: `Ada ${labels.peerRejoinBadge}`, tone: 'attention' })
     expect(
-      groupHeaderStatusSummary(
-        members,
-        new Map(),
-        [{ member: members[1], status: 'unavailable' }],
-        false,
-        labels
-      )
+      groupHeaderStatusSummary(members, new Map(), [{ member: members[1], status: 'unavailable' }], false, labels)
     ).toEqual({ text: `Ada ${labels.peerOfflineBadge}`, tone: 'offline' })
   })
 
@@ -225,26 +228,26 @@ describe('CanonicalGroupHeader (Portal Figma 3170:10891)', () => {
     const { container } = renderHeader({ onBack, statuses, working: true })
 
     const buttons = [...container.querySelectorAll<HTMLButtonElement>('[data-group-header-row] button')]
-    expect(buttons.map(btn => btn.getAttribute('data-group-header-back') !== null
-      ? 'back'
-      : btn.hasAttribute('data-group-header-title')
-        ? 'title'
-        : btn.hasAttribute('data-group-header-stop')
-          ? 'stop'
-          : btn.hasAttribute('data-group-header-people')
-            ? 'people'
-            : 'more'
-    )).toEqual(['back', 'title', 'stop', 'people', 'more'])
+    expect(
+      buttons.map(btn =>
+        btn.getAttribute('data-group-header-back') !== null
+          ? 'back'
+          : btn.hasAttribute('data-group-header-title')
+            ? 'title'
+            : btn.hasAttribute('data-group-header-stop')
+              ? 'stop'
+              : btn.hasAttribute('data-group-header-people')
+                ? 'people'
+                : 'more'
+      )
+    ).toEqual(['back', 'title', 'stop', 'people', 'more'])
 
     fireEvent.click(buttons[0])
     expect(onBack).toHaveBeenCalledOnce()
   })
 
   it('removes Back inside a main tab and preserves Back in the in-panel fallback', async () => {
-    const key = registerCanonicalGroup(
-      { connectionId: 'local', profile: 'default' },
-      baseRoom()
-    )
+    const key = registerCanonicalGroup({ connectionId: 'local', profile: 'default' }, baseRoom())
 
     const mainTab = render(<GroupChatWorkspace group={key} inMainTab members={[]} onBack={vi.fn()} origin="key" />)
     expect(await screen.findByText('Design team')).toBeTruthy()

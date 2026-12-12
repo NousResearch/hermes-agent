@@ -238,7 +238,10 @@ function matchRangeAtRuleEnd(css: string, index: number): number | null {
 
     const next = css[end]
 
-    if (next !== undefined && (CSS_WS_CHAR.test(next) || next === '(' || next === '/' || next === '"' || next === "'")) {
+    if (
+      next !== undefined &&
+      (CSS_WS_CHAR.test(next) || next === '(' || next === '/' || next === '"' || next === "'")
+    ) {
       return end
     }
   }
@@ -818,7 +821,10 @@ export async function prepareRemoteHtmlTarget(
   }
 }
 
-async function enrichPreviewTarget(target: PreviewTarget | null, scope?: DesktopFsSessionScope): Promise<PreviewTarget | null> {
+async function enrichPreviewTarget(
+  target: PreviewTarget | null,
+  scope?: DesktopFsSessionScope
+): Promise<PreviewTarget | null> {
   if (
     !isDesktopFsRemoteMode() ||
     !target ||

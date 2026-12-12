@@ -200,7 +200,10 @@ describe('GrokLiveSession', () => {
     installApi('')
     const { session, socket } = await connect()
     socket.receive({ type: 'response.created' })
-    socket.receive({ delta: "I'll grab the top three from Hacker News.", type: 'response.output_audio_transcript.delta' })
+    socket.receive({
+      delta: "I'll grab the top three from Hacker News.",
+      type: 'response.output_audio_transcript.delta'
+    })
     socket.receive({
       arguments: '{"request":"top three Hacker News stories"}',
       call_id: 'call_1',

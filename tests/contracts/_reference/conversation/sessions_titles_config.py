@@ -91,12 +91,15 @@ class SessionTitlesConfigMixin:
         return False
 
     def _bot_chat_title_released(self, scope: ProfileScope, row: Mapping[str, Any]) -> bool:
-        """Whether an archived row no longer holds the canonical name: archived deliberately (not ``auto_archived``) and its compression tip's ``end_reason`` not recoverable."""
+        """Whether an archived row no longer holds the canonical name: archived deliberately (not ``auto_archived``) and its current segment's compression tip ``end_reason`` not recoverable."""
         from .lineage import compression_tip
 
         if not row["archived"] or row.get("auto_archived"):
             return False
-        tip = self._table(scope).get(compression_tip(self._backend, scope, str(row["session_id"]))) or row
+        table = self._table(scope)
+        root_id = str(row["session_id"])
+        current = str(self._backend.lineage.current_segments([SessionId(root_id)]).get(SessionId(root_id), root_id))
+        tip = table.get(compression_tip(self._backend, scope, current if current in table else root_id)) or row
         return (tip["end_reason"] or "") not in RECOVERABLE_END_REASONS
 
     def _retire_canonical_bot_chat(self, scope: ProfileScope, session_id: str) -> list[str]:
@@ -501,12 +504,17 @@ class SessionTitlesConfigMixin:
             row = table.get(session_id)
             if row is None or not row["archived"]:
                 return False
-            # The accidental stamp lives on the live tip.
-            tip = table.get(compression_tip(self._backend, scope, str(session_id))) or row
+            # The accidental stamp lives on the live tip (following any local creation receipt first).
+            root_id = str(session_id)
+            current = str(self._backend.lineage.current_segments([session_id]).get(session_id, root_id))
+            tip_id = compression_tip(self._backend, scope, current if current in table else root_id)
+            tip = table.get(tip_id) or row
             if (tip["end_reason"] or "") not in RECOVERABLE_END_REASONS:
                 return False
             if not self.set_archived(session_id, False).changed:
                 return False
+            if tip["session_id"] != session_id and tip["archived"]:
+                self.set_archived(SessionId(tip["session_id"]), False)
             tip["ended_at"] = None
             tip["end_reason"] = None
         except Exception:

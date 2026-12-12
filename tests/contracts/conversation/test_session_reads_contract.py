@@ -363,6 +363,44 @@ def test_roster_reads_the_canonical_chats_owner_through_the_owner_rule(backend, 
     assert store_a.sessions.roster_sessions(owner_user_id=OWNER, owner=None).canonical_session is None
 
 
+def test_roster_and_title_lookup_follow_local_reset_receipt(backend, scope_a):
+    from persistence.authority.bindings import local_session_id
+    from tests.contracts.authority.test_bindings_contract import begin, make_binding
+
+    store_a = backend.open(scope_a)
+    epoch = begin(store_a)
+    owner = SessionId(local_session_id("default", "user-1", "bot-reset"))
+    binding = make_binding(owner, route="agent:main:local:dm:" + owner, request_id="bot-reset")
+    store_a.bindings.reserve(epoch=epoch, binding=binding, owner=None)
+    assert store_a.sessions.set_title(owner, CANONICAL_BOT_CHAT_TITLE)
+    store_a.sessions.set_hidden(owner, True)
+    store_a.messages.append_batch(owner, [_msg("user", "old stale prompt", 0), _msg("assistant", "old stale reply", 1)])
+    child = SessionId("bot-reset-seg-2")
+    store_a.bindings.reset_target(epoch=epoch, parent_session_id=owner, entry={**dict(binding.entry), "session_id": child})
+    store_a.messages.append_batch(child, [_msg("user", "fresh question", 2), _msg("assistant", "fresh post-reset reply", 3)])
+
+    # CONTRACT: a reset canonical Bot Chat keeps its durable registry id while its resolved target, preview and counters read the receipt's current physical segment.
+    canonical = store_a.sessions.roster_sessions(owner_user_id="user-1", owner=None).canonical_session
+    assert canonical is not None
+    assert (canonical.id, canonical.resolved_id, canonical.root_title) == (owner, child, CANONICAL_BOT_CHAT_TITLE)
+    assert canonical.preview == "fresh post-reset reply"
+    assert canonical.message_count == 2
+
+    # CONTRACT: recoverability of an archived reset canonical Bot Chat is judged on its current reset segment, not the session_reset root.
+    store_a.sessions.end(child, "ws_orphan_reap")
+    store_a.maintenance.auto_archive_lineage(owner)
+    assert store_a.sessions.unarchive_recoverable(owner) is True
+    assert store_a.sessions.get(owner).archived is False
+    assert store_a.sessions.get(owner).end_reason == "session_reset"
+    assert store_a.sessions.get(child).end_reason is None
+    child2 = SessionId("bot-reset-seg-3")
+    store_a.bindings.reset_target(epoch=epoch, parent_session_id=child, entry={**dict(binding.entry), "session_id": child2})
+    store_a.sessions.end(child2, "user_exit")
+    store_a.maintenance.auto_archive_lineage(owner)
+    assert store_a.sessions.unarchive_recoverable(owner) is False
+    assert store_a.sessions.get(owner).archived is True
+
+
 # ── the bounded search ────────────────────────────────────────────────────────
 
 

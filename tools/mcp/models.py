@@ -49,6 +49,13 @@ class MCPRuntimeStore:
     parallel_safe: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
+    # Held across "adopt/register a server, then record its tool names" and across the unscoped re-key,
+    # so a re-key never lands between the two (taken before ``lock``, never while holding it).
+    keying: threading.RLock = field(default_factory=threading.RLock)
+    # Bumped by every unscoped re-key; ``rekeyed_scope`` is where bare keys went. Work that captured keys
+    # before awaiting (shutdown) follows them with ``follow_rekey``.
+    key_generation: int = 0
+    rekeyed_scope: Optional[str] = None
     loop: Optional[asyncio.AbstractEventLoop] = None
     thread: Optional[threading.Thread] = None
 
@@ -316,10 +323,36 @@ def _resolve_server_key(name: str, scope: Optional[str] = None, *, current: bool
     own = _server_key(name, scope, current=False)
     if scope is None or own in _store.servers or own in _store.lazy_configs:
         return own
+    if _launch_connection_still_bare(name, scope):
+        return name
     for key, scopes in _store.tool_scopes.items():
         if scope in scopes and _key_name(key) == name and key in _store.servers:
             return key
     return own
+
+
+def _launch_connection_still_bare(name: str, scope: Optional[str]) -> bool:
+    """True when *scope* is the routing (launch) home and *name* is still a bare-keyed connection of it.
+
+    The first multi-profile activation turns multiplexing on, then re-keys the bare-keyed connections to
+    ``(launch home, name)``. Readers take no lock, so in between a launch-profile lookup is already scoped
+    while its connection is still bare.
+
+    A bare key is only written while no profile scope applies, that is by the routing home itself, so a
+    bare key with no recorded owner is that home's connection. Only a lookup scoped to that same home gets
+    it; no other profile's scope reaches it. In a multiplexing gateway this happens only in the activation
+    window, because the re-key leaves no bare key behind. In a host that serves a routed profile without
+    multiplexing, bare keys stay for the whole process, and a lookup scoped to the routing home still gets
+    only that home's own connection.
+
+    Some callers hold ``_store.lock``. The home lookup below takes no lock (an environment read and the
+    per-path key cache), so it cannot deadlock, and it runs only after the store checks found an
+    owner-less bare key."""
+    if not (name in _store.servers or name in _store.lazy_configs) or _store.scope_keys.get(name) is not None:
+        return False
+    from hermes_constants import get_routing_process_hermes_home, hermes_home_key  # health: allow PLC0415 -- lazy runtime scope
+
+    return scope == hermes_home_key(get_routing_process_hermes_home())
 
 
 def _foreign_admission(name: str, server) -> tuple[ServerKey, str | None] | None:
@@ -361,31 +394,51 @@ _KEYED_SETS = ("connecting", "parallel_safe")
 
 
 def rekey_unscoped_connections(scope: str) -> None:
+    """Move every bare-name connection, its ledgers and its registered tools under ``(scope, name)``.
+
+    Runs under ``_store.keying``, the lock discovery holds from adopting a server until its tool names are
+    recorded (and lazy registration until ``lazy_tool_names`` is), so no server is caught half-registered
+    with tools still process-global. ``key_generation`` tells work that captured keys earlier (a shutdown
+    awaiting its servers) that they moved."""
     from tools.registry import registry  # health: allow PLC0415 -- avoid models<->registry cycle
 
-    with _store.lock:
-        for attr in _KEYED_LEDGERS:
-            ledger = getattr(_store, attr)
-            for key in [k for k in ledger if isinstance(k, str)]:
-                ledger[(scope, key)] = ledger.pop(key)
-        for attr in _KEYED_SETS:
-            keys = getattr(_store, attr)
-            bare = {k for k in keys if isinstance(k, str)}
-            keys.difference_update(bare)
-            keys.update((scope, k) for k in bare)
-        tool_names = []
-        for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
-            _store.scope_keys[key] = scope
-            tool_names += getattr(_store.servers.get(key), "_registered_tool_names", None) or ()
-        for key in [k for k in _store.lazy_tool_names if _key_scope(k) == scope]:
-            tool_names += _store.lazy_tool_names[key]
-        for key in set(_store.servers) | set(_store.lazy_tool_names):
-            if _key_scope(key) == scope:
-                _store.tool_scopes.setdefault(key, set()).add(scope)
-    from tools.mcp.policy import rekey_unscoped  # health: allow PLC0415 -- avoid models<->policy cycle
+    with _store.keying:
+        with _store.lock:
+            _store.key_generation += 1
+            _store.rekeyed_scope = scope
+            for attr in _KEYED_LEDGERS:
+                ledger = getattr(_store, attr)
+                for key in [k for k in ledger if isinstance(k, str)]:
+                    # Publish the scoped key before dropping the bare one: an unlocked reader sees one or both.
+                    ledger[(scope, key)] = ledger[key]
+                    del ledger[key]
+            for attr in _KEYED_SETS:
+                keys = getattr(_store, attr)
+                bare = {k for k in keys if isinstance(k, str)}
+                keys.update((scope, k) for k in bare)
+                keys.difference_update(bare)
+            tool_names = []
+            for key in [k for k, owner in _store.scope_keys.items() if owner is None and _key_scope(k) == scope]:
+                _store.scope_keys[key] = scope
+                tool_names += getattr(_store.servers.get(key), "_registered_tool_names", None) or ()
+            for key in [k for k in _store.lazy_tool_names if _key_scope(k) == scope]:
+                tool_names += _store.lazy_tool_names[key]
+            for key in set(_store.servers) | set(_store.lazy_tool_names):
+                if _key_scope(key) == scope:
+                    _store.tool_scopes.setdefault(key, set()).add(scope)
+        from tools.mcp.policy import rekey_unscoped  # health: allow PLC0415 -- avoid models<->policy cycle
 
-    rekey_unscoped(scope)
-    registry.move_to_scope(tool_names, scope)
+        rekey_unscoped(scope)
+        registry.move_to_scope(tool_names, scope)
+
+
+def follow_rekey(keys, generation: int) -> set:
+    """*keys* as they are now: a bare key captured at ``key_generation`` *generation* also names its
+    ``(scope, name)`` form once a later re-key moved it. Call under ``_store.lock``."""
+    keys = set(keys)
+    if _store.key_generation != generation and _store.rekeyed_scope is not None:
+        keys |= {(_store.rekeyed_scope, k) for k in keys if isinstance(k, str)}
+    return keys
 
 
 class ToolFilterMode(str, Enum):

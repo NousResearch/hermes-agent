@@ -1,0 +1,247 @@
+"""A gateway launched for a NAMED profile connects its MCP servers before anything else runs, keyed
+by bare server name. When the process later starts hosting another profile home (for example the
+web server binding the default profile at boot to list Hermes Cloud machines),
+``activate_multi_profile_hosting`` makes every later lookup profile-scoped. The servers connected
+before the switch must stay reachable from the launch profile's own turns; otherwise its MCP tools
+silently drop out of every session."""
+from pathlib import Path
+import asyncio
+import threading
+import types
+
+import pytest
+
+import hermes_constants
+from tests.waiting import wait_until
+from tools.mcp.models import get_runtime_store
+
+_store = get_runtime_store()
+
+
+@pytest.fixture
+def named_launch_profile(tmp_path, monkeypatch):
+    root = tmp_path / ".hermes"
+    bot = root / "profiles" / "bot"
+    bot.mkdir(parents=True)
+    (root / "config.yaml").write_text("model: {default: m}\n", encoding="utf-8")
+    (bot / "config.yaml").write_text("model: {default: m}\n", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setenv("HERMES_HOME", str(bot))       # what `hermes -p bot gateway run` sets
+    monkeypatch.setattr(hermes_constants, "_default_hermes_root_memo", None)
+    return bot
+
+
+def _connect(name):
+    """Startup MCP discovery for one server: adopt it and register its tool."""
+    from tools.mcp.handlers import _register_server_tools
+    from tools.mcp.manager import _adopt_server
+    srv = _server(name)
+    _adopt_server(name, srv)
+    srv._registered_tool_names = _register_server_tools(name, srv, srv._config)
+    return srv
+
+
+def _server(name, shutdown=None):
+    cfg = {"url": "https://mcp.example/" + name}
+    tool = types.SimpleNamespace(name="t", description="d", inputSchema={"type": "object", "properties": {}},
+                                 annotations=None)
+    return types.SimpleNamespace(name=name, session=object(), _config=cfg, _tools=[tool], tool_timeout=30,
+                                 initialize_result=None, _registered_tool_names=[], _sampling=None,
+                                 _is_recycled_stdio=lambda: False, shutdown=shutdown)
+
+
+class _WatchedLock:
+    """Stands in for the store's keying lock and reports when a second thread has to wait for it."""
+
+    def __init__(self, contended):
+        self._lock, self._contended = threading.RLock(), contended
+
+    def __enter__(self):
+        if not self._lock.acquire(blocking=False):
+            self._contended.set()
+            self._lock.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        self._lock.release()
+
+
+def _forget(name, home):
+    from tools.registry import registry
+    for key in [k for k in _store.servers if (k[1] if isinstance(k, tuple) else k) == name]:
+        _store.servers.pop(key, None)
+        _store.scope_keys.pop(key, None)
+        _store.tool_scopes.pop(key, None)
+    for slot in (None, hermes_constants.hermes_home_key(home)):
+        registry.deregister(f"mcp__{name}__t", scope=slot)
+
+
+def test_named_launch_profile_keeps_its_mcp_tools_after_multi_profile_activation(named_launch_profile):
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp.handlers import _make_check_fn
+    from tools.registry import registry
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    _connect("github")
+    try:
+        check = _make_check_fn("github")
+        assert check()
+        activate_multi_profile_hosting()                # e.g. the boot-time default-profile bind
+        with _profile_runtime_scope(bot):               # a later turn of the launch profile
+            assert check(), "the launch profile's MCP server vanished after the switch"
+            assert registry.get_entry("mcp__github__t") is not None
+    finally:
+        _forget("github", bot)
+
+
+def test_server_connected_after_activation_stays_visible_to_the_launch_profile(named_launch_profile):
+    """The other order needs no re-key: discovery under multiplexing keys by the launch home."""
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp.handlers import _make_check_fn
+    from tools.registry import registry
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    activate_multi_profile_hosting()
+    try:
+        _connect("linear")            # startup discovery, now under multiplexing
+        with _profile_runtime_scope(bot):
+            assert _make_check_fn("linear")()
+            assert registry.get_entry("mcp__linear__t") is not None
+    finally:
+        _forget("linear", bot)
+
+
+def test_activation_during_registration_does_not_leave_the_tools_process_global(named_launch_profile, monkeypatch):
+    """Discovery adopts a server, then registers its tools under the scope it read once, then records the
+    names. An activation landing in between must not leave the tools registered process-global (where any
+    profile's turn would resolve them), nor unscoped for the launch profile."""
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp import manager
+    from tools.mcp.handlers import _make_check_fn
+    from tools.registry import registry
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    srv = _server("github")
+
+    async def connected(name, config):
+        return srv
+    monkeypatch.setattr(manager, "_connect_server", connected)
+    in_register, release, contended, activated = (threading.Event() for _ in range(4))
+    real_register = registry.register
+
+    def held_register(*args, **kwargs):
+        in_register.set()
+        assert release.wait(30)
+        return real_register(*args, **kwargs)
+    monkeypatch.setattr(registry, "register", held_register)
+    monkeypatch.setattr(_store, "keying", _WatchedLock(contended), raising=False)
+
+    def activate():
+        activate_multi_profile_hosting()
+        activated.set()
+    discovery = threading.Thread(target=asyncio.run, args=(manager._discover_and_register_server("github", srv._config),))
+    activation = threading.Thread(target=activate)
+    try:
+        discovery.start()
+        assert in_register.wait(30), "discovery never reached registration"
+        activation.start()
+        # Either the activation re-keys in the middle of the registration, or it waits for it to finish.
+        wait_until(lambda: activated.is_set() or contended.is_set(), timeout=30, what="activation settled")
+        release.set()
+        discovery.join(30)
+        activation.join(30)
+        assert activated.is_set() and not discovery.is_alive()
+        launch = hermes_constants.hermes_home_key(bot)
+        assert registry.snapshot_registration("mcp__github__t", scope=None) is None, \
+            "the tool stayed registered process-global after the re-key"
+        assert registry.snapshot_registration("mcp__github__t", scope=launch) is not None
+        with _profile_runtime_scope(bot):
+            assert _make_check_fn("github")()
+    finally:
+        release.set()
+        _forget("github", bot)
+
+
+def test_reload_shutdown_overlapping_activation_leaves_no_zombie_connection(named_launch_profile):
+    """``/reload mcp`` stops every server, awaiting each, then rediscovers. An activation re-keying the
+    connections while the shutdown waits must not leave the re-keyed connection behind: rediscovery would
+    never replace it."""
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp import manager
+    from tools.mcp.runtime import _ensure_mcp_loop, shutdown_mcp_servers
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    in_shutdown, release = threading.Event(), threading.Event()
+
+    async def held_shutdown():
+        in_shutdown.set()
+        await asyncio.to_thread(release.wait, 30)
+    srv = _server("github", shutdown=held_shutdown)
+    from tools.mcp.handlers import _register_server_tools
+    manager._adopt_server("github", srv)
+    srv._registered_tool_names = _register_server_tools("github", srv, srv._config)
+    _ensure_mcp_loop()
+    reload = threading.Thread(target=shutdown_mcp_servers)
+    try:
+        reload.start()
+        assert in_shutdown.wait(30), "shutdown never reached the server"
+        activate_multi_profile_hosting()          # the re-key lands while the shutdown awaits the server
+        release.set()
+        reload.join(30)
+        assert not reload.is_alive()
+        assert not [k for k, live in _store.servers.items() if live is srv], "the re-keyed connection survived"
+        with _profile_runtime_scope(bot):
+            assert "github" in manager._select_new_servers({"github": srv._config}), \
+                "rediscovery does not reconnect the server"
+    finally:
+        release.set()
+        _store.connecting.difference_update({k for k in set(_store.connecting) if "github" in k})
+        _forget("github", bot)
+
+
+def test_launch_profile_lookup_during_the_activation_window_finds_its_server(named_launch_profile, monkeypatch):
+    """The activation turns multiplexing on, then re-keys. A launch-profile turn landing in between
+    already looks the server up under ``(launch home, name)`` while the connection is still keyed by its
+    bare name; it must still find the connection (and its check_fn must stay true). Another profile's turn
+    in the same window must not reach that bare launch connection."""
+    from gateway.run import _profile_runtime_scope
+    from tools.mcp import models
+    from tools.mcp.handlers import _make_check_fn
+    from tui_gateway.launch_profile_policy import activate_multi_profile_hosting
+    bot = named_launch_profile
+    worker = bot.parent / "worker"
+    worker.mkdir()
+    (worker / "config.yaml").write_text("model: {default: m}\n", encoding="utf-8")
+    srv = _connect("github")
+    entered, release = threading.Event(), threading.Event()
+    real_rekey = models.rekey_unscoped_connections
+
+    def held_rekey(scope):
+        entered.set()
+        assert release.wait(30)
+        return real_rekey(scope)
+    monkeypatch.setattr(models, "rekey_unscoped_connections", held_rekey)
+    activation = threading.Thread(target=activate_multi_profile_hosting)
+    try:
+        activation.start()
+        assert entered.wait(30), "activation never reached the re-key"
+        with _profile_runtime_scope(bot):           # a launch-profile turn inside the window
+            key = models._resolve_server_key("github")
+            found = _store.servers.get(key)
+            checked = _make_check_fn("github")()
+        with _profile_runtime_scope(worker):        # another profile's turn in the same window
+            worker_key = models._resolve_server_key("github")
+            worker_found = _store.servers.get(worker_key)
+            worker_checked = _make_check_fn("github")()
+        release.set()
+        activation.join(30)
+        assert found is srv, f"mid-activation the lookup resolved {key!r}, which names no connection"
+        assert checked, "the launch profile's MCP server vanished mid-activation"
+        assert worker_found is None and worker_key != "github", "another profile reached the launch connection"
+        assert not worker_checked, "another profile's check_fn saw the launch profile's server"
+        with _profile_runtime_scope(bot):           # and after the re-key, under the scoped key
+            assert _store.servers.get(models._resolve_server_key("github")) is srv
+    finally:
+        release.set()
+        activation.join(30)
+        _forget("github", bot)

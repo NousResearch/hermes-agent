@@ -4,6 +4,7 @@ const sentences = ['The quarterly report shows steady growth across all sectors.
   'Customer retention rates improved for the third consecutive month.', ''].join('\n')
 
 export const closedFences = [
+  ...['text', 'zsh'].map(info => ({ info, body: 'cd ~/Documents/\nbash -n install.sh\nbrew bundle check --file=packages/Brewfile\nenv -i HOME="$HOME" USER="$USER"\n' })),
   { info: 'python', body: 'Решено:\n- первый пункт\n- второй пункт\n' },
   ...['', 'text', 'txt', 'text title=sample.txt', 'gdscript'].map(info => ({ info, body: sentences })),
   { info: 'yaml', body: 'providers:\n  - name: deepseek\n  - name: openai\n' },

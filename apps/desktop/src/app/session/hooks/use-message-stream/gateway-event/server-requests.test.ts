@@ -696,6 +696,77 @@ describe('preview requests act for the session that asked (#73890)', () => {
     }
   })
 
+  // A bot chat (and any split chat) is a tile, never the primary: the user
+  // looking at it must not read as "another session" to its own agent.
+  it("lets a focused tile's agent drive the tile's own page", async () => {
+    openPreview({ kind: 'url', label: 'a', source: 'https://a.example', url: 'https://a.example' }, 'stored-a')
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const [a, b] = $previewTabs.get()
+    const backA = vi.fn()
+    const backB = vi.fn()
+
+    const unbind = [
+      registerPreviewNav(a!.id, { back: backA, forward: () => {}, reload: () => {} }),
+      registerPreviewNav(b!.id, { back: backB, forward: () => {}, reload: () => {} })
+    ]
+
+    focusTileB()
+
+    try {
+      const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+
+      await vi.waitFor(() => expect(respond).toHaveBeenCalledTimes(1), { timeout: 30_000 })
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({ acted: 'back', success: true })
+      expect(backB).toHaveBeenCalledTimes(1)
+      expect(backA).not.toHaveBeenCalled()
+    } finally {
+      unbind.forEach(stop => stop())
+    }
+  })
+
+  it('still refuses a tile the user is not looking at', async () => {
+    // Tile B is open but the primary holds focus: B's agent is a background turn.
+    openPreview({ kind: 'url', label: 'b', source: 'https://b.example', url: 'https://b.example' }, 'stored-b')
+    const back = vi.fn()
+    const unbind = registerPreviewNav($previewTabs.get()[0]!.id, { back, forward: () => {}, reload: () => {} })
+
+    try {
+      const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-b' }, 'rt-a')
+
+      expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({
+        error: expect.stringContaining('the session the user is looking at') as string,
+        success: false
+      })
+      expect(back).not.toHaveBeenCalled()
+    } finally {
+      unbind()
+    }
+  })
+
+  it('still refuses another open tile while a different tile holds focus', () => {
+    $sessionTiles.set([
+      { dir: 'right', runtimeId: 'rt-b', storedSessionId: 'stored-b' } as never,
+      { dir: 'right', runtimeId: 'rt-c', storedSessionId: 'stored-c' } as never
+    ])
+    focusTileB()
+
+    const { respond } = deliver('preview.act', { action: 'back', session_id: 'rt-c' }, 'rt-a')
+
+    expect(JSON.parse(respond.mock.calls[0][0].value)).toMatchObject({
+      error: expect.stringContaining('the session the user is looking at') as string,
+      success: false
+    })
+  })
+
+  it('still declines a session this window does not show at all', () => {
+    focusTileB()
+
+    const { decline, respond } = deliver('preview.act', { action: 'back', session_id: 'rt-z' }, 'rt-a')
+
+    expect(decline).toHaveBeenCalledTimes(1)
+    expect(respond).not.toHaveBeenCalled()
+  })
+
   it("runs a preview tour against the requesting session's tabs", async () => {
     focusTileB()
     vi.mocked(runTour).mockClear()

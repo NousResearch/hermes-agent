@@ -1,28 +1,45 @@
 name: Desktop perf
 
-# Non-blocking Desktop rendering & interaction performance monitor.
+# Advisory Desktop rendering & interaction performance check, run with the
+# release E2E pipeline: ci.yaml's `e2e-desktop-perf` lane calls it on every
+# release run (stable-release.yml's daily canaries and stable claims,
+# canary-e2e.yml) and on a manual dispatch of ci.yaml. Never on pull requests or
+# pushes, never part of `All required checks pass (v2)`, and the job is
+# continue-on-error: a regression or a harness failure shows red here and in the
+# step summary without failing the release's `ci` result.
 #
-# - Nightly on `main` (08:00 UTC): runs the production CI perf tier
-#   (`stream`, `keystroke`, `transcript`, `multitab`, `render-churn`) under
-#   `xvfb`, compares against the previous nightly `main` artifact on the same
-#   runner class, and uploads a fresh `baseline-candidate.json` artifact.
-# - PRs (advisory only, never blocks `All required checks pass (v2)`):
-#   auto-detects Ready PRs touching hot Desktop CSS/chat/pane-shell/store
-#   paths (auto-tagging `perf-check` on same-repo PRs) or any PR explicitly
-#   labeled `perf-check`. Runs `multitab`, `keystroke`, and `render-churn` on
-#   merge-base and PR head back-to-back on the SAME VM and posts one sticky
-#   before/after comment.
-# - `workflow_dispatch`: run on demand for any scenario list or commit pair.
+# It runs the CI perf tier (`stream keystroke transcript multitab render-churn`,
+# production renderer, `--spawn` isolated instance, under xvfb) on a BASELINE and
+# on the commit under test back to back on the same VM, then diffs the two
+# reports with scripts/perf/compare.mjs. The baseline is `base_ref` when given,
+# else the newest canary (`canary.<ts>-v<x.y.z>`) or stable (`v<x.y.z>`) tag
+# reachable from the commit under test that is not on that commit itself, i.e.
+# the previous release. Same-VM pairs cancel the cross-runner noise a stored
+# baseline would carry.
+#
+# Runner: blacksmith-4vcpu-ubuntu-2404. The harness drives ONE Electron app
+# (browser, renderer and software-GL GPU processes) and one `hermes serve`
+# backend, scenarios one at a time; 4 vCPUs keep those from contending for a
+# core during a frame measurement, which 2 would not, while 8 (the 10-shard
+# Playwright lane's class) would sit idle. Base and head share the VM, so only
+# their relative numbers matter. It is a Linux runner: these are Linux/xvfb
+# numbers, not the reference-device numbers in scripts/perf/baseline.json.
+#
+# Re-run by hand:
+#   gh workflow run desktop-perf.yml --ref <branch> -f runs=1 \
+#     [-f base_ref=<tag|sha>] [-f head_ref=<ref|sha>] [-f scenarios='multitab keystroke']
 
 on:
-  schedule:
-    - cron: '0 8 * * *'
-  pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to measure. Empty keeps the triggering commit.
+        type: string
+        default: ''
   workflow_dispatch:
     inputs:
       scenarios:
-        description: Space-separated perf scenarios (empty = default for mode)
+        description: Space-separated perf scenarios. Empty runs the CI tier.
         type: string
         default: ''
       runs:
@@ -30,11 +47,11 @@ on:
         type: string
         default: '3'
       base_ref:
-        description: Optional base git ref/SHA to compare against on the same VM
+        description: Baseline ref/SHA. Empty uses the previous canary or stable tag.
         type: string
         default: ''
       head_ref:
-        description: Optional head git ref/SHA (empty = workflow ref)
+        description: Ref/SHA to measure. Empty keeps the dispatched ref.
         type: string
         default: ''
 
@@ -42,164 +59,69 @@ permissions:
   contents: read
 
 concurrency:
-  # Ignore unrelated label additions so tagging e.g. `area/desktop` does not cancel an in-progress perf run.
-  group: >-
-    ${{
-      github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'perf-check'
-      && format('desktop-perf-ignore-{0}', github.run_id)
-      || (github.event_name == 'pull_request' && format('desktop-perf-pr-{0}', github.event.pull_request.number))
-      || format('desktop-perf-{0}', github.ref)
-    }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'labeled' && github.event.label.name != 'perf-check') }}
+  group: desktop-perf-${{ inputs.commit != '' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ inputs.commit == '' }}
 
 jobs:
-  detect:
-    name: Detect perf-sensitive Desktop changes
-    if: ${{ !(github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'perf-check') }}
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      pull-requests: write
-    outputs:
-      run: ${{ steps.check.outputs.run }}
-      mode: ${{ steps.check.outputs.mode }}
-      scenarios: ${{ steps.check.outputs.scenarios }}
-      runs: ${{ steps.check.outputs.runs }}
-      base_sha: ${{ steps.check.outputs.base_sha }}
-      head_sha: ${{ steps.check.outputs.head_sha }}
+  perf:
+    name: Desktop perf (base vs head, same VM)
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Advisory: a red job must not fail the calling ci.yaml run (and through it a release).
+    continue-on-error: true
+    # Two dependency installs + two production builds + two suites.
+    timeout-minutes: 60
     steps:
       - name: Checkout repository
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
+          # Full history and tags: the baseline is the previous release tag.
           fetch-depth: 0
+          ref: ${{ inputs.commit || inputs.head_ref }}
           persist-credentials: false
 
-      - name: Decide whether to run Desktop perf
-        id: check
+      - name: Resolve baseline and scenarios
+        id: plan
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          EVENT_ACTION: ${{ github.event.action || '' }}
-          ADDED_LABEL: ${{ github.event.label.name || '' }}
-          IS_DRAFT: ${{ github.event.pull_request.draft || false }}
-          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha || '' }}
-          PR_LABELS_JSON: ${{ toJson(github.event.pull_request.labels.*.name) }}
-          SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
-          INPUT_SCENARIOS: ${{ inputs.scenarios || '' }}
-          INPUT_RUNS: ${{ inputs.runs || '3' }}
-          INPUT_BASE_REF: ${{ inputs.base_ref || '' }}
-          INPUT_HEAD_REF: ${{ inputs.head_ref || '' }}
-          GITHUB_SHA: ${{ github.sha }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          INPUT_SCENARIOS: ${{ inputs.scenarios }}
+          INPUT_RUNS: ${{ inputs.runs }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
         run: |
           set -euo pipefail
-          emit() { echo "$1=$2" >> "$GITHUB_OUTPUT"; }
-          resolve_ref() {
-            git rev-parse --verify "${1}^{commit}" 2>/dev/null \
-              || git rev-parse --verify "origin/${1}^{commit}"
-          }
-
-          if [ "$EVENT_NAME" = "schedule" ]; then
-            emit run true
-            emit mode nightly
-            emit scenarios "stream keystroke transcript multitab render-churn"
-            emit runs 3
-            emit base_sha ""
-            emit head_sha "$GITHUB_SHA"
-            exit 0
-          fi
-
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_SCENARIOS" ] && ! [[ "$INPUT_SCENARIOS" =~ ^[a-z0-9-]+(\ [a-z0-9-]+)*$ ]]; then
-              echo "Invalid scenarios input: $INPUT_SCENARIOS" >&2
-              exit 2
-            fi
-            if ! [[ "$INPUT_RUNS" =~ ^[1-9][0-9]*$ ]]; then
-              echo "Invalid runs input: $INPUT_RUNS" >&2
-              exit 2
-            fi
-            HEAD_RESOLVED=$(resolve_ref "${INPUT_HEAD_REF:-$GITHUB_SHA}")
-            if [ -n "$INPUT_BASE_REF" ]; then
-              BASE_RESOLVED=$(resolve_ref "$INPUT_BASE_REF")
-              emit mode compare
-              emit scenarios "${INPUT_SCENARIOS:-multitab keystroke render-churn}"
-              emit base_sha "$BASE_RESOLVED"
-            else
-              emit mode nightly
-              emit scenarios "${INPUT_SCENARIOS:-stream keystroke transcript multitab render-churn}"
-              emit base_sha ""
-            fi
-            emit run true
-            emit runs "$INPUT_RUNS"
-            emit head_sha "$HEAD_RESOLVED"
-            exit 0
-          fi
-
-          if [ "$EVENT_ACTION" = "labeled" ] && [ "$ADDED_LABEL" != "perf-check" ]; then
-            emit run false
-            emit mode skip
-            emit scenarios ""
-            emit runs 3
-            emit base_sha ""
-            emit head_sha ""
-            exit 0
-          fi
-          # pull_request: run if explicitly labeled `perf-check`, OR if Ready PR touches hot paths.
-          HAS_LABEL=$(node -e '
-            const labels = JSON.parse(process.env.PR_LABELS_JSON || "[]");
-            console.log(labels.includes("perf-check") ? "true" : "false");
-          ')
-
-          HOT_JSON=$(git diff --name-only "$PR_BASE_SHA...$PR_HEAD_SHA" | node apps/desktop/scripts/perf/compare.mjs --detect-hot)
-          IS_HOT=$(node -e 'console.log(JSON.parse(process.argv[1]).hot ? "true" : "false")' "$HOT_JSON")
-
-          if [ "$HAS_LABEL" = "true" ] || { [ "$IS_DRAFT" != "true" ] && [ "$IS_HOT" = "true" ]; }; then
-            if [ "$HAS_LABEL" != "true" ] && [ "$IS_HOT" = "true" ] && [ "$SAME_REPO" = "true" ] && [ -n "$PR_NUMBER" ]; then
-              # Best-effort visual tag on same-repo PRs; never fail if the label does not exist.
-              gh pr edit "$PR_NUMBER" --add-label "perf-check" 2>/dev/null || true
-            fi
-            MERGE_BASE=$(git merge-base "$PR_BASE_SHA" "$PR_HEAD_SHA")
-            emit run true
-            emit mode compare
-            emit scenarios "multitab keystroke render-churn"
-            emit runs 3
-            emit base_sha "$MERGE_BASE"
-            emit head_sha "$PR_HEAD_SHA"
+          scenarios=${INPUT_SCENARIOS:-stream keystroke transcript multitab render-churn}
+          runs=${INPUT_RUNS:-3}
+          [[ "$scenarios" =~ ^[a-z0-9-]+(\ [a-z0-9-]+)*$ ]] || { echo "::error::invalid scenarios: $scenarios"; exit 2; }
+          [[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid runs: $runs"; exit 2; }
+          head=$(git rev-parse HEAD)
+          if [ -n "$INPUT_BASE_REF" ]; then
+            base=$(git rev-parse --verify "${INPUT_BASE_REF}^{commit}" 2>/dev/null \
+              || git rev-parse --verify "origin/${INPUT_BASE_REF}^{commit}")
+            label=$INPUT_BASE_REF
           else
-            emit run false
-            emit mode skip
-            emit scenarios ""
-            emit runs 3
-            emit base_sha ""
-            emit head_sha ""
+            label=
+            while read -r tag; do
+              [[ "$tag" =~ ^(canary\.[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || continue
+              [ "$(git rev-parse "${tag}^{commit}")" != "$head" ] || continue
+              label=$tag
+              break
+            done < <(git tag --merged "$head" --sort=-creatordate)
+            [ -n "$label" ] || { echo "::error::no earlier canary or stable tag is reachable from $head"; exit 1; }
+            base=$(git rev-parse "${label}^{commit}")
           fi
-
-  perf:
-    name: Desktop perf (${{ needs.detect.outputs.mode }})
-    needs: detect
-    if: needs.detect.outputs.run == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
-    timeout-minutes: 30
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: write
-    steps:
-      - name: Checkout repository
-        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
-        with:
-          fetch-depth: 0
-          ref: ${{ needs.detect.outputs.head_sha }}
-          persist-credentials: false
+          echo "baseline $label ($base) vs head $head: $scenarios x$runs"
+          {
+            echo "head=$head"
+            echo "base=$base"
+            echo "base_label=$label"
+            echo "scenarios=$scenarios"
+            echo "runs=$runs"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Install system dependencies for Electron
-        run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq \
-            xvfb \
-            libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6 \
+        uses: ./.github/actions/retry
+        with:
+          command: >-
+            sudo apt-get update -qq &&
+            sudo apt-get install -y -qq xvfb libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6
             xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64
 
       - name: Prepare locked Desktop build and test toolchain
@@ -217,7 +139,18 @@ jobs:
       - name: Prepare locked Electron runtime
         run: just electron-runtime
 
-      - name: Seed minimal offline Hermes config to bypass first-run onboarding
+      - name: Prepare the baseline worktree
+        env:
+          BASE_SHA: ${{ steps.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base-wt" "$BASE_SHA"
+          cd "$RUNNER_TEMP/base-wt"
+          # The baseline's own lockfile and workspace links, from the warm store where it can.
+          pnpm install --frozen-lockfile --prefer-offline
+          node scripts/build/electron-runtime.mjs --source .
+
+      - name: Seed a minimal offline Hermes config (skips first-run onboarding)
         run: |
           mkdir -p "$HOME/.hermes"
           cat > "$HOME/.hermes/config.yaml" <<'EOF'
@@ -241,156 +174,69 @@ jobs:
           EOF
           printf 'MOCK_API_KEY=perf-ci-mock-key\n' > "$HOME/.hermes/.env"
 
-      - name: Run Desktop perf benchmark
-        id: bench
+      - name: Benchmark baseline, then head
         env:
           CI: 'true'
           ELECTRON_DISABLE_SANDBOX: '1'
           HERMES_DESKTOP_PYTHON: ${{ steps.pm.outputs.python-path }}
-          PERF_MODE: ${{ needs.detect.outputs.mode }}
-          PERF_SCENARIOS: ${{ needs.detect.outputs.scenarios }}
-          PERF_RUNS: ${{ needs.detect.outputs.runs }}
-          BASE_SHA: ${{ needs.detect.outputs.base_sha }}
-          HEAD_SHA: ${{ needs.detect.outputs.head_sha }}
-          WORKFLOW_SHA: ${{ github.sha }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
+          PERF_SCENARIOS: ${{ steps.plan.outputs.scenarios }}
+          PERF_RUNS: ${{ steps.plan.outputs.runs }}
         run: |
           set -euo pipefail
-          OUT_DIR="${RUNNER_TEMP}/desktop-perf"
-          PREV_DIR="${RUNNER_TEMP}/desktop-perf-prev"
-          TOOLS_DIR="${RUNNER_TEMP}/desktop-perf-tools"
-          mkdir -p "$OUT_DIR" "$TOOLS_DIR/perf"
-          # Extract the comparator from the workflow's own revision so historical `workflow_dispatch`
-          # runs targeting commits before `compare.mjs` existed still produce reports.
-          git show "${WORKFLOW_SHA}:apps/desktop/scripts/utils.mjs" > "$TOOLS_DIR/utils.mjs"
-          git show "${WORKFLOW_SHA}:apps/desktop/scripts/perf/compare.mjs" > "$TOOLS_DIR/perf/compare.mjs"
-          COMPARE_SCRIPT="$TOOLS_DIR/perf/compare.mjs"
+          out="$RUNNER_TEMP/desktop-perf"
+          mkdir -p "$out"
+          read -ra scenarios <<< "$PERF_SCENARIOS"
           run_suite() {
-            local workdir="$1"
-            local json_out="$2"
-            local -a scenario_args=()
-            read -ra scenario_args <<< "$PERF_SCENARIOS"
-            (
-              cd "$workdir/apps/desktop"
-              node scripts/write-build-stamp.mjs
-              if grep -q "no-gate" scripts/perf/run.mjs; then
-                xvfb-run -a --server-args="-screen 0 1280x1024x24" \
-                  node scripts/perf/run.mjs "${scenario_args[@]}" \
-                    --spawn --prod --no-gate --runs "$PERF_RUNS" --json "$json_out"
-              else
-                xvfb-run -a --server-args="-screen 0 1280x1024x24" \
-                  node scripts/perf/run.mjs "${scenario_args[@]}" \
-                    --spawn --prod --runs "$PERF_RUNS" --json "$json_out" || true
-              fi
-            )
-            test -s "$json_out"
+            local json=$1
+            node scripts/write-build-stamp.mjs
+            # A release older than --no-gate exits 1 when it misses the committed reference-device
+            # baseline; that verdict is not this comparison's, so only a missing report fails.
+            local gate=()
+            grep -q -- "'no-gate'" scripts/perf/run.mjs && gate=(--no-gate)
+            xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+              node scripts/perf/run.mjs "${scenarios[@]}" --spawn --prod "${gate[@]}" \
+                --runs "$PERF_RUNS" --json "$json" || true
+            test -s "$json"
           }
+          echo "::group::Baseline"
+          (cd "$RUNNER_TEMP/base-wt/apps/desktop" && run_suite "$out/base.json")
+          echo "::endgroup::"
+          echo "::group::Head"
+          (cd apps/desktop && run_suite "$out/head.json")
+          echo "::endgroup::"
 
-          if [ "$PERF_MODE" = "compare" ]; then
-            BASE_WT="${RUNNER_TEMP}/base-wt"
-            git worktree add --detach "$BASE_WT" "$BASE_SHA"
-            # Install exact merge-base dependencies and workspace links (e.g. `@hermes/shared`
-            # pointing to `$BASE_WT/apps/shared`), preferring the warm pnpm store while allowing
-            # downloads if a PR changed dependencies vs `BASE_SHA`.
-            (cd "$BASE_WT" && pnpm install --frozen-lockfile --prefer-offline)
-
-            echo "::group::Benchmark merge-base (${BASE_SHA:0:8})"
-            run_suite "$BASE_WT" "$OUT_DIR/base.json"
-            echo "::endgroup::"
-
-            echo "::group::Benchmark PR head (${HEAD_SHA:0:8})"
-            run_suite "$PWD" "$OUT_DIR/head.json"
-            echo "::endgroup::"
-
-            git worktree remove --force "$BASE_WT" || true
-            node "$COMPARE_SCRIPT" \
-              "$OUT_DIR/base.json" "$OUT_DIR/head.json" \
-              --markdown \
-              --base-label "${BASE_SHA:0:8}" \
-              --head-label "${HEAD_SHA:0:8}" \
-              --run-url "$RUN_URL" \
-              --out "$OUT_DIR/report.md"
-            cat "$OUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "::group::Benchmark main (${HEAD_SHA:0:8})"
-            run_suite "$PWD" "$OUT_DIR/head.json"
-            echo "::endgroup::"
-
-            # Emit a Linux CI baseline candidate artifact ready to inspect or commit.
-            node -e '
-              const fs = require("node:fs");
-              const data = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-              const scenarios = {};
-              for (const r of data.results || []) {
-                scenarios[r.name] = { metrics: r.metrics };
-              }
-              const out = {
-                _meta: {
-                  note: "Captured on Linux CI (blacksmith-8vcpu-ubuntu-2404, xvfb, --spawn --prod).",
-                  platform: `${process.platform}-${process.arch}`,
-                  node: process.version,
-                  commit: process.env.HEAD_SHA,
-                  updated: data.timestamp
-                },
-                scenarios
-              };
-              fs.writeFileSync(process.argv[2], JSON.stringify(out, null, 2) + "\n");
-            ' "$OUT_DIR/head.json" "$OUT_DIR/baseline-candidate.json"
-
-            # Compare against the previous successful nightly `main` artifact if available.
-            # Download outside `$OUT_DIR` so prior runs are never nested inside uploaded artifacts.
-            PREV_RUN=$(gh run list -R "$GITHUB_REPOSITORY" --workflow "Desktop perf" --branch main --event schedule --status success --limit 5 --json databaseId --jq '.[0].databaseId // empty' || true)
-            if [ -n "$PREV_RUN" ] && gh run download "$PREV_RUN" -R "$GITHUB_REPOSITORY" -n desktop-perf-nightly -D "$PREV_DIR" 2>/dev/null && [ -s "$PREV_DIR/head.json" ]; then
-              set +e
-              node "$COMPARE_SCRIPT" \
-                "$PREV_DIR/head.json" "$OUT_DIR/head.json" \
-                --markdown \
-                --base-label "prev-nightly" \
-                --head-label "${HEAD_SHA:0:8}" \
-                --run-url "$RUN_URL" \
-                --fail-on-regression \
-                --out "$OUT_DIR/report.md"
-              CMP_RC=$?
-              set -e
-              cat "$OUT_DIR/report.md" >> "$GITHUB_STEP_SUMMARY"
-              exit "$CMP_RC"
-            else
-              echo "### Desktop Perf Nightly (${HEAD_SHA:0:8})" >> "$GITHUB_STEP_SUMMARY"
-              echo "Captured initial baseline artifact (no previous nightly run to compare against yet)." >> "$GITHUB_STEP_SUMMARY"
-            fi
-          fi
-
-      - name: Post or update advisory PR comment
-        if: >-
-          always() &&
-          github.event_name == 'pull_request' &&
-          github.event.pull_request.head.repo.full_name == github.repository
+      - name: Compare and report
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GITHUB_REPOSITORY: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          # The comparator comes from this workflow's revision, so a dispatch measuring a
+          # commit from before compare.mjs existed still reports.
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          HEAD_SHA: ${{ steps.plan.outputs.head }}
+          BASE_LABEL: ${{ steps.plan.outputs.base_label }}
+          BASE_SHA: ${{ steps.plan.outputs.base }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
-          REPORT="${RUNNER_TEMP}/desktop-perf/report.md"
-          if [ ! -s "$REPORT" ]; then
-            exit 0
-          fi
-          EXISTING_ID=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments?per_page=100" \
-            --jq '.[] | select((.body // "") | contains("<!-- desktop-perf-report -->")) | .id' | head -n 1 || true)
-          if [ -n "$EXISTING_ID" ]; then
-            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" -F body=@"$REPORT" >/dev/null
-          else
-            gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" -F body=@"$REPORT" >/dev/null
-          fi
+          out="$RUNNER_TEMP/desktop-perf"
+          tools="$RUNNER_TEMP/desktop-perf-tools"
+          mkdir -p "$tools/perf"
+          git show "$WORKFLOW_SHA:apps/desktop/scripts/utils.mjs" > "$tools/utils.mjs"
+          git show "$WORKFLOW_SHA:apps/desktop/scripts/perf/compare.mjs" > "$tools/perf/compare.mjs"
+          set +e
+          node "$tools/perf/compare.mjs" "$out/base.json" "$out/head.json" --markdown --fail-on-regression \
+            --base-label "$BASE_LABEL (${BASE_SHA:0:10})" --head-label "${HEAD_SHA:0:10}" \
+            --run-url "$RUN_URL" --out "$out/report.md" > /dev/null
+          rc=$?
+          set -e
+          cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -ne 1 ] || echo "::warning title=Desktop perf regression::$BASE_LABEL -> ${HEAD_SHA:0:10}; see the step summary"
+          exit "$rc"
 
-      - name: Upload perf artifacts
+      - name: Upload perf reports
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
         with:
-          name: ${{ needs.detect.outputs.mode == 'nightly' && 'desktop-perf-nightly' || format('desktop-perf-pr-{0}', github.event.pull_request.number || github.run_id) }}
+          name: desktop-perf-${{ steps.plan.outputs.head || github.run_id }}
           path: ${{ runner.temp }}/desktop-perf
-          retention-days: 14
+          retention-days: 30
           overwrite: true
           if-no-files-found: ignore

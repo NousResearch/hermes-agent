@@ -7,7 +7,6 @@ import {
   type LiveAuthFallback,
   type LiveEngineMode,
   type LiveHistoryMessage,
-  type LiveTranscriptFragment,
   type VoiceLiveDelegationOptions,
   type VoiceLiveHandlers,
   type VoiceLiveTransport,
@@ -27,6 +26,7 @@ import { useComposerScope } from '../scope'
 
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
+import { delegationPrompt } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -89,58 +89,8 @@ interface VoiceLiveConversationOptions {
   beforeMicOpen?: () => Promise<void> | void
 }
 
-const BACKCHANNEL_MAX_WORDS = 3
 /** How many recent texts handed to the voice are kept to tell its own words from them. */
 const SHOWN_TEXTS_KEPT = 12
-/** A short acknowledgement the voice model makes while the user is still talking. */
-function isBackchannel(text: string): boolean {
-  return text.split(' ').filter(Boolean).length <= BACKCHANNEL_MAX_WORDS
-}
-
-/** Turn transcript fragments into the Hermes turn: `prompt` is what the user
- *  last said (the persisted user row), `context` the recent spoken exchange
- *  that rides the model input only (see speech/voice/live.py). */
-export function delegationPrompt(context: LiveTranscriptFragment[]): { context: string; prompt: string } {
-  const turns: Array<{ speaker: 'assistant' | 'user'; text: string }> = []
-
-  for (const fragment of context) {
-    const last = turns.at(-1)
-
-    if (last && last.speaker === fragment.speaker) {
-      last.text += fragment.text
-    } else {
-      turns.push({ speaker: fragment.speaker, text: fragment.text })
-    }
-  }
-
-  // The request is every user turn since the assistant last said something substantive: a long
-  // spoken list is split by backchannels ("Mm-hmm.", "Okay.") and taking only the final user turn
-  // dropped its beginning.
-  const requestParts: string[] = []
-
-  for (let i = turns.length - 1; i >= 0; i--) {
-    const turn = turns[i]
-    const text = turn.text.replace(/\s+/g, ' ').trim()
-
-    if (turn.speaker === 'user') {
-      if (text) {
-        requestParts.unshift(text)
-      }
-    } else if (requestParts.length && !isBackchannel(text)) {
-      break
-    }
-  }
-
-  const prompt = requestParts.join(' ')
-
-  const transcript = turns
-    .map(turn => `${turn.speaker === 'user' ? 'User' : 'Voice assistant'}: ${turn.text.replace(/\s+/g, ' ').trim()}`)
-    .filter(line => !line.endsWith(': '))
-    .join('\n')
-
-  return { context: transcript, prompt: prompt || transcript.slice(-400) }
-}
-
 /**
  * Body of the session-end toast. `connection_lost` and `closed` are our own
  * machine reasons (`lib/voice-live.ts`) and get i18n copy; so does a blank

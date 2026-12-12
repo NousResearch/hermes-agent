@@ -59,3 +59,12 @@ def test_plugin_discovery_loads_no_platform_adapter_base(tmp_path):
         "print('gateway.platforms.base' in sys.modules)\n"
     )
     assert _run(code, HERMES_HOME=str(tmp_path)) == "False"
+
+
+def test_connectors_tool_registration_loads_no_mcp_sdk_or_fastapi():
+    """Registering the built-in connectors tool must not pull in the MCP SDK, uvicorn, or FastAPI."""
+    code = (
+        "import sys, tools.connectors.tool\n"
+        "print(sorted(m for m in ('mcp', 'mcp_types', 'uvicorn', 'fastapi') if m in sys.modules))\n"
+    )
+    assert _run(code) == "[]"

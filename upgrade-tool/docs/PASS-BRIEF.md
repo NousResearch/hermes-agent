@@ -145,17 +145,26 @@ target release, which passes exist and which slots each has.
   its configuration is read with `lib.effective_config.read_home(ctx.target, home, machine)` and
   `lookup`: the target's cold load of the user file, the administrator's scope and variable
   expansion. Test for `UNRESOLVED` and `NOT_REPRODUCIBLE` before any coercion or default: both
-  mean "unknown", and unknown never authorises a write. The reader does not reproduce the
-  last-good snapshot that a cold load may fall back to from 0.21.3 when `config.yaml` does not
-  parse: a pass whose decision depends on configuration treats such a home as unknown. A `.env`
-  conversion consumes `lib.envfile.bindings` in order and applies the layer precedence before it
-  decides. Paths of the account and the installation come from `Machine.expand_user`,
-  `pm_store_roots` and `inside_install_tree`; `None` is unknown. A value from the administrator's
-  scope, or one derived from it, is never copied into user data, a log or a report: its names
-  and precedence may decide, nothing more.
-- SCOPED HOLD. `state.hold(..., blocks=(slot, ...))` withholds the named slots only; the rest of
-  the pass publishes. Use it where the catalogue holds one rung or one candidate; the plain hold
-  still withholds the whole home.
+  mean "unknown", and unknown never authorises a write. A `.env` conversion consumes
+  `lib.envfile.bindings` in order and applies the layer precedence before it decides. Paths of
+  the account and the installation come from `Machine.expand_user`, `pm_store_roots` and
+  `inside_install_tree`; `None` is unknown. A value from the administrator's scope, or one
+  derived from it, is never copied into user data, a log or a report: its names and precedence
+  may decide, nothing more.
+  UNDER REPAIR (an independent review found these readers not yet safe; the names stay, the
+  results will get stricter). Until this note is removed: (1) the reader returns ordinary defaults
+  for a `config.yaml` that exists but does not parse, and it does not reproduce the last-good
+  snapshot: check the raw file yourself; present but not a YAML mapping means the configuration
+  is unknown. (2) `managed_keys` lists raw pins only: never use it to prove that a value is NOT
+  administrator-derived. (3) Carry a value from a `.env` binding into user data only when the
+  binding is one physical line of valid UTF-8 without a carriage return, a backslash escape or an
+  inline comment, and every reference in it resolves from an earlier binding of the same file;
+  anything else is unresolved. (4) `pm_store_roots` may be used to skip an executable, never to
+  justify carrying one.
+- SCOPED HOLD: DO NOT USE YET. `state.hold(..., blocks=...)` exists, but the review showed that a
+  dependent of a blocked slot can still commit inside an atomic group and that `save` can write
+  the blocked result. Use the plain hold, or keep the dependent work from running inside the
+  pass, until this note is removed.
 
 ## AUTHOR: what to deliver
 

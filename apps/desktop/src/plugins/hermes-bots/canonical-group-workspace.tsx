@@ -817,6 +817,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     composer: composerInput,
     draft,
     locked: composerLocked,
+    owner: { connectionId: binding.connectionId, profile: binding.profile },
     send,
     setDraft,
     target: `group-room:${canonicalGroupKey(binding, binding.roomId)}`,

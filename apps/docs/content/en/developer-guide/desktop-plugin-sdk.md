@@ -714,7 +714,8 @@ unfocused image pastes.
 ```tsx
 import { DictationStrip, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
 
-const dictation = useSurfaceDictation({ focusInput, onTranscript: text => append(text) })
+// owner: the connection and profile your surface belongs to (recording, STT settings, transcription)
+const dictation = useSurfaceDictation({ focusInput, onTranscript: text => append(text), owner })
 
 useActiveComposerClaim(surfaceRef, {
   target: 'my-plugin:room-1',

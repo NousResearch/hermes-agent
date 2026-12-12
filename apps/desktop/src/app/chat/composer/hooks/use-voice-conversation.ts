@@ -1512,18 +1512,27 @@ export function useVoiceConversation({
   }, [handleTurn])
 
   const resumeRunningTurn = useCallback(async () => {
-    // Unmuted mid-task: mute closed the mic and the interruption listener. Reopen the mic and wait
-    // on the turn again; the drive effect re-arms the listener, so speech can steer or cancel it.
+    // Unmuted mid-task: mute closed the mic and the interruption listener. Reopen the mic and go
+    // back to the turn's phase with the listener armed, so speech can steer or cancel it again.
     const conversation = conversationRef.current
     const current = () => conversationRef.current === conversation && enabledRef.current && !mutedRef.current
 
     // A mic that will not open is reported by the next listening start; the reply is still spoken.
     await listener.ensureMic(voiceCopy, current).catch(() => null)
 
-    if (current() && awaitingSpokenResponseRef.current && statusRef.current === 'idle') {
+    if (!current() || !awaitingSpokenResponseRef.current || statusRef.current !== 'idle') {
+      return
+    }
+
+    if (responseIdRef.current) {
+      // The reply is already being spoken: openLiveSpeech will not run again to re-arm the listener.
+      setStatus('speaking')
+      ensureBargeMonitor()
+    } else {
+      // The drive effect arms the listener from 'thinking'.
       setStatus('thinking')
     }
-  }, [listener, voiceCopy])
+  }, [ensureBargeMonitor, listener, voiceCopy])
 
   const toggleMute = useCallback(() => {
     const next = !mutedRef.current

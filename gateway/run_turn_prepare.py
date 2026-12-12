@@ -23,6 +23,7 @@ from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
+from gateway.run_session_metadata import bind_session_context_for_turn, source_with_trigger_message_id
 from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
@@ -888,15 +889,19 @@ class GatewayTurnPrepareMixin:
         from approval.yolo import restore_gateway_yolo
         _was_auto_reset, _is_new_session = await self._hmwa_open_session(session_entry, session_key, source)
         restore_gateway_yolo(session_key, session_entry.yolo)  # None: TurnRunner seeds the launch policy
-        context = build_session_context(source, self.config, session_entry, event)
-        # Session context variables for tools (task-local, concurrency-safe)
-        _session_env_tokens = self._set_session_env(context)
+        context = build_session_context(
+            source_with_trigger_message_id(event, source), self.config, session_entry, event)
+        # Session context variables for tools (task-local, concurrency-safe), plus the routed
+        # privacy.redact_pii snapshot (None when it cannot be read strictly).
+        _session_env_tokens, _redact_snapshot = bind_session_context_for_turn(self, context)
         # Self-injected turns (internal=True) persist with a DB-only display_kind: timeline notices, not user bubbles.
         from gateway.response_filters import display_kind_for_event
         persist_user_display_kind = display_kind_for_event(event)
         _redact_pii = False  # privacy.redact_pii, re-read per message
         with suppress(Exception):
             _redact_pii = bool((_load_gateway_config().get("privacy") or {}).get("redact_pii", False))
+        # Redact when either read asks for it; an unreadable strict snapshot (None) also redacts.
+        _redact_pii = _redact_pii or _redact_snapshot is not False
 
         # The context prompt render is pinned per session, keyed by a hash of the renderer inputs, so
         # the system prompt cannot drift turn-over-turn; a miss (thread rename, /sethome) re-renders.

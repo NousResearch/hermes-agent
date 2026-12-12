@@ -3916,10 +3916,10 @@ class GatewayRunner(
             getattr(source, "thread_id", None), getattr(source, "parent_chat_id", None))
         return None
 
-    def _resolve_profile_home_for_source(self, source: SessionSource) -> Path:
+    def _resolve_profile_home_for_source(self, source: SessionSource, *, strict: bool = False) -> Path:
         """Profile HERMES_HOME serving *source*; see ``gateway.run_profile_home``."""
         from gateway.run_profile_home import resolve_profile_home_for_source
-        return resolve_profile_home_for_source(self, source)
+        return resolve_profile_home_for_source(self, source, strict=strict)
 
     @dataclasses.dataclass
     class _RunAgentDisplay:

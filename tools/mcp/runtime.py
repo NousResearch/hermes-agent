@@ -545,6 +545,11 @@ def shutdown_mcp_servers(*, scope: Optional[str] = None, names: Optional[set] = 
         if names is not None:
             selected = [key for key in selected if _key_name(key) in names]
         servers_snapshot = [_store.servers[key] for key in selected]
+        # Revoke session-metadata disclosure before waiting for transport teardown. Matched on the
+        # forwarding set itself, so lazy/failed servers that never entered ``servers`` are covered too.
+        _store.session_context_forwarding.difference_update({
+            key for key in _store.session_context_forwarding
+            if (wildcard or _key_scope(key) == scope) and (names is None or _key_name(key) in names)})
         if names is not None:
             selected_status = set(selected)
         elif wildcard:
@@ -773,6 +778,7 @@ def reconcile_mcp_servers_with_config() -> dict[str, list[str]]:
     wanted = {name for name, spec in specs.items() if spec.view_policy.enabled}
     scope = _models._mcp_registry_scope()
     with _store.lock:
+        _models.refresh_session_forwarding(servers, scope, full=True)
         owned = [key for key, owner in _store.scope_keys.items() if owner == scope]
         live_by_name = {_key_name(key): (key, _store.servers[key]) for key in owned if key in _store.servers}
         connecting = {_key_name(key) for key in owned if key in _store.connecting}

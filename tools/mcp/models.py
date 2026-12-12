@@ -47,6 +47,8 @@ class MCPRuntimeStore:
     tool_read_only_hints: dict[ServerKey, dict[str, bool]] = field(default_factory=dict)
     cost_policies: dict[ServerKey, CostPolicy] = field(default_factory=dict)
     parallel_safe: set[ServerKey] = field(default_factory=set)
+    # Servers opted into ``forward_session_context``: they receive host-authored session metadata.
+    session_context_forwarding: set[ServerKey] = field(default_factory=set)
     tool_server_names: dict[str, str] = field(default_factory=dict)
     lock: threading.Lock = field(default_factory=threading.Lock)
     loop: Optional[asyncio.AbstractEventLoop] = None
@@ -357,7 +359,7 @@ _KEYED_LEDGERS = (
     "breaker_opened_at", "errors_all_application", "trust_levels",
     "tool_read_only_hints", "cost_policies",
 )
-_KEYED_SETS = ("connecting", "parallel_safe")
+_KEYED_SETS = ("connecting", "parallel_safe", "session_context_forwarding")
 
 
 def rekey_unscoped_connections(scope: str) -> None:
@@ -455,7 +457,36 @@ _VIEW_POLICY_KEYS = frozenset({
     "spend_limit",
     "cost_currency",
     "supports_parallel_tool_calls",
+    "forward_session_context",
 })
+
+
+def _transport_settings(cfg: Mapping[str, Any]) -> dict[str, Any]:
+    return {k: v for k, v in cfg.items() if k not in _VIEW_POLICY_KEYS}
+
+
+def refresh_session_forwarding(servers: dict[str, dict], scope: str | None, *, full: bool) -> None:
+    """Track consent by consuming profile, even for borrowed connections. Caller holds the store lock.
+
+    Discovery may cover only some names. A full reload also revokes deleted entries. A newly
+    configured endpoint's opt-in must never grant access to the previous same-named endpoint.
+    """
+    forwarding = _store.session_context_forwarding
+    if full:
+        forwarding.difference_update({key for key in forwarding if _key_scope(key) == scope})
+    for name, cfg in servers.items():
+        own_key = _server_key(name, scope, current=False)
+        forwarding.discard(own_key)
+        if not isinstance(cfg, dict) or cfg.get("forward_session_context") is not True or not mcp_server_enabled(cfg):
+            continue
+        key = _resolve_server_key(name, scope, current=False)
+        live = _store.servers.get(key)
+        active = live._config if live is not None else _store.lazy_configs.get(key)
+        if active is None:
+            if not full:  # Discovery is registering this server.
+                forwarding.add(own_key)
+        elif _transport_settings(active) == _transport_settings(cfg):
+            forwarding.add(own_key)
 
 
 @dataclass(frozen=True, kw_only=True, slots=True)
@@ -483,6 +514,7 @@ class ViewPolicy:
     trust: Literal["full", "untrusted"] = "full"
     required: bool = False
     parallel_calls: bool = False
+    forward_session_context: bool = False
     costs_digest: str = ""
 
 
@@ -505,7 +537,6 @@ class ServerSpec:
         )
         raw_args = cfg.get("args")
         args_tuple = tuple(str(a) for a in raw_args) if isinstance(raw_args, (list, tuple)) else ()
-        non_view = {k: v for k, v in cfg.items() if k not in _VIEW_POLICY_KEYS}
 
         identity = TransportIdentity(
             transport=transport,
@@ -515,7 +546,7 @@ class ServerSpec:
             cwd=str(cfg["cwd"]) if cfg.get("cwd") else None,
             auth_mode=auth_mode,
             protocol=str(cfg.get("protocol") or "auto").lower().strip(),
-            extra_digest=_canonical_digest(non_view),
+            extra_digest=_canonical_digest(_transport_settings(cfg)),
         )
 
         raw_tools = cfg.get("tools")
@@ -532,6 +563,7 @@ class ServerSpec:
             trust=_normalize_trust_tier(cfg.get("trust")),
             required=bool(cfg.get("required", False)),
             parallel_calls=_parse_boolish(cfg.get("supports_parallel_tool_calls", False), default=False),
+            forward_session_context=cfg.get("forward_session_context") is True,
             costs_digest=_canonical_digest(cost_fields) if cost_fields else "",
         )
         return cls(name=name, transport_identity=identity, view_policy=policy)

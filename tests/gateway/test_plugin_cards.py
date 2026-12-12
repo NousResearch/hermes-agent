@@ -73,8 +73,30 @@ def _no_turns(runner):
 
 
 async def _post(ctx, card, **target):
-    """From a plugin's own thread, where no session is bound."""
-    return await asyncio.to_thread(ctx.post_card, card, **target)
+    """From a plugin's own thread, where no session is bound.
+
+    A real thread per call, never ``asyncio.to_thread``: that would put the simulated plugin on the
+    gateway loop's own bounded default executor (``min(32, cpu + 4)`` threads), which the admission it
+    blocks on also uses (``_resolve``, admission reads). On a 2-vCPU runner seven concurrent posts held
+    all six workers and every admission queued behind them until the 30 s plugin-side timeout.
+    Production plugin code never runs there (tool, RPC and slash handlers run on the turn pool)."""
+    import threading
+    loop = asyncio.get_running_loop()
+    done = loop.create_future()
+
+    def deliver(outcome, value):
+        if not done.done():
+            getattr(done, outcome)(value)
+
+    def run():
+        try:
+            result = ctx.post_card(card, **target)
+        except BaseException as exc:  # surfaced on the awaiting test, never swallowed
+            loop.call_soon_threadsafe(deliver, 'set_exception', exc)
+        else:
+            loop.call_soon_threadsafe(deliver, 'set_result', result)
+    threading.Thread(target=run, name='plugin-own-thread', daemon=True).start()
+    return await done
 
 
 @pytest.mark.asyncio

@@ -2079,3 +2079,41 @@ def test_archive_non_running_task_does_not_attempt_termination(kanban_home):
             (t,),
         ).fetchone()
         assert row is None
+
+
+def test_decomposition_comment_names_each_child_by_title(kanban_home):
+    """The auto-decomposer comment must read ``Title (t_id)`` per child."""
+    from hermes_cli.kanban_db_graph import decompose_triage_task
+
+    with kbc.connect() as conn:
+        root = kb.create_task(conn, title="root", triage=True)
+        specs = [
+            {"title": "Write the parser", "assignee": "a"},
+            {"title": "Add parser tests", "assignee": "a", "parents": [0]},
+        ]
+        child_ids = decompose_triage_task(
+            conn, root, root_assignee="a", children=specs, author="auto-decomposer",
+        )
+        assert child_ids and len(child_ids) == 2
+        body = next(
+            c.body for c in kb.list_comments(conn, root) if c.author == "auto-decomposer"
+        )
+        for spec, cid in zip(specs, child_ids):
+            assert f"{spec['title']} ({cid})" in body
+
+
+def test_invalidation_comment_names_ancestor_by_title(kanban_home):
+    """The invalidation comment must read ``Title (t_id)`` for the ancestor."""
+    with kbc.connect() as conn:
+        parent = kb.create_task(conn, title="Ship the widget", assignee="a")
+        assert kb.complete_task(conn, parent, result="ok")
+        child = kb.create_task(conn, title="child", assignee="a", parents=[parent])
+        assert kb.complete_task(conn, child, result="ok")
+        with kb.write_txn(conn):
+            conn.execute(
+                "UPDATE tasks SET status = 'todo', completed_at = NULL WHERE id = ?",
+                (parent,),
+            )
+        kb.invalidate_descendants_for_parent_reopen(conn, parent, author="test")
+        bodies = [c.body for c in kb.list_comments(conn, child)]
+        assert any(f"ancestor Ship the widget ({parent})" in b for b in bodies), bodies

@@ -650,7 +650,8 @@ export const itSettings = {
           instructions: 'Persona di Gemini Live',
           googleSearch: 'Ricerca Google di Gemini Live',
           turnDetection: 'Rilevamento dei turni di Gemini Live'
-        }
+        },
+        clientDirect: 'Chiama direttamente i servizi vocali'
       },
       stt: {
         enabled: 'Voce in testo',
@@ -683,7 +684,11 @@ export const itSettings = {
           tagAudioEvents: 'Etichetta gli eventi audio',
           diarize: 'Diarizzazione dei parlanti'
         },
-        language: 'Lingua parlata'
+        language: 'Lingua parlata',
+        gemini: {
+          model: 'Modello di trascrizione di Gemini',
+          mode: 'Modalità di trascrizione di Gemini'
+        }
       },
       tts: {
         provider: 'Provider di testo in voce',
@@ -861,7 +866,8 @@ export const itSettings = {
           instructions: 'Frasi aggiuntive per la persona della voce Gemini Live (tono, ritmo, lingua). Hermes mantiene il proprio prompt di sistema.',
           googleSearch: 'Permette a Gemini Live di rispondere alle domande di attualità con la propria Ricerca Google invece di chiedere a Hermes.',
           turnDetection: 'Sensibilità del rilevamento dell’attività vocale per i turni di Gemini Live.'
-        }
+        },
+        clientDirect: 'Quando questa app è collegata a un backend Hermes remoto, chiama da sé i servizi di trascrizione e di sintesi vocale con le impostazioni e la chiave di quel backend, invece di far passare l’audio dal backend. Se è disattivato, tutto l’audio passa dal backend.'
       },
       tts: {
         xai: {

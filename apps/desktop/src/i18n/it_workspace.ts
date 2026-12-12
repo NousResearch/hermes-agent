@@ -847,7 +847,7 @@ export const itWorkspace = {
     wakeWordLabel: 'Parola di attivazione',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delega a Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: aggiungi una chiave API di Gemini',
-    voiceEngineNotInNous: 'Le voci dal vivo usano il tuo account OpenAI, xAI o Google, non l’abbonamento Nous. Voce in testo + voce di Hermes funziona con Nous.',
+    voiceEngineNotInNous: 'Le voci dal vivo usano il tuo account OpenAI, xAI, Google o ElevenLabs, non l’abbonamento Nous. Voce in testo + voce di Hermes funziona con Nous.',
     voiceAccessDescription: 'Le voci dal vivo usano l’accesso del tuo abbonamento o una tua chiave API. Con entrambi, si parte dall’abbonamento e la chiave API subentra quando la franchigia vocale del piano finisce.',
     voiceAccessUse: engine => `${engine} usa`,
     voiceAccessAuto: 'Prima l’abbonamento, poi la chiave API',
@@ -855,7 +855,8 @@ export const itWorkspace = {
     voiceAccessApiKeyOnly: vendor => `Solo chiave API di ${vendor}`,
     voiceAccessSignedIn: account => `Accesso a ${account}: collegato`,
     voiceAccessNotSignedIn: account => `Accesso a ${account}: non collegato`,
-    voiceAccessNoSubscription: 'Nessun abbonamento copre Gemini Live: serve una chiave API di Gemini.',
+    voiceAccessNoSubscription: (engine, vendor) =>
+      `${engine} non prevede l’accesso con un account: usa la tua chiave API di ${vendor}.`,
     voiceAccessKeyAdded: vendor => `Chiave API di ${vendor}: aggiunta`,
     voiceAccessKeyMissing: vendor => `Chiave API di ${vendor}: non aggiunta`,
     voiceAccessAddKey: 'Aggiungi chiave API',

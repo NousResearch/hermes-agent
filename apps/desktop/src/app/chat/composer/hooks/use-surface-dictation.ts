@@ -3,9 +3,6 @@ import type { VoiceActivityState, VoiceStatus } from '../types'
 
 import { useVoiceRecorder } from './use-voice-recorder'
 
-/** A session tile's cap, the composer default. */
-const MAX_RECORDING_SECONDS = 120
-
 export interface SurfaceDictation {
   /** Live state for the recording strip (status, elapsed time, waveform levels, partial text). */
   activity: VoiceActivityState
@@ -39,7 +36,6 @@ export function useSurfaceDictation({
 }): SurfaceDictation {
   const { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
     focusInput,
-    maxRecordingSeconds: MAX_RECORDING_SECONDS,
     onTranscribeAudio: transcribeVoiceClip,
     onTranscript,
     // Without a send of its own, ↑ still keeps the words: they land like a plain stop.

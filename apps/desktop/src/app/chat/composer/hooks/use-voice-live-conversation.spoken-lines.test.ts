@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 // A live engine's own spoken words (its "On it" around a task, small talk it answers itself) go to
-// the chat's captions only; Hermes' answer it reads out is already in the chat and is not repeated,
-// and none of it is ever submitted, steered or given to a model.
+// the chat's captions only; Hermes' answer it reads out (the transport marks that speech `relayed`)
+// is already in the chat and is not repeated, and none of it is ever submitted, steered or given
+// to a model.
 import { act, cleanup, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -42,7 +43,24 @@ vi.mock('@/lib/voice-live', async importOriginal => {
   }
 })
 
-const said = (text: string): LiveTranscriptFragment => ({ endMs: 0, speaker: 'assistant', startMs: 0, text })
+const said = (text: string, extra: Partial<LiveTranscriptFragment> = {}): LiveTranscriptFragment => ({
+  endMs: 0,
+  speaker: 'assistant',
+  startMs: 0,
+  text,
+  ...extra
+})
+
+/** What the voice says reading out text it was handed (Hermes' answer). */
+const relayed = (text: string) => said(text, { relayed: true })
+
+const heard = (text: string, utterance: number, startMs: number): LiveTranscriptFragment => ({
+  endMs: startMs + 400,
+  speaker: 'user',
+  startMs,
+  text,
+  utterance
+})
 
 beforeEach(() => {
   transport.handlers.length = 0
@@ -127,8 +145,8 @@ describe('live voice spoken lines', () => {
 
     act(() => {
       handlers.onSpeakingChange?.(true)
-      handlers.onTranscript?.(said('Rome is warmer today at 24 degrees. '))
-      handlers.onTranscript?.(said('Lisbon is at 22.'))
+      handlers.onTranscript?.(relayed('Rome is warmer today at 24 degrees. '))
+      handlers.onTranscript?.(relayed('Lisbon is at 22.'))
       handlers.onSpeakingChange?.(false)
     })
     await wait(2_000)
@@ -194,7 +212,7 @@ describe('live voice spoken lines', () => {
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
     act(() => {
       handlers.onSpeakingChange?.(true)
-      handlers.onTranscript?.(said('Rome is warmer today at 24 degrees. Lisbon is at 22.'))
+      handlers.onTranscript?.(relayed('Rome is warmer today at 24 degrees. Lisbon is at 22.'))
       handlers.onSpeakingChange?.(false)
     })
     await wait(3_000)
@@ -217,7 +235,7 @@ describe('live voice spoken lines', () => {
     expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
 
     // It reads the answer (already in the chat), then the user asks how far along it is.
-    act(() => handlers.onTranscript?.(said(ANSWER)))
+    act(() => handlers.onTranscript?.(relayed(ANSWER)))
     await wait(2_000)
     act(() => {
       handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'What have you found so far?' })
@@ -247,5 +265,77 @@ describe('live voice spoken lines', () => {
     await wait(2_000)
 
     expect(show.mock.calls).toEqual([['Still on it, looking through the project now.']])
+  })
+
+  it("the voice's reworded reading of Hermes' answer is never a caption next to that answer", async () => {
+    const show = vi.fn()
+    const { handlers, hook, session, turn, wait } = await liveCall(() => show)
+    const answer = 'It is done. Sunday looks better: sunny and about 55 degrees.'
+
+    act(() => {
+      handlers.onTranscript?.(said("Sure, I'll check the weather and the trails."))
+      handlers.onDelegation('d1', REQUEST)
+    })
+    hook.rerender({ busy: true })
+    await wait(2_000)
+    turn.reply = { bubbles: [{ correction: 0, id: 'a1', text: answer }], corrections: 0, id: 'a1', pending: false, text: answer }
+    hook.rerender({ busy: false })
+    await wait(4_000)
+    expect(session.speak).toHaveBeenCalledWith('d1', answer)
+
+    // GPT-Live paraphrases what it was handed: few of its word pairs are the answer's.
+    act(() => {
+      handlers.onTranscript?.(relayed("That's done. Sunday looks a little better, "))
+      handlers.onTranscript?.(relayed('sunny and around 55.'))
+    })
+    await wait(3_000)
+
+    expect(show.mock.calls).toEqual([["Sure, I'll check the weather and the trails."]])
+  })
+
+  it('one caption per thing said: the other speaker overlapping never splits a line, a stray mark is none', async () => {
+    const show = vi.fn()
+    const { handlers, wait } = await liveCall(() => show)
+
+    // The user's last word arrives after the voice began answering: both lines stay whole.
+    act(() => {
+      handlers.onTranscript?.(heard('How far along ', 1, 0))
+      handlers.onTranscript?.(heard('are', 1, 500))
+      handlers.onTranscript?.(said("I'm still ", { startMs: 1_600 }))
+      handlers.onTranscript?.(heard(' you?', 1, 900))
+      handlers.onTranscript?.(said('on it.', { startMs: 1_900 }))
+    })
+    await wait(2_000)
+    act(() => handlers.onTranscript?.(heard('.', 1, 1_000)))
+    await wait(20_000)
+
+    expect(show.mock.calls).toEqual([
+      ['How far along are you?', 'user'],
+      ["I'm still on it."]
+    ])
+  })
+
+  it("a backchannel while the user is still talking is no caption, and their words stay one row", async () => {
+    const show = vi.fn()
+    const { handlers, wait } = await liveCall(() => show)
+
+    act(() => {
+      handlers.onTranscript?.(heard('Perfect, ', 2, 10_000))
+      handlers.onTranscript?.(said('Mm-hmm.', { startMs: 10_700 }))
+      handlers.onTranscript?.(heard('Sunday it is. ', 2, 11_000))
+    })
+    await wait(1_000)
+    act(() => {
+      handlers.onTranscript?.(said('Sounds great!', { startMs: 12_000 }))
+      handlers.onTranscript?.(heard('Thanks!', 2, 12_300))
+    })
+    await wait(1_500)
+    act(() => handlers.onTranscript?.(said("You're welcome, enjoy the hike!", { startMs: 14_500 })))
+    await wait(20_000)
+
+    expect(show.mock.calls).toEqual([
+      ['Perfect, Sunday it is. Thanks!', 'user'],
+      ["You're welcome, enjoy the hike!"]
+    ])
   })
 })

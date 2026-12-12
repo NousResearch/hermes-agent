@@ -39,6 +39,7 @@ from gateway.shutdown_watchdog import (
 from typing import TYPE_CHECKING, Any, Dict, Optional, Tuple
 
 if TYPE_CHECKING:
+    from gateway.session import SessionStore
     from gateway.status_report.reporter import StatusReporter
 
 # Log-record parity with the origin module.
@@ -96,6 +97,9 @@ def _own_policy_envs(platform) -> Optional[tuple]:
 
 class GatewayStartupMixin:
     """Startup sequence, resume/restore and handoff methods for GatewayRunner."""
+
+    if TYPE_CHECKING:
+        session_store: SessionStore
 
     @staticmethod
     def _log_agent_budget() -> None:
@@ -746,12 +750,15 @@ class GatewayStartupMixin:
         from gateway.delivery_ledger import compute_obligation_id, ledger_enabled, record_crash_left_reply
         ledger_on = await asyncio.to_thread(ledger_enabled)
         cutoff = time.time() - max_age_seconds  # older markers are cleared, never acted on
-        with self.session_store._lock:
-            self.session_store._ensure_loaded_locked()
+        store = self.session_store
+        if store is None:
+            return 0
+        await asyncio.to_thread(store._ensure_loaded)
+        with store._lock:
             marked = [
                 (e.session_key, e.session_id, e.active_turn_token, e.active_turn_started_at, e.origin,
                  e.transport_profile)
-                for e in self.session_store._entries.values()
+                for e in store._entries.values()
                 if e.active_turn_token and e.active_turn_started_at and e.origin and not e.suspended
             ]
         ledgered = 0

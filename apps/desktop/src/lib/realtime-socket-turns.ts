@@ -1,7 +1,15 @@
+// Recent responses remembered as reading out Hermes' text.
+const RELAYED_KEPT = 16
 // A response we asked for that the server never acknowledges (dropped) must not hold the slot.
 const RESPONSE_ACK_MS = 2_500
 // After the user stops talking the server answers them first; deferred work waits this long for it.
 const USER_TURN_SETTLE_MS = 1_500
+
+/**
+ * What a turn we ask the model for is: a `progress` line (a hand-off's restatement too), the
+ * `close` of a long answer (restates Hermes' text), or a `nudge` to answer the user now.
+ */
+export type TurnKind = 'close' | 'nudge' | 'progress'
 
 /** How the turn scheduler reaches the socket. */
 export interface ResponseTurnsIO {
@@ -25,9 +33,14 @@ export class ResponseTurns {
   private slot: 'active' | 'free' | 'requested' = 'free'
   private activeResponseId = ''
   private ackTimer: number | undefined = undefined
-  private readonly speechQueue: string[] = []
+  private readonly speechQueue: Array<{ relayed: boolean; text: string }> = []
+  /** The response being asked for reads out text Hermes handed over, and the responses that did. */
+  private requestingRelayed = false
+  private readonly relayedResponses = new Set<string>()
   /** Sent once the response in progress is done and the user is not talking. */
   private readonly afterResponse: Array<() => void> = []
+  /** What the turn waiting in `afterResponse` is. */
+  private deferredKind: TurnKind | null = null
   private userSpeaking = false
   /**
    * The user's turn after they stop talking: `awaiting` the server's answer (up to
@@ -55,8 +68,27 @@ export class ResponseTurns {
     this.responseTranscript += delta
   }
 
+  /** Whether response `responseId` (else the one in progress) reads out text Hermes handed over. */
+  relayed(responseId?: string): boolean {
+    return this.relayedResponses.has(responseId || this.activeResponseId)
+  }
+
   responseCreated(responseId: string): void {
     window.clearTimeout(this.ackTimer)
+
+    if (this.slot === 'requested' && this.requestingRelayed && responseId) {
+      this.relayedResponses.add(responseId)
+
+      // Only lookups of recent responses: their transcript arrives while they play.
+      for (const old of this.relayedResponses) {
+        if (this.relayedResponses.size <= RELAYED_KEPT) {
+          break
+        }
+
+        this.relayedResponses.delete(old)
+      }
+    }
+
     this.slot = 'active'
     this.activeResponseId = responseId
     this.responseTranscript = ''
@@ -109,35 +141,64 @@ export class ResponseTurns {
   }
 
   /** The reply's next sentence in the voice. A new one would cut off the one still being spoken,
-   *  and a second response is refused while one runs, so each waits for the last. */
-  speak(text: string): void {
+   *  and a second response is refused while one runs, so each waits for the last. `relayed`: the
+   *  text is Hermes' (its answer), not a line of the voice's own (the greeting). */
+  speak(text: string, relayed = false): void {
     const trimmed = text.trim()
 
     if (!trimmed) {
       return
     }
 
+    // Hermes' answer is here: a progress line (or a hand-off's restatement) still waiting would be
+    // said after it, as if the task were still running, and restate the answer from its notes. A
+    // long answer's close and a nudge to answer the user are not stale: they still run.
+    if (relayed && this.deferredKind === 'progress') {
+      this.afterResponse.length = 0
+      this.deferredKind = null
+    }
+
     if (!this.canStartTurn() || this.speechQueue.length > 0) {
-      this.speechQueue.push(trimmed)
+      this.speechQueue.push({ relayed, text: trimmed })
 
       return
     }
 
-    this.sayLine(trimmed)
+    this.sayLine(trimmed, relayed)
   }
 
-  /** Ask the model for a turn now, or once the slot is free and the user is not talking. */
-  requestResponse(): void {
+  /** Ask the model for a turn now, or once the slot is free and the user is not talking. `note`
+   *  sends the instruction the turn answers: a waiting progress line's goes with its turn, so one
+   *  dropped or skipped never reaches the model. */
+  requestResponse(kind: TurnKind = 'progress', note: () => void = () => {}): void {
     const create = () => {
-      this.reserveSlot()
+      this.reserveSlot(kind === 'close')
       this.io.create()
     }
 
-    if (!this.canStartTurn()) {
-      this.afterResponse.splice(0, this.afterResponse.length, create)
-    } else {
+    if (this.canStartTurn()) {
+      note()
       create()
+
+      return
     }
+
+    // A waiting nudge already makes the model speak: a progress line must not take its place.
+    if (kind === 'progress' && this.deferredKind === 'nudge') {
+      return
+    }
+
+    if (kind === 'progress') {
+      this.afterResponse.splice(0, this.afterResponse.length, () => {
+        note()
+        create()
+      })
+    } else {
+      note()
+      this.afterResponse.splice(0, this.afterResponse.length, create)
+    }
+
+    this.deferredKind = kind
   }
 
   dispose(): void {
@@ -146,7 +207,8 @@ export class ResponseTurns {
     this.speechQueue.length = 0
   }
 
-  private reserveSlot(): void {
+  private reserveSlot(relayed = false): void {
+    this.requestingRelayed = relayed
     this.slot = 'requested'
     this.activeResponseId = ''
     // The never-acknowledged check reads this response's words, not the last reply's.
@@ -180,19 +242,21 @@ export class ResponseTurns {
     const queued = this.speechQueue.shift()
 
     if (queued) {
-      this.sayLine(queued)
+      this.sayLine(queued.text, queued.relayed)
 
       return
     }
+
+    this.deferredKind = null
 
     for (const next of this.afterResponse.splice(0)) {
       next()
     }
   }
 
-  private sayLine(text: string): void {
+  private sayLine(text: string, relayed: boolean): void {
     // Each line runs as one full response (created → done); it holds the slot from now.
-    this.reserveSlot()
+    this.reserveSlot(relayed)
     this.io.say(text)
   }
 }

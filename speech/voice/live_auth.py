@@ -13,9 +13,13 @@ credentials and how to open a session with one (``open_with_fallback``'s ``attem
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional, TypeVar
+
+from agent.error_classifier import classify_api_error
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +35,12 @@ KIND_API_KEY = "api_key"
 # 400/401/403 (xAI says 400 "Incorrect API key provided" for a bad bearer), a spent allowance with 429.
 REFUSED_STATUSES = frozenset({400, 401, 403})
 QUOTA_STATUSES = frozenset({429})
+# Where Desktop edits a vendor key; the env name in the message serves the CLI.
+KEYS_PAGE = "Settings → Providers → API keys"
+_KEY_WORDS = re.compile(r"api[ _-]?key", re.IGNORECASE)
+# A 403 is about the key only when its sentence says so: region, spending-limit and WAF refusals
+# share the status (the classifier tells those apart) and replacing the key fixes none of them.
+_KEY_OR_SCOPE_WORDS = re.compile(r"api[ _-]?key|permission|scope", re.IGNORECASE)
 
 _ORDER = {
     AUTH_AUTO: (KIND_SUBSCRIPTION, KIND_API_KEY),
@@ -45,6 +55,7 @@ class LiveCredential:
     base_url: str
     kind: str  # KIND_SUBSCRIPTION | KIND_API_KEY
     source: str  # what status shows ("ChatGPT subscription", "xAI API key"); never the credential
+    key_name: str = ""  # where a refused API key is replaced: the env var it came from or its voice.* path
 
 
 @dataclass(frozen=True)
@@ -107,11 +118,53 @@ def access_status(access: EngineAccess, preference: str, subscription: Optional[
     }
 
 
+def vendor_reason(body: str) -> str:
+    """The vendor's own sentence in an error body: ``detail``/``error`` as text or as an object's
+    ``message`` (ElevenLabs, OpenAI, xAI and Google shapes), else the body itself."""
+    try:
+        parsed = json.loads(body)
+    except ValueError:
+        return body.strip()
+    nodes = (parsed.get("detail"), parsed.get("error"), parsed) if isinstance(parsed, dict) else ()
+    for node in nodes:
+        text = node.get("message") if isinstance(node, dict) else node
+        if isinstance(text, str) and text.strip():
+            return text.strip()
+    return body.strip()
+
+
+def rejects_key(status: int, body: str) -> bool:
+    """A vendor's answer to a bad, revoked or under-scoped key: 401; xAI's and Google's 400 whose
+    sentence is about the key; a 403 naming the key or its permissions that the shared classifier
+    calls an auth failure (not billing, region, WAF or account policy)."""
+    reason = vendor_reason(body)
+    if status == 401:
+        return True
+    if status == 400:
+        return bool(_KEY_WORDS.search(reason))
+    return (status == 403 and bool(_KEY_OR_SCOPE_WORDS.search(reason))
+            and classify_api_error(VendorRefusal(status, body)).is_auth)
+
+
+class KeyRejected(RuntimeError):
+    """A vendor refused the API key: the vendor's reason and the one place to replace it.
+
+    ``key`` is that place (the env var the key was read from, or its ``voice.*`` config path); the
+    dashboard route hands it to Desktop, whose Keys action opens that row."""
+
+    def __init__(self, engine: str, vendor: str, status: int, reason: str, key: str):
+        # The first sentence: OpenAI's goes on to "You can find your API key at <url>".
+        said = re.split(r"(?<=[.!?])\s", reason.strip(), maxsplit=1)[0].rstrip(".")
+        where = f"{key} in config.yaml" if key.startswith("voice.") else f"your {vendor} API key ({key}) in {KEYS_PAGE}"
+        super().__init__(f"{engine}: {vendor} rejected the API key ({status}: {said}). Replace {where}.")
+        self.key = key
+
+
 def refusal_message(access: EngineAccess, preference: str, cred: LiveCredential, exc: VendorRefusal,
                     has_key: bool) -> str:
     """What the user reads when the call cannot start, naming the way out."""
     if cred.kind != KIND_SUBSCRIPTION:
-        return f"{access.engine} session creation failed ({exc.status}): {exc.detail}"
+        return f"{access.engine} session creation failed ({exc.status}): {vendor_reason(exc.detail)}"
     what = (f"your {access.account} plan's voice allowance is used up" if exc.status in QUOTA_STATUSES
             else f"{access.vendor} refused your {access.account} sign-in for voice")
     if has_key and preference == AUTH_SUBSCRIPTION:
@@ -155,4 +208,6 @@ def open_with_fallback(access: EngineAccess, preference: str, candidates: list[L
 def _refused(access: EngineAccess, preference: str, cred: LiveCredential, exc: VendorRefusal,
              api_key_exists: bool) -> RuntimeError:
     logger.warning("%s session creation failed (%s): %s %s", access.engine, cred.source, exc.status, exc.detail)
+    if cred.kind == KIND_API_KEY and rejects_key(exc.status, exc.detail):
+        return KeyRejected(access.engine, access.vendor, exc.status, vendor_reason(exc.detail), cred.key_name)
     return RuntimeError(refusal_message(access, preference, cred, exc, api_key_exists))

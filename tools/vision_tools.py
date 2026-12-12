@@ -558,6 +558,20 @@ def _supports_media_in_tool_results(provider: str, model: str) -> bool:
         return False
 
 
+def _is_gemini_openai_compat(cfg: Optional[dict[str, Any]]) -> bool:
+    """True when Gemini is routed through an OpenAI-compatible chat/completions endpoint
+    (e.g. ``/v1beta/openai``), where image parts inside ``role: tool`` messages are rejected
+    with HTTP 400 ``Invalid content part type: image_url`` for all Gemini models (#161392)."""
+    model_cfg = (cfg or {}).get("model") if isinstance(cfg, dict) else None
+    if not isinstance(model_cfg, dict):
+        return False
+    api_mode = str(model_cfg.get("api_mode") or "").strip().lower()
+    if api_mode == "chat_completions":
+        return True
+    base_url = str(model_cfg.get("base_url") or "").strip().lower().rstrip("/")
+    return base_url.endswith("/openai") or "/openai/" in base_url
+
+
 def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[str, Any]]) -> bool:
     """One gate for both native lanes — the ``vision_analyze`` fast path and the ``computer_use`` capture route
     (#115248): the profile's ``supports_vision_tool_messages=False`` veto first, then either the provider's tool
@@ -565,6 +579,11 @@ def _accepts_tool_result_images(provider: str, model: str, cfg: Optional[dict[st
     profile's ``model_capabilities`` → local probes) attests the model as vision-capable."""
     if _profile_rejects_tool_media(provider, model):
         return False
+    p = provider.strip().lower() if isinstance(provider, str) else ""
+    if p in _GEMINI_PROVIDERS:
+        if _is_gemini_openai_compat(cfg):
+            return False
+        return _supports_media_in_tool_results(provider, model)
     if _supports_media_in_tool_results(provider, model):
         return True
     from agent.image_routing import _lookup_supports_vision

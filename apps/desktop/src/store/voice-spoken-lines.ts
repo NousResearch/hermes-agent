@@ -258,7 +258,9 @@ const isUserRow = (message: AnchorMessage) => message.role === 'user' && !messag
  * rows already shows its finished answer (then the line was said after it; commentary while it
  * works and a reply still streaming do not count). Null before the chat has a prompt.
  */
-export function voiceSpokenLineAnchor(messages: readonly AnchorMessage[]): null | ({ turnId: string } & VoiceSpokenLineSlot) {
+export function voiceSpokenLineAnchor(
+  messages: readonly AnchorMessage[]
+): null | ({ turnId: string } & VoiceSpokenLineSlot) {
   const index = messages.findLastIndex(message => isUserRow(message) && isPrompt(message))
   const prompt = messages[index]
 
@@ -274,7 +276,11 @@ export function voiceSpokenLineAnchor(messages: readonly AnchorMessage[]): null 
     .slice(newest + 1)
     .some(
       message =>
-        message.role === 'assistant' && !message.hidden && !message.interim && !message.pending && /\S/.test(message.text)
+        message.role === 'assistant' &&
+        !message.hidden &&
+        !message.interim &&
+        !message.pending &&
+        /\S/.test(message.text)
     )
 
   return {
@@ -286,7 +292,9 @@ export function voiceSpokenLineAnchor(messages: readonly AnchorMessage[]): null 
 
 function chatMessages(runtimeId: null | string, storedSessionId: string) {
   const states = $sessionStates.get()
-  const state = (runtimeId ? states[runtimeId] : undefined) ?? Object.values(states).find(entry => entry?.storedSessionId === storedSessionId)
+  const state =
+    (runtimeId ? states[runtimeId] : undefined) ??
+    Object.values(states).find(entry => entry?.storedSessionId === storedSessionId)
 
   return {
     chat: state?.storedSessionId ?? storedSessionId,
@@ -306,7 +314,9 @@ function chatMessages(runtimeId: null | string, storedSessionId: string) {
 /** The runtime that holds chat `storedSessionId` now: it keeps its identity through a compression
  *  rotation, which gives the chat a new stored id mid-line. */
 function runtimeOf(storedSessionId: string): null | string {
-  return Object.entries($sessionStates.get()).find(([, state]) => state?.storedSessionId === storedSessionId)?.[0] ?? null
+  return (
+    Object.entries($sessionStates.get()).find(([, state]) => state?.storedSessionId === storedSessionId)?.[0] ?? null
+  )
 }
 
 type Anchor = ReturnType<typeof voiceSpokenLineAnchor>
@@ -328,11 +338,17 @@ function unshownAsides(anchor: NonNullable<Anchor>, pending: PendingAsides | und
 }
 
 /** Where a line said now goes in chat `storedSessionId`, counting asides sent but not shown yet. */
-function anchorNow(runtimeId: null | string, storedSessionId: string, messages = chatMessages(runtimeId, storedSessionId).messages): Anchor {
+function anchorNow(
+  runtimeId: null | string,
+  storedSessionId: string,
+  messages = chatMessages(runtimeId, storedSessionId).messages
+): Anchor {
   const anchor = voiceSpokenLineAnchor(messages)
   const unshown = anchor ? unshownAsides(anchor, pendingAsides.get(storedSessionId)) : 0
 
-  return anchor && unshown ? { asides: (anchor.asides ?? 0) + unshown, placement: 'work', turnId: anchor.turnId } : anchor
+  return anchor && unshown
+    ? { asides: (anchor.asides ?? 0) + unshown, placement: 'work', turnId: anchor.turnId }
+    : anchor
 }
 
 /**
@@ -341,7 +357,9 @@ function anchorNow(runtimeId: null | string, storedSessionId: string, messages =
  * the undo for an aside the turn refused.
  */
 export function noteVoiceAside(storedSessionId: null | string | undefined): () => void {
-  const anchor = storedSessionId ? voiceSpokenLineAnchor(chatMessages(runtimeOf(storedSessionId), storedSessionId).messages) : null
+  const anchor = storedSessionId
+    ? voiceSpokenLineAnchor(chatMessages(runtimeOf(storedSessionId), storedSessionId).messages)
+    : null
 
   if (!storedSessionId || !anchor) {
     return () => undefined

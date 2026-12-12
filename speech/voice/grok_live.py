@@ -24,6 +24,7 @@ import json
 import logging
 import urllib.error
 import urllib.request
+from dataclasses import replace
 from typing import Any, Optional
 
 from hermes_cli.auth_constants import DEFAULT_XAI_API_BASE_URL
@@ -157,6 +158,26 @@ def _mint_client_secret(cred: LiveCredential) -> dict[str, Any]:
         raise live_auth.VendorRefusal(exc.code, exc.read().decode("utf-8", "replace")[:400]) from exc
 
 
+def _mint_signed_in(cred: LiveCredential) -> tuple[dict[str, Any], LiveCredential]:
+    """Mint with ``cred``; a sign-in answered 401/403 is refreshed once and retried (a token xAI
+    revoked before its expiry looks fresh to the pool, so only a forced refresh replaces it).
+    A 400 is a bad bearer, not a stale one, and goes straight to the caller. From Jaaneek's
+    realtime token RPC in #163685."""
+    try:
+        return _mint_client_secret(cred), cred
+    except live_auth.VendorRefusal as exc:
+        if cred.kind != live_auth.KIND_SUBSCRIPTION or exc.status not in (401, 403):
+            raise
+        from hermes_cli.auth_xai import resolve_xai_http_credentials
+
+        fresh = resolve_xai_http_credentials(force_refresh=True, api_key_hint=cred.bearer)
+        token = str(fresh.get("api_key") or "").strip()
+        if fresh.get("provider") != "xai-oauth" or not token or token == cred.bearer:
+            raise
+        retried = replace(cred, bearer=token)
+        return _mint_client_secret(retried), retried
+
+
 def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:
     """Mint a client secret and return ``{token, expires_at, url, model, voice, session_update}``,
     plus ``auth_fallback`` when the sign-in was refused or out of quota and the key minted instead.
@@ -170,7 +191,7 @@ def create_grok_session(voice: dict[str, Any], history: Optional[list[Any]] = No
         raise MissingLiveCredential(f"Grok Voice needs an xAI credential: {reason}")
     model = str(section.get("model") or DEFAULT_GROK_LIVE_MODEL)
     (payload, cred), fallback = live_auth.open_with_fallback(
-        ACCESS, preference, candidates, lambda c: (_mint_client_secret(c), c), api_key_exists=key is not None)
+        ACCESS, preference, candidates, _mint_signed_in, api_key_exists=key is not None)
     raw_secret = payload.get("client_secret")
     secret: dict[str, Any] = raw_secret if isinstance(raw_secret, dict) else {}
     token = str(payload.get("value") or secret.get("value") or "").strip()

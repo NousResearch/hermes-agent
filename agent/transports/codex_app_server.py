@@ -91,6 +91,7 @@ class CodexAppServerClient:
     def __init__(
         self, codex_bin: str = "codex", codex_home: Optional[str] = None,
         extra_args: Optional[list[str]] = None, env: Optional[dict[str, str]] = None,
+        model_provider: Optional[str] = None,
     ) -> None:
         self._codex_bin = codex_bin
         # codex needs LLM provider creds but must not receive Tier-1 Hermes secrets (gateway/GitHub/infra tokens).
@@ -103,6 +104,15 @@ class CodexAppServerClient:
         # centralized helper so Tier-1 + dynamic-internal secrets are always stripped while provider creds
         # still flow, matching the ACP client (#29157 sibling spawn-site gap).
         spawn_env = hermes_subprocess_env(inherit_credentials=True)
+        if model_provider:
+            from agent.secret_scope import get_secret_str
+            from hermes_cli.runtime_provider_custom import _get_named_custom_provider
+
+            entry = _get_named_custom_provider(model_provider, resolve_credentials=False)
+            key_env = str((entry or {}).get("key_env") or "").strip()
+            if key_env and (key := get_secret_str(key_env, "")):
+                # Only this route's declared credential bypasses the internal-secret scrub.
+                spawn_env[key_env] = key
         if env:
             spawn_env.update(env)
         if codex_home:

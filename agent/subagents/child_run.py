@@ -967,6 +967,9 @@ class _ChildRun:
             self.worktree_info = resumed.get("worktree")
         else:
             self.worktree_info = _create_isolated_worktree(self.parent_agent, self.parent_task_id, self.subagent_id)
+        if self.worktree_info is not None:
+            # Codex app-server reads session_cwd directly, outside the terminal registry.
+            self.child.session_cwd = resumed["cwd"] if resumed else self.worktree_info["path"]
         if self.worktree_info is not None and resumed is None:
             with _quiet("worktree cwd seed failed: %s"), child_profile_scope(self.child):
                 from tools.terminal_tool import record_session_cwd as _rsc

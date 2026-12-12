@@ -45,7 +45,8 @@ function legacyHold(): number {
   return $voiceSilenceMs.get()
 }
 
-export function createConversationListener(): ConversationListener {
+/** `voiceAudible`: a reply is audible right now (the mic's talk-over evidence is read only then). */
+export function createConversationListener(voiceAudible: () => boolean): ConversationListener {
   const liveTranscript = atom('')
   let mic: null | SharedMic = null
   let opening: null | Promise<SharedMic> = null
@@ -66,7 +67,7 @@ export function createConversationListener(): ConversationListener {
     // A dead meter is not recovered in place: a fresh graph is what the old
     // per-turn reopen gave a device that hiccuped.
     releaseMic()
-    const pending = openSharedMic(copy, isCurrent)
+    const pending = openSharedMic(copy, isCurrent, voiceAudible)
     opening = pending
     const opened = await pending
 

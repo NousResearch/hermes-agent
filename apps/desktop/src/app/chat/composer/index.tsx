@@ -423,7 +423,6 @@ export function ChatBar({
   freshDraftKey,
   gateway,
   landing,
-  maxRecordingSeconds = 120,
   profile,
   queueSessionKey,
   sessionId,
@@ -1399,7 +1398,6 @@ export function ChatBar({
     disabled: composerControlsDisabled,
     focusInput,
     insertText,
-    maxRecordingSeconds,
     // Voice barge-in mid-generation halts the run like the Stop button.
     onInterrupt: haltRun,
     onSteer,

@@ -18,14 +18,20 @@ import {
  * messages, so the agent's history does not hold them.
  */
 export const VoiceSpokenLines = memo(function VoiceSpokenLines({
+  asides = 0,
   placement,
   turnId
 }: {
+  /** The lines said after this many of the turn's voice-aside rows (they follow that row). */
+  asides?: number
   placement: VoiceSpokenLinePlacement
   turnId: string
 }) {
   const { t } = useI18n()
-  const lines = voiceSpokenLinesFor(useStore($voiceSpokenLines), turnId).filter(line => line.placement === placement)
+
+  const lines = voiceSpokenLinesFor(useStore($voiceSpokenLines), turnId).filter(
+    line => line.placement === placement && (line.asides ?? 0) === asides
+  )
 
   if (!lines.length) {
     return null
@@ -35,6 +41,7 @@ export const VoiceSpokenLines = memo(function VoiceSpokenLines({
     <ul
       aria-label={t.assistant.thread.saidAloud}
       className="flex min-w-0 flex-col gap-0.5"
+      data-asides={asides || undefined}
       data-conversation-scaffold=""
       data-placement={placement}
       data-slot="aui_voice-spoken-lines"

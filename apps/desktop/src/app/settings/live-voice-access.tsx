@@ -167,7 +167,7 @@ function EngineAccessRow({ authFor, held, keysEditable, mode, onAuthChange, scop
             ? held.subscription
               ? c.voiceAccessSignedIn(signIn.account)
               : c.voiceAccessNotSignedIn(signIn.account)
-            : c.voiceAccessNoSubscription}
+            : c.voiceAccessNoSubscription(engineShortName(c, mode), vendor)}
         </span>
         {signIn && !held.subscription ? (
           <Button onClick={() => signInForLiveEngine(signIn.provider, scope)} size="sm" variant="outline">

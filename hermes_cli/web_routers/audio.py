@@ -203,6 +203,7 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     secret with the whole session (persona + tools) and returns the same ``session_update``. Every
     answer carries ``greeting`` (``voice.greeting``).
     """
+    from speech.voice.live_auth import KeyRejected
     from speech.voice.live_engines import LiveSessionRequest, create_live_session
     from speech.voice.live_policy import MissingLiveCredential
     # GPT-Live: validate emptiness only. The vendor's SDP parser needs the offer byte-exact,
@@ -216,6 +217,11 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
         raise HTTPException(status_code=503, detail=client_error(exc))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=client_error(exc))
+    except KeyRejected as exc:
+        # Structured so Desktop shows this sentence and opens the right Keys row, instead of
+        # summarizing the vendor's wording ("Incorrect API key provided") as an OpenAI key problem.
+        raise HTTPException(status_code=502, detail={
+            "kind": "api_key_rejected", "message": client_error(exc), "key": exc.key})
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=client_error(exc))
     return {"ok": True, **result}

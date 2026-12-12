@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "Mód gutha cumasaithe.\nFreagróidh mé le guth nuair a sheolann tú teachtaireachtaí gutha.\nÚsáid /voice tts chun freagraí gutha a fháil do gach teachtaireacht."
     disabled_text: "Mód gutha díchumasaithe. Freagraí téacs amháin."
+    reply_failed: "Theip ar an bhfreagra gutha: {error}"
     tts_enabled: "Auto-TTS cumasaithe.\nBeidh teachtaireacht gutha mar chuid de gach freagra."
     status_mode: "Mód gutha: {label}"
     status_channel: "Cainéal gutha: #{channel}"

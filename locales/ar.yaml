@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "وضع الصوت مُفعّل.\nسأردّ بالصوت عندما ترسل رسائل صوتية.\nاستخدم /voice tts للحصول على ردود صوتية لكل الرسائل."
     disabled_text: "وضع الصوت مُعطّل. ردود نصّية فقط."
+    reply_failed: "فشل الرد الصوتي: {error}"
     tts_enabled: "TTS التلقائي مُفعّل.\nستتضمّن كل الردود رسالة صوتية."
     status_mode: "وضع الصوت: {label}"
     status_channel: "قناة الصوت: #{channel}"

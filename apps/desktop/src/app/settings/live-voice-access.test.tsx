@@ -21,6 +21,7 @@ const engine = (credentials: { apiKey: boolean; subscription: boolean }) => ({
 const status: VoiceLiveStatus = {
   available: true,
   engines: {
+    'elevenlabs-live': { ...engine({ apiKey: false, subscription: false }), auth: 'api_key' },
     'gemini-live': { ...engine({ apiKey: true, subscription: false }), auth: 'api_key' },
     'gpt-live': { ...engine({ apiKey: true, subscription: true }), auth: 'auto' },
     'grok-live': { ...engine({ apiKey: true, subscription: false }), auth: 'auto' }
@@ -89,11 +90,16 @@ describe('LiveVoiceAccess', () => {
     expect(peekPendingProviderOAuth()).toBe('xai-oauth')
   })
 
-  it('offers Gemini Live no subscription choice: no Google plan covers it', async () => {
+  it('offers each key-only engine no subscription choice, naming that engine and its own key', async () => {
     renderPanel({})
-    const gemini = await row('gemini-live')
+    // Each row names its own engine and key: the ElevenLabs row once read the Gemini sentence.
+    const elevenlabs = await row('elevenlabs-live')
+    expect(elevenlabs.queryByText(/Gemini/)).toBeNull()
+    expect(elevenlabs.getByText('ElevenLabs has no sign-in option: it runs on your ElevenLabs API key.')).toBeTruthy()
+    expect(elevenlabs.getByText('ElevenLabs API key: not added')).toBeTruthy()
 
-    expect(gemini.getByText('No subscription covers Gemini Live: it needs a Gemini API key.')).toBeTruthy()
+    const gemini = await row('gemini-live')
+    expect(gemini.getByText('Gemini Live has no sign-in option: it runs on your Gemini API key.')).toBeTruthy()
     expect(gemini.queryByRole('combobox')).toBeNull()
     expect(gemini.getByText('Next call: your Gemini API key (billed per minute)')).toBeTruthy()
   })

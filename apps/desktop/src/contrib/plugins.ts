@@ -15,7 +15,7 @@
 
 import { trackGatewayEventDisposers } from './events'
 import { createPluginContext, declaredCapabilities, type HermesPlugin } from './plugin'
-import { pluginActive, publishPlugin } from './plugins-store'
+import { bundledPluginActive, publishPlugin, seedBundledDecisions } from './plugins-store'
 import { watchRuntimePlugins } from './runtime-loader'
 
 const modules = import.meta.glob<{ default: HermesPlugin }>('../plugins/*/plugin.{js,ts,tsx}', { eager: true })
@@ -33,15 +33,24 @@ export function discoverBundledPlugins(): void {
 
   loaded = true
 
-  for (const [path, mod] of Object.entries(modules)) {
+  const plugins = Object.entries(modules).flatMap(([path, mod]) => {
     const plugin = mod.default
 
     if (!plugin?.id || typeof plugin.register !== 'function') {
       console.warn(`[plugins] ${path} has no valid default HermesPlugin export — skipped`)
 
-      continue
+      return []
     }
 
+    return [{ path, plugin }]
+  })
+
+  // A bundled plugin's switch is the machine's, shared with every Webapp origin. Discovery adopts
+  // the per-origin choices made before that map existed, so upgrading the desktop app does not
+  // silently turn a plugin off in its browser-hosted sibling (#166985).
+  seedBundledDecisions(plugins.map(({ plugin }) => plugin.id))
+
+  for (const { plugin } of plugins) {
     // Same inventory + live-toggle contract as runtime plugins: each bundled
     // plugin publishes a record with activate/deactivate handles, and a
     // persisted disable survives boots by skipping registration here.
@@ -80,7 +89,7 @@ export function discoverBundledPlugins(): void {
 
     publishPlugin({ ...record, status: 'disabled' }, { activate, deactivate })
 
-    if (pluginActive(plugin.id, plugin.defaultEnabled ?? true)) {
+    if (bundledPluginActive(plugin.id, plugin.defaultEnabled ?? true)) {
       activate()
     }
   }

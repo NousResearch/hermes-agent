@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import Any, Dict, Optional
+from pathlib import Path
+from typing import Any, Dict, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -161,3 +162,39 @@ def apply_media_policy_env(config: Optional[dict[str, Any]] = None) -> None:
             _set_env_default(_ALLOW_DIRS_ENV, _allow_dirs_str(allow_dirs))
     except Exception:
         logger.debug("apply_media_policy_env failed", exc_info=True)
+
+
+def _served_profile_home(launch_home: Path) -> Optional[Path]:
+    """The routed profile's home while a HERMES_HOME override for ANOTHER home is active (a
+    multiplexed secondary's turn, delivery scope or cron fire), else None (the launch profile)."""
+    from hermes_constants import get_hermes_home, get_hermes_home_override
+
+    if not get_hermes_home_override():
+        return None
+    home = get_hermes_home()
+    same = os.path.realpath(home) == os.path.realpath(launch_home)
+    return None if same else home
+
+
+def _own_cache_roots(home: Path, names: Iterable[str]) -> list[Path]:
+    """``home / name`` for each cache name, minus any root that is a symlink or resolves outside
+    ``home`` (a symlinked ``cache/``). Allowlisted paths skip the denylist, so a bot able to write
+    its own home must not alias ``image_cache -> ~/.hermes`` into a pass for credential files; a
+    symlinked HERMES_HOME as a whole (#31733) is fine, both sides are compared resolved."""
+    real_home = os.path.realpath(home)
+    roots = [home / name for name in names]
+    return [root for root in roots if not os.path.islink(root)
+            and os.path.commonpath((real_home, os.path.realpath(root))) == real_home]
+
+
+def active_media_cache_roots(launch_home: Path, static_roots: Iterable[Any], launch_defaults: Iterable[Any],
+                             cache_names: Iterable[str]) -> list[Path]:
+    """Deliverable cache roots of the ACTIVE profile: the launch profile keeps ``static_roots``;
+    a served profile gets only its own home's caches, never the launch home's ``launch_defaults``
+    (roots an embedder added to ``static_roots`` stay global) and never a sibling profile's."""
+    served = _served_profile_home(launch_home)
+    static = [Path(r) for r in static_roots]
+    if served is not None:
+        defaults = {Path(r) for r in launch_defaults}
+        static = [r for r in static if r not in defaults]
+    return [*static, *_own_cache_roots(served or launch_home, cache_names)]

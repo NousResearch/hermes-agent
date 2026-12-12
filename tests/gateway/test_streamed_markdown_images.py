@@ -7,6 +7,7 @@ tag as text and never sent the picture. The post-stream rescan has to deliver th
 and the streamed display must not keep the literal tag on screen.
 """
 
+from contextlib import nullcontext
 import itertools
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -40,6 +41,7 @@ def _fake_runner(thread_meta):
     return SimpleNamespace(
         _thread_metadata_for_source=lambda source, anchor=None: thread_meta,
         _reply_anchor_for_event=lambda event: None,
+        _media_delivery_scope_for_source=lambda source: nullcontext(),
     )
 
 

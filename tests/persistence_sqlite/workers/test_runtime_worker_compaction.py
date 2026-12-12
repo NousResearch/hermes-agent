@@ -86,6 +86,7 @@ def test_micro_compaction_live_dicts_persist_through_the_worker_like_direct(work
     import types
     from agent.context_compressor import COMPRESSED_SUMMARY_METADATA_KEY, MICRO_COMPACT_MARKER_KEY
     from agent.micro_compaction import MicroCompactionMixin
+    from gateway.run import _build_gateway_agent_history
     persistence, store = worker
     holder = persistence.holder()
     create_session(holder, 'direct', 'cli')
@@ -99,12 +100,15 @@ def test_micro_compaction_live_dicts_persist_through_the_worker_like_direct(work
         append(sid, live)
         for message in live:
             message['_db_persisted'] = True  # sync_flushed_message_markers' post-commit stamp
+        live, _ = _build_gateway_agent_history(live, inject_timestamps=True)
+        assert live[0]['content'].endswith(' u1') and live[-1]['content'].endswith(' u2')
         marker = {'role': 'assistant', 'content': 'micro summary', COMPRESSED_SUMMARY_METADATA_KEY: True,
                   MICRO_COMPACT_MARKER_KEY: True, '_compressed_summary_has_user_turn': False}
         compacted = [live[0], marker, live[2]]
         assert MicroCompactionMixin._sync_micro_compact_to_db(
             types.SimpleNamespace(_session_db=owner, _session_id=sid, _store_interface=lambda interface=interface: interface), compacted)
         assert marker[MICRO_COMPACT_MARKER_KEY] and marker['_db_persisted'] and isinstance(marker['_row_id'], int)
+        assert live[0]['content'].endswith(' u1') and live[-1]['content'].endswith(' u2')
         append(sid, [{'role': 'assistant', 'content': 'after'}])
         durable[sid] = [r['content'] for r in get_messages_as_conversation(holder, sid)]
     assert store.failure is None and store.journal['pending'] == []

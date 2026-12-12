@@ -49,6 +49,23 @@ describe('watchInPage', () => {
     expect(host()?.parentElement).toBe(document.documentElement)
   })
 
+  // The host inherits `html { zoom }`, so the
+  // viewport-px boxes from getBoundingClientRect landed scaled by it.
+  it('cancels the page zoom it inherits from <html>', () => {
+    const root = document.documentElement as HTMLElement & { currentCSSZoom?: number }
+    Object.defineProperty(root, 'currentCSSZoom', { configurable: true, get: () => 0.9 })
+
+    try {
+      const target = document.createElement('button')
+      document.body.append(target)
+      watchInPage(document, { aimed: target }, 'aim')
+
+      expect(Number((host() as HTMLElement).style.getPropertyValue('zoom'))).toBeCloseTo(1 / 0.9, 5)
+    } finally {
+      delete (root as { currentCSSZoom?: number }).currentCSSZoom
+    }
+  })
+
   it('stays out of the page, out of the way, and out of the a11y tree', () => {
     const target = document.createElement('button')
     document.body.append(target)

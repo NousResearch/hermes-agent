@@ -22,6 +22,10 @@ from agent.redact_connstr import _CONNSTR_GATE, _CONNSTR_SECRET_KEY_RE, _KV_CONN
 from agent.redact_control_split import mask_control_split_tokens, mask_prefix_matches
 from agent.redact_db_url import _DSN_PW_PLACEHOLDER_RE, _is_userinfo_placeholder, redact_db_url_query_passwords
 from agent.redact_discord import _redact_discord_tokens
+from agent.redaction.fast_gates import (
+    _CLI_LOGIN_NEEDLES, _CLI_SECRET_FLAG_FAST_RE, _CONNSTR_NEEDLES,
+    _TELEGRAM_GATE_RE, _WEBHOOK_GATE_RE, _WEBHOOK_URL_RE, apply_only_on_matching_lines,
+)
 from agent.redaction.field_dumps import _YAML_CFG_NAMES, redact_labelled_fields
 from agent.redact_credential_stores import (
     _LINE_NUMBER_GUTTER, _SECRET_CFG_NAMES, aws_credential_process_keys, outside_spans,
@@ -702,40 +706,7 @@ _URL_BARE_TOKEN_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Incoming-webhook URLs. The URL IS the credential: anyone holding it can post into the
-# workspace as the app, with no other secret. Web URLs are otherwise passed through on purpose
-# (magic links, OAuth callbacks the agent must follow), so this stays vendor-shaped like
-# _DB_CONNSTR_RE and _URL_BARE_TOKEN_RE: only the fixed host/path forms below match, and
-# only the credential segment is masked, leaving the host and ids readable for diagnosis.
-# Teams "Workflows" webhooks (the Power Automate replacement for Office 365 connectors) are
-# logic.azure.com / api.powerplatform.com trigger URLs whose only secret is the ``sig`` query
-# parameter; Slack workflow triggers live under hooks.slack.com/triggers/.
-# Hermes stores one as ``incoming_webhook_url`` for Teams delivery and ships Slack and Discord
-# adapters, so these land in config dumps, tool output and logs. Telegram's is already covered
-# by _TELEGRAM_RE, which masks the bot token inside its API URL. ``http://`` is matched too: a
-# mistyped scheme still carries the same secret in the path. Slack Workflow Builder URLs carry a
-# numeric id before the secret (workflows/T/A/<id>/<secret>), so that form is tried first; the
-# generic arm skips an all-digit segment followed by ``/`` so a second pass (RedactingFormatter
-# redacts twice) leaves that public id readable.
-# Every repeat in the Teams Workflows arm is capped: it is retried at each URL start, and the
-# uncapped prefix/path runs overlapped, which made repeated URLs cubic (50 KB took ~48 s).
-_WEBHOOK_HOST_END = r"\.?(?::\d+)?/"  # trailing-dot FQDN and explicit port reach the same host
-_WEBHOOK_URL_RE = re.compile(
-    r"(https?://hooks\.slack(?:-gov)?\.com" + _WEBHOOK_HOST_END
-    + r"workflows/[A-Z0-9]+/[A-Z0-9]+/\d+/)([A-Za-z0-9]{8,})"
-    r"|(https?://hooks\.slack(?:-gov)?\.com" + _WEBHOOK_HOST_END
-    + r"(?:services|workflows|triggers)/[A-Z0-9]+/[A-Z0-9]+/)(?!\d+/)([A-Za-z0-9]{8,})"
-    r"|(https?://(?:canary\.|ptb\.|www\.)?discord(?:app)?\.com" + _WEBHOOK_HOST_END
-    + r"api/(?:v\d+/)?webhooks/\d+/)([\w-]{8,})"
-    r"|(https?://[A-Za-z0-9.-]*\.?(?:webhook\.office\.com" + _WEBHOOK_HOST_END
-    + r"webhookb2|outlook\.office\.com" + _WEBHOOK_HOST_END + r"webhook)/)([\w@/%+=-]{8,})"
-    r"|(https?://[A-Za-z0-9.-]+\.(?:logic\.azure\.com|api\.powerplatform\.com)" + _WEBHOOK_HOST_END
-    + r"(?:[^\s?#\"'<>/]{1,128}/){0,8}workflows/[^\s?#\"'<>]{1,512}?\?"
-    r"(?:[^\s#\"'<>]{0,1024}?&)?sig=)([A-Za-z0-9_%-]{8,})",
-    re.IGNORECASE,
-)
-
-
+# Incoming-webhook URLs (_WEBHOOK_URL_RE / _WEBHOOK_GATE_RE live in agent/redaction/fast_gates.py).
 # JWTs always start with "eyJ" (base64 "{"); 1-, 2- and 3-part forms.
 _JWT_RE = re.compile(r"eyJ[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_=-]{4,}){0,2}")
 
@@ -1010,19 +981,20 @@ def _is_flag_path_reference(flag: str, value: str) -> bool:
     return not any(_OPAQUE_PATH_SEGMENT_RE.fullmatch(seg) for seg in value.split("/"))
 
 
-def _redact_cli_secrets(text: str, mask=None) -> str:
+def _redact_cli_secrets(text: str, mask=None, *, _lower: str | None = None) -> str:
     """Mask credentials written as command-line flags and connection-string keys."""
     def sub(m: "re.Match[str]") -> str:
         return _mask_flag_value(m, mask)
 
+    low = _lower if _lower is not None else text.lower()
     if "=" in text or " " in text:
-        if _CLI_SECRET_FLAG_GATE.search(text):
+        if ("-" in text or "/" in text) and _CLI_SECRET_FLAG_GATE.search(text) and _CLI_SECRET_FLAG_FAST_RE.search(text):
             text = _CLI_SECRET_FLAG_RE.sub(sub, text)
-        if _CLI_LOGIN_GATE.search(text):
+        if ("-p" in text or "-P" in text or "-w" in text) and any(k in low for k in _CLI_LOGIN_NEEDLES) and _CLI_LOGIN_GATE.search(text):
             text = _CLI_LOGIN_P_RE.sub(sub, text)
-    if "," in text and _CLI_SECRET_FLAG_GATE.search(text):
+    if "," in text and ("-" in text or "/" in text) and _CLI_SECRET_FLAG_GATE.search(text):
         text = _CLI_SECRET_ARGV_RE.sub(sub, text)
-    if _CONNSTR_GATE.search(text):
+    if "=" in text and any(k in low for k in _CONNSTR_NEEDLES) and _CONNSTR_GATE.search(text):
         text = _CONNSTR_SECRET_KEY_RE.sub(sub, text)
     return text
 
@@ -1460,11 +1432,19 @@ def _redact_url_credentials(text: str, code_file: bool, *, file_read: bool = Fal
                 return f"{prefix}{mask(secret)}"
         return m.group(0)
 
-    text = _DB_CONNSTR_RE.sub(_redact_db, text)
-    text = redact_db_url_query_passwords(text)
-    text = _WEBHOOK_URL_RE.sub(_redact_webhook, text)
-    text = _URL_BARE_TOKEN_RE.sub(lambda m: f"{m.group(1)}{_mask_token(m.group(2))}{m.group(3)}", text)
-    return _redact_userinfo_passwords(text)
+    def _scrub_url_chunk(chunk: str) -> str:
+        if "@" in chunk:
+            chunk = _DB_CONNSTR_RE.sub(_redact_db, chunk)
+        if "?" in chunk:
+            chunk = redact_db_url_query_passwords(chunk)
+        if _WEBHOOK_GATE_RE.search(chunk):
+            chunk = _WEBHOOK_URL_RE.sub(_redact_webhook, chunk)
+        if "@" in chunk:
+            chunk = _URL_BARE_TOKEN_RE.sub(lambda m: f"{m.group(1)}{_mask_token(m.group(2))}{m.group(3)}", chunk)
+            chunk = _redact_userinfo_passwords(chunk)
+        return chunk
+
+    return apply_only_on_matching_lines(text, "://", _scrub_url_chunk)
 
 
 def _mask_network_path_userinfo(m) -> str:
@@ -1573,7 +1553,12 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     # Flags and connection-string keys carry a credential in command text, so they are not
     # gated on code_file: the shape (``--password=`` / ``;AccountKey=``) is unambiguous, and
     # the surfaces that leaked them (approval cards, chat status) run this pass anyway.
-    text = _redact_cli_secrets(text, _mask_token_nonreusable if file_read else None)
+    # Compute one shared lowercased copy for O(n) C substring pre-checks across passes.
+    _low = text.lower()
+    _before_cli = text
+    text = _redact_cli_secrets(text, _mask_token_nonreusable if file_read else None, _lower=_low)
+    if text is not _before_cli:
+        _low = text.lower()
     # Labelled field dumps (``field password: TYPE = "v"``) are script output, so not code_file-gated (#157615).
     text = redact_labelled_fields(text, _mask_token_nonreusable if file_read else _mask_token,
                                   _key_has_secret_keyword, _has_password_keyword, _should_redact_assignment)
@@ -1600,8 +1585,9 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
     text = redact_authorization_headers(text, _mask_token)
 
     if ":" in text:
-        text = redact_header_credentials(text)
-        text = _TELEGRAM_RE.sub(_redact_telegram_token, text)
+        text = redact_header_credentials(text, _lower=text.lower() if text is not _before_cli else _low)
+        if _TELEGRAM_GATE_RE.search(text):
+            text = _TELEGRAM_RE.sub(_redact_telegram_token, text)
 
     # Database connection string passwords. With code_file=True, a password group that is a pure ``{...}``
     # brace expression is an f-string template reference (e.g. f"postgresql://{user}:{pass}@{host}"), not a

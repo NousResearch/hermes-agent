@@ -286,31 +286,43 @@ def _mask_unquoted_curl_header_value(m: re.Match) -> str:
     return m.group(1) + "***"
 
 
-def redact_header_credentials(text: str) -> str:
+_SECRET_HEADER_NEEDLES = (
+    "api-key",
+    "apikey",
+    "x-api-token",
+    "x-auth-token",
+    "x-access-token",
+)
+
+
+def redact_header_credentials(text: str, *, _lower: str | None = None) -> str:
     """Mask secret-header and cookie-header values in raw, curl and inline forms; the JSON
     forms run with the assignment passes in agent/redact.py."""
-    text = _SECRET_HEADER_LINE_RE.sub(
-        _redact_header_line_value,
-        text,
-    )
-    for pattern in (
-        _SECRET_HEADER_DOUBLE_QUOTED_RE,
-        _SECRET_HEADER_SINGLE_QUOTED_RE,
-    ):
-        text = pattern.sub(_mask_quoted_header_value, text)
-    text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(_mask_unquoted_curl_header_value, text)
-    text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
+    low = _lower if _lower is not None else text.lower()
+    if any(k in low for k in _SECRET_HEADER_NEEDLES):
+        text = _SECRET_HEADER_LINE_RE.sub(
+            _redact_header_line_value,
+            text,
+        )
+        for pattern in (
+            _SECRET_HEADER_DOUBLE_QUOTED_RE,
+            _SECRET_HEADER_SINGLE_QUOTED_RE,
+        ):
+            text = pattern.sub(_mask_quoted_header_value, text)
+        text = _SECRET_HEADER_UNQUOTED_CURL_RE.sub(_mask_unquoted_curl_header_value, text)
+        text = _SECRET_HEADER_INLINE_RE.sub(_redact_inline_secret_header, text)
 
     # Cookie: / Set-Cookie: header values (session/auth/CSRF tokens), whole payload masked.
     # Not gated on ``code_file``: terminal output from ``curl -i`` is scrubbed with
-    # code_file=True, and a raw ``Cookie: name=value`` line is a credential wherever it
+    # code_file=True, and a raw ``Cookie: ***`` line is a credential wherever it
     # appears, like the secret headers above. The JSON-fixture exemption lives in the
-    # assignment passes. IGNORECASE is the filter, so ``CoOkie:`` cannot slip past.
-    text = _COOKIE_HEADER_LINE_RE.sub(_redact_header_line_value, text)
-    for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
-        text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
-    text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
-    text = _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
+    # assignment passes. Lowercasing is the filter, so ``CoOkie:`` cannot slip past.
+    if "cookie" in low:
+        text = _COOKIE_HEADER_LINE_RE.sub(_redact_header_line_value, text)
+        for pattern in (_COOKIE_HEADER_DOUBLE_QUOTED_RE, _COOKIE_HEADER_SINGLE_QUOTED_RE):
+            text = pattern.sub(lambda m: m.group(1) + m.group(2) + "***" + m.group(4), text)
+        text = _COOKIE_HEADER_UNQUOTED_CURL_RE.sub(lambda m: m.group(1) + "***", text)
+        text = _COOKIE_HEADER_INLINE_RE.sub(lambda m: m.group(1) + "***", text)
     return text
 
 

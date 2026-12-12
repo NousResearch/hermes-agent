@@ -1,0 +1,320 @@
+//! Shared profile resolution and agent construction.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use chrono::Utc;
+use hermes_agent::{AIAgent, AgentConfig, DenyAllApprovalHandler};
+use hermes_core::{
+    AgentEvent, DEFAULT_PROFILE, HermesConfig, HermesError, HermesHome, HermesResult, Role,
+    SecretScope, SessionId, SessionMetadata, ThemeName, TokenUsage,
+};
+use hermes_cron::{JobDispatchResult, JobExecutor, JobFuture};
+use hermes_providers::ProviderRouter;
+use hermes_skills::SkillManager;
+use hermes_storage::{CronJobRecord, StateStore};
+use hermes_terminal::{BackgroundProcessRegistry, TerminalBackend, backend_from_config};
+use hermes_tools::build_default_registry;
+use hermes_tui::{AppState, ToolCard, TranscriptEntry};
+
+use crate::Cli;
+
+/// Loaded, profile-scoped inputs shared by CLI commands.
+pub(crate) struct Environment {
+    pub(crate) home: HermesHome,
+    pub(crate) config: HermesConfig,
+    pub(crate) secrets: Arc<SecretScope>,
+}
+
+impl Environment {
+    /// Resolve a profile and load its configuration and scoped secrets.
+    pub(crate) fn load(cli: &Cli) -> HermesResult<Self> {
+        let home = resolve_home(cli)?;
+        let config = HermesConfig::load(&home.config_file())?;
+        let fallback_process_env = home.profile() == DEFAULT_PROFILE;
+        let secrets = Arc::new(SecretScope::load(&home.env_file(), fallback_process_env)?);
+        Ok(Self {
+            home,
+            config,
+            secrets,
+        })
+    }
+
+    /// Return the effective invocation configuration after global overrides.
+    pub(crate) fn effective_config(&self, cli: &Cli) -> HermesResult<HermesConfig> {
+        let mut config = self.config.clone();
+        if let Some(model) = &cli.model {
+            if model.trim().is_empty() {
+                return Err(HermesError::Validation(
+                    "--model must not be empty".to_owned(),
+                ));
+            }
+            model.trim().clone_into(&mut config.model);
+        }
+        if let Some(provider) = &cli.provider {
+            if provider.trim().is_empty() {
+                return Err(HermesError::Validation(
+                    "--provider must not be empty".to_owned(),
+                ));
+            }
+            provider.trim().clone_into(&mut config.provider);
+        }
+        if let Some(theme) = cli.theme {
+            config.display.theme = theme;
+        }
+        if let Some(approval) = cli.approval {
+            config.approval.mode = approval.as_core();
+        }
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// Open the profile's persistent state store.
+    pub(crate) fn store(&self) -> HermesResult<Arc<StateStore>> {
+        Ok(Arc::new(StateStore::open(&self.home.db_file())?))
+    }
+
+    /// Construct the profile's skill manager.
+    pub(crate) fn skills(&self) -> Arc<SkillManager> {
+        Arc::new(SkillManager::new(&self.home, Vec::new()))
+    }
+
+    /// Build a fully connected agent and its shared state store.
+    pub(crate) fn build_agent(&self, cli: &Cli) -> HermesResult<AgentRuntime> {
+        let config = self.effective_config(cli)?;
+        self.home.ensure_layout()?;
+        let workspace_root = canonical_workspace()?;
+        let store = self.store()?;
+        let skills = self.skills();
+        let provider_router = ProviderRouter::from_config(&config, self.secrets.as_ref(), false)?;
+        let context_window = provider_router.catalog().context_window_for(&config.model);
+        let provider = provider_router.primary();
+        let terminal: Arc<dyn TerminalBackend> =
+            backend_from_config(&config.terminal, workspace_root.clone())?.into();
+        let background = Arc::new(BackgroundProcessRegistry::with_limits(
+            workspace_root.clone(),
+            config.terminal.max_output_bytes,
+        ));
+        let agent = Arc::new(AIAgent::new(
+            AgentConfig {
+                config: config.clone(),
+                context_window,
+                workspace_root,
+                home: self.home.clone(),
+            },
+            provider,
+            Arc::new(build_default_registry()),
+            Arc::clone(&store),
+            skills,
+            Arc::clone(&self.secrets),
+            Arc::new(DenyAllApprovalHandler),
+            terminal,
+            background,
+            Vec::new(),
+        )?);
+        Ok(AgentRuntime {
+            agent,
+            store,
+            config,
+        })
+    }
+
+    /// Persist a modified configuration with private, atomic semantics.
+    pub(crate) fn save_config(&self, config: &HermesConfig) -> HermesResult<()> {
+        self.home.ensure_layout()?;
+        config.save_atomic(&self.home.config_file())
+    }
+}
+
+/// Fully constructed agent dependencies used by chat, ACP, and the gateway.
+pub(crate) struct AgentRuntime {
+    pub(crate) agent: Arc<AIAgent>,
+    pub(crate) store: Arc<StateStore>,
+    pub(crate) config: HermesConfig,
+}
+
+/// Resolve only the active home, without opening or creating profile state.
+pub(crate) fn resolve_home(cli: &Cli) -> HermesResult<HermesHome> {
+    HermesHome::resolve(cli.home.as_deref(), Some(&cli.profile))
+}
+
+/// Resolve and canonicalize the process workspace root.
+pub(crate) fn canonical_workspace() -> HermesResult<PathBuf> {
+    let current = std::env::current_dir()?;
+    Ok(std::fs::canonicalize(current)?)
+}
+
+/// Resolve an existing session or create it with an optional caller-supplied ID.
+pub(crate) fn ensure_session(
+    agent: &AIAgent,
+    store: &StateStore,
+    requested_id: Option<&str>,
+    title: Option<&str>,
+    platform: &str,
+    config: &HermesConfig,
+    workspace_root: &Path,
+) -> HermesResult<SessionMetadata> {
+    let title = title
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or("Hermes chat");
+    let Some(requested_id) = requested_id else {
+        return agent.new_session(title, platform);
+    };
+    validate_session_id(requested_id)?;
+    let id = SessionId(requested_id.to_owned());
+    if let Some(session) = store.get_session(&id)? {
+        return Ok(session);
+    }
+
+    let now = Utc::now();
+    let session = SessionMetadata {
+        id,
+        title: title.to_owned(),
+        platform: platform.to_owned(),
+        provider: config.provider.clone(),
+        model: config.model.clone(),
+        cwd: workspace_root.display().to_string(),
+        parent_session_id: None,
+        usage: TokenUsage::default(),
+        message_count: 0,
+        created_at: now,
+        updated_at: now,
+    };
+    store.create_session(&session)?;
+    Ok(session)
+}
+
+/// Project persisted messages into the TUI's initial application state.
+pub(crate) fn initial_tui_state(
+    home: &HermesHome,
+    config: &HermesConfig,
+    no_color: bool,
+    session: &SessionMetadata,
+    store: &StateStore,
+) -> HermesResult<AppState> {
+    let theme = config.display.theme;
+    let mut state = AppState::new(
+        home.profile(),
+        &session.provider,
+        &session.model,
+        theme,
+        no_color,
+        session.id.clone(),
+    );
+    state.session_title.clone_from(&session.title);
+    state.usage = session.usage;
+    state.show_thinking = config.display.show_thinking;
+    state.sessions = store.list_sessions(100, 0)?;
+
+    for message in store.load_messages(&session.id)? {
+        let entry = match message.role {
+            Role::System => continue,
+            Role::User => TranscriptEntry::User {
+                content: message.content,
+                timestamp: message.created_at,
+            },
+            Role::Assistant => TranscriptEntry::Assistant {
+                content: message.content,
+                reasoning: message.reasoning,
+                show_reasoning: config.display.show_thinking,
+                timestamp: message.created_at,
+            },
+            Role::Tool => TranscriptEntry::Tool(ToolCard {
+                call_id: message.tool_call_id.unwrap_or_default(),
+                name: message.name.unwrap_or_else(|| "tool".to_owned()),
+                summary: String::new(),
+                running: false,
+                ok: Some(true),
+                duration_ms: None,
+                preview: message.content,
+                collapsed: true,
+            }),
+        };
+        state.transcript.push(entry);
+    }
+    Ok(state)
+}
+
+/// Scheduled-job executor that runs prompts through the shared agent.
+pub(crate) struct AgentJobExecutor {
+    agent: Arc<AIAgent>,
+    store: Arc<StateStore>,
+    config: HermesConfig,
+}
+
+impl AgentJobExecutor {
+    /// Create an executor over the same state used by the gateway.
+    pub(crate) fn new(runtime: &AgentRuntime) -> Self {
+        Self {
+            agent: Arc::clone(&runtime.agent),
+            store: Arc::clone(&runtime.store),
+            config: runtime.config.clone(),
+        }
+    }
+}
+
+impl JobExecutor for AgentJobExecutor {
+    fn execute(&self, job: CronJobRecord) -> JobFuture<'_> {
+        let agent = Arc::clone(&self.agent);
+        let store = Arc::clone(&self.store);
+        let config = self.config.clone();
+        Box::pin(async move {
+            let session_id = SessionId(job.target.clone().unwrap_or_else(|| job.id.clone()));
+            let workspace_root = agent.agent_config().workspace_root.clone();
+            let session = ensure_session(
+                &agent,
+                &store,
+                Some(session_id.as_str()),
+                Some(&job.name),
+                "cron",
+                &config,
+                &workspace_root,
+            )?;
+            let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            let outcome = agent.run_turn(&session.id, &job.prompt, cancel_rx).await?;
+            Ok(JobDispatchResult {
+                ok: true,
+                summary: outcome.final_response,
+            })
+        })
+    }
+}
+
+/// Ensure event text and approval enums remain available to runtime adapters.
+pub(crate) fn status_event(level: &str, message: &str) -> AgentEvent {
+    AgentEvent::Status {
+        level: level.to_owned(),
+        message: message.to_owned(),
+    }
+}
+
+/// Return the canonical environment key name for a provider credential.
+pub(crate) fn provider_secret_name(provider: &str) -> &'static str {
+    match provider.trim().to_ascii_lowercase().as_str() {
+        "anthropic" => "ANTHROPIC_API_KEY",
+        "openrouter" => "OPENROUTER_API_KEY",
+        "nous" => "NOUS_API_KEY",
+        "local" => "LOCAL_API_KEY",
+        "compatible" => "COMPATIBLE_API_KEY",
+        _ => "OPENAI_API_KEY",
+    }
+}
+
+/// Return the explicit theme selected for an invocation or its configured default.
+pub(crate) fn selected_theme(cli: &Cli, config: &HermesConfig) -> ThemeName {
+    cli.theme.unwrap_or(config.display.theme)
+}
+
+fn validate_session_id(id: &str) -> HermesResult<()> {
+    if id.is_empty()
+        || id.len() > 128
+        || !id.chars().all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '-' | '_' | '.')
+        })
+    {
+        return Err(HermesError::Validation(format!(
+            "invalid session ID '{id}'; expected 1..=128 ASCII letters, digits, '-', '_', or '.'"
+        )));
+    }
+    Ok(())
+}

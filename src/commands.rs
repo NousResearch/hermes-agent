@@ -1,0 +1,1053 @@
+//! Command dispatch for interactive chat, headless turns, and management surfaces.
+
+use std::collections::BTreeSet;
+use std::io::Write;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use chrono::{SecondsFormat, Utc};
+use hermes_core::{HermesConfig, HermesError, HermesResult, SecretScope, SessionId, ThemeName};
+use hermes_cron::{CronExpr, CronScheduler, MissedRunPolicy, parse_schedule_input};
+use hermes_gateway::{GatewayState, SessionTurnCoordinator};
+use hermes_providers::{ModelCatalog, ModelInfo};
+use hermes_security::PairingGate;
+use hermes_skills::SkillFrontmatter;
+use hermes_storage::{MemoryEntry, StateStore};
+use hermes_tools::build_default_registry;
+use hermes_tui::Palette;
+use serde::Serialize;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+use crate::app::{
+    AgentJobExecutor, Environment, ensure_session, initial_tui_state, resolve_home, selected_theme,
+};
+use crate::driver::AgentTuiDriver;
+use crate::output::{Printer, redact_display_text, redact_value, redacted_config_value};
+use crate::{
+    ChatArguments, Cli, Command, ConfigCommand, CronCommand, GatewayCommand, McpCommand,
+    MemoryCommand, ModelCommand, SessionsCommand, SkillsCommand, ThemeCommand, ToolsCommand,
+    doctor,
+};
+
+/// Execute parsed CLI arguments using `output` for all normal command output.
+pub(crate) async fn execute(cli: &Cli, output: &mut dyn Write) -> HermesResult<()> {
+    let mut printer = Printer::new(output, cli.json);
+    match &cli.command {
+        None => run_chat(cli, None, &mut printer).await,
+        Some(Command::Chat(arguments)) => run_chat(cli, Some(arguments), &mut printer).await,
+        Some(Command::Model(command)) => run_model(cli, command, &mut printer),
+        Some(Command::Tools(command)) => run_tools(command, &mut printer),
+        Some(Command::Config(command)) => run_config(cli, command, &mut printer),
+        Some(Command::Sessions(command)) => run_sessions(cli, command, &mut printer),
+        Some(Command::Skills(command)) => run_skills(cli, command, &mut printer),
+        Some(Command::Memory(command)) => run_memory(cli, command, &mut printer),
+        Some(Command::Cron(command)) => run_cron(cli, command, &mut printer),
+        Some(Command::Gateway(command)) => run_gateway(cli, command, &mut printer).await,
+        Some(Command::Acp) => run_acp(cli).await,
+        Some(Command::Mcp(command)) => run_mcp(cli, command, &mut printer),
+        Some(Command::Doctor) => doctor::execute(cli, &mut printer),
+        Some(Command::Setup) => run_setup(cli, &mut printer),
+        Some(Command::Theme(command)) => run_theme(cli, command, &mut printer),
+        Some(Command::Version) => run_version(&mut printer),
+    }
+}
+
+async fn run_chat(
+    cli: &Cli,
+    arguments: Option<&ChatArguments>,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let runtime = environment.build_agent(cli)?;
+    let (session_id, title) = arguments.map_or((None, None), |arguments| {
+        (arguments.session.as_deref(), arguments.title.as_deref())
+    });
+    let workspace_root = runtime.agent.agent_config().workspace_root.clone();
+    let session = ensure_session(
+        &runtime.agent,
+        &runtime.store,
+        session_id,
+        title,
+        "cli",
+        &runtime.config,
+        &workspace_root,
+    )?;
+
+    if let Some(prompt) = &cli.prompt {
+        if prompt.trim().is_empty() {
+            return Err(HermesError::Validation(
+                "prompt must not be empty".to_owned(),
+            ));
+        }
+        let (_cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let outcome = runtime
+            .agent
+            .run_turn(&session.id, prompt, cancel_rx)
+            .await?;
+        if printer.json {
+            let mut value = json!({
+                "session_id": outcome.session_id,
+                "response": outcome.final_response,
+                "iterations": outcome.iterations,
+                "usage": outcome.usage,
+                "compressed": outcome.compressed,
+            });
+            redact_value(&mut value, &environment.secrets, None);
+            printer.value(&value)
+        } else {
+            printer.text(&redact_display_text(
+                &outcome.final_response,
+                &environment.secrets,
+            ))
+        }
+    } else {
+        let state = initial_tui_state(
+            &environment.home,
+            &runtime.config,
+            cli.no_color,
+            &session,
+            &runtime.store,
+        )?;
+        let driver = Arc::new(AgentTuiDriver::new(
+            Arc::clone(&runtime.agent),
+            Arc::clone(&runtime.store),
+            session.id,
+        ));
+        hermes_tui::run_interactive_tui(state, driver).await
+    }
+}
+
+fn run_model(cli: &Cli, command: &ModelCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let catalog = ModelCatalog::default();
+    match command {
+        ModelCommand::List => {
+            let models: Vec<Value> = catalog
+                .list(cli.provider.as_deref())
+                .into_iter()
+                .map(model_value)
+                .collect();
+            if printer.json {
+                printer.value(&json!({ "count": models.len(), "models": models }))
+            } else if models.is_empty() {
+                printer.line("No catalog models match the selected provider.")
+            } else {
+                for model in &catalog.list(cli.provider.as_deref()) {
+                    printer.line(&format!(
+                        "{:<32} {:<12} {:>9} ctx  {}",
+                        model.id, model.provider, model.context_window, model.display_name
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        ModelCommand::Info { model } => {
+            let info = catalog.lookup(model).ok_or_else(|| {
+                HermesError::NotFound(format!("model '{model}' is not in the catalog"))
+            })?;
+            let value = model_value(info);
+            if printer.json {
+                printer.value(&value)
+            } else {
+                print_model_info(info, printer)
+            }
+        }
+        ModelCommand::Set { model } => {
+            let environment = Environment::load(cli)?;
+            let known = catalog.lookup(model);
+            let mut config = environment.config.clone();
+            if let Some(info) = known {
+                config.provider = cli
+                    .provider
+                    .clone()
+                    .unwrap_or_else(|| info.provider.clone());
+            } else if let Some(provider) = &cli.provider {
+                config.provider.clone_from(provider);
+            }
+            config.model.clone_from(model);
+            environment.save_config(&config)?;
+            let value = json!({
+                "updated": true,
+                "model": config.model,
+                "provider": config.provider,
+                "catalog_model": known.is_some(),
+            });
+            if printer.json {
+                printer.value(&value)
+            } else {
+                printer.line(&format!(
+                    "Default model set to {} (provider {}).",
+                    config.model, config.provider
+                ))
+            }
+        }
+    }
+}
+
+fn model_value(model: &ModelInfo) -> Value {
+    json!({
+        "id": model.id,
+        "provider": model.provider,
+        "display_name": model.display_name,
+        "context_window": model.context_window,
+        "max_output_tokens": model.max_output_tokens,
+        "supports_tools": model.supports_tools,
+        "supports_reasoning": model.supports_reasoning,
+        "input_cost_per_mtok": model.input_cost_per_mtok,
+        "output_cost_per_mtok": model.output_cost_per_mtok,
+    })
+}
+
+fn print_model_info(model: &ModelInfo, printer: &mut Printer<'_>) -> HermesResult<()> {
+    printer.line(&format!("{} — {}", model.id, model.display_name))?;
+    printer.line(&format!("Provider: {}", model.provider))?;
+    printer.line(&format!("Context window: {} tokens", model.context_window))?;
+    printer.line(&format!(
+        "Maximum output: {} tokens",
+        model.max_output_tokens
+    ))?;
+    printer.line(&format!(
+        "Tools: {}; reasoning: {}",
+        model.supports_tools, model.supports_reasoning
+    ))?;
+    printer.line(&format!(
+        "Cost per million tokens: ${:.4} input / ${:.4} output",
+        model.input_cost_per_mtok, model.output_cost_per_mtok
+    ))
+}
+
+fn run_tools(command: &ToolsCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    match command {
+        ToolsCommand::List => {
+            let registry = build_default_registry();
+            let mut tools = Vec::new();
+            let mut toolsets = BTreeSet::new();
+            for name in registry.names() {
+                let Some(tool) = registry.get(&name) else {
+                    continue;
+                };
+                let toolset = tool.toolset().to_owned();
+                toolsets.insert(toolset.clone());
+                tools.push(json!({
+                    "name": name,
+                    "toolset": toolset,
+                    "description": tool.description(),
+                    "parameters": tool.parameters_schema(),
+                }));
+            }
+            if printer.json {
+                printer.value(&json!({
+                    "count": tools.len(),
+                    "tools": tools,
+                    "toolsets": toolsets.into_iter().collect::<Vec<_>>(),
+                }))
+            } else {
+                for tool in &tools {
+                    printer.line(&format!(
+                        "{:<20} [{:<12}] {}",
+                        tool["name"].as_str().unwrap_or(""),
+                        tool["toolset"].as_str().unwrap_or(""),
+                        tool["description"].as_str().unwrap_or("")
+                    ))?;
+                }
+                printer.line(&format!("{} tools registered.", tools.len()))
+            }
+        }
+    }
+}
+
+fn run_config(cli: &Cli, command: &ConfigCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    if matches!(command, ConfigCommand::Path) {
+        let home = resolve_home(cli)?;
+        return if printer.json {
+            printer.value(&json!({ "path": home.config_file() }))
+        } else {
+            printer.line(&home.config_file().display().to_string())
+        };
+    }
+
+    let environment = Environment::load(cli)?;
+    match command {
+        ConfigCommand::Show => {
+            let value = redacted_config_value(&environment.config, &environment.secrets)?;
+            printer.value(&value)
+        }
+        ConfigCommand::Get { dot_path } => {
+            let mut value = environment.config.get_dot_path(dot_path)?;
+            redact_value(&mut value, &environment.secrets, Some(dot_path));
+            if printer.json {
+                printer.value(&value)
+            } else if let Value::String(text) = &value {
+                printer.line(text)
+            } else {
+                printer.value(&value)
+            }
+        }
+        ConfigCommand::Set { dot_path, value } => {
+            let mut config = environment.config.clone();
+            config.set_dot_path(dot_path, value)?;
+            environment.save_config(&config)?;
+            if printer.json {
+                printer.value(&json!({ "updated": true, "path": dot_path }))
+            } else {
+                printer.line(&format!("Updated {dot_path}."))
+            }
+        }
+        ConfigCommand::Path => Ok(()),
+    }
+}
+
+fn run_sessions(
+    cli: &Cli,
+    command: &SessionsCommand,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let store = environment.store()?;
+    match command {
+        SessionsCommand::List { limit } => {
+            let sessions = store.list_sessions(*limit, 0)?;
+            if printer.json {
+                let value = serializable_redacted(&sessions, &environment.secrets)?;
+                printer.value(&json!({ "count": sessions.len(), "sessions": value }))
+            } else if sessions.is_empty() {
+                printer.line("No sessions found.")
+            } else {
+                for session in sessions {
+                    printer.line(&format!(
+                        "{}  {:<24} {} message(s)  {}",
+                        session.id,
+                        redact_display_text(&session.title, &environment.secrets),
+                        session.message_count,
+                        format_time(session.updated_at)
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        SessionsCommand::Search { query } => {
+            let hits = store.search_sessions(query, 50)?;
+            if printer.json {
+                let value = serializable_redacted(&hits, &environment.secrets)?;
+                printer.value(&json!({ "count": hits.len(), "hits": value }))
+            } else if hits.is_empty() {
+                printer.line("No matching session messages.")
+            } else {
+                for hit in hits {
+                    printer.line(&format!(
+                        "{}  {}  {}",
+                        hit.session_id,
+                        redact_display_text(&hit.session_title, &environment.secrets),
+                        redact_display_text(&hit.snippet, &environment.secrets)
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        SessionsCommand::Show { id } => {
+            let id = SessionId(id.clone());
+            let session = require_session(&store, &id)?;
+            let messages = store.load_messages(&id)?;
+            let value = serializable_redacted(
+                &json!({ "session": session, "messages": messages }),
+                &environment.secrets,
+            )?;
+            if printer.json {
+                printer.value(&value)
+            } else {
+                printer.line(&format!(
+                    "{} — {}",
+                    id,
+                    redact_display_text(&session.title, &environment.secrets)
+                ))?;
+                for message in messages {
+                    printer.line(&format!(
+                        "{:?}: {}",
+                        message.role,
+                        redact_display_text(&message.content, &environment.secrets)
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        SessionsCommand::Rename { id, title } => {
+            let id = SessionId(id.clone());
+            if !store.rename_session(&id, title)? {
+                return Err(HermesError::NotFound(format!("session {id}")));
+            }
+            mutation_result(printer, "renamed", id.as_str())
+        }
+        SessionsCommand::Delete { id } => {
+            let id = SessionId(id.clone());
+            if !store.delete_session(&id)? {
+                return Err(HermesError::NotFound(format!("session {id}")));
+            }
+            mutation_result(printer, "deleted", id.as_str())
+        }
+        SessionsCommand::Backup { dest } => {
+            store.backup_to(dest)?;
+            mutation_result(printer, "backed_up", &dest.display().to_string())
+        }
+    }
+}
+
+fn require_session(
+    store: &StateStore,
+    id: &SessionId,
+) -> HermesResult<hermes_core::SessionMetadata> {
+    store
+        .get_session(id)?
+        .ok_or_else(|| HermesError::NotFound(format!("session {id}")))
+}
+
+fn run_skills(cli: &Cli, command: &SkillsCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let skills = environment.skills();
+    match command {
+        SkillsCommand::List => {
+            let records = skills.discover()?;
+            print_skill_records(printer, &records, &environment.secrets)
+        }
+        SkillsCommand::Search { query } => {
+            let records = skills.search(query)?;
+            print_skill_records(printer, &records, &environment.secrets)
+        }
+        SkillsCommand::Show { name } => {
+            let Some((record, body)) = skills.get(name)? else {
+                return Err(HermesError::NotFound(format!("skill '{name}'")));
+            };
+            if printer.json {
+                let value = serializable_redacted(
+                    &json!({ "skill": record, "body": body }),
+                    &environment.secrets,
+                )?;
+                printer.value(&value)
+            } else {
+                printer.line(&format!(
+                    "{} — {}",
+                    record.name,
+                    redact_display_text(&record.description, &environment.secrets)
+                ))?;
+                printer.text(&redact_display_text(&body, &environment.secrets))
+            }
+        }
+        SkillsCommand::Create {
+            name,
+            description,
+            body,
+        } => {
+            let frontmatter = SkillFrontmatter {
+                name: name.clone(),
+                description: description.clone(),
+                ..SkillFrontmatter::default()
+            };
+            let record = skills.create(&frontmatter, body)?;
+            let value = serializable_redacted(&record, &environment.secrets)?;
+            if printer.json {
+                printer.value(&json!({ "created": true, "skill": value }))
+            } else {
+                printer.line(&format!("Created skill {}.", record.name))
+            }
+        }
+        SkillsCommand::Remove { name } => {
+            if !skills.remove(name)? {
+                return Err(HermesError::NotFound(format!("skill '{name}'")));
+            }
+            mutation_result(printer, "removed", name)
+        }
+    }
+}
+
+fn print_skill_records(
+    printer: &mut Printer<'_>,
+    records: &[hermes_skills::SkillRecord],
+    secrets: &SecretScope,
+) -> HermesResult<()> {
+    if printer.json {
+        let value = serializable_redacted(records, secrets)?;
+        return printer.value(&json!({ "count": records.len(), "skills": value }));
+    }
+    if records.is_empty() {
+        return printer.line("No skills found.");
+    }
+    for record in records {
+        printer.line(&format!(
+            "{:<24} {:<12} {}",
+            record.name,
+            format!("{:?}", record.source),
+            redact_display_text(&record.description, secrets)
+        ))?;
+    }
+    Ok(())
+}
+
+fn run_memory(cli: &Cli, command: &MemoryCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let store = environment.store()?;
+    match command {
+        MemoryCommand::List { scope } => {
+            let entries = store.list_memory(scope.map(crate::MemoryScopeArgument::as_storage))?;
+            print_memories(printer, &entries, &environment.secrets)
+        }
+        MemoryCommand::Search { query } => {
+            let entries = store.search_memory(query, 50)?;
+            print_memories(printer, &entries, &environment.secrets)
+        }
+        MemoryCommand::Set {
+            scope,
+            key,
+            content,
+        } => {
+            let entry = store.upsert_memory(scope.as_storage(), key, content, &[])?;
+            if printer.json {
+                let value = serializable_redacted(&entry, &environment.secrets)?;
+                printer.value(&json!({ "updated": true, "memory": value }))
+            } else {
+                printer.line(&format!(
+                    "Saved {} memory '{}'.",
+                    scope.as_storage().as_str(),
+                    key
+                ))
+            }
+        }
+        MemoryCommand::Delete { scope, key } => {
+            if !store.delete_memory(scope.as_storage(), key)? {
+                return Err(HermesError::NotFound(format!(
+                    "{} memory '{key}'",
+                    scope.as_storage().as_str()
+                )));
+            }
+            mutation_result(printer, "deleted", key)
+        }
+    }
+}
+
+fn print_memories(
+    printer: &mut Printer<'_>,
+    entries: &[MemoryEntry],
+    secrets: &SecretScope,
+) -> HermesResult<()> {
+    if printer.json {
+        let value = serializable_redacted(entries, secrets)?;
+        return printer.value(&json!({ "count": entries.len(), "memories": value }));
+    }
+    if entries.is_empty() {
+        return printer.line("No memories found.");
+    }
+    for entry in entries {
+        printer.line(&format!(
+            "{}  {:<24} {}",
+            entry.scope.as_str(),
+            entry.key,
+            redact_display_text(&entry.content, secrets)
+        ))?;
+    }
+    Ok(())
+}
+
+fn run_cron_preview(expression: &str, count: u16, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let schedule = parse_schedule_input(expression)?;
+    let expression = CronExpr::parse(&schedule)?;
+    let occurrences = expression.preview_next(Utc::now(), usize::from(count));
+    if printer.json {
+        return printer.value(&json!({
+            "schedule": schedule,
+            "occurrences": occurrences.iter().map(|time| format_time(*time)).collect::<Vec<_>>(),
+        }));
+    }
+    printer.line(&format!("Schedule: {schedule} (UTC)"))?;
+    for occurrence in occurrences {
+        printer.line(&format_time(occurrence))?;
+    }
+    Ok(())
+}
+
+fn run_cron(cli: &Cli, command: &CronCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    if let CronCommand::Preview { expression, count } = command {
+        return run_cron_preview(expression, *count, printer);
+    }
+
+    let store = environment.store()?;
+    let scheduler = CronScheduler::new(Arc::clone(&store), 4, MissedRunPolicy::RunOnce)?
+        .with_secret_scope((*environment.secrets).clone());
+    match command {
+        CronCommand::Add { name, schedule } => {
+            let prompt = cli.prompt.as_deref().ok_or_else(|| {
+                HermesError::Validation("cron add requires --prompt <TEXT>".to_owned())
+            })?;
+            let normalized = parse_schedule_input(schedule)?;
+            let job = scheduler.create_job(name, &normalized, prompt, "cli", None)?;
+            let value = serializable_redacted(&job, &environment.secrets)?;
+            if printer.json {
+                printer.value(&json!({ "created": true, "job": value }))
+            } else {
+                printer.line(&format!("Created cron job {}: {}", job.id, job.name))
+            }
+        }
+        CronCommand::List => {
+            let jobs = scheduler.list_jobs()?;
+            if printer.json {
+                let value = serializable_redacted(&jobs, &environment.secrets)?;
+                printer.value(&json!({ "count": jobs.len(), "jobs": value }))
+            } else if jobs.is_empty() {
+                printer.line("No cron jobs configured.")
+            } else {
+                for job in jobs {
+                    printer.line(&format!(
+                        "{}  {:<20} {:<20} {}",
+                        job.id,
+                        redact_display_text(&job.name, &environment.secrets),
+                        job.schedule,
+                        if job.enabled { "enabled" } else { "paused" }
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        CronCommand::Pause { id } => {
+            let job = scheduler.set_enabled(id, false)?;
+            let value = serializable_redacted(&job, &environment.secrets)?;
+            if printer.json {
+                printer.value(&value)
+            } else {
+                printer.line(&format!("Paused cron job {id}."))
+            }
+        }
+        CronCommand::Resume { id } => {
+            let job = scheduler.set_enabled(id, true)?;
+            let value = serializable_redacted(&job, &environment.secrets)?;
+            if printer.json {
+                printer.value(&value)
+            } else {
+                printer.line(&format!("Resumed cron job {id}."))
+            }
+        }
+        CronCommand::Delete { id } => {
+            if !scheduler.delete_job(id)? {
+                return Err(HermesError::NotFound(format!("cron job '{id}'")));
+            }
+            mutation_result(printer, "deleted", id)
+        }
+        CronCommand::Runs { id } => {
+            if store.get_cron_job(id)?.is_none() {
+                return Err(HermesError::NotFound(format!("cron job '{id}'")));
+            }
+            let runs = store.list_cron_runs(id, 50)?;
+            if printer.json {
+                let value = serializable_redacted(&runs, &environment.secrets)?;
+                printer.value(&json!({ "count": runs.len(), "runs": value }))
+            } else if runs.is_empty() {
+                printer.line("No runs recorded for this job.")
+            } else {
+                for run in runs {
+                    printer.line(&format!(
+                        "{}  {:<10} {}  {}",
+                        run.id,
+                        run.status,
+                        format_time(run.started_at),
+                        redact_display_text(&run.summary, &environment.secrets)
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        CronCommand::Preview { .. } => Ok(()),
+    }
+}
+
+async fn run_gateway(
+    cli: &Cli,
+    command: &GatewayCommand,
+    printer: &mut Printer<'_>,
+) -> HermesResult<()> {
+    match command {
+        GatewayCommand::Health => gateway_health(cli, printer).await,
+        GatewayCommand::Serve { bind, port } => {
+            let environment = Environment::load(cli)?;
+            let runtime = environment.build_agent(cli)?;
+            let mut config = runtime.config.gateway.clone();
+            if let Some(bind) = bind {
+                if bind.trim().is_empty() {
+                    return Err(HermesError::Validation(
+                        "gateway bind address must not be empty".to_owned(),
+                    ));
+                }
+                config.bind = bind.clone();
+            }
+            if let Some(port) = port {
+                config.port = *port;
+            }
+            config_port_is_valid(config.port)?;
+            let cron = Arc::new(
+                CronScheduler::new(Arc::clone(&runtime.store), 4, MissedRunPolicy::RunOnce)?
+                    .with_secret_scope((*environment.secrets).clone()),
+            );
+            let state = Arc::new(GatewayState {
+                agent: Arc::clone(&runtime.agent),
+                store: Arc::clone(&runtime.store),
+                cron: Arc::clone(&cron),
+                coordinator: Arc::new(SessionTurnCoordinator::new()),
+                pairing: Arc::new(Mutex::new(build_pairing_gate(&environment)?)),
+                bearer_token: environment.secrets.get("HERMES_GATEWAY_BEARER_TOKEN"),
+                webhook_secret: environment.secrets.get("HERMES_GATEWAY_WEBHOOK_SECRET"),
+                config: config.clone(),
+            });
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+            let cron_task = tokio::spawn({
+                let cron = Arc::clone(&cron);
+                let shutdown = shutdown_rx.clone();
+                let executor = Arc::new(AgentJobExecutor::new(&runtime));
+                async move {
+                    cron.run_loop(executor, Duration::from_secs(5), shutdown)
+                        .await
+                }
+            });
+
+            if !printer.json {
+                printer.line(&format!(
+                    "Starting Hermes gateway on {}:{}; press Ctrl+C to stop.",
+                    config.bind, config.port
+                ))?;
+            }
+            let server = hermes_gateway::serve(state, shutdown_rx);
+            tokio::pin!(server);
+            let result = tokio::select! {
+                result = &mut server => result,
+                signal = tokio::signal::ctrl_c() => {
+                    signal?;
+                    let _ = shutdown_tx.send(true);
+                    server.await
+                }
+            };
+            let _ = shutdown_tx.send(true);
+            let cron_result = cron_task.await.map_err(|error| {
+                HermesError::Protocol(format!("cron scheduler task failed: {error}"))
+            })?;
+            result?;
+            cron_result
+        }
+    }
+}
+
+fn config_port_is_valid(port: u16) -> HermesResult<()> {
+    if port == 0 {
+        Err(HermesError::Validation(
+            "gateway port must be non-zero".to_owned(),
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn build_pairing_gate(environment: &Environment) -> HermesResult<PairingGate> {
+    if let Some(secret) = environment.secrets.get("HERMES_PAIRING_SECRET") {
+        return PairingGate::new(secret.as_bytes().to_vec());
+    }
+    let ephemeral = format!("{}:{}", SessionId::generate(), SessionId::generate());
+    PairingGate::new(ephemeral.into_bytes())
+}
+
+async fn gateway_health(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    let config = environment.effective_config(cli)?.gateway;
+    config_port_is_valid(config.port)?;
+    let host = if matches!(config.bind.as_str(), "0.0.0.0" | "::" | "[::]") {
+        "127.0.0.1".to_owned()
+    } else {
+        config.bind
+    };
+    let host_header = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let response = tokio::time::timeout(Duration::from_secs(3), async move {
+        let mut stream = TcpStream::connect((host.as_str(), config.port)).await?;
+        let request = format!(
+            "GET /healthz HTTP/1.1\r\nHost: {host_header}\r\nConnection: close\r\nAccept: application/json\r\n\r\n"
+        );
+        stream.write_all(request.as_bytes()).await?;
+        let mut limited = stream.take(64 * 1024);
+        let mut bytes = Vec::new();
+        limited.read_to_end(&mut bytes).await?;
+        Ok::<Vec<u8>, HermesError>(bytes)
+    })
+    .await
+    .map_err(|_| HermesError::Timeout("gateway health check timed out".to_owned()))??;
+    let response = String::from_utf8(response)
+        .map_err(|_| HermesError::Protocol("gateway returned non-UTF-8 health data".to_owned()))?;
+    let (head, body) = response.split_once("\r\n\r\n").ok_or_else(|| {
+        HermesError::Protocol("gateway returned a malformed HTTP response".to_owned())
+    })?;
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|status| status.parse::<u16>().ok())
+        .ok_or_else(|| {
+            HermesError::Protocol("gateway response lacked an HTTP status".to_owned())
+        })?;
+    if !(200..300).contains(&status) {
+        return Err(HermesError::Provider(format!(
+            "gateway health endpoint returned HTTP {status}"
+        )));
+    }
+    let health: Value = serde_json::from_str(body).unwrap_or_else(|_| json!({ "raw": body }));
+    let value = json!({ "status": "ok", "http_status": status, "health": health });
+    if printer.json {
+        printer.value(&value)
+    } else {
+        printer.text(&redact_display_text(body, &environment.secrets))
+    }
+}
+
+async fn run_acp(cli: &Cli) -> HermesResult<()> {
+    let runtime = Environment::load(cli)?.build_agent(cli)?;
+    let reader = tokio::io::BufReader::new(tokio::io::stdin());
+    let writer = tokio::io::stdout();
+    hermes_gateway::serve_acp_io(reader, writer, runtime.agent).await
+}
+
+fn run_mcp(cli: &Cli, command: &McpCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    match command {
+        McpCommand::List => {
+            let environment = Environment::load(cli)?;
+            let servers: Vec<Value> = environment
+                .config
+                .mcp_servers
+                .iter()
+                .map(|(name, server)| {
+                    json!({
+                        "name": name,
+                        "transport": server.transport,
+                        "enabled": server.enabled,
+                        "has_command": server.command.is_some(),
+                        "argument_count": server.args.len(),
+                        "has_endpoint": server.url.is_some(),
+                        "pinned_tool_count": server.pinned_tool_hashes.len(),
+                    })
+                })
+                .collect();
+            if printer.json {
+                printer.value(&json!({ "count": servers.len(), "servers": servers }))
+            } else if servers.is_empty() {
+                printer.line("No MCP servers configured.")
+            } else {
+                for (name, server) in &environment.config.mcp_servers {
+                    printer.line(&format!(
+                        "{:<24} {:<8} {}  {} argument(s), {} pinned tool(s)",
+                        name,
+                        server.transport,
+                        if server.enabled {
+                            "enabled"
+                        } else {
+                            "disabled"
+                        },
+                        server.args.len(),
+                        server.pinned_tool_hashes.len()
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn run_setup(cli: &Cli, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let home = resolve_home(cli)?;
+    home.ensure_layout()?;
+    let config_created = !home.config_file().exists();
+    if config_created {
+        HermesConfig::default().save_atomic(&home.config_file())?;
+    } else {
+        HermesConfig::load(&home.config_file())?;
+    }
+    let store = StateStore::open(&home.db_file())?;
+    store.list_sessions(1, 0)?;
+    let value = json!({
+        "home": home.display_path(),
+        "config": home.config_file(),
+        "database": home.db_file(),
+        "config_created": config_created,
+        "database_verified": true,
+    });
+    if printer.json {
+        printer.value(&value)
+    } else {
+        printer.line(&format!("Hermes profile '{}' is ready.", home.profile()))?;
+        printer.line(&format!("Home: {}", home.display_path()))?;
+        printer.line(&format!(
+            "Config: {}{}",
+            home.config_file().display(),
+            if config_created {
+                " (created)"
+            } else {
+                " (verified)"
+            }
+        ))?;
+        printer.line(&format!(
+            "Database: {} (verified)",
+            home.db_file().display()
+        ))
+    }
+}
+
+fn run_theme(cli: &Cli, command: &ThemeCommand, printer: &mut Printer<'_>) -> HermesResult<()> {
+    let environment = Environment::load(cli)?;
+    match command {
+        ThemeCommand::List => {
+            let selected = selected_theme(cli, &environment.config);
+            let themes = [
+                ThemeName::Dark,
+                ThemeName::Light,
+                ThemeName::HighContrastDark,
+                ThemeName::HighContrastLight,
+            ];
+            if printer.json {
+                printer.value(&json!({
+                    "selected": selected.as_str(),
+                    "themes": themes.map(ThemeName::as_str),
+                }))
+            } else {
+                for theme in themes {
+                    printer.line(&format!(
+                        "{} {}{}",
+                        if theme == selected { "*" } else { " " },
+                        theme.as_str(),
+                        match theme {
+                            ThemeName::Dark => " — Obsidian violet dark",
+                            ThemeName::Light => " — Clean light",
+                            ThemeName::HighContrastDark => " — High-contrast dark (alias hc-dark)",
+                            ThemeName::HighContrastLight =>
+                                " — High-contrast light (alias hc-light)",
+                        }
+                    ))?;
+                }
+                Ok(())
+            }
+        }
+        ThemeCommand::Set { theme } => {
+            let mut config = environment.config.clone();
+            config.display.theme = *theme;
+            environment.save_config(&config)?;
+            if printer.json {
+                printer.value(&json!({ "updated": true, "theme": theme.as_str() }))
+            } else {
+                printer.line(&format!("Theme set to {}.", theme.as_str()))
+            }
+        }
+        ThemeCommand::Preview => {
+            let theme = selected_theme(cli, &environment.config);
+            let palette = Palette::for_theme(theme, cli.no_color);
+            let roles = palette_roles(palette);
+            if printer.json {
+                let roles: Vec<Value> = roles
+                    .iter()
+                    .map(|(role, color)| json!({ "role": role, "color": color }))
+                    .collect();
+                printer.value(&json!({
+                    "theme": theme.as_str(),
+                    "no_color": palette.no_color,
+                    "roles": roles,
+                }))
+            } else {
+                printer.line(&format!("Theme: {}", theme.as_str()))?;
+                for (role, color) in roles {
+                    printer.line(&format!("{role:<22} {color}"))?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+
+fn palette_roles(palette: Palette) -> [(&'static str, String); 14] {
+    [
+        ("canvas", format!("{:?}", palette.canvas)),
+        ("inset", format!("{:?}", palette.inset)),
+        ("surface", format!("{:?}", palette.surface)),
+        ("elevated", format!("{:?}", palette.elevated)),
+        ("text_primary", format!("{:?}", palette.text_primary)),
+        ("text_secondary", format!("{:?}", palette.text_secondary)),
+        ("text_muted", format!("{:?}", palette.text_muted)),
+        ("border_subtle", format!("{:?}", palette.border_subtle)),
+        ("accent_primary", format!("{:?}", palette.accent_primary)),
+        ("accent_hover", format!("{:?}", palette.accent_hover)),
+        ("ok", format!("{:?}", palette.ok)),
+        ("warning", format!("{:?}", palette.warning)),
+        ("danger", format!("{:?}", palette.danger)),
+        ("info", format!("{:?}", palette.info)),
+    ]
+}
+
+fn run_version(printer: &mut Printer<'_>) -> HermesResult<()> {
+    let crates = workspace_crates();
+    let value = json!({
+        "name": "Hermes Agent",
+        "version": env!("CARGO_PKG_VERSION"),
+        "edition": "2024",
+        "minimum_rust": env!("CARGO_PKG_RUST_VERSION"),
+        "target": { "os": std::env::consts::OS, "arch": std::env::consts::ARCH },
+        "build_profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "generated_at": format_time(Utc::now()),
+        "workspace_crates": crates.map(|(name, version)| json!({ "name": name, "version": version })),
+    });
+    if printer.json {
+        return printer.value(&value);
+    }
+    printer.line(&format!("Hermes Rust {}", env!("CARGO_PKG_VERSION")))?;
+    printer.line(&format!(
+        "Edition 2024; minimum Rust {}; target {}-{}; {} build",
+        env!("CARGO_PKG_RUST_VERSION"),
+        std::env::consts::ARCH,
+        std::env::consts::OS,
+        if cfg!(debug_assertions) {
+            "debug"
+        } else {
+            "release"
+        }
+    ))?;
+    printer.line("Workspace crates:")?;
+    for (name, version) in crates {
+        printer.line(&format!("  {name:<20} {version}"))?;
+    }
+    Ok(())
+}
+
+fn workspace_crates() -> [(&'static str, &'static str); 11] {
+    [
+        ("hermes-core", hermes_core::CRATE_VERSION),
+        ("hermes-storage", hermes_storage::CRATE_VERSION),
+        ("hermes-security", hermes_security::CRATE_VERSION),
+        ("hermes-providers", hermes_providers::CRATE_VERSION),
+        ("hermes-skills", hermes_skills::CRATE_VERSION),
+        ("hermes-terminal", hermes_terminal::CRATE_VERSION),
+        ("hermes-tools", hermes_tools::CRATE_VERSION),
+        ("hermes-agent", hermes_agent::CRATE_VERSION),
+        ("hermes-cron", hermes_cron::CRATE_VERSION),
+        ("hermes-gateway", hermes_gateway::CRATE_VERSION),
+        ("hermes-tui", hermes_tui::CRATE_VERSION),
+    ]
+}
+
+fn serializable_redacted<T: Serialize + ?Sized>(
+    value: &T,
+    secrets: &SecretScope,
+) -> HermesResult<Value> {
+    let mut value = serde_json::to_value(value)?;
+    redact_value(&mut value, secrets, None);
+    Ok(value)
+}
+
+fn mutation_result(printer: &mut Printer<'_>, action: &str, id: &str) -> HermesResult<()> {
+    if printer.json {
+        printer.value(&json!({ "result": action, "id": id }))
+    } else {
+        printer.line(&format!("{action}: {id}"))
+    }
+}
+
+fn format_time(time: chrono::DateTime<Utc>) -> String {
+    time.to_rfc3339_opts(SecondsFormat::Secs, true)
+}

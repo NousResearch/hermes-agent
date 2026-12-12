@@ -1,0 +1,229 @@
+//! Safe profile diagnostics that report key presence without exposing credentials.
+
+use hermes_core::{HermesConfig, SecretScope};
+use hermes_skills::SkillManager;
+use hermes_storage::StateStore;
+use serde::Serialize;
+
+use crate::Cli;
+use crate::app::{provider_secret_name, resolve_home};
+use crate::output::Printer;
+
+/// One PASS/WARN diagnostic result.
+#[derive(Debug, Serialize)]
+struct DoctorCheck {
+    name: &'static str,
+    status: &'static str,
+    detail: String,
+}
+
+/// Complete, secret-free doctor report.
+#[derive(Debug, Serialize)]
+struct DoctorReport {
+    profile: String,
+    home: String,
+    status: &'static str,
+    passed: usize,
+    warnings: usize,
+    checks: Vec<DoctorCheck>,
+}
+
+/// Inspect layout, configuration, secrets permissions, database, skills, and provider keys.
+#[allow(clippy::too_many_lines)]
+pub(crate) fn execute(cli: &Cli, printer: &mut Printer<'_>) -> hermes_core::HermesResult<()> {
+    let home = resolve_home(cli)?;
+    let mut checks = Vec::new();
+
+    if home.root().is_dir() {
+        pass(
+            &mut checks,
+            "home",
+            format!("profile home is {}", home.display_path()),
+        );
+    } else {
+        warn(
+            &mut checks,
+            "home",
+            format!(
+                "profile home {} is missing; run `hermes setup`",
+                home.display_path()
+            ),
+        );
+    }
+
+    let config = match HermesConfig::load(&home.config_file()) {
+        Ok(config) if home.config_file().is_file() => {
+            pass(&mut checks, "config", "config.yaml is valid".to_owned());
+            config
+        }
+        Ok(config) => {
+            warn(
+                &mut checks,
+                "config",
+                "config.yaml is absent; defaults are available".to_owned(),
+            );
+            config
+        }
+        Err(error) => {
+            warn(
+                &mut checks,
+                "config",
+                format!("config.yaml is invalid: {error}"),
+            );
+            HermesConfig::default()
+        }
+    };
+
+    match SecretScope::load(
+        &home.env_file(),
+        home.profile() == hermes_core::DEFAULT_PROFILE,
+    ) {
+        Ok(secrets) => {
+            check_env_permissions(&home, &mut checks);
+            check_provider_key(&config, &secrets, &mut checks);
+        }
+        Err(error) => warn(
+            &mut checks,
+            "secrets",
+            format!(".env could not be loaded safely: {error}"),
+        ),
+    }
+
+    if home.db_file().is_file() {
+        match StateStore::open(&home.db_file()).and_then(|store| store.list_sessions(1, 0)) {
+            Ok(_) => pass(
+                &mut checks,
+                "state.db",
+                "state.db opens and its schema is readable".to_owned(),
+            ),
+            Err(error) => warn(
+                &mut checks,
+                "state.db",
+                format!("state.db failed its integrity read: {error}"),
+            ),
+        }
+    } else {
+        warn(
+            &mut checks,
+            "state.db",
+            "state.db is absent; run `hermes setup`".to_owned(),
+        );
+    }
+
+    match SkillManager::new(&home, Vec::new()).discover() {
+        Ok(skills) => pass(
+            &mut checks,
+            "skills",
+            format!("{} skill(s) discovered", skills.len()),
+        ),
+        Err(error) => warn(
+            &mut checks,
+            "skills",
+            format!("skill discovery failed: {error}"),
+        ),
+    }
+
+    let passed = checks.iter().filter(|check| check.status == "PASS").count();
+    let warnings = checks.len().saturating_sub(passed);
+    let status = if warnings == 0 { "PASS" } else { "WARN" };
+    let report = DoctorReport {
+        profile: home.profile().to_owned(),
+        home: home.display_path(),
+        status,
+        passed,
+        warnings,
+        checks,
+    };
+
+    if printer.json {
+        return printer.value(&report);
+    }
+
+    printer.line(&format!("Hermes doctor — {}", report.status))?;
+    printer.line(&format!("Profile: {}", report.profile))?;
+    printer.line(&format!("Home: {}", report.home))?;
+    for check in &report.checks {
+        printer.line(&format!(
+            "{} {:<10} {}",
+            check.status, check.name, check.detail
+        ))?;
+    }
+    printer.line(&format!(
+        "Summary: {} passed, {} warning(s)",
+        report.passed, report.warnings
+    ))
+}
+
+fn check_env_permissions(home: &hermes_core::HermesHome, checks: &mut Vec<DoctorCheck>) {
+    if !home.env_file().exists() {
+        return warn(
+            checks,
+            ".env",
+            ".env is absent; provider credentials are not configured in the profile".to_owned(),
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        match std::fs::metadata(home.env_file()).map(|metadata| metadata.permissions().mode()) {
+            Ok(mode) if mode.trailing_zeros() >= 6 => {
+                pass(checks, ".env", ".env permissions are owner-only".to_owned());
+            }
+            Ok(mode) => warn(
+                checks,
+                ".env",
+                format!(
+                    ".env permissions are too open (mode {:o}); use 0600",
+                    mode & 0o777
+                ),
+            ),
+            Err(error) => warn(
+                checks,
+                ".env",
+                format!(".env permissions could not be inspected: {error}"),
+            ),
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        pass(checks, ".env", ".env is present and parseable".to_owned());
+    }
+}
+
+fn check_provider_key(config: &HermesConfig, secrets: &SecretScope, checks: &mut Vec<DoctorCheck>) {
+    let key_name = provider_secret_name(&config.provider);
+    let primary_present = secrets.get(key_name).is_some();
+    let fallback_present = matches!(config.provider.as_str(), "local" | "compatible")
+        && secrets.get("OPENAI_API_KEY").is_some();
+    if primary_present || fallback_present {
+        pass(
+            checks,
+            "provider key",
+            format!("credential presence confirmed for {}", config.provider),
+        );
+    } else {
+        warn(
+            checks,
+            "provider key",
+            format!("{key_name} is not present in the profile or process environment"),
+        );
+    }
+}
+
+fn pass(checks: &mut Vec<DoctorCheck>, name: &'static str, detail: String) {
+    checks.push(DoctorCheck {
+        name,
+        status: "PASS",
+        detail,
+    });
+}
+
+fn warn(checks: &mut Vec<DoctorCheck>, name: &'static str, detail: String) {
+    checks.push(DoctorCheck {
+        name,
+        status: "WARN",
+        detail,
+    });
+}

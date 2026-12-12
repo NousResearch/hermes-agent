@@ -1,5 +1,468 @@
-//! Hermes Agent CLI and `mad-core-ux` TUI entry point.
+//! Unified command-line entry point for the Hermes agent runtime.
 
-fn main() {
-    println!("hermes {}", env!("CARGO_PKG_VERSION"));
+#![forbid(unsafe_code)]
+
+mod app;
+mod commands;
+mod doctor;
+mod driver;
+mod output;
+
+#[cfg(test)]
+mod tests;
+
+use std::io;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::{ArgAction, Parser, Subcommand, ValueEnum};
+use hermes_core::{ApprovalMode, HermesError, SecretScope, ThemeName};
+use hermes_security::Redactor;
+use serde_json::json;
+use tracing_subscriber::EnvFilter;
+
+/// Hermes command-line arguments.
+#[derive(Debug, Parser)]
+#[command(
+    name = "hermes",
+    version,
+    about = "Hermes Agent runtime, gateway, and mad-core-ux TUI",
+    propagate_version = true
+)]
+pub(crate) struct Cli {
+    /// Override the Hermes home root.
+    #[arg(long, env = "HERMES_HOME", global = true, value_name = "PATH")]
+    pub(crate) home: Option<PathBuf>,
+
+    /// Select a profile below the Hermes home root.
+    #[arg(
+        long,
+        env = "HERMES_PROFILE",
+        default_value = "default",
+        global = true,
+        value_name = "NAME"
+    )]
+    pub(crate) profile: String,
+
+    /// Override the configured language model for this invocation.
+    #[arg(long, global = true, value_name = "MODEL")]
+    pub(crate) model: Option<String>,
+
+    /// Override the configured provider, or filter `model list` results.
+    #[arg(long, global = true, value_name = "PROVIDER")]
+    pub(crate) provider: Option<String>,
+
+    /// Override the TUI color theme.
+    #[arg(long, global = true, value_parser = parse_theme, value_name = "THEME")]
+    pub(crate) theme: Option<ThemeName>,
+
+    /// Disable ANSI colors and chromatic TUI palettes.
+    #[arg(long, env = "NO_COLOR", action = ArgAction::SetTrue, global = true)]
+    pub(crate) no_color: bool,
+
+    /// Emit structured JSON where the selected command supports it.
+    #[arg(long, action = ArgAction::SetTrue, global = true)]
+    pub(crate) json: bool,
+
+    /// Run one headless prompt, or provide the prompt for `cron add`.
+    #[arg(short = 'p', long, global = true, value_name = "TEXT")]
+    pub(crate) prompt: Option<String>,
+
+    /// Override the tool approval policy for this invocation.
+    #[arg(long, global = true, value_enum, value_name = "MODE")]
+    pub(crate) approval: Option<ApprovalArgument>,
+
+    /// Command to execute instead of the default chat interface.
+    #[command(subcommand)]
+    pub(crate) command: Option<Command>,
+}
+
+/// Top-level Hermes commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum Command {
+    /// Resume or create an interactive or single-turn chat session.
+    Chat(ChatArguments),
+    /// Inspect and select language models.
+    #[command(subcommand)]
+    Model(ModelCommand),
+    /// Inspect the native tool registry.
+    #[command(subcommand)]
+    Tools(ToolsCommand),
+    /// Read and atomically mutate profile configuration.
+    #[command(subcommand)]
+    Config(ConfigCommand),
+    /// Manage persisted chat sessions and backups.
+    #[command(subcommand)]
+    Sessions(SessionsCommand),
+    /// Discover and manage reusable skills.
+    #[command(subcommand)]
+    Skills(SkillsCommand),
+    /// Manage durable profile memory.
+    #[command(subcommand)]
+    Memory(MemoryCommand),
+    /// Manage and preview scheduled jobs.
+    #[command(subcommand)]
+    Cron(CronCommand),
+    /// Run or query the network gateway.
+    #[command(subcommand)]
+    Gateway(GatewayCommand),
+    /// Serve Agent Client Protocol JSON-RPC 2.0 over stdio.
+    Acp,
+    /// List configured Model Context Protocol servers.
+    #[command(subcommand)]
+    Mcp(McpCommand),
+    /// Check the health of the active profile without exposing secrets.
+    Doctor,
+    /// Initialize the profile layout, default configuration, and database.
+    Setup,
+    /// List, select, and preview TUI themes.
+    #[command(subcommand)]
+    Theme(ThemeCommand),
+    /// Print binary, workspace crate, and toolchain metadata.
+    Version,
+}
+
+/// Arguments for the `chat` command.
+#[derive(Debug, clap::Args)]
+pub(crate) struct ChatArguments {
+    /// Resume this session ID, creating it when absent.
+    #[arg(long, value_name = "ID")]
+    pub(crate) session: Option<String>,
+
+    /// Title assigned to a newly created session.
+    #[arg(long, value_name = "TITLE")]
+    pub(crate) title: Option<String>,
+}
+
+/// Model inspection and selection commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ModelCommand {
+    /// List catalog models, optionally using global `--provider` as a filter.
+    List,
+    /// Set the default model in `config.yaml`.
+    Set {
+        /// Catalog or provider-specific model identifier.
+        model: String,
+    },
+    /// Show metadata for one model.
+    Info {
+        /// Catalog model identifier.
+        model: String,
+    },
+}
+
+/// Native registry commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ToolsCommand {
+    /// List registered native tools and their toolsets.
+    List,
+}
+
+/// Configuration commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ConfigCommand {
+    /// Print the complete redacted configuration.
+    Show,
+    /// Read one dot-separated configuration path.
+    Get {
+        /// Dot-separated key path.
+        dot_path: String,
+    },
+    /// Set one dot-separated path and save atomically.
+    Set {
+        /// Dot-separated key path.
+        dot_path: String,
+        /// Scalar or JSON value.
+        value: String,
+    },
+    /// Print the active profile's `config.yaml` path.
+    Path,
+}
+
+/// Persisted session commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum SessionsCommand {
+    /// List most recently updated sessions.
+    List {
+        /// Maximum number of sessions to return.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
+    /// Search persisted transcripts.
+    Search {
+        /// Full-text search query.
+        query: String,
+    },
+    /// Show one session and its transcript.
+    Show {
+        /// Session identifier.
+        id: String,
+    },
+    /// Rename a session.
+    Rename {
+        /// Session identifier.
+        id: String,
+        /// New human-readable title.
+        title: String,
+    },
+    /// Delete a session and its transcript.
+    Delete {
+        /// Session identifier.
+        id: String,
+    },
+    /// Write a consistent SQLite backup to a destination path.
+    Backup {
+        /// Destination file path.
+        dest: PathBuf,
+    },
+}
+
+/// Skill lifecycle commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum SkillsCommand {
+    /// List discovered skills.
+    List,
+    /// Search skill names, descriptions, tags, and triggers.
+    Search {
+        /// Case-insensitive search query.
+        query: String,
+    },
+    /// Show one skill and its full body.
+    Show {
+        /// Skill name.
+        name: String,
+    },
+    /// Create a user skill.
+    Create {
+        /// Skill name.
+        name: String,
+        /// Human-readable description.
+        #[arg(long)]
+        description: String,
+        /// Markdown skill body.
+        #[arg(long)]
+        body: String,
+    },
+    /// Remove a user skill.
+    Remove {
+        /// Skill name.
+        name: String,
+    },
+}
+
+/// Durable memory commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum MemoryCommand {
+    /// List memories, optionally filtered by scope.
+    List {
+        /// Restrict results to one scope.
+        #[arg(long, value_enum)]
+        scope: Option<MemoryScopeArgument>,
+    },
+    /// Insert or replace a memory entry.
+    Set {
+        /// Memory visibility scope.
+        #[arg(value_enum)]
+        scope: MemoryScopeArgument,
+        /// Scope-unique key.
+        key: String,
+        /// Memory body.
+        content: String,
+    },
+    /// Delete a memory entry.
+    Delete {
+        /// Memory visibility scope.
+        #[arg(value_enum)]
+        scope: MemoryScopeArgument,
+        /// Scope-unique key.
+        key: String,
+    },
+    /// Search keys, content, and tags.
+    Search {
+        /// Case-insensitive search query.
+        query: String,
+    },
+}
+
+/// Scheduled job commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum CronCommand {
+    /// List enabled and paused jobs.
+    List,
+    /// Create a scheduled job; global `--prompt` supplies its prompt.
+    Add {
+        /// Human-readable job name.
+        name: String,
+        /// Five-field expression, macro, or friendly schedule phrase.
+        #[arg(long)]
+        schedule: String,
+    },
+    /// Pause a job.
+    Pause {
+        /// Job identifier.
+        id: String,
+    },
+    /// Resume a paused job.
+    Resume {
+        /// Job identifier.
+        id: String,
+    },
+    /// Delete a job and its run history.
+    Delete {
+        /// Job identifier.
+        id: String,
+    },
+    /// List recent runs for one job.
+    Runs {
+        /// Job identifier.
+        id: String,
+    },
+    /// Preview upcoming UTC occurrences.
+    Preview {
+        /// Five-field expression, macro, or friendly schedule phrase.
+        expression: String,
+        /// Number of occurrences to preview.
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u16).range(1..=100))]
+        count: u16,
+    },
+}
+
+/// Network gateway commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum GatewayCommand {
+    /// Serve HTTP and WebSocket APIs until interrupted.
+    Serve {
+        /// Override the configured bind address.
+        #[arg(long, value_name = "ADDR")]
+        bind: Option<String>,
+        /// Override the configured TCP port.
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+        port: Option<u16>,
+    },
+    /// Query the configured gateway's `/healthz` endpoint.
+    Health,
+}
+
+/// Model Context Protocol commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum McpCommand {
+    /// List configured servers without exposing arguments or credentials.
+    List,
+}
+
+/// TUI theme commands.
+#[derive(Debug, Subcommand)]
+pub(crate) enum ThemeCommand {
+    /// List all supported themes.
+    List,
+    /// Set the persisted theme.
+    Set {
+        /// Theme name or alias.
+        #[arg(value_parser = parse_theme)]
+        theme: ThemeName,
+    },
+    /// Preview the selected theme's semantic palette roles.
+    Preview,
+}
+
+/// CLI representation of the core approval mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ApprovalArgument {
+    /// Allow read-only operations automatically.
+    Safe,
+    /// Ask before elevated operations.
+    Ask,
+    /// Apply the balanced development policy.
+    Smart,
+    /// Disable interactive approval gating.
+    Yolo,
+}
+
+impl ApprovalArgument {
+    /// Convert into the workspace's persisted approval mode.
+    pub(crate) const fn as_core(self) -> ApprovalMode {
+        match self {
+            Self::Safe => ApprovalMode::Safe,
+            Self::Ask => ApprovalMode::Ask,
+            Self::Smart => ApprovalMode::Smart,
+            Self::Yolo => ApprovalMode::Yolo,
+        }
+    }
+}
+
+/// CLI representation of a durable memory scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub(crate) enum MemoryScopeArgument {
+    /// Agent working guidance.
+    Agent,
+    /// Durable user facts.
+    User,
+}
+
+impl MemoryScopeArgument {
+    /// Convert into the storage scope.
+    pub(crate) const fn as_storage(self) -> hermes_storage::MemoryScope {
+        match self {
+            Self::Agent => hermes_storage::MemoryScope::Agent,
+            Self::User => hermes_storage::MemoryScope::User,
+        }
+    }
+}
+
+/// Parse a supported theme identifier without panicking.
+fn parse_theme(raw: &str) -> Result<ThemeName, String> {
+    ThemeName::parse(raw)
+        .ok_or_else(|| format!("unknown theme '{raw}'; expected dark, light, hc-dark, or hc-light"))
+}
+
+/// Install stderr logging before executing a parsed command.
+fn init_tracing(no_color: bool) {
+    let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("warn"));
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_writer(io::stderr)
+        .with_ansi(!no_color)
+        .try_init();
+}
+
+/// Print a redacted terminal error in text or JSON form.
+fn report_error(cli: &Cli, error: &HermesError) {
+    let scope = HermesHomeForError::resolve(cli)
+        .and_then(|home| SecretScope::load(&home.env_file(), false).ok());
+    let message = Redactor::redact_text(&error.to_string(), scope.as_ref());
+    if cli.json {
+        eprintln!("{}", json!({ "error": message }));
+    } else {
+        eprintln!("hermes: {message}");
+    }
+}
+
+/// Small error-path helper that avoids exposing home-resolution failures.
+struct HermesHomeForError;
+
+impl HermesHomeForError {
+    fn resolve(cli: &Cli) -> Option<hermes_core::HermesHome> {
+        hermes_core::HermesHome::resolve(cli.home.as_deref(), Some(&cli.profile)).ok()
+    }
+}
+
+/// Run the selected command and translate failures into a process exit code.
+#[tokio::main]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    init_tracing(cli.no_color);
+    tracing::debug!(
+        has_subcommand = cli.command.is_some(),
+        "dispatching Hermes command"
+    );
+
+    let stdout = io::stdout();
+    let mut output = stdout.lock();
+    match commands::execute(&cli, &mut output).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            report_error(&cli, &error);
+            ExitCode::FAILURE
+        }
+    }
 }

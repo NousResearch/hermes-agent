@@ -5,6 +5,7 @@
  * load instead of rendering the pet behind the titlebar.
  */
 
+import { layoutViewport } from '@/lib/browser-zoom'
 import { storedString } from '@/lib/storage'
 
 // v2: positions are now top/left anchored (v1 stored bottom-anchored values,
@@ -25,6 +26,18 @@ export interface PetViewportSize {
 }
 
 /**
+ * The pet's viewport in the same coordinate space as its `position: fixed`
+ * `left`/`top`: layout CSS pixels. Under the Webapp's CSS zoom `window.innerWidth`
+ * reports screen pixels, so the raw viewport must be divided by the active scale
+ * or the bottom-right clamp lands off the visible page (#165956).
+ */
+export function petViewport(): PetViewportSize {
+  const { height, width } = layoutViewport()
+
+  return { height: height || 600, width: width || 800 }
+}
+
+/**
  * Clamp a pet's top-left so the whole sprite stays on-screen and below the
  * native drag chrome. `top` wins over `height - petH` in a window too short to
  * hold both, so the pet is always reachable rather than parked under the band.
@@ -35,7 +48,7 @@ export function clampPetPoint(
   petW: number,
   petH: number,
   top: number,
-  viewport: PetViewportSize = { height: window.innerHeight || 600, width: window.innerWidth || 800 }
+  viewport: PetViewportSize = petViewport()
 ): PetPoint {
   return {
     x: Math.min(Math.max(0, x), Math.max(0, viewport.width - petW)),
@@ -49,7 +62,7 @@ export function clampPetPoint(
  * comes back below it, so the pet is grabbable again on the next click.
  */
 export function loadPetPosition(top: number): PetPoint {
-  const viewport = { height: window.innerHeight || 600, width: window.innerWidth || 800 }
+  const viewport = petViewport()
 
   try {
     const raw = storedString(PET_POSITION_KEY)

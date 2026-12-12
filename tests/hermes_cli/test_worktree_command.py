@@ -174,7 +174,8 @@ def test_new_refused_by_the_gateway_never_claims_the_tools_moved(repo):
         out = _run(stub, "/worktree new busy")
     finally:
         conn.close()
-    assert "session_busy" in out and t("cli.commands.worktree.tools_in_worktree") not in out
+    assert t("cli.commands.shared.agent_busy", command="/worktree new") in out and "session_busy" not in out
+    assert t("cli.commands.worktree.tools_in_worktree") not in out
     assert os.path.realpath(os.getcwd()) == os.path.realpath(str(repo))
     assert "TERMINAL_CWD" not in os.environ and cli_mod._active_worktree is None
     assert not (repo / ".worktrees" / "busy").exists()  # not left on disk, unlisted, until quit

@@ -1,0 +1,33 @@
+name: waveformer
+title: Waveformer AI
+repo: https://github.com/yavarb/hermes-waveformer
+sha: a1501f3a4543560bb22785272b200c7203bdca0f
+version: "1.0.0"
+description: >-
+  Waveformer AI as a Hermes model provider (`--provider waveformer` or Waveformer in `hermes model`):
+  open-weight frontier inference over an OpenAI-compatible Chat Completions API at
+  https://api.waveformer.ai/v1 with strict Zero Data Retention. Serves `waveformer/kimi-k3.1-pro`
+  (1,048,576-token context window, 262,144 max output, full tool calling, $1.00/$5.00 per 1M,
+  $0.10 cached input) and `waveformer/deepseek-v4.1-flash` (524,288-token context window,
+  131,072 max output, $0.02/$0.18 per 1M; set as default auxiliary model). The /model picker reads
+  the live public GET /v1/models catalog (cached 10 minutes) and reports each model's exact context
+  window and max output tokens. Disclosure — registers one model provider profile at import and
+  nothing else (no tools, hooks, middleware, commands, background work, shell commands, or local
+  file access). Prompts, history, tool definitions, and completions are sent by Hermes directly to
+  https://api.waveformer.ai/v1 (or WAVEFORMER_BASE_URL) using WAVEFORMER_API_KEY read by Hermes.
+  Waveformer enforces strict Zero Data Retention (prompts and completions are never logged or used
+  for training; https://waveformer.ai/zdr). The plugin itself only makes an unauthenticated
+  GET /v1/models request for catalog metadata. Usage is billed per token from a prepaid Waveformer
+  balance; the plugin makes no payments and sends no telemetry.
+maintainer: yavarb
+tier: community
+category: models
+requires_hermes: ">=0.22.5"
+docs_url: https://github.com/yavarb/hermes-waveformer#readme
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - WAVEFORMER_API_KEY

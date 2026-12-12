@@ -11,9 +11,9 @@ from unittest.mock import patch
 import pytest
 
 from tests.tools._child_env_fixtures import child_env, observe_child, observe_terminal
-from tools.environments import local
-from tools.environments import local_pythonpath as pp
-from tools.environments.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
+from terminal_backends import local
+from terminal_backends import local_pythonpath as pp
+from terminal_backends.local_env_policy import _HERMES_PROVIDER_ENV_BLOCKLIST
 
 
 def _running_venv_site_packages() -> Path:
@@ -45,7 +45,8 @@ WHATSAPP_ENABLED WHATSAPP_MODE WHATSAPP_ALLOWED_USERS SIGNAL_HTTP_URL SIGNAL_ACC
 SIGNAL_ALLOWED_USERS SIGNAL_GROUP_ALLOWED_USERS SIGNAL_HOME_CHANNEL SIGNAL_HOME_CHANNEL_NAME
 SIGNAL_IGNORE_STORIES HASS_TOKEN HASS_URL EMAIL_ADDRESS EMAIL_PASSWORD EMAIL_IMAP_HOST
 EMAIL_SMTP_HOST EMAIL_HOME_ADDRESS EMAIL_HOME_ADDRESS_NAME HERMES_DASHBOARD_SESSION_TOKEN
-HERMES_DASHBOARD_BASIC_AUTH_PASSWORD HERMES_DASHBOARD_BASIC_AUTH_SECRET HERMES_DASHBOARD_DRAIN_SECRET
+HERMES_DASHBOARD_BASIC_AUTH_USERNAME HERMES_DASHBOARD_BASIC_AUTH_PASSWORD
+HERMES_DASHBOARD_BASIC_AUTH_SECRET HERMES_DASHBOARD_DRAIN_SECRET
 HERMES_DASHBOARD_OIDC_CLIENT_SECRET HERMES_ANON_API_SECRET HERMES_MEET_REALTIME_KEY
 GATEWAY_ALLOWED_USERS GATEWAY_ALLOW_ALL_USERS GH_TOKEN GITHUB_APP_ID
 GITHUB_APP_PRIVATE_KEY_PATH GITHUB_APP_INSTALLATION_ID MODAL_TOKEN_ID MODAL_TOKEN_SECRET
@@ -53,6 +54,9 @@ DAYTONA_API_KEY VERCEL_OIDC_TOKEN VERCEL_TOKEN VERCEL_PROJECT_ID VERCEL_TEAM_ID 
 AUXILIARY_VISION_API_KEY AUXILIARY_WEB_EXTRACT_API_KEY AUXILIARY_APPROVAL_API_KEY
 AUXILIARY_MY_PLUGIN_TASK_API_KEY AUXILIARY_VISION_BASE_URL AUXILIARY_COMPRESSION_BASE_URL
 GATEWAY_RELAY_SECRET GATEWAY_RELAY_DELIVERY_KEY GATEWAY_RELAY_SESSION_TOKEN
+HERMES_MODEL_API_KEY HERMES_DELEGATION_API_KEY HERMES_CUSTOM_LOCALHOST_8080_API_KEY
+HERMES_PROVIDER_ACME_1A2B3C4D_API_KEY GATEWAY_RELAY_SLEEP_URL GATEWAY_STATUS_REPORT_URL
+HERMES_POOL_CLAIM_SECRET
 """.split()
 OPERATOR_ALLOWED = """
 AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_REGION
@@ -111,7 +115,7 @@ OPERATOR_SECRETS = ["MY_APP_KEY", "DEPLOY_WEBHOOK_SECRET", "SLACK_USER_TOKEN", "
 @pytest.mark.parametrize("builder", ["foreground", "background", "nonterminal"])
 def test_adapter_and_provider_profile_secrets_never_reach_children(child_env, monkeypatch, builder):
     from providers import list_providers
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
     secrets = set(ADAPTER_SECRETS)
     # child_env's HERMES_HOME has no provider plugins, so these are the bundled profiles.
     secrets.update(name for profile in list_providers() for name in (profile.env_vars or ()))
@@ -144,7 +148,7 @@ def test_user_platform_plugin_secrets_belong_to_their_own_profile(child_env, mon
     it, the name is stripped from every child and refused for passthrough; bound to a sibling
     profile, the sibling's own same-named value is its user variable and reaches its children."""
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
     a, b = child_env / "profiles" / "a", child_env / "profiles" / "b"
     _user_platform_plugin(a, "chatx", "CHATX_SIGNING_SECRET")
     b.mkdir(parents=True)
@@ -246,7 +250,7 @@ def test_a_partial_scan_is_rescanned_on_the_next_spawn(child_env, monkeypatch):
 @pytest.mark.platforms("posix")  # symlinks
 def test_a_symlinked_home_alias_shares_its_profiles_plugin_declarations(child_env, monkeypatch):
     from hermes_constants import reset_hermes_home_override, set_hermes_home_override
-    from tools.environments import local_env_policy as policy
+    from terminal_backends import local_env_policy as policy
     home = child_env / "profiles" / "a"
     _user_platform_plugin(home, "chatx", "CHATX_SIGNING_SECRET")
     alias = child_env / "a-alias"
@@ -353,7 +357,7 @@ def test_inheriting_child_gets_provider_keys_but_never_adapter_secrets(child_env
 
 def test_runtime_adapter_secret_follows_the_bound_profiles_registry(child_env, monkeypatch):
     from gateway.platform_registry import PlatformEntry, platform_registry
-    from tools.env_passthrough import is_env_passthrough, register_env_passthrough
+    from terminal_backends.env_passthrough import is_env_passthrough, register_env_passthrough
     home_a, home_b = child_env / "hermes", child_env / "profile-b"
     home_a.mkdir(exist_ok=True)
     home_b.mkdir()
@@ -387,7 +391,7 @@ def test_passthrough_accepted_before_an_adapter_owns_the_name_stops_forwarding_i
     from agent import secret_scope as ss
     from gateway.platform_registry import PlatformEntry, platform_registry
     from tools.code_execution_env import _scrub_child_env
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     name, names = "ACME_CHAT_SIGNING_SECRET", ["ACME_CHAT_SIGNING_SECRET", "MY_APP_KEY"]
     monkeypatch.setenv(name, "fake-secret")
     monkeypatch.setenv("MY_APP_KEY", "operator")
@@ -447,7 +451,7 @@ def test_builders_strip_runtime_markers_and_owned_paths(child_env, monkeypatch, 
     ("nonterminal", None, None),
 ])
 def test_force_prefix_is_not_plugin_passthrough(child_env, monkeypatch, builder, base_force, extra_force):
-    from tools.env_passthrough import register_env_passthrough, is_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough, is_env_passthrough
     register_env_passthrough(["OPENAI_API_KEY", "AUXILIARY_VISION_API_KEY", "SERVICE_TOKEN"])
     assert not is_env_passthrough("OPENAI_API_KEY")
     assert not is_env_passthrough("AUXILIARY_VISION_API_KEY")
@@ -470,7 +474,7 @@ def test_force_prefix_is_not_plugin_passthrough(child_env, monkeypatch, builder,
     assert "AUXILIARY_VISION_API_KEY" not in result
     assert not any(k.startswith("_HERMES_FORCE_") for k in result)
     # Even a buggy plugin hook cannot bypass dynamic-secret exclusion.
-    with patch("tools.env_passthrough.is_env_passthrough", return_value=True):
+    with patch("terminal_backends.env_passthrough.is_env_passthrough", return_value=True):
         assert "AUXILIARY_VISION_API_KEY" not in factories[builder]()
 
 
@@ -480,7 +484,7 @@ def test_buzz_context_and_plain_process_value(child_env, monkeypatch, managed, p
     from agent import secret_scope as ss
     from gateway.session_context import _SESSION_PLATFORM
     from tools.code_execution_env import _scrub_child_env
-    from tools.env_passthrough import register_env_passthrough, is_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough, is_env_passthrough
     buzz = {"BUZZ_PRIVATE_KEY": "fake-process", "BUZZ_AUTH_TAG": "fake-tag", "BUZZ_RELAY_URL": "fake-relay"}
     for k, v in buzz.items():
         monkeypatch.setenv(k, v)
@@ -535,7 +539,7 @@ def test_buzz_secret_never_reaches_second_profile_via_snapshot(child_env, monkey
 @pytest.mark.parametrize("scoped,expected", [({"SERVICE_TOKEN": "fake-routed"}, "fake-routed"), ({}, None)])
 def test_profile_passthrough_in_terminal_child(child_env, monkeypatch, scoped, expected):
     from agent import secret_scope as ss
-    from tools.env_passthrough import register_env_passthrough
+    from terminal_backends.env_passthrough import register_env_passthrough
     register_env_passthrough(["SERVICE_TOKEN"])
     monkeypatch.setenv("SERVICE_TOKEN", "fake-default")
     ss.set_multiplex_active(True)
@@ -687,7 +691,7 @@ def test_payload_venv_that_is_not_real_is_not_provenance(tmp_path, monkeypatch, 
     monkeypatch.setattr("pm.environments.install_state_dir", lambda repo: tmp_path / "payload/state")
     monkeypatch.setattr("pm.environments.payload_venv", payload_venv)
     monkeypatch.setattr(local, "_hermes_repo_root_aliases", ())
-    from tools.environments.local_pythonpath import _validated_runtime_venv
+    from terminal_backends.local_pythonpath import _validated_runtime_venv
 
     assert _validated_runtime_venv({}) is None
 
@@ -764,7 +768,7 @@ class TestNativeEnvironmentContracts:
         user Windows path is preserved.  Windows-only: POSIX ``Path`` does
         not split on backslashes, so this cannot be meaningfully simulated
         on a POSIX host."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         venv_sp = str(_running_site())
         # Windows form: C:\...\venv\Lib\site-packages (backslashes)
@@ -780,7 +784,7 @@ class TestNativeEnvironmentContracts:
 
     def test_empty_pythonpath_unchanged(self):
         """An empty PYTHONPATH is a no-op (falsy -> early return)."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
         env = {"PYTHONPATH": ""}
         _strip_hermes_owned_pythonpath(env)
         # Empty string is falsy, so the function returns early without
@@ -789,7 +793,7 @@ class TestNativeEnvironmentContracts:
 
     def test_empty_component_preserved(self):
         """An empty component means cwd and must survive unchanged."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         user_pp = os.pathsep.join(["/foo", "", "/bar"])
         env = {"PYTHONPATH": user_pp}
@@ -800,7 +804,7 @@ class TestNativeEnvironmentContracts:
 
     def test_raw_user_spelling_preserved(self):
         """The sanitizer does not trim, normalize, or deduplicate user entries."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         user_pp = os.pathsep.join([
             " /opt/user-lib ",
@@ -824,8 +828,8 @@ class TestNativeEnvironmentContracts:
         runner: sys.prefix represents base Python, while validated VIRTUAL_ENV
         identifies ``<repo>/venv`` as the Hermes runtime producer contract.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         repo_root = tmp_path / "hermes-agent"
         runtime_venv = repo_root / "venv"
@@ -854,8 +858,8 @@ class TestNativeEnvironmentContracts:
 
     def test_unrelated_virtual_env_is_not_runtime_provenance(self, tmp_path, monkeypatch):
         """An arbitrary inherited VIRTUAL_ENV cannot claim PYTHONPATH ownership."""
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         repo_root = tmp_path / "hermes-agent"
         repo_root.mkdir()
@@ -879,7 +883,7 @@ class TestNativeEnvironmentContracts:
 
     def test_no_pythonpath_key(self):
         """Missing PYTHONPATH key is a no-op."""
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
         env = {"PATH": "/usr/bin"}
         _strip_hermes_owned_pythonpath(env)
         assert "PYTHONPATH" not in env
@@ -894,7 +898,7 @@ class TestNativeEnvironmentContracts:
         """Every subprocess env builder applies the same sanitation contract:
         Hermes venv site-packages is stripped, user entries survive.
         """
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
 
         venv_sp = str(_running_venv_site_packages())
         seed = {
@@ -921,7 +925,7 @@ class TestNativeEnvironmentContracts:
         while user entries (even for another Python version) are preserved.
         """
         from tools.code_execution_env import _scrub_child_env
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
         venv_sp = str(_running_venv_site_packages())
         other_sp = "/opt/other-venv/lib/python3.99/site-packages"
@@ -987,7 +991,7 @@ class TestNativeEnvironmentContracts:
 
         with patch("tools.code_execution_tool._load_config",
                    return_value={"mode": "strict"}), \
-             patch("model_tools.handle_function_call",
+             patch("tools.calls.handle_function_call",
                    side_effect=_mock_handle_function_call), \
              patch("tools.code_execution_env._uses_hermes_python_environment",
                    return_value=same_env), \
@@ -1053,10 +1057,10 @@ class TestNativeEnvironmentContracts:
         PYTHONPATH entry.  A user path that merely happens to live under
         the repo directory must therefore be preserved.
         """
-        from tools.environments.local_pythonpath import _strip_hermes_owned_pythonpath
+        from terminal_backends.local_pythonpath import _strip_hermes_owned_pythonpath
 
-        local_file = Path(__import__("tools.environments.local", fromlist=["__file__"]).__file__).resolve()
-        real_repo_root = local_file.parents[2]
+        local_file = Path(__import__("terminal_backends.local", fromlist=["__file__"]).__file__).resolve()
+        real_repo_root = local_file.parents[1]
         direct_child = str(real_repo_root / "tools")
 
         env = {
@@ -1070,8 +1074,8 @@ class TestNativeEnvironmentContracts:
 
     def test_configured_home_alias_matches_launcher_output(self, tmp_path, monkeypatch):
         """The real producer spelling is derived and consumed end to end."""
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
         from hermes_cli.gateway_windows import _preserve_hermes_home_path
 
         physical_home = tmp_path / "physical-home"
@@ -1119,8 +1123,8 @@ class TestNativeEnvironmentContracts:
         builder must still recover the lexical root so the inherited lexical
         repo-root entry is stripped.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
         from hermes_cli.profiles import resolve_profile_env
 
         physical_home = tmp_path / "physical-home"
@@ -1164,8 +1168,8 @@ class TestNativeEnvironmentContracts:
         alias builder must recover the lexical spelling via exact-identity
         proof (strict resolve), not a name-based guess.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_home = tmp_path / "configured-home"
@@ -1195,8 +1199,8 @@ class TestNativeEnvironmentContracts:
         is never aliased or stripped.  Exact filesystem identity decides,
         not the name; no ownership provenance means no strip.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_home = tmp_path / "configured-home"
@@ -1224,8 +1228,8 @@ class TestNativeEnvironmentContracts:
         The root spelling must be derived (profiles -> grandparent) and then
         the lexical repo alias recovered from it.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         configured_root = tmp_path / "configured-root"
@@ -1256,8 +1260,8 @@ class TestNativeEnvironmentContracts:
         VIRTUAL_ENV (<lexical repo>/venv) validates and its site-packages is
         stripped together with the repo root, while user entries survive.
         """
-        from tools.environments import local
-        from tools.environments import local_pythonpath
+        from terminal_backends import local
+        from terminal_backends import local_pythonpath
 
         physical_root = _physical_repo_root(tmp_path)
         venv_dir = physical_root / "venv"
@@ -1317,7 +1321,7 @@ class TestPythonhomeSanitized:
         builder -- terminal, background/PTY, cron no_agent scripts, and
         execute_code children (#75018).
         """
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
 
         seed = {
             "PATH": "/usr/bin:/bin",
@@ -1345,7 +1349,7 @@ class TestPythonhomeSanitized:
         secret CLIs) must not have their environment silently altered — this
         test pins that exception as intentional.
         """
-        from tools.environments.local import build_subprocess_env
+        from terminal_backends.local import build_subprocess_env
         base = {
             "PATH": "/usr/bin:/bin",
             "HOME": "/home/user",
@@ -1363,8 +1367,8 @@ class TestProfileScopedPassthrough:
     def test_make_run_env_uses_active_profile_for_passthrough(self, monkeypatch):
         """Allowlisted values must come from the routed profile, not os.environ."""
         from agent import secret_scope as ss
-        from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-        from tools.environments.local import _make_run_env
+        from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
+        from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
         register_env_passthrough(["SERVICE_TOKEN"])
@@ -1383,8 +1387,8 @@ class TestProfileScopedPassthrough:
     def test_make_run_env_omits_missing_scoped_passthrough(self, monkeypatch):
         """A missing routed secret must not fall back to the default profile."""
         from agent import secret_scope as ss
-        from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
-        from tools.environments.local import _make_run_env
+        from terminal_backends.env_passthrough import clear_env_passthrough, register_env_passthrough
+        from terminal_backends.local import _make_run_env
 
         clear_env_passthrough()
         register_env_passthrough(["SERVICE_TOKEN"])
@@ -1548,7 +1552,7 @@ class TestSanePathIncludesHomebrew:
         hermes-install-dir prepend (a separate concern, covered by
         TestHermesBinDirOnPath) so a real ``hermes`` on the test runner's PATH
         doesn't shift the asserted PATH layout."""
-        from tools.environments import local as local_mod
+        from terminal_backends import local as local_mod
         saved = local_mod._HERMES_BIN_DIR
         local_mod._HERMES_BIN_DIR = None  # resolved -> no dir to inject
         yield
@@ -1565,8 +1569,8 @@ class TestSanePathIncludesHomebrew:
         input.  Git Bash dir prepending is neutralised so the merged PATH
         layout is deterministic on every host.
         """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _SANE_PATH, _make_run_env
+        from terminal_backends import local as local_mod
+        from terminal_backends.local import _SANE_PATH, _make_run_env
         monkeypatch.setattr(local_mod, "_git_bash_bin_dirs", list)
         minimal_env = {"PATH": "/some/custom/bin"}
         with patch.dict(os.environ, minimal_env, clear=True):
@@ -1587,7 +1591,7 @@ class TestSanePathIncludesHomebrew:
         macOS-only: the regression is the launchd environment on macOS, and
         the sane-path merge is a documented passthrough on Windows.
         """
-        from tools.environments.local import _make_run_env
+        from terminal_backends.local import _make_run_env
         launchd_env = {"PATH": os.pathsep.join(["/usr/bin", "/bin", "/usr/sbin", "/sbin"])}
         with patch.dict(os.environ, launchd_env, clear=True):
             result = _make_run_env({})
@@ -1607,8 +1611,8 @@ class TestSanePathIncludesHomebrew:
         The Git Bash dir prepend is neutralised so the assertion is about the
         key casing alone (a real Windows box has those dirs).
         """
-        from tools.environments import local as local_mod
-        from tools.environments.local import _make_run_env
+        from terminal_backends import local as local_mod
+        from terminal_backends.local import _make_run_env
         # Keep the real home vars: the adapter-secret lookup resolves the profile home.
         windows_env = {"Path": r"C:\Windows\System32;C:\Program Files\Git\bin",
                        **{k: os.environ[k] for k in ("USERPROFILE", "HOMEDRIVE", "HOMEPATH", "HERMES_HOME")
@@ -1618,3 +1622,15 @@ class TestSanePathIncludesHomebrew:
             result = _make_run_env({})
         assert result["Path"] == windows_env["Path"]
         assert "PATH" not in result
+
+
+@pytest.mark.usefixtures("child_env")
+@pytest.mark.parametrize("builder", ["foreground", "nonterminal"])
+def test_deleted_memory_provider_keys_stay_out_of_children(monkeypatch, builder):
+    """ByteRover/RetainDB lost their OPTIONAL_ENV_VARS rows when they left core for Hermes Labs, but a
+    profile's .env still loads their keys: children must not inherit them."""
+    names = ["BRV_API_KEY", "RETAINDB_API_KEY", "RETAINDB_BASE_URL"]
+    for name in names:
+        monkeypatch.setenv(name, "fake-" + name)
+    env = local._make_run_env({}) if builder == "foreground" else local.hermes_subprocess_env()
+    assert observe_child(env, names) == dict.fromkeys(names)

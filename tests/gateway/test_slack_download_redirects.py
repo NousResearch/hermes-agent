@@ -16,8 +16,6 @@ if "slack_bolt" not in sys.modules:
         "slack_sdk", "slack_sdk.web", "slack_sdk.web.async_client", "slack_sdk.errors",
     ):
         sys.modules.setdefault(name, MagicMock())
-if "aiohttp" not in sys.modules:
-    sys.modules.setdefault("aiohttp", MagicMock())
 
 from gateway.config import PlatformConfig
 from plugins.platforms.slack.adapter import SlackAdapter
@@ -49,7 +47,7 @@ def install_transport(monkeypatch):
             return httpx.AsyncClient(**kwargs, transport=httpx.MockTransport(handler), trust_env=False)
         # MockTransport has no TCP backend to DNS-pin. Replace only the factory;
         # httpx redirect/header handling and the production response hook stay real.
-        monkeypatch.setattr("tools.url_safety.create_ssrf_safe_async_client", client)
+        monkeypatch.setattr("utils.url_safety.create_ssrf_safe_async_client", client)
     return install
 
 
@@ -74,8 +72,11 @@ def test_enterprise_grid_redirect_retains_bearer(adapter, install_transport, sta
 
 
 @pytest.mark.parametrize("target", [
-    "https://evil.example.com/file", "https://files.slack.com.evil.example.com/file",
-    "http://files-origin.slack.com/file", "https://169.254.169.254/latest/meta-data/",
+    # A Slack file path on each, so only the host/scheme check can refuse them.
+    "https://evil.example.com/files-pri/TSECOND-F123/image.png",
+    "https://files.slack.com.evil.example.com/files-pri/TSECOND-F123/image.png",
+    "http://files-origin.slack.com/files-pri/TSECOND-F123/image.png",
+    "https://169.254.169.254/latest/meta-data/",
 ])
 def test_redirect_refuses_untrusted_target(adapter, install_transport, target):
     requests = []
@@ -118,7 +119,8 @@ def test_every_redirect_checks_cdn_allowlist(adapter, install_transport):
     def serve(request):
         requests.append(request)
         assert request.url.host in {"files.slack.com", "files-origin.slack.com"}
-        target = ORIGIN if str(request.url) == START else "https://evil.example.com/file"
+        target = (ORIGIN if str(request.url) == START
+                  else "https://evil.example.com/files-pri/TSECOND-F123/image.png")
         return httpx.Response(302, headers={"location": target})
 
     install_transport(serve)
@@ -134,12 +136,31 @@ def test_relative_redirects_allow_three_hops(adapter, install_transport):
         requests.append(request)
         assert request.headers["Authorization"] == f"Bearer {TOKEN}"
         if len(requests) <= 3:
-            return httpx.Response(302, headers={"location": f"/hop-{len(requests)}"})
+            return httpx.Response(302, headers={"location": f"/files-pri/TSECOND-F123/hop-{len(requests)}"})
         return httpx.Response(200, content=IMAGE)
 
     install_transport(serve)
     assert asyncio.run(adapter._download_slack_file_bytes(START)) == IMAGE
-    assert [request.url.path for request in requests[1:]] == ["/hop-1", "/hop-2", "/hop-3"]
+    assert [request.url.path for request in requests[1:]] == [
+        f"/files-pri/TSECOND-F123/hop-{n}" for n in (1, 2, 3)]
+
+
+@pytest.mark.parametrize("target, error", [
+    # A file the token can't read: Slack sends the client to its sign-in page.
+    ("https://acme.slack.com/?redir=%2Ffiles-pri%2FTSECOND-F123%2Fimage.png", "HTML instead of"),
+    ("https://files-origin.slack.com/intl/en-gb/api/auth.test", "Blocked non-Slack-CDN"),
+])
+def test_redirect_off_file_routes_never_carries_bearer(adapter, install_transport, target, error):
+    requests = []
+
+    def serve(request):
+        requests.append(request)
+        return httpx.Response(302, headers={"location": target})
+
+    install_transport(serve)
+    with pytest.raises(ValueError, match=error):
+        asyncio.run(adapter._download_slack_file_bytes(START))
+    assert [str(request.url) for request in requests] == [START]
 
 
 def test_redirect_loop_is_bounded(adapter, install_transport):

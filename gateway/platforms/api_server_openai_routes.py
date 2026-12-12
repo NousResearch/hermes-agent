@@ -6,6 +6,8 @@ api_server-internal helpers are imported lazily inside each method: the origin i
 module (top-level import = cycle), and lazy lookup keeps ``patch("...api_server.X")`` effective.
 """
 
+from __future__ import annotations
+
 import asyncio
 import copy
 import json
@@ -21,7 +23,7 @@ from agent.i18n import t
 try:
     from aiohttp import web
 except ImportError:  # pragma: no cover - mirrors api_server's optional import
-    web = None  # type: ignore[assignment]
+    web: Any = None
 
 # Logger parity with the origin module (moved log records keep their name).
 logger = logging.getLogger("gateway.platforms.api_server")
@@ -862,7 +864,7 @@ class OpenAICompatRoutesMixin:
         agent_task.add_done_callback(_done)
         return agent_task, agent_ref
 
-    async def _handle_chat_completions(self, request: web.Request) -> web.Response:
+    async def _handle_chat_completions(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/chat/completions — OpenAI Chat Completions format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _api_request_profile, _chat_usage_payload, _coerce_request_bool,
@@ -915,8 +917,8 @@ class OpenAICompatRoutesMixin:
                 return _invalid_request("Session ID too long")
             session_id = provided_session_id
             try:
-                db = await self._ensure_session_db_async()
-                if db is not None:
+                store = self._store_beside(await self._ensure_store_async())
+                if store is not None:
                     # #98619/#13437: a client-addressed id from before a compression rotation
                     # must adopt the live continuation tip — history loads from it, the turn and
                     # the wake target bind it, and a detached delegation delivery row persisted
@@ -924,7 +926,7 @@ class OpenAICompatRoutesMixin:
                     # the delivery writer (gateway/wake.py) and /v1/runs use; fails open.
                     from gateway.platforms.api_server_runs import _resolve_live_session_id
                     session_id = await _resolve_live_session_id(self, provided_session_id)
-                    history = await asyncio.to_thread(db.get_messages_as_conversation, session_id)
+                    history = [m.as_openai_message() for m in await store.aio.messages.read_conversation(session_id)]
             except Exception as e:
                 logger.warning("Failed to load session history for %s: %s", session_id, e)
                 history = []
@@ -994,7 +996,7 @@ class OpenAICompatRoutesMixin:
             agent_task, agent_ref = self._spawn_stream_agent(
                 _stream_q, on_done=end_stream_run, tool_start_callback=_on_tool_start,
                 tool_complete_callback=_on_tool_complete, approval_notify_callback=approval_notify,
-                approval_session_key=completion_id, **run_kwargs)
+                approval_session_key=completion_id, stop_on_cancel=True, **run_kwargs)
             # #13437 identity contract: an explicit-header client keeps addressing the id it
             # sent; the response echoes that stable id while reads/writes adopt the live tip,
             # so a rotation mid-turn (after these headers are prepared) never changes what the
@@ -1089,11 +1091,11 @@ class OpenAICompatRoutesMixin:
         if authority is None:
             return session_id, None  # admission refuses the unserved profile with its own verdict
         import sqlite3
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence import STORE_FAILURES, AuthorityRefusal
         try:
-            return await asyncio.to_thread(implicit_api_session, authority.db, session_id,
+            return await asyncio.to_thread(implicit_api_session, authority.persistence, session_id,
                                            self._chat_request_id(request)), None
-        except (RuntimeStoreError, sqlite3.Error, OSError) as exc:
+        except (AuthorityRefusal, sqlite3.Error, OSError, *STORE_FAILURES) as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
             return session_id, store_error_response(_openai_error, exc)
@@ -1116,7 +1118,7 @@ class OpenAICompatRoutesMixin:
         route), folded into the key because the store keeps the fingerprint only as the slot's value.
         """
         from gateway.platforms.api_server import _error_response, _idem_cache, _make_request_fingerprint
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence import AuthorityRefusal
         idempotency_key = request.headers.get("Idempotency-Key")
         try:
             # Durable /v1/runs admissions own idempotency under session authority; the in-memory
@@ -1129,7 +1131,7 @@ class OpenAICompatRoutesMixin:
             else:
                 result, usage = await compute()
             return (result, usage), None
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
             return None, store_error_response(_openai_error, exc)
@@ -1159,7 +1161,8 @@ class OpenAICompatRoutesMixin:
         """Stream ``chat.completion.chunk`` frames from the agent's delta queue. On client
         disconnect the agent is interrupted (stops LLM calls), then its task wrapper cancelled."""
         from gateway.platforms.api_server import (
-            _abandon_agent_task, _chat_usage_payload, _resolve_media_to_data_urls, _sse_frame)
+            _abandon_agent_task, _chat_usage_payload, _redact_api_error_text, _resolve_media_to_data_urls,
+            _sse_frame)
         response = await self._prepare_sse_response(request, session_id, gateway_session_key)
 
         def _chunk(delta: dict[str, Any], finish_reason=None, **extra) -> dict[str, Any]:
@@ -1203,6 +1206,8 @@ class OpenAICompatRoutesMixin:
             if agent_error is not None:
                 is_failed = True
                 err_msg = err_msg or str(agent_error)
+            if err_msg:
+                err_msg = _redact_api_error_text(err_msg)
             budget_exhausted = _budget_exhausted(result)
             finish_reason = _finish_reason(completed, is_partial, is_failed, err_msg, agent_error,
                                            budget_exhausted=budget_exhausted)
@@ -1364,7 +1369,7 @@ class OpenAICompatRoutesMixin:
                     replay['response'], headers=replay.get('headers') or {})
         return durable_key, idempotency_scope, idempotency_key, None
 
-    async def _handle_responses(self, request: web.Request) -> web.Response:
+    async def _handle_responses(self, request: web.Request) -> web.StreamResponse:
         """POST /v1/responses — OpenAI Responses API format."""
         from gateway.platforms.api_server import (
             ThreadSafeAsyncQueue, _coerce_request_bool,
@@ -1396,11 +1401,11 @@ class OpenAICompatRoutesMixin:
         if replayed is not None:
             return replayed
         from gateway.platforms.api_server_response_admissions import prepare_context
-        from hermes_state_runtime import RuntimeStoreError
+        from persistence import AuthorityRefusal
         try:
             context, error = await prepare_context(
                 self, request, body, gateway_session_key, durable_key, idempotency_scope, idempotency_key)
-        except RuntimeStoreError as exc:
+        except AuthorityRefusal as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
             return store_error_response(_openai_error, exc)

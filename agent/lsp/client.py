@@ -250,8 +250,8 @@ class LSPClient:
             # CancelledError is a BaseException on supported Python versions, and cleanup
             # must outlive that cancellation or the spawned server escapes all tracking.
             await asyncio.shield(self._cleanup_process())
-            # Attach the details to the ORIGINAL exception rather than re-instantiating its
-            # type: LSPRequestError's ctor is (code, message, data), so ``type(e)(text)``
+            # Attach the details to the ORIGINAL exception rather than re-instantiating its type,
+            # because LSPRequestError's ctor is (code, message, data), so ``type(e)(text)``
             # would surface as a TypeError instead of the LSP error the caller logs.
             details = self.failure_details()
             if details and isinstance(e, Exception):
@@ -260,13 +260,13 @@ class LSPClient:
 
     async def _spawn(self) -> None:
         from agent.delegation_context import delegated_child_subprocess_env
-        from tools.environments.local import hermes_subprocess_env
+        from terminal_backends.local import hermes_subprocess_env
         cmd = self._command
         if sys.platform == "win32" and cmd[0].lower().endswith((".cmd", ".bat")):
             cmd = ["cmd.exe", "/c", *cmd]  # CreateProcess can't run .cmd/.bat shims directly
         try:
             # start_new_session=True gives the server its own process group; otherwise it inherits
-            # the gateway's pgid and mcp_tool's orphan sweeper can killpg() the TUI parent with it.
+            # the gateway's pgid and tools.mcp's orphan sweeper can killpg() the TUI parent with it.
             # windows_hide_flags() suppresses the console window a .cmd shim would flash from a
             # console-less host (CREATE_NO_WINDOW; 0 on POSIX).
             # Language servers are third-party binaries a write_file can start: they get the
@@ -714,7 +714,7 @@ class LSPClient:
         if not isinstance(result, dict):
             return
         related = result.get("relatedDocuments")
-        reports = [(abs_path, result, sent_version)]
+        reports: list[tuple[str, Any, Optional[int]]] = [(abs_path, result, sent_version)]
         if isinstance(related, dict):
             # Related docs get the same send-anchored tagging: fresh only if unchanged since.
             reports += [(uri_to_path(uri), sub, None) for uri, sub in related.items()]

@@ -30,6 +30,7 @@ _IDLE_TTL_S = 30 * 60
 
 _callback_tls = threading.local()
 
+# Every prompt below raises VaultPromptUnavailable when no one answered it (see the class).
 UnlockPrompt = Callable[[str, str], str]  # (backend_name, display_name) -> master password ("" = cancelled)
 # (origin, site label) -> {"identifier": str, "password": str} or None when the user declines. The
 # surface owns the masked fields; the tool stores the answer in the local vault and fills at once.
@@ -58,6 +59,12 @@ def get_code_prompt_callback() -> Optional[CodePrompt]:
     return getattr(_callback_tls, "code", None)
 
 
+class VaultPromptUnavailable(Exception):
+    """Any vault prompt (unlock, save login, one-time code) raises this when nobody answered it: no
+    client attached, a client without the card (an error response), a timeout. An answered decline stays
+    ``""`` / ``None``, so the tool never blames the user for a prompt they never saw or never answered."""
+
+
 def set_save_login_prompt_callback(cb: Optional[SaveLoginPrompt]) -> None:
     """Register the surface's "save this login" prompt (identifier + masked password), per thread."""
     _callback_tls.save_login = cb
@@ -83,7 +90,7 @@ def set_current_session_id(session_id: Optional[str]) -> None:
 
 
 def get_current_session_id() -> Optional[str]:
-    """The session bound on this thread (``tools.thread_context`` carries it to tool workers)."""
+    """The session bound on this thread (``tools.context`` carries it to tool workers)."""
     return getattr(_current_session_tls, "sid", None)
 
 
@@ -245,9 +252,11 @@ def is_unlocked(backend: str) -> bool:
     return _tokens.live(_key(backend), False) is not None
 
 
-def can_prompt_here() -> bool:
-    """False in contexts where no human can answer (cron, webhook, api_server, -q)."""
-    from tools.approval_context import _no_user_can_answer
+def can_prompt_here(prompt: Optional[Callable] = None) -> bool:
+    """False in contexts where no human can answer (cron, webhook, api_server, -q). ``prompt`` is the
+    callback the caller is about to use (default: the unlock prompt): a chat surface installs only the
+    one-time-code prompt, and keying off the unlock prompt would report that nobody can answer."""
+    from approval.context import _no_user_can_answer
     if _no_user_can_answer():
         return False
-    return get_unlock_prompt_callback() is not None
+    return (prompt if prompt is not None else get_unlock_prompt_callback()) is not None

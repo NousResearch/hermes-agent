@@ -55,3 +55,32 @@ def test_missing_paths_skipped(tmp_path, img):
     out = _build_image_ref_message("hi", [str(gone), str(img)])
     assert str(gone) not in out
     assert str(img) in out
+
+
+def test_desktop_route_turn_images_sends_native_parts_for_opus(tmp_path):
+    """HADESK-6: Desktop/TUI attached images on Opus must attach natively rather than falling
+    back to _build_image_ref_message / vision_analyze, even with a cold models.dev cache."""
+    import base64
+    from types import SimpleNamespace
+    import tui_gateway.server as tui_server
+
+    _route_turn_images = tui_server._route_turn_images  # type: ignore[attr-defined]
+
+    png = tmp_path / "paste.png"
+    png.write_bytes(base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNgYGBgAAAABQABpfZFQAAAAABJRU5ErkJggg=="
+    ))
+    for provider, model in (
+        ("anthropic", "claude-opus-4-8"),
+        ("anthropic", "claude-opus-4-8-fast"),
+        ("claude-oauth", "claude-opus-4-8"),
+        ("bedrock", "us.anthropic.claude-opus-4-6-v1"),
+        ("vertex", "claude-opus-4-8@default"),
+    ):
+        agent = SimpleNamespace(provider=provider, model=model, requested_provider="", api_mode="anthropic_messages")
+        with patch("agent.models_dev.fetch_models_dev", return_value={}), \
+             patch("hermes_cli.config.load_config", return_value={}):
+            routed = _route_turn_images(agent, "what does this say", [str(png)])
+        assert isinstance(routed, list), f"{provider}/{model} fell back to text: {routed!r}"
+        assert any(isinstance(p, dict) and p.get("type") == "image_url" for p in routed)
+        assert not any("vision_analyze" in str(p.get("text", "")) for p in routed if isinstance(p, dict))

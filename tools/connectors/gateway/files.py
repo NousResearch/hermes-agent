@@ -207,7 +207,9 @@ def _readable_file(raw: str, task_id: Optional[str]) -> str:
     from gateway.session_context import get_session_env
 
     candidate = _backend_path(raw, task_id)
-    allowed = validate_media_delivery_path(candidate, session_key=get_session_env("HERMES_SESSION_KEY", ""))
+    allowed = validate_media_delivery_path(
+        candidate, session_key=get_session_env("HERMES_SESSION_KEY", ""), terminal_task_id=task_id,
+    )
     if allowed:
         return allowed
     if not Path(candidate).is_file():
@@ -222,7 +224,7 @@ def _readable_file(raw: str, task_id: Optional[str]) -> str:
 def _backend_path(raw: str, task_id: Optional[str]) -> str:
     """``raw`` as an absolute path in the terminal backend's namespace, resolved the way the file
     tools resolve it. Backends whose files live on another machine are refused, as ``MEDIA:`` is."""
-    from tools.file_tools_paths import _resolve_path_for_task, _terminal_env_type_for_task
+    from terminal_backends.workspace_paths import _resolve_path_for_task, _terminal_env_type_for_task
 
     task = task_id or "default"
     backend = _terminal_env_type_for_task(task)

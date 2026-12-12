@@ -15,7 +15,9 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional
 
 from hermes_cli.plugins_capability_ctx import PluginCapabilityCtxMixin
 from hermes_cli.plugins_dispatch import DEFAULT_SYSTEM_PROMPT_SECTION_MAX_CHARS
+from hermes_cli.plugins_idle_tasks import PluginIdleTaskCtxMixin
 from hermes_cli.plugins_ledger import PluginRegistration
+from hermes_cli.plugins_load_guard import _ignore_after_abandoned_load, ignore_registrars_after_abandoned_load
 from hermes_cli.plugins_loader import _serialized_replacement
 from hermes_cli.plugins_manifest import PluginManifest
 from hermes_cli.plugins_registrars import register_scoped_provider, scoped_provider_registrar
@@ -33,7 +35,7 @@ def _facade():
     return facade
 
 
-class PluginContext(PluginCapabilityCtxMixin):
+class PluginContext(PluginCapabilityCtxMixin, PluginIdleTaskCtxMixin):
     """Facade given to plugins so they can register tools and hooks."""
 
     def __init__(self, manifest: PluginManifest, manager: PluginManager):
@@ -56,10 +58,15 @@ class PluginContext(PluginCapabilityCtxMixin):
 
     def has_plugin(self, plugin_id: str) -> bool:
         """Return True when another plugin is loaded and enabled (runtime probe for advisory
-        ``requires_plugins``, #64165). Matches on registry key or manifest name."""
+        ``requires_plugins``, #64165). Matches on registry key or manifest name.
+
+        Iterates a snapshot: ``register()`` bodies run on worker threads
+        (``run_with_load_deadline``) that insert into ``_plugins`` concurrently,
+        and a bare ``.items()`` walk raises ``RuntimeError: dictionary changed
+        size during iteration`` under that contention."""
         return any(
             loaded.enabled and (key == plugin_id or loaded.manifest.name == plugin_id)
-            for key, loaded in self._manager._plugins.items()
+            for key, loaded in list(self._manager._plugins.items())
         )
 
     def _segments(self, key: str) -> tuple[str, ...]:
@@ -220,6 +227,31 @@ class PluginContext(PluginCapabilityCtxMixin):
         from cron.execution_identity import current_cron_execution
         return current_cron_execution()
 
+    def cron_delivery_platforms(self, job_id: Optional[str] = None) -> Optional[tuple[str, ...]]:
+        """The platforms cron delivers a job's output to, lower-cased, in order
+        (``cron.plugin_api.delivery_platforms``). With ``job_id=None``, answers for the firing cron
+        run using that run's own settings (or ``None`` outside one); with ``job_id``, previews the
+        saved job in this plugin's profile. Reads normal delivery (``deliver``), not
+        ``failure_deliver``. Under ``plugins.isolation: host`` this runs in the gateway, in the
+        calling hook's context."""
+        from cron.plugin_api import delivery_platforms
+        return delivery_platforms(job_id)
+
+    def cron_agent_scheduling_allowed(self) -> bool:
+        """Whether this plugin's profile lets cron runs schedule jobs (``cron.allow_agent_scheduling``,
+        ``cron.plugin_api.agent_scheduling_allowed``); ``False`` when unset or unreadable. It reads the
+        profile that owns this plugin's manager, never the calling thread's ambient home, so a named
+        profile's plugin answers from its own config in both isolation modes (under
+        ``plugins.isolation: host`` this runs in the gateway). ``False`` when that profile's home can no
+        longer be found."""
+        from cron.plugin_api import agent_scheduling_allowed
+        from hermes_cli.plugins_loader import PluginHomeMoved
+        try:
+            home = getattr(self._manager, "owner_home", None)
+        except PluginHomeMoved:  # no profile name leads to this manager's home any more
+            return False
+        return agent_scheduling_allowed(home=home)
+
     def on_unload(self, callback: Callable[[], None]) -> PluginRegistration:
         """Register a cleanup callback for unload: runs in reverse acquisition order interleaved
         with registration teardown; exceptions are logged, never propagated."""
@@ -271,8 +303,14 @@ class PluginContext(PluginCapabilityCtxMixin):
         self, name: str, toolset: str, schema: dict, handler: Callable,
         check_fn: Callable | None = None, requires_env: list | None = None, is_async: bool = False,
         description: str = "", emoji: str = "", override: bool = False,
+        default_platforms: tuple[str, ...] | list[str] = (),
     ) -> Optional[PluginRegistration]:
-        """Register a tool in the global registry and track it as plugin-provided. ``override=True``
+        """Register a tool in the global registry and track it as plugin-provided. ``default_platforms``
+        names the platforms the tool's toolset is on for until the user saves a choice in ``hermes tools``
+        (empty: every platform, which keeps the whole toolset on everywhere — a toolset is scoped only when
+        every tool in it names platforms, to their union); a tool that only works on one platform should not
+        ride along elsewhere.
+        ``override=True``
         replaces a same-named built-in (without it a name claimed by another toolset is rejected) and
         needs operator opt-in via ``plugins.entries.<plugin_id>.allow_tool_override: true`` — otherwise
         any enabled plugin could silently replace a privileged built-in like ``write_file`` (#23194)."""
@@ -292,7 +330,7 @@ class PluginContext(PluginCapabilityCtxMixin):
         registry.register(
             name=name, toolset=toolset, schema=schema, handler=handler, check_fn=check_fn,
             requires_env=requires_env, is_async=is_async, description=description, emoji=emoji,
-            override=override, scope=scope,
+            override=override, scope=scope, default_platforms=default_platforms,
         )
         registered = registry.snapshot_registration(name, scope=scope)
         handle = None
@@ -310,7 +348,7 @@ class PluginContext(PluginCapabilityCtxMixin):
         self, server: str, tool: str, arguments: Optional[dict[str, Any]] = None,
         timeout: float = 30,
     ) -> dict[str, Any]:
-        """Call ``tool`` on MCP ``server`` synchronously through :mod:`tools.mcp_tool`'s native client
+        """Call ``tool`` on MCP ``server`` synchronously through :mod:`tools.mcp.client`'s native client
         (same trust gates, breaker, reconnect — never a parallel connection). Servers not in
         ``plugins.entries.<plugin_id>.mcp_allowlist`` raise ``PermissionError`` (default-deny). ``timeout``
         clamps to 1–600s; results over ~64KB are truncated with a marker.
@@ -331,7 +369,7 @@ class PluginContext(PluginCapabilityCtxMixin):
         except (TypeError, ValueError):
             timeout = 30.0
         timeout = max(1.0, min(timeout, 600.0))
-        from tools.mcp_tool_handlers import _make_tool_handler
+        from tools.mcp.handlers import _make_tool_handler
         raw = _make_tool_handler(server, tool, timeout)(dict(arguments or {}))
         _facade().logger.debug("Plugin %s called MCP %s/%s (timeout=%ss, %d chars returned)",
                                self.manifest.name, server, tool, timeout, len(raw or ""))
@@ -381,7 +419,7 @@ class PluginContext(PluginCapabilityCtxMixin):
             return True
         try:
             from hermes_cli.config import load_config
-            with _facade()._plugin_home_scope(self._manager.home_path):
+            with _facade()._plugin_home_scope(self._manager.owner_home):
                 cfg = load_config() or {}
         except Exception:
             return False  # fail closed: better to break the override than silently grant it
@@ -411,6 +449,55 @@ class PluginContext(PluginCapabilityCtxMixin):
         from hermes_cli.plugin_session import context_surface
         return context_surface(self._manager)
 
+    def turn_client(self) -> dict | None:
+        """The client that submitted the running turn, or ``None`` (``plugin_session.turn_client``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import turn_client
+        return turn_client()
+
+    def turn_origin(self) -> str | None:
+        """The Hermes producer of the running turn (``plugin_session.turn_origin``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import turn_origin
+        return turn_origin()
+
+    def webhook_delivery_platforms(self) -> Optional[tuple[str, ...]]:
+        """The targets the running webhook turn delivers to, ``()`` for a log-only route, ``None``
+        for any other turn (``plugin_session.webhook_delivery_platforms``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import webhook_delivery_platforms
+        return webhook_delivery_platforms()
+
+    def session_viewers(self) -> list[dict]:
+        """The clients attached to the calling session (``plugin_session.session_viewers``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import session_viewers
+        return session_viewers()
+
+    def active_clients(self) -> list[dict]:
+        """Every live client connection on this gateway process (``plugin_session.active_clients``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import active_clients
+        return active_clients()
+
+    def session_source(self) -> str:
+        """The label the calling local session was created with, or ``""`` (``plugin_session.session_source``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import session_source
+        return session_source()
+
+    def in_delegated_child(self, *, include_subprocesses: bool = False) -> bool:
+        """Whether the calling code runs for a ``delegate_task`` child (``plugin_session.in_delegated_child``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import in_delegated_child
+        return in_delegated_child(include_subprocesses=include_subprocesses)
+
+    def fork_origin(self) -> str:
+        """The detached fork's label, ``""`` for a regular agent (``plugin_session.fork_origin``).
+        Under ``plugins.isolation: host`` this runs in the gateway, in the calling hook's context."""
+        from hermes_cli.plugin_session import fork_origin
+        return fork_origin()
+
     def post_message(self, text: str) -> Any:
         """Post *text* into the session bound to this call; the handle's ``edit(text)`` updates it in
         place. Never raises (``ok=False`` + ``error`` with no conversation): ``plugin_messages.py``."""
@@ -432,7 +519,7 @@ class PluginContext(PluginCapabilityCtxMixin):
         """Return whether this plugin may trigger gateway session turns (read from the plugin's
         own profile config, never the calling thread's ambient home)."""
         try:
-            with _facade()._plugin_home_scope(self._manager.home_path):
+            with _facade()._plugin_home_scope(self._manager.owner_home):
                 cfg = _facade().load_config_readonly() or {}
         except Exception:
             return False
@@ -455,18 +542,21 @@ class PluginContext(PluginCapabilityCtxMixin):
     @_serialized_replacement
     def register_command(
         self, name: str, handler: Callable, description: str = "", args_hint: str = "",
-        argument_mode: str | None = None,
+        argument_mode: str | None = None, busy_policy: str | None = None,
     ) -> Optional[PluginRegistration]:
         """Register an in-session slash command (``/name``); handler ``fn(raw_args: str) -> str | None``
         (sync or async), plus the session-context keywords it declares (``plugin_command_dispatch``). ``args_hint`` (e.g. ``"<file>"``) lets adapters like Discord surface an argument
-        field; without it the command registers parameterless there but still accepts trailing text."""
+        field; without it the command registers parameterless there but still accepts trailing text.
+        ``busy_policy="dispatch"`` runs the command while the session's turn is running (the classic
+        CLI and messaging otherwise hold it until the turn ends), as built-in ``/btw`` does; the
+        handler must then return promptly and leave the running turn alone."""
         clean = name.lower().strip().lstrip("/").replace(" ", "-")
         if not clean:
             _facade().logger.warning("Plugin '%s' tried to register a command with an empty name.", self.manifest.name)
             return
         with _facade().suppress(Exception):  # reject if it conflicts with a built-in command
-            from hermes_cli.commands import resolve_command
-            if resolve_command(clean) is not None:
+            from hermes_cli.commands import resolve_command, retired_command
+            if resolve_command(clean) is not None or retired_command(clean) is not None:
                 _facade().logger.warning("Plugin '%s' tried to register command '/%s' which conflicts "
                                          "with a built-in command. Skipping.", self.manifest.name, clean)
                 return
@@ -476,11 +566,12 @@ class PluginContext(PluginCapabilityCtxMixin):
             "plugin": self.manifest.name, "plugin_key": self.plugin_id, "args_hint": hint,
             "argument_mode": argument_mode if argument_mode in {"options", "text", "mixed"}
             else ("text" if hint else None),
+            "busy_policy": "dispatch" if busy_policy == "dispatch" else None,
         }
         return self._register_entry("command", clean, self._manager._plugin_commands, entry,
                                     "Plugin %s registered command: /%s", clean)
 
-    def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> str:
+    def dispatch_tool(self, tool_name: str, args: dict, **kwargs) -> Any:
         """Dispatch a tool call through the registry with the parent agent (when available)
         resolved automatically; returns the handler's JSON string. ``kwargs`` forward to dispatch."""
         from tools.registry import registry
@@ -637,11 +728,10 @@ class PluginContext(PluginCapabilityCtxMixin):
     def register_platform_handler(self, platform: str, factory: Callable) -> None:
         """Register ``factory(native, adapter)``, invoked at ``connect()`` before/as the core handlers
         register (``adapter`` read-only). ``native``: telegram PTB ``Application``, discord
-        ``commands.Bot``, slack ``AsyncApp``, matrix client, teams ``App``, dingtalk
-        ``DingTalkStreamClient``, line aiohttp ``web.Application``, others ``None``. Keep SDK imports
-        inside the factory; exceptions are logged and the platform still connects. Scope handlers in
-        first-match dispatch tables so core flows keep working. Raises ``ValueError`` when not callable
-        or platform is empty."""
+        ``commands.Bot``, slack ``AsyncApp``, matrix client, teams ``App``, line aiohttp
+        ``web.Application``, others ``None``. Keep SDK imports inside the factory; exceptions are
+        logged and the platform still connects. Scope handlers in first-match dispatch tables so core
+        flows keep working. Raises ``ValueError`` when not callable or platform is empty."""
         if not callable(factory):
             raise self._refuse("a platform handler factory with a non-callable factory")
         key = (platform or "").strip().lower()
@@ -666,10 +756,10 @@ class PluginContext(PluginCapabilityCtxMixin):
         """Register an auxiliary LLM task with its own ``auxiliary.<key>`` config block (picker entry,
         ``AUXILIARY_<KEY>_*`` env bridge, defaults merged into loaded configs). ``defaults`` may
         override provider/model/base_url/api_key/timeout/extra_body (unknown keys kept verbatim).
-        ``inherit_from`` names a built-in or already-registered auxiliary task whose effective
-        configuration becomes the base for this one; it is resolved at read time, so the task tracks
-        the base's current config instead of snapshotting it (precedence: inherited base, then
-        ``defaults``, then user config in ``auxiliary.<key>``). An unknown or self-referential
+        ``inherit_from`` names a picker task, ``background_review``, ``curator`` or a registered task;
+        its effective config becomes this one's base at read time (precedence: inherited base, then
+        ``defaults``, then user config in ``auxiliary.<key>``). A core base's route carries over only
+        with ``plugins.entries.<id>.llm.allow_task_override``. An unknown or self-referential
         ``inherit_from`` logs a warning and registers the task without inheritance.
         Raises ``ValueError`` for an empty/invalid key, a built-in key, or another plugin's key."""
         from hermes_cli.plugins_aux_tasks import build_auxiliary_task_entry
@@ -694,6 +784,16 @@ class PluginContext(PluginCapabilityCtxMixin):
             return 0
         _facade().logger.debug("Plugin %s registered %d redaction pattern(s)", self.manifest.name, count)
         return count
+
+    def redact_text(self, text: str, *, force: bool = False) -> str:
+        """Return *text* with credentials replaced by Hermes's non-reusable sentinel (``«redacted:sk-…»``,
+        no key characters), credential assignments masked, and URL credentials (userinfo and
+        credential-named query params) removed, since a stored or uploaded link would otherwise still
+        work. Honours ``security.redact_secrets`` unless ``force``; use ``force=True`` for text that
+        leaves the machine."""
+        from agent.redact import redact_sensitive_text
+        return redact_sensitive_text(text, force=force, file_read=True, secret_file=True,
+                                     redact_url_credentials=True)
 
     def register_locale(
         self, lang: str, source: str | Path | Mapping[str, Any], *, endonym: Optional[str] = None,
@@ -825,7 +925,7 @@ class PluginContext(PluginCapabilityCtxMixin):
         _facade().logger.debug("Plugin %s subscribed to event: %s", self.manifest.name, event)
 
     from hermes_cli.plugins_content import register_automation_blueprint, register_skill
-    from hermes_cli.plugin_rpc import emit_to_session, register_rpc
+    from hermes_cli.plugin_rpc import emit_to_session, register_rpc, request_client
 
     # -- scoped provider registrars ----------------------------------------------------------------
     # One method per row of plugins_registrars.py's table, which also holds each method's docstring.
@@ -875,27 +975,6 @@ class PluginContext(PluginCapabilityCtxMixin):
         return register_scoped_provider(self, "register_delegation_provider", provider)
 
 
-def _ignore_after_abandoned_load(method):
-    """Turn a registrar into a no-op once the context's load timed out: the abandoned worker thread may
-    still be executing register(), and a late registration would land in registries that the failure
-    path already swept (#108139)."""
-    @_facade().wraps(method)
-    def wrapped(self, *args, **kwargs):
-        if getattr(self, "_load_abandoned", False):
-            _facade().logger.warning(
-                "Plugin '%s' called %s() after its load timed out; ignored", self.manifest.name,
-                method.__name__,
-            )
-            return None
-        return method(self, *args, **kwargs)
-
-    return wrapped
-
-
-# Every mutating entry point plugins reach through ``ctx`` during register(); applied by name so the
-# guard cannot drift from the surface as registrars are added.
-for _name, _method in list(vars(PluginContext).items()):
-    if callable(_method) and (_name.startswith("register_") or _name in {"subscribe", "on_unload"}):
-        setattr(PluginContext, _name, _ignore_after_abandoned_load(_method))
-del _name, _method
+# Every mutating entry point plugins reach through ``ctx`` during register(), mixins included.
+ignore_registrars_after_abandoned_load(PluginContext)
 

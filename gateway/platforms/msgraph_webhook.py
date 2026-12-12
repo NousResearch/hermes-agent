@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import hmac
 import ipaddress
 import json
 import logging
 import re
 from collections import deque
 from hashlib import sha1
+from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, Optional
 
 try:
@@ -21,6 +21,7 @@ except ImportError:
     web = None  # type: ignore[assignment]
 
 from gateway.config import Platform, PlatformConfig
+from gateway.platforms._shared import secrets_match
 from gateway.platforms.base import (
     BasePlatformAdapter, SendResult, is_network_accessible,
 )
@@ -119,6 +120,13 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
         self._allowed_source_networks = _parse_allowed_source_cidrs(extra.get("allowed_source_cidrs"))
         self._runner = None
         self._notification_scheduler: Optional[NotificationScheduler] = None
+        # The owning profile's home, taken at connect (in that profile's scope). While no pipeline is bound,
+        # a notification is checked against its CURRENT plugin selection: a profile that enables the Teams
+        # meeting pipeline expects its notifications there, never as agent turns, even while the plugin is
+        # not bound (install pending, failed load, refused by ``plugins.isolation: host``).
+        self._profile_home: Optional[Path] = None
+        self._pipeline_selected = False  # the last selection read cleanly; a broken edit keeps it
+        self._unbound_pipeline_warned = False
         self._seen_receipts: set[str] = set()
         self._seen_receipt_order: deque[str] = deque()
         self._accepted_count = self._duplicate_count = 0
@@ -140,6 +148,9 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
                          "Configure the Microsoft Graph source CIDRs or bind to loopback (127.0.0.1/::1) behind a "
                          "tunnel or reverse proxy.", self._host)
             return False
+        from hermes_constants import get_hermes_home
+        self._profile_home = Path(get_hermes_home())
+        self._pipeline_expected()
         app = web.Application(client_max_size=self._max_body_bytes)
         app.router.add_get(self._health_path, self._handle_health)
         app.router.add_get(self._webhook_path, self._handle_validation)
@@ -162,7 +173,8 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
 
     async def send(self, chat_id: str, content: str, reply_to: Optional[str] = None,
                    metadata: Optional[dict[str, Any]] = None) -> SendResult:
-        logger.info("[msgraph_webhook] Response for %s: %s", chat_id, content[:200])
+        logger.info("[msgraph_webhook] Response for %s (%d chars)", chat_id, len(content))
+        logger.debug("[msgraph_webhook] Response text for %s: %s", chat_id, content)
         return SendResult(success=True)
 
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
@@ -277,12 +289,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
     def _verify_client_state(self, notification: dict[str, Any]) -> bool:
         """Timing-safe compare of the Graph-supplied clientState against the configured shared secret
         (``openssl rand -hex 32`` in the setup guide)."""
-        expected = self._client_state
-        provided = _string_or_none(notification.get("clientState"))
-        if expected is None or provided is None:
-            return False
-        # Compare as bytes: compare_digest raises TypeError on non-ASCII str (clientState is request-controlled).
-        return hmac.compare_digest(provided.encode(), expected.encode())
+        return secrets_match(_string_or_none(notification.get("clientState")), self._client_state)
 
     def _remember_receipt(self, receipt_key: str) -> None:
         self._seen_receipts.add(receipt_key)
@@ -291,7 +298,7 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             self._seen_receipts.discard(self._seen_receipt_order.popleft())
 
     def _build_message_event(self, notification: dict[str, Any], receipt_key: Optional[str]) -> MessageEvent:
-        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8')).hexdigest()}"
+        message_id = receipt_key or f"sha1:{sha1(json.dumps(notification, sort_keys=True).encode('utf-8'), usedforsecurity=False).hexdigest()}"
         source = self.build_source(
             chat_id=f"msgraph:{notification.get('subscriptionId', 'unknown')}", chat_name="msgraph/webhook",
             chat_type="webhook", user_id="msgraph", user_name="Microsoft Graph")
@@ -316,7 +323,23 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
             if asyncio.iscoroutine(result):
                 await result
             return  # Plugin-owned pipeline; never also start a gateway inference.
+        if self._pipeline_expected():
+            if not self._unbound_pipeline_warned:
+                self._unbound_pipeline_warned = True
+                logger.warning("[msgraph_webhook] The Teams meeting pipeline is enabled for this profile but is not "
+                               "loaded, so Graph notifications are acknowledged and not processed (never sent to "
+                               "the agent). `hermes plugins list` shows why; under plugins.isolation: host it "
+                               "needs plugins.isolation: in_process.")
+            return
         await self._admit_notification(event)
+
+    def _pipeline_expected(self) -> bool:
+        from hermes_cli.left_core_migration import teams_pipeline_selected
+        if self._profile_home is not None:
+            selected = teams_pipeline_selected(self._profile_home)
+            if selected is not None:
+                self._pipeline_selected = selected
+        return self._pipeline_selected
 
     @property
     def token(self):
@@ -329,14 +352,16 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
         # continues to reject internal events and arbitrary metadata.
         from datetime import datetime, timezone
         from gateway.platforms.webhook_ingress import producer_scope
+        from gateway.session_authority import admission_row
         from gateway.session_ingress_context import capture_provenance
-        from hermes_state_runtime import admit_session_input, RuntimeStoreError
+        from gateway.session_persistence import authority_persistence
+        from persistence.core.errors import AuthorityRefusal
 
         async with producer_scope(self, event) as authority:
             authority._require_admission_open()
             provenance = capture_provenance(authority.runner, event)
             if provenance is None:
-                raise RuntimeStoreError('permission_denied')
+                raise AuthorityRefusal('permission_denied')
             # The routing reservation writes too: off the owner loop like the admission below.
             ref = authority._publish_route(event.source, *await asyncio.to_thread(authority._reserve_route, event.source))
             route = authority.sessions[ref.session_id].route
@@ -346,14 +371,19 @@ class MSGraphWebhookAdapter(BasePlatformAdapter):
                 'timestamp': datetime.fromtimestamp(0, UTC).isoformat(),
                 'event': {'message_id': event.message_id},
                 'automation': {'identity': event.message_id, 'owner': ref.session_id}}
+            store = authority_persistence(authority)
+
+            def admit():
+                row, _created = store.admissions.admit(
+                    epoch=authority.epoch, principal_id='msgraph:' + route, session_id=ref.session_id,
+                    request_id=event.message_id, payload={'text': event.text, 'native_text_v1': envelope},
+                    gate=authority.gate_refusal())
+                return admission_row(row)
             # Off the owner loop and in admission order (``tracked_write``), committed before the
             # 202: a held SQLite writer must not freeze every session while Graph waits.
             from functools import partial
             from gateway.session_runtime_workers import tracked_write
-            return await tracked_write(authority, partial(
-                admit_session_input, authority.db, epoch=authority.epoch,
-                principal_id='msgraph:' + route, session_id=ref.session_id, request_id=event.message_id,
-                payload={'text': event.text, 'native_text_v1': envelope},
-                _authorize_write=authority._admission_gate()),
+            return await tracked_write(authority, admit,
                 then=partial(authority._admitted, ref, event), ordered=True,
-                after=partial(authority._schedule_admitted, ref))
+                after=partial(authority._schedule_admitted, ref),
+                refused=partial(authority._wake_full_fifo, ref))

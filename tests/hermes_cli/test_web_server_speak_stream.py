@@ -51,7 +51,7 @@ class _FakeStreamer:
 
 
 def _patch_provider(monkeypatch, streamer, cap=4000):
-    monkeypatch.setattr("tools.tts_streaming.resolve_streaming_provider", lambda cfg: streamer)
+    monkeypatch.setattr("speech.synthesis.streaming.resolve_streaming_provider", lambda cfg: streamer)
     monkeypatch.setattr("tools.tts_tool._load_tts_config", dict)
     monkeypatch.setattr("tools.tts_tool._get_provider", lambda cfg: "fake")
     monkeypatch.setattr("tools.tts_tool._resolve_max_text_length", lambda provider, cfg: cap)
@@ -190,7 +190,7 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
         assert "s16le" in args and "pipe:1" in args
         return subprocess.CompletedProcess(args, 0, stdout=pcm_for[path], stderr=b"")
 
-    monkeypatch.setattr("tools.tts_streaming.resolve_streaming_provider", lambda cfg: None)
+    monkeypatch.setattr("speech.synthesis.streaming.resolve_streaming_provider", lambda cfg: None)
     monkeypatch.setattr(
         "tools.tts_tool._load_tts_config",
         lambda: {"provider": "edge", "streaming": {"min_len": 6}},
@@ -198,7 +198,7 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
     monkeypatch.setattr("tools.tts_tool._get_provider", lambda cfg: "edge")
     monkeypatch.setattr("tools.tts_tool._resolve_max_text_length", lambda provider, cfg: 4000)
     monkeypatch.setattr("tools.tts_tool.text_to_speech_tool", fake_tts)
-    monkeypatch.setattr("tools.tts_tool_delivery._ffmpeg_run", fake_ffmpeg)
+    monkeypatch.setattr("speech.synthesis.delivery._ffmpeg_run", fake_ffmpeg)
     monkeypatch.setattr("shutil.which", lambda name: "/usr/bin/ffmpeg" if name == "ffmpeg" else None)
 
     with stream_client.websocket_connect(_url()) as conn:
@@ -223,3 +223,20 @@ def test_edge_speak_stream_speaks_each_sentence_instead_of_whole_text_fallback(
     assert reply not in calls
 
 
+class _RejectingStreamer(_FakeStreamer):
+    def stream(self, text):
+        raise RuntimeError("ElevenLabs HTTP 401: invalid_api_key")
+        yield b""  # pragma: no cover - makes this a generator
+
+
+def test_failed_synthesis_fallback_says_why(stream_client, monkeypatch):
+    """A rejected key ends the stream with ``fallback`` AND the reason, so Desktop can tell the
+    user why replies are unspoken instead of going silent."""
+    _patch_provider(monkeypatch, _RejectingStreamer([]))
+
+    with stream_client.websocket_connect(_url()) as conn:
+        conn.send_text(json.dumps({"text": "Hello there, this is a reply.", "done": True}))
+        frame = conn.receive_json()
+
+    assert frame["type"] == "fallback"
+    assert "invalid_api_key" in frame["error"] and "401" in frame["error"]

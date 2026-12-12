@@ -14,7 +14,12 @@ Sync fallbacks preserved:
 """
 import json
 import threading
+import time
 from unittest.mock import patch
+
+import pytest
+
+from tests.waiting import wait_until
 
 from tools.cronjob_tools import (
     _try_dispatch_background_run,
@@ -35,11 +40,32 @@ def _job(job_id):
     return {"id": job_id, "name": f"bg run {job_id}", "prompt": "hi",
             "schedule": {"kind": "cron", "expr": "0 9 * * *"}}
 
+def _take_completion(delegation_id):
+    """Wait for, and consume, *delegation_id*'s completion event.
+
+    The queue is process-wide: an event a test leaves behind is read by the next
+    file's ``completion_queue.empty()`` checks in a pooled worker. Other tests'
+    events are put back.
+    """
+    from terminal_backends.process_registry import process_registry
+
+    def _ours():
+        try:
+            evt = process_registry.completion_queue.get_nowait()
+        except Exception:
+            return None
+        if evt.get("delegation_id") == delegation_id:
+            return evt
+        process_registry.completion_queue.put(evt)
+        return None
+
+    return wait_until(_ours, timeout=10, what=f"completion event for {delegation_id}")
+
 def _bound_session_key(key="agent:main:telegram:dm:123"):
     """Context manager binding the approval session key contextvar."""
     import contextlib
 
-    from tools.approval_context import _approval_session_key
+    from approval.context import _approval_session_key
 
     @contextlib.contextmanager
     def _cm():
@@ -68,24 +94,26 @@ class TestBackgroundDispatch:
                  patch("tools.cronjob_tools.get_job",
                        return_value={"last_status": "ok", "last_error": None}):
                 res = _try_dispatch_background_run(_job('job-bg-01'))
-
-        try:
-            # Returned BEFORE the job finished — that's the whole point.
-            assert res is not None
-            assert res["claimed"] is True
-            assert res["dispatched"] is True
-            assert res["delegation_id"]
-            # The job actually starts on the daemon executor.
-            assert run_started.wait(timeout=5.0), "job never started in background"
-        finally:
-            run_release.set()
+                # Everything below stays inside the patches: the daemon worker imports
+                # run_one_job / get_job when it starts, possibly after this returns.
+                try:
+                    # Returned BEFORE the job finished — that's the whole point.
+                    assert res is not None
+                    assert res["claimed"] is True
+                    assert res["dispatched"] is True
+                    assert res["delegation_id"]
+                    # The job actually starts on the daemon executor.
+                    assert run_started.wait(timeout=5.0), "job never started in background"
+                finally:
+                    run_release.set()
+                _take_completion(res["delegation_id"])
 
     def test_completion_event_reaches_shared_queue(self):
         """The finished run pushes a type='async_delegation' event carrying
         the job outcome onto process_registry.completion_queue."""
         import time
 
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         # The runner executes on a daemon thread — the patches must stay
         # active until the completion event lands, so poll INSIDE the blocks.
@@ -94,7 +122,9 @@ class TestBackgroundDispatch:
                  patch("cron.scheduler.run_one_job", return_value=True), \
                  patch("tools.cronjob_tools.get_job",
                        return_value={"last_status": "ok", "last_error": None,
-                                     "next_run_at": "2026-08-07T09:00:00"}):
+                                     "next_run_at": "2026-08-07T09:00:00"}), \
+                 patch("tools.cronjob_tools._latest_job_output_excerpt",
+                       return_value="LOCAL JOB PAYLOAD"):
                 res = _try_dispatch_background_run(_job('job-bg-02'))
                 assert res["dispatched"] is True
 
@@ -115,11 +145,74 @@ class TestBackgroundDispatch:
         assert found["session_key"] == "agent:main:telegram:dm:777"
         assert found["status"] == "completed"
         assert "bg run" in (found.get("summary") or "")
+        assert "LOCAL JOB PAYLOAD" in found["summary"]
+
+    @pytest.mark.parametrize("delivery_error, reached_none, echoed", [
+        (None, None, False), ("chat not found", True, True),
+        ("telegram:-100999:7 failed; 1 attachment dropped", None, False)])
+    def test_external_delivery_echoes_job_output_only_when_no_target_got_it(
+            self, delivery_error, reached_none, echoed):
+        """A delivery that failed everywhere reached nobody, so its output stays in the completion
+        the agent relays; a delivered or partly delivered one is not copied into the invoking
+        session (it already reached a chat)."""
+        from tools.cronjob_tools import _manual_run_completion
+
+        refreshed = {"last_status": "ok", "last_delivery_error": delivery_error,
+                     "last_delivery_reached_none": reached_none}
+        with patch("tools.cronjob_tools.get_job", return_value=refreshed), \
+             patch("tools.cronjob_tools._latest_job_output_excerpt", return_value="THE REPORT"):
+            out = _manual_run_completion(
+                {"success": True}, "j1", "nightly", "telegram:-100999", time.time())
+        assert ("THE REPORT" in out["summary"]) is echoed
+
+    def test_external_delivery_completion_does_not_echo_job_output(self):
+        """A manual run's completion returns to the invoking session, which may
+        be unrelated to the job's explicit destination. Once the scheduler has
+        delivered externally, the completion must report status without copying
+        the payload into that other session.
+        """
+        from terminal_backends.process_registry import process_registry
+
+        job = {
+            **_job("job-bg-explicit-target"),
+            "deliver": "telegram:170829464:539316",
+        }
+        with _bound_session_key("agent:main:telegram:dm:170829464:581299"):
+            with patch(
+                "tools.cronjob_tools.claim_job_for_fire",
+                return_value={**job, "fire_claim": {"by": "bg-owner"}},
+            ), patch(
+                "cron.scheduler.run_one_job", return_value=True
+            ), patch(
+                "tools.cronjob_tools.get_job",
+                return_value={"last_status": "ok", "last_error": None},
+            ), patch(
+                "tools.cronjob_tools._latest_job_output_excerpt",
+                return_value="PAYLOAD FOR THREAD 539316",
+            ):
+                res = _try_dispatch_background_run(job)
+                assert res["dispatched"] is True
+
+                def _ours():
+                    try:
+                        evt = process_registry.completion_queue.get_nowait()
+                    except Exception:
+                        return None
+                    if evt.get("delegation_id") == res["delegation_id"]:
+                        return evt
+                    process_registry.completion_queue.put(evt)
+                    return None
+
+                found = wait_until(_ours, timeout=10, what="the manual-run completion event")
+
+        assert found["session_key"].endswith(":581299")
+        assert "Delivery target: telegram:170829464:539316" in found["summary"]
+        assert "PAYLOAD FOR THREAD 539316" not in found["summary"]
 
     def test_failed_run_reports_error_status_in_event(self):
         import time
 
-        from tools.process_registry import process_registry
+        from terminal_backends.process_registry import process_registry
 
         with _bound_session_key("agent:main:telegram:dm:778"):
             with patch("tools.cronjob_tools.claim_job_for_fire", side_effect=lambda jid, **kw: {**_job(jid), "fire_claim": {"by": "bg-owner"}}), \
@@ -153,7 +246,7 @@ class TestBackgroundDispatch:
             with patch("tools.cronjob_tools.claim_job_for_fire", return_value=False), \
                  patch("tools.cronjob_tools.get_job",
                        return_value={**_JOB, "enabled": False}), \
-                 patch("tools.async_delegation.dispatch_async_delegation") as m_disp:
+                 patch("agent.subagents.background.dispatch_async_delegation") as m_disp:
                 res = _try_dispatch_background_run(_job('job-bg-04'))
         assert res["claimed"] is False
         assert "paused/disabled" in res["error"]
@@ -177,7 +270,7 @@ class TestSyncFallbacks:
         """A rejected dispatch must not strand the already-taken claim."""
         with _bound_session_key():
             with patch("tools.cronjob_tools.claim_job_for_fire", side_effect=lambda jid, **kw: {**_job(jid), "fire_claim": {"by": "bg-owner"}}), \
-                 patch("tools.async_delegation.dispatch_async_delegation",
+                 patch("agent.subagents.background.dispatch_async_delegation",
                        return_value={"status": "rejected", "error": "capacity"}), \
                  patch("cron.scheduler.run_one_job", return_value=True) as m_run, \
                  patch("tools.cronjob_tools.get_job",
@@ -260,7 +353,7 @@ class TestInFlightDedupe:
         try:
             with _bound_session_key():
                 with patch("tools.cronjob_tools.claim_job_for_fire") as m_claim, \
-                     patch("tools.async_delegation.dispatch_async_delegation") as m_disp:
+                     patch("agent.subagents.background.dispatch_async_delegation") as m_disp:
                     res = _try_dispatch_background_run(_job('job-bg-10'))
             assert res["claimed"] is False
             assert "already running" in res["error"]
@@ -280,6 +373,8 @@ class TestCronjobRunToolIntegration:
                        return_value={"id": "job-bg-12", "name": "bg run",
                                      "last_status": "ok", "last_error": None}):
                 out = json.loads(cronjob(action="run", job_id="job-bg-12"))
+                # The background run must finish under these patches, not the real scheduler's.
+                _take_completion(out["job"]["delegation_id"])
 
         assert out["success"] is True
         assert out["job"]["executed"] is True

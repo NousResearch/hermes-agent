@@ -35,9 +35,10 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote as _urlquote
 
+from agent.context_references import inert_references
 from agent.i18n import t
 from gateway.platforms._shared import (
-    get_scoped_secret as _get_scoped_secret, seed_extra_from_env as _seed_extra_from_env, send_error
+    get_scoped_secret as _get_scoped_secret, secrets_match, seed_extra_from_env as _seed_extra_from_env, send_error
 )
 from gateway.platforms.base import (
     gateway_trust_env, BasePlatformAdapter, SendResult, describe_proxy_error, env_proxy_for_redaction,
@@ -144,8 +145,7 @@ def verify_line_signature(body: bytes, signature: str, channel_secret: str) -> b
         expected = base64.b64encode(digest).decode("utf-8")
     except Exception:
         return False
-    # Bytes: compare_digest raises TypeError on non-ASCII str, and the header is raw.
-    return hmac.compare_digest(expected.encode(), signature.encode())
+    return secrets_match(signature, expected)
 
 
 class State(enum.Enum):
@@ -560,10 +560,10 @@ class LineAdapter(BasePlatformAdapter):
             if local_path:
                 media_urls, media_types = [local_path], [media_type]
             text = f"[{msg_type}]"
-        elif msg_type == "sticker":
-            text = f"[sticker: {', '.join(msg['keywords'])}]" if msg.get("keywords") else "[sticker]"
+        elif msg_type == "sticker":  # sticker keywords and a place's title/address are not the sender's words
+            text = inert_references(f"[sticker: {', '.join(msg['keywords'])}]") if msg.get("keywords") else "[sticker]"
         elif msg_type == "location":
-            text = f"[location: {msg.get('title', '')} {msg.get('address', '')}]".strip()
+            text = inert_references(f"[location: {msg.get('title', '')} {msg.get('address', '')}]".strip())
         else:
             text = f"[unsupported message type: {msg_type}]"
         if chat_type == "dm" and self._client:  # best-effort typing indicator (DM only)

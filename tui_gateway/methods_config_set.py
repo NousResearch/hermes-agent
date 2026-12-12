@@ -8,6 +8,7 @@ import os
 
 from hermes_cli.config_backend import ConfigWriteError
 from hermes_constants import INDICATOR_STYLES
+from speech.voice.live_engines import VOICE_CHAT_MODES
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -163,7 +164,7 @@ def _cfgset_guarded(fn):
     def setter(rid, params, key, value, session):
         try:
             return fn(rid, params, key, value, session)
-        except ConfigWriteError:
+        except (ConfigWriteError, SessionNotOwned):
             raise
         except Exception as e:
             return _err(rid, 5001, str(e))
@@ -312,7 +313,7 @@ def _set_verbose(rid, params, key, value, session):
 
 
 def _set_focus(rid, params, key, value, session):
-    # /focus: enabling stashes the configured tool_progress mode and pins it "off"; disabling restores.
+    # /verbose focus: enabling stashes the configured tool_progress mode and pins it "off"; disabling restores.
     from hermes_cli.focus_view import FOCUS_TOOL_PROGRESS_MODE, normalize_tool_progress_mode, resolve_focus_arg
     d_f = _display_cfg()
     cur_focus = bool(d_f.get("focus_view", False))
@@ -350,21 +351,21 @@ def _set_yolo(rid, params, key, value, session):
     scope = _word(params.get("scope") or "session")
     raw = _word(value)
     if scope == "global":
-        from tools.approval_context import _normalize_approval_mode
+        from approval.context import _normalize_approval_mode
         appr = _load_cfg().get("approvals")
         appr = appr if isinstance(appr, dict) else {}
         enable = _BOOL_WORDS.get(raw, _normalize_approval_mode(appr.get("mode", "manual")) != "off")
         _write_config_key("approvals.mode", "off" if enable else "manual")  # binary: no "smart" restore
         _emit_all_session_info()  # reflect the flip in every live indicator
     elif session:
-        from tools.approval_yolo import toggle_session_yolo
+        from approval.yolo import toggle_session_yolo
         # Row id prefers the agent's session_id: after compression the key can still name the ended parent (#20001).
         row_id = getattr(session.get("agent"), "session_id", None) or session["session_key"]
 
         def persist(on):
-            with _session_db(session) as db:
-                if db is not None:
-                    db.set_session_yolo(row_id, on)
+            with _session_db(session) as db, _persistence_for(db) as persistence:
+                if persistence is not None:
+                    persistence.sessions.set_yolo(row_id, on)
         enable = toggle_session_yolo(session["session_key"], _BOOL_WORDS.get(raw), persist=persist)
         _emit_session_info(params.get("session_id", ""), session)
     else:
@@ -438,7 +439,8 @@ def _word_setters() -> dict:
         "indicator": (_raw_word, INDICATOR_STYLES, "unknown indicator: {raw!r}; pick one of " + "|".join(INDICATOR_STYLES),
                       lambda w: _write_config_key("display.tui_status_indicator", w)),
         # Which engine the desktop voice button mounts; applies to the NEXT conversation.
-        "voice.voice_chat_mode": (_word, {"chained", "gpt-live"}, "unknown voice chat mode: {value}; pick chained|gpt-live",
+        "voice.voice_chat_mode": (_word, set(VOICE_CHAT_MODES),
+                                  "unknown voice chat mode: {value}; pick " + "|".join(VOICE_CHAT_MODES),
                                   lambda w: _write_config_key("voice.voice_chat_mode", w))}
 
 

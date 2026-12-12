@@ -8,13 +8,30 @@ export interface PendingVoiceResponse {
   text: string
 }
 
+/**
+ * The reply a speech session is bound to, as it reads now; null once it is gone (consumed).
+ * The post-turn hydrate re-keys a live row (`assistant-stream-*`) under its durable id, and a
+ * quick answer is often re-keyed before its speech fed a word (the acknowledgement still
+ * playing). A reply that continues the text already fed is the same reply: matching on the id
+ * alone read the re-key as "reply vanished" and closed the speech before it said anything.
+ */
+export function boundVoiceResponse(
+  pendingResponse: () => PendingVoiceResponse | null,
+  responseId: string,
+  fedText: string
+): PendingVoiceResponse | null {
+  const response = pendingResponse()
+
+  return response && (response.id === responseId || response.text.startsWith(fedText)) ? response : null
+}
+
 /** Push any new reply text into the live session; finish when complete. */
 export function feedVoiceConversationSpeech(
   speechSession: RefObject<SpeechStreamSession | null>,
   activeResponseId: RefObject<string | null>,
   responseId: string,
   pendingResponse: () => PendingVoiceResponse | null,
-  spokenSourceLength: RefObject<number>,
+  spokenSource: RefObject<string>,
   busy: RefObject<boolean>
 ) {
   const session = speechSession.current
@@ -23,12 +40,13 @@ export function feedVoiceConversationSpeech(
     return
   }
 
-  const response = pendingResponse()
+  const response = boundVoiceResponse(pendingResponse, responseId, spokenSource.current)
 
-  if (response && response.id === responseId) {
-    if (response.text.length > spokenSourceLength.current) {
-      session.append(response.text.slice(spokenSourceLength.current))
-      spokenSourceLength.current = response.text.length
+  if (response) {
+    // A long reply is cut where speech stops (lib/voice-reply-length.ts); text already fed stays fed.
+    if (response.text.length > spokenSource.current.length) {
+      session.append(response.text.slice(spokenSource.current.length))
+      spokenSource.current = response.text
     }
 
     if (!response.pending) {

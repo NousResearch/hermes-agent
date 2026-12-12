@@ -4,11 +4,16 @@ A surface is a fact about ONE turn, never about the session: the same session al
 between the app window, the HUD and a spoken delegation. It is committed with the admission
 row and reaches the model as a note on the user message (api_content sidecar), so the
 persisted user row stays the words the user typed and the frozen system prefix is untouched.
+
+``client`` is the label the submitting connection announced (``client.capabilities``), stamped by
+the owner, never sent on ``prompt.submit``. It is attribution only: no note, route or permission
+reads it, so a client-only commit reaches the model exactly as no surface does.
 """
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from hermes_state_runtime import RuntimeStoreError
+from gateway.session_client import client_problem, normalized_client
+from persistence.core.errors import AuthorityRefusal
 
 SURFACES = frozenset({'hud', 'voice-live'})
 _VOICE_CONTEXT_LIMIT = 6000
@@ -22,35 +27,41 @@ def submit_surface_fields(params):
 
 
 def admit_surface(params):
-    """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` -> committed ``surface_v1``
-    (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode turn: it runs on ``auxiliary.voice_chat``."""
+    """Wire ``surface`` / ``voice_context`` / ``interrupted`` / ``voice_turn`` and the owner-stamped
+    ``client`` -> committed ``surface_v1`` (``{}`` when absent). ``voice_turn`` marks a spoken voice-mode
+    turn: it runs on ``auxiliary.voice_chat``."""
     surface, context, interrupted, voice_turn = (params.get(key) for key in _SUBMIT_FIELDS)
+    client = params.get('client')
     if surface is not None and surface not in SURFACES:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     # The spoken transcript only makes sense for a live-voice delegation; anywhere else it is
     # a client smuggling model input past the persisted row.
     if context is not None and (surface != 'voice-live' or not isinstance(context, str)):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     if any(flag is not None and type(flag) is not bool for flag in (interrupted, voice_turn)):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
+    if client is not None and client_problem(client) is not None:
+        raise AuthorityRefusal('invalid_params')
     committed = {}
     if surface:
         committed['surface'] = surface
     if context:
-        committed['voice_context'] = context[:_VOICE_CONTEXT_LIMIT]
+        committed['voice_context'] = context[-_VOICE_CONTEXT_LIMIT:]  # keep the newest tail
     if interrupted:
         committed['interrupted'] = True
     if voice_turn:
         committed['voice_turn'] = True
+    if client is not None:
+        committed['client'] = normalized_client(client)
     return {'surface_v1': committed} if committed else {}
 
 
 def restore_surface(committed):
     """A committed ``surface_v1`` arriving across a process boundary (managed worker), re-checked by
     the admission validator: only an object admission itself could have committed is accepted."""
-    if (not isinstance(committed, dict) or not committed or set(committed) - set(_SUBMIT_FIELDS)
+    if (not isinstance(committed, dict) or not committed or set(committed) - {*_SUBMIT_FIELDS, 'client'}
             or admit_surface(committed).get('surface_v1', {}) != committed):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     return committed
 
 
@@ -60,7 +71,7 @@ def _hud_note(committed, valid_tool_names):
 
 
 def _voice_live_note(committed, valid_tool_names):
-    from tools.voice_live import voice_live_turn_note
+    from speech.voice.live_policy import voice_live_turn_note
     return voice_live_turn_note(committed.get('voice_context') or '')
 
 
@@ -72,7 +83,7 @@ def surface_note(committed, valid_tool_names=None):
     first, then the HUD read-the-window-below prior or the spoken-delegation contract."""
     notes = []
     if committed.get('interrupted'):
-        from tools.tts_streaming import SPEECH_INTERRUPTED_NOTE
+        from speech.synthesis.streaming import SPEECH_INTERRUPTED_NOTE
         notes.append(SPEECH_INTERRUPTED_NOTE)
     render = _SURFACE_NOTES.get(committed.get('surface'))
     if render is not None:
@@ -94,6 +105,12 @@ def surface_voice_turn():
     return bool((_surface_turn.get() or {}).get('voice_turn'))
 
 
+def surface_turn_client():
+    """A copy of the client label the executing admission was stamped with, or ``None``."""
+    client = (_surface_turn.get() or {}).get('client')
+    return dict(client) if client is not None else None
+
+
 def surface_turn_note(agent):
     """The executing admission's surface note, gated on the tools this agent actually has."""
     committed = _surface_turn.get()
@@ -102,11 +119,16 @@ def surface_turn_note(agent):
     return surface_note(committed, getattr(agent, 'valid_tool_names', None))
 
 
-def arm_surface_turn(agent, notes=(), voice_turn=False):
+def arm_surface_turn(agent, notes=(), voice_turn=False, spoken_reply=False):
     """Project the executing admission's surface onto the agent's one-turn inputs, the same way in
-    process and in a managed worker: the ``auxiliary.voice_chat`` marker and the must-deliver notes
+    process and in a managed worker: the ``auxiliary.voice_chat`` marker, the spoken-reply marker
+    (agent/voice_turn_route.py::voice_turn_note) and the must-deliver notes
     that ride the current user message (never the system prompt). Assigned unconditionally so a
     reused agent never replays a stale note or route."""
     agent._voice_turn_pending = bool(voice_turn) or surface_voice_turn()
+    # A live-voice delegation keeps the session's model but takes the voice reasoning.
+    agent._voice_reasoning_only_pending = (_surface_turn.get() or {}).get('surface') == 'voice-live'
+    # A client voice conversation (Desktop / TUI / CLI) speaks every reply it marks as a voice turn.
+    agent._spoken_reply_pending = bool(spoken_reply) or surface_voice_turn()
     agent._gateway_turn_context_notes = '\n\n'.join(
         note for note in (*notes, surface_turn_note(agent)) if note)

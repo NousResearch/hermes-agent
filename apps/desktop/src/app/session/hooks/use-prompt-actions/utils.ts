@@ -7,6 +7,7 @@ import { isReadFileErrorResult } from '@/lib/desktop-fs'
 import { type CommandsCatalogLike, filterDesktopCommandsCatalog } from '@/lib/desktop-slash-commands'
 import type { ErrorSurface } from '@/lib/error-surface'
 import { isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
+import { shellCopy } from '@/lib/shell-copy'
 import type { ComposerAttachment } from '@/store/composer'
 
 import { registerRecoveredRuntime, singleFlightSessionResume, takeRecoveredRuntime } from './single-flight-resume'
@@ -300,16 +301,18 @@ export function isSessionBusyError(error: unknown): boolean {
 
 /** A busy refusal because another writer holds the compression lock (`field: 'compression'`). */
 export function isCompressionBusyError(error: unknown): boolean {
-  const data = error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
+  const data =
+    error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
 
   return data?.reason === 'session_busy' && data.field === 'compression'
 }
 
 /** prompt.submit refused because this principal's submission id on this session is ALREADY admitted
- *  with another payload (hermes_state_runtime.ADMITTED_REQUEST_CONFLICT): the send was delivered.
+ *  with another payload (persistence.authority.vocabulary.ADMITTED_REQUEST_CONFLICT): the send was delivered.
  *  Every other `admission_conflict` (route, binding, lineage) names no such field and stays an error. */
 export function isAdmittedSubmissionConflict(error: unknown): boolean {
-  const data = error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
+  const data =
+    error instanceof JsonRpcGatewayError ? (error.data as { field?: unknown; reason?: unknown } | undefined) : null
 
   return data?.reason === 'admission_conflict' && data.field === 'request_id'
 }
@@ -535,6 +538,24 @@ export async function readImageForRemoteAttach(
   return contentBase64 ? { contentBase64, filename: imageFilenameFromPath(filePath) } : null
 }
 
+// A path-only local file.attach the gateway could not read (macOS TCC denies a
+// launchd gateway ~/Downloads and ~/Desktop): retry once with Electron-read bytes.
+export function isLocalFilePathReadFallbackError(err: unknown): boolean {
+  if (!(err instanceof JsonRpcGatewayError)) {
+    return false
+  }
+
+  const data = err.data as { field?: unknown; reason?: unknown } | undefined
+
+  if (data?.reason === 'permission_denied' && data.field === 'path') {
+    return true
+  }
+
+  // Older gateways (<= v1.0.0) mapped source-file EPERM/PermissionError in
+  // gateway/session_ancillary.py::attach_file to storage_unavailable (#149139).
+  return data?.reason === 'storage_unavailable' || err.message === 'storage_unavailable'
+}
+
 // Read a non-image file as a data URL for upload via file.attach. Returns null
 // when the desktop bridge can't read the file (e.g. it was moved/deleted).
 // Prefer the attach-specific IPC (256 MiB) so remote uploads are not stuck on
@@ -559,7 +580,7 @@ export async function readFileDataUrlForAttach(filePath: string): Promise<string
 // with a raw "file is too large (N bytes; limit M bytes)" string when over
 // cap. In remote mode every attachment's bytes go through that read, so a big
 // file surfaces that internal message verbatim in the failure toast. Translate
-// it into a friendly "too large to upload to the remote gateway" line, parsing
+// it into a friendly "too large to upload to the remote machine" line, parsing
 // the limit out of the message so it tracks the real cap. Non-cap errors pass
 // through unchanged.
 export function friendlyRemoteAttachError(err: unknown, label: string): Error {
@@ -572,7 +593,12 @@ export function friendlyRemoteAttachError(err: unknown, label: string): Error {
   const limitBytes = Number(message.match(/limit (\d+) bytes/)?.[1])
   const cap = Number.isFinite(limitBytes) && limitBytes > 0 ? ` (max ${Math.floor(limitBytes / (1024 * 1024))} MB)` : ''
 
-  return new Error(`${label} is too large to upload to the remote gateway${cap}.`)
+  return new Error(
+    shellCopy({
+      classic: `${label} is too large to upload to the remote gateway${cap}.`,
+      redesign: `${label} is too large to upload to the remote machine${cap}.`
+    })
+  )
 }
 
 export function renderCommandsCatalog(catalog: CommandsCatalogLike, copy: Translations['desktop']): string {
@@ -753,6 +779,27 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
   return message.role === 'user' && !message.hidden
 }
 
+/** A failed turn closes with an assistant error card, or — when the backend had
+ *  no usable error surface — with the Hermes failed-turn notice hydrated as a
+ *  system message. The notice IS the failure marker, never a success reply. */
+function closesFailedTurn(next: ChatMessage | undefined): boolean {
+  return (
+    (next?.role === 'assistant' && Boolean(next.error)) ||
+    (next?.role === 'system' && Boolean(next.failedTurnRetry))
+  )
+}
+
+/**
+ * A user turn the gateway stored that then failed: the prompt has its row id (from the
+ * submit receipt, or the stored row on a refresh) and an error closed the turn. It IS
+ * in backend history, so it keeps its ordinal, and a retry rewinds it and admits the
+ * prompt anew instead of appending a second copy below the failure (#111868 made
+ * every admitted prompt durable before its turn runs).
+ */
+export function isAdmittedFailedTurn(messages: readonly ChatMessage[], index: number): boolean {
+  return messages[index]?.rowId !== undefined && closesFailedTurn(messages[index + 1])
+}
+
 /**
  * A user turn whose submit failed: the optimistic bubble stayed in the
  * transcript (followed by an assistant error), but the turn never reached the
@@ -761,9 +808,24 @@ export function isVisibleUserMessage(message: ChatMessage): boolean {
  * gateway's index and the rewind mis-aims / gets refused (#41275, #86573).
  */
 export function isFailedUserTurn(messages: readonly ChatMessage[], index: number): boolean {
-  const next = messages[index + 1]
+  return closesFailedTurn(messages[index + 1]) && !isAdmittedFailedTurn(messages, index)
+}
 
-  return next?.role === 'assistant' && Boolean(next.error)
+/**
+ * Whether a failed-turn notice may offer its inline resend. Only the latest
+ * failed turn in a writable chat qualifies: a newer user prompt means the
+ * failure is history, a read-only surface (watch window, historical page,
+ * stored transcript) cannot admit a turn, and a running/deduping retry must not
+ * admit a second copy. Callers still gate the actual submit on the same rules.
+ */
+export function failedTurnRetryAllowed(input: {
+  hasPayload: boolean
+  newerUserTurn: boolean
+  readOnly: boolean
+  running: boolean
+  retrying: boolean
+}): boolean {
+  return input.hasPayload && !input.newerUserTurn && !input.readOnly && !input.running && !input.retrying
 }
 
 /**
@@ -817,6 +879,10 @@ export interface SubmitTextOptions {
    *  body — model-facing scaffolding the UI must never render — so the slash
    *  dispatcher passes the invocation (`/work fix the leak`) here. */
   displayText?: string
+  /** Context for the agent only (a composer middleware's, e.g. Bot Mode's resolved @mentions),
+   *  appended to the text the agent receives (a `/skill` send's expanded body included) as the
+   *  gateway's model-facing `api_text`; the transcript shows and stores the text without it. */
+  agentNote?: string
   /** `hidden` types the persisted user row (display_kind) so no bubble
    *  renders anywhere — the off-screen path for widget intents. The agent
    *  still receives the text as a normal user turn. */
@@ -846,4 +912,43 @@ export interface SubmitTextOptions {
   /** Stable stored session id for optimistic/cache updates and stale-runtime
    *  recovery. Distinct from the runtime session id minted by the gateway. */
   storedSessionId?: string | null
+}
+
+/** The model-facing `api_text` (`cli_turn_v1`) of a send carrying agent-only context: the text
+ *  the agent would receive, then the note. The persisted row keeps the text without it. */
+export function agentOnlyTextParam(
+  text: string,
+  options: Pick<SubmitTextOptions, 'agentNote'> | undefined
+): { api_text?: string } {
+  return options?.agentNote ? { api_text: text + options.agentNote } : {}
+}
+
+/** A backend older than `api_text` (v0.23.0) refusing it as an unknown key before any handler ran. */
+function isApiTextRefusal(error: unknown): boolean {
+  return (
+    error instanceof JsonRpcGatewayError &&
+    error.code === 4000 &&
+    error.message.startsWith('invalid params for prompt.submit: api_text:')
+  )
+}
+
+/**
+ * Send `prompt.submit` *params*; a backend that predates `api_text` gets the send once more with the
+ * agent-only note inlined into `text`, which the chat then shows and stores, as it did before the field.
+ */
+export async function submitWithAgentNoteFallback<T>(
+  params: Record<string, unknown>,
+  send: (params: Record<string, unknown>) => Promise<T>
+): Promise<T> {
+  try {
+    return await send(params)
+  } catch (error) {
+    if (typeof params.api_text !== 'string' || !isApiTextRefusal(error)) {
+      throw error
+    }
+
+    const { api_text: inlined, ...rest } = params
+
+    return send({ ...rest, text: inlined })
+  }
 }

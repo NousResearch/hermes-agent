@@ -13,11 +13,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import random
 import socket
+import sqlite3
 import time
 import urllib.parse
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Iterable, Optional
+from typing import Any, Callable, Iterable, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -82,11 +85,107 @@ def should_arm(*, enabled: bool, relay_only_or_absent: bool, wake_url: Optional[
 def is_idle(*, active_work_count: int, seconds_since_last_inbound: float,
             idle_timeout_seconds: float, has_live_background_work: bool) -> bool:
     """Pure idle predicate: no active work, no inbound within the window, no live background work.
-    ``active_work_count`` is the BROAD aggregate (agent turns + cron + API runs) — passing only
+    ``active_work_count`` includes agent turns, session runtime work, cron and API runs. Passing only
     ``len(_running_agents)`` reopens the mid-cron-job suspend hole. Callers that cannot read a
     work source must fail AWAKE (pass a positive sentinel), never fail to 0."""
     return (active_work_count <= 0 and not has_live_background_work
             and seconds_since_last_inbound >= idle_timeout_seconds)
+
+
+def _delegation_owner_may_be_live(pid, started) -> bool:
+    from gateway.status import _pid_exists, get_process_start_time, start_time_fingerprints_match
+
+    # Legacy records may lack an identity. Uncertainty must not authorize suspend.
+    if not pid:
+        return True
+    if not _pid_exists(int(pid)):
+        return False
+    current = get_process_start_time(int(pid))
+    return started is None or current is None or start_time_fingerprints_match(started, current)
+
+
+def profile_has_durable_work(home: Path, *, now: float) -> bool:
+    """Whether a profile's existing turn leases or delegation records show live work.
+
+    The dashboard can run a turn in a process other than the gateway, and that turn outlives its
+    client's heartbeat. Read-only: never creates a store or reclaims another process's work."""
+    from hermes_cli.sqlite_safe_read import connect_tracked
+    from process_identity import holder_process_is_dead
+    from sqlite_support import read_only_db_uri
+
+    path = home / "state.db"
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    with closing(connect_tracked(read_only_db_uri(path), uri=True, timeout=0.05, tracking_path=path,
+                                 connect_fn=sqlite3.connect)) as conn:
+        tables = {row[0] for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name IN ('session_turn_leases', 'async_delegations')")}
+        if "session_turn_leases" in tables:
+            holders = conn.execute("SELECT holder FROM session_turn_leases WHERE expires_at > ?", (now,))
+            if any(not holder_process_is_dead(holder) for (holder,) in holders):
+                return True
+        if "async_delegations" in tables:
+            owners = conn.execute(
+                "SELECT owner_pid, owner_started_at FROM async_delegations "
+                "WHERE state IN ('running', 'stalling', 'finalizing')")
+            if any(_delegation_owner_may_be_live(pid, started) for pid, started in owners):
+                return True
+    return False
+
+
+def has_durable_work() -> bool:
+    from hermes_cli.profiles import profiles_to_serve
+    from hermes_constants import get_process_hermes_home
+
+    # Suspension freezes every process, including work in a standalone or parked profile's
+    # dashboard. Enumerate this install, ignoring any request's scope.
+    homes = {home for _name, home in profiles_to_serve(True, include_standalone=True, include_parked=True)}
+    homes.add(get_process_hermes_home())
+    now = time.time()
+    return any(profile_has_durable_work(home, now=now) for home in homes)
+
+
+def gateway_is_idle(runner) -> bool:
+    from gateway.run_runtime import managed_turn_count
+
+    # Drain counters can swallow errors to zero. An unreadable source must keep the gateway awake.
+    def read_or_awake(label: str, read: Callable[[], Any], busy: Any) -> Any:
+        try:
+            return read()
+        except Exception:
+            logger.debug("scale-to-zero: %s unreadable. Staying awake", label, exc_info=True)
+            return busy
+
+    def relay_reply_in_flight() -> bool:
+        adapter = runner._relay_adapter_for_dormancy()
+        # Classic inbound tasks stay live through the reply send. Durable delivery is
+        # covered separately by managed_turn_count below.
+        return any(not task.done() for task in getattr(adapter, "_background_tasks", ()))
+
+    cron_count = read_or_awake("cron work count", runner._running_cron_job_count, 1)
+    api_count = read_or_awake("api work count", lambda: runner._api_server_hook("active_agent_work_count"), 1)
+    # The session authority owns durable turns through settlement and delivery, including the
+    # interval after the agent slot is released and before the relay send starts.
+    runtime_count = read_or_awake("session runtime work count", lambda: managed_turn_count(runner), 1)
+    relay_busy = read_or_awake("relay work", relay_reply_in_flight, True)
+    durable_busy = read_or_awake("cross-process work", has_durable_work, True)
+
+    # A connected dashboard/desktop/TUI client is inbound activity. Its marker ages out normally.
+    last_inbound = runner._last_inbound_at
+    seen = read_or_awake("dashboard heartbeat", dashboard_client_last_seen, time.time())
+    if seen is not None and seen > last_inbound:
+        last_inbound = seen
+    return is_idle(
+        active_work_count=runner._running_agent_count() + runtime_count + cron_count + api_count,
+        seconds_since_last_inbound=time.time() - last_inbound,
+        idle_timeout_seconds=runner._scale_to_zero_idle_timeout_seconds(),
+        has_live_background_work=(
+            relay_busy or durable_busy or runner._scale_to_zero_has_live_background_work()
+        ),
+    )
 
 
 def dashboard_client_heartbeat_path(hermes_home: Optional[os.PathLike | str] = None):
@@ -197,12 +296,72 @@ FLY_FREEZE_GRACE_S = 15.0
 FLY_FREEZE_GRACE_TICK_S = 0.25
 
 
+class _Refused:
+    """What a suspend lever returns when its request was answered with a refusal.
+
+    Falsy, like the ``False`` a lever returns when it got no usable answer, so a caller that only
+    asks "accepted?" need not tell the two apart. Only a refusal makes the watcher wait longer
+    before it asks again (``next_suspend_wait``).
+    """
+
+    __slots__ = ()
+
+    def __bool__(self) -> bool:
+        return False
+
+    def __repr__(self) -> str:
+        return "REFUSED"
+
+
+REFUSED = _Refused()
+SuspendAnswer = bool | _Refused
+
+# "Not now" rather than "no": the same request may be accepted as it stands.
+_BUSY_STATUSES = frozenset({408, 429, 503})
+
+# Seconds before the watcher asks again after an abandoned suspend, and after the 1st, 2nd, 3rd
+# and every later refusal in a row. The cap is the platform reconnect backoff's (gateway.run).
+SUSPEND_RETRY_S = 60.0
+REFUSAL_BACKOFF_S = (60.0, 120.0, 240.0, 300.0)
+_JITTER = 0.1
+
+
+def suspend_answer(status: int) -> SuspendAnswer:
+    """What a suspend endpoint's HTTP status means: True when accepted, ``REFUSED`` when it said
+    no, False when it gave no usable answer (busy, a 5xx, or no status at all)."""
+    if 200 <= status < 300:
+        return True
+    if status < 200 or status >= 500 or status in _BUSY_STATUSES:
+        return False
+    return REFUSED
+
+
+def next_suspend_wait(refusals: int, answer: SuspendAnswer) -> tuple[int, float]:
+    """The refusal streak after a lever's ``answer``, and the seconds to wait before asking again.
+
+    An accepted suspend ends the streak, with nothing to wait for. A refusal extends it and waits
+    1, 2, 4, then 5 minutes, give or take a tenth; the watcher asks again on its first look after
+    that. The jitter runs both ways because the watcher looks on a fixed interval: a wait that
+    could only run long would always land on the look after, and spread nothing. No usable answer
+    keeps the flat wait and the streak as it was: a suspend that was accepted may still end as no
+    reply when the machine stops before the reply is read, and counting those would make a gateway
+    that sleeps fine sleep later and later.
+    """
+    if answer:
+        return 0, 0.0
+    if answer is not REFUSED:
+        return refusals, SUSPEND_RETRY_S
+    refusals += 1
+    wait = REFUSAL_BACKOFF_S[min(refusals, len(REFUSAL_BACKOFF_S)) - 1]
+    return refusals, random.uniform(wait * (1 - _JITTER), wait * (1 + _JITTER))
+
+
 def request_brokered_suspend(
     url: str,
     *,
     timeout: float = BROKERED_SUSPEND_TIMEOUT_S,
     opener: Any = None,
-) -> bool:
+) -> SuspendAnswer:
     """POST the NAS sleep URL so NAS stops this machine on our behalf.
 
     Same contract as ``suspend_self``: never raises, True only on 2xx, fail-awake.
@@ -223,20 +382,20 @@ def request_brokered_suspend(
             exc.code,
             exc.reason,
         )
-        return False
+        return suspend_answer(exc.code)
     except (urllib.error.URLError, OSError, ValueError) as exc:
         logger.warning("scale-to-zero: brokered suspend request failed: %s", exc)
         return False
-    ok = 200 <= status < 300
-    if ok:
+    answer = suspend_answer(status)
+    if answer:
         logger.info("scale-to-zero: machine suspend accepted by NAS (%s)", status)
     else:
         logger.warning("scale-to-zero: brokered suspend returned %s", status)
-    return ok
+    return answer
 
 
 def suspend_self(environ: Optional[dict] = None, *, socket_path: str = FLY_API_SOCKET,
-                 timeout: float = 10.0) -> bool:
+                 timeout: float = 10.0) -> SuspendAnswer:
     """POST /v1/apps/{app}/machines/{id}/suspend on the local flaps socket (the socket is the
     credential). Returns True when flaps accepted (2xx); the kernel then freezes this process
     shortly after, so treat as fire-and-forget. Never raises: a failed suspend leaves the machine
@@ -261,11 +420,11 @@ def suspend_self(environ: Optional[dict] = None, *, socket_path: str = FLY_API_S
         return False
     status_line = response.split(b"\r\n", 1)[0].decode("ascii", "replace")
     parts = status_line.split()
-    ok = len(parts) >= 2 and parts[1].isdigit() and 200 <= int(parts[1]) < 300
-    if ok:
+    answer = suspend_answer(int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0)
+    if answer:
         logger.info("scale-to-zero: machine suspend accepted by flaps (%s)", status_line)
     else:
         body = response.split(b"\r\n\r\n", 1)[-1][:500].decode("utf-8", "replace")
-        logger.warning("scale-to-zero: flaps suspend rejected: %s %s", status_line,
+        logger.warning("scale-to-zero: flaps suspend rejected: %s %s", status_line,  # health: allow HX017 -- flaps API error body
                        json.dumps(body)[:500])
-    return ok
+    return answer

@@ -12,8 +12,28 @@ import { ComboboxInput } from './combobox-input'
 import { CONTROL_TEXT, EMPTY_SELECT_VALUE, FIELD_DESCRIPTIONS, FIELD_LABELS, FREE_INPUT_KEYS } from './constants'
 import { FallbackModelsField } from './fallback-models-field'
 import { fieldCopyForSchemaKey } from './field-copy'
+import { fieldDisplayValue, schemaSelectOptions } from './helpers'
 import { ListRow, ToggleRow } from './primitives'
 import { SearchableSelect } from './searchable-select'
+
+export interface ConfigFieldProps {
+  schemaKey: string
+  schema: ConfigFieldSchema
+  value: unknown
+  enumOptions?: string[]
+  /** A switch the machine running Hermes cannot honour; the caller explains why in the description. */
+  disabled?: boolean
+  /** Options listed but not selectable on that machine (shown dimmed). */
+  disabledOptions?: readonly string[]
+  optionLabels?: Record<string, string>
+  /** Per-option note shown beside the label in the open list only (e.g. a provider's readiness). */
+  optionHints?: Record<string, string>
+  onChange: (value: unknown) => void
+  descriptionExtra?: ReactNode
+  descriptionOverride?: string
+  /** Page-specific title (agent settings name rows as the Figma page draws them). */
+  labelOverride?: string
+}
 
 export function parseListFieldDraft(raw: string): string[] {
   return raw
@@ -33,24 +53,23 @@ export function parseListFieldDraft(raw: string): string[] {
 export function ConfigField({
   schemaKey,
   schema,
-  value,
+  value: storedValue,
   enumOptions,
+  disabled,
+  disabledOptions,
   optionLabels,
+  optionHints,
   onChange,
-  descriptionExtra
-}: {
-  schemaKey: string
-  schema: ConfigFieldSchema
-  value: unknown
-  enumOptions?: string[]
-  optionLabels?: Record<string, string>
-  onChange: (value: unknown) => void
-  descriptionExtra?: ReactNode
-}) {
+  descriptionExtra,
+  descriptionOverride,
+  labelOverride
+}: ConfigFieldProps) {
   const { t } = useI18n()
+  const value = fieldDisplayValue(schemaKey, storedValue)
   const c = t.settings.config
 
   const label =
+    labelOverride ??
     fieldCopyForSchemaKey(t.settings.fieldLabels, schemaKey) ??
     fieldCopyForSchemaKey(FIELD_LABELS, schemaKey) ??
     prettyName(schemaKey.split('.').pop() ?? schemaKey)
@@ -62,6 +81,7 @@ export function ConfigField({
       .replace(/[^\p{L}\p{M}\p{N}]+/gu, '')
 
   const rawDescription = (
+    descriptionOverride ??
     fieldCopyForSchemaKey(t.settings.fieldDescriptions, schemaKey) ??
     fieldCopyForSchemaKey(FIELD_DESCRIPTIONS, schemaKey) ??
     schema.description ??
@@ -118,13 +138,14 @@ export function ConfigField({
         checked={Boolean(value)}
         data-tour={dataTour}
         description={descriptionNode}
+        disabled={disabled}
         label={label}
         onChange={onChange}
       />
     )
   }
 
-  const selectOptions = enumOptions ?? (schema.type === 'select' ? (schema.options ?? []).map(String) : undefined)
+  const selectOptions = enumOptions ?? schemaSelectOptions(schemaKey, schema, value)
 
   // Large closed-world lists (e.g. ~590 IANA timezones) get a searchable
   // Popover + cmdk combobox instead of a closed Select dropdown.  The schema
@@ -163,27 +184,15 @@ export function ConfigField({
 
   if (selectOptions) {
     return row(
-      <Select
-        onValueChange={next => onChange(next === EMPTY_SELECT_VALUE ? '' : next)}
-        value={String(value ?? '') || EMPTY_SELECT_VALUE}
-      >
-        <SelectTrigger className={CONTROL_TEXT}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          {selectOptions.map(option => (
-            <SelectItem key={option || EMPTY_SELECT_VALUE} value={option || EMPTY_SELECT_VALUE}>
-              {option
-                ? (optionLabels?.[option] ?? prettyName(option))
-                : schemaKey === 'display.personality'
-                  ? c.none
-                  : schemaKey === 'memory.provider'
-                    ? c.builtinOnly
-                    : c.noneParen}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
+      <EnumControl
+        disabledOptions={disabledOptions}
+        onChange={onChange}
+        optionHints={optionHints}
+        optionLabels={optionLabels}
+        options={selectOptions}
+        schemaKey={schemaKey}
+        value={value}
+      />
     )
   }
 
@@ -293,5 +302,62 @@ function ListField({
       placeholder={placeholder}
       value={draft}
     />
+  )
+}
+
+/** The value a discovery-driven select uses for its built-in choice, labelled as such rather than by name. */
+const BUILTIN_CHOICE: Record<string, string> = { 'context.engine': 'compressor' }
+
+interface EnumControlProps {
+  schemaKey: string
+  value: unknown
+  options: string[]
+  disabledOptions?: readonly string[]
+  optionLabels?: Record<string, string>
+  optionHints?: Record<string, string>
+  onChange: (value: unknown) => void
+}
+
+function EnumControl({
+  schemaKey,
+  value,
+  options,
+  disabledOptions,
+  optionLabels,
+  optionHints,
+  onChange
+}: EnumControlProps) {
+  const { t } = useI18n()
+  const c = t.settings.config
+  const selected = String(value ?? '') || EMPTY_SELECT_VALUE
+  const change = (next: string) => onChange(next === EMPTY_SELECT_VALUE ? '' : next)
+
+  const emptyLabel = () =>
+    optionLabels?.[''] ??
+    (schemaKey === 'display.personality' ? c.none : schemaKey === 'memory.provider' ? c.builtinOnly : c.noneParen)
+
+  const label = (option: string) =>
+    option
+      ? (optionLabels?.[option] ?? (BUILTIN_CHOICE[schemaKey] === option ? c.builtinEngine : prettyName(option)))
+      : emptyLabel()
+
+  return (
+    <Select onValueChange={change} value={selected}>
+      <SelectTrigger className={CONTROL_TEXT}>
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {options.map(option => (
+          <SelectItem
+            disabled={disabledOptions?.includes(option)}
+            hint={optionHints?.[option]}
+            key={option || EMPTY_SELECT_VALUE}
+            value={option || EMPTY_SELECT_VALUE}
+          >
+            {label(option)}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
   )
 }

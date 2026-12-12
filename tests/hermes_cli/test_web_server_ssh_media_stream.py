@@ -30,6 +30,9 @@ class FakeSshWorkspace:
         data = self.files[path]
         return data[:read_limit] if read_limit else data, len(data), path
 
+    def normalize(self, path):
+        return path
+
     def write_text(self, path, text, max_bytes=None):
         self.writes.append((path, text))
         return path, len(text.encode("utf-8"))
@@ -317,7 +320,7 @@ def test_a_file_url_with_an_encoded_nul_is_an_invalid_path(client, ssh, monkeypa
 
 
 def test_a_down_ssh_host_is_unavailable_to_the_stream(client, ssh, monkeypatch):
-    from tools.environments.base import EnvironmentConnectionError
+    from terminal_backends.environment import EnvironmentConnectionError
 
     class DownHost:
         def __init__(self, **_options):

@@ -10,9 +10,12 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 import time
 from pathlib import Path
 from typing import Any
+
+from hermes_cli.config_backend import ConfigBackendUnavailable
 
 from . import shared_metrics_contract as contract
 from .shared_metrics_contract import _bucket, _norm
@@ -44,7 +47,7 @@ def _sub(config: Any, key: str) -> Any:
 def _safe(reader, default: str) -> str:
     try:
         return reader()
-    except Exception:
+    except (Exception, ConfigBackendUnavailable):  # health: allow BLE001 -- every field is optional (the outage is a SystemExit)
         logger.debug("Shared-metrics install field %s unavailable", getattr(reader, "__name__", reader), exc_info=True)
         return default
 
@@ -59,6 +62,14 @@ def _project_root() -> Path:
     from hermes_cli.config import get_project_root
 
     return get_project_root()
+
+
+def client_os_name() -> str:
+    """``platform.system()``, except Android: Termux's Python reports ``Linux``, so the fleet could
+    not tell phones from Linux servers. CPython's own Android build reports ``Android`` already."""
+    from hermes_platform.host.runtime import is_termux
+
+    return "Android" if is_termux() else platform.system()
 
 
 def detect_client_install_method() -> str:
@@ -140,12 +151,12 @@ def gpu_class() -> str:
     return value if value in contract.GPU_CLASSES else "unknown"
 
 
-def _is_local_endpoint(base_url: Any) -> bool:
+def _is_local_endpoint(base_url: Any, provider: str) -> bool:
     if not isinstance(base_url, str) or not base_url.strip():
         return False
-    from agent.model_metadata import is_local_endpoint
+    from agent.process_transport import is_local_server
 
-    return is_local_endpoint(base_url)
+    return is_local_server(base_url, provider)
 
 
 def _custom_base_url(provider: str) -> Any:
@@ -161,13 +172,13 @@ def _slot_is_local(slot: Any) -> bool:
     provider = _norm(_sub(slot, "provider"))
     if provider in _LOCAL_PROVIDER_ALIASES:
         return True
-    if _is_local_endpoint(_sub(slot, "base_url")):
+    if _is_local_endpoint(_sub(slot, "base_url"), provider):
         return True
     from .shared_metrics_catalog import CUSTOM, _safe as catalog_safe, user_named_model_providers
 
     if provider in catalog_safe(user_named_model_providers) - {CUSTOM}:
         return True
-    return provider not in _INHERITS_MAIN and _is_local_endpoint(_custom_base_url(provider))
+    return provider not in _INHERITS_MAIN and _is_local_endpoint(_custom_base_url(provider), provider)
 
 
 def _aux_slot_routes_itself(slot: dict[str, Any]) -> bool:
@@ -189,6 +200,29 @@ def local_model_provider_used(config: dict[str, Any]) -> str:
     return "yes" if any(_slot_is_local(slot) for slot in slots) else "no"
 
 
+def install_hosting() -> str:
+    """``nous_cloud`` when the hosting platform says so (``HERMES_HOSTING``), else ``self_hosted``.
+    The variable's raw value is never recorded."""
+    import os
+
+    # Set by the hosting platform as container env (like HERMES_ENVIRONMENT_HINT): a fact about the
+    # machine, not a user setting, and config.yaml travels with a profile when it moves hosts.
+    value = _norm(os.environ.get("HERMES_HOSTING"))  # health: allow HX002 -- host-set machine fact, see above
+    return value if value in contract.HOSTINGS else "self_hosted"
+
+
+def _root_release_channel() -> str:
+    from hermes_cli.config_backend import supports_file_tooling
+    from hermes_cli.update_channel import _package_channel, _read_stamp, channel_config_path, read_channel_config
+    from hermes_constants import get_hermes_home
+
+    if not supports_file_tooling() and channel_config_path().parent.resolve() != get_hermes_home().resolve():
+        # Another profile's remote config is a network fetch, here under the session lock; a stamped
+        # bundle's channel comes from its install stamp and needs no config.
+        return release_channel({}) if _package_channel(_read_stamp(_project_root())) else "unknown"
+    return release_channel(read_channel_config())
+
+
 def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:
     """The version-lag, channel and hardware dimensions of the daily snapshot."""
     fields = {
@@ -196,7 +230,7 @@ def install_v4_snapshot_fields(config: dict[str, Any]) -> dict[str, str]:
         "gpu_class": _safe(gpu_class, "unknown"),
         "local_model_provider_used": _safe(lambda: local_model_provider_used(config), "no"),
         "ram_bucket": _safe(ram_bucket, "unknown"),
-        "release_channel": _safe(lambda: release_channel(config), "unknown"),
+        "release_channel": _safe(_root_release_channel, "unknown"),
         "version_age_bucket": _safe(version_age_bucket, "unknown"),
     }
     allowed = contract._INSTALL_V4_SNAPSHOT_DIMENSIONS

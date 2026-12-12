@@ -22,6 +22,14 @@ _ATTACH_BYTES_MAX_BYTES = 25 * 1024 * 1024
 _PDF_ATTACH_MAX_BYTES = 50 * 1024 * 1024
 _PDF_ATTACH_MAX_PAGES = 25
 
+
+class AttachmentReadPermissionError(PermissionError):
+    """Source file exists on the gateway host, but this process cannot read it (e.g. macOS TCC)."""
+
+    def __init__(self, path, exc: PermissionError):
+        super().__init__(exc.errno, exc.strerror, str(path))
+        self.source_path = path
+
 # Leading magic bytes -> file extension, for filename-less uploads.
 _IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF87a", ".gif"),
@@ -275,6 +283,19 @@ def _referenced_in_place(session: dict, path: Path, workspace: Path, *, staged: 
     return not is_staged_upload(Path(profile_home) if profile_home else _hermes_home, path)
 
 
+def _decode_inline_attachment_data_url(data_url: str, *, max_bytes: int | None) -> bytes:
+    """Decode an inline base64 data URL (any media type) under the attachment byte cap."""
+    import binascii as _binascii
+    import re as _re
+    inline_max = _ATTACHMENT_MAX_BYTES if max_bytes is None else min(max_bytes, _ATTACHMENT_MAX_BYTES)
+    try:
+        return _b64_payload(
+            data_url, r"^data:[^;,]*(?:;[^;,=]+=[^;,]+)*;base64,(.*)$", _re.DOTALL | _re.IGNORECASE,
+            max_bytes=inline_max)
+    except (ValueError, _binascii.Error) as exc:
+        raise ValueError("invalid data_url payload") from exc
+
+
 def _stage_session_file_attachment(
     session: dict, *, raw_path: str, data_url: str, name: str, max_bytes: int | None = None,
     staged: bool = False,
@@ -301,57 +322,65 @@ def _stage_session_file_attachment(
                 path_token, _remainder = _split_path_input(raw_path)
                 found = _resolve_attachment_path(path_token)
                 resolved = Path(found).resolve() if found is not None else None
+    source_handle = None
+    payload: bytes | None = None
     if resolved is not None:
-        if _referenced_in_place(session, resolved, workspace, staged=staged):
-            return resolved, False
-        # Without a cap the copy below streams the file, so its size never reaches memory.
-        payload = None if max_bytes is None else _read_attachment_bytes(resolved, max_bytes)
-        filename = resolved.name
-    else:
+        try:
+            # Verify/open the source before returning in-place or allocating in attachments/ so
+            # source EPERM (e.g. macOS TCC on ~/Downloads or ~/Desktop, even when workspace is ~)
+            # stays distinct from destination storage errors and triggers the byte fallback.
+            if _referenced_in_place(session, resolved, workspace, staged=staged):
+                with resolved.open("rb"):
+                    pass
+                return resolved, False
+            if max_bytes is None:
+                source_handle = resolved.open("rb")
+            else:
+                payload = _read_attachment_bytes(resolved, max_bytes)
+            filename = resolved.name
+        except PermissionError as exc:
+            if not data_url:
+                raise AttachmentReadPermissionError(resolved, exc) from exc
+            resolved = None
+    if resolved is None:
         if not data_url:
             raise ValueError("file not found on gateway and no data_url provided")
-        # Any media type (unlike the image-specific decoder); bare base64 also accepted.
-        import binascii as _binascii
-        import re as _re
-        inline_max = _ATTACHMENT_MAX_BYTES if max_bytes is None else min(max_bytes, _ATTACHMENT_MAX_BYTES)
-        try:
-            payload = _b64_payload(
-                data_url, r"^data:[^;,]*(?:;[^;,=]+=[^;,]+)*;base64,(.*)$", _re.DOTALL | _re.IGNORECASE,
-                max_bytes=inline_max)
-        except (ValueError, _binascii.Error) as exc:
-            raise ValueError("invalid data_url payload") from exc
+        payload = _decode_inline_attachment_data_url(data_url, max_bytes=max_bytes)
         filename = _sanitize_attachment_name(name or Path(str(raw_path or "")).name)
-    root = _session_home_dir(session, "attachments")
-    root.mkdir(parents=True, exist_ok=True)
-    filename = _sanitize_attachment_name(filename)
-    target = root / filename
-    stem = Path(filename).stem or "attachment"
-    suffix = Path(filename).suffix
-    counter = 2
-    # O_CREAT|O_EXCL: never follows a planted (dangling) symlink, never races a same-name upload.
-    while True:
-        try:
-            # Windows CREATE_NEW follows a dangling symlink and creates its target outside root;
-            # an existing link of any kind is an occupied name on every platform.
-            if os.path.lexists(target):
-                raise FileExistsError(target)
-            upload = target.open("xb")
-        except FileExistsError:
-            target = root / f"{stem}-{counter}{suffix}"
-            counter += 1
-        else:
-            break
     try:
-        with upload:
-            if payload is None:
-                import shutil as _shutil
-                with resolved.open("rb") as source:
-                    _shutil.copyfileobj(source, upload, 1024 * 1024)
+        root = _session_home_dir(session, "attachments")
+        root.mkdir(parents=True, exist_ok=True)
+        filename = _sanitize_attachment_name(filename)
+        target = root / filename
+        stem = Path(filename).stem or "attachment"
+        suffix = Path(filename).suffix
+        counter = 2
+        # O_CREAT|O_EXCL: never follows a planted (dangling) symlink, never races a same-name upload.
+        while True:
+            try:
+                # Windows CREATE_NEW follows a dangling symlink and creates its target outside root;
+                # an existing link of any kind is an occupied name on every platform.
+                if os.path.lexists(target):
+                    raise FileExistsError(target)
+                upload = target.open("xb")
+            except FileExistsError:
+                target = root / f"{stem}-{counter}{suffix}"
+                counter += 1
             else:
-                upload.write(payload)
-    except Exception:
-        target.unlink(missing_ok=True)
-        raise
+                break
+        try:
+            with upload:
+                if source_handle is not None:
+                    import shutil as _shutil
+                    _shutil.copyfileobj(source_handle, upload, 1024 * 1024)
+                elif payload is not None:
+                    upload.write(payload)
+        except Exception:
+            target.unlink(missing_ok=True)
+            raise
+    finally:
+        if source_handle is not None:
+            source_handle.close()
     return target.resolve(), True
 
 

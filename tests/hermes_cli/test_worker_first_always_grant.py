@@ -10,7 +10,7 @@ put in an ordinary snapshot and then removed stays removed.
 Ordinary path: ``build_policy`` on the raw file, then ``_worker_config``, bound with
 ``_bind_worker_config``. Bypass path: ``_bypass_policy`` then ``_worker_config``, bound
 with ``_bind_safe_worker_policy`` the way the worker bootstrap binds it. Always goes
-through ``tools.approval._persist_choice``.
+through ``approval.gate._persist_choice``.
 """
 import json
 import subprocess
@@ -84,7 +84,7 @@ def _always_in_worker(tmp_path, monkeypatch, live_yaml, bind=True, *, safe_mode=
                 save_config(cfg)
                 print(json.dumps({"ok": True}))
             else:
-                from tools import approval
+                from approval import gate as approval
                 approval._persist_choice("route-1", "always", [os.environ["GRANT_KEY"]])
                 print(json.dumps({"in_memory": approval._is_permanently_approved(os.environ["GRANT_KEY"])}))
             """

@@ -2,13 +2,14 @@ import { useCallback } from 'react'
 
 import { requestComposerFocus, requestComposerInsert, requestComposerInsertRefs } from '@/app/chat/composer/focus'
 import { droppedFileInlineRef } from '@/app/chat/composer/inline-refs'
-import { LARGE_PASTE_TITLE_PREVIEW_CHARS, pasteSizeLabel } from '@/app/chat/composer/large-paste'
+import { LARGE_PASTE_MAX_BYTES, LARGE_PASTE_TITLE_PREVIEW_CHARS, pasteSizeLabel } from '@/app/chat/composer/large-paste'
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
 import { useI18n } from '@/i18n'
 import { attachmentPathNeedsUpload } from '@/lib/attachment-upload-policy'
 import { attachmentId, contextPath, pathLabel } from '@/lib/chat-runtime'
 import { readDesktopFileDataUrlLocalFirst, selectDesktopPaths } from '@/lib/desktop-fs'
 import { downscaleDataUrlForPreview } from '@/lib/image-resize'
+import { isMessagingSource } from '@/lib/session-source'
 import { normalize } from '@/lib/text'
 import {
   addComposerAttachment,
@@ -21,12 +22,17 @@ import {
   updateComposerAttachment
 } from '@/store/composer'
 import { notify, notifyError, readableError } from '@/store/notifications'
+import { $messagingSessions, $selectedStoredSessionId, sessionMatchesStoredId } from '@/store/session'
 
 import type { ImageDetachResponse } from '../../types'
 
 import { type DropFailure, dropWarning } from './drop-warning'
 
 const IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp|tiff?|svg|ico)$/i
+// Formats accepted by POST /api/chat/image-upload (_CHAT_IMAGE_ALLOWED_EXTENSIONS in
+// hermes_cli/web_routers/files.py). Promoting SVG/ICO/TIFF from a mixed file picker would
+// fail on Send instead of attaching them as @file: references.
+const SENDABLE_IMAGE_EXTENSION_PATTERN = /\.(png|jpe?g|gif|webp|bmp)$/i
 
 const BLOB_MIME_EXTENSION: Record<string, string> = {
   'image/bmp': '.bmp',
@@ -47,6 +53,10 @@ function blobExtension(blob: Blob): string {
 
 export function isImagePath(filePath: string): boolean {
   return IMAGE_EXTENSION_PATTERN.test(filePath)
+}
+
+function isSendableImagePath(filePath: string): boolean {
+  return SENDABLE_IMAGE_EXTENSION_PATTERN.test(filePath)
 }
 
 /** A dropped File the composer sends as an image; never a folder, which has no bytes. */
@@ -440,13 +450,16 @@ interface ComposerActionsOptions {
   currentCwd: string
   requestGateway: <T>(method: string, params?: Record<string, unknown>) => Promise<T>
   scope?: ComposerActionsScope
+  /** The stored chat this composer sends to. Left out by the main composer, which sends to the selected chat. */
+  storedSessionId?: null | string
 }
 
 export function useComposerActions({
   activeSessionId,
   currentCwd,
   requestGateway,
-  scope = MAIN_ACTIONS_SCOPE
+  scope = MAIN_ACTIONS_SCOPE,
+  storedSessionId
 }: ComposerActionsOptions) {
   const { t } = useI18n()
   const copy = t.desktop
@@ -461,7 +474,9 @@ export function useComposerActions({
           : undefined
 
       const displayName =
-        attachment.kind === 'file' && attachment.path && attachment.label === pathLabel(attachment.path)
+        (attachment.kind === 'file' || attachment.kind === 'image') &&
+        attachment.path &&
+        attachment.label === pathLabel(attachment.path)
           ? window.hermesDesktop?.getStagedFileDisplayName?.(attachment.path)
           : undefined
 
@@ -509,44 +524,6 @@ export function useComposerActions({
       })
     },
     [attachToMain]
-  )
-
-  const pickContextPaths = useCallback(
-    async (kind: 'file' | 'folder') => {
-      let paths: string[]
-
-      try {
-        paths = await selectDesktopPaths({
-          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
-          defaultPath: currentCwd || undefined,
-          directories: kind === 'folder'
-        })
-      } catch (err) {
-        // As in pickImages: the browser stages a pick before returning its path, and a refused
-        // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
-        notifyError(err, copy.attachFailed)
-
-        return
-      }
-
-      if (!paths?.length) {
-        return
-      }
-
-      for (const path of paths) {
-        const rel = contextPath(path, currentCwd)
-
-        attachToMain({
-          id: attachmentId(kind, rel),
-          kind,
-          label: pathLabel(path),
-          detail: rel,
-          refText: `@${kind}:${formatRefValue(rel)}`,
-          path
-        })
-      }
-    },
-    [attachToMain, copy.attachFailed, currentCwd]
   )
 
   const insertContextPathInlineRef = useCallback(
@@ -691,6 +668,9 @@ export function useComposerActions({
       paths = await selectDesktopPaths({
         title: copy.attachImages,
         defaultPath: currentCwd || undefined,
+        // Multi-select in one dialog (HADESK-593): native uses multiSelections,
+        // the browser file input needs the flag or it clamps to one file.
+        multiple: true,
         filters: [
           {
             name: t.composer.images,
@@ -710,9 +690,10 @@ export function useComposerActions({
       return
     }
 
-    for (const path of paths) {
-      await attachImagePath(path)
-    }
+    // Add every picked image chip synchronously before awaiting previews so
+    // switching chats while thumbnails load cannot leak later picks into the
+    // newly active chat.
+    await Promise.all(paths.map(path => attachImagePath(path)))
   }, [attachImagePath, copy.attachImages, copy.imageAttachFailed, currentCwd, t.composer.images])
 
   const pasteClipboardImage = useCallback(
@@ -752,7 +733,11 @@ export function useComposerActions({
    * Hermes-managed composer-pastes file via the main process, then attached
    * through the same `@file:` pipeline as a manually attached text file.
    * Returns false (paste stays inline) when the desktop bridge is missing
-   * or the write fails.
+   * or the write fails. A paste rejected for its size returns true after the
+   * error toast: inlining it would put that oversized text in the editor.
+   * A messaging-platform chat also keeps the paste inline: the gateway
+   * refuses `file.attach` for a session that is not local, so the chip
+   * could never be sent, while the same text sends as a message.
    */
   const attachPastedText = useCallback(
     async (text: string) => {
@@ -760,6 +745,21 @@ export function useComposerActions({
 
       if (!text || !save) {
         return false
+      }
+
+      // Read at paste time: the list can load after this composer mounts.
+      const storedId = storedSessionId === undefined ? $selectedStoredSessionId.get() : storedSessionId
+      const messagingRow = storedId && $messagingSessions.get().find(row => sessionMatchesStoredId(row, storedId))
+
+      if (messagingRow && isMessagingSource(messagingRow.source)) {
+        if (new TextEncoder().encode(text).length <= LARGE_PASTE_MAX_BYTES) {
+          return false
+        }
+
+        // Over savePastedText's cap: drop it after the toast, as an attachable chat does.
+        notifyError(new Error(`Pasted text is too large (${pasteSizeLabel(text)})`), copy.pasteAttachFailed)
+
+        return true
       }
 
       try {
@@ -783,10 +783,12 @@ export function useComposerActions({
       } catch (err) {
         notifyError(err, copy.pasteAttachFailed)
 
-        return false
+        // IPC rejections lose `code`, so match the main-process cap's message. The browser bridge's
+        // 16 MiB refusal says "larger than" and still falls back to inline insertion, as on main.
+        return /too large/i.test(err instanceof Error ? err.message : String(err))
       }
     },
-    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd]
+    [attachToMain, copy.pasteAttachFailed, copy.pastedContent, currentCwd, storedSessionId]
   )
 
   const attachContextFolderPath = useCallback(
@@ -809,6 +811,55 @@ export function useComposerActions({
       return true
     },
     [attachToMain, currentCwd]
+  )
+
+  const pickContextPaths = useCallback(
+    async (kind: 'file' | 'folder', options?: { attachImages?: boolean }) => {
+      let paths: string[]
+
+      try {
+        paths = await selectDesktopPaths({
+          title: kind === 'file' ? 'Add files as context' : 'Add folders as context',
+          defaultPath: currentCwd || undefined,
+          // Multi-select in one dialog (HADESK-593); the browser input honors
+          // this flag, native maps it to multiSelections.
+          multiple: true,
+          directories: kind === 'folder'
+        })
+      } catch (err) {
+        // As in pickImages: the browser stages a pick before returning its path, and a refused
+        // stage (a file over the upload limit) is reported here, not left as an unhandled rejection.
+        notifyError(err, copy.attachFailed)
+
+        return
+      }
+
+      if (!paths?.length) {
+        return
+      }
+
+      // Add every picked chip synchronously before awaiting image previews so
+      // switching chats while a preview loads cannot leak later picks into the
+      // newly active chat. Only opt-in combined pickers (Portal "Files and
+      // photos") promote sendable image formats; Classic "Files" keeps @file:.
+      const attachImages = options?.attachImages === true
+      const pendingPreviews: Promise<boolean>[] = []
+
+      for (const path of paths) {
+        if (kind === 'folder') {
+          attachContextFolderPath(path)
+        } else if (attachImages && isSendableImagePath(path)) {
+          pendingPreviews.push(attachImagePath(path))
+        } else {
+          attachContextFilePath(path)
+        }
+      }
+
+      if (pendingPreviews.length > 0) {
+        await Promise.all(pendingPreviews)
+      }
+    },
+    [attachContextFilePath, attachContextFolderPath, attachImagePath, copy.attachFailed, currentCwd]
   )
 
   const attachDroppedItems = useCallback(

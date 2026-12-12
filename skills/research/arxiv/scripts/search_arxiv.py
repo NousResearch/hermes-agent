@@ -13,7 +13,11 @@ Usage:
 import sys
 import urllib.request
 import urllib.parse
-import xml.etree.ElementTree as ET
+
+try:  # hardened parser wherever defusedxml is installed (every Hermes environment)
+    from defusedxml.ElementTree import fromstring as _xml_fromstring
+except ImportError:  # a bare Python: stdlib, which never fetches external entities
+    from xml.etree.ElementTree import fromstring as _xml_fromstring
 
 NS = {'a': 'http://www.w3.org/2005/Atom'}
 
@@ -47,7 +51,7 @@ def search(query=None, author=None, category=None, ids=None, max_results=5, sort
     with urllib.request.urlopen(req, timeout=15) as resp:
         data = resp.read()
     
-    root = ET.fromstring(data)
+    root = _xml_fromstring(data)  # noqa: S314 -- defusedxml when installed; the stdlib fallback runs only on a Python without it
     entries = root.findall('a:entry', NS)
     
     if not entries:

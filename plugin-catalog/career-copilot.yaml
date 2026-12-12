@@ -1,0 +1,34 @@
+name: career-copilot
+title: Career Copilot
+repo: https://github.com/ricardo588/career-copilot
+sha: 0d7940d0fe5ef0d9ddafff392a4a84b73b863c6b
+version: "0.17.0"
+description: >-
+  Privacy-first, profile-driven job-search copilot delivered as one portable
+  Agent Plugins v1 skill. Disclosure: it registers no tools, hooks, middleware,
+  MCP server, services, cron jobs, telemetry, configuration schema, environment
+  variables or dependencies; install and enablement do not authenticate, make
+  network calls, apply, message, contact, publish, or mutate a real job pipeline.
+  Candidate workspaces are selected by the user, remain outside the repository,
+  and contain the private profile, CV, stories, contacts and tracker; the bundled
+  local scripts act only when the user or host agent invokes them. `draft_only`
+  remains the default. The released core has clean, reversible local lifecycle
+  evidence for Hermes Agent, Claude Code and OpenClaw; this catalog entry only
+  distributes the Hermes package. Optional Google Sheets, Gmail and Obsidian
+  integrations require separate user configuration and explicit authorization.
+  Optional public vacancy acquisition is explicitly invoked against a
+  candidate-confirmed Greenhouse or Lever source; no publisher-operated endpoint
+  receives candidate data, and model/tool use follows the host's configured
+  services and approvals.
+maintainer: ricardo588
+tier: community
+category: general
+requires_hermes: ">=0.22.2"
+docs_url: https://github.com/ricardo588/career-copilot/blob/0d7940d0fe5ef0d9ddafff392a4a84b73b863c6b/README.md
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

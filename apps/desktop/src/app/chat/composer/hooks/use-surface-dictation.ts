@@ -27,18 +27,23 @@ export interface SurfaceDictation {
 export function useSurfaceDictation({
   focusInput,
   onTranscript,
-  onTranscriptAndSend
+  onTranscriptAndSend,
+  owner
 }: {
   focusInput: () => void
   onTranscript: (text: string) => void
   onTranscriptAndSend?: (text: string) => void
+  /** The surface's session owner: the mic warm-up, STT settings and transcription go to this
+   *  connection and profile, not whichever the window has in front. */
+  owner: { connectionId: null | string; profile: null | string }
 }): SurfaceDictation {
   const { cancel, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
     focusInput,
     maxRecordingSeconds: MAX_RECORDING_SECONDS,
     onTranscribeAudio: transcribeVoiceClip,
     onTranscript,
-    onTranscriptAndSend
+    onTranscriptAndSend,
+    owner
   })
 
   return { activity: voiceActivityState, cancel, dictate, status: voiceStatus, stopAndSend }

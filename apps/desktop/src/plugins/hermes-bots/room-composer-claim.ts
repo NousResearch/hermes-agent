@@ -23,6 +23,8 @@ export function insertIntoRoomDraft(draft: string, text: string, mode: InsertMod
 
 interface RoomComposerClaim {
   composer: RefObject<HTMLTextAreaElement | null>
+  /** The room's route: its dictation records and transcribes on this connection and profile. */
+  owner: { connectionId: string; profile: string }
   draft: string
   /** The composer takes no input right now (restoring, sending, a held send). */
   locked: boolean
@@ -69,10 +71,37 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
     }
   }, [room.draft])
 
-  // A settled transcript is what the user said: it lands even if a send locked the input meanwhile.
+  // A settled transcript is what the user said. A Send in flight owns the draft and replaces it
+  // when it settles, so words arriving meanwhile wait and land once the composer is free again.
+  const lockedNow = useRef(locked)
+  lockedNow.current = locked
+  const heldWords = useRef('')
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- transcript held across a send, not an atom mirror
+  useEffect(() => {
+    if (!locked && heldWords.current) {
+      const words = heldWords.current
+      heldWords.current = ''
+      setDraft(value => insertIntoRoomDraft(value, words, 'inline'))
+      focusComposerEnd(composer)
+    }
+  }, [composer, locked, setDraft])
+
+  const settle = (text: string): boolean => {
+    if (lockedNow.current) {
+      heldWords.current = insertIntoRoomDraft(heldWords.current, text, 'inline')
+
+      return false
+    }
+
+    place(text, 'inline')
+
+    return true
+  }
+
   const dictation = useSurfaceDictation({
     focusInput: focusEnd,
-    onTranscript: text => place(text, 'inline'),
+    onTranscript: settle,
     onTranscriptAndSend: text => {
       if (!text.trim()) {
         send.current()
@@ -80,9 +109,10 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
         return
       }
 
-      sendNext.current = true
-      place(text, 'inline')
-    }
+      // Held words are not sent: the Send in flight already left with the draft it took.
+      sendNext.current = settle(text)
+    },
+    owner: room.owner
   })
 
   useActiveComposerClaim(surface, {

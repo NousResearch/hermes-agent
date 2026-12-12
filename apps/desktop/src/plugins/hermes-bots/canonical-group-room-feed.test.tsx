@@ -10,7 +10,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 const request = vi.hoisted(() => vi.fn())
 const listeners = vi.hoisted(() => new Map<string, Set<(event: Record<string, unknown>) => void>>())
 // The room's dictation runs the composer's recorder; the mic and the transcription are faked.
-const mic = vi.hoisted(() => ({ recording: false, transcript: 'hello from the mic' }))
+const mic = vi.hoisted(() => ({ owner: null as unknown, recording: false, transcript: 'hello from the mic' }))
 
 vi.mock('@/app/chat/composer/hooks/use-mic-recorder', () => ({
   useMicRecorder: () => ({
@@ -27,7 +27,13 @@ vi.mock('@/app/chat/composer/hooks/use-mic-recorder', () => ({
     recording: mic.recording
   })
 }))
-vi.mock('@/app/chat/composer/transcribe-voice-clip', () => ({ transcribeVoiceClip: async () => mic.transcript }))
+vi.mock('@/app/chat/composer/transcribe-voice-clip', () => ({
+  transcribeVoiceClip: async (_audio: Blob, owner: unknown) => {
+    mic.owner = owner
+
+    return mic.transcript
+  }
+}))
 vi.mock('@/lib/stt-lease', () => ({ VOICE_INPUT_LEASE: 'voice', syncSttLease: async () => true }))
 
 vi.mock('@hermes/plugin-sdk', async () => {
@@ -529,6 +535,42 @@ it('puts the dictation key\'s transcript in the room\'s composer while the room 
 
     await waitFor(() => expect(composer.value).toBe('hello from the mic'))
     expect(chat.dictation).not.toHaveBeenCalled()
+    // Transcribed on the room's own connection and profile, not the window's.
+    expect(mic.owner).toEqual({ connectionId: 'local', profile: 'team' })
+  } finally {
+    restore()
+  }
+})
+
+it('keeps a transcript that settles while a send is in flight and puts it in the draft once the send is done', async () => {
+  const { composer, focus, restore } = await splitWithBusyChat()
+  const serve = request.getMockImplementation()!
+  let finishSend = () => {}
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.send') {
+      const { event_id } = args[2] as { event_id: string }
+
+      return new Promise(resolve => { finishSend = () => resolve({ accepted: true, client_event_id: event_id }) })
+    }
+
+    return serve(...args)
+  })
+
+  try {
+    await waitFor(() => expect(composer.disabled).toBe(false))
+    fireEvent.change(composer, { target: { value: 'first message' } })
+    act(() => focus.requestComposerDictation())
+    await screen.findByRole('button', { name: 'Cancel dictation' })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => expect(request.mock.calls.some(call => call[1] === 'groups.send')).toBe(true))
+
+    // The take ends while the Send waits on the gateway: its words must not ride into that draft.
+    act(() => focus.requestComposerDictation())
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Cancel dictation' })).toBeNull())
+    expect(composer.value).toBe('first message')
+
+    act(() => finishSend())
+    await waitFor(() => expect(composer.value).toBe('hello from the mic'))
   } finally {
     restore()
   }

@@ -164,6 +164,9 @@ def test_hardware_plain_facts(client):
     assert data["vram_total_bytes"] >= 0
     # GPU fields are None-able (non-NVIDIA machines) but must exist.
     assert "gpu_name" in data and "gpu_util_percent" in data and "vram_used_bytes" in data
+    # Per-card readouts: one entry per physical card, empty exactly when no card answers.
+    assert isinstance(data["gpus"], list)
+    assert bool(data["gpus"]) == bool(data["gpu_name"])
 
 
 # ── catalog ──────────────────────────────────────────────────

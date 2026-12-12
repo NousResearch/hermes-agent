@@ -7,7 +7,7 @@ import { useI18n } from '@/i18n'
 import { Activity } from '@/lib/icons'
 import { $localModelsEnabled } from '@/store/local-models-flag'
 import { $statusbarHiddenIds } from '@/store/statusbar-prefs'
-import type { LocalHardware } from '@/types/hermes'
+import type { LocalHardware, LocalHardwareGpu } from '@/types/hermes'
 
 // Live host-resource readout for the bottom bar: GPU utilization + VRAM +
 // RAM, fed by /api/local-models/hardware. Hidden by default (an item most
@@ -120,11 +120,25 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
     }
   }, [shown])
 
-  const hasGpu = Boolean(hardware?.gpu_name)
+  // Per-card readouts: the backend's list when it sends one (multi-GPU hosts get
+  // a block per card); the flat fields otherwise — one card, or an older backend.
+  const gpus: LocalHardwareGpu[] =
+    hardware?.gpus?.length
+      ? hardware.gpus
+      : hardware?.gpu_name
+        ? [
+            {
+              name: hardware.gpu_name,
+              util_percent: hardware.gpu_util_percent,
+              vram_total_bytes: hardware.vram_total_bytes,
+              vram_used_bytes: hardware.vram_used_bytes
+            }
+          ]
+        : []
 
-  const vramPercent =
-    hardware?.vram_used_bytes != null && hardware.vram_total_bytes
-      ? Math.round((hardware.vram_used_bytes / hardware.vram_total_bytes) * 100)
+  const vramPercentOf = (gpu: LocalHardwareGpu) =>
+    gpu.vram_used_bytes != null && gpu.vram_total_bytes
+      ? Math.round((gpu.vram_used_bytes / gpu.vram_total_bytes) * 100)
       : null
 
   const ramUsed = hardware ? hardware.ram_total_bytes - hardware.ram_available_bytes : null
@@ -133,13 +147,21 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
     hardware?.ram_total_bytes && ramUsed != null ? Math.round((ramUsed / hardware.ram_total_bytes) * 100) : null
 
   // Compact bar label: the numbers a local-inference user glances at.
-  // "GPU 34% · 18G/32G" with a GPU; "RAM 41G/256G" without.
+  // One card: "GPU 34% · 18G/32G". Several: every card's utilization in
+  // nvidia-smi order over the summed memory — "GPU 34% | 12% · 26G/56G" —
+  // the pipe separates cards so '/' stays unambiguous as the used/total
+  // pair; the per-card breakdown lives in the menu. No GPU: "RAM 41G/256G".
+  const gpuVramUsed = gpus.reduce((sum, gpu) => sum + (gpu.vram_used_bytes ?? 0), 0)
+  const gpuVramTotal = gpus.reduce((sum, gpu) => sum + (gpu.vram_total_bytes ?? 0), 0)
+
   const label = hardware
-    ? hasGpu
-      ? `GPU ${hardware.gpu_util_percent ?? 0}%${
-          hardware.vram_used_bytes != null ? ` · ${gb(hardware.vram_used_bytes)}/${gb(hardware.vram_total_bytes)}` : ''
-        }`
-      : `RAM ${gb(ramUsed)}/${gb(hardware.ram_total_bytes)}`
+    ? gpus.length > 1
+      ? `GPU ${gpus.map(gpu => gpu.util_percent ?? 0).join('% | ')}% · ${gb(gpuVramUsed)}/${gb(gpuVramTotal)}`
+      : gpus.length === 1
+        ? `GPU ${gpus[0].util_percent ?? 0}%${
+            gpus[0].vram_used_bytes != null ? ` · ${gb(gpus[0].vram_used_bytes)}/${gb(gpus[0].vram_total_bytes)}` : ''
+          }`
+        : `RAM ${gb(ramUsed)}/${gb(hardware.ram_total_bytes)}`
     : copy.loading
 
   return {
@@ -160,32 +182,52 @@ export function useSystemResourcesStatusbarItem(): StatusbarItem {
         <div className="flex min-w-0 items-baseline justify-between gap-2">
           <p className="shrink-0 font-medium text-foreground">{copy.title}</p>
 
-          {hardware?.gpu_name && (
-            <span className="min-w-0 truncate text-[0.6875rem] text-muted-foreground">{hardware.gpu_name}</span>
+          {/* Wrap, never truncate: a card name is identification, and "NVIDIA
+              GeForce RTX 50…" loses more than it saves. min-w-0 lets the flex
+              child shrink; break-words also splits a name with no break point. */}
+          {gpus.length === 1 && gpus[0].name && (
+            <span className="min-w-0 break-words text-right text-[0.6875rem] text-muted-foreground">{gpus[0].name}</span>
           )}
         </div>
 
-        {hasGpu && (
-          <MeterRow
-            label={copy.gpuUtilization}
-            percent={hardware?.gpu_util_percent ?? null}
-            value={`${hardware?.gpu_util_percent ?? 0}%`}
-          />
-        )}
+        {/* One section per card, RAM below: every top-level section carries the
+            same top-border + padding idiom the context-usage panel's footer
+            uses, and rows inside a section stay tighter (gap-2) than the
+            gap-3 between sections — the line plus the rhythm is what makes
+            GPU 0 / GPU 1 / RAM read as separate groups. The indexed name line
+            only shows when there are several cards (it ties the section to the
+            bar label's utilization order; identical cards stay
+            distinguishable); a single card keeps its name in the header row
+            instead — the layout this panel shipped with. */}
+        {gpus.map((gpu, index) => (
+          <div className="grid gap-2 border-t border-(--ui-stroke-tertiary) pt-2.5" key={`${index}:${gpu.name ?? ''}`}>
+            {gpus.length > 1 && (
+              <p className="min-w-0 break-words text-[0.6875rem] font-medium text-foreground">
+                {`GPU ${index}${gpu.name ? ` · ${gpu.name}` : ''}`}
+              </p>
+            )}
 
-        {hasGpu && (
-          <MeterRow
-            label={copy.gpuMemory}
-            percent={vramPercent}
-            value={`${gbLong(hardware?.vram_used_bytes)} / ${gbLong(hardware?.vram_total_bytes)}`}
-          />
-        )}
+            <MeterRow
+              label={copy.gpuUtilization}
+              percent={gpu.util_percent}
+              value={`${gpu.util_percent ?? 0}%`}
+            />
 
-        <MeterRow
-          label={copy.ram}
-          percent={ramPercent}
-          value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
-        />
+            <MeterRow
+              label={copy.gpuMemory}
+              percent={vramPercentOf(gpu)}
+              value={`${gbLong(gpu.vram_used_bytes)} / ${gbLong(gpu.vram_total_bytes)}`}
+            />
+          </div>
+        ))}
+
+        <div className="border-t border-(--ui-stroke-tertiary) pt-2.5">
+          <MeterRow
+            label={copy.ram}
+            percent={ramPercent}
+            value={`${gbLong(ramUsed)} / ${gbLong(hardware?.ram_total_bytes)}`}
+          />
+        </div>
 
         {hardware?.uma && <p className="text-[0.6875rem] text-muted-foreground">{copy.unifiedNote}</p>}
       </div>

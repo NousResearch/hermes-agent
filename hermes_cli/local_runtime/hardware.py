@@ -70,6 +70,33 @@ _pool_probe_cache: tuple[float, tuple[int, bool | None] | None] | None = None
 _DEVICE_LINE_RE = re.compile(r"CUDA\d+:.*\((\d+)\s*MiB,\s*\d+\s*MiB free\)\s*$")
 
 
+def _mib_bytes(value: str) -> int | None:
+    """One nvidia-smi MiB field as bytes, or None when the card reports N/A."""
+    with suppress(ValueError):
+        return int(value) << 20
+    return None
+
+
+def _gpu_row_facts(row: list[str]) -> dict:
+    """One nvidia-smi CSV row as per-card facts: identity, utilization and memory in bytes.
+
+    N/A fields (integrated cards, unsupported counters) read as None rather than 0 — the
+    UI shows '—' instead of a fabricated number.
+    """
+    util = row[5].strip()
+    pci_id = None
+    with suppress(ValueError):  # N/A or unsupported identity must not lose the rest.
+        pci_id = int(row[3], 16)
+    return {
+        "name": row[2].strip(),
+        "util_percent": int(util) if util.isdigit() else None,
+        "total_bytes": _mib_bytes(row[0]),
+        "free_bytes": _mib_bytes(row[1]),
+        "used_bytes": _mib_bytes(row[4]),
+        "pci_id": pci_id,
+    }
+
+
 def _stdout(*argv: str) -> str:
     return subprocess.run(
         list(argv), capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
@@ -239,7 +266,8 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
     """One nvidia-smi read shared by the budget probe and the hardware endpoint.
 
     Returns ``dict(gpu_name=, total_bytes=, free_bytes=, used_bytes=, gpu_util_percent=,
-    gpu_pci_id=)`` or None when nvidia-smi is absent, fails, or is not an NVIDIA card.
+    gpu_pci_id=, gpus=)`` or None when nvidia-smi is absent, fails, or is not an NVIDIA card.
+    ``gpus`` lists one entry per physical card (nvidia-smi order) — see ``_gpu_row_facts``.
     Cached for ``ttl_s`` (failures too — a missing smi must not spawn per poll).
     """
     global _gpu_query_cache
@@ -262,8 +290,8 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
         if out.returncode != 0 or not out.stdout.strip():
             _gpu_query_cache = (now, None)
             return None
-        total_mib, free_mib, name, raw_id, used_mib, util = next(
-            csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True))
+        rows = list(csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True))
+        total_mib, free_mib, name, raw_id, used_mib, util = rows[0]
         pci_id = None
         with suppress(ValueError):  # N/A or unsupported identity must not lose memory data.
             pci_id = int(raw_id, 16)
@@ -274,6 +302,9 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
             "used_bytes": int(used_mib) << 20,
             "gpu_util_percent": int(util),
             "gpu_pci_id": pci_id,
+            # Per-card facts for the statusbar's per-GPU readout: one entry per row,
+            # in driver order. The flat fields above stay the primary row's.
+            "gpus": [_gpu_row_facts(row) for row in rows if len(row) >= 6],
         }
         _gpu_query_cache = (now, data)
         return data

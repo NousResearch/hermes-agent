@@ -13,7 +13,7 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { spokenAside } from '@/lib/voice-aside'
+import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
 import {
   engineKeyRoute,
   isLiveEngineMode,
@@ -233,7 +233,7 @@ export function useComposerVoice({
     }
   }
 
-  const submitVoiceTurn = async (text: string) => {
+  const submitVoiceTurn = async (text: string, voiceAside?: VoiceAside) => {
     if (busyRef.current) {
       return
     }
@@ -241,7 +241,7 @@ export function useComposerVoice({
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
-    await submitFromVoice(() => onSubmit(text, { voiceTurn: true }))
+    await submitFromVoice(() => onSubmit(text, { voiceTurn: true, ...(voiceAside && { voiceAside }) }))
   }
 
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
@@ -354,6 +354,7 @@ export function useComposerVoice({
 
   const chainedConversation = useVoiceConversation({
     activeToolLabel,
+    asideRows: () => $messages.get().filter(message => message.voiceAside === true).length,
     busy,
     consumePendingResponse,
     enabled: voiceConversationActive && !liveEngineActive,
@@ -372,8 +373,10 @@ export function useComposerVoice({
     // teardown (mic close, wake re-arm).
     onStopWord: () => setVoiceConversationActive(false),
     beginSpokenLine,
-    // Said as the turn finished, its answer unheard: framed like an aside follow-up, which answers again.
-    onSubmit: (text, followsUnheardAnswer) => submitVoiceTurn(followsUnheardAnswer ? voiceAsideNote(text) : text),
+    // Said as the turn finished, its answer unheard: sent as an aside's follow-up (the user's words,
+    // marked spoken; the backend's chained note tells that turn to give the unheard answer again).
+    onSubmit: (text, followsUnheardAnswer) =>
+      submitVoiceTurn(text, followsUnheardAnswer ? spokenAside('chained') : undefined),
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause

@@ -32,13 +32,23 @@ export function waitsForUnheardAnswer({ answer, awaiting, busy, trippedMidTurn }
   return trippedMidTurn && !busy && awaiting && answer !== null && !answer.pending
 }
 
-/** Submit what the user said; flagged only when it follows an unheard answer. */
+/** Submit what the user said; flagged only when it follows an unheard answer. A follow-up leaves
+ *  that answer unspoken, not consumed: its row (flagged spoken) supersedes it in the selector, and
+ *  when the follow-up ends with nothing to say the answer is heard after all. Any other submit
+ *  marks the pending reply spoken first (`consumeAnswer`). */
 export function submitSaid(
   submit: (text: string, followsUnheardAnswer?: boolean) => Promise<void> | void,
   text: string,
-  followsUnheardAnswer: boolean
+  followsUnheardAnswer: boolean,
+  consumeAnswer: () => void
 ): Promise<void> | void {
-  return followsUnheardAnswer ? submit(text, true) : submit(text)
+  if (followsUnheardAnswer) {
+    return submit(text, true)
+  }
+
+  consumeAnswer()
+
+  return submit(text)
 }
 
 /** The user's words over the running turn are still being captured or transcribed. */

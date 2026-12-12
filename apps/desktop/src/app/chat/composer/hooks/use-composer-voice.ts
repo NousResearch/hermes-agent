@@ -158,7 +158,13 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
-  const { cancel: cancelDictation, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
+  const {
+    cancel: cancelDictation,
+    dictate,
+    stopAndSend,
+    voiceActivityState,
+    voiceStatus
+  } = useVoiceRecorder({
     focusInput,
     maxRecordingSeconds,
     onTranscript: insertText,
@@ -277,9 +283,12 @@ export function useComposerVoice({
     const messages = $messages.get()
     const turn = messages.slice(messages.findLastIndex(m => m.role === 'user') + 1)
     const assistant = turn.filter(m => m.role === 'assistant' && !m.hidden)
-    const stepsDone = assistant.flatMap(m => m.parts).filter(p => p.type === 'tool-call' && p.result !== undefined).length
+    const stepsDone = assistant
+      .flatMap(m => m.parts)
+      .filter(p => p.type === 'tool-call' && p.result !== undefined).length
     const lastText = assistant.length ? chatMessageText(assistant[assistant.length - 1]).trim() : ''
-    const todos = (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
+    const todos =
+      (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
 
     return {
       commentary: lastText.split(/(?<=[.!?])\s+/).at(-1) || undefined,
@@ -425,6 +434,8 @@ export function useComposerVoice({
     consumePendingResponse,
     enabled: voiceConversationActive && activeLiveMode !== null,
     mode: activeLiveMode ?? 'gpt-live',
+    // The user's own words, marked said to a live voice: the backend frames them for the model
+    // (voice_turn_route.VOICE_LIVE_ASIDE_NOTE: the voice already replied).
     onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),

@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   clearDraft: vi.fn(),
   conversationSubmits: [] as Array<(text: string) => Promise<void>>,
   endConversation: vi.fn(async () => undefined),
+  liveAsides: [] as Array<undefined | ((text: string) => Promise<boolean> | boolean)>,
   onSubmit: vi.fn(async () => true),
   resetBrowseState: vi.fn(),
   triggerHaptic: vi.fn(),
@@ -124,6 +125,22 @@ vi.mock('./use-voice-conversation', () => ({
   }
 }))
 
+vi.mock('./use-voice-live-conversation', () => ({
+  useVoiceLiveConversation: ({ onAside }: { onAside?: (text: string) => Promise<boolean> | boolean }) => {
+    mocks.liveAsides.push(onAside)
+
+    return {
+      end: vi.fn(async () => undefined),
+      levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
+      muted: false,
+      start: vi.fn(async () => undefined),
+      status: 'idle',
+      stopTurn: vi.fn(),
+      toggleMute: vi.fn()
+    }
+  }
+}))
+
 vi.mock('./use-voice-recorder', () => ({
   useVoiceRecorder: () => ({
     cancel: mocks.cancelDictation,
@@ -142,6 +159,7 @@ describe('useComposerVoice voice submission', () => {
     cleanup()
     vi.clearAllMocks()
     mocks.conversationSubmits.length = 0
+    mocks.liveAsides.length = 0
     mocks.voiceStatus = 'idle'
   })
 
@@ -242,5 +260,33 @@ describe('useComposerVoice voice submission', () => {
 
     expect(mocks.cancelDictation).not.toHaveBeenCalled()
     expect(mocks.endConversation).not.toHaveBeenCalled()
+  })
+
+  it('words a live voice kept to itself steer the running turn as the user said them, marked said to a live voice', async () => {
+    const onSteerHidden = vi.fn(async () => true)
+
+    renderHook(() =>
+      useComposerVoice({
+        busy: true,
+        clearDraft: mocks.clearDraft,
+        disabled: false,
+        focusInput: vi.fn(),
+        insertText: vi.fn(),
+        maxRecordingSeconds: 60,
+        onSteerHidden,
+        onSubmit: mocks.onSubmit,
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'tile:test'
+      })
+    )
+
+    await act(async () => {
+      await mocks.liveAsides.at(-1)?.('  Actually, swap Paris\nfor Rome. ')
+    })
+
+    // The steer row is what the chat shows: the backend frames it for the model in its copy only.
+    expect(onSteerHidden).toHaveBeenCalledWith('Actually, swap Paris for Rome.', { mode: 'live', spoken: true })
   })
 })

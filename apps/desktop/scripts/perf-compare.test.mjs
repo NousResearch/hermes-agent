@@ -1,3 +1,9 @@
+import { spawnSync } from 'node:child_process'
+import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
 import { describe, expect, it } from 'vitest'
 
 import { compareRuns, mergeReports, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
@@ -178,5 +184,37 @@ describe('desktop perf same-VM comparator', () => {
     expect(allInvalid.scenarios).toEqual([])
     expect(allInvalid.unmatched).toEqual(['multitab'])
     expect(renderMarkdownReport(allInvalid)).toContain('No Matching Scenarios')
+  })
+
+  it('exits 2, not 0, from a path with spaces when every metric row is filtered out', () => {
+    // The CLI as the workflow runs it: compare.mjs copied out beside utils.mjs (here under a
+    // directory with a space, which a hand-rolled argv[1] main guard misses), --fail-on-regression.
+    const scripts = dirname(fileURLToPath(import.meta.url))
+    const root = mkdtempSync(join(tmpdir(), 'perf compare '))
+
+    try {
+      mkdirSync(join(root, 'perf'))
+      copyFileSync(join(scripts, 'utils.mjs'), join(root, 'utils.mjs'))
+      copyFileSync(join(scripts, 'perf', 'compare.mjs'), join(root, 'perf', 'compare.mjs'))
+      const report = value => {
+        const file = join(root, `${value}.json`)
+        writeFileSync(file, JSON.stringify({ results: [{ metrics: { frame_p95_ms: value }, name: 'multitab' }] }))
+
+        return file
+      }
+      const cli = (...files) =>
+        spawnSync(process.execPath, [join(root, 'perf', 'compare.mjs'), ...files, '--markdown', '--fail-on-regression'], {
+          encoding: 'utf8'
+        })
+
+      const empty = cli('--base', report(13.3), '--head', report(null))
+      expect(empty.status).toBe(2)
+      expect(empty.stdout).toContain('No Matching Scenarios')
+      expect(empty.stdout).not.toContain('No Regressions')
+
+      expect(cli('--base', report(13.3), '--head', report(13.4)).status).toBe(0)
+    } finally {
+      rmSync(root, { force: true, recursive: true })
+    }
   })
 })

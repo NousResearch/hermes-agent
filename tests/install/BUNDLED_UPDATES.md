@@ -18,7 +18,9 @@ Each JSON manifest has `schema: 1`, `platform` (`windows` or `macos`), `arch` (`
 
 Windows artifacts are signed universal `.msixbundle` files. macOS artifacts are signed application `.zip` files. Do not use bootstrap Setup.exe/DMG artifacts, development builds, repackaged placeholders, or unsigned stand-ins. Both artifacts must already exist. The candidate commit must equal the workflow checkout SHA. Identities and signing ownership must match; versions and commits must change. The macOS transition stays on one update channel.
 
-`bundle-inputs.mjs` validates the manifest and streams both downloads with SHA-256 verification. Local paths are added only after verification; mismatched partial downloads are removed. The test's temporary feed serves these real bytes through the normal production update protocol. No public channel is modified.
+On macOS, `bundle-inputs.mjs` validates the manifest and streams both downloads with SHA-256 verification. Local paths are added only after verification; mismatched partial downloads are removed. The test's temporary feed serves these real bytes through the normal production update protocol. No public channel is modified.
+
+On Windows, `windows-bundled-helpers.mjs pin` admits the manifest without downloading a package. The OLD descriptor (served from the leg's loopback feed) points App Installer at the published HTTPS bundle, so it fetches only this architecture's package the way users do, and Windows enforces the bundle signature; the leg then checks installed identity, version, architecture and payload stamp. NEW downloads once in the background (`download --slot new`, ranged, retried, SHA-256 checked while streaming) while OLD installs and chats, and is served from the loopback feed. If the CDN install of OLD fails, the leg downloads the pinned OLD bytes and installs from the loopback feed instead.
 
 ## Proof boundaries
 

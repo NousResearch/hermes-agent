@@ -44,7 +44,7 @@ async def test_selected_batch_native_outcomes_and_legacy_settlers(tmp_path, monk
         async def interrupt():
             agent._interrupt_requested = True
         async def legacy_error():
-            await legacy.dispatch({'id': batch['request_id'], 'error': {'code': -32601, 'message': 'unsupported'}})
+            await legacy.dispatch({'id': batch['request_id'], 'error': {'code': -32000, 'message': 'failed'}})
         async def legacy_last_lock():
             reply = await rpc(legacy, 'clarify.lock', request_id=batch['request_id'], question_id='q1', answer='')
             assert reply['result'] == {'status': 'ok', 'remaining': []}

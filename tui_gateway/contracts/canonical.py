@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .base import JsonValue, Params, Result
 from .common import McpServerStatus, OpenModel, PlanGauge, ProfileParams, ProjectRef, Usage
@@ -45,7 +45,13 @@ class CanonicalBatchLockParams(CanonicalBatchParams):
 
 class CanonicalBatchTerminal(Result):
     answers: dict[str, str | None]
-    outcome: Literal['submitted', 'cancelled', 'timed_out']
+    outcome: Literal['submitted', 'cancelled', 'timed_out', 'declined']
+
+    @model_validator(mode='after')
+    def decline_has_no_answers(self):
+        if self.outcome == 'declined' and self.answers:
+            raise ValueError('a viewer decline must have empty answers')
+        return self
 
 
 class CanonicalBatchRespondParams(CanonicalBatchParams):
@@ -59,7 +65,7 @@ class CanonicalBatchRespondResult(Result):
 canonical_method('clarify.batch.lock', params=CanonicalBatchLockParams, result=ClarifyLockResult,
                  doc='Exact-identity per-question lock against the existing native batch waiter.')
 canonical_method('clarify.batch.respond', params=CanonicalBatchRespondParams, result=CanonicalBatchRespondResult,
-                 doc='Exact-identity full ClarifyResult settlement against the existing native batch waiter.')
+                 doc='Exact-identity batch settlement, or a viewer-local decline with empty answers.')
 
 
 class CanonicalSessionRef(Result):
@@ -152,21 +158,28 @@ canonical_method("session.mutate", params=SessionMutateParams, result=SessionMut
 
 class SessionPruneParams(Params):
     """Exactly one of ``filters`` (``older_than_days``, ``source`` and ``PruneCriteria`` fields, as
-    ``hermes sessions prune`` builds them) or ``never_active_days`` (``--never-active``)."""
+    ``hermes sessions prune`` builds them), ``never_active_days`` (``--never-active``), ``ids`` (the
+    dashboard's bulk delete: hand-picked rows, compression chains whole) or ``empty`` (the dashboard's
+    delete-empty sweep)."""
 
     filters: dict[str, JsonValue] | None = None
     never_active_days: float | None = None
+    ids: list[str] | None = None
+    empty: bool | None = None
 
 
 class SessionPruneResult(Result):
     deleted: int
     routing_deleted: int | None = None
     skipped: int | None = None
+    #: ``ids`` only: the selected rows a live turn or compression still owns, kept.
+    skipped_ids: list[str] | None = None
 
 
 canonical_method("session.prune", params=SessionPruneParams, result=SessionPruneResult,
                  doc="Local operator only: the owner deletes the ended sessions `hermes sessions prune` "
-                     "selected, skipping busy sessions and retained reset owners.")
+                     "selected, skipping busy sessions and retained reset owners; or the dashboard's "
+                     "bulk delete of named sessions, or its sweep of empty ones.")
 
 
 class CommandObserveParams(Params):
@@ -250,6 +263,8 @@ class CanonicalSessionInfo(SessionInventoryFields, OpenModel):
     started_at: float | None = None
     last_active_at: float | None = None
     yolo: bool | None = None
+    # The owning profile's ``approvals.mode`` (manual / smart / off). Absent from an owner that predates it.
+    approval_mode: str | None = None
     api_mode: str | None = None
     tool_count: int | None = None
     credential_hint: str | None = None
@@ -778,4 +793,4 @@ canonical_method("groups.peer.register", params=CanonicalGroupsPeerRegisterParam
 
 
 # Shared-name overrides load after the authority-only value shapes above.
-from . import canonical_sessions, canonical_projections, canonical_stored_reads
+from . import canonical_hello, canonical_sessions, canonical_projections, canonical_stored_reads

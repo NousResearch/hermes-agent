@@ -111,6 +111,72 @@ def test_a_host_started_inside_the_launch_profiles_bound_scope_takes_its_launche
         plugins_mod._reset_plugin_managers_for_tests()
 
 
+_FORWARDING_LAUNCHER = '''
+import os, subprocess, sys
+# Like a venv launcher: run the interpreter as a child and forward our stdin to it, here through a FIFO.
+fifo = sys.argv[1]
+read_end = os.open(fifo, os.O_RDONLY | os.O_NONBLOCK)  # first, so the write open below cannot block
+write_end = os.open(fifo, os.O_WRONLY)
+os.set_blocking(read_end, True)
+child = subprocess.Popen(sys.argv[2:], stdin=read_end)
+os.close(read_end)
+while chunk := os.read(0, 65536):
+    os.write(write_end, chunk)
+os.close(write_end)
+sys.exit(child.wait())
+'''
+
+
+@pytest.mark.platforms("posix")  # a FIFO; on Windows taskkill /T reaches a launcher's child the same way
+@pytest.mark.parametrize("kill_lands", [True, False], ids=["killed", "kill_refused"])
+def test_teardown_kills_the_interpreter_under_a_launcher_when_the_host_ignores_eof(tmp_path, monkeypatch, kill_lands):
+    """A host that does not exit on EOF (here another holder keeps its stdin open) is killed after the grace.
+    ``Popen.kill()`` reaches only the launcher, so the interpreter under it must be killed too. Teardown returns
+    rather than raise even when the kill does not land (access denied, a process stuck in the kernel)."""
+    import psutil
+
+    from hermes_cli import _subprocess_compat, plugin_host
+    from tests.waiting import wait_until
+
+    launcher, fifo = tmp_path / "launcher.py", tmp_path / "host-stdin"
+    launcher.write_text(_FORWARDING_LAUNCHER, encoding="utf-8")
+    os.mkfifo(fifo)
+    home = _home_with_plugins(tmp_path, monkeypatch, {})
+    (home / "config.yaml").write_text(yaml.safe_dump({"plugins": {"enabled": [], "isolation": "host", "host": {
+        "launcher": [sys.executable, str(launcher), str(fifo)]}}}), encoding="utf-8")
+    monkeypatch.setattr(plugin_host, "_SHUTDOWN_GRACE_SECS", 0.2)
+    if not kill_lands:
+        monkeypatch.setattr(_subprocess_compat, "kill_process_tree", lambda proc, **_kw: None)
+    plugins_mod._reset_plugin_managers_for_tests()
+    host = plugins_mod.get_plugin_manager()._plugin_host()
+
+    def gone(pid):
+        try:
+            return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+        except psutil.NoSuchProcess:
+            return True
+
+    holder = proc = None
+    try:
+        host.ensure_started()
+        proc, interpreter = host._proc, host.info["pid"]
+        assert interpreter != proc.pid  # the launcher really stands between us and the host
+        holder = os.open(fifo, os.O_WRONLY | os.O_NONBLOCK)  # the host's stdin now outlives our EOF
+        host._channel._close("test: channel lost")  # as a read error closes it: no shutdown RPC, only EOF
+        host.shutdown()
+        if kill_lands:
+            assert proc.poll() is not None
+            wait_until(lambda: gone(interpreter), timeout=10, what="the interpreter under the launcher to die")
+        else:
+            assert proc.poll() is None
+    finally:
+        if holder is not None:
+            os.close(holder)  # a surviving interpreter gets its EOF and exits, and then its launcher
+        if proc is not None:
+            proc.wait(timeout=10)
+        plugins_mod._reset_plugin_managers_for_tests()
+
+
 def _tagging_launch_host(tmp_path, monkeypatch, dotenv: str):
     """The launch profile's host with a ``[runner, ${RUNNER_TAG}]`` launcher whose runner records its tag, the home's
     ``.env`` set to *dotenv*. Returns the host, the tags file and the home."""

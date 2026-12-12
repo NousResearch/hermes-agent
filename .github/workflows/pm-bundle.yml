@@ -58,8 +58,9 @@ jobs:
   bundle:
     name: bundle ${{ matrix.target.label }}
     runs-on: ${{ matrix.target.runner }}
-    # Leave time for setup, cache saves and smoke tests around the wheel build.
-    timeout-minutes: 180
+    # Leave time for setup, cache saves and smoke tests around the wheel build: the
+    # slowest leg (win32-arm64) took 22 min cold and 14 warm, so a hang fails in an hour.
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -106,6 +107,7 @@ jobs:
       - name: Prepare native payload dependencies
         id: prepare
         shell: bash
+        timeout-minutes: 45
         env:
           PAYLOAD_WORK: ${{ runner.temp }}/payload-job
           PAYLOAD_CACHE: ${{ runner.temp }}/payload-inputs

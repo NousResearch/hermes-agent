@@ -37,6 +37,7 @@ import { createOutboundIdTracker } from './outbound_ids.js';
 import { classifyOwnerMessageGate } from './owner_message_gate.js';
 import { bridgeAuthProof, createBridgeAuthMiddleware } from './bridge_auth.js';
 import { installStatusAck } from './status_ack.js';
+import { createDecryptHealth, REPAIR_HINT } from './session_health.js';
 import {
   addMentions,
   buildPollPayload,
@@ -426,6 +427,26 @@ function enqueueDeliveryStatus(args) {
   }
 }
 
+// Process-wide, not per socket: a desynced session stays desynced across reconnects (#163178).
+const decryptHealth = createDecryptHealth({ onChange: reportDecryptHealth });
+
+function reportDecryptHealth(change) {
+  const health = decryptHealth.snapshot();
+  if (change === 'failing') {
+    console.error(`❌ WhatsApp cannot decrypt incoming messages: ${health.failedMessages} messages failed `
+      + `(${health.lastError}) and none decrypted since. The Signal session is out of sync. ${REPAIR_HINT}`);
+  } else {
+    console.log('✅ WhatsApp decrypted an incoming message again; session healthy.');
+  }
+}
+
+// The adapter has no /health poll while running, so every /messages response carries the current state:
+// a lost response or a batch the adapter abandoned is corrected by the next poll.
+function decryptHealthEvent() {
+  const health = decryptHealth.snapshot();
+  return { event: 'session_health', ...health, hint: health.state === 'failing' ? REPAIR_HINT : '' };
+}
+
 let sock = null;
 let connectionState = 'disconnected';
 
@@ -472,6 +493,8 @@ async function startSocket() {
     browser: ['Hermes Agent', 'Chrome', '120.0'],
     syncFullHistory: false,
     markOnlineOnConnect: false,
+    // Successes are counted where libsignal decrypts, not from upserts (Baileys also upserts local notices).
+    makeSignalRepository: (...args) => decryptHealth.wrapRepository(DEFAULT_CONNECTION_CONFIG.makeSignalRepository(...args)),
     // Required for Baileys 7.x: without this, incoming messages that need
     // E2EE session re-establishment are silently dropped (msg.message === null)
     getMessage: async (key) => {
@@ -650,6 +673,7 @@ async function startSocket() {
     ].filter(Boolean)));
 
     for (const msg of messages) {
+      decryptHealth.observe(msg);
       if (!msg.message) continue;
 
       const chatId = msg.key.remoteJid;
@@ -972,6 +996,7 @@ app.use(express.json());
 // Poll for new messages (long-poll style)
 app.get('/messages', (req, res) => {
   const msgs = messageQueue.splice(0, messageQueue.length).concat(deliveryQueue.splice(0, deliveryQueue.length));
+  msgs.push(decryptHealthEvent());
   res.json(msgs);
 });
 
@@ -1264,8 +1289,12 @@ app.get('/chat/:id', async (req, res) => {
 
 // Health check
 app.get('/health', (req, res) => {
+  const decrypt = decryptHealth.snapshot();
   res.json({
+    // ``status`` stays the transport state (adoption and startup wait on it); ``healthy`` also needs decrypting sessions.
     status: connectionState,
+    healthy: connectionState === 'connected' && decrypt.state === 'ok',
+    decrypt,
     queueLength: messageQueue.length,
     uptime: process.uptime(),
     scriptHash: SCRIPT_HASH,

@@ -255,10 +255,10 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "models with /model."
     ),
     FailoverReason.data_policy_denied.value: (
-        "This conversation holds a result from a connected app that may only go to a model that "
-        "does not train on your data, and '{model}' on {label} can't promise that. Switch models "
-        "with /model, run /compress to summarize the result away, or start fresh with /new. If you "
-        "are on the free tier, no free model can take this content: upgrade, or use /compress or /new."
+        "This chat holds a result from a connected app, and Hermes only sends that to models that "
+        "do not train on your data. '{model}' on {label} may train on it, so nothing was sent. Switch "
+        "to a no-training model with /model, or start a new chat with /new; retrying here is refused "
+        "the same way."
     ),
     FailoverReason.upstream_blocked.value: (
         "A firewall/CDN in front of {label} blocked the request before it reached the model, so "
@@ -278,6 +278,18 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "Privacy; the matched pattern names are in the error details."
     ),
 }
+DATA_POLICY_FREE_MODEL_COPY = (
+    "This chat holds a result from a connected app, and Hermes only sends that to models that do not "
+    "train on your data. Free models like '{model}' may train on what they receive, so no free model "
+    "can take this chat. Upgrade with /billing upgrade to use a no-training model, or start a new chat "
+    "with /new."
+)
+
+
+def is_free_model(model: Any) -> bool:
+    return str(model or "").strip().endswith(":free")
+
+
 _NONRETRYABLE_DEFAULT_COPY = (
     "{label} rejected the request and retrying won't help. Pick another model with /model, "
     "or check the details in `{home}/logs/agent.log`."
@@ -484,13 +496,7 @@ def oauth_relogin_command(provider: Any) -> str:
     if slug == QWEN_OAUTH_PROVIDER:
         # `auth add` only re-reads the discontinued login's token file; `hermes model` picks a replacement.
         return f"hermes {profile_cli_selector()}model"
-    if _login_owned_by_external_cli(slug):
-        # `auth add` refuses a plugin with no auth_handler. The plugin's own CLI login comes first:
-        # `hermes model` runs it too, but then saves the provider as the default.
-        from hermes_cli.auth_plugin_providers import plugin_profile
-
-        return declared_login_command(plugin_profile(slug)) or f"hermes {profile_cli_selector()}model"
-    return f"hermes {profile_cli_selector()}auth add {slug} --type oauth"
+    return external_cli_relogin_command(slug) or f"hermes {profile_cli_selector()}auth add {slug} --type oauth"
 
 
 # Qwen OAuth was discontinued upstream (2026-04-15): no sign-in renews its token, so every
@@ -544,10 +550,24 @@ def render_login_command(argv: list[str]) -> str:
     return shlex.join(argv)
 
 
-def _login_owned_by_external_cli(slug: str) -> bool:
-    from hermes_cli.auth_plugin_providers import plugin_auth_handler, plugin_profile
+def external_cli_relogin_command(slug: str) -> str:
+    """The re-login for an ``external_process`` plugin whose vendor CLI owns the sign-in, else "".
 
-    return getattr(plugin_profile(slug), "auth_type", "") == "external_process" and plugin_auth_handler(slug) is None
+    A declared CLI login wins even when the plugin also ships an ``auth_handler``: the handler's
+    ``hermes auth add`` fills a credential pool, which does not renew the CLI's own expired login.
+    With no declaration, a handler-less plugin gets ``hermes model`` (``auth add`` refuses it, and
+    the picker runs the CLI login, though it also saves the provider as the default) while a
+    handler-shipping one keeps its ``hermes auth add`` command ("" here)."""
+    from hermes_cli.auth_plugin_providers import plugin_auth_handler, plugin_profile
+    from hermes_constants import profile_cli_selector
+
+    profile = plugin_profile(slug)
+    if getattr(profile, "auth_type", "") != "external_process":
+        return ""
+    declared = declared_login_command(profile)
+    if declared or plugin_auth_handler(slug) is not None:
+        return declared
+    return f"hermes {profile_cli_selector()}model"
 
 
 def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
@@ -568,7 +588,7 @@ def relogin_command_hint(provider: Any, agent: Any = None) -> str:
         return auth_add_command("<provider>")
     from agent.error_surface import auth_kind
 
-    if _login_owned_by_external_cli(slug) or auth_kind(slug, agent) == "oauth":
+    if external_cli_relogin_command(slug) or auth_kind(slug, agent) == "oauth":
         return oauth_relogin_command(slug)
     return auth_add_command(slug)
 
@@ -588,6 +608,8 @@ def nonretryable_copy(
         template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
+        if classified.reason is FailoverReason.data_policy_denied and is_free_model(model):
+            template = DATA_POLICY_FREE_MODEL_COPY
     prefix_hint = (
         f" If you typed the name yourself it may be missing its vendor prefix — did you mean "
         f"'{prefix_suggestion}'?"

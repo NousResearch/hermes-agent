@@ -11,6 +11,7 @@ import type { SegmentStamp } from '../segment-identity'
 export interface GatewayEventDeps {
   activeGatewayProfile: string
   activeSessionIdRef: MutableRefObject<string | null>
+  canResumeReplayGap?: (storedSessionId: string) => boolean
   compactedTurnRef: MutableRefObject<Set<string>>
   lastCwdInfoSessionRef: MutableRefObject<string | null>
   nativeSubagentSessionsRef: MutableRefObject<Set<string>>
@@ -20,7 +21,7 @@ export interface GatewayEventDeps {
     sessionId: string,
     text: string,
     responsePreviewed?: boolean,
-    failure?: { error: string; partial: boolean },
+    failure?: { error: string; partial: boolean; surface?: ErrorSurface | null },
     occurredAt?: number,
     persistedTurn?: PersistedTurn | null,
     responseTransformed?: boolean,

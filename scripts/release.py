@@ -3,7 +3,7 @@
 
 Stable releases use the ``release``, ``publish``, and ``abandon`` subcommands.
 Canary, commit, and dynamic-channel operations retain their top-level flags.
-See ``website/docs/developer-guide/stable-releases.md`` for the operator flow.
+See ``apps/docs/content/en/developer-guide/stable-releases.md`` for the operator flow.
 """
 
 import argparse
@@ -802,6 +802,13 @@ def main():
         "publish", help="Publish a green stable release through the ordered sequencer")
     publish_cmd.add_argument("--version", required=True)
     publish_cmd.add_argument("--remote", type=str)
+    publish_cmd.add_argument("--accept-waived", action="store_true",
+                             help="Publish an attempt whose run auto-waived failed test legs, after reading "
+                                  "the failure report this command prints")
+    publish_cmd.add_argument("--accept-pending", action="store_true",
+                             help="Publish an attempt whose builds, signatures, staged artifacts, smokes and "
+                                  "Docker image passed while its test jobs still run (and any already failed), "
+                                  "after reading the report this command prints")
     abandon_cmd = subcommands.add_parser(
         "abandon", help="Clear the outstanding attempt, keeping its attempt ref and writing an abandon marker")
     abandon_cmd.add_argument("--version", required=True)
@@ -815,15 +822,51 @@ def main():
                                 "Builds, signing, staging, Docker and publication jobs are never waivable.")
     waive_cmd.add_argument("--reason", required=True, help="Why the red is a flake; published in the notes")
     waive_cmd.add_argument("--remote", type=str)
+    from scripts.releases.resume import FAILED, JOB_STAGE, STAGES
+
+    retry_cmd = subcommands.add_parser(
+        "retry", aliases=["resume"],
+        help="Run the outstanding attempt again at main's CI code, reusing earlier runs' passed "
+             "stages and signed artifacts instead of rebuilding")
+    retry_target = retry_cmd.add_mutually_exclusive_group(required=True)
+    retry_target.add_argument("--version", help="The stable version whose outstanding attempt to retry")
+    retry_target.add_argument("--tag", help="A canary claim tag to retry")
+    retry_cmd.add_argument("--from", dest="start", required=True, choices=[*STAGES, FAILED],
+                           help="First stage to run again; earlier stages are reused and must have passed. "
+                                "'failed' reuses every passed job and reruns only the rest")
+    retry_cmd.add_argument("--reuse-run", type=int, metavar="RUN_ID",
+                           help="Newest earlier run of the claim to reuse (default: the newest completed one)")
+    retry_cmd.add_argument("--rerun", action="append", metavar="JOB",
+                           help="Also run this job even though it passed (repeatable): " + ", ".join(JOB_STAGE))
+    retry_cmd.add_argument("--test-ref", metavar="REF",
+                           help="Run the source test callers with tests/ from REF on the same release commit")
+    retry_cmd.add_argument("--test-path", action="append", metavar="PATH",
+                           help="With --test-ref: replace only this path under tests/ (repeatable)")
+    retry_cmd.add_argument("--allow-unmerged-test-ref", action="store_true",
+                           help="Maintainers only: take --test-ref even when it is not on the default branch")
+    retry_cmd.add_argument("--remote", type=str)
+    overlay_cmd = subcommands.add_parser(
+        "test-overlay",
+        help="Push COMMIT with tests/ from REF as a retest-* tag, for install-e2e.yml's tested-commit input")
+    overlay_cmd.add_argument("--commit", required=True, help="The candidate commit the legs test")
+    overlay_cmd.add_argument("--test-ref", required=True, metavar="REF", help="Branch, tag or commit with the fixed tests")
+    overlay_cmd.add_argument("--test-path", action="append", metavar="PATH",
+                             help="Replace only this path under tests/ (repeatable)")
+    overlay_cmd.add_argument("--allow-unmerged-test-ref", action="store_true",
+                             help="Maintainers only: take --test-ref even when it is not on the default branch")
+    overlay_cmd.add_argument("--remote", type=str)
     from scripts.releases.channel_build import add_arguments, validate_arguments, cmd_channel
 
     add_arguments(parser)
     args = parser.parse_args()
 
-    from scripts.releases.entrypoint import cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_waive
+    from scripts.releases.entrypoint import (
+        cmd_abandon, cmd_changelog, cmd_publish, cmd_release, cmd_retry, cmd_test_overlay, cmd_waive,
+    )
 
     stable_commands = {"release": cmd_release, "publish": cmd_publish, "abandon": cmd_abandon,
-                       "changelog": cmd_changelog, "waive": cmd_waive}
+                       "changelog": cmd_changelog, "waive": cmd_waive, "retry": cmd_retry,
+                       "resume": cmd_retry, "test-overlay": cmd_test_overlay}
     if args.command:
         if not args.require_green:
             parser.error("stable releases always require green; --no-require-green is for --canary")

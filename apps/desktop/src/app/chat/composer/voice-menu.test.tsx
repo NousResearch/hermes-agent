@@ -17,7 +17,8 @@ const BASE_WAKE = {
   listening: false,
   notice: '',
   pending: false,
-  phrase: 'hey hermes'
+  phrase: 'hey hermes',
+  unheard: [], unsaved: '', unsavedIf: ''
 }
 
 beforeEach(() => {
@@ -92,6 +93,6 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
     expect(actionItem?.getAttribute('aria-disabled')).not.toBe('true')
 
     fireEvent.click(actionItem!)
-    expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice')
+    expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice&full=1')
   })
 })

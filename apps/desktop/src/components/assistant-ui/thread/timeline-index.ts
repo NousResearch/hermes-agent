@@ -104,8 +104,18 @@ export function fetchTimelineIndex(id: string, scope: ProfileScope, beyondRowId?
   return request
 }
 
-/** Marks are chronological, so the greatest id below the anchor is its predecessor. */
+/**
+ * The mark before the anchor, in the index's own order: compaction leaves row ids out of display
+ * order (a protected head copied into a newer segment sorts above older middle prompts). An anchor
+ * the loaded marks don't list yet falls back to the greatest smaller id.
+ */
 function promptBefore(entries: readonly TimelineEntry[], rowId: number): number | null {
+  const at = entries.findIndex(entry => entry.rowId === rowId)
+
+  if (at >= 0) {
+    return entries.slice(0, at).findLast(entry => entry.rowId !== undefined)?.rowId ?? null
+  }
+
   let previous: number | null = null
 
   for (const entry of entries) {

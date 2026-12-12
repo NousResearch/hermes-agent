@@ -104,7 +104,7 @@ def test_a_cron_script_does_not_run_on_the_host(tmp_path, no_spawn):
 
 
 def test_an_mcp_stdio_server_is_not_started_on_the_host(no_spawn):
-    from tools.mcp.client import MCPServerTask
+    from tools.mcp.connection import MCPServerTask
 
     server = MCPServerTask("user-server")
     with bind_state(A), pytest.raises(HostedToolRefused):
@@ -146,7 +146,7 @@ def test_delegation_spawns_no_child_agent():
 
 
 def test_document_extraction_is_not_done_on_the_host(monkeypatch):
-    from tools import file_tools, read_extract
+    from tools.builtin.files import tool as file_tools, extract as read_extract
 
     monkeypatch.setattr(read_extract, "extract_document_bytes",
                         lambda *a, **k: (_ for _ in ()).throw(AssertionError("extracted on the host")))

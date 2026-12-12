@@ -1,18 +1,12 @@
 """Actual native waiter races, overflow reentry, and terminal identity controls."""
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
 import threading
 
 import pytest
 
 from gateway.session_events import SessionEvents
 from gateway import session_server_requests as requests
-from tests.gateway.fixtures.canonical_batch_owner import Peer, QUESTIONS
-
-
-def owner_for(events):
-    return SimpleNamespace(profile_id='p', epoch=1, sessions={'s': SimpleNamespace(event_stream=events)},
-                           executing={'s': 1}, _handle=lambda ref: SimpleNamespace(execution_generation=1))
+from tests.gateway.fixtures.canonical_batch_owner import Peer, QUESTIONS, in_process_batch_owner
 
 
 def test_overflow_callback_can_snapshot_and_withdraw():
@@ -27,7 +21,7 @@ def test_overflow_callback_can_snapshot_and_withdraw():
         assert requests.withdraw(events, 's', 'clarify') == 1
         observed.set()
     events.on_overflow = overflow
-    owner = owner_for(events)
+    owner = in_process_batch_owner(events, peer)
     # A daemon worker ensures a broken lock boundary fails rather than hanging pytest exit.
     out, failures = [], []
     def ask():
@@ -58,7 +52,7 @@ def test_timeout_full_result_last_lock_and_withdraw_have_one_immutable_winner(it
             projections.append(frame['params']['payload'])
             opened.set()
     events.observers.add(observe)
-    owner = owner_for(events)
+    owner = in_process_batch_owner(events, peer)
     out, failures = [], []
     def polled():
         timed_wait.set()
@@ -75,14 +69,16 @@ def test_timeout_full_result_last_lock_and_withdraw_have_one_immutable_winner(it
     assert opened.wait(3)
     projection = projections[0]
     rid, identity = projection['request_id'], projection['identity']
-    assert requests.lock_answer(rid, 'q0', None, session_ok=lambda *args: True, identity=identity) == ['q1']
+    assert requests.lock_answer(rid, 'q0', None, session_ok=lambda *args: True, identity=identity, transport=peer) == ['q1']
     ready = [threading.Event() for _ in range(3)]
     def settle(index):
         ready[index].set()
         if index == 0:
-            return requests.resolve({'id': rid, 'result': {'answers': {'q1': ''}, 'outcome': 'submitted'}}, identity=identity)
+            return requests.resolve({'id': rid, 'result': {'answers': {'q1': ''}, 'outcome': 'submitted'}},
+                                    identity=identity, transport=peer)
         if index == 1:
-            return requests.lock_answer(rid, 'q1', 'locked', session_ok=lambda *args: True, identity=identity)
+            return requests.lock_answer(rid, 'q1', 'locked', session_ok=lambda *args: True,
+                                        identity=identity, transport=peer)
         return requests.withdraw(events, 's', 'clarify')
     with ThreadPoolExecutor(max_workers=3) as pool:
         with events.lock:
@@ -98,8 +94,9 @@ def test_timeout_full_result_last_lock_and_withdraw_have_one_immutable_winner(it
     assert out[0]['outcome'] in ('submitted', 'cancelled', 'timed_out')
     assert sum((results[0] is True, results[1] == [], results[2] == 1)) <= 1
     frozen = dict(out[0]['answers'])
-    assert not requests.resolve({'id': rid, 'result': {'answers': {'q0': 'late'}}}, identity=identity)
-    assert requests.lock_answer(rid, 'q0', 'late', session_ok=lambda *args: True, identity=identity) is None
+    assert not requests.resolve({'id': rid, 'result': {'answers': {'q0': 'late'}}}, identity=identity, transport=peer)
+    assert requests.lock_answer(rid, 'q0', 'late', session_ok=lambda *args: True,
+                                identity=identity, transport=peer) is None
     assert out[0]['answers'] == frozen
     assert requests.canonical_batches(events, 's') == []
     assert requests.open_requests(events, 's') == []

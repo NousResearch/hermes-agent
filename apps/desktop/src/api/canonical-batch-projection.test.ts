@@ -1,6 +1,7 @@
 // @vitest-environment node
-import { expect, test } from 'vitest'
 import type { ServerRequest } from '@hermes/shared'
+import { expect, test } from 'vitest'
+
 import { HermesGateway } from './client'
 
 const identity = { profile_id: '/profiles/work', authority_epoch: 1, stream_id: 'stream', execution_generation: 1 }
@@ -38,11 +39,14 @@ async function fixture(run: (f: any) => Promise<void>) {
     )
     s.on('message', (bytes: Buffer) => {
       const f = JSON.parse(bytes.toString())
-      if (!f.method) return
+      if (!f.method) {
+        return
+      }
       calls.push(f)
       const reply = (result: any) => s.send(JSON.stringify({ jsonrpc: '2.0', id: f.id, result }))
-      if (f.method === 'client.capabilities')
+      if (f.method === 'client.capabilities') {
         return reply({ canonical_clarify_batch: true, canonical_clarify_projection_v1: true })
+      }
       if (f.method === 'session.resume' || f.method === 'session.events.since') {
         const result = {
           session_id: 's',
@@ -67,7 +71,9 @@ async function fixture(run: (f: any) => Promise<void>) {
         }
         return reply(result)
       }
-      if (mutationReply !== undefined) return reply(mutationReply)
+      if (mutationReply !== undefined) {
+        return reply(mutationReply)
+      }
       return reply(f.method === 'clarify.batch.lock' ? { status: 'ok', remaining: ['q1'] } : { status: 'ok' })
     })
   })
@@ -113,7 +119,9 @@ async function fixture(run: (f: any) => Promise<void>) {
     })
   } finally {
     client.close()
-    for (const s of server.clients) s.terminate()
+    for (const s of server.clients) {
+      s.terminate()
+    }
     await new Promise<void>(r => server.close(() => r()))
   }
 }

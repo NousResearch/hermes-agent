@@ -22,6 +22,7 @@
 import { atom } from 'nanostores'
 
 import {
+  artifactIdentity,
   type ArtifactLoadFailure,
   type ArtifactRecord,
   artifactSessionTitle,
@@ -479,11 +480,29 @@ export function recordChatMessages(chat: LiveChatRef, messages: SessionMessage[]
 
 // ── Reads ──────────────────────────────────────────────────────────────────
 
-/** Every item of the owner's indexed chats, newest first. */
+/** Every item of the owner's indexed chats, newest first, one row per file or link: a file the agent
+ *  made in one chat and named again in another lists once, at its newest mention. */
 export function ownerItems(snapshot: ItemIndexSnapshot): ArtifactRecord[] {
+  const seen = new Set<string>()
+
   return Object.values(snapshot.chats)
-    .flatMap(chat => chat.items)
-    .sort((left, right) => right.timestamp - left.timestamp)
+    .flatMap(chat =>
+      chat.items.map(item => {
+        const identity = artifactIdentity(item.value)
+
+        // The same path on two machines is two files; a web address is one page everywhere.
+        return { item, key: /^(?:https?|data):/i.test(identity) ? identity : `${chat.connectionId}\n${identity}` }
+      })
+    )
+    .sort((left, right) => right.item.timestamp - left.item.timestamp)
+    .filter(({ key }) => {
+      const fresh = !seen.has(key)
+
+      seen.add(key)
+
+      return fresh
+    })
+    .map(({ item }) => item)
 }
 
 export function _resetItemIndexForTests(): void {

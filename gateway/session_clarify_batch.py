@@ -10,6 +10,8 @@ answers it unchanged, and blocks until it answers, the turn is interrupted, or t
 """
 from __future__ import annotations
 
+from gateway.session_clarify_lock import clarify_lock
+
 _QUESTION_KEYS = ("qid", "question", "choices", "multi_select")
 
 
@@ -50,19 +52,16 @@ async def batch_capabilities(connection, ref, params):
     from tui_gateway.ws_legacy_fallback import legacy_fallback_allowed
     if not legacy_fallback_allowed(connection.actor, 'client.capabilities'):
         raise AuthorityRefusal('permission_denied')
-    from tui_gateway import server
-    result = server.client_capabilities(None, params, connection.transport, canonical=True)
-    if 'error' in result:
-        raise AuthorityRefusal('invalid_params')
-    return result['result']
+    from tui_gateway.connection_capabilities import ClientCapabilitiesRefused, apply_client_capabilities
+    try:
+        return apply_client_capabilities(connection.transport, params, canonical=True)
+    except ClientCapabilitiesRefused as exc:
+        raise AuthorityRefusal('invalid_params', field=exc.field, detail=exc.problem) from exc
 
 
 def _batch_entitled(connection, ref):
     from gateway.session_server_requests import may_settle
     from persistence.core.errors import AuthorityRefusal
-    if not getattr(connection.transport, 'canonical_clarify_projection', False):
-        raise AuthorityRefusal('invalid_params')
-    connection.authority.authorize(connection.actor, ref, 'session:respond')
     live = connection.authority.sessions.get(ref.session_id)
     if live is None or not may_settle(connection.authority, connection.actor, ref.session_id, live.event_stream):
         raise AuthorityRefusal('permission_denied')
@@ -81,7 +80,7 @@ async def batch_lock(connection, ref, params):
         answer = json.dumps(answer, ensure_ascii=False)
     try:
         remaining = lock_answer(parsed.request_id, parsed.question_id, answer, session_ok=entitled,
-                                identity=parsed.identity.model_dump())
+                                identity=parsed.identity.model_dump(), transport=connection.transport)
     except ValueError:
         raise AuthorityRefusal('invalid_params') from None
     return {'status': 'expired'} if remaining is None else {'status': 'ok', 'remaining': remaining}
@@ -95,26 +94,25 @@ async def batch_respond(connection, ref, params):
     # Preserve the native answered/presence side effect; settlement itself still arbitrates in one registry.
     from gateway.session_presence import seen
     accepted = resolve({'id': parsed.request_id, 'result': parsed.result.model_dump()}, session_ok=entitled,
-                       identity=parsed.identity.model_dump(),
+                       identity=parsed.identity.model_dump(), transport=connection.transport,
                        answered=lambda sid: seen(connection, sid))
     return {'status': 'ok' if accepted else 'expired'}
 
 
 def batch_snapshot(connection, stream, session_id):
-    from gateway.session_server_requests import canonical_batches, may_settle, open_requests
-    selected = getattr(connection.transport, 'canonical_clarify_projection', False)
+    from gateway.session_server_requests import canonical_peer, may_settle, replay_batch_requests
     with stream.lock:
         entitled = may_settle(connection.authority, connection.actor, session_id, stream)
         # The selected record is answer-bearing even in a legacy reconnect representation.
         # Do not extend session:read into session:respond merely by choosing an older encoding.
-        result = {'open_requests': open_requests(stream, session_id, canonical=selected or not entitled)}
-        if selected:
+        raw, projected = replay_batch_requests(stream, session_id, connection.transport, entitled=entitled)
+        result = {'open_requests': raw}
+        if projected or canonical_peer(connection.transport):
             # Resume may await metadata after attach captured its older cursor.
             # Fence queued openings with the stream watermark of THIS registry read.
             epoch, sequence = stream.watermark()
             result['clarify_batch_watermark'] = {'replay_epoch': epoch, 'last_sequence': sequence}
-            result['clarify_batches'] = ([{**entry, 'replayed': True} for entry in canonical_batches(stream, session_id)]
-                                         if entitled else [])
+            result['clarify_batches'] = projected
         return result
 
 
@@ -125,3 +123,7 @@ def _parse(model, params):
         return model.model_validate(params, strict=True)
     except ValidationError:
         raise AuthorityRefusal('invalid_params') from None
+
+
+LIVE_BATCH_HANDLERS = {'clarify.batch.lock': batch_lock, 'clarify.batch.respond': batch_respond,
+                       'clarify.lock': clarify_lock}

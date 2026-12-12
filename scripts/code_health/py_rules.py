@@ -217,12 +217,12 @@ def canonical_tree(tree: ast.Module) -> ast.Module:
                 return node
             # The root records what it resolved from, for rules that must tell an imported module
             # from a local that shares its name, or a relative import from an absolute one.
-            node.imported, node.relative = True, target in binder.relative
+            node.imported, node.relative = True, target in binder.relative  # ty: ignore[missing-attribute]
             if target == node.id:
                 return node
             parts = target.split(".")
             root = expr = ast.Name(parts[0], ast.Load())
-            root.imported, root.relative = True, node.relative
+            root.imported, root.relative = True, node.relative  # ty: ignore[missing-attribute]
             for part in parts[1:]:
                 expr = ast.Attribute(expr, part, ast.Load())
             return ast.copy_location(expr, node)
@@ -674,8 +674,8 @@ def _reaped_after_kill(tree: ast.Module, kinds: dict[int, str]) -> set[int]:
     asyncio ``Process.wait()`` (it waits for the pipe transports too); both measured to hang."""
     reaped: set[int] = set()
     for node in ast.walk(tree):
-        for field in ("body", "orelse", "finalbody"):
-            stmts = getattr(node, field, None)
+        for block in ("body", "orelse", "finalbody"):
+            stmts = getattr(node, block, None)
             if not isinstance(stmts, list):
                 continue
             for first, second in itertools.pairwise(stmts):
@@ -764,7 +764,7 @@ def _projected(target: ast.AST, iterable: ast.AST, results: set[str]) -> set[str
     return _names(target) if _from_results(iterable, results) else set()
 
 
-def _result_names(func: ast.AST) -> set[str]:
+def _result_names(func: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     """Names bound to gather(return_exceptions=True) results in ``func``'s own body."""
     results: set[str] = set()
     nodes = [n for stmt in func.body for n in _eager(stmt)]

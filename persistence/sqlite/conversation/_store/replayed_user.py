@@ -4,13 +4,16 @@
 from __future__ import annotations
 import json
 from typing import Any, Optional
-from session_rules.turns import split_user_originated_turn
+from session_rules.turns import sidecar_steer_text, split_user_originated_turn
 
 
 def _canonical_replayed_user_content(msg: dict[str, Any]) -> tuple[Any, bool]:
-    """Return canonical live content and whether *msg* is composite."""
+    """Return canonical live content and whether *msg* is composite. A steer row whose content holds the turn's
+    prompt is its steer words: it shares the prompt's text and timestamp but is not a copy of it."""
     if msg.get("role") != "user":
         return None, False
+    if (steer := sidecar_steer_text(msg)) is not None:
+        return steer, False
     handoff, live_view = split_user_originated_turn(msg)
     is_composite = handoff is not None and live_view is not None
     return live_view.get("content") if is_composite else msg.get("content"), is_composite

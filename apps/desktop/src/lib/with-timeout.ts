@@ -6,11 +6,11 @@
  * backend is not coming and the caller should fail instead of hanging.
  * Reconnect-class awaits against an already-spawned backend use the shorter
  * RECONNECT_ATTEMPT_TIMEOUT_MS below instead. */
-// Keep in lockstep with DEFAULT_BACKEND_READY_TIMEOUT_MS in
+// The same constant as DEFAULT_BACKEND_READY_TIMEOUT_MS in
 // electron/backend-health.ts: the renderer must out-wait the main process
 // cold-boot budget, or it flips to "not connected" and re-drives boot while
 // main is still mid-wait (#63454).
-export const BACKEND_BOOT_WAIT_TIMEOUT_MS = 180_000
+export { BACKEND_BOOT_WAIT_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
 
 // desktop.getConnection() / getConnectionFor() / revalidateConnection() /
 // resolveGatewayWsUrl() are IPC round-trips into the main process with no
@@ -43,7 +43,7 @@ export const RECONNECT_ATTEMPT_TIMEOUT_MS = 20_000
  * then connected anyway (withTimeout does not cancel the dial), which read as a
  * failure the user had to retry. The per-IPC budget still catches the #93454
  * class from inside the dial; this one only has to outlast a legitimate dial. */
-export const SOURCE_SWITCH_DIAL_TIMEOUT_MS = 135_000
+export { CLOUD_WAKE_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS } from '../../../shared/src/desktop-wait-budgets'
 
 /** Rejection raised by withTimeout. The bounded work is NOT cancelled — the
  * caller decides what a straggler that settles later means. */

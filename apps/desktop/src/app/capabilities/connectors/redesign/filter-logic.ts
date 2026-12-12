@@ -12,6 +12,7 @@ import {
   connectionRank,
   type ConnectionSubgroupId,
   isConnectedCard,
+  isLeadCategory,
   subgroupOrderForCategory,
   suggestedCardsForMode,
   taxonomyAppForCard
@@ -145,6 +146,8 @@ function zeroCategoryCounts(): ConnectionCategoryCounts {
     'data-analytics': 0,
     'design-content': 0,
     engineering: 0,
+    google: 0,
+    'model-providers': 0,
     money: 0,
     other: 0,
     reference: 0,
@@ -368,7 +371,8 @@ function orderedCategorySections(
   return [...sections, ...otherSection(cards)]
 }
 
-/** The unfiltered main page: Connected, Suggested, then capped category previews. */
+/** The unfiltered main page: Connected, the lead categories (Google), Suggested, then capped category
+ *  previews. */
 function mainPageSections(
   cards: readonly ConnectorCardModel[],
   mode: ConnectionInterfaceMode
@@ -376,15 +380,8 @@ function mainPageSections(
   const connected = cards.filter(isConnectedCard).sort((a, b) => compareConnected(a, b, mode))
   const suggested = suggestedCardsForMode(cards, mode)
   const shown = new Set([...connected, ...suggested].map(cardIdentity))
-  const sections: ConnectionCardSection[] = []
-
-  if (connected.length > 0) {
-    sections.push({ cards: connected, id: 'connected', kind: 'connected', totalCount: connected.length })
-  }
-
-  if (suggested.length > 0) {
-    sections.push({ cards: suggested, id: 'suggested', kind: 'suggested', totalCount: suggested.length })
-  }
+  const leading: ConnectionCardSection[] = []
+  const following: ConnectionCardSection[] = []
 
   for (const category of categoryOrderForMode(mode)) {
     const inCategory = cards.filter(card => categoryOfCard(card) === category)
@@ -400,10 +397,21 @@ function mainPageSections(
     // Even with no preview left (every app already sits in Connected or
     // Suggested), keep the category: it must stay searchable/filterable and its
     // See-All page reachable.
-    sections.push({ cards: preview, id: category, kind: 'category', totalCount: inCategory.length })
+    const target = isLeadCategory(category) ? leading : following
+    target.push({ cards: preview, id: category, kind: 'category', totalCount: inCategory.length })
   }
 
-  return [...sections, ...otherSection(cards.filter(card => !shown.has(cardIdentity(card))))]
+  return [
+    ...(connected.length > 0
+      ? [{ cards: connected, id: 'connected' as const, kind: 'connected' as const, totalCount: connected.length }]
+      : []),
+    ...leading,
+    ...(suggested.length > 0
+      ? [{ cards: suggested, id: 'suggested' as const, kind: 'suggested' as const, totalCount: suggested.length }]
+      : []),
+    ...following,
+    ...otherSection(cards.filter(card => !shown.has(cardIdentity(card))))
+  ]
 }
 
 /**

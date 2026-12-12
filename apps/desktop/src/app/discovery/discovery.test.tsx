@@ -3,9 +3,11 @@ import { MemoryRouter, Route } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $apiRequestScope } from '@/api/client'
+import { $widthClass } from '@/app/redesign/breakpoints'
 import { $cronJobs } from '@/store/cron'
 import { bindDesktopMetrics, resetDesktopMetricsForTests } from '@/store/desktop-metrics'
 import { $firstTimeSplash } from '@/store/first-time-splash'
+import { $globalNavCollapsed } from '@/store/global-nav'
 import { $guidanceLedger } from '@/store/guidance-ledger'
 import { $itemIndex } from '@/store/item-index'
 import { $newVersionReady } from '@/store/new-version'
@@ -64,6 +66,7 @@ beforeEach(() => {
   $apiRequestScope.set({ connectionId: 'gateway', profile: 'default' })
   bindDesktopMetrics(null, 'gateway|default')
   $shellChoice.set(true)
+  $globalNavCollapsed.set(false)
   $guidanceLedger.set({})
   $traySeen.set([])
   $trayCleared.set([])
@@ -218,6 +221,33 @@ describe('the notifications tray', () => {
     expect(splash()).not.toBeNull()
   })
 
+  it('carries the open state on the bell while its tray is open, and drops it on close', () => {
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(bell)
+    expect(screen.getByRole('dialog', { name: copy.tray.title })).toBeTruthy()
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: copy.tray.title })).toBeNull()
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('carries the open state on the collapsed bell icon too', () => {
+    $globalNavCollapsed.set(true)
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+
+    fireEvent.click(bell)
+    expect(bell.getAttribute('aria-expanded')).toBe('true')
+
+    fireEvent.keyDown(document, { key: 'Escape' })
+    expect(bell.getAttribute('aria-expanded')).toBe('false')
+  })
+
   it('announces a newer deployed build with a way to load it now', () => {
     renderShell()
     act(() => $newVersionReady.set(true))
@@ -302,5 +332,18 @@ describe('the notifications tray', () => {
     fireEvent.click(screen.getByRole('button', { name: copy.tray.title }))
 
     expect(screen.getByText(copy.tray.empty)).toBeTruthy()
+  })
+})
+
+describe('the rail bell in the compact width class', () => {
+  it('keeps its icon-only tooltip now the rail is collapsed for it too', async () => {
+    $widthClass.set('compact')
+    renderShell()
+    const bell = screen.getByRole('button', { name: copy.tray.title })
+
+    fireEvent.pointerMove(bell, { pointerType: 'mouse' })
+    expect((await screen.findByRole('tooltip')).textContent).toContain(copy.tray.title)
+
+    $widthClass.set('wide')
   })
 })

@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from gateway.config import GatewayConfig, Platform
 from gateway.session import SessionSource, SessionStore
 from gateway.session_authority import LiveSession, initialize_session_authority
+from gateway.session_contract import SessionActor
 from tests.fixtures.storage_seed import seed_session
 from tests.waiting import async_wait_until
 
@@ -18,12 +19,24 @@ class Peer:
         self.client_identity = None
         self.canonical_clarify_projection = False
 
-    def write(self, frame):
-        self.frames.append(frame)
+    def write(self, obj):
+        self.frames.append(obj)
         return True
 
     def close(self):
         pass
+
+
+def in_process_batch_owner(events, *peers, profile_id='p', generation=1):
+    """Register trusted unit-test peers as explicit answerers, without a socket or a store."""
+    subscribers, transports = {}, {}
+    for index, peer in enumerate(peers):
+        key = str(index)
+        subscribers[key] = SessionActor('fixture', profile_id, frozenset({'session:respond'}), key)
+        transports[key] = peer
+    return SimpleNamespace(profile_id=profile_id, epoch=1, executing={'s': generation}, events=transports,
+                           sessions={'s': SimpleNamespace(event_stream=events, subscribers=subscribers)},
+                           authorize=lambda actor, ref, capability, *, live_only=False: None)
 
 
 async def make_owner(tmp_path, monkeypatch, answer):

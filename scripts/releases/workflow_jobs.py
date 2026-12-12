@@ -107,7 +107,8 @@ def root(caller: str) -> Job:
     A caller that is itself one job (no ``uses:``) is its own only leg; tests/ci checks that
     only the summary gates wait on a waivable caller.
     """
-    return _job(ROOT, caller, Kind.CALL if "uses" in jobs_of(ROOT)[caller] else Kind.LEG)
+    job = jobs_of(ROOT)[caller]
+    return _job(ROOT, caller, Kind.CALL if "uses" in job else Kind.AGGREGATOR if aggregator(job) else Kind.LEG)
 
 
 def _head(segments: list[str], job: Job) -> str | None:
@@ -168,3 +169,10 @@ def kind(caller: str, name: str, listing: frozenset[str]) -> Kind | None:
     found = readings(caller, name, listing)
     return found[0].kind if len(found) == 1 else None
 
+
+
+def is_aggregator(name: str) -> bool:
+    """Whether the run job ``name`` reads, under some stable-release.yml job, only as an
+    aggregator (a job that runs ``if: always()`` and only repeats upstream results)."""
+    found = [job for caller in jobs_of(ROOT) if owns(caller, name) for job in readings(caller, name)]
+    return bool(found) and all(job.kind is Kind.AGGREGATOR for job in found)

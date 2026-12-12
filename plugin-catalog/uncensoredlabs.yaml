@@ -1,0 +1,28 @@
+name: uncensoredlabs
+title: UncensoredLabs
+repo: https://github.com/xenxenxen00/hermes-uncensoredlabs
+sha: 2fab59c79b3f425933e5c3f6a35e15bb72430021
+description: >-
+  UncensoredLabs OpenAI-compatible API for standard and abliterated frontier open-weight models
+  (DeepSeek V4.1 Flash, MiniMax M3.1 Flash, Kimi K3.1 Pro, and GLM-5.3) with 1M context windows
+  and /model discovery populated from GET https://uncensoredlabs.dev/v1/models. Disclosure —
+  registers one model provider profile at import and nothing else (no tools, hooks, middleware,
+  shell commands, background processes, or self-updating code). Prompts, conversation history,
+  tool definitions, tool results, attached images, and UNCENSOREDLABS_API_KEY are sent through
+  Hermes' client to https://uncensoredlabs.dev/v1 (or UNCENSOREDLABS_BASE_URL if set). Per
+  https://uncensoredlabs.dev/privacy, prompt and response content is not stored, logged, or used
+  for training, and paid accounts support Stealth Mode for zero request-metadata retention. Usage
+  is billed per token from prepaid credits (with a $0.10 no-card signup credit); the plugin
+  itself opens no connections and makes no payments.
+maintainer: xenxenxen00
+tier: community
+category: models
+docs_url: https://github.com/xenxenxen00/hermes-uncensoredlabs#readme
+version: "0.1.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - UNCENSOREDLABS_API_KEY
+requires_hermes: ">=0.23.0"

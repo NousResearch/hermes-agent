@@ -231,8 +231,12 @@ class GatewayChatView:
         verdict = settled(receipt) if self.session_id == sid and admission not in self.completions else False
         if verdict:
             outcome = {"interrupted": "cancelled"}.get(receipt.get("outcome"), receipt.get("outcome"))
+            result = receipt.get("result") or {}
+            # A full disk ended it: the warning its completion frame carried rides in the result.
+            warned = {"warning": result["storage_warning"], "failure_reason": "disk_full"} \
+                if result.get("storage_warning") else {}
             self._complete(admission, {"outcome": outcome, "_receipt": receipt,
-                                       "text": (receipt.get("result") or {}).get("final_response") or ""})
+                                       "text": result.get("final_response") or "", **warned})
             self.changed.set()
         elif verdict is None and self.finite:  # unreadable: fails as before (interactive: the next gap retries)
             self._fail(GatewayClientError("session_replay_gap"))
@@ -333,10 +337,11 @@ class GatewayChatView:
                 print(flush=True)
             else:
                 print("\n" + text, flush=True)
-        # A turn the owner's restart/stop interrupted names that cause (#134889 F1); other
-        # message.complete warnings stay Ink/Desktop-only as before.
+        # A turn the owner's restart/stop interrupted names that cause (#134889 F1), and a reply a full
+        # disk left unsaved says so; other message.complete warnings stay Ink/Desktop-only as before.
         warning = payload.get("warning")
-        if payload.get("status") == "interrupted" and isinstance(warning, str) and warning.strip():
+        said = payload.get("status") == "interrupted" or payload.get("failure_reason") == "disk_full"
+        if said and isinstance(warning, str) and warning.strip():
             print(warning.strip(), file=sys.stderr, flush=True)
         self.completions[admission] = payload
 

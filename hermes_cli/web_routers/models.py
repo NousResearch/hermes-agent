@@ -55,6 +55,16 @@ def _load_config_scoped(profile: Optional[str]) -> dict:
         return load_config()
 
 
+def _free_tier_pins_main_model(profile: Optional[str]) -> bool:
+    """On the free tier's route the agent build pins ``nous/welcome`` whatever ``model.default``
+    says (``anon_auth.pin_model_for_route``). A fresh install keeps the example config's
+    ``model.default``, so reporting that name painted a model no new session runs on."""
+    from hermes_cli.anon_auth import free_tier_route
+
+    with _config_profile_scope(profile):
+        return free_tier_route()
+
+
 # Blocking budget for /api/model/info's context-length resolution. The resolver
 # chain (agent.model_metadata.get_model_context_length) runs several sequential
 # provider probes, each with its own multi-second timeout, so an unreachable or
@@ -113,13 +123,16 @@ def _bounded_context_length_probe(model: str, model_cfg, base_url: str, provider
 
 @router.get("/api/model/info")
 def get_model_info(profile: Optional[str] = None):
-    """Resolved metadata for the configured model: auto-detected vs configured
+    """Resolved metadata for the model a new session runs on: auto-detected vs configured
     context length (so the UI can show "Auto-detected: 200K" beside the
     override) plus models.dev capabilities when available."""
     try:
         model_cfg = _load_config_scoped(profile).get("model", "")
         model_name, provider = _main_model_fields(model_cfg)
         base_url = model_cfg.get("base_url", "") if isinstance(model_cfg, dict) else ""
+        if _free_tier_pins_main_model(profile):
+            from hermes_cli.anon_auth import GUEST_MODEL
+            model_name, provider, base_url = GUEST_MODEL, "nous", ""
         config_ctx = model_cfg.get("context_length") if isinstance(model_cfg, dict) else None
 
         if not model_name:

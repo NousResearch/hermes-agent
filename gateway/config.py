@@ -172,7 +172,7 @@ DEFAULT_UNAUTHORIZED_DM_DECLINE_MESSAGE = (
 def _normalize_choice(value: Any, choices: set, default: str) -> str:
     """Lower-cased *value* when it is one of *choices*, else *default*."""
     normalized = value.strip().lower() if isinstance(value, str) else None
-    return normalized if normalized in choices else default
+    return normalized if normalized is not None and normalized in choices else default
 
 
 _REPLY_TO_MODES = frozenset({"off", "first", "all"})
@@ -296,7 +296,7 @@ class Platform(Enum):
     def _bundled_plugin_platforms(cls) -> tuple[set, dict]:
         """:meth:`_scan_bundled_plugin_platforms`, scanned once per process."""
         global _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
-        if _Platform__bundled_plugin_names is None:
+        if _Platform__bundled_plugin_names is None or _Platform__bundled_plugin_aliases is None:
             _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases = cls._scan_bundled_plugin_platforms()
         return _Platform__bundled_plugin_names, _Platform__bundled_plugin_aliases
 

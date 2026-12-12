@@ -1,4 +1,3 @@
-export { CanonicalBatchAdapter } from './canonical-clarify-batch'
 export { hasAnsi, sanitizeAnsiForRender, stripAnsi } from './ansi'
 export { backendScopeKey, backendScopePrefix, LOCAL_CONNECTION_ID, registryBackendScopeKey } from './backend-scope'
 export {
@@ -28,6 +27,7 @@ export type {
   UsageBarData,
   UsageModelData
 } from './billing-types'
+export { batchIdentity, CanonicalBatchAdapter } from './canonical-clarify-batch'
 export { groupCatalogPlugins, PLUGIN_CATEGORIES, PLUGIN_CATEGORY_ORDER, sortCatalogPlugins } from './catalog-browse'
 export { type FeaturedCandidate, featuredPicks, isOfficialSkillSource, OFFICIAL_SKILL_SOURCES, pickFeatured } from './catalog-featured'
 export { pluginCatalogInstallUrl, skillCatalogInstallIdentifier, skillCatalogInstallUrl } from './catalog-install'
@@ -39,6 +39,7 @@ export {
   type SettlementDeps,
   type SettlementOutcome
 } from './charge-settlement'
+export { type CloudSignInIpcFacts, cloudSignInIpcFacts, cloudSignInIpcSentinel, unwrapCloudSignInIpc } from './cloud-signin-ipc'
 export {
   contrastRatio,
   darken,
@@ -64,10 +65,20 @@ export {
 } from './data-url-read-max'
 export { INSTALL_ORIGIN, PACKAGE_MARKER, PLUGIN_CATALOG_NAME_RE } from './desktop-plugin-files'
 export { type ExternalUrlTarget, externalUrlTarget } from './external-url'
-export { fileUrlToNativePath } from './file-url'
+export { fileUrlToNativePath, pathToFileUrl } from './file-url'
 export { compactNumber } from './format'
 export { type FuzzyMatch, fuzzyRank, fuzzyScore, fuzzyScoreMulti, type RankedItem } from './fuzzy'
 export * from './gateway-events'
+export {
+  decideLivenessForceClose,
+  LIVENESS_PROBE_FAILURE_STREAK,
+  LIVENESS_PROBE_TIMEOUT_MS,
+  LIVENESS_REPROBE_DELAY_MS,
+  type LivenessForceCloseDecision,
+  type LivenessForceCloseInput,
+  type LivenessForceCloseReason,
+  probeGatewayLiveness
+} from './gateway-liveness-policy'
 export { HERMES_CLOUD_MANAGED, isHermesCloudUrl } from './hermes-cloud'
 export {
   applyDocumentLocale,
@@ -104,8 +115,12 @@ export {
   type GatewayClientOptions,
   GatewayEventHub,
   isGatewayWebSocketUrl,
+  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
-  type WebSocketLike
+  type SocketCloseInfo,
+  type WebSocketLike,
+  WS_CLOSE_GATEWAY_LOST,
+  WS_CLOSE_GATEWAY_UNAVAILABLE
 } from './json-rpc-gateway'
 export { modelSearchText } from './model-search-text'
 export {
@@ -126,6 +141,7 @@ export {
   type UsageTone,
   usageTone
 } from './plan-usage'
+export { pluginSocketPathFor, pluginWsPath } from './plugin-ws-path'
 export { PORTAL_SHELL_RELEASE_ENABLED } from './portal-shell-flag'
 export {
   DEFAULT_REASONING_EFFORT,
@@ -217,6 +233,7 @@ export {
   usageFromTick,
   type UsageTickPayload
 } from './usage-tick'
+export * from './user-device'
 export {
   BROWSER_NATIVE_DIAL,
   buildHermesWebSocketUrl,

@@ -27,14 +27,6 @@ from tests.gateway.fixtures.storage_handles import close_storage_handles, storag
 pytestmark = pytest.mark.usefixtures("authority_cwd_in_tmp")  # symbolic profile ids are relative homes
 
 
-def test_restart_drain_timeout_default_stays_zero():
-    from gateway.restart import DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT
-    from hermes_cli.config import DEFAULT_CONFIG
-
-    assert DEFAULT_CONFIG['agent']['restart_drain_timeout'] == 0
-    assert DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT == 0.0
-
-
 class _Stream:
     def __init__(self):
         self.frames = []

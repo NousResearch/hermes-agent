@@ -4,12 +4,22 @@ import {
   type ModelOptionsResult,
 } from "@hermes/shared";
 import { createDashboardSessionMutations } from "./session-mutations";
+import { createConditionalGet, HTTP_NOT_MODIFIED } from "./api-conditional";
+import {
+  appendProfileParam,
+  appendQueryParam,
+  appendSessionFilters,
+  normalizeSessionQueryOptions,
+  type SessionQueryOptions,
+} from "./api-session-query";
+
+export type { SessionQueryOptions };
 
 const mutateSessionHttp = createDashboardSessionMutations(fetchJSON);
 
 import type { AuxiliaryModelsResponse, ModelAssignmentResponse } from "./api-aux";
 import type { StatusResponse } from "./api-status";
-import type { ProfileCreateResponse } from "./api-profiles";
+import type { ProfileCreateResponse, ProfilesResponse } from "./api-profiles";
 import type {
   AgentPluginUpdateResponse,
   AgentPluginsUpdateAllResponse,
@@ -70,22 +80,7 @@ import type {
 } from "./api-files";
 import { dashboardServingProfile } from "./profile-bootstrap";
 import { PROFILE_SCOPED_PREFIXES, sameOriginRequestUrl as resolveSameOrigin } from "./api-request-scope";
-
-// The dashboard can be served either at the root of its host (e.g.
-// https://kanban.tilos.com/) or under a URL prefix when reverse-proxied
-// (e.g. https://mission-control.tilos.com/hermes/). The Python backend
-// injects ``window.__HERMES_BASE_PATH__`` into index.html based on the
-// incoming ``X-Forwarded-Prefix`` header so the SPA can address its own
-// ``/api/...`` and ``/dashboard-plugins/...`` URLs correctly without a
-// rebuild. Empty string means "served at root".
-function readBasePath(): string {
-  if (typeof window === "undefined") return "";
-  const raw = window.__HERMES_BASE_PATH__ ?? "";
-  if (!raw) return "";
-  // Normalise: ensure leading slash, strip trailing slash.
-  const withLead = raw.startsWith("/") ? raw : `/${raw}`;
-  return withLead.replace(/\/+$/, "");
-}
+import { readBasePath } from "./launch-session";
 
 export const HERMES_BASE_PATH = readBasePath();
 const BASE = HERMES_BASE_PATH;
@@ -98,8 +93,8 @@ import {
 import { apiErrorFromNetworkFailure, apiErrorFromResponse } from "@/lib/api-error";
 import type { AutomationBlueprint } from "@/lib/automation-blueprints";
 
-// Ephemeral session token for protected endpoints.
-// Injected into index.html by the server — never fetched via API.
+// Session token for protected endpoints: this tab's launch-link credential
+// (``launch-session.ts``), never part of a served page or fetched via API.
 declare global {
   interface Window {
     __HERMES_SESSION_TOKEN__?: string;
@@ -161,11 +156,13 @@ function withManagementProfile(url: string): string {
   return `${url}${sep}profile=${encodeURIComponent(scope)}`;
 }
 
-export async function fetchJSON<T>(
+export function fetchJSON<T = unknown>(url: string, init?: RequestInit, options?: FetchJSONBaseOptions & { ifNoneMatch?: undefined }): Promise<T>;
+export function fetchJSON<T = unknown>(url: string, init: RequestInit | undefined, options: FetchJSONOptions): Promise<T | typeof HTTP_NOT_MODIFIED>;
+export async function fetchJSON<T = unknown>(
   url: string,
   init?: RequestInit,
   options?: FetchJSONOptions,
-): Promise<T> {
+): Promise<T | typeof HTTP_NOT_MODIFIED> {
   url = withManagementProfile(url);
   const target = resolveSameOrigin(BASE, url);
   // Inject the session token into all /api/ requests.
@@ -173,6 +170,9 @@ export async function fetchJSON<T>(
   const token = window.__HERMES_SESSION_TOKEN__;
   if (token) {
     setSessionHeader(headers, token);
+  }
+  if (options?.ifNoneMatch) {
+    headers.set("If-None-Match", options.ifNoneMatch);
   }
   let res: Response;
   try {
@@ -197,6 +197,12 @@ export async function fetchJSON<T>(
     // The toast shows only the sentence; keep status/path/body in the console for bug reports.
     console.warn("[api]", err.details);
     throw err;
+  }
+  if (res.status === 304) {
+    // Only a conditional GET (the ifNoneMatch option above) can reach here: the
+    // server confirmed the caller's saved ETag still describes the resource.
+    // 304 carries no body; hand back the sentinel and never treat it as an error.
+    return HTTP_NOT_MODIFIED;
   }
   if (res.status === 401) {
     // Phase 6: the gated middleware emits a structured envelope so the
@@ -234,8 +240,8 @@ export async function fetchJSON<T>(
     }
     // Outside gated mode the session token rotates on every server restart,
     // so a tab kept open across one holds a stale token and every fetch
-    // returns 401. The HTML is served ``no-store``: reload once to pick up
-    // the fresh token. Gated mode is handled above and never reloads here.
+    // returns 401. Reload once: the refused credential is dropped and the page
+    // asks for a new launch link. Gated mode is handled above and never reloads here.
     if (!window.__HERMES_AUTH_REQUIRED__ && !options?.allowUnauthorized) {
       if (attemptDashboardTokenReloadOnce()) {
         return new Promise<T>(() => {});
@@ -250,6 +256,7 @@ export async function fetchJSON<T>(
     if (window.__HERMES_SESSION_TOKEN__) {
       clearDashboardTokenReloadAttempt();
     }
+    options?.onEtag?.(res.headers.get("etag"));
   }
   if (!res.ok) {
     const text = await res.text().catch(() => res.statusText);
@@ -259,6 +266,16 @@ export async function fetchJSON<T>(
   }
   return res.json();
 }
+
+// Conditional-GET list reads (#165247): ETag revalidation, cache and 304
+// handling live in ./api-conditional; fetchJSON provides the plumbing.
+const conditionalGet = createConditionalGet(<T,>(
+  url: string,
+  options: { ifNoneMatch?: string; onEtag: (etag: string | null) => void },
+) => fetchJSON<T>(url, undefined, options));
+
+/** Test seam: drop every stored conditional-GET validator. */
+export const __resetConditionalCacheForTests = conditionalGet.reset;
 
 /** Encode a plugin registry key for URL paths (preserves `/` segment separators). */
 function pluginPath(name: string): string {
@@ -372,50 +389,6 @@ function profileQuery(profile?: string): string {
   return profile ? `?profile=${encodeURIComponent(profile)}` : "";
 }
 
-function appendProfileParam(url: string, profile?: string): string {
-  if (!profile || url.includes("profile=")) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}profile=${encodeURIComponent(profile)}`;
-}
-
-function appendQueryParam(url: string, key: string, value?: string): string {
-  if (!value) return url;
-  return `${url}${url.includes("?") ? "&" : "?"}${key}=${encodeURIComponent(value)}`;
-}
-
-export interface SessionQueryOptions {
-  profile?: string;
-  order?: "created" | "recent";
-  source?: string | null;
-  sources?: string[];
-  excludeSources?: string[];
-}
-
-function normalizeSessionQueryOptions(
-  profileOrOptions?: string | SessionQueryOptions,
-  order: "created" | "recent" = "created",
-): SessionQueryOptions {
-  if (typeof profileOrOptions === "string") {
-    return { profile: profileOrOptions, order };
-  }
-  return {
-    profile: getManagementProfile(),
-    order,
-    ...(profileOrOptions ?? {}),
-  };
-}
-
-function appendSessionFilters(url: string, options: SessionQueryOptions): string {
-  let next = url;
-  next = appendQueryParam(next, "source", options.source ?? undefined);
-  if (options.sources && options.sources.length > 0) {
-    next = appendQueryParam(next, "sources", options.sources.join(","));
-  }
-  if (options.excludeSources && options.excludeSources.length > 0) {
-    next = appendQueryParam(next, "exclude_sources", options.excludeSources.join(","));
-  }
-  return appendProfileParam(next, options.profile);
-}
-
 export const api = {
   buildWsUrl,
   getStatus: () => fetchJSON<StatusResponse>("/api/status"),
@@ -452,8 +425,8 @@ export const api = {
     profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
     order: "created" | "recent" = "created",
   ) => {
-    const options = normalizeSessionQueryOptions(profileOrOptions, order);
-    return fetchJSON<PaginatedSessions>(
+    const options = normalizeSessionQueryOptions(profileOrOptions, order, getManagementProfile());
+    return conditionalGet.get<PaginatedSessions>(
       appendSessionFilters(
         `/api/sessions?limit=${limit}&offset=${offset}&order=${options.order ?? order}`,
         options,
@@ -738,7 +711,7 @@ export const api = {
 
   // Profiles
   getProfiles: () =>
-    fetchJSON<{ profiles: ProfileInfo[] }>("/api/profiles"),
+    fetchJSON<ProfilesResponse>("/api/profiles"),
   getActiveProfile: () =>
     fetchJSON<ActiveProfileInfo>("/api/profiles/active"),
   setActiveProfile: (name: string) =>
@@ -901,7 +874,7 @@ export const api = {
     q: string,
     profileOrOptions: string | SessionQueryOptions = getManagementProfile(),
   ) => {
-    const options = normalizeSessionQueryOptions(profileOrOptions);
+    const options = normalizeSessionQueryOptions(profileOrOptions, "created", getManagementProfile());
     return fetchJSON<SessionSearchResponse>(
       appendSessionFilters(
         `/api/sessions/search?q=${encodeURIComponent(q)}`,
@@ -1398,13 +1371,12 @@ export const api = {
   runDump: () => fetchJSON<ActionResponse>("/api/ops/dump", { method: "POST" }),
   runConfigMigrate: () =>
     fetchJSON<ActionResponse>("/api/ops/config-migrate", { method: "POST" }),
-  runDebugShare: (opts?: { redact?: boolean; lines?: number }) =>
+  runDebugShare: (opts?: { lines?: number }) =>
     fetchJSON<DebugShareResponse>("/api/ops/debug-share", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        consent: true, // sent only after the confirm dialog; the backend refuses its absence
-        redact: opts?.redact ?? true,
+        nous_consent: true, // sent only after the Nous-private confirm dialog; refused if absent
         lines: opts?.lines ?? 200,
       }),
     }),
@@ -1491,14 +1463,15 @@ export interface ActionResponse {
   update_command?: string;
 }
 
+// `hermes debug share --nous`: the bundle went privately to Nous storage; support finds it by
+// the staff-only view URL or, failing that, the reference id.
 export interface DebugShareResponse {
   ok: boolean;
-  // label -> paste URL, e.g. { Report: "https://paste.rs/abc", "agent.log": "..." }
-  urls: Record<string, string>;
-  // "label: error" strings for optional full-log uploads that failed.
-  failures: string[];
+  destination: "nous";
+  view_url: string | null;
+  upload_id: string | null;
+  expires_at: string | null;
   redacted: boolean;
-  auto_delete_seconds: number;
 }
 
 export interface SessionStoreStats {
@@ -1838,14 +1811,23 @@ export interface CheckpointsResponse {
   total_bytes: number;
 }
 
-/** Per-call overrides for {@link fetchJSON}. */
-interface FetchJSONOptions {
+/** Per-call overrides for ordinary {@link fetchJSON} calls. */
+interface FetchJSONBaseOptions {
   /** When true, a 401 response is surfaced as a normal thrown error rather
-   *  than triggering the loopback stale-token page reload. Use for probes
-   *  whose 401 is an expected signal (e.g. /api/auth/me in non-gated mode)
-   *  rather than evidence of a rotated session token. */
+   *  than triggering the loopback stale-token page reload (e.g. /api/auth/me). */
   allowUnauthorized?: boolean;
+  /** Receives the response's ETag header on every 2xx. */
+  onEtag?: (etag: string | null) => void;
 }
+
+/** Per-call overrides for {@link fetchJSON}, including conditional GET. */
+interface FetchJSONOptions extends FetchJSONBaseOptions {
+  ifNoneMatch?: string; // Sent as If-None-Match; on 304 fetchJSON resolves with HTTP_NOT_MODIFIED.
+}
+
+/** Sentinel returned by {@link fetchJSON} when an ``ifNoneMatch`` conditional
+ *  GET hit: the caller's cached value still describes the resource. */
+export { HTTP_NOT_MODIFIED };
 
 export interface ActionStatusResponse {
   exit_code: number | null;

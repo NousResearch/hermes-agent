@@ -60,6 +60,7 @@ import { Computer as PxComputer } from 'pixelarticons/react/Computer.js'
 import { Copy as PxCopy } from 'pixelarticons/react/Copy.js'
 import { CopyX as PxCopyX } from 'pixelarticons/react/CopyX.js'
 import { CornerDownLeft as PxCornerDownLeft } from 'pixelarticons/react/CornerDownLeft.js'
+import { CornerDownRight as PxCornerDownRight } from 'pixelarticons/react/CornerDownRight.js'
 import { CornerUpLeft as PxCornerUpLeft } from 'pixelarticons/react/CornerUpLeft.js'
 import { Cpu as PxCpu } from 'pixelarticons/react/Cpu.js'
 import { CreditCard as PxCreditCard } from 'pixelarticons/react/CreditCard.js'
@@ -166,7 +167,6 @@ import { SquareAlert as PxSquareAlert } from 'pixelarticons/react/SquareAlert.js
 import { SquareCursor as PxSquareCursor } from 'pixelarticons/react/SquareCursor.js'
 import { Star as PxStar } from 'pixelarticons/react/Star.js'
 import { Stop as PxStop } from 'pixelarticons/react/Stop.js'
-import { StopSolid as PxStopSolid } from 'pixelarticons/react/StopSolid.js'
 import { Sun as PxSun } from 'pixelarticons/react/Sun.js'
 import { Target as PxTarget } from 'pixelarticons/react/Target.js'
 import { Terminal as PxTerminal } from 'pixelarticons/react/Terminal.js'
@@ -180,6 +180,8 @@ import { Unlink as PxUnlink } from 'pixelarticons/react/Unlink.js'
 import { Unlock as PxUnlock } from 'pixelarticons/react/Unlock.js'
 import { Upload as PxUpload } from 'pixelarticons/react/Upload.js'
 import { User as PxUser } from 'pixelarticons/react/User.js'
+import { UserMinus as PxUserMinus } from 'pixelarticons/react/UserMinus.js'
+import { UserPlus as PxUserPlus } from 'pixelarticons/react/UserPlus.js'
 import { Users as PxUsers } from 'pixelarticons/react/Users.js'
 import { Volume2 as PxVolume2 } from 'pixelarticons/react/Volume2.js'
 import { VolumeX as PxVolumeX } from 'pixelarticons/react/VolumeX.js'
@@ -225,6 +227,86 @@ const PxMessagePlus: ComponentType<SVGProps<SVGSVGElement>> = props =>
     })
   )
 
+/** A solid bookmark: the set ships only the outline `bookmark`, so a saved item draws its own
+ *  filled twin. The path repeats the outline's exact silhouette on the same 24×24 2px grid
+ *  (Tabler `BookmarkFilled`), including the stepped top and the bottom notch. */
+const PxBookmarkFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M6 2h12v2H6zM4 4h16v14H4zM4 18h6v2H4zM14 18h6v2H14zM4 20h4v2H4zM16 20h4v2H16z'
+    })
+  )
+
+/** A solid lightning bolt: the set ships only the outline `zap`, so the active glyph draws its own
+ *  filled twin. The steps trace the outline's exact silhouette on the set's 24×24 2px grid
+ *  (Tabler `ZapFilled`). */
+const PxZapFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M12 1h2v2h-2zM10 3h4v2h-4zM8 5h6v2h-6zM6 7h8v2h-8zM4 9h18v2H4zM2 11h20v2H2zM2 13h18v2H2zM10 15h8v2h-8zM10 17h6v2h-6zM10 19h4v2h-4zM10 21h2v2h-2z'
+    })
+  )
+
+/** A solid star: the set ships only the outline `star`, so an active favorite draws its own filled
+ *  twin on the same 24×24 grid (Tabler/codicon `star-full`, e.g. the model picker's favorite).
+ *  The path fills the outline star's exact silhouette — five balanced points, top tip at x11–13 and
+ *  arms at y7–11 — so the solid glyph reads at the same weight as the outline instead of the raw
+ *  rect-stack that missed the tip and splayed into a blob (#HADESK-579). */
+const PxStarFilled: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M11 1h2v2h-2ZM9 3h6v4H9ZM1 7h22v4H1ZM3 11h18v2H3ZM5 13h14v3H5ZM3 16h18v2H3ZM3 18h7v2H3ZM14 18h7v2h-7ZM3 20h5v2H3ZM16 20h5v2h-5Z'
+    })
+  )
+
+/** A solid stop square: the set's own `stop-solid` is a frame with a punched-out centre (its inner
+ *  subpath winds against the outer one), so the composer's stop control read as a hollow box with a
+ *  white dot in the middle. This draws the filled twin on the same 24×24 2px grid — a 20-unit square
+ *  (larger than the set's 16, so it sits proportioned inside the 36px circle) with one 2px step per
+ *  corner. Every subpath winds the same way and none nests, so the fill stays solid (#HADESK-580). */
+const PxStopSolid: ComponentType<SVGProps<SVGSVGElement>> = props =>
+  createElement(
+    'svg',
+    {
+      fill: 'currentColor',
+      height: 24,
+      viewBox: '0 0 24 24',
+      width: 24,
+      xmlns: 'http://www.w3.org/2000/svg',
+      ...props
+    },
+    createElement('path', {
+      d: 'M4 2h16v2H4zM2 4h20v2H2zM2 6h20v12H2zM2 18h20v2H2zM4 20h16v2H4z'
+    })
+  )
+
 export const PIXEL_ICONS = {
   'a-arrow-up': PxAArrowUp,
   algorithm: PxAlgorithm,
@@ -251,6 +333,7 @@ export const PIXEL_ICONS = {
   blocks: PxBlocks,
   'book-open': PxBookOpen,
   bookmark: PxBookmark,
+  'bookmark-filled': PxBookmarkFilled,
   box: PxBox,
   braces: PxBraces,
   bug: PxBug,
@@ -286,6 +369,7 @@ export const PIXEL_ICONS = {
   copy: PxCopy,
   'copy-x': PxCopyX,
   'corner-down-left': PxCornerDownLeft,
+  'corner-down-right': PxCornerDownRight,
   'corner-up-left': PxCornerUpLeft,
   cpu: PxCpu,
   'credit-card': PxCreditCard,
@@ -393,6 +477,7 @@ export const PIXEL_ICONS = {
   'square-alert': PxSquareAlert,
   'square-cursor': PxSquareCursor,
   star: PxStar,
+  'star-filled': PxStarFilled,
   stop: PxStop,
   'stop-solid': PxStopSolid,
   sun: PxSun,
@@ -408,12 +493,15 @@ export const PIXEL_ICONS = {
   unlock: PxUnlock,
   upload: PxUpload,
   user: PxUser,
+  'user-minus': PxUserMinus,
+  'user-plus': PxUserPlus,
   users: PxUsers,
   'volume-2': PxVolume2,
   'volume-x': PxVolumeX,
   'warning-diamond': PxWarningDiamond,
   'window-frame': PxWindowFrame,
   zap: PxZap,
+  'zap-filled': PxZapFilled,
   'zoom-in': PxZoomIn,
   'zoom-out': PxZoomOut
 }

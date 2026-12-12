@@ -1730,12 +1730,14 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         """Handle /reasoning [<level> [--global]|show|hide|full|clamp] — effort level (session
         scope unless --global) and thinking display toggles (always saved)."""
         from cli import CLI_CONFIG, _parse_reasoning_config
-        from agent.reasoning_effort import effort_display_label
+        from agent.reasoning_effort import effort_display_label, offered_effort_levels
         raw = _command_arg(cmd)
         from hermes_cli.codex_runtime_switch import get_current_runtime
         # The live agent's api_mode, else the configured runtime: ``ultra`` is verbatim on the Codex app-server.
         _route = (getattr(self, "provider", None), getattr(self, "model", None),
                   getattr(getattr(self, "agent", None), "api_mode", None) or get_current_runtime(CLI_CONFIG))
+        # A model that declares its levels (#164122) is offered only those.
+        _levels = offered_effort_levels(_route[0], _route[1], getattr(self, "base_url", None))
         if not raw:  # show current state
             rc = self.reasoning_config
             level = (_gt("reasoning.level_default") if rc is None else _gt("reasoning.level_disabled")
@@ -1745,7 +1747,7 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
                           else _t("reasoning.full_state_clamped"))
             return _cp(_accent_line(_t("reasoning.effort_line", level=level)),
                        _accent_line(_t("reasoning.display_line", display=display_state, full=full_state)),
-                       _dim_line(_t("reasoning.usage")))
+                       _dim_line(_t("reasoning.usage", levels="|".join(_levels))))
         arg, explicit_global = _split_scope_flags(raw)
         toggle = _REASONING_TOGGLES.get(arg)
         if toggle is not None:  # display show/hide or full/clamp recap toggle
@@ -1767,7 +1769,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin, CLIHandoffMixin):
         parsed = _parse_reasoning_config(arg)
         if parsed is None:
             return _cp(_dim_line(_t("shared.unknown_argument", arg=arg)),
-                       _dim_line(_t("reasoning.valid_levels")), _dim_line(_t("reasoning.valid_display")),
+                       _dim_line(_t("reasoning.valid_levels", levels=", ".join(_levels))),
+                       _dim_line(_t("reasoning.valid_display")),
                        _dim_line(_t("reasoning.valid_scope")))
         self.reasoning_config = parsed
         self._reasoning_user_set = True  # the rebuilt gateway agent commits it to the session

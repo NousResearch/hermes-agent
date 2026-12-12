@@ -54,14 +54,19 @@ function parseBatch(v: unknown, owner: Owner): CanonicalClarifyBatch | null {
     !Array.isArray(v.questions) ||
     !v.questions.length ||
     !object(v.answers)
-  )
+  ) {
     return null
+  }
   const ids = new Set<string>()
   for (const q of v.questions) {
-    if (!validQuestion(q, ids)) return null
+    if (!validQuestion(q, ids)) {
+      return null
+    }
     ids.add(q.qid)
   }
-  if (!Object.entries(v.answers).every(([k, a]) => ids.has(k) && (a === null || typeof a === 'string'))) return null
+  if (!Object.entries(v.answers).every(([k, a]) => ids.has(k) && (a === null || typeof a === 'string'))) {
+    return null
+  }
   return structuredClone(v) as unknown as CanonicalClarifyBatch
 }
 const identityKey = (o: Owner, id: string, i: CanonicalClarifyIdentity) =>
@@ -83,27 +88,39 @@ export class CanonicalBatchAdapter {
   }
   reset(): void {
     this.generation++
-    for (const e of this.entries.values()) this.io.withdraw(e.id, e.owner)
+    for (const e of this.entries.values()) {
+      this.io.withdraw(e.id, e.owner)
+    }
     this.entries.clear()
+    this.declined.clear()
     this.watermarks.clear()
   }
   private entries = new Map<string, Entry>()
   private tombstones = new Set<string>()
-  constructor(
-    private readonly io: {
-      deliver: (request: ServerRequest, profile: string) => void
-      withdraw: (id: string, owner: Owner) => void
-      rpc: <T>(method: string, params: Record<string, unknown>) => Promise<T>
-      recover: (owner: Owner) => Promise<unknown>
-    }
-  ) {}
+  // A decline dismisses this transport's copy, not other or future recipients' copies.
+  private declined = new Set<string>()
+  private readonly io: {
+    deliver: (request: ServerRequest, profile: string) => void
+    withdraw: (id: string, owner: Owner) => void
+    rpc: <T>(method: string, params: Record<string, unknown>) => Promise<T>
+    recover: (owner: Owner) => Promise<unknown>
+  }
+  constructor(io: CanonicalBatchAdapter['io']) {
+    this.io = io
+  }
 
   open(owner: Owner, value: unknown, replayed: boolean, cursor?: { epoch: string; sequence: number }): void {
     const batch = parseBatch(value, owner)
-    if (!batch) return
-    if (cursor && cursor.sequence <= (this.watermarks.get(this.watermarkKey(owner, cursor.epoch)) ?? -1)) return
+    if (!batch) {
+      return
+    }
+    if (cursor && cursor.sequence <= (this.watermarks.get(this.watermarkKey(owner, cursor.epoch)) ?? -1)) {
+      return
+    }
     const key = identityKey(owner, batch.request_id, batch.identity)
-    if (this.tombstones.has(key) || this.entries.has(key)) return
+    if (this.tombstones.has(key) || this.entries.has(key) || this.declined.has(key)) {
+      return
+    }
     const entry: Entry = {
       owner,
       batch,
@@ -127,27 +144,62 @@ export class CanonicalBatchAdapter {
           void this.respond(entry, result).catch(() => undefined)
         },
         fail: () => {
-          if (this.entries.get(key) === entry) this.entries.delete(key)
+          if (this.entries.get(key) === entry) {
+            this.entries.delete(key)
+          }
+        },
+        decline: () => {
+          if (!this.current(entry) || entry.pending) {
+            return
+          }
+          // Declining is recipient accounting, not a cancel-all or an answer.
+          // A lost acknowledgement must not cause us to decline again via recovery.
+          this.declined.add(key)
+          void this.mutate(
+            entry,
+            'clarify.batch.respond',
+            { result: { answers: {}, outcome: 'declined' } },
+            true
+          ).catch(() => undefined)
         }
       },
       owner.profile
     )
   }
 
-  snapshot(owner: Owner, values: unknown, checkpoint: number, watermark?: { epoch: string; sequence: number }): void {
-    if (!Array.isArray(values)) return
+  snapshot(
+    owner: Owner,
+    values: unknown,
+    checkpoint: number,
+    watermark?: { epoch: string; sequence: number }
+  ): boolean {
+    if (!Array.isArray(values)) {
+      return false
+    }
     const parsed = values.map(v => parseBatch(v, owner))
-    if (parsed.some(v => !v || !v.replayed)) return
+    if (parsed.some(v => !v || !v.replayed)) {
+      return false
+    }
     const batches = parsed as CanonicalClarifyBatch[]
     const present = new Set(batches.map(b => identityKey(owner, b.request_id, b.identity)))
-    if (present.size !== batches.length) return
+    if (present.size !== batches.length) {
+      return false
+    }
     if (watermark) {
       const key = this.watermarkKey(owner, watermark.epoch)
-      if ((this.watermarks.get(key) ?? -1) > watermark.sequence) return
+      if ((this.watermarks.get(key) ?? -1) > watermark.sequence) {
+        return false
+      }
       this.watermarks.set(key, watermark.sequence)
     }
+    const generation = this.generation
     for (const [key, entry] of this.entries) {
-      if (this.snapshotPreserves(entry, owner, checkpoint, watermark)) continue
+      if (generation !== this.generation) {
+        return false
+      }
+      if (this.snapshotPreserves(entry, owner, checkpoint, watermark)) {
+        continue
+      }
       if (!present.has(key)) {
         this.tombstones.add(key)
         this.entries.delete(key)
@@ -160,10 +212,21 @@ export class CanonicalBatchAdapter {
         }
       }
     }
-    for (const batch of batches) this.open(owner, batch, true)
+    for (const batch of batches) {
+      if (generation !== this.generation) {
+        return false
+      }
+      this.open(owner, batch, true)
+    }
+    return generation === this.generation
   }
 
-  private snapshotPreserves(entry: Entry, owner: Owner, checkpoint: number, watermark?: { epoch: string; sequence: number }): boolean {
+  private snapshotPreserves(
+    entry: Entry,
+    owner: Owner,
+    checkpoint: number,
+    watermark?: { epoch: string; sequence: number }
+  ): boolean {
     const sameStream = entry.cursor && watermark && entry.cursor.epoch === watermark.epoch
     // A newer opening or accepted local lock wins over an older read. An
     // older queued opening first seen during that read does not win merely
@@ -177,10 +240,12 @@ export class CanonicalBatchAdapter {
   }
 
   cancel(owner: Owner, id: unknown, identity: unknown): string | null {
-    if (!text(id) || !batchIdentity(identity) || identity.profile_id !== owner.profileId) return null
+    if (!text(id) || !batchIdentity(identity) || identity.profile_id !== owner.profileId) {
+      return null
+    }
     const key = identityKey(owner, id, identity)
     this.tombstones.add(key)
-    const local = this.entries.get(key)?.id ?? `canonical-batch:${key}`
+    const local = this.entries.get(key)?.id ?? null
     this.entries.delete(key)
     return local
   }
@@ -204,7 +269,9 @@ export class CanonicalBatchAdapter {
   }
   private find(id: unknown): Entry {
     const e = [...this.entries.values()].find(e => e.id === id)
-    if (!e || !this.current(e) || e.pending) throw new Error('Clarification is stale or awaiting recovery')
+    if (!e || !this.current(e) || e.pending) {
+      throw new Error('Clarification is stale or awaiting recovery')
+    }
     return e
   }
   async lock(id: unknown, question: unknown, answer: unknown): Promise<ClarifyLockResult> {
@@ -222,7 +289,9 @@ export class CanonicalBatchAdapter {
     return this.mutate(entry, 'clarify.batch.lock', { question_id: question, answer }) as Promise<ClarifyLockResult>
   }
   private async respond(entry: Entry, result: Record<string, unknown>): Promise<void> {
-    if (!this.current(entry) || entry.pending) return
+    if (!this.current(entry) || entry.pending) {
+      return
+    }
     // Existing native Skip/Stop sends {}; its whole-batch meaning is explicit cancel-all.
     const terminal = Object.keys(result).length === 0 ? { answers: {}, outcome: 'cancelled' } : result
     if (
@@ -232,8 +301,9 @@ export class CanonicalBatchAdapter {
       !Object.entries(terminal.answers).every(
         ([qid, a]) => entry.batch.questions.some(q => q.qid === qid) && (a === null || typeof a === 'string')
       )
-    )
+    ) {
       return
+    }
     await this.mutate(entry, 'clarify.batch.respond', { result: terminal })
   }
   private validateAcknowledgement(entry: Entry, method: string, extra: Record<string, unknown>, result: unknown): void {
@@ -251,7 +321,12 @@ export class CanonicalBatchAdapter {
       throw new Error('Malformed clarification acknowledgement')
     }
   }
-  private async mutate(entry: Entry, method: string, extra: Record<string, unknown>): Promise<unknown> {
+  private async mutate(
+    entry: Entry,
+    method: string,
+    extra: Record<string, unknown>,
+    declining = false
+  ): Promise<unknown> {
     entry.pending = true
     try {
       const result = await this.io.rpc<Record<string, unknown>>(method, { ...this.params(entry), ...extra })
@@ -269,7 +344,11 @@ export class CanonicalBatchAdapter {
         method === 'clarify.batch.respond' ||
         (Array.isArray(result.remaining) && result.remaining.length === 0)
       ) {
-        this.cancel(entry.owner, entry.batch.request_id, entry.batch.identity)
+        if (declining) {
+          this.entries.delete(identityKey(entry.owner, entry.batch.request_id, entry.batch.identity))
+        } else {
+          this.cancel(entry.owner, entry.batch.request_id, entry.batch.identity)
+        }
         this.io.withdraw(entry.id, entry.owner)
       } else {
         entry.batch.answers[String(extra.question_id)] = Array.isArray(extra.answer)
@@ -282,10 +361,12 @@ export class CanonicalBatchAdapter {
       if (this.current(entry)) {
         this.entries.delete(identityKey(entry.owner, entry.batch.request_id, entry.batch.identity))
         this.io.withdraw(entry.id, entry.owner)
-        try {
-          await this.io.recover(entry.owner)
-        } catch {
-          /* Reattach will reconcile; never repeat the write. */
+        if (!declining) {
+          try {
+            await this.io.recover(entry.owner)
+          } catch {
+            /* Reattach will reconcile; never repeat the write. */
+          }
         }
       }
       throw error

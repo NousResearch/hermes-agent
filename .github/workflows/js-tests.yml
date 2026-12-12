@@ -8,23 +8,40 @@ on:
         description: Commit to test and build. Empty keeps the triggering commit.
         type: string
         default: ''
+      base_sha:
+        description: Pre-push base SHA for diff-scoped lint checks on multi-commit pushes. Empty keeps HEAD^1.
+        type: string
+        default: ''
 
 jobs:
   check:
-    name: JS & TS checks
-    # One 16-core job replaces a 14-leg matrix (32 cores measured only 4%
-    # faster, 8 cores 64% slower). The matrix spread about 612s of check
-    # payload over 4-core runners. It paid about 371s of repeated setup to do
-    # it: 14 checkouts, 14 node installs, 14 node_modules restores.
+    name: JS & TS checks (${{ matrix.shard }}/${{ strategy.job-total }})
+    # Two 16-core shards. One 16-core job replaced a 14-leg matrix of 4-core
+    # runners, which paid about 371s of repeated setup (14 checkouts, node
+    # installs and node_modules restores) for about 612s of check payload.
+    # That one job then ran CPU-bound for its whole check step (83-93% of 16
+    # vCPU), and the desktop UI suite (1,927 vitest files, 285-374s) alone set
+    # its length. A second runner repeats the 40-50s outside the check step
+    # (about +10-20% vCPU-minutes on a cold cache), so one that takes half of
+    # that suite and half of the other checks is the cheaper fix:
+    # run-workspace-checks.mjs --shard splits the UI suite with vitest --shard
+    # and places every other check in one shard, balanced by measured cost.
     #
-    # One larger runner installs one time. vitest, tsc and eslint each size
-    # their own worker pool from the core count.
+    # fail-fast is off: a failing shard must not cancel the other, or the run
+    # loses the full failure list. Branch protection requires only the
+    # aggregate check in ci.yaml, which sees one result for the whole matrix.
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 30
     steps:
       - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
         with:
           ref: ${{ inputs.commit }}
+          # Parent commit (HEAD^1) lets diff-scoped oxlint warning checks compare PR/push diffs.
+          fetch-depth: 2
       - name: Set up the locked JS build toolchain
         id: node
         uses: ./.github/actions/setup-pm
@@ -109,13 +126,32 @@ jobs:
       # The WhatsApp bridge is a standalone npm package, outside the root
       # workspaces, so run-workspace-checks never sees it. Two of its suites
       # import @whiskeysockets/baileys, so install its own lockfile first;
-      # --ignore-scripts because the tests need no native build.
+      # --ignore-scripts because the tests need no native build. One shard
+      # runs it: shard 2, which the cost balance leaves slightly lighter.
       - name: Install WhatsApp bridge dependencies
+        if: matrix.shard == 2
         uses: ./.github/actions/retry
         with:
           command: just js-install-whatsapp-bridge
       - name: Run WhatsApp bridge node tests
+        if: matrix.shard == 2
         run: just test-whatsapp-bridge
+
+      - name: Fetch push base commit for diff-scoped lint checks
+        id: lint-base
+        env:
+          BASE_SHA: ${{ inputs.base_sha }}
+        run: |
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
+              echo "base=${BASE_SHA}" >> "$GITHUB_OUTPUT"
+            else
+              echo "::warning::Could not fetch push base commit ${BASE_SHA}; falling back to HEAD^1"
+              echo "base=" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "base=" >> "$GITHUB_OUTPUT"
+          fi
 
       # Every check runs at the same time. The step fails only after all of
       # them finish. There are two reasons this is not ``pnpm -r run check``.
@@ -131,11 +167,13 @@ jobs:
       #     is the same selection rule the old matrix job used.
       #
       # Discovery is ``pnpm ls -r --depth -1 --json``. A new package or a new
-      # ``check:*`` script needs no change here. An empty list is an error and
-      # not an empty run, because an empty run reports green after it checks
-      # nothing.
+      # ``check:*`` script needs no change here: --shard places it in one
+      # shard. An empty list (or an empty shard) is an error and not an empty
+      # run, because an empty run reports green after it checks nothing.
       - name: Run all workspace checks
-        run: just check-js-ci
+        env:
+          OXLINT_WARN_BASE: ${{ steps.lint-base.outputs.base }}
+        run: just check-js-ci --shard "${{ matrix.shard }}/${{ strategy.job-total }}"
       - name: Check the checkout is clean
         # Last step of every job (tests/ci/test_clean_worktree_check.py): a test or CI step that
         # leaves an untracked or modified file in the checkout is reported here. Runs only when

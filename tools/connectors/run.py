@@ -11,7 +11,10 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Dict, List, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Sequence
+
+if TYPE_CHECKING:
+    from tools.connectors.gateway.wire import ConnectorInitiator
 
 from tools.connectors import live
 from tools.connectors.contract import SettleReason
@@ -43,12 +46,13 @@ class Kind:
     result: Optional[Callable[[ConnectionOperation], dict[str, Any]]] = None
 
 
-def reissue(operation: ConnectionOperation, names: Sequence[str], *, initiator: Optional[str] = None) -> Optional[str]:
+def reissue(operation: ConnectionOperation, names: Sequence[str], *, initiator: Optional[ConnectorInitiator] = None) -> Optional[str]:
     from tools.connectors.contract import Actor, TargetState, allowed
 
-    targets = [operation.target(name) for name in names]
-    if any(target is None for target in targets):
+    raw_targets = [operation.target(name) for name in names]
+    if any(target is None for target in raw_targets):
         return UNKNOWN_TARGET
+    targets = [target for target in raw_targets if target is not None]
     if len({target.kind for target in targets}) != 1:
         return MIXED_KINDS
     stale = [target.name for target in targets if target.state in (TargetState.failed, TargetState.expired)]

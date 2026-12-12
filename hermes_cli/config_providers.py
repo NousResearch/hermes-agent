@@ -509,6 +509,12 @@ def get_custom_provider_extra_headers(
     header never rides with the other's key), else the first route-matching entry declaring any.
     SECURITY: values may carry credentials — callers must never log them."""
     entries = list(_entries_for_route(base_url, custom_providers, config))
+    if str(provider_name or "").strip().lower() == "custom":  # a bare custom runtime (custom_header_name)
+        from agent.custom_entry_pool import bare_custom_key_owner
+        decided, keyed = bare_custom_key_owner(base_url, config)
+        if decided:  # its own key picked its entry, or none: another account's header never rides along
+            return normalize_extra_headers(keyed[1].get("extra_headers")) if keyed else {}
+        provider_name = None
     owner = _named_route_entry(entries, provider_name)
     if owner is not None:
         return normalize_extra_headers(owner.get("extra_headers"))

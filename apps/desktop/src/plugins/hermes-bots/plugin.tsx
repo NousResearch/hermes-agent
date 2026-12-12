@@ -17,6 +17,7 @@
 
 import {
   CHAT_EMPTY_AREA,
+  CHAT_HEADER_IDENTITY_AREA,
   COMPOSER_AREAS,
   host,
   LocalizedTabTitle,
@@ -40,6 +41,7 @@ import {
 import { $botsPaneHosted } from './bots-pane-host'
 import { isCanonicalChatOnScreen, openBotCanonicalChat } from './canonical-chat'
 import { BotChatEmpty } from './chat-empty'
+import { botChatHeaderIdentityContribution } from './chat-header-identity'
 import { bindProfileSync, RoutinesPane } from './cron'
 import {
   $botMeta,
@@ -201,7 +203,7 @@ export default {
             items.push({
               insert,
               display: insert,
-              meta: `Bot · ${display}${source}`,
+              meta: `${botsText().screen.holderAgent} · ${display}${source}`,
               // The live gateway's own `@` rows list this backend's profiles
               // by raw name; claim ours so the popover drops that twin row.
               // Remote rows are NOT ours to claim — the local gateway's
@@ -798,6 +800,15 @@ export default {
       data: {
         render: ({ sessionId }: ChatEmptyProps) => <BotChatEmpty sessionId={sessionId} />
       }
+    })
+
+    // A canonical bot chat's stored title is the registry literal "Bot Chat".
+    // The header and the floating identity chip claim it and show the bot's
+    // real name + face instead (HADESK-397); non-bot chats decline.
+    ctx.register({
+      id: 'chat-header-identity',
+      area: CHAT_HEADER_IDENTITY_AREA,
+      data: botChatHeaderIdentityContribution
     })
 
     ctx.register({

@@ -1,18 +1,25 @@
 import {
-  CanonicalBatchAdapter,
+  batchIdentity,
   BROWSER_NATIVE_DIAL,
+  CanonicalBatchAdapter,
   type CanonicalClientIdentity,
   type ConnectionState,
+  type GatewayClientOptions,
   type GatewayEvent,
   type GatewayEventName,
+  isRelayGatewayCloseCode,
   JsonRpcGatewayClient,
   type ServerRequest,
-  type ServerRequestHandler
+  type ServerRequestHandler,
+  type UserDeviceDeclaration
 } from '@hermes/shared'
-import { map, type MapStore } from 'nanostores'
+import { atom, map, type MapStore } from 'nanostores'
 
-import type { HermesApiRequest } from '@/global'
+import type { HermesApiRequest, HermesConnection } from '@/global'
 import { desktopClientIdentity } from '@/lib/client-identity'
+import { type ReplayGapEvent, replayGapRecovery } from '@/lib/replay-gap-owner'
+import { $connectionsRegistry } from '@/store/connection-registry-state'
+import { deviceDeclaration, registerDeviceDeclarer } from '@/store/user-device'
 
 import {
   CanonicalDesktopProtocol,
@@ -61,6 +68,7 @@ const CANONICAL_PROMPT_EVENTS: Record<string, 'approval' | 'clarify'> = {
 }
 // Socket states in which a prompt's answer cannot leave this window (dropped, failed, redialing).
 const SOCKET_DOWN: ReadonlySet<ConnectionState> = new Set(['closed', 'connecting', 'error'])
+const MAX_UNROUTED_BATCH_FRAMES = 256
 
 // Methods the owner admits only on a socket subscribed to the session (it refuses the rest with
 // permission_denied): resume the session on THIS socket first. The attach verbs, /btw, /bg and
@@ -77,6 +85,7 @@ const ATTACH_REQUIRED = new Set([
   'session.rewind',
   'prompt.steer_queued',
   'prompt.replace_queued',
+  'prompt.resume_queue',
   'file.attach',
   'image.attach_bytes',
   'prompt.btw',
@@ -89,15 +98,20 @@ const ATTACH_REQUIRED = new Set([
 // (`session_key`) is the same CAS mutation on a sidebar row.
 const PARENT_ATTACH_REQUIRED = new Set(['session.branch_stored', 'session.branch_whole', 'session.workspace.move'])
 
-// Canonical-only identity keys. The legacy `hermes serve` contract refuses an unknown key as
-// version skew (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its
-// `submission_id` on purpose: the submit path retries identityless on that exact refusal and
-// records the send as legacy-attempted, which a silent strip here would hide. A message-level
-// `session.branch` keeps its legacy `count` prefix; only the canonical row boundary is dropped.
+// Canonical-only keys. The legacy `hermes serve` contract refuses an unknown key as version skew
+// (4000), so they are stripped on a non-canonical dial. `prompt.submit` keeps its `submission_id`
+// on purpose: the submit path retries identityless on that exact refusal and records the send as
+// legacy-attempted, which a silent strip here would hide. `attachments` is stripped on legacy
+// `prompt.submit`: legacy `image.attach_bytes` queues images onto the session directly, while
+// legacy `PromptSubmitParams` rejects `attachments` with 4000. A message-level `session.branch`
+// keeps its legacy `count` prefix; only the canonical row boundary is dropped.
 const LEGACY_STRIP: Record<string, string[]> = {
   'session.create': ['request_id'],
   'session.branch_stored': ['request_id'],
-  'session.branch': ['through_message_id']
+  'session.branch': ['through_message_id'],
+  'prompt.submit': ['attachments'],
+  // A Stop's queue hold is an owner FIFO verb; a legacy peer's queue lives in the renderer.
+  'session.interrupt': ['hold_queue']
 }
 
 function legacyParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
@@ -120,11 +134,25 @@ function requestDeadline(timeoutMs: number | undefined): number {
 
 export type GatewaySessionWire = 'canonical' | 'legacy'
 
+/** The resolved connection a dial is for: where its backend runs. */
+export type GatewayDialTarget = Pick<
+  HermesConnection,
+  'connectionId' | 'launcher' | 'mode' | 'profile' | 'sharedRemote'
+>
+
+/** Only a remote connection (URL, SSH, Hermes Cloud) reaches another machine; a plugin-launched
+ *  profile backend runs on this one. */
+export const reachesOtherMachine = (target: GatewayDialTarget) => target.mode === 'remote' && !target.launcher
+
 export class HermesGateway extends JsonRpcGatewayClient {
-  protected override selectCanonicalClarifyProjection(): boolean { return true }
+  protected override selectCanonicalClarifyProjection(): boolean {
+    return true
+  }
 
   private canonical = false
   private desktopLocal = false
+  /** The resolved connection this gateway dials (the window's, or a secondary's): read at declaration time. */
+  private readonly dialTarget: () => GatewayDialTarget | null
   private nativeDial = false
   private readonly readiness = new DialReadiness(() => super.connectionState === 'open')
   private readonly protocol = new CanonicalDesktopProtocol()
@@ -141,21 +169,29 @@ export class HermesGateway extends JsonRpcGatewayClient {
   private readonly parkedFrames = new Map<string, Array<() => void>>()
   private connectionGeneration = 0
   private readonly batchOwnerIds = new Map<string, string>()
+  private pendingBatchFrames: GatewayEvent[] = []
   // Only locally-created withdrawal payloads carry this provenance. Never trust a wire profile hint.
   private readonly batchWithdrawals = new WeakMap<object, string>()
   private readonly batches = new CanonicalBatchAdapter({
     deliver: (request, profile) => {
-      recordCanonicalOwner(request, this.displayProfiles.get(canonicalSessionKey(String(request.params.session_id), profile)) ?? profile)
-      for (const handler of this.promptHandlers) { if (handler(request) !== false) return }
-      request.fail(-32601, 'No batch renderer')
+      recordCanonicalOwner(
+        request,
+        this.displayProfiles.get(canonicalSessionKey(String(request.params.session_id), profile)) ?? profile
+      )
+      for (const handler of this.promptHandlers) {
+        if (handler(request) !== false) {
+          return
+        }
+      }
+      request.decline?.('No batch renderer')
     },
     withdraw: (id, owner) => {
-      const payload = {id,method:'clarify',reason:'resolved'}
-      this.batchWithdrawals.set(payload,owner.profile)
-      this.dispatchEvent({type:'request.cancel',session_id:owner.sessionId,payload})
+      const payload = { id, method: 'clarify', reason: 'resolved' }
+      this.batchWithdrawals.set(payload, owner.profile)
+      this.dispatchEvent({ type: 'request.cancel', session_id: owner.sessionId, payload })
     },
-    rpc: <T>(method: string, params: Record<string, unknown>) => super.request<T>(method,params),
-    recover: owner => this.request('session.resume',{session_id:owner.sessionId,profile:owner.profile})
+    rpc: <T>(method: string, params: Record<string, unknown>) => super.request<T>(method, params),
+    recover: owner => this.request('session.resume', { session_id: owner.sessionId, profile: owner.profile })
   })
 
   override onRequest(handler: ServerRequestHandler): () => void {
@@ -274,6 +310,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.readiness.fail()
     this.batches.reset()
     this.batchOwnerIds.clear()
+    this.pendingBatchFrames = []
     this.connectionGeneration++
     this.deliveredPrompts.clear()
     this.sessionProfiles.clear()
@@ -310,6 +347,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
   }
 
   private deliverNormalized(event: GatewayEvent, handler: (event: GatewayEvent) => void): void {
+    const gap = (event as ReplayGapEvent)[replayGapRecovery]
+    if (gap) {
+      // A synthetic gap belongs to the previous cursor's owner, not the new
+      // epoch in its payload or whichever profile happens to be active now.
+      event.profile = gap.profile
+      recordCanonicalOwner(event, gap.profile)
+      handler(event)
+      return
+    }
     const key = JSON.stringify([event.session_id, event.replay_epoch])
     // While an owner probe for this (session, epoch) runs, its frames wait and deliver in order.
     const parked = this.canonical && event.session_id ? this.parkedFrames.get(key) : undefined
@@ -357,8 +403,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.profileAliases.set(canonicalSessionKey(sid, previous), profile)
 
     if (typeof snapshot.info?.profile_id === 'string') {
-      this.batchOwnerIds.set(canonicalSessionKey(sid, profile), snapshot.info.profile_id)
-      this.profileAliases.set(canonicalSessionKey(sid, snapshot.info.profile_id), profile)
+      this.rememberBatchOwner(sid, profile, snapshot.info.profile_id)
     }
 
     const profiles = this.sessionProfiles.get(sid)
@@ -370,6 +415,103 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return profile === previous ? params : { ...params, profile }
   }
 
+  private batchReplayCursor(epoch: unknown, sequence: unknown, minimum: 0 | 1) {
+    return typeof epoch === 'string' &&
+      epoch.length > 0 &&
+      typeof sequence === 'number' &&
+      Number.isSafeInteger(sequence) &&
+      sequence >= minimum
+      ? { epoch, sequence }
+      : undefined
+  }
+
+  private rememberBatchOwner(sessionId: string, profile: string, profileId: string): void {
+    this.batchOwnerIds.set(canonicalSessionKey(sessionId, profile), profileId)
+    this.profileAliases.set(canonicalSessionKey(sessionId, profileId), profile)
+  }
+
+  private matchesBatchOpening(
+    event: GatewayEvent,
+    identity: { execution_generation: number; authority_epoch: number }
+  ) {
+    return (
+      event.execution_generation === identity.execution_generation &&
+      (event.authority_epoch === undefined || event.authority_epoch === identity.authority_epoch)
+    )
+  }
+
+  protected override dispatchEvent(event: GatewayEvent): void {
+    const sid = event.session_id
+    const opening = event.type === 'clarify.batch.request'
+    const identity = (event.payload as { identity?: unknown } | undefined)?.identity
+
+    if (this.canonical && sid && batchIdentity(identity) && (opening || event.type === 'request.cancel')) {
+      const profile = this.resolveSessionProfile(sid, identity.profile_id)
+      const known = this.batchOwnerIds.get(canonicalSessionKey(sid, profile)) === identity.profile_id
+      const replayOwner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
+      if (!known && !opening && !this.canonicalClarifyProjection) {
+        super.dispatchEvent(event)
+        return
+      }
+
+      if (!known || (opening && !this.canonicalClarifyProjection)) {
+        // The subscription can enqueue frames before attach (or a reconnect read)
+        // finishes. The identity is only a lookup key until its route is confirmed.
+        if (this.pendingBatchFrames.length >= MAX_UNROUTED_BATCH_FRAMES) {
+          this.pendingBatchFrames.shift()
+        }
+        this.pendingBatchFrames.push(event)
+        return
+      }
+      if (replayOwner && (replayOwner.sessionId !== sid || replayOwner.profile !== profile)) {
+        return
+      }
+
+      this.eventRoutes.set(event, profile)
+      const batchOwner = { sessionId: sid, profile, profileId: identity.profile_id }
+      if (opening) {
+        if (!this.matchesBatchOpening(event, identity)) {
+          return
+        }
+
+        const cursor = this.batchReplayCursor(event.replay_epoch, event.seq, 1)
+        this.batches.open(batchOwner, event.payload, event.replayed === true, cursor)
+      } else {
+        const payload = event.payload as Record<string, unknown>
+        // Remember the exact terminal identity even if no projected card exists.
+        // Only an actual projected card needs its renderer ID substituted.
+        const id = this.batches.cancel(batchOwner, payload.id, identity)
+        if (id !== null) {
+          event.payload = { ...payload, id } as typeof event.payload
+        }
+      }
+    }
+
+    super.dispatchEvent(event)
+  }
+
+  private flushBatchFrames(sessionId: string, profileId: string, cancellationsOnly = false): void {
+    const generation = this.connectionGeneration
+    const queued = this.pendingBatchFrames
+    this.pendingBatchFrames = []
+    for (const frame of queued) {
+      if (generation !== this.connectionGeneration || SOCKET_DOWN.has(super.connectionState)) {
+        return
+      }
+
+      const identity = (frame.payload as { identity?: { profile_id?: string } } | undefined)?.identity
+      if (
+        frame.session_id === sessionId &&
+        identity?.profile_id === profileId &&
+        (!cancellationsOnly || frame.type === 'request.cancel')
+      ) {
+        this.dispatchEvent(frame)
+      } else {
+        this.pendingBatchFrames.push(frame)
+      }
+    }
+  }
+
   private normalizeCanonicalEvent(event: GatewayEvent): boolean {
     if (!event.session_id) {
       return true
@@ -378,8 +520,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     const owner = event.replay_epoch ? this.replayProfiles.get(event.replay_epoch) : undefined
     const profiles = this.sessionProfiles.get(event.session_id)
 
-    const localBatchOwner = event.payload && typeof event.payload === 'object' ? this.batchWithdrawals.get(event.payload) : undefined
-    let profile = localBatchOwner ?? (owner?.sessionId === event.session_id ? owner.profile : this.eventRoutes.get(event)) ??
+    const localBatchOwner =
+      event.payload && typeof event.payload === 'object' ? this.batchWithdrawals.get(event.payload) : undefined
+    let profile =
+      localBatchOwner ??
+      (owner?.sessionId === event.session_id ? owner.profile : this.eventRoutes.get(event)) ??
       (profiles?.size === 1 ? profiles.values().next().value : profiles?.size ? undefined : 'default')
 
     if (profile === undefined) {
@@ -394,15 +539,6 @@ export class HermesGateway extends JsonRpcGatewayClient {
     event.profile = this.displayProfiles.get(canonicalSessionKey(event.session_id, profile)) ?? profile
     recordCanonicalOwner(event, event.profile)
     this.protocol.event({ ...event, profile })
-    if (event.type === 'request.cancel') {
-      const payload = event.payload as Record<string, unknown> | undefined
-      if (payload?.identity !== undefined && typeof payload.id === 'string' && !this.batches.owns(payload.id)) {
-        const profileId = this.batchOwnerIds.get(canonicalSessionKey(event.session_id,profile))
-        const id = profileId && this.batches.cancel({sessionId:event.session_id,profile,profileId},payload.id,payload.identity)
-        if (!id) return false
-        event.payload = { ...payload,id } as typeof event.payload
-      }
-    }
 
     return true
   }
@@ -453,6 +589,13 @@ export class HermesGateway extends JsonRpcGatewayClient {
     return desktopClientIdentity()
   }
 
+  /** Never to This device's own gateway: its tools already run here. Names that machine's agents set Off. */
+  protected override userDevice(): null | Promise<null | UserDeviceDeclaration> {
+    const target = this.dialTarget()
+
+    return target && reachesOtherMachine(target) ? deviceDeclaration(target.connectionId ?? null) : null
+  }
+
   /** The session wire this connection negotiated; null until its readiness settles. */
   get sessionWire(): GatewaySessionWire | null {
     return this.readiness.ready ? (this.canonical ? 'canonical' : 'legacy') : null
@@ -483,6 +626,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     this.batches.reset()
     this.batchOwnerIds.clear()
     const generation = ++this.connectionGeneration
+    this.pendingBatchFrames = []
     const dial = new URL(wsUrl).searchParams.get('native_dial')
     this.nativeDial = dial !== null
     // Browser-hosted dials use native_dial=browser for canonical readiness, not local-Desktop authority.
@@ -524,6 +668,77 @@ export class HermesGateway extends JsonRpcGatewayClient {
   // naming the segment go to that owner (the id the subscription is keyed by).
   private resumedAs = new Map<string, string>()
 
+  protected override resolveHelloReplayProfile(
+    sessionId: string,
+    epoch: string | undefined
+  ): string | null | undefined {
+    // Runs on `resumed_handshake: true` (canonical session authority) before `gateway.ready`
+    // listeners flip `this.canonical`. Mirror `routeCanonicalParams`: resolve sibling profiles
+    // from `replayProfiles` and omit unknown cursors rather than routing them to the launch profile.
+    if (typeof epoch === 'string' && epoch) {
+      const owner = this.replayProfiles.get(epoch)
+
+      if (!owner || owner.sessionId !== sessionId) {
+        return null
+      }
+
+      return owner.profile
+    }
+
+    const profiles = this.sessionProfiles.get(sessionId)
+
+    if (profiles?.size) {
+      if (profiles.size !== 1) {
+        return null
+      }
+
+      const profile = profiles.values().next().value!
+
+      return profile === 'default' ? undefined : profile
+    }
+
+    return undefined
+  }
+
+  protected override dispatchReplayGap(
+    event: GatewayEvent,
+    requestedEpoch: string | undefined,
+    claim: () => void
+  ): void {
+    const owner = requestedEpoch ? this.replayProfiles.get(requestedEpoch) : undefined
+    const gap: ReplayGapEvent =
+      this.canonical && owner && requestedEpoch && owner.sessionId === event.session_id
+        ? {
+            ...event,
+            [replayGapRecovery]: {
+              profile: owner.profile,
+              claim,
+              recoverAttachment: () => this.recoverReplayAttachment(owner.sessionId, requestedEpoch)
+            }
+          }
+        : event
+    this.dispatchEvent(gap)
+  }
+
+  protected override recoverReplayAttachment(sessionId: string, requestedEpoch: string): void {
+    const owner = this.replayProfiles.get(requestedEpoch)
+    if (
+      !this.canonicalClarifyProjection ||
+      owner?.sessionId !== sessionId ||
+      this.isAttached(sessionId, owner.profile) ||
+      this.tileRebindOwnsReplay(sessionId, owner.profile)
+    ) {
+      return
+    }
+    // Only the scoped resume can recover the registry on this unattached socket.
+    void this.request('session.resume', {
+      session_id: sessionId,
+      profile: owner.profile,
+      defer_history: true,
+      omit_messages: true
+    }).catch(() => undefined)
+  }
+
   private routeCanonicalParams(method: string, params: Record<string, unknown>): Record<string, unknown> {
     if (method === 'session.events.since' && params.profile === undefined && typeof params.replay_epoch === 'string') {
       const owner = this.replayProfiles.get(params.replay_epoch)
@@ -556,6 +771,16 @@ export class HermesGateway extends JsonRpcGatewayClient {
 
       if (profile !== 'default') {
         params = { ...params, profile }
+      }
+    } else if (params.profile === undefined && typeof sid === 'string') {
+      // A shared remote socket is dialed for one profile, but a dashboard/OAuth grant binds it to
+      // the launch profile: an unpinned session RPC (a cold or first post-reconnect resume) would
+      // miss in the launch store with `not_found`, so name the profile this socket was dialed for.
+      const target = this.dialTarget()
+      const scope = target?.sharedRemote ? target.profile?.trim() : ''
+
+      if (scope) {
+        params = { ...params, profile: scope }
       }
     }
 
@@ -590,8 +815,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
       return super.request<T>(method, legacyParams(method, params), remainingRequestBudget(deadline, signal), signal)
     }
 
-    if (['session.create','session.resume','session.activate','session.events.since','prompt.submit'].includes(method)) {
-      await this.waitForCapabilities(remainingRequestBudget(deadline,signal),signal)
+    if (
+      ['session.create', 'session.resume', 'session.activate', 'session.events.since', 'prompt.submit'].includes(method)
+    ) {
+      await this.waitForCapabilities(remainingRequestBudget(deadline, signal), signal)
       this.requireConnectionGeneration(generation)
     }
     const redirected = this.canonicalRedirect<T>(method, params, timeoutMs, deadline, signal)
@@ -620,7 +847,11 @@ export class HermesGateway extends JsonRpcGatewayClient {
     // turn's multi-question clarify as ONE request; undeclared, one card per question. An older
     // owner refuses the unknown key, so it rides only where `client.capabilities` advertised it.
     if (method === 'prompt.submit' && this.backendClarifyBatch) {
-      params = { ...params, clarify_batch: true, ...(this.canonicalClarifyProjection ? { clarify_projection: 'canonical_batch_v1' } : {}) }
+      params = {
+        ...params,
+        clarify_batch: true,
+        ...(this.canonicalClarifyProjection ? { clarify_projection: 'canonical_batch_v1' } : {})
+      }
     }
 
     let prepared = this.protocol.prepare(method, params)
@@ -685,20 +916,64 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  private reconcileBatchSnapshot(method: string, prepared: Record<string, unknown>, result: unknown, batchCheckpoint: number): void {
-    if (!this.canonicalClarifyProjection || !['session.resume','session.create','session.activate','session.events.since'].includes(method)) return
-    const raw = result as { session_id?: string; clarify_batches?: unknown; replay_epoch?: unknown; last_sequence?: unknown; clarify_batch_watermark?: { replay_epoch?: unknown; last_sequence?: unknown } }
+  private reconcileBatchSnapshot(
+    method: string,
+    prepared: Record<string, unknown>,
+    result: unknown,
+    batchCheckpoint: number
+  ): void {
+    if (
+      !this.canonicalClarifyProjection ||
+      !['session.resume', 'session.create', 'session.activate', 'session.events.since'].includes(method)
+    ) {
+      return
+    }
+    const raw = result as
+      | {
+          session_id?: string
+          clarify_batches?: unknown
+          replay_epoch?: unknown
+          last_sequence?: unknown
+          clarify_batch_watermark?: { replay_epoch?: unknown; last_sequence?: unknown }
+        }
+      | undefined
+      | null
+    if (raw?.clarify_batches == null) {
+      return
+    }
+
     const sid = raw.session_id ?? prepared.session_id
-    const profile = canonicalProfile(prepared.profile)
-    const profileId = typeof sid === 'string' && this.batchOwnerIds.get(canonicalSessionKey(sid,profile))
-    if (typeof sid !== 'string' || !profileId || raw.clarify_batches === undefined) return
+    if (typeof sid !== 'string') {
+      return
+    }
+
+    // Replay answers omit attach metadata. Resolve them using the authenticated
+    // owner of the epoch we asked about, never a profile_id from a card.
+    const requestedOwner =
+      method === 'session.events.since' && typeof prepared.replay_epoch === 'string'
+        ? this.replayProfiles.get(prepared.replay_epoch)
+        : undefined
+    const replayOwner = requestedOwner?.sessionId === sid ? requestedOwner : undefined
+    const profile = canonicalProfile(prepared.profile ?? replayOwner?.profile)
+    const profileId = this.batchOwnerIds.get(canonicalSessionKey(sid, profile))
+    if (!profileId) {
+      return
+    }
     // New producers stamp the registry read itself. Older producers expose
     // only the earlier attach cursor, still a safe (possibly lower) fence.
     const stamp = raw.clarify_batch_watermark ?? raw
-    const watermark = typeof stamp.replay_epoch === 'string' && stamp.replay_epoch.length > 0 &&
-      typeof stamp.last_sequence === 'number' && Number.isSafeInteger(stamp.last_sequence) && stamp.last_sequence >= 0
-      ? {epoch:stamp.replay_epoch,sequence:stamp.last_sequence} : undefined
-    this.batches.snapshot({sessionId:sid,profile,profileId},raw.clarify_batches,batchCheckpoint,watermark)
+    const watermark = this.batchReplayCursor(stamp.replay_epoch, stamp.last_sequence, 0)
+    const generation = this.connectionGeneration
+    // A cancellation queued before the attach reply can already supersede this
+    // registry read. Apply tombstones now; openings still wait for the watermark.
+    this.flushBatchFrames(sid, profileId, true)
+    if (
+      generation === this.connectionGeneration &&
+      this.batches.snapshot({ sessionId: sid, profile, profileId }, raw.clarify_batches, batchCheckpoint, watermark) &&
+      generation === this.connectionGeneration
+    ) {
+      this.flushBatchFrames(sid, profileId)
+    }
   }
 
   // Requests the canonical wire answers as other requests: a truncating submit (edit / regenerate /
@@ -711,7 +986,7 @@ export class HermesGateway extends JsonRpcGatewayClient {
     signal?: AbortSignal
   ): Promise<T> | null {
     if (method === 'clarify.lock' && this.batches.owns(params.request_id)) {
-      return this.batches.lock(params.request_id,params.question_id,params.answer) as Promise<T>
+      return this.batches.lock(params.request_id, params.question_id, params.answer) as Promise<T>
     }
     const rewind = method === 'prompt.submit' ? splitRewindSubmit(params) : null
 
@@ -828,7 +1103,10 @@ export class HermesGateway extends JsonRpcGatewayClient {
       }
 
       if (typeof settled.replay_epoch === 'string') {
-        this.replayProfiles.set(settled.replay_epoch, { sessionId: sid, profile: canonicalProfile(profile) })
+        this.replayProfiles.set(settled.replay_epoch, {
+          sessionId: sid,
+          profile: canonicalProfile(profile)
+        })
       }
     }
 
@@ -840,8 +1118,18 @@ export class HermesGateway extends JsonRpcGatewayClient {
     }
   }
 
-  constructor() {
+  private readonly tileRebindOwnsReplay: (sessionId: string, profile: string) => boolean
+
+  constructor({
+    dialTarget = () => null,
+    tileRebindOwnsReplay = () => false,
+    ...options
+  }: Pick<GatewayClientOptions, 'workingSessionCount'> & {
+    dialTarget?: () => GatewayDialTarget | null
+    tileRebindOwnsReplay?: (sessionId: string, profile: string) => boolean
+  } = {}) {
     super({
+      ...options,
       closedErrorMessage: 'Hermes gateway connection closed',
       connectErrorMessage: 'Could not connect to Hermes gateway',
       createRequestId: nextId => nextId,
@@ -849,6 +1137,15 @@ export class HermesGateway extends JsonRpcGatewayClient {
       // The channel already answered -32603; surface the crash in devtools like the dial-failure sink.
       onRequestHandlerError: (error, request) =>
         console.error(`[gateway] server request handler crashed for ${request.method} (${request.id}):`, error),
+      onSocketClose: event => {
+        if (isRelayGatewayCloseCode(event.code)) {
+          console.warn(
+            `[gateway] relay closed socket (code=${event.code}${event.reason ? `, reason=${event.reason}` : ''})`
+          )
+        }
+
+        return false
+      },
       onUncorrelatedError: error =>
         console.error(`[gateway] error frame with no request id (code ${error.code ?? 'none'}): ${error.message}`),
       // The channel already answered -32601; note the missing registry in devtools.
@@ -865,26 +1162,32 @@ export class HermesGateway extends JsonRpcGatewayClient {
       })
     )
     super.onState(state => {
-      this.readiness.trackTransport(state)
-      if (state === 'closed' || state === 'error') { this.batches.reset(); this.batchOwnerIds.clear() }
+      const close = state === 'closed' ? this.lastSocketClose : null
+      const detail =
+        close && isRelayGatewayCloseCode(close.code)
+          ? close.reason
+            ? `code ${close.code}: ${close.reason}`
+            : `code ${close.code}`
+          : undefined
+
+      this.readiness.trackTransport(state, detail)
+
+      if (state === 'closed' || state === 'error') {
+        this.batches.reset()
+        this.batchOwnerIds.clear()
+        this.pendingBatchFrames = []
+      }
     })
+    this.dialTarget = dialTarget
+    this.tileRebindOwnsReplay = tileRebindOwnsReplay
+    registerDeviceDeclarer(this)
+
     this.onEvent(event => {
       if (!this.canonical) {
         return
       }
 
-      if (event.type === 'clarify.batch.request' && this.canonicalClarifyProjection) {
-        const profile = this.eventRoutes.get(event)
-        const profileId = profile && this.batchOwnerIds.get(canonicalSessionKey(event.session_id!, profile))
-        const identity = (event.payload as { identity?: { execution_generation?: unknown; authority_epoch?: unknown } } | undefined)?.identity
-        if (profile && profileId && event.session_id && event.execution_generation === identity?.execution_generation &&
-            (event.authority_epoch === undefined || event.authority_epoch === identity?.authority_epoch)) {
-          const cursor = typeof event.replay_epoch === 'string' && event.replay_epoch.length > 0 &&
-            typeof event.seq === 'number' && Number.isSafeInteger(event.seq) && event.seq > 0
-            ? {epoch:event.replay_epoch,sequence:event.seq} : undefined
-          this.batches.open({sessionId:event.session_id,profile,profileId}, event.payload, event.replayed === true,cursor)
-        }
-      } else if (event.type in CANONICAL_PROMPT_EVENTS) {
+      if (event.type in CANONICAL_PROMPT_EVENTS) {
         this.deliverCanonicalPrompt({ ...event, profile: this.eventRoutes.get(event) }, false)
       } else if (event.type.endsWith('.settled')) {
         const id = (event.payload as { prompt_id?: unknown } | undefined)?.prompt_id
@@ -975,7 +1278,48 @@ export function resolveOwnerNow(owner?: OwnerScope): ResolvedOwner {
  *  priority `profileScoped` gives explicit profiles (voice is user-driven). */
 const inFlightGetsByTransport = new WeakMap<object, Map<string, Promise<unknown>>>()
 
-function callApiCoalesced<T>(resolved: HermesApiRequest): Promise<T> {
+/** Hermes Cloud machines whose socket is open now, as the gateway store reports them: one that is
+ *  answering is not woken by a request. */
+const answeringCloudMachines = new Set<string>()
+
+/** The store's report of a registry connection's socket opening (true) or dropping (false). */
+export function setConnectionAnswering(connectionId: null | string, answering: boolean): void {
+  if (!connectionId) {
+    return
+  }
+
+  if (answering) {
+    answeringCloudMachines.add(connectionId)
+  } else {
+    answeringCloudMachines.delete(connectionId)
+  }
+}
+
+/**
+ * The one place a renderer REST call is decided to be the user's or automatic, for a Hermes Cloud
+ * machine (INTENT: user requests wake, background never does). It is the user's under the browser's
+ * own user activation (a click or key press just now) or while that machine's socket is open (it
+ * is answering, so nothing wakes); anything else — a hydrate after a gateway restart or reconnect,
+ * a refresh, a poll — goes as background contact (`passive`), which the relay and Electron main
+ * refuse for a machine that is not confirmed awake instead of waking it.
+ */
+function backgroundUnlessUser(request: HermesApiRequest): HermesApiRequest {
+  const connectionId = request.connectionId ?? ''
+
+  if (
+    request.passive ||
+    navigator.userActivation?.isActive !== false ||
+    answeringCloudMachines.has(connectionId) ||
+    !$connectionsRegistry.get()?.connections.some(row => row.id === connectionId && row.cloudMachineId)
+  ) {
+    return request
+  }
+
+  return { ...request, passive: true }
+}
+
+function callApiCoalesced<T>(request: HermesApiRequest): Promise<T> {
+  const resolved = backgroundUnlessUser(request)
   const transport = window.hermesDesktop.api
   const method = (resolved.method ?? 'GET').toUpperCase()
 
@@ -1054,8 +1398,12 @@ export function connectionScoped(): { connectionId?: string } {
 // through @/hermes.
 let _apiLocalMode = false
 
+/** Reactive twin of the local-mode flag, for caches keyed by the serving connection. */
+export const $apiRequestLocalMode = atom(false)
+
 export function setApiRequestLocalMode(local: boolean): void {
   _apiLocalMode = local
+  $apiRequestLocalMode.set(local)
 }
 
 /** The connection an ambient (untagged) request is served by: the registry
@@ -1100,9 +1448,17 @@ export function hermesApi<T>(request: HermesApiRequest): Promise<T> {
 //     remote/cloud/ssh gateway: the v1 fallback route treats a remote registry
 //     primary as global-remote, so the explicit pin is the ONLY way back to
 //     this machine (see apiRequestRegistryConnectionId in Electron main).
-export type ProfileScope = undefined | null | string | { connectionId?: null | string; profile?: null | string }
+//   `authHost` pins `local`/`default` to THIS machine's own default profile even under a remote
+//   override for `default`: the Nous auth host that mints Hermes Cloud passes, so the Cloud sign-in
+//   lands on the same login the mint reads (Electron main's nousAuthHostRequest).
+export type ProfileScope =
+  | undefined
+  | null
+  | string
+  | { authHost?: true; connectionId?: null | string; profile?: null | string }
 
 export function capabilityScoped(scope?: ProfileScope): {
+  authHost?: true
   connectionId?: string
   priority?: 'foreground'
   profile?: string
@@ -1112,6 +1468,7 @@ export function capabilityScoped(scope?: ProfileScope): {
     const connectionId = (scope.connectionId ?? '').trim()
 
     return {
+      ...(scope.authHost ? { authHost: true as const } : {}),
       ...(profile ? { profile } : {}),
       ...(connectionId ? { connectionId } : {}),
       priority: 'foreground'
@@ -1132,7 +1489,10 @@ export function profileScopeKey(scope?: ProfileScope): string {
     const profile = (scope.profile ?? '').trim() || 'default'
     const connectionId = (scope.connectionId ?? '').trim()
 
-    return connectionId ? `${connectionId}::${profile}` : profile
+    const key = connectionId ? `${connectionId}::${profile}` : profile
+
+    // Not the same backend as the ordinary pin under a remote override for `default`.
+    return scope.authHost ? `${key}::auth-host` : key
   }
 
   return (scope ?? '').trim() || 'default'
@@ -1198,6 +1558,83 @@ export function sessionReadOwnerPin(id: string, profile?: ProfileScope): { conne
   }
 }
 
+function requestedProfileOf(profile?: ProfileScope): string {
+  if (typeof profile === 'string') {
+    return profile.trim()
+  }
+
+  return profile?.profile?.trim() || ''
+}
+
+function ownerProfileMatches(owner: SessionReadOwnerRoute, requested: string): boolean {
+  const target = String(owner.targetProfile || '').trim()
+  const base = String(owner.profile || '').trim()
+
+  if (!target && !base) {
+    return false
+  }
+
+  return requested === target || requested === base
+}
+
+function buildMutationPinOverride(
+  connectionId: string,
+  resolvedProfile: string,
+  requested: string,
+  needsConnectionOverride: boolean
+): { connectionId?: string; profile?: string } {
+  const needsProfileOverride = Boolean(resolvedProfile && resolvedProfile !== requested)
+
+  if (!needsConnectionOverride && !needsProfileOverride) {
+    return {}
+  }
+
+  return {
+    ...(needsConnectionOverride ? { connectionId } : {}),
+    ...(needsProfileOverride ? { profile: resolvedProfile } : {})
+  }
+}
+
+/** Profile-aware connection pin for session-scoped MUTATIONS and mutation
+ *  snapshots. Unlike `sessionReadOwnerPin`, this compares the requested profile
+ *  against the cached owner's real profile before redirecting, so a copied or
+ *  imported profile sharing the same session id never sends an explicitly
+ *  scoped write to another profile's gateway. */
+export function sessionMutationOwnerPin(
+  id: string,
+  profile?: ProfileScope
+): { connectionId?: string; profile?: string } {
+  if (profile && typeof profile === 'object' && String(profile.connectionId ?? '').trim()) {
+    return {}
+  }
+
+  const owner = _sessionOwnerResolver?.(id)
+
+  if (!owner || typeof owner === 'string') {
+    return {}
+  }
+
+  const connectionId = String(owner.connectionId ?? '').trim()
+  const needsConnectionOverride = Boolean(connectionId && connectionId !== ambientOwnerConnectionId())
+  const requested = requestedProfileOf(profile)
+  const resolvedProfile = String(owner.targetProfile || owner.profile || '').trim()
+
+  if (requested) {
+    return ownerProfileMatches(owner, requested)
+      ? buildMutationPinOverride(connectionId, resolvedProfile, requested, needsConnectionOverride)
+      : {}
+  }
+
+  if (!needsConnectionOverride) {
+    return {}
+  }
+
+  return {
+    connectionId,
+    ...(resolvedProfile ? { profile: resolvedProfile } : {})
+  }
+}
+
 /** The backend a gateway FILE request naming session `id` must go to: the owner's
  *  backend-facing profile, plus its connection when that is not the ambient one.
  *  Null when no owner profile is known. A file route looks `session_id` up in
@@ -1224,7 +1661,5 @@ export function sessionFileOwnerScope(id: string): { connectionId?: string; prof
 
   const connectionId = String(owner.connectionId ?? '').trim()
 
-  return connectionId && connectionId !== (ambientOwnerConnectionId() ?? 'local')
-    ? { connectionId, profile }
-    : { profile }
+  return connectionId && connectionId !== ambientOwnerConnectionId() ? { connectionId, profile } : { profile }
 }

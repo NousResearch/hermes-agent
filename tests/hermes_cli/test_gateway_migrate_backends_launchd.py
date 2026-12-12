@@ -346,7 +346,9 @@ def test_manual_rollback_steps_use_sudo_for_system_launchdaemon_when_disabled(ho
     assert steps[-2] == (f"sudo mv {_SYSTEM_PLIST}.disabled {_SYSTEM_PLIST}; "
                          f"sudo launchctl enable system/{_SYSTEM_LABEL}; "
                          f"sudo launchctl bootstrap system {_SYSTEM_PLIST}")
-    assert "gateway migrate --backends --restore" in steps[-1]
+    # The step above starts the job again, so the record is closed by hand: a --restore would refuse.
+    assert "--restore" not in steps[-1]
+    assert steps[-1].endswith(f"move {engine.manifest_path(home)} aside to close the failed migration record")
 
 
 def test_manual_rollback_steps_for_system_launchdaemon_failed_at_stop_omit_mv_and_use_sudo(home):

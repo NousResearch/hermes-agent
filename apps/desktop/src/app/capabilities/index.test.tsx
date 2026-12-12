@@ -207,12 +207,12 @@ describe('CapabilitiesView tabs', { timeout: 60_000 }, () => {
     }
   }
 
-  it('gives the redesign two destinations: Plugins & skills opens Plugins · Skills', async () => {
+  it('gives the redesign two destinations: Hermes Market opens Plugins · Skills', async () => {
     expect(await tabsAt('/capabilities')).toEqual({
       order: ['Plugins', 'Skills'],
       selected: 'Plugins'
     })
-    expect(screen.getByRole('heading', { name: 'Plugins & skills' })).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Hermes Market' })).toBeTruthy()
   })
 
   it('gives Apps · Messaging to Connections, in that order (HADESK-236)', async () => {
@@ -629,6 +629,7 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
   })
 
   it('shows the FULL skill body in the detail pane, not just the description or raw frontmatter', async () => {
+    // A stale list preference saved by the classic shell must not keep the redesigned page off cards.
     $catalogCardView.set(false)
     getSkills.mockResolvedValue([
       {
@@ -651,6 +652,7 @@ describe('CapabilitiesView toolset management', { timeout: 60_000 }, () => {
       )
     })
 
+    fireEvent.click((await screen.findAllByRole('button', { name: 'web-research' }))[0])
     await waitFor(() => expect(getSkillContent).toHaveBeenCalled())
     expect(getSkillContent.mock.calls[0][0]).toBe('web-research')
     expect(await screen.findByText(/Deep research steps/)).toBeTruthy()
@@ -1182,9 +1184,9 @@ describe('CapabilitiesView plugins and tab counts', { timeout: 60_000 }, () => {
   })
 })
 
-// HADESK-336: Plugins & skills keeps the tab row page-level (tabs + view toggle) and gives each tab
+// HADESK-336: Hermes Market keeps the tab row page-level (tabs + view toggle) and gives each tab
 // its own tools row directly below it.
-describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, () => {
+describe('Hermes Market two-row header (HADESK-336)', { timeout: 60_000 }, () => {
   const slot = (name: string) => document.querySelector<HTMLElement>(`[data-slot="${name}"]`)
 
   beforeEach(() => {
@@ -1226,7 +1228,7 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     repo: `https://github.com/example/${name}`
   }))
 
-  it('keeps the tab row to tabs + view toggle and puts the tab tools on the row below', async () => {
+  it('puts the tab actions on the tab row and the query toolbar on the row below', async () => {
     queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', library))
     await renderCapabilities()
 
@@ -1236,20 +1238,85 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     const toolsRow = slot('page-sticky-row-secondary')!
 
     expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
-    expect(within(tabRow).getByRole('button', { name: 'List view' })).toBeTruthy()
+    // The redesigned catalog has no list view: row 1 is tabs plus the tab's own actions.
+    expect(within(tabRow).queryByRole('button', { name: 'List view' })).toBeNull()
+    expect(within(tabRow).queryByRole('button', { name: 'Card view' })).toBeNull()
+    const tabActions = tabRow.querySelector<HTMLElement>('[data-slot="page-sticky-row-tab-trailing"]')!
+    expect(within(tabActions).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
+    expect(within(tabActions).getByRole('button', { name: 'Plugin options' })).toBeTruthy()
+
+    // HADESK-624: row 2 is the read-only query toolbar — never the tab's management actions.
     expect(within(tabRow).queryByRole('textbox')).toBeNull()
     expect(within(tabRow).queryByRole('button', { name: 'Filters' })).toBeNull()
     expect(within(tabRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
 
     expect(within(toolsRow).getByRole('textbox', { name: 'Search plugins' })).toBeTruthy()
+    expect(within(toolsRow).getByRole('button', { name: 'All' })).toBeTruthy()
     expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
-    expect(within(toolsRow).getByRole('button', { name: 'Install from Git' })).toBeTruthy()
-    expect(within(toolsRow).getByRole('button', { name: 'Show more' })).toBeTruthy()
-    // Plugins has no sort options of its own: the control stays out of its row.
-    expect(within(toolsRow).queryByRole('button', { name: 'Sort by' })).toBeNull()
+    expect(within(toolsRow).getByRole('button', { name: 'Sort by' })).toBeTruthy()
+    expect(within(toolsRow).queryByRole('button', { name: 'Install from Git' })).toBeNull()
   })
 
-  it('changes only the tools row when the tab changes, leaving the tab row and the view alone', async () => {
+  it('rides the profile scope on the page header, above the tab row', async () => {
+    getProfiles.mockResolvedValue({
+      profiles: [
+        { name: 'default', is_default: true },
+        { name: 'researcher', is_default: false }
+      ]
+    })
+    await renderCapabilities()
+
+    const scope = await waitFor(() => globalThis.document.querySelector<HTMLElement>('[data-slot="capability-scope"]')!)
+
+    // HADESK-624: the inventory's scope governs every tab, so it sits on the H1 row…
+    expect(scope.closest('.portal-page-header-actions')).not.toBeNull()
+    expect(within(scope).getByRole('combobox')).toBeTruthy()
+    // …above the tab row, and outside both sticky rows.
+    expect(slot('page-sticky-row')!.contains(scope)).toBe(false)
+    expect(slot('page-sticky-row-secondary')!.contains(scope)).toBe(false)
+  })
+
+  it('keeps the scope selector hidden while only one profile exists', async () => {
+    await renderCapabilities()
+
+    expect(screen.queryByRole('combobox')).toBeNull()
+  })
+
+  it('swaps the tab actions with the tab, leaving the tab row otherwise alone', async () => {
+    await renderCapabilities()
+
+    const actions = () => within(slot('page-sticky-row-tab-trailing')!)
+    expect(actions().getByRole('button', { name: 'Install from Git' })).toBeTruthy()
+    expect(actions().getByRole('button', { name: 'Plugin options' })).toBeTruthy()
+
+    fireEvent.click(within(slot('page-sticky-row')!).getByRole('tab', { name: /^Skills/ }))
+
+    await waitFor(() =>
+      expect(actions().getByRole('button', { name: TRANSLATIONS.en.skills.hub.updateAll })).toBeTruthy()
+    )
+    expect(actions().queryByRole('button', { name: 'Install from Git' })).toBeNull()
+    expect(actions().queryByRole('button', { name: 'Plugin options' })).toBeNull()
+  })
+
+  it('groups the plugin options menu into Updates and Local Files', async () => {
+    await renderCapabilities()
+
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Plugin options' }), {
+      button: 0,
+      pointerType: 'mouse'
+    })
+
+    const p = TRANSLATIONS.en.skills.plugins
+    expect(await screen.findByRole('menuitem', { name: p.checkForUpdates })).toBeTruthy()
+    expect(screen.getByText(p.updatesSection)).toBeTruthy()
+    expect(screen.getByText(p.localFilesSection)).toBeTruthy()
+    expect(screen.getByRole('menuitem', { name: new RegExp(p.reloadLocalPlugins) })).toBeTruthy()
+    expect(
+      screen.getByRole('menuitem', { name: TRANSLATIONS.en.settings.plugins.openFolder })
+    ).toBeTruthy()
+  })
+
+  it('changes only the tools row when the tab changes, leaving the tab row alone', async () => {
     await renderCapabilities()
     const tabRow = slot('page-sticky-row')!
     const toolsRow = slot('page-sticky-row-secondary')!
@@ -1265,7 +1332,7 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     expect(slot('page-sticky-row')).toBe(tabRow)
     expect(slot('page-sticky-row-secondary')).toBe(toolsRow)
     expect(tabLabels(tabRow)).toEqual(['Plugins', 'Skills'])
-    expect(within(tabRow).getByRole('button', { name: 'List view' })).toBeTruthy()
+    expect(within(tabRow).queryByRole('button', { name: 'List view' })).toBeNull()
     expect($catalogCardView.get()).toBe(true)
     // Skills swaps in its own tools: Search, Filters, Sort — and no Plugins-only actions.
     expect(within(toolsRow).getByRole('button', { name: 'Filters' })).toBeTruthy()
@@ -1273,16 +1340,19 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     expect(within(toolsRow).queryByRole('button', { name: 'Install from Git' })).toBeNull()
   })
 
-  it('keeps both rows where they are when card and list swap', async () => {
+  it('keeps both rows in place and stays in card view when a saved list layout exists', async () => {
+    $catalogCardView.set(false)
     queryClient.setQueryData(['public-catalog', 'plugins'], parseCatalog('plugins', library))
     const { container } = await renderCapabilities()
     const bar = slot('page-sticky-bar')!
     const tabRow = slot('page-sticky-row')!
     const toolsRow = slot('page-sticky-row-secondary')!
 
-    fireEvent.click(within(tabRow).getByRole('button', { name: 'List view' }))
-
-    await waitFor(() => expect(container.querySelector('[data-catalog-list="plugins"]')).not.toBeNull())
+    expect(within(tabRow).queryByRole('button', { name: /view$/ })).toBeNull()
+    expect(container.querySelector('[data-catalog-list="plugins"]')).toBeNull()
+    expect(screen.getAllByRole('article').length).toBeGreaterThan(0)
+    // The classic shell's saved choice is untouched so rolling back keeps its list view.
+    expect($catalogCardView.get()).toBe(false)
 
     expect(slot('page-sticky-bar')).toBe(bar)
     expect(slot('page-sticky-row')).toBe(tabRow)
@@ -1291,7 +1361,6 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     expect(bar.contains(tabRow)).toBe(true)
     expect(bar.contains(toolsRow)).toBe(true)
     expect(toolsRow.compareDocumentPosition(tabRow) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy()
-    expect(within(tabRow).getByRole('button', { name: 'Card view' })).toBeTruthy()
   })
 
   it('stands Sort beside Filters on Skills, never inside the Filters popover', async () => {
@@ -1327,8 +1396,9 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
     expect(panel.contains(sort)).toBe(false)
     expect(within(panel).queryByRole('button', { name: 'Sort by' })).toBeNull()
     expect(within(panel).queryByText('Sort by')).toBeNull()
-    // The tab's own groups stay inside the popover.
-    expect(within(panel).getByRole('button', { name: 'Installed' })).toBeTruthy()
+    // Installed lives in the toolbar's segmented control, not duplicated inside the popover.
+    expect(within(panel).queryByRole('button', { name: 'Installed' })).toBeNull()
+    expect(within(toolsRow).getByRole('button', { name: /^Installed / })).toBeTruthy()
     expect(within(panel).getByText('Source')).toBeTruthy()
     expect(within(panel).getByText('Category')).toBeTruthy()
     expect(within(panel).getByText('Tags')).toBeTruthy()
@@ -1347,6 +1417,12 @@ describe('Plugins & skills two-row header (HADESK-336)', { timeout: 60_000 }, ()
   })
 
   it('mounts the second row for Plugins and Skills only, keeping Connections at one row', async () => {
+    getProfiles.mockResolvedValue({
+      profiles: [
+        { name: 'default', is_default: true },
+        { name: 'ops', is_default: false }
+      ]
+    })
     const renderTab = async (path: string, View: ComponentType) => {
       await act(async () => {
         render(

@@ -135,9 +135,11 @@ async def _run(tmp_path, steps):
     return routed, expect, pairs
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("steps", CASES, ids=[f"case{n}" for n in range(len(CASES))])
-async def test_every_event_lands_in_its_own_topic_and_question_photos_stay_one_turn(tmp_path, steps):
+GRID_CASES = _grid()
+RANDOM_AND_FIRST_BINDING_CASES = [_random(seed) for seed in range(8)] + _first_binding()
+
+
+async def assert_batch_routing_case(tmp_path, steps):
     routed, expect, pairs = await _run(tmp_path, steps)
     landed = [(image, thread) for _text_, thread, media in routed for image in media]
     landed += [(q, thread) for text, thread, _m in routed for q in expect if not q.startswith("/") and q in (text or "").split()]
@@ -148,3 +150,9 @@ async def test_every_event_lands_in_its_own_topic_and_question_photos_stay_one_t
     if steps[0].get("unbound_start"):  # the burst or album straddling the first binding is one turn
         first = {f"/cache/p0-{n}.jpg" for n in range(steps[0]["photos"])}
         assert any(first <= set(media) for *_, media in routed), (steps, routed)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("steps", GRID_CASES, ids=[f"grid{n}" for n in range(len(GRID_CASES))])
+async def test_every_event_lands_in_its_own_topic_and_question_photos_stay_one_turn(tmp_path, steps):
+    await assert_batch_routing_case(tmp_path, steps)

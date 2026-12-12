@@ -137,6 +137,26 @@ describe('below wide', () => {
   })
 })
 
+it('leaves the empty toolbar centre draggable and carries only its page controls out of the drag region', () => {
+  const { container, rerender } = render(<PageToolbar onBack={vi.fn()} />)
+  const centre = container.querySelector<HTMLElement>('[data-slot="page-toolbar-center"]')!
+
+  expect(centre.className).not.toContain('[-webkit-app-region:no-drag]')
+  expect(container.querySelector('[data-slot="page-toolbar-children"]')).toBeNull()
+
+  rerender(
+    <PageToolbar onBack={vi.fn()}>
+      <button type="button">Page controls</button>
+    </PageToolbar>
+  )
+
+  expect(centre.className).not.toContain('[-webkit-app-region:no-drag]')
+  expect(container.querySelector<HTMLElement>('[data-slot="page-toolbar-children"]')!.className).toContain(
+    '[-webkit-app-region:no-drag]'
+  )
+  expect(screen.getByRole('button', { name: 'Page controls' })).toBeTruthy()
+})
+
 it('leaves Back and Forward to the browser when the app is hosted in one', () => {
   document.documentElement.dataset.hermesDesktopHost = 'browser'
 

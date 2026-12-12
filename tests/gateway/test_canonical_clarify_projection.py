@@ -1,30 +1,20 @@
 """The negotiated batch projection shares the native waiter, never a scalar prompt."""
 import threading
 from concurrent.futures import Future
-from types import SimpleNamespace
 
 from gateway.session_events import SessionEvents
 from gateway import session_server_requests as requests
-
-
-class Peer:
-    def __init__(self, canonical=False):
-        self.canonical_clarify_projection = canonical
-        self.frames = []
-
-    def write(self, frame):
-        self.frames.append(frame)
-        return True
+from tests.gateway.fixtures.canonical_batch_owner import Peer, in_process_batch_owner
 
 
 def test_canonical_projection_and_legacy_request_share_one_waiter():
     events = SessionEvents()
-    canonical, legacy = Peer(True), Peer()
+    canonical, legacy, unregistered = Peer(), Peer(), Peer()
+    canonical.canonical_clarify_projection = True
     events.fanout.attach(canonical)
     events.fanout.attach(legacy)
-    authority = SimpleNamespace(profile_id='owner', epoch=1, sessions={'s': SimpleNamespace(event_stream=events)},
-                                executing={'s': 7},
-                                _handle=lambda ref: SimpleNamespace(execution_generation=7))
+    events.fanout.attach(unregistered)
+    authority = in_process_batch_owner(events, canonical, legacy, profile_id='owner', generation=7)
     output = Future()
     def ask():
         try:
@@ -55,8 +45,10 @@ def test_canonical_projection_and_legacy_request_share_one_waiter():
     assert requests.canonical_batches(events, 's') == [projection]
     assert requests.open_requests(events, 's', canonical=True) == []
     assert len(requests.open_requests(events, 's')) == 1
-    assert requests.resolve({'id': rid, 'result': {'answers': {'q0': '', 'q1': None}, 'outcome': 'submitted'}})
+    assert requests.resolve({'id': rid, 'result': {'answers': {'q0': '', 'q1': None}, 'outcome': 'submitted'}},
+                            transport=legacy)
     worker.join(2)
     assert not worker.is_alive()
+    assert not any(frame.get('id') == rid for frame in unregistered.frames)
     assert output.result(timeout=2) == {'answers': {'q0': '', 'q1': None}, 'outcome': 'submitted'}
     assert requests.canonical_batches(events, 's') == []

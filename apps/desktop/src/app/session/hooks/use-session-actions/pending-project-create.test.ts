@@ -9,6 +9,11 @@ vi.mock('@/store/gateway', async importOriginal => ({
   requestGatewayForAgent: vi.fn().mockResolvedValue({ projects: [] })
 }))
 
+vi.mock('./session-create-request', async importOriginal => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  desktopSessionCreateParams: vi.fn()
+}))
+
 import {
   $pendingPortalProjectForNewChat,
   $portalAgentProjects,
@@ -20,7 +25,13 @@ import {
   recordPortalBackendProjectSupport
 } from '@/store/portal-projects'
 
-import { preparePendingProjectForCreate, settlePendingProjectAfterCreate } from './pending-project-create'
+import {
+  buildNewSessionTileCreate,
+  createNewSessionTile,
+  preparePendingProjectForCreate,
+  settlePendingProjectAfterCreate
+} from './pending-project-create'
+import { desktopSessionCreateParams } from './session-create-request'
 
 const owner = { connectionId: null, profile: 'default' }
 
@@ -30,6 +41,44 @@ beforeEach(() => {
   $portalAgentProjects.set({})
   $portalProjectBackendSupport.set({})
   recordPortalBackendProjectSupport(owner, true)
+})
+
+describe('tab create project cleanup', () => {
+  const armProject = () => {
+    const project = createPortalProject(owner, 'A')!.project
+    armPortalProjectNewChat(owner, project.id, [], null, { backend: true })
+
+    return preparePendingProjectForCreate(null, 'default')
+  }
+
+  it('disarms the armed project when the tab create fails', async () => {
+    const prepared = armProject()
+    const requestGateway = vi.fn(async () => {
+      throw new Error('create failed')
+    })
+
+    await expect(createNewSessionTile(null, {}, requestGateway, prepared)).rejects.toThrow('create failed')
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  })
+
+  it('disarms the armed project when building the tab’s create params fails', async () => {
+    armProject()
+    vi.mocked(desktopSessionCreateParams).mockRejectedValueOnce(new Error('params failed'))
+
+    await expect(buildNewSessionTileCreate('', null, 'default', { claimPendingProject: true }, null, 'sessions')).rejects.toThrow(
+      'params failed'
+    )
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  })
+
+  it('disarms the armed project when the tab create returns no stored session', async () => {
+    const prepared = armProject()
+    const requestGateway = vi.fn(async () => ({ session_id: 'runtime-only' }))
+
+    await createNewSessionTile(null, {}, requestGateway as never, prepared)
+
+    expect($pendingPortalProjectForNewChat.get()).toBeNull()
+  })
 })
 
 describe('settling a chat created from a project new chat', () => {

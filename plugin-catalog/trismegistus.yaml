@@ -1,8 +1,8 @@
 name: trismegistus
 title: Trismegistus
 repo: https://github.com/jrcruciani/trismegistus
-sha: 50214426e84e781acd68cb87e82da47d44d29822
-version: "0.3.3"
+sha: 17173cabaa1f2bb484aa1122bde35cf0e3ddb2a9
+version: "0.3.5"
 maintainer: jrcruciani
 tier: community
 category: models

@@ -9,6 +9,7 @@ import { fmtDayTime } from '@/lib/time'
 
 import { type ArtifactFilter, type ArtifactRecord, paginationItems } from '../artifacts/artifact-utils'
 import type { IndexedChat } from '../artifacts/item-index-snapshot'
+import { PageCard } from '../redesign/page-section'
 
 import { chatOfItem, itemOwner } from './library-actions'
 import { type LibraryCopy, useLibraryCopy } from './library-copy'
@@ -196,7 +197,7 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
   const copy = useLibraryCopy()
 
   return (
-    <div className="library-table-card">
+    <PageCard className="library-table-card">
       <table className="library-table">
         <thead>
           <tr>
@@ -219,7 +220,7 @@ export function ItemTable({ chats, filter, items, onOpen, onOpenChat }: ItemTabl
           ))}
         </tbody>
       </table>
-    </div>
+    </PageCard>
   )
 }
 

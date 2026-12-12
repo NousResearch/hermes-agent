@@ -1,6 +1,20 @@
 import { describe, expect, it, vi } from 'vitest'
 
+import type { SelectionApi } from '../app/interfaces.js'
 import { scrollWithSelectionBy } from '../app/scroll.js'
+
+function makeSelection(getState: () => unknown = () => null): SelectionApi {
+  return {
+    captureScrolledRows: vi.fn(),
+    clearSelection: vi.fn(),
+    copySelection: vi.fn(async () => ''),
+    copySelectionNoClear: vi.fn(async () => ''),
+    getState: vi.fn(getState),
+    shiftAnchor: vi.fn(),
+    shiftSelection: vi.fn(),
+    version: vi.fn(() => 0)
+  }
+}
 
 function makeScroll(overrides: Partial<Record<string, unknown>> = {}) {
   const getScrollHeight = (overrides.getScrollHeight as (() => number) | undefined) ?? vi.fn(() => 100)
@@ -26,12 +40,7 @@ describe('scrollWithSelectionBy', () => {
       getViewportHeight: vi.fn(() => 20)
     })
 
-    const selection = {
-      captureScrolledRows: vi.fn(),
-      getState: vi.fn(() => null),
-      shiftAnchor: vi.fn(),
-      shiftSelection: vi.fn()
-    }
+    const selection = makeSelection()
 
     scrollWithSelectionBy(10, { scrollRef: { current: s as never }, selection })
 
@@ -47,12 +56,7 @@ describe('scrollWithSelectionBy', () => {
       getViewportHeight: vi.fn(() => 20)
     })
 
-    const selection = {
-      captureScrolledRows: vi.fn(),
-      getState: vi.fn(() => null),
-      shiftAnchor: vi.fn(),
-      shiftSelection: vi.fn()
-    }
+    const selection = makeSelection()
 
     scrollWithSelectionBy(10, { scrollRef: { current: s as never }, selection })
 
@@ -69,12 +73,7 @@ describe('scrollWithSelectionBy', () => {
       getViewportHeight: vi.fn(() => 20)
     })
 
-    const selection = {
-      captureScrolledRows: vi.fn(),
-      getState: vi.fn(() => null),
-      shiftAnchor: vi.fn(),
-      shiftSelection: vi.fn()
-    }
+    const selection = makeSelection()
 
     scrollWithSelectionBy(10, { scrollRef: { current: s as never }, selection })
 
@@ -89,12 +88,7 @@ describe('scrollWithSelectionBy', () => {
       getViewportHeight: vi.fn(() => 20)
     })
 
-    const selection = {
-      captureScrolledRows: vi.fn(),
-      getState: vi.fn(() => null),
-      shiftAnchor: vi.fn(),
-      shiftSelection: vi.fn()
-    }
+    const selection = makeSelection()
 
     scrollWithSelectionBy(10, { scrollRef: { current: s as never }, selection })
 
@@ -109,12 +103,7 @@ describe('scrollWithSelectionBy', () => {
       getViewportTop: vi.fn(() => 5)
     })
 
-    const selection = {
-      captureScrolledRows: vi.fn(),
-      getState: vi.fn(() => ({ anchor: { row: 10 }, focus: { row: 12 } })),
-      shiftAnchor: vi.fn(),
-      shiftSelection: vi.fn()
-    }
+    const selection = makeSelection(() => ({ anchor: { row: 10 }, focus: { row: 12 } }))
 
     scrollWithSelectionBy(3, { scrollRef: { current: s as never }, selection })
 

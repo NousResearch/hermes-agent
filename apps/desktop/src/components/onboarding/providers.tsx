@@ -171,7 +171,7 @@ export function ProviderRow({
         </div>
         {loggedIn && email ? <p className="mt-0.5 truncate text-xs font-medium text-foreground/85">{email}</p> : null}
         <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          {provider.subtitle || t.onboarding.flowSubtitles[provider.flow]}
+          {(loggedIn && provider.subtitle) || t.onboarding.flowSubtitles[provider.flow]}
         </p>
       </div>
       <Trail className="size-4 text-muted-foreground transition group-hover:text-foreground" />

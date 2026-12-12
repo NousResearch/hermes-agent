@@ -404,15 +404,24 @@ def test_a_claim_run_is_found_by_its_run_name_on_main_or_by_its_tag_branch():
     assert claim_run_title(tag) == "Stable release rc.1-v1.2.3"
 
     def match(**row):
-        return is_claim_run(**{"title": None, "head_branch": "main", "head_sha": "e" * 40, **row},
+        return is_claim_run(**{"title": None, "head_branch": "main", "head_sha": "e" * 40,
+                               "event": "workflow_dispatch", "path": ".github/workflows/stable-release.yml",
+                               "created_at": "2026-12-01T00:00:00Z", **row},
                             claim_tag=tag, commit=commit)
 
-    assert match(title="Stable release rc.1-v1.2.3")
+    title = "Stable release rc.1-v1.2.3"
+    assert match(title=title)
     # Runs started before the controller moved sat on the tag at the claim commit.
-    assert match(head_branch=tag, head_sha=commit)
+    assert match(head_branch=tag, head_sha=commit, created_at="2026-10-01T00:00:00Z")
+    assert not match(head_branch=tag, head_sha=commit)
     assert not match(title="Stable release rc.2-v1.2.3")
-    assert not match(head_branch=tag, head_sha="e" * 40)
+    assert not match(head_branch=tag, head_sha="e" * 40, created_at="2026-10-01T00:00:00Z")
     assert not match()
+    # Only reviewed code decides a claim: a lookalike dispatched from any other branch, by any
+    # other event or from another workflow file, is never the claim's run.
+    assert not match(title=title, head_branch="feature")
+    assert not match(title=title, event="push")
+    assert not match(title=title, path=".github/workflows/other.yml")
 
 
 def test_claim_must_run_from_the_default_branch_controller():
@@ -1049,9 +1058,12 @@ RELEASE_EPOCH = 1_787_965_323
 
 
 def _calls(lanes=lane_set.NAMES):
-    """The candidate calls' results: success for each the claim built, skipped for the rest."""
+    """The candidate and smoke calls' results: success for each the claim ran, skipped for the rest."""
+    from scripts.releases import stable
+
     runs = lane_set.jobs_to_run(lanes)
-    return {call: {"result": "success" if runs[call] else "skipped"} for call in lane_set.CANDIDATE_CALLS}
+    names = (*lane_set.CANDIDATE_CALLS, *stable.SMOKE_CALLS)
+    return {call: {"result": "success" if runs[call] else "skipped"} for call in names}
 
 
 def _fake_stable_context(*, lanes=lane_set.NAMES):
@@ -1340,15 +1352,16 @@ def test_candidate_manifest_needs_every_call_and_stages_the_archive_manifest(
         f"{https_origin.base}/releases/tag/{ATTEMPT}/release-candidates.json"
     assert emitted["manifest-sha256"] == hashlib.sha256(stored).hexdigest()
 
-    # A candidate call that did not succeed (a failed smoke behind it) leaves
-    # no accepted manifest in the archive.
-    failed = dict(env)
-    failed["RELEASE_NEEDS"] = json.dumps({**_calls(), "candidates-darwin-arm64": {"result": "failure"}})
-    del r2_server.store[f"releases/tag/{ATTEMPT}/release-candidates.json"]
-    (tmp_path / "output").unlink()
-    with pytest.raises(ValueError, match="smoke-darwin-arm64"):
-        stable.main(["candidate-manifest"], failed)
-    assert f"releases/tag/{ATTEMPT}/release-candidates.json" not in r2_server.store
+    # A candidate or smoke call that did not succeed leaves no accepted manifest in the archive.
+    for key in ("smoke-darwin-arm64", "smoke-win32-arm64", "smoke-win32-x64", "candidates-darwin-arm64"):
+        failed = dict(env)
+        failed["RELEASE_NEEDS"] = json.dumps({**_calls(), key: {"result": "failure"}})
+        r2_server.store.pop(f"releases/tag/{ATTEMPT}/release-candidates.json", None)
+        if (tmp_path / "output").exists():
+            (tmp_path / "output").unlink()
+        with pytest.raises(ValueError, match=key):
+            stable.main(["candidate-manifest"], failed)
+        assert f"releases/tag/{ATTEMPT}/release-candidates.json" not in r2_server.store
 
 
 def test_a_claim_without_the_smoke_lane_records_skipped_smokes_never_passed(

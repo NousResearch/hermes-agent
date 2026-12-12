@@ -198,11 +198,42 @@ class GatewayVoiceMixin:
                 chats.update(legacy_off)
 
     @staticmethod
-    def _get_guild_id(event: MessageEvent) -> Optional[int]:
+    def _raw_guild_id(event: MessageEvent) -> Optional[int]:
+        """Guild named by the live Discord object (message, interaction, or voice-input stand-in)."""
         raw = getattr(event, "raw_message", None)
         if getattr(raw, "guild_id", None):  # slash command interaction
             return int(raw.guild_id)
-        return raw.guild.id if getattr(raw, "guild", None) else None  # regular message
+        return guild.id if (guild := getattr(raw, "guild", None)) else None  # regular message
+
+    @classmethod
+    def _get_guild_id(cls, event: MessageEvent) -> Optional[int]:
+        """The event's guild, for guild-scoped commands (/voice join, leave, status).
+
+        An event rebuilt without its platform object (native-admission restore) still names its guild
+        on the source. That says where the chat lives, not who is listening to a call: audience
+        decisions go through ``_voice_call_guild_for``."""
+        if (guild_id := cls._raw_guild_id(event)) is not None:
+            return guild_id
+        source = getattr(event, "source", None)
+        scope = str(getattr(source, "scope_id", None) or "")
+        return int(scope) if getattr(source, "platform", None) == Platform.DISCORD and scope.isdigit() else None
+
+    def _voice_call_guild_for(self, event: MessageEvent, source: SessionSource, adapter) -> Optional[int]:
+        """Guild whose voice call is this turn's audience: its speech plays there, and the agent is
+        told about that call.
+
+        The live Discord object proves the guild. Without it (background completion, native-admission
+        restore) only the call's binding does: the guild whose bound text channel is this chat, or the
+        parent of this thread. A guild alone is not enough, since a call bound to channel A must not
+        speak a reply that belongs to channel B of the same server."""
+        if (guild_id := self._raw_guild_id(event)) is not None:
+            return guild_id
+        bindings = getattr(adapter, "_voice_text_channels", None)
+        if source.platform != Platform.DISCORD or not isinstance(bindings, dict):
+            return None
+        chats = {str(c) for c in (source.chat_id, source.parent_chat_id) if c}
+        return next((int(gid) for gid, text_ch_id in list(bindings.items())
+                     if str(text_ch_id) in chats), None)
 
     async def _handle_voice_channel_join(self, event: MessageEvent) -> str:
         adapter = self._delivery_adapter_for(event.source)
@@ -386,11 +417,14 @@ class GatewayVoiceMixin:
         # resume-pending marker (issue #23778).
         # The /voice join copy never carries the per-event role grant (to_dict drops it), so a
         # role-only speaker was always refused here. Recompute it for THIS speaker against the
-        # guild's current member, with the flag's message-path meaning, never the joiner's.
+        # guild's current member, with the flag's message-path meaning, never the joiner's. The gate
+        # is refreshed first: config may have changed while the clip was being transcribed.
+        if callable(refresh := getattr(adapter, "_refresh_live_gates", None)):
+            refresh()
         if isinstance(roles := getattr(adapter, "_allowed_role_ids", None), (set, frozenset)) and roles:
             client = getattr(adapter, "_client", None)
             guild = client.get_guild(guild_id) if client else None
-            source.role_authorized = guild is not None and adapter._is_allowed_user(
+            source.role_authorized = guild is not None and adapter._role_grants(
                 str(user_id), guild=guild, is_dm=False) is True
         if not self._is_user_authorized_for_source(source):
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
@@ -517,7 +551,7 @@ class GatewayVoiceMixin:
     async def _deliver_voice_reply(self, event: MessageEvent, audio_paths: list[str]) -> None:
         """Play the files in the connected voice channel, else send them as voice messages."""
         adapter = self._delivery_adapter_for(event.source)
-        guild_id = self._get_guild_id(event)
+        guild_id = self._voice_call_guild_for(event, event.source, adapter)
         play = getattr(adapter, "play_in_voice_channel", None)
         is_in_vc = getattr(adapter, "is_in_voice_channel", None)
         if guild_id and callable(play) and callable(is_in_vc) and is_in_vc(guild_id):

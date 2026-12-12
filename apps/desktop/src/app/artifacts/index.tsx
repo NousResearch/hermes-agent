@@ -106,8 +106,11 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   const [imagePage, setImagePage] = useState(1)
   const [filePage, setFilePage] = useState(1)
 
-  const [refreshing, setRefreshing] = useState(false)
+  // 'progressive' publishes each finished session; 'replace' keeps the last
+  // complete index visible until its replacement is ready.
+  const [refreshing, setRefreshing] = useState<false | 'progressive' | 'replace'>(false)
   const refreshInFlightRef = useRef(false)
+  const indexedRef = useRef(false)
 
   const refreshArtifacts = useCallback(async () => {
     if (refreshInFlightRef.current) {
@@ -115,17 +118,21 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
     }
 
     refreshInFlightRef.current = true
-    setRefreshing(true)
+    const progressive = !indexedRef.current
+    setRefreshing(progressive ? 'progressive' : 'replace')
+    setImagePage(1)
+    setFilePage(1)
 
     try {
       const sessions = (await listAllProfileSessions(30, 1)).sessions
 
-      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(sessions, (session, page) =>
-        getSessionMessages(session.id, session.profile, {
-          ...page,
-          includeCompacted: true,
-          order: 'oldest'
-        })
+      const publish = (records: ArtifactRecord[]) =>
+        setArtifacts(records.sort((left, right) => right.timestamp - left.timestamp))
+      const { artifacts: nextArtifacts, failures } = await loadArtifactsForSessions(
+        sessions,
+        (session, page) =>
+          getSessionMessages(session.id, session.profile, { ...page, includeCompacted: true, order: 'oldest' }),
+        { onProgress: progressive ? publish : undefined }
       )
 
       if (failures.length > 0) {
@@ -152,7 +159,8 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
         })
       }
 
-      setArtifacts(nextArtifacts.sort((left, right) => right.timestamp - left.timestamp))
+      publish(nextArtifacts)
+      indexedRef.current = true
     } catch (err) {
       notifyError(err, a.failedLoad)
       setArtifacts([])
@@ -171,7 +179,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
   useEffect(() => {
     setImagePage(1)
     setFilePage(1)
-  }, [artifacts, kindFilter, query])
+  }, [kindFilter, query])
 
   const visibleArtifacts = useMemo(() => {
     if (!artifacts) {
@@ -291,7 +299,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
           <Button
             aria-label={refreshing ? a.refreshing : a.refresh}
             className="text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground"
-            disabled={refreshing}
+            disabled={refreshing !== false}
             onClick={() => void refreshArtifacts()}
             size="icon-titlebar"
             variant="ghost"
@@ -308,7 +316,7 @@ function ClassicArtifactsView(props: React.ComponentProps<'section'>) {
         { id: 'link', label: a.tabLinks, meta: artifacts ? counts.link : null }
       ]}
     >
-      {!artifacts ? (
+      {!artifacts || (refreshing === 'progressive' && visibleArtifacts.length === 0) ? (
         <PageLoader label={a.indexing} />
       ) : visibleArtifacts.length === 0 ? (
         <div className="grid h-full place-items-center px-6 text-center">

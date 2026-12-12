@@ -1,0 +1,92 @@
+/* Compact Portal composer (< 640px): single-line resting editor, slim summary trigger
+   replacing the 4 colliding nowrap pills, keyboard-open 1-tap settings icon trigger,
+   and touch-friendly bottom sheet (HADESK-369). Kept in its own stylesheet scoped via
+   [data-compact-composer] so wide/medium/classic layouts stay untouched. */
+
+/* Resting editor starts at 1 line on compact phones and grows with typed content up to
+   --composer-input-max-height-tight. */
+:root[data-shell='portal'] [data-redesigned-composer][data-compact-composer] [data-slot='composer-rich-input'] {
+  min-height: 1lh;
+}
+
+/* Compact resting summary trigger occupies the model row cleanly without horizontal collision. */
+:root[data-shell='portal'] [data-redesigned-composer][data-compact-composer] [data-slot='composer-compact-summary'] {
+  width: 100%;
+  justify-content: space-between;
+  padding-inline: var(--portal-space-tight);
+  margin-inline: 0;
+  color: var(--ui-text-secondary);
+}
+
+/* Keyboard-only 1-tap settings icon trigger: hidden while the resting summary row is visible,
+   revealed automatically when the summary row collapses under short viewport / virtual keyboard.
+   The Git strip steps aside there too. The drawer grip stays while the status stack has something
+   (it is absolutely positioned, so it costs no height, and it is the only way to open the compact
+   drawer's queue and task controls); with only the hidden Git strip behind it, it would open nothing. */
+:root[data-shell='portal']
+  [data-redesigned-composer][data-compact-composer]
+  [data-slot='composer-compact-keyboard-trigger'] {
+  display: none;
+}
+
+@media (max-height: 30rem) {
+  :root[data-shell='portal']
+    [data-redesigned-composer][data-compact-composer]
+    [data-slot='composer-compact-keyboard-trigger'] {
+    display: inline-flex;
+  }
+
+  :root[data-shell='portal'] [data-redesigned-composer][data-compact-composer] .coding-status-bar,
+  :root[data-shell='portal']
+    [data-redesigned-composer][data-compact-composer]:not(:has([data-slot='composer-status-stack']))
+    [data-slot='status-drawer-toggle'] {
+    display: none;
+  }
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer][data-compact-composer]
+  [data-slot='composer-compact-keyboard-trigger'] {
+  display: inline-flex;
+}
+
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer][data-compact-composer]
+  .coding-status-bar,
+:root[data-shell='portal']:is([data-viewport-short], [data-virtual-keyboard='open'])
+  [data-redesigned-composer][data-compact-composer]:not(:has([data-slot='composer-status-stack']))
+  [data-slot='status-drawer-toggle'] {
+  display: none;
+}
+
+/* Bottom sheet shell and touch-friendly 44px rows. */
+[data-slot='composer-controls-sheet'] {
+  max-height: 80dvh;
+  border-radius: var(--portal-radius-panel) var(--portal-radius-panel) 0 0;
+  padding-bottom: max(var(--portal-space-compact), env(safe-area-inset-bottom, 0px));
+}
+
+[data-slot='composer-controls-sheet'] [data-slot='composer-controls-row'] {
+  min-height: 2.75rem;
+}
+
+[data-slot='composer-controls-sheet'] [data-slot='composer-controls-row'] button {
+  min-height: 2.75rem;
+  font-size: var(--portal-type-body-size);
+}
+
+/* Touch has no hover: keep the git branch kebab visible and comfortably tappable inside the sheet. */
+[data-slot='composer-controls-sheet'] .coding-status-bar {
+  min-height: 2.75rem;
+  border-bottom: 0;
+  border-radius: var(--portal-radius-surface);
+  padding-inline: var(--portal-space-compact);
+  padding-block: var(--portal-space-tight);
+}
+
+[data-slot='composer-controls-sheet'] .coding-status-bar [aria-haspopup='menu'] {
+  pointer-events: auto;
+  width: 2.25rem;
+  height: 2.25rem;
+  opacity: 1;
+}

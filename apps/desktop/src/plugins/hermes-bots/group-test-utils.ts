@@ -493,6 +493,7 @@ export async function pluginSdkMock(host: Record<string, unknown>) {
 
   return {
     Textarea,
+    haptic: () => undefined,
     ContextMenu,
     ContextMenuContent,
     ContextMenuItem,

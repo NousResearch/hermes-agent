@@ -219,3 +219,40 @@ def test_custom_endpoint_probe_passes_on_a_json_models_reply(monkeypatch):
     assert data["ok"] is True and data["reachable"] is True
     assert data["models"] == ["gpt-4o", "gpt-4o-mini"]
     assert data["message"] == ""
+
+
+def test_versioned_base_url_probe_never_falls_back_to_the_bare_domain(monkeypatch):
+    """An endpoint entered as ``https://api.example.com/v1`` must be probed at
+    ``{base}/models`` (#161909). A non-success there must not silently swap the
+    versioned base for the bare domain, which is a different endpoint."""
+    import hermes_cli.web_routers.config_env as mod
+    from hermes_cli.web_models import CustomEndpointUpdate
+
+    class _Resp:
+        def __init__(self, status):
+            self.status_code, self.is_success = status, status == 200
+
+        def json(self):
+            return {"data": [{"id": "model"}]} if self.is_success else {"error": "nope"}
+
+    seen = []
+
+    class _Client:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, *a, **k):
+            seen.append(url)
+            return _Resp(200 if url == "https://api.example.com/models" else 404)
+
+    monkeypatch.setattr(mod, "_endpoint_probe_client", lambda url, timeout: _Client())
+    req = CustomEndpointUpdate(id="", name="custom", base_url="https://api.example.com/v1",
+                               api_key="", model="")
+    data = asyncio.run(mod.validate_custom_endpoint(req))
+
+    assert seen == ["https://api.example.com/v1/models"]
+    assert data["ok"] is False and data["reachable"] is True
+    assert data["models"] == []

@@ -1,7 +1,11 @@
 import { skillInvocationText } from '@hermes/shared'
 
 import { formatRefValue } from '@/components/assistant-ui/directive-text'
-import { splitLeadingAttachmentRefs } from '@/components/assistant-ui/reference-kinds'
+import {
+  splitLeadingAttachmentRefs,
+  unquoteReferenceValue,
+  unwrapReferenceValue
+} from '@/components/assistant-ui/reference-kinds'
 import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
@@ -48,6 +52,79 @@ function persistedImageRefs(text: string) {
   const extracted = extractImageRefs(text.slice(0, suffix.index))
 
   return { cleanedText: extracted.cleanedText, refs: [...extracted.refs, ...paths.map(path => `@image:${formatRefValue(path)}`)] }
+}
+
+const MEDIA_LINE_RE = /^MEDIA:\s*(\S(?:.*\S)?)$/
+const FILE_REF_LINE_RE = /^@file:(\S.*)$/
+const FENCE_RE = /^\s*(?:```|~~~)/
+const ABSOLUTE_MEDIA_PATH_RE = /^(?:\/|~\/|[a-z]:[\\/]|\\\\|file:)/i
+
+/** Each line of `text` with whether it sits inside a code fence (a fence line counts as inside). */
+function linesWithFences(text: string) {
+  let fenced = false
+
+  return text.split('\n').map(line => {
+    const fence = FENCE_RE.test(line)
+
+    if (fence) {
+      fenced = !fenced
+    }
+
+    return { fenced: fenced || fence, line }
+  })
+}
+
+/**
+ * A user turn from the mobile app carries its voice note as a `MEDIA:<absolute path>` line plus
+ * an `@file:<relative path>` line naming the same file, after a line of prose. Neither is a
+ * leading ref, so the bubble painted the `MEDIA:` line as text and the relative ref's player
+ * under the pinned bubble's clamp (#167008). Lift each whole-line absolute `MEDIA:` path into one
+ * `@file:` attachment ref, the absolute path that plays on every host, and drop the relative
+ * line naming the same file.
+ */
+function persistedMediaRefs(text: string) {
+  const lines = linesWithFences(text)
+  const media = lines.flatMap(({ fenced, line }) => {
+    const value = fenced ? null : MEDIA_LINE_RE.exec(line.trim())?.[1]
+    const path = value ? unquoteReferenceValue(value) : ''
+
+    return path && ABSOLUTE_MEDIA_PATH_RE.test(path) ? [{ line, path }] : []
+  })
+
+  if (!media.length) {
+    return null
+  }
+
+  const tails = media.map(({ path }) => path.replace(/\\/g, '/'))
+
+  const namesLiftedFile = (line: string) => {
+    const value = FILE_REF_LINE_RE.exec(line.trim())?.[1]
+    const relative = value ? unwrapReferenceValue(value).replace(/\\/g, '/').replace(/^\.\//, '') : ''
+
+    return Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && tails.some(path => path.endsWith(`/${relative}`))
+  }
+
+  const lifted = new Set(media.map(({ line }) => line))
+
+  const cleanedText = lines
+    .filter(({ fenced, line }) => fenced || !(lifted.has(line) || namesLiftedFile(line)))
+    .map(({ line }) => line)
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+
+  return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }
+}
+
+/** A stored user prompt's text minus the refs its bubble shows in the attachment row below it:
+ *  the leading `@file:` block, voice notes and other `MEDIA:` files, then `@image:` refs. */
+function userTurnAttachmentRefs(text: string) {
+  const images = persistedImageRefs(text)
+  const media = persistedMediaRefs(images.cleanedText)
+  const files = splitLeadingAttachmentRefs(media?.cleanedText ?? images.cleanedText)
+  const refs = [...files.refs, ...(media?.refs ?? []), ...images.refs]
+
+  return { refs: refs.length ? refs : undefined, text: files.text }
 }
 
 // Gateway routing note for Discord turns (gateway/run_inbound.py::discord_triggering_note).
@@ -730,11 +807,9 @@ export function toChatMessages(messages: SessionMessage[]): ChatMessage[] {
     // optimistic composer already uses) and render them via the dedicated
     // attachments row below the bubble instead. The leading `@file:` block
     // (attached files, large pastes) moves there too, for the same parity.
-    const imageRefExtraction = displayRole === 'user' && rawDisplayContent ? persistedImageRefs(rawDisplayContent) : null
-    const fileRefExtraction = imageRefExtraction ? splitLeadingAttachmentRefs(imageRefExtraction.cleanedText) : null
-    const displayContent = fileRefExtraction ? fileRefExtraction.text : rawDisplayContent
-    const liftedRefs = [...(fileRefExtraction?.refs ?? []), ...(imageRefExtraction?.refs ?? [])]
-    const extractedAttachmentRefs = liftedRefs.length ? liftedRefs : undefined
+    const userRefs = displayRole === 'user' && rawDisplayContent ? userTurnAttachmentRefs(rawDisplayContent) : null
+    const displayContent = userRefs ? userRefs.text : rawDisplayContent
+    const extractedAttachmentRefs = userRefs?.refs
 
     const parts: ChatMessagePart[] = []
     const rowId = message.row_id ?? (typeof message.id === 'number' ? message.id : undefined)

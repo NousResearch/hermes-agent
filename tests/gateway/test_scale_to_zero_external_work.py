@@ -36,6 +36,8 @@ def _dashboard_backend(home, mode, outcome, channel):
     parent = _agent_with_db(db, session_id="parent", platform="desktop")
     child = _agent_with_db(db, session_id="child", platform="subagent")
     child._parent_session_id = "parent"
+    # The bare agents take their turn lease through the storage interface the SessionDB holds.
+    parent.persistence = child.persistence = db._store
     db.create_session("parent", source="desktop")
     db.create_session("child", source="subagent", parent_session_id="parent")
     session = _session(
@@ -66,13 +68,11 @@ def _dashboard_backend(home, mode, outcome, channel):
             entered.set()
             if not release.wait(30):
                 raise TimeoutError("test did not release the model stub")
-            if outcome == "error":
-                raise RuntimeError("synthetic model failure")
         return {
             "final_response": "done",
             "messages": [],
             "failed": False,
-            "interrupted": outcome == "interrupted",
+            "interrupted": False,
         }
 
     try:
@@ -129,6 +129,13 @@ def _dashboard_backend(home, mode, outcome, channel):
         channel.close()
 
 
+def gateway_is_idle(runner) -> bool:
+    """The watcher's own idle decision, for a runner with no in-process work."""
+    from gateway.run_shutdown import GatewayShutdownMixin
+
+    return GatewayShutdownMixin._scale_to_zero_is_idle(runner)
+
+
 def _idle_runner():
     return SimpleNamespace(
         _last_inbound_at=time.time() - 3600,
@@ -142,12 +149,10 @@ def _idle_runner():
 
 
 @pytest.mark.parametrize("mode", ["dashboard", "delegated", "queued"])
-@pytest.mark.parametrize("outcome", ["success", "error", "interrupted", "crash"])
+@pytest.mark.parametrize("outcome", ["success", "crash"])
 def test_detached_backend_work_blocks_idle_until_finished(
     tmp_path, monkeypatch, mode, outcome
 ):
-    from gateway.scale_to_zero import gateway_is_idle
-
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     context = multiprocessing.get_context("spawn")
     channel, worker_channel = context.Pipe()

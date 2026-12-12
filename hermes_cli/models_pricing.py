@@ -10,10 +10,12 @@ intercepting.
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
 import urllib.request
+from collections.abc import Sequence
 from typing import Any, Optional
 from hermes_cli.models_reasoning_caps import _seed_reasoning_caps
 
@@ -713,6 +715,61 @@ def get_pricing_for_provider(
         return _cached_only_pricing(normalized)
     fetcher = _PRICING_FETCHERS.get(normalized)
     return fetcher(force_refresh=force_refresh) if fetcher else {}
+
+
+def supports_native_pricing(provider: str) -> bool:
+    """Whether Hermes has a provider-native price source for this route, without fetching."""
+    return resolve_pricing_provider(provider) in _PRICING_FETCHERS
+
+
+def _public_price_fields(row: dict[str, Any]) -> dict[str, float] | None:
+    fields = {}
+    for key in ("prompt", "completion", "input_cache_read", "input_cache_write"):
+        value = row.get(key)
+        if key in ("input_cache_read", "input_cache_write") and value is None:
+            continue
+        try:
+            rate = float(value)
+        except (TypeError, ValueError, OverflowError):
+            rate = None
+        if isinstance(value, bool) or rate is None or rate < 0 or not math.isfinite(rate):
+            # Native picker rows may supply a write field that the report
+            # cannot use. Keep the independently supported part of the row.
+            if key == "input_cache_write":
+                continue
+            return None
+        fields[key] = rate
+    return fields
+
+
+def get_native_model_pricing(
+    provider: str, *, model_ids: Sequence[str] | None = None, cached_only: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Return provider price rows in USD per token for the active profile.
+
+    Effective rates and the optional provider-published list rates are kept
+    separately. Missing cache rates are unknown. With model_ids supplied,
+    only exact model IDs are projected. No credentials are returned.
+    """
+    if model_ids is not None and not model_ids:
+        return {}
+    rows = get_pricing_for_provider(provider, cached_only=cached_only)
+    selected = rows.items() if model_ids is None else ((model, rows.get(model)) for model in model_ids)
+    prices = {}
+    for model, row in selected:
+        if not isinstance(row, dict):
+            continue
+        effective = _public_price_fields(row)
+        if effective is None:
+            continue
+        price: dict[str, Any] = dict(effective)
+        original = row.get("original")
+        if isinstance(original, dict):
+            list_rates = _public_price_fields(original)
+            if list_rates is not None:
+                price["original"] = list_rates
+        prices[model] = price
+    return prices
 
 
 def _fireworks_pricing_from_models_dev(*, force_refresh: bool = False) -> dict[str, dict[str, str]]:

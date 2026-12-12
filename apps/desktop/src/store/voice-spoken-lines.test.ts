@@ -37,7 +37,10 @@ function anotherWindowRecords(key: string, text: string) {
   )
 }
 
-function chatState(storedSessionId: string, messages: Array<{ id: string; role: 'assistant' | 'user'; submissionId?: string; text: string }>) {
+function chatState(
+  storedSessionId: string,
+  messages: Array<{ id: string; role: 'assistant' | 'user'; submissionId?: string; text: string }>
+) {
   return {
     ...createClientSessionState(storedSessionId),
     messages: messages.map(({ text, ...message }) => ({ ...message, parts: [{ text, type: 'text' as const }] }))
@@ -109,11 +112,15 @@ describe('voice spoken lines store', () => {
       turnId: '1f2e'
     })
     // Commentary while the turn works, or a reply still streaming, is not its answer yet.
-    expect(voiceSpokenLineAnchor([...working, { id: 'c1', interim: true, role: 'assistant', text: 'Looking at the tests.' }])).toEqual({
+    expect(
+      voiceSpokenLineAnchor([...working, { id: 'c1', interim: true, role: 'assistant', text: 'Looking at the tests.' }])
+    ).toEqual({
       placement: 'work',
       turnId: '1f2e'
     })
-    expect(voiceSpokenLineAnchor([...working, { id: 'a2', pending: true, role: 'assistant', text: 'Lisbon is' }])).toEqual({
+    expect(
+      voiceSpokenLineAnchor([...working, { id: 'a2', pending: true, role: 'assistant', text: 'Lisbon is' }])
+    ).toEqual({
       placement: 'work',
       turnId: '1f2e'
     })
@@ -210,12 +217,12 @@ describe('voice spoken lines are kept per chat', () => {
     voiceSpokenLineRecorder('branch')?.('Happy to help!')
 
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('parent', 'send-1'))).toEqual([])
-    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('branch', 'send-1')).map(line => line.text)).toEqual(
-      ['Happy to help!']
-    )
+    expect(
+      voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('branch', 'send-1')).map(line => line.text)
+    ).toEqual(['Happy to help!'])
   })
 
-  it('a line is filed in the chat it began in, under that chat\'s newest prompt', () => {
+  it("a line is filed in the chat it began in, under that chat's newest prompt", () => {
     $sessionStates.set({
       rt1: chatState('first', [{ id: 'user-s1', role: 'user', text: 'first chat question' }]),
       rt2: chatState('second', [{ id: 'user-s2', role: 'user', text: 'second chat question' }])
@@ -261,7 +268,7 @@ describe('voice spoken lines are kept per chat', () => {
     expect(stored()).toEqual({})
   })
 
-  it('a line in progress across a compression rotation lands under the chat\'s new stored id', () => {
+  it("a line in progress across a compression rotation lands under the chat's new stored id", () => {
     $sessionStates.set({ rt1: chatState('before', [{ id: 'user-s1', role: 'user', text: 'long task' }]) })
     const show = voiceSpokenLineRecorder('before')
 
@@ -314,7 +321,9 @@ describe('a live voice line that repeats what the chat shows', () => {
 
   it('is the answer it was handed (whole, a part, reworded slightly), not its own words', () => {
     expect(echoesShownText('Rome is the warmest today at 24 degrees.', [answer])).toBe(true)
-    expect(echoesShownText('Rome is the warmest today, at 24 degrees, and Lisbon is close behind.', [answer])).toBe(true)
+    expect(echoesShownText('Rome is the warmest today, at 24 degrees, and Lisbon is close behind.', [answer])).toBe(
+      true
+    )
     expect(echoesShownText('On it, I will compare them now.', [answer])).toBe(false)
     expect(echoesShownText('Okay, cancelled.', [answer])).toBe(false)
     expect(echoesShownText('On it.', [answer])).toBe(false)

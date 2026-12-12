@@ -1465,10 +1465,7 @@ export type { ComposerFeature, ComposerInsertMode } from '@/app/chat/composer/fo
  *  at the active composer reach the handlers `claim` passes (focus, insert,
  *  draft, image paste, dictation, Escape), and every feature it does not pass
  *  goes on to the chat beside it. */
-export {
-  type ActiveComposerClaim,
-  useActiveComposerClaim
-} from '@/app/chat/composer/hooks/use-active-composer-claim'
+export { type ActiveComposerClaim, useActiveComposerClaim } from '@/app/chat/composer/hooks/use-active-composer-claim'
 /** Dictation for a plugin text field: the composer's recorder and transcription;
  *  render `DictationStrip` with its `activity` while `status` is not `idle`. */
 export { type SurfaceDictation, useSurfaceDictation } from '@/app/chat/composer/hooks/use-surface-dictation'

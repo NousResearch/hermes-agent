@@ -311,9 +311,12 @@ export const arSettings = {
         description: 'ما تخبر به هذه النافذة Hermes عن وجودك هنا. يقرّر مكوّن إشعارات الهاتف ما يفعله بذلك.',
         unsupported: 'لا تتأثر إشعارات الهاتف بنشاطك على هذه الواجهة الخلفية.',
         disconnected: 'غير متصل.',
-        watchingComputer: (time: string) => `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذا الحاسوب. آخر إدخال قبل ${time}.`,
-        watchingWindow: (time: string) => `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. آخر إدخال قبل ${time}.`,
-        watchingWindowNoInput: 'ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. لم يُرصَد أي إدخال بعد.'
+        watchingComputer: (time: string) =>
+          `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذا الحاسوب. آخر إدخال قبل ${time}.`,
+        watchingWindow: (time: string) =>
+          `ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. آخر إدخال قبل ${time}.`,
+        watchingWindowNoInput:
+          'ما دامت محادثة مفتوحة في هذه النافذة، يُبلَّغ Hermes بآخر مرة استخدمت فيها هذه النافذة. لم يُرصَد أي إدخال بعد.'
       },
       test: 'إرسال إشعار تجريبي',
       testTitle: 'Hermes',
@@ -624,15 +627,19 @@ export const arSettings = {
       'auxiliary.compression.timeout':
         'عدد الثواني لانتظار نموذج الضغط المساعد في كل استدعاء (الافتراضي 120). ارفعه للنماذج المحلية البطيئة.',
       'voice.autoTts': 'ينطق ردود المساعد تلقائياً.',
-      'voice.instructions': 'كيف يتحدث Hermes معك في كل محادثة صوتية، بكلماتك أنت (اللغة، مستوى التفصيل، النطق). تُرسل مع كل دور منطوق وتُضاف إلى شخصية GPT-Live؛ لا تراها الرسائل المكتوبة.',
-      'voice.conciseResponses': 'يطلب بضع جمل قصيرة سهلة النطق (بلا جداول أو كتل شيفرة) عندما تُقرأ الإجابة بصوت عالٍ. أوقفه لمعاملة الإملاء الصوتي كإدخال مكتوب.',
+      'voice.instructions':
+        'كيف يتحدث Hermes معك في كل محادثة صوتية، بكلماتك أنت (اللغة، مستوى التفصيل، النطق). تُرسل مع كل دور منطوق وتُضاف إلى شخصية GPT-Live؛ لا تراها الرسائل المكتوبة.',
+      'voice.conciseResponses':
+        'يطلب بضع جمل قصيرة سهلة النطق (بلا جداول أو كتل شيفرة) عندما تُقرأ الإجابة بصوت عالٍ. أوقفه لمعاملة الإملاء الصوتي كإدخال مكتوب.',
       'voice.greeting': 'يقول الصوت المباشر تحية قصيرة («مرحبًا، كيف أساعدك؟») فور اتصال المكالمة.',
       'voice.grokLive.model': 'نموذج الصوت الفوري من xAI المستخدم في المحادثة الصوتية المباشرة.',
       'voice.grokLive.voice': 'الصوت المستخدم لوضع Grok Voice.',
-      'voice.grokLive.instructions': 'جمل إضافية لشخصية Grok Voice (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
+      'voice.grokLive.instructions':
+        'جمل إضافية لشخصية Grok Voice (النبرة والسرعة واللغة). يحتفظ Hermes بموجه النظام الخاص به.',
       'voice.elevenlabsLive.model': 'نموذج ElevenLabs Realtime: ‏Mini الأسرع والأرخص، وMax يفكّر قبل أن يجيب.',
       'voice.elevenlabsLive.voice': 'الصوت لوضع ElevenLabs Realtime (اسم صوت من ElevenLabs Realtime).',
-      'voice.elevenlabsLive.instructions': 'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
+      'voice.elevenlabsLive.instructions':
+        'جمل إضافية لشخصية صوت ElevenLabs (النبرة والسرعة واللغة). يحتفظ Hermes بموجّه النظام الخاص به.',
       'voice.geminiLive.model': 'نموذج الصوت الأصلي لـ Gemini Live المستخدم في المحادثة الصوتية المباشرة.',
       'voice.geminiLive.voice': 'الصوت المستخدم لوضع Gemini Live.',
       'voice.geminiLive.instructions':
@@ -644,7 +651,8 @@ export const arSettings = {
       'tts.neutts.device': 'جهاز الاستدلال المحلي لـ NeuTTS.',
       'stt.enabled': 'يفعل التفريغ الصوتي المحلي أو عبر مزود.',
       'stt.elevenlabs.languageCode': 'رمز لغة ISO-639-3 اختياري. اتركه فارغاً للاكتشاف التلقائي.',
-      'stt.language': 'اللغة التي تتحدث بها، تُرسل إلى كل مزود تفريغ كتلميح (en، es، …). اتركها فارغة ليكتشفها المزود تلقائيًا.',
+      'stt.language':
+        'اللغة التي تتحدث بها، تُرسل إلى كل مزود تفريغ كتلميح (en، es، …). اتركها فارغة ليكتشفها المزود تلقائيًا.',
       'updates.nonInteractiveLocalChanges':
         'عندما يحدّث Hermes نفسه من التطبيق دون موجه طرفية، احتفظ بتعديلات المصدر المحلية أو تجاهلها.'
     },
@@ -874,8 +882,7 @@ export const arSettings = {
           'اسمح لهذا الوكيل الذي يعمل على جهاز آخر بتشغيل الأوامر وقراءة الملفات وتعديلها واستخدام التطبيقات على هذا الحاسوب. لكل وكيل إعداده الخاص. تظل موافقات الأوامر في Hermes سارية.',
         modes: { off: 'إيقاف', ask: 'السؤال في كل مرة', always: 'السماح دائمًا' },
         status: (os, shell) => `${os} · ${shell}`,
-        noGitBash:
-          'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
+        noGitBash: 'يلزم Git for Windows لتشغيل الأوامر هنا. ثبّته من git-scm.com ثم أعد تشغيل Hermes.',
         computerUseOn: 'التحكم في الحاسوب متاح.',
         computerUseOff: 'التحكم في الحاسوب غير مثبّت على هذا الحاسوب.',
         failed: 'تعذر تغيير هذا الإعداد'
@@ -925,8 +932,7 @@ export const arSettings = {
       deepLinkTitle: 'إضافة خادم MCP؟',
       deepLinkDescription:
         'طلب رابط إضافة خادم MCP هذا إلى Hermes. راجع الإعدادات الكاملة أدناه — فهي قادمة من الرابط وليست من Hermes.',
-      deepLinkStdioWarning:
-        'سيشغّل هذا الخادم عملية محلية على جهازك بالأمر الموضح أدناه. لا تتابع إلا إذا كنت تثق بمصدره.',
+      deepLinkStdioWarning: 'سيشغّل هذا الخادم عملية محلية على جهازك بالأمر الموضح أدناه. لا تتابع إلا إذا كنت تثق بمصدره.',
       deepLinkConfirm: 'إضافة الخادم',
       deepLinkNameInvalid: 'الأسماء من 1-64 حرفا أو رقما أو نقطة أو شرطة أو شرطة سفلية.',
       deepLinkNameConflict: name => `يوجد خادم باسم ${name} بالفعل — اختر اسما مختلفا أو ألغِ العملية.`,
@@ -1072,7 +1078,8 @@ export const arSettings = {
       removedMessage: provider => `تمت إزالة ${provider}.`,
       revokeFailedTitle: 'تمت إزالة بيانات الاعتماد المحلية — فشل الإلغاء عن بُعد',
       revokeFailedMessage: provider => `تمت إزالة تسجيل الدخول المحلي إلى ${provider}، لكن فشل إلغاء الوصول عن بُعد.`,
-      revokeFailedMessageWithUrl: (provider, url) => `تمت إزالة تسجيل الدخول المحلي إلى ${provider}، لكن فشل إلغاء الوصول عن بُعد. ألغِ الوصول من ${url}.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `تمت إزالة تسجيل الدخول المحلي إلى ${provider}، لكن فشل إلغاء الوصول عن بُعد. ألغِ الوصول من ${url}.`,
       manageConnections: 'إدارة التطبيقات المرتبطة',
       signOutLocal: 'تسجيل الخروج على هذا الجهاز',
       disconnectAccount: 'فصل الحساب',

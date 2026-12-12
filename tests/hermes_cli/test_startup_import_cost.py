@@ -68,3 +68,14 @@ def test_connectors_tool_registration_loads_no_mcp_sdk_or_fastapi():
         "print(sorted(m for m in ('mcp', 'mcp_types', 'uvicorn', 'fastapi') if m in sys.modules))\n"
     )
     assert _run(code) == "[]"
+
+
+def test_plugin_discovery_loads_no_http_clients(tmp_path):
+    """Discovering bundled plugins registers providers without importing httpx or requests."""
+    code = (
+        "import sys\n"
+        "from hermes_cli.plugins import discover_plugins\n"
+        "discover_plugins()\n"
+        "print(sorted(m for m in ('httpx', 'requests') if m in sys.modules))\n"
+    )
+    assert _run(code, HERMES_HOME=str(tmp_path)) == "[]"

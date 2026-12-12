@@ -14,6 +14,7 @@ basic_auth.{username,password_hash|password,secret,session_ttl_seconds}`` or the
 from __future__ import annotations
 
 import base64
+import functools
 import hashlib
 import hmac
 import json
@@ -114,9 +115,12 @@ def _verify_password(password: str, encoded: str) -> bool:
     return hmac.compare_digest(actual, expected)
 
 
-# Verified against when the username is unknown so "no such user" and "wrong
-# password" take comparable time.
-_DUMMY_HASH = hash_password("dummy-password-for-constant-time-verify")
+@functools.lru_cache(maxsize=1)
+def _dummy_hash() -> str:
+    """Verified against when the username is unknown so 'no such user' and 'wrong password'
+    take comparable time. Built on first BasicAuthProvider init rather than at module import so
+    plugin discovery skips a 16 MiB scrypt derivation when basic auth is not configured."""
+    return hash_password("dummy-password-for-constant-time-verify")
 
 
 # ---- Token signing (stateless HMAC-signed blobs) ----
@@ -182,6 +186,7 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
             raise ValueError("secret must be at least 16 bytes")
         self._username = username
         self._password_hash = password_hash
+        self._dummy_hash = _dummy_hash()
         binding = b"\0".join((b"hermes-dashboard-basic-session", username.encode(), (credential_id or password_hash).encode()))
         self._secret = hmac.new(secret, binding, hashlib.sha256).digest()
         self._ttl = max(60, int(ttl_seconds))
@@ -196,7 +201,7 @@ class BasicAuthProvider(NonInteractiveMixin, DashboardAuthProvider):
         # and compare the username with compare_digest too, so neither the username nor
         # its length leaks via timing.
         username_ok = hmac.compare_digest(username.encode("utf-8"), self._username.encode("utf-8"))
-        password_ok = _verify_password(password, self._password_hash if username_ok else _DUMMY_HASH)
+        password_ok = _verify_password(password, self._password_hash if username_ok else self._dummy_hash)
         if not (username_ok and password_ok):
             raise InvalidCredentialsError("invalid username or password")
         return self._mint_session(self._username)

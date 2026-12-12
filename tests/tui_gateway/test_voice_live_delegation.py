@@ -65,8 +65,9 @@ class TestSessionCreation:
 
         monkeypatch.setattr(voice_live, "open_credentialed_url", fake_urlopen)
         monkeypatch.setattr(voice_live, "_live_section", lambda voice=None: {"voice": "willow", "instructions": "Speak Spanish."})
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live, **_kw: voice_live.LiveCredential(
-            "sk-test", "https://api.example/v1", voice_live.SOURCE_API_KEY))
+        monkeypatch.setattr(voice_live, "_chatgpt_sign_in", lambda _read_only: None)
+        monkeypatch.setattr(voice_live, "_api_key", lambda live: voice_live.LiveCredential(
+            "sk-test", "https://api.example/v1", "api_key", voice_live.SOURCE_API_KEY))
 
         result = voice_live.create_webrtc_session("v=0 offer", history=[{"type": "message", "role": "user", "content": []}])
 
@@ -82,8 +83,8 @@ class TestSessionCreation:
         assert "sk-test" not in json.dumps(result)
 
     def test_missing_key_refuses_before_any_network(self, monkeypatch):
-        monkeypatch.setattr(voice_live, "_resolve_credentials", lambda live, **_kw: voice_live.LiveCredential(
-            "", voice_live.DEFAULT_LIVE_BASE_URL, None))
+        monkeypatch.setattr(voice_live, "_chatgpt_sign_in", lambda _read_only: None)
+        monkeypatch.setattr(voice_live, "_api_key", lambda live: None)
         monkeypatch.setattr(voice_live, "open_credentialed_url", lambda *a, **k: pytest.fail("must not call the vendor"))
 
         with pytest.raises(ValueError):

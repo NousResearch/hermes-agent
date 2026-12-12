@@ -1,5 +1,6 @@
-"""Grok Voice credentials: a SuperGrok / X Premium+ sign-in mints the realtime client secret, the
-API key is the fallback xAI is asked only after it refuses the sign-in.
+"""Grok Voice credentials: under ``voice.grok_live.auth: auto`` a SuperGrok / X Premium+ sign-in
+mints the realtime client secret and the API key is asked only after xAI refuses the sign-in or its
+allowance is spent; ``subscription`` / ``api_key`` pin one credential.
 
 The real ``resolve_xai_http_credentials`` runs; only the xAI OAuth pool row and the mint HTTP call
 are stand-ins, and the assertions are on the bearer each mint request carried.
@@ -36,8 +37,9 @@ class _Resp:
 
 @pytest.fixture
 def xai(tmp_path, monkeypatch):
-    """A signed-in xAI OAuth pool and an ``XAI_API_KEY``; ``xai.refuse`` lists bearers xAI refuses
-    the way it refuses an unknown or expired one: 400 "Incorrect API key provided"."""
+    """A signed-in xAI OAuth pool and an ``XAI_API_KEY``; ``xai.refuse`` maps a bearer to the status
+    xAI answers it with (400 "Incorrect API key provided" for an unknown or expired one, 429 for a
+    spent allowance)."""
     from hermes_cli.config import invalidate_env_cache
 
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
@@ -46,13 +48,13 @@ def xai(tmp_path, monkeypatch):
     row = SimpleNamespace(access_token=OAUTH, runtime_api_key=None, runtime_base_url=None, base_url="")
     pool = SimpleNamespace(select=lambda: row)
     monkeypatch.setattr("agent.credential_pool.load_pool", lambda pid: pool if pid == "xai-oauth" else None)
-    state = SimpleNamespace(sent=[], refuse=set())
+    state = SimpleNamespace(sent=[], refuse={})
 
     def mint(req, timeout=0):
         bearer = req.headers["Authorization"].removeprefix("Bearer ")
         state.sent.append(bearer)
         if bearer in state.refuse:
-            raise urllib.error.HTTPError(req.full_url, 400, "Bad Request", {}, None)
+            raise urllib.error.HTTPError(req.full_url, state.refuse[bearer], "Refused", {}, None)
         return _Resp({"value": f"secret-for-{bearer}", "expires_at": 1})
 
     monkeypatch.setattr(grok_live, "open_credentialed_url", mint)
@@ -61,36 +63,50 @@ def xai(tmp_path, monkeypatch):
     invalidate_env_cache()
 
 
-def test_sign_in_mints_before_the_api_key_and_config_key_overrides_both(xai):
-    status = grok_live.grok_live_status({})
-    assert (status["available"], status["source"]) == (True, "SuperGrok sign-in")
-    assert OAUTH not in json.dumps(status) and API_KEY not in json.dumps(status)
+@pytest.mark.parametrize("grok, source, minted", [
+    ({}, "SuperGrok sign-in", OAUTH),
+    ({"auth": "subscription"}, "SuperGrok sign-in", OAUTH),
+    ({"auth": "api_key"}, "xAI API key", API_KEY),
+    # A key set for this engine is still the API key: auto tries the subscription first.
+    ({"api_key": "inline-config-key"}, "SuperGrok sign-in", OAUTH),
+    ({"api_key": "inline-config-key", "auth": "api_key"}, "voice.grok_live.api_key", "inline-config-key"),
+])
+def test_auth_preference_picks_the_credential_status_and_mint_use(xai, grok, source, minted):
+    voice = {"grok_live": grok}
+    status = grok_live.grok_live_status(voice)
+    assert (status["available"], status["source"], status["auth"]) == (True, source, grok.get("auth", "auto"))
+    assert status["credentials"] == {"subscription": True, "api_key": True}
+    assert not {OAUTH, API_KEY, "inline-config-key"} & set(json.dumps(status).split('"'))
 
-    session = grok_live.create_grok_session({})
-    assert xai.sent == [OAUTH]
-    assert session["token"] == f"secret-for-{OAUTH}"
-
-    xai.sent.clear()
-    voice = {"grok_live": {"api_key": "inline-config-key"}}
-    assert grok_live.grok_live_status(voice)["source"] == "voice.grok_live.api_key"
-    grok_live.create_grok_session(voice)
-    assert xai.sent == ["inline-config-key"]
+    session = grok_live.create_grok_session(voice)
+    assert xai.sent == [minted]
+    assert session["token"] == f"secret-for-{minted}" and "auth_fallback" not in session
 
 
-def test_a_refused_sign_in_falls_back_to_the_api_key(xai, monkeypatch, caplog):
-    xai.refuse = {OAUTH}
-    with caplog.at_level(logging.WARNING, logger=grok_live.__name__):
+@pytest.mark.parametrize("status, reason", [(400, "refused"), (403, "refused"), (429, "quota")])
+def test_auto_moves_a_refused_or_spent_sign_in_to_the_api_key(xai, caplog, status, reason):
+    xai.refuse = {OAUTH: status}
+    with caplog.at_level(logging.WARNING):
         session = grok_live.create_grok_session({})
     assert xai.sent == [OAUTH, API_KEY]
     assert session["token"] == f"secret-for-{API_KEY}"
-    assert "refused the SuperGrok sign-in (400); using the xAI API key" in caplog.text
+    assert session["auth_fallback"]["reason"] == reason
+    assert f"SuperGrok sign-in answered {status}; this call uses the xAI API key" in caplog.text
     assert OAUTH not in caplog.text and API_KEY not in caplog.text
 
-    # Without a key to fall back on, the refusal reaches the caller.
+
+def test_a_pinned_or_keyless_sign_in_refusal_names_the_way_out(xai, monkeypatch):
+    xai.refuse = {OAUTH: 429}
+    with pytest.raises(RuntimeError, match=r"allowance is used up .*Set Grok Voice to use your xAI API key"):
+        grok_live.create_grok_session({"grok_live": {"auth": "subscription"}})
+    assert xai.sent == [OAUTH]
+
+    # Without a key to fall back on, auto says to add one.
     from hermes_cli.config import invalidate_env_cache
     monkeypatch.delenv("XAI_API_KEY")
     invalidate_env_cache()
     xai.sent.clear()
-    with pytest.raises(RuntimeError, match=r"\(400\)"):
+    xai.refuse = {OAUTH: 400}
+    with pytest.raises(RuntimeError, match=r"xAI refused your SuperGrok / X Premium\+ sign-in .*Add an xAI API key"):
         grok_live.create_grok_session({})
     assert xai.sent == [OAUTH]

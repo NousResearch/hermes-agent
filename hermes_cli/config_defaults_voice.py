@@ -5,10 +5,12 @@ VOICE_DEFAULTS = {
     #   auto        — the first live engine below whose key resolves for this profile
     #                 (gpt-live, then grok-live, then gemini-live), else chained
     #   chained     — STT → Hermes turn → TTS (the stt.* / tts.* providers below)
-    #   gpt-live    — OpenAI GPT-Live speech-to-speech over WebRTC; needs an OpenAI API key
-    #                 ($0.05/min voice layer billing)
-    #   grok-live   — xAI Grok Voice speech-to-speech over WebSocket; needs an xAI credential
+    #   gpt-live    — OpenAI GPT-Live speech-to-speech over WebRTC; a ChatGPT sign-in (the plan's
+    #                 voice allowance) or an OpenAI API key ($0.05/min voice layer billing)
+    #   grok-live   — xAI Grok Voice speech-to-speech over WebSocket; a SuperGrok / X Premium+
+    #                 sign-in or an xAI API key
     #   gemini-live — Google Gemini Live speech-to-speech over WebSocket; needs a Gemini API key
+    #                 (no Google plan covers Live)
     # A live engine answers small talk, general knowledge and arithmetic itself and hands real
     # work (tools, files, accounts, current information) to Hermes, which answers with the model
     # and tools you have selected. Existing configs keep "chained" (config migration v58).
@@ -16,6 +18,12 @@ VOICE_DEFAULTS = {
     # The live voice greets you ("Hey, what can I do?") as soon as a call connects.
     "greeting": True,
     "gpt_live": {
+        # Which credential GPT-Live runs on (speech/voice/live_auth.py):
+        #   auto         — your ChatGPT sign-in first, then the OpenAI API key when the plan
+        #                  refuses the call or its voice allowance is used up
+        #   subscription — the ChatGPT sign-in only (hermes auth add openai-codex)
+        #   api_key      — the OpenAI API key only
+        "auth": "auto",
         "model": "gpt-live-1",
         "voice": "cedar",  # cedar | marin | quartz | ripple | vesper | willow | stone | gleam | meridian | ...
         # Extra sentences appended to the live model's conversation persona (tone, pacing, language).
@@ -23,6 +31,9 @@ VOICE_DEFAULTS = {
         # optional "api_key" / "base_url" keys override the OpenAI audio credentials for this mode only
     },
     "grok_live": {
+        # auto (your SuperGrok / X Premium+ sign-in first, then the xAI API key when the plan
+        # refuses or its allowance is used up) | subscription (hermes auth add xai-oauth) | api_key
+        "auth": "auto",
         "model": "grok-voice-latest",
         "voice": "ara",  # ara | eve | rex | sal | leo
         # Extra sentences appended to the Grok Voice persona (tone, pacing, language).

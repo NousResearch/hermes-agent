@@ -1312,12 +1312,14 @@ agent:
   # slow or unreachable MCP servers. Default 600.
   # build_wait_timeout: 600
 
-  # Max app-level retry attempts for API errors (connection drops, provider
-  # timeouts, 5xx, etc.) before the agent surfaces the failure. Lower this
-  # to 1 if you use fallback providers and want fast failover on flaky
-  # primaries (default 3). The OpenAI SDK does its own low-level retries
-  # underneath this wrapper — this is the Hermes-level loop.
+  # Total attempts in the ordinary API retry loop, including the first call.
+  # The default is 3; set 1 for a single attempt.
   # api_max_retries: 3
+
+  # Extra primary attempts before trying a configured fallback on a transient
+  # HTTP 429 with a provider reset within 60 seconds. 0 keeps eager fallback.
+  # These attempts count toward api_max_retries.
+  # rate_limit_retry_before_fallback: 0
 
   # zstd-compress requests to the official ChatGPT Codex endpoint on Python 3.14+,
   # like the official Codex client. The endpoint rejects some valid zstd bodies

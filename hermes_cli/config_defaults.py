@@ -116,9 +116,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
         # many slow/unreachable MCP servers.
         # See #63078.
         "build_wait_timeout": 600,
-        # Hermes-level retries for API errors (connection drops, timeouts, 5xx) around the whole call; the
-        # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
+        # Total Hermes API attempts (1 = no retry); the SDK also retries (max_retries=2).
         "api_max_retries": 3,
+        "rate_limit_retry_before_fallback": 0,  # Extra primary retries on short 429s, within api_max_retries.
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
         # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx,
         # overloaded/529, connect/read timeouts) with nothing delivered yet, wait and retry this many

@@ -243,25 +243,21 @@ def _owner_home_scope(profile: Optional[str]):
         _reset_hermes_home_override(token)
 
 
-def _cron_output_run_timestamp(path: Path) -> Optional[float]:
-    """Epoch seconds for an output filename's wall time.
+def _cron_output_run_timestamp(path: Path, mtime: float) -> float:
+    """Decode the owner's wall time, using write time to resolve a repeated hour.
 
-    save_job_output writes the stem with hermes_time.now() — the configured
-    IANA timezone (HERMES_TIMEZONE / config), falling back to server-local.
-    Read it back with that same ZONE, not a fixed offset snapshot of today's
-    local offset: a snapshot is wrong when the configured zone differs from
-    the server's, and off by an hour for a historical file across a DST
-    transition. With no configured zone, astimezone() on the naive datetime
-    resolves the offset in effect on the filename's own date.
+    A naive timestamp uses the server-local rules for the file's date when
+    the owner has no configured zone. Preserve historical filename times even
+    if the file was copied later.
     """
     try:
         naive = datetime.strptime(path.stem, _CRON_OUTPUT_FILENAME_FORMAT)
     except ValueError:
-        return None
-    tz = _get_timezone()
-    if tz is not None:
-        return naive.replace(tzinfo=tz).timestamp()
-    return naive.astimezone().timestamp()
+        return mtime
+    wall = naive.replace(tzinfo=_get_timezone())
+    first = wall.timestamp()
+    second = wall.replace(fold=1).timestamp()
+    return second if abs(second - mtime) < abs(first - mtime) else first
 
 
 def _cron_output_run_preview(path: Path, max_chars: int = 180) -> str:
@@ -415,25 +411,18 @@ def _list_cron_output_runs(
     from ``last_run_at`` proximity, which mislabels an older doc when the newest
     run's doc is missing.
     """
+    from cron.output_history import newest_outputs
+
     output_dir = _cron_output_runs_dir(profile, canonical_job_id)
     try:
-        files = sorted(
-            (path for path in output_dir.glob("*.md") if path.is_file()),
-            key=lambda path: path.name,
-            reverse=True,
-        )
+        files = newest_outputs(output_dir)
     except OSError:
         files = []
 
     attempts = _owner_profile_executions(canonical_job_id)
     docs: list[dict[str, Any]] = []
-    for path in files[:limit]:
-        started_at = _cron_output_run_timestamp(path)
-        if started_at is None:
-            try:
-                started_at = path.stat().st_mtime
-            except OSError:
-                started_at = 0.0
+    for mtime_ns, path in files[:limit]:
+        started_at = _cron_output_run_timestamp(path, mtime_ns / 1_000_000_000)
         preview = _cron_output_run_preview(path)
         docs.append({
             "id": f"cron_output:{canonical_job_id}:{path.stem}",

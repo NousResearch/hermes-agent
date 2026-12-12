@@ -282,14 +282,16 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(prompt).toBe('Yes, first prep the A2P call then build the dashboard and refresh UAT.')
   })
 
-  it('a short answer is a real reply, not a backchannel: the next request stands alone', () => {
-    const { prompt } = delegationPrompt([
-      { endMs: 1000, speaker: 'user', startMs: 0, text: 'What time is it?' },
-      { endMs: 1500, speaker: 'assistant', startMs: 1000, text: 'Nine PM.' },
-      { endMs: 2500, speaker: 'user', startMs: 1500, text: 'Find dinner nearby' }
-    ])
+  it("a voice reply never cuts the user's words: only an earlier delegation bounds a request", () => {
+    const asked = { endMs: 1000, speaker: 'user' as const, startMs: 0, text: 'What time is it?' }
+    const context = [
+      asked,
+      { endMs: 1500, speaker: 'assistant' as const, startMs: 1000, text: 'Nine PM.' },
+      { endMs: 2500, speaker: 'user' as const, startMs: 1500, text: 'Find dinner nearby' }
+    ]
 
-    expect(prompt).toBe('Find dinner nearby')
+    expect(delegationPrompt(context).prompt).toBe('What time is it? Find dinner nearby')
+    expect(delegationPrompt(context, asked).prompt).toBe('Find dinner nearby')
   })
 
   it('splits a long reply into vendor-sized commentary appends on sentence boundaries', () => {
@@ -535,6 +537,22 @@ describe('Grok Voice delegation → Hermes turn', () => {
       'Book a table for two at eight',
       'Also find parking near it'
     ])
+  })
+
+  it('words that cancelled a task never open the next request', async () => {
+    const { handlers, onSubmit } = await openGrok()
+    const cancel = { endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Never mind, cancel that ' }
+    const ack = { endMs: 1_200, speaker: 'assistant' as const, startMs: 1_000, text: 'Okay, stopped.' }
+    const next = { endMs: 2_000, speaker: 'user' as const, startMs: 1_200, text: 'Find parking downtown ' }
+
+    act(() => {
+      handlers.onDelegation('call_1', [cancel], { action: 'cancel' })
+    })
+    act(() => {
+      handlers.onDelegation('call_2', [cancel, ack, next], { action: 'ask', request: 'Find parking downtown' })
+    })
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual(['Find parking downtown'])
   })
 })
 

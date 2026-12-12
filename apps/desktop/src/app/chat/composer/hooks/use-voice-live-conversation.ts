@@ -695,6 +695,8 @@ export function useVoiceLiveConversation({
         const generation = ++delegationGenRef.current
 
         if (options?.action === 'cancel') {
+          // "Cancel that" is taken: it never opens the next request.
+          delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
           void latest.current.onInterrupt?.()
           setDelegation(null)
           ledger.clear()

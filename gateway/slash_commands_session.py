@@ -16,6 +16,7 @@ import shlex
 from typing import Literal, Optional, Union
 
 from agent.i18n import t
+from agent.prepared_compaction import hand_over
 from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
@@ -921,6 +922,11 @@ class GatewaySessionCommandsMixin:
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
         started_id, tell_viewers = session_entry.session_id, None
+        # The live agent is evicted below: this compaction splices (or waits for) what it prepared ahead, as
+        # hygiene does, instead of paying for a second summary. Another session's agent keeps its own.
+        live = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        if getattr(live, "session_id", None) == started_id:
+            hand_over(live, tmp_agent)
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.

@@ -2180,7 +2180,42 @@ class TestBoundsSpaceNote:
                            bounds=(3771, 0, 69, 60), app="")]
         note = _bounds_hints(elems, 1455, 791)[1]
         assert note is not None
-        assert "native desktop coordinates" in note
+        assert "absolute screen pixels" in note
+        assert "coordinate=" in note and "THIS screenshot" in note
+
+    def test_exact_mapping_from_driver_window_bounds(self):
+        """window_bounds turns the mapping exact: scale = window_w / image_w, origin reported verbatim."""
+        from tools.computer_use.backend import UIElement
+        from tools.computer_use.tool import _bounds_hints
+
+        elems = [UIElement(index=0, role="Button", label="Close tab",
+                           bounds=(384, 18, 24, 24), app="")]
+        scale, note = _bounds_hints(elems, 1455, 791, (0, 0, 3840, 2088))
+        assert scale == pytest.approx(3840 / 1455, abs=0.01)
+        assert "origin(0,0)" in note
+        # native 384..408,18..42 → image 145.5..154.6,6.8..15.9 → centre (150,11)
+        assert "img (150,11)" in note
+
+    def test_note_carries_negative_origin_from_second_monitor(self):
+        from tools.computer_use.backend import UIElement
+        from tools.computer_use.tool import _bounds_hints
+
+        elems = [UIElement(index=3, role="Button", label="Back",
+                           bounds=(-3840, 66, 54, 48), app="")]
+        scale, note = _bounds_hints(elems, 1455, 791, (-3840, 0, 3840, 2088))
+        assert scale == pytest.approx(3840 / 1455, abs=0.01)
+        assert "origin(-3840,0)" in note
+        assert "img (10,34)" in note  # native -3813,90 → image 10.2,34.1
+
+    def test_note_when_origin_offsets_at_scale_one(self):
+        """1:1 DPI still needs the origin translation, so the note must not be skipped."""
+        from tools.computer_use.backend import UIElement
+        from tools.computer_use.tool import _bounds_hints
+
+        elems = [UIElement(index=0, role="Button", label="OK", bounds=(0, 0, 40, 20), app="")]
+        scale, note = _bounds_hints(elems, 1455, 791, (-2000, 100, 1455, 791))
+        assert scale == pytest.approx(1.0, abs=0.01)
+        assert "origin(-2000,100)" in note
 
     def test_no_note_when_spaces_match(self):
         from tools.computer_use.backend import UIElement
@@ -2189,6 +2224,7 @@ class TestBoundsSpaceNote:
         elems = [UIElement(index=0, role="Button", label="OK",
                            bounds=(10, 10, 50, 20), app="")]
         assert _bounds_hints(elems, 1455, 791)[1] is None
+        assert _bounds_hints(elems, 1455, 791, (0, 0, 1455, 791))[1] is None
 
     def test_no_note_for_empty_or_degenerate(self):
         from tools.computer_use.backend import UIElement
@@ -2199,6 +2235,54 @@ class TestBoundsSpaceNote:
                           bounds=(0, 0, 0, 0), app="")]
         assert _bounds_hints(zero, 1455, 791)[1] is None
         assert _bounds_hints(zero, 0, 0)[1] is None
+
+
+class TestCoordinateSpaceGuard:
+    """A native-space coordinate must be refused BEFORE delivery, not clicked into another window."""
+
+    def _backend(self, space):
+        from tools.computer_use.cua_backend_input import _InputMixin
+
+        class Stub(_InputMixin):
+            _active_pid = 4242
+            _active_window_id = 99
+            _capture_space = space
+
+            def __init__(self):
+                self.sent = []
+
+            def _run_input_action(self, action, args, delivery_mode, bring_to_front):
+                from tools.computer_use.backend import ActionResult
+                self.sent.append((action, args))
+                return ActionResult(ok=True, action=action)
+
+        return Stub()
+
+    def test_native_coordinate_refused_before_delivery(self):
+        b = self._backend({"width": 1455, "height": 791, "origin": (-3840, 0), "scale": 2.639})
+        out = b.click(x=-3455, y=37)
+        assert not out.ok
+        assert out.code == "coordinate_outside_image"
+        assert b.sent == []
+        assert "origin(-3840,0)" in out.message
+
+    def test_image_coordinate_is_delivered(self):
+        b = self._backend({"width": 1455, "height": 791, "origin": (-3840, 0), "scale": 2.639})
+        out = b.click(x=578, y=12)
+        assert out.ok and b.sent
+
+    def test_no_guard_without_a_capture(self):
+        b = self._backend(None)
+        assert b.click(x=-3455, y=37).ok
+
+
+def test_ingest_windows_keeps_native_rect():
+    from tools.computer_use.cua_backend_parse import _ingest_windows
+
+    out = _ingest_windows([{"app_name": "msedge.exe", "pid": 1, "window_id": 2, "title": "t",
+                             "z_index": 3, "is_on_screen": True,
+                             "bounds": {"x": -3840, "y": 0, "width": 3840, "height": 2088}}])
+    assert out[0]["bounds"] == (-3840, 0, 3840, 2088)
 
 
 class TestElementSpillFile:
@@ -2329,7 +2413,22 @@ class TestBoundsScaleField:
                             window_title="", png_bytes_len=0)
         out = json.loads(_capture_response(cap))
         assert out["bounds_scale"] == pytest.approx(3799 / 1455, abs=0.01)
-        assert f"~{out['bounds_scale']}x" in out["summary"]
+        assert f"coord × {out['bounds_scale']:.3f}" in out["summary"]
+
+    def test_scale_uses_driver_window_bounds_when_present(self, tmp_path, monkeypatch):
+        """The driver's rect beats any element-bbox guess — this is the exact mechanical mapping."""
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        from tools.computer_use.backend import CaptureResult, UIElement
+        from tools.computer_use.tool import _capture_response
+
+        elems = [UIElement(index=0, role="TabItem", label="wp.pl",
+                           bounds=(48, 0, 384, 62), app="msedge.exe")]
+        cap = CaptureResult(mode="som", width=1455, height=791, png_b64=None,
+                            elements=elems, app="msedge.exe", window_title="",
+                            png_bytes_len=0, window_bounds=(-3840, 0, 3840, 2088))
+        out = json.loads(_capture_response(cap))
+        assert out["bounds_scale"] == pytest.approx(3840 / 1455, abs=0.01)
+        assert "origin(-3840,0)" in out["summary"]
 
     def test_no_scale_when_spaces_match(self):
         from tools.computer_use.backend import UIElement

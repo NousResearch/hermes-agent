@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 from gateway.media_policy import media_delivery_strict
 from gateway.platforms.base import _media_delivery_allowed_roots, _path_under_denied_prefix
 from hermes_constants import CONNECTOR_DOWNLOADS_SUBDIR, get_hermes_home
+from agent.memory_provider import ctx_bound
 from agent.outbound_files import UploadFile, UploadScan, scan_outbound_directory, scan_outbound_file
 from tools.connectors.gateway import wire
 from tools.connectors.gateway.client import ConnectorClient
@@ -105,7 +106,7 @@ def upload_files(client: ConnectorClient, source: UploadScan, uploads: list[wire
             if key.lower() == "content-length" and value != str(item.size):
                 raise ToolGatewayError("Upload length does not match.", code="FILE_CHECKSUM_MISMATCH")
     with ThreadPoolExecutor(max_workers=8, thread_name_prefix="connector-upload") as pool:
-        pending = [pool.submit(_put, client, by_path[u.path], u) for u in uploads]
+        pending = [pool.submit(ctx_bound(_put), client, by_path[u.path], u) for u in uploads]
         try:
             for future in pending:
                 future.result()

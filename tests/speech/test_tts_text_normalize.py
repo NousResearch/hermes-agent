@@ -81,3 +81,10 @@ def test_prepare_spoken_text_closes_colon_on_single_line():
     assert prepare_spoken_text("Here is the list:") == "Here is the list."
     # ...but a digit-preceded colon is a ratio and must stay intact.
     assert prepare_spoken_text("Final score 3:2") == "Final score 3:2"
+
+
+def test_ellipsis_temperature_ranges_are_spoken_as_ranges():
+    """#166217: ``-7…-12°C`` was silenced down to "degrees Celsius"."""
+    assert "-7 to -12 degrees Celsius" in prepare_spoken_text("Friday: -7…-12°C (cold)")
+    assert "-7 to -12 degrees Celsius" in prepare_spoken_text("Friday: -7...-12°C (cold)")
+    assert "7 to 12 degrees Celsius" in prepare_spoken_text("7…12°C")

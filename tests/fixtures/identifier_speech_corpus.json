@@ -15,6 +15,9 @@
     ["Email me at user@example.com.", [], ["user@example.com"]],
     ["COVID-19 and well-known facts stay.", [], ["COVID-19", "well-known"]],
     ["Due 2026/06/02 and status N/A here.", [], ["2026/06/02", "N/A"]],
-    ["The final score was 3:2.", [], ["3:2"]]
+    ["The final score was 3:2.", [], ["3:2"]],
+    ["Friday will be -7...-12 overnight.", [], ["Friday will be -7 to -12 overnight"]],
+    ["Tonight -7…-12.", [], ["Tonight -7 to -12"]],
+    ["Баня/сауна and 25 800 ₽/сутки, wind 5 м/с.", [], ["Баня/сауна", "₽/сутки", "м/с"]]
   ]
 }

@@ -425,6 +425,7 @@ export function useComposerVoice({
     consumePendingResponse,
     enabled: voiceConversationActive && activeLiveMode !== null,
     mode: activeLiveMode ?? 'gpt-live',
+    onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
     onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,

@@ -14,7 +14,7 @@ const handlers: VoiceLiveHandlers = {
   onError: () => undefined
 }
 
-async function connected() {
+async function connected(own: Partial<VoiceLiveHandlers> = {}) {
   const sent: Record<string, unknown>[] = []
   const listeners: Record<string, (event: { data: string }) => void> = {}
 
@@ -49,13 +49,18 @@ async function connected() {
     }
   })
 
-  const session = new VoiceLiveSession(handlers)
+  const session = new VoiceLiveSession({ ...handlers, ...own })
   await session.start([])
 
   const userSays = (delta: string) =>
     listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' }) })
 
-  return { sent, session, userSays }
+  const delegates = (id: string) =>
+    listeners.message({
+      data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
+    })
+
+  return { delegates, sent, session, userSays }
 }
 
 afterEach(() => {
@@ -144,5 +149,42 @@ describe('GPT-Live status notes', () => {
     expect(sent.filter(frame => frame.type === 'session.commentary.append')).toEqual([
       { content: REPLY, delegation_id: 'd1', event_id: 'say_3', type: 'session.commentary.append' }
     ])
+  })
+})
+
+describe('GPT-Live corrections it keeps to itself', () => {
+  // Live, about half the time GPT-Live answered "Actually, swap Paris for Rome" with "Okay, checking
+  // Lisbon, Madrid and Rome" and opened no delegation: the change never reached Hermes, which said
+  // the Paris answer or nothing at all.
+  it('an utterance with no delegation after a delegated task reaches the hook as an aside, a delegated one does not', async () => {
+    vi.useFakeTimers()
+    const onDelegation = vi.fn()
+    const { delegates, userSays } = await connected({ onDelegation })
+
+    userSays('Check the weekend weather')
+    delegates('d1')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options])).toEqual([['d1', undefined]])
+
+    userSays('Actually, swap')
+    await vi.advanceTimersByTimeAsync(800)
+    userSays(' Paris for Rome.')
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(onDelegation).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(600)
+
+    expect(onDelegation).toHaveBeenCalledTimes(2)
+    expect(onDelegation.mock.calls[1][0]).toBe('d1')
+    expect(onDelegation.mock.calls[1][2]).toEqual({ action: 'aside', request: 'Actually, swap Paris for Rome.' })
+
+    userSays('And add Berlin.')
+    delegates('d2')
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options?.action])).toEqual([
+      ['d1', undefined],
+      ['d1', 'aside'],
+      ['d2', undefined]
+    ])
+    vi.useRealTimers()
   })
 })

@@ -143,7 +143,9 @@ export interface LiveTranscriptFragment {
 
 export interface VoiceLiveDelegationOptions {
   request?: string
-  action?: 'ask' | 'steer' | 'cancel'
+  /** `aside`: the user spoke during the call and the voice opened no delegation for it (GPT-Live
+   *  keeps a correction to the running task in its transcript); `request` is what they said. */
+  action?: 'aside' | 'ask' | 'cancel' | 'steer'
 }
 
 export interface VoiceLiveTransport {
@@ -185,6 +187,9 @@ export interface VoiceLiveHandlers {
 }
 
 const CLOSE_TIMEOUT_MS = 15_000
+/** Quiet after the user's last transcript fragment before their utterance counts as finished:
+ *  GPT-Live opens a delegation for it within ~0.5 s when it hands it off at all. */
+const ASIDE_SETTLE_MS = 1_500
 // Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor
 // answers with what it got, so never hold the call for a full gather.
 export const ICE_GATHER_TIMEOUT_MS = 400
@@ -462,6 +467,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private lastSpeaking = false
   /** The newest task note, held until the user next speaks (see `think`). */
   private heldNote: null | { delegationId: null | string; text: string } = null
+  /** The user's utterance so far, and whether GPT-Live opened a delegation during it. */
+  private utterance = ''
+  private utteranceDelegated = false
+  private utteranceTimer: null | number = null
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -677,6 +686,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         if (fragment.speaker === 'user') {
           this.deliverHeldNote()
+          this.heardUser(fragment.text)
         }
 
         return
@@ -687,6 +697,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         if (id) {
           this.activeDelegationId = id
+          this.utteranceDelegated = true
           this.handlers.onDelegation(id, this.contextWindow())
         }
 
@@ -726,6 +737,33 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (text) {
       this.heldNote = { delegationId, text }
     }
+  }
+
+  /** GPT-Live treats a correction to the task it delegated ("actually, swap Paris for Rome") as
+   *  the client's to apply: it often says "okay, checking Rome" and opens no new delegation (the
+   *  live-delegation guide: "when the user changes a request, update the active task in your
+   *  application"). An utterance that settles with no delegation after a task was delegated in this
+   *  call goes to the hook as an `aside`, which decides whether it concerns that task. */
+  private heardUser(text: string): void {
+    if (!this.utterance) {
+      this.utteranceDelegated = false
+    }
+
+    this.utterance += text
+
+    if (this.utteranceTimer !== null) {
+      window.clearTimeout(this.utteranceTimer)
+    }
+
+    this.utteranceTimer = window.setTimeout(() => {
+      this.utteranceTimer = null
+      const request = this.utterance.replace(/\s+/g, ' ').trim()
+      this.utterance = ''
+
+      if (request && !this.utteranceDelegated && this.activeDelegationId && !this.finalized) {
+        this.handlers.onDelegation(this.activeDelegationId, this.contextWindow(), { action: 'aside', request })
+      }
+    }, ASIDE_SETTLE_MS)
   }
 
   /** GPT-Live has no speech-started event: the first input transcript delta is the earliest sign. */
@@ -820,6 +858,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (this.closeTimer) {
       window.clearTimeout(this.closeTimer)
       this.closeTimer = null
+    }
+
+    if (this.utteranceTimer !== null) {
+      window.clearTimeout(this.utteranceTimer)
+      this.utteranceTimer = null
     }
 
     if (this.speakingProbe) {

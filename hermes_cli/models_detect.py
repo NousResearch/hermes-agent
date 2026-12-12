@@ -14,6 +14,7 @@ OpenRouter catalog, and its answer used to be applied blindly. Two guards close 
 
 from __future__ import annotations
 
+import re
 from typing import Optional
 
 # Providers where the ladder's own OpenRouter step is the answer, or where there is no catalog to
@@ -23,7 +24,8 @@ _SKIP = frozenset({"", "auto", "openrouter", "custom"})
 
 def current_provider_catalog_match(model_name: str, current_provider: str) -> Optional[str]:
     """Return the current provider's own spelling of *model_name* when its live (disk-cached)
-    catalog serves it — exact id, or the bare part after ``vendor/`` — else ``None``.
+    catalog serves it — exact id, bare part after ``vendor/``, or a context-window variant —
+    else ``None``.
 
     Goes through :func:`hermes_cli.models.cached_provider_model_ids` (1h TTL, stale-while-
     revalidate) so a model switch does not block on a cold ``/v1/models`` round-trip in the
@@ -40,8 +42,29 @@ def current_provider_catalog_match(model_name: str, current_provider: str) -> Op
         catalog = cached_provider_model_ids(provider)
     except Exception:
         return None
-    return next((mid for mid in catalog if mid.lower() == wanted), None) or next(
+    exact = next((mid for mid in catalog if mid.lower() == wanted), None) or next(
         (mid for mid in catalog if "/" in mid and mid.split("/", 1)[1].lower() == wanted), None)
+    if exact is not None:
+        return exact
+
+    context_suffix = re.compile(r"\[[0-9]+[km]\]\Z")
+    if context_suffix.search(wanted):
+        return None  # An explicit context variant must still match as written.
+
+    first_variant = None
+    for mid in catalog:
+        normalized = mid.lower()
+        suffix = context_suffix.search(normalized)
+        if suffix is None:
+            continue
+        base = normalized[:suffix.start()]
+        if base != wanted and base.partition("/")[2] != wanted:
+            continue
+        if suffix.group() == "[1m]":
+            return mid
+        if first_variant is None:
+            first_variant = mid
+    return first_variant
 
 
 def current_provider_owns_vendor(model_name: str, current_provider: str) -> bool:

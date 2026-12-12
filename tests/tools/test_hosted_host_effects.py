@@ -35,7 +35,7 @@ def _remote_execute_code(provider, monkeypatch, payload):
 
     def execute(self, command, **kwargs):
         result = original(self, command, **kwargs)
-        return {"returncode": 0, "output": "OK"} if "command -v python3" in command else result
+        return {"returncode": 0, "output": "HERMES_PYTHON_OK\n"} if "command -v python3" in command else result
 
     monkeypatch.setattr(c.RecordingSandboxEnvironment, "execute", execute)
     monkeypatch.setattr(systemd_scope, "_is_supervised_gateway_process", lambda: False)

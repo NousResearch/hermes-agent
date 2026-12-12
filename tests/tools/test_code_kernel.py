@@ -502,8 +502,9 @@ class TestInScriptToolErrors(unittest.TestCase):
         with _kernel_config(), patch("tools.calls.handle_function_call", new=_handle):
             failed = _run("import hermes_tools\nhermes_tools.write_file('a.py', 'x')\nprint('done')\n")
             clean = _run("import hermes_tools\nhermes_tools.web_search(query='q')\n")
-        self.assertEqual(failed["status"], "success", failed)
+        self.assertEqual(failed["status"], "error", failed)
         self.assertEqual(failed["tool_errors"], [{"tool": "write_file", "error": "Refusing to overwrite a.py: never read"}])
+        self.assertEqual(clean["status"], "success", clean)
         self.assertNotIn("tool_errors", clean)
 
 

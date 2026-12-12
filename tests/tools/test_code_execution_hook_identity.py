@@ -84,7 +84,7 @@ def test_both_remote_routes_hand_the_outer_identity_to_the_rpc_dispatch(route, m
         seen.append(inspect.signature(real).bind(*args, **kwargs).arguments)
         return real(*args, **kwargs)
 
-    handlers = [("command -v python3", lambda c: {"output": "OK\n", "returncode": 0})]
+    handlers = [("command -v python3", lambda c: {"output": "HERMES_PYTHON_OK\n", "returncode": 0})]
     if route == "kernel":
         handlers += _spawn_ok_handlers([_cell(stdout="ran\n")])
     monkeypatch.setenv("TERMINAL_ENV", "ssh")

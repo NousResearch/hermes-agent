@@ -425,3 +425,26 @@ describe('portal composer placeholder over a draft (#166717)', () => {
     await waitFor(() => expect(placeholder()).toBeTruthy())
   })
 })
+
+// The status drawer's relations are anchored on the drawer and the grip, never on the dock (an
+// ancestor of the editor, where a `:has()` restyled the thread per keystroke). Those sibling
+// selectors only match while the composer renders the drawer before the composer root, and the
+// grip before the surface, under one parent each.
+describe('status drawer sibling order the drawer relations read', () => {
+  it.each([
+    ['classic', false],
+    ['portal', true]
+  ])('%s: the drawer precedes the composer root and the grip precedes the surface', (_shell, portal) => {
+    $shellChoice.set(portal)
+    const { container } = render(<Harness />)
+
+    expect(container.querySelector("[data-slot='composer-dock'] > .status-drawer ~ [data-slot='composer-root']")).toBeTruthy()
+    expect(container.querySelector(".status-drawer-toggle ~ [data-slot='composer-surface']")).toBeTruthy()
+  })
+
+  it('portal: the open drawer relation reaches the portal composer', () => {
+    const { container } = renderPortal()
+
+    expect(container.querySelector('[data-redesigned-composer] > .status-drawer ~ [data-portal-composer]')).toBeTruthy()
+  })
+})

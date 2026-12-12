@@ -155,11 +155,16 @@ def _parent(args: Any, field: FileInput) -> Any:
 
 
 def _target(args, field: FileInput, task: str, device) -> Destination:
-    del _parent(args, field)[field.path[-1]]
+    parent = _parent(args, field)
+    key = field.path[-1]
+    if isinstance(key, int):
+        parent[key] = None
+    else:
+        del parent[key]
     if device:
         return Destination(Location(field.value, Path()), field.mode)
     folder = location(field.value, task, writing=True)
-    require_target(folder.host, directory=field.mode == "directory")
+    require_target(folder, directory=field.mode == "directory")
     return Destination(folder, field.mode)
 
 

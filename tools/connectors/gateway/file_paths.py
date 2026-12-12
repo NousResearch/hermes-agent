@@ -47,9 +47,10 @@ def _invalid_segment(part: str) -> bool:
 class Location:
     visible: str
     host: Path
+    workspace: Path | None = None
 
 
-def _docker_location(path: Path, task: str, writing: bool) -> Path:
+def _docker_location(path: Path, task: str, writing: bool) -> Location:
 
     mounts = docker_media_mounts(path, get_session_env("HERMES_SESSION_KEY", ""), "", "", task)
     matches = [(host, guest) for host, guest in mounts if path.is_relative_to(guest)]
@@ -70,7 +71,7 @@ def _docker_location(path: Path, task: str, writing: bool) -> Path:
     mapped = host / path.relative_to(guest)
     if not mapped.resolve().is_relative_to(host.resolve()):
         raise ToolGatewayError("Path outside mounted directory.", code="FILE_NOT_ALLOWED")
-    return mapped
+    return Location(str(path), mapped, host if guest == Path("/workspace") else None)
 
 
 def location(raw: str, task: str, *, writing: bool) -> Location:
@@ -83,7 +84,7 @@ def location(raw: str, task: str, *, writing: bool) -> Location:
         raise ToolGatewayError("Invalid file path.", code="FILE_NOT_ALLOWED")
     visible = _resolve_path_for_task(raw, task)
     if backend == "docker":
-        return Location(str(visible), _docker_location(Path(visible), task, writing))
+        return _docker_location(Path(visible), task, writing)
     if writing:
         unresolved = Path(_expand_tilde(raw, task))
         if not unresolved.is_absolute():
@@ -93,10 +94,14 @@ def location(raw: str, task: str, *, writing: bool) -> Location:
     return Location(str(visible), Path(visible))
 
 
-def require_target(path: Path, *, directory: bool) -> None:
-
+def require_target(folder: Location, *, directory: bool) -> None:
+    path = folder.host
+    home = get_hermes_home().resolve()
+    workspace = folder.workspace
+    sandbox = (workspace is not None and workspace.parent.parent == home / "sandboxes" / "docker"
+               and workspace.name == "workspace" and path.is_relative_to(workspace))
     if (not path.is_absolute() or file_safety.is_broad_root(str(path)) or _path_under_denied_prefix(path)
-            or path.is_relative_to(get_hermes_home().resolve()) or file_safety.is_write_denied(str(path))
+            or (path.is_relative_to(home) and not sandbox) or file_safety.is_write_denied(str(path))
             or file_safety.is_write_approval_required(str(path)) or path.resolve() != path):
         raise ToolGatewayError("Choose an allowed working directory.", code="PULL_TARGET_NOT_ALLOWED")
     if path.exists() and (not path.is_dir() or (directory and any(path.iterdir()))):

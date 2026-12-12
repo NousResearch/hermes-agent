@@ -366,6 +366,20 @@ def test_unknown_file_schema_cannot_send_a_local_path(tmp_path):
     assert result["error"]["code"] == "FILE_UPLOAD_FAILED"
 
 
+def test_tuple_destination_keeps_the_upload_position_and_conflicts_leave_no_partial_files(tmp_path):
+    schema = {"properties": {"pair": {"prefixItems": [{"file_download_target": True}, {"file_uploadable": True}]}}}
+    folder = tmp_path / "out"
+    folder.mkdir()
+    (folder / "b.txt").write_text("original")
+    attachments = [{"name": name, "mimetype": "text/plain", "url": DOWNLOAD_URL} for name in ("a.txt", "b.txt")]
+    gateway = Gateway(schema=schema, data=attachments)
+    result = _execute(gateway, Storage(), {"pair": [str(folder), str(_pdf(tmp_path / "input.pdf"))]})
+    assert gateway.requests[-1]["json"]["call"]["arguments"]["pair"] == [
+        None, {"name": "input.pdf", "mimetype": "application/pdf", "s3key": STAGED_KEY}]
+    assert result["error"]["code"] == "PULL_TARGET_NOT_EMPTY"
+    assert not (folder / "a.txt").exists() and (folder / "b.txt").read_text() == "original"
+
+
 def test_file_walker_vectors():
     from tools.connectors.gateway.file_schema import walk_file_inputs
     vectors = json.loads((Path(__file__).parent / "fixtures/file_walker_vectors.json").read_text())

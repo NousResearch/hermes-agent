@@ -120,10 +120,27 @@ def _publish_file(source: Path, dest: Path, automatic: bool) -> Path:
     raise ToolGatewayError("Destination file already exists.", code="PULL_TARGET_NOT_EMPTY")
 
 
+def _publish_attachments(source: Path, folder: Path, names: list[str], automatic: bool) -> list[str]:
+    published: list[tuple[Path, Path]] = []
+    try:
+        for name in names:
+            original = source / name
+            published.append((original, _publish_file(original, folder / name, automatic)))
+    except (OSError, ToolGatewayError):
+        for original, target in published:
+            with contextlib.suppress(OSError):
+                if os.path.samestat(original.stat(), target.lstat()):
+                    target.unlink()
+        raise
+    return [target.name for _, target in published]
+
+
 def _preflight(folder: Path, names: list[str], items: list[wire.DeliveredFile], automatic: bool) -> None:
     if not automatic:
         for name in names:
             target = str(folder / name)
+            if os.path.lexists(target):
+                raise ToolGatewayError("Destination file already exists.", code="PULL_TARGET_NOT_EMPTY")
             if file_safety.is_write_denied(target) or file_safety.is_write_approval_required(target):
                 raise ToolGatewayError("Protected file in download.", code="PULL_TARGET_NOT_ALLOWED")
     for item in items:
@@ -139,7 +156,7 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
     names = _names(items, directory, dest is None)
     folder = dest.folder.host if dest else _automatic_folder()
     if dest:
-        require_target(folder, directory=directory)
+        require_target(dest.folder, directory=directory)
     parent = folder.parent if directory else folder
     parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     _preflight(folder, names, items, dest is None)
@@ -153,11 +170,11 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
             path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
             total += _fetch(client, item, path, min(single, limit - total), deadline)
         if dest:
-            require_target(folder, directory=directory)
+            require_target(dest.folder, directory=directory)
         if directory:
             os.replace(tmp, folder)
         else:
-            names = [_publish_file(Path(tmp) / name, folder / name, dest is None).name for name in names]
+            names = _publish_attachments(Path(tmp), folder, names, dest is None)
     visible = dest.folder.visible if dest else str(folder)
     return {"pulled_to": visible, "files": len(names), "bytes": total, "tree": _summary(names),
             "paths": [] if directory else [str(Path(visible) / name) for name in names]}

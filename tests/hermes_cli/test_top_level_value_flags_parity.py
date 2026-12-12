@@ -20,7 +20,7 @@ derived from ``build_top_level_parser()`` (mirroring the
 
 import pytest
 
-from hermes_cli._parser import build_top_level_parser, top_level_value_flag_sets
+from hermes_cli._parser import build_top_level_parser, command_argv, is_gateway_client_argv, top_level_value_flag_sets
 from hermes_cli.main import _first_positional_argv, _plugin_cli_discovery_needed
 
 
@@ -74,3 +74,18 @@ def test_reasoning_forms_do_not_shadow_the_subcommand(monkeypatch, argv):
     assert first not in {"high", "ultra", "low"}, (
         f"a reasoning level leaked through as the positional: {first!r}"
     )
+
+
+@pytest.mark.parametrize("argv", [
+    ["gateway", "tickets", "--probe"],
+    ["gateway", "--accept-hooks", "tickets", "--probe"],
+    ["gateway", "--acc", "attach", "--json"],
+    ["--mod", "gpt", "gateway", "attach", "--start"],
+])
+def test_gateway_client_detection_skips_gateway_and_top_level_flags(argv):
+    assert is_gateway_client_argv(argv)
+    assert command_argv(argv)[:2] in (["gateway", "tickets"], ["gateway", "attach"])
+
+
+def test_gateway_server_commands_are_not_gateway_clients():
+    assert not is_gateway_client_argv(["gateway", "service-status", "--json"])

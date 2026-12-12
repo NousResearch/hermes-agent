@@ -3190,17 +3190,17 @@ def main():
     _sweep_stale_bytecode_if_checkout_changed()
 
     _recover_update_debts_on_startup()  # owed fleet restarts, gateways a killed update paused
-
-    if _first_positional_argv() != "update":
+    from hermes_cli._parser import is_gateway_client_argv
+    if _first_positional_argv() != "update" and not is_gateway_client_argv(sys.argv[1:]):
         from hermes_cli.boot_bootstrap import maybe_run_boot_bootstrap
         from pm.paths import install_root
         maybe_run_boot_bootstrap(install_root())
 
-    # Every dispatch but bare/serve --help (a remote's 15 s probe) gets one passive PM verdict.
+    # Skip the PM roundtrip for gateway clients; attach --start lets its child own that boot.
     try:
         from hermes_cli.venv_sync import check_runtime
         from pm.paths import install_root
-        probe = sys.argv[1:] in (["-h"], ["--help"], ["serve", "-h"], ["serve", "--help"])
+        probe = is_gateway_client_argv(sys.argv[1:]) or sys.argv[1:] in (["-h"], ["--help"], ["serve", "-h"], ["serve", "--help"])
         problem = None if probe else check_runtime(install_root())
         if problem:
             print(f"⚠ {problem}", file=sys.stderr)

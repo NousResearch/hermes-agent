@@ -441,7 +441,8 @@ export const en: Translations = {
     },
     configIssues: {
       title: 'Problems in config.yaml',
-      message: count => `Hermes found ${count} problem${count === 1 ? '' : 's'} in config.yaml. Those settings may be ignored until they are fixed.`
+      message: count =>
+        `Hermes found ${count} problem${count === 1 ? '' : 's'} in config.yaml. Those settings may be ignored until they are fixed.`
     },
     errors: {
       elevenLabsNeedsKey: 'Voice input needs an ElevenLabs key. Add one in Settings → Keys.',
@@ -474,10 +475,16 @@ export const en: Translations = {
     voice: {
       configureSpeechToText: 'Configure speech-to-text to use voice mode.',
       couldNotStartSession: 'Could not start voice session',
-      autoFallback: (engine, vendor, next) => `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
-      authFallbackQuota: (engine, account, vendor) => `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
-      authFallbackRefused: (engine, account, vendor) => `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
-      subscriptionRefused: (engine, account, vendor, hasKey) => hasKey ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.` : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
+      autoFallback: (engine, vendor, next) =>
+        `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
+      authFallbackQuota: (engine, account, vendor) =>
+        `Your ${account} voice allowance is used up, so this ${engine} call runs on your ${vendor} API key (billed per minute).`,
+      authFallbackRefused: (engine, account, vendor) =>
+        `Your ${account} plan refused ${engine}, so this call runs on your ${vendor} API key (billed per minute).`,
+      subscriptionRefused: (engine, account, vendor, hasKey) =>
+        hasKey
+          ? `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Switch ${engine} to your ${vendor} API key to keep talking.`
+          : `${engine} couldn't start on your ${account} plan: its voice allowance is used up or voice isn't included. Add an ${vendor} API key to keep talking.`,
       useApiKey: vendor => `Use ${vendor} API key`,
       microphoneAccessDenied: 'Microphone access denied.',
       microphoneConstraintsUnsupported: 'Microphone constraints are not supported by this device.',
@@ -968,8 +975,7 @@ export const en: Translations = {
         'This Hermes version can’t edit saved items yet. Update Hermes, or delete this item and add it again.',
       otpField: 'Authenticator key',
       otpPlaceholder: 'Base32 secret or otpauth:// link',
-      otpHint:
-        'The "setup key" the site shows when you enable 2FA. With it saved, Hermes generates the codes itself.',
+      otpHint: 'The "setup key" the site shows when you enable 2FA. With it saved, Hermes generates the codes itself.',
       twoFactorBadge: '2FA auto',
       deleteTitle: 'Delete this item?',
       deleteDescription: label => `"${label}" will be removed. This cannot be undone.`,
@@ -1367,8 +1373,7 @@ export const en: Translations = {
     // v2 multi-connection registry: Settings → Gateways.
     connections: {
       title: 'Registered gateways',
-      intro:
-        'Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.',
+      intro: 'Manage this device and every Hermes gateway it can reach through remote, SSH, or Cloud connections.',
       stagedNote:
         'Every gateway stays connected. Profiles, chats, messaging, and cron jobs stay with their gateway, and Sessions can show all of them at once.',
       launchModeTitle: 'At startup, return to Sessions on the last-used gateway',
@@ -1574,7 +1579,7 @@ export const en: Translations = {
       empty: 'Nothing configured in this category yet.',
       customTitle: 'Custom Keys',
       customHint:
-        'Environment variables in .env that Hermes doesn\'t define itself. Use them for skills, scripts, MCP servers or your own tools.',
+        "Environment variables in .env that Hermes doesn't define itself. Use them for skills, scripts, MCP servers or your own tools.",
       addCustomKey: 'Add a custom key',
       customKeyName: 'Variable name',
       customKeyNamePlaceholder: 'e.g. MY_SERVICE_API_KEY',
@@ -1962,12 +1967,13 @@ export const en: Translations = {
       removedMessage: provider => `${provider} was removed.`,
       revokeFailedTitle: 'Local credentials removed — remote revocation failed',
       revokeFailedMessage: provider => `Local sign-in for ${provider} was removed, but remote revocation failed.`,
-      revokeFailedMessageWithUrl: (provider, url) => `Local sign-in for ${provider} was removed, but remote revocation failed. Revoke access at ${url}.`,
+      revokeFailedMessageWithUrl: (provider, url) =>
+        `Local sign-in for ${provider} was removed, but remote revocation failed. Revoke access at ${url}.`,
       manageConnections: 'Manage connected apps',
       signOutLocal: 'Sign out on this device',
       disconnectAccount: 'Disconnect account',
       signOutConfirm: 'Other devices signed in to this account stay connected.',
-      disconnectConfirm: 'This revokes Hermes\' access with the provider and removes credentials on this device.',
+      disconnectConfirm: "This revokes Hermes' access with the provider and removes credentials on this device.",
       failedRemove: provider => `Could not remove ${provider}`,
       noProviderKeys: 'No provider API keys available.',
       searchKeys: 'Search providers…',
@@ -2668,15 +2674,17 @@ export const en: Translations = {
       sectionTitle: 'Available to install',
       badges: { official: 'Official', verified: 'Verified' },
       notInstalled: 'Not installed',
-      intro: (name: string) => `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
+      intro: (name: string) =>
+        `${name} is a plugin from the Hermes catalog. Install turns it on, then you can enter its credentials here.`,
       disclosure: 'Disclosure:',
       install: 'Install',
       installing: 'Installing…',
       installed: (name: string) => `${name} installed`,
       installedDetail: 'Enter its credentials to connect it.',
       installFailed: (name: string) => `Could not install ${name}`,
-      lazyOff: 'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
-      runCommand: 'Install it from a terminal:',
+      lazyOff:
+        'Automatic plugin installs are off (security.allow_lazy_installs), so Hermes does not install it from here.',
+      runCommand: 'Install it from a terminal:'
     },
     search: 'Search messaging...',
     statusFilter: {
@@ -2789,7 +2797,8 @@ export const en: Translations = {
       refused: (platform: string) => `${platform} refused the link. Get a new code and try again.`,
       qrAlt: (platform: string) => `QR code for the shared ${platform} bot`,
       managed: 'Managed by Team Gateway',
-      managedNote: (platform: string) => `Team Gateway carries messaging on this deployment, so the gateway turns the direct ${platform} connection off at every start. To run it alongside the relay, set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in the gateway's environment (a direct connection keeps the instance from scaling to zero and can deliver messages twice).`,
+      managedNote: (platform: string) =>
+        `Team Gateway carries messaging on this deployment, so the gateway turns the direct ${platform} connection off at every start. To run it alongside the relay, set GATEWAY_RELAY_ALLOW_DIRECT_PLATFORMS=true in the gateway's environment (a direct connection keeps the instance from scaling to zero and can deliver messages twice).`,
       managedIntro: "This agent's accounts are linked from Nous Portal.",
       openPortal: 'Link accounts in Nous Portal',
       noNewAccount: (platform: string) =>
@@ -2959,7 +2968,8 @@ export const en: Translations = {
     fieldDeliver: 'Deliver to',
     fieldDeliverOnly: 'Deliver payload only',
     fieldSignature: 'Signature',
-    fieldSignatureHint: 'The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.',
+    fieldSignatureHint:
+      'The only signature scheme this route accepts. GitHub, GitLab and Linear deliveries need their own pin.',
     signatureOptions: {
       generic: 'Generic (timestamped)',
       github: 'GitHub',
@@ -3583,8 +3593,10 @@ export const en: Translations = {
     voiceEngineLiveNeedsKey: 'GPT-Live: sign in or add an OpenAI API key',
     voiceEngineGeminiLive: 'Gemini Live (full-duplex, delegates to Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: add a Gemini API key',
-    voiceEngineNotInNous: 'Live voices run on your own OpenAI, xAI or Google account, not on your Nous subscription. Speech-to-text + Hermes voice works with Nous.',
-    voiceAccessDescription: 'Live voices run on your subscription sign-in or your own API key. With both, the subscription goes first and the API key takes over when the plan\'s voice allowance runs out.',
+    voiceEngineNotInNous:
+      'Live voices run on your own OpenAI, xAI or Google account, not on your Nous subscription. Speech-to-text + Hermes voice works with Nous.',
+    voiceAccessDescription:
+      "Live voices run on your subscription sign-in or your own API key. With both, the subscription goes first and the API key takes over when the plan's voice allowance runs out.",
     voiceAccessUse: engine => `${engine} runs on`,
     voiceAccessAuto: 'Subscription first, then API key',
     voiceAccessSubscriptionOnly: 'Subscription only',
@@ -3595,7 +3607,10 @@ export const en: Translations = {
     voiceAccessKeyAdded: vendor => `${vendor} API key: added`,
     voiceAccessKeyMissing: vendor => `${vendor} API key: not added`,
     voiceAccessAddKey: 'Add API key',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `Next call: your ${account} plan, then your API key if it runs out` : `Next call: your ${account} plan`),
+    voiceAccessNextSubscription: (account, fallsBack) =>
+      fallsBack
+        ? `Next call: your ${account} plan, then your API key if it runs out`
+        : `Next call: your ${account} plan`,
     voiceAccessNextApiKey: vendor => `Next call: your ${vendor} API key (billed per minute)`,
     voiceAccessNextNone: 'Next call: not available yet.',
     voiceAccessNextPinned: 'Next call: not available with this choice. Sign in, or pick another option above.',
@@ -3691,7 +3706,8 @@ export const en: Translations = {
       '/usage': 'Show token usage and rate limits; `reset` redeems a banked Codex limit reset',
       '/platform': 'Pause, resume, or list a failing gateway platform',
       '/version': 'Show Hermes Agent version',
-      '/debug': 'Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links',
+      '/debug':
+        'Debug report (versions, config keys, error counts; no log text): shows the privacy notice; /debug upload shares links',
       '/model': 'Switch the model for this session'
     },
     hotkeyDescs: {
@@ -4611,10 +4627,12 @@ export const en: Translations = {
     terminalCloseAll: 'Close all',
     terminalNewOn: 'New terminal on…',
     terminalGatewayRemoved: 'Removed gateway',
-    terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
-    terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
-    terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
-    terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
+    terminalGatewayRemovedBody: "The gateway this terminal ran on was removed, so it can't reopen. Close this tab.",
+    terminalGatewayNoShellBody: "This gateway has no shell access, so this terminal can't reopen. Close this tab.",
+    terminalGatewayTooOldBody:
+      "This gateway's Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.",
+    terminalGatewayUnresolvedBody:
+      "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
     terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
     terminalDropUploadFailed: name => `Could not upload ${name}`,
     terminalDropTooLargeTitle: 'Too large to upload',
@@ -5151,9 +5169,10 @@ export const en: Translations = {
     sessionBusy: 'Session busy',
     branchStopCurrent: 'Stop the current turn before branching this chat.',
     branchNoText: 'This message has no text to branch from.',
-    branchHistoryMissing: 'This turn is no longer in the chat\'s saved history, so there is nothing to branch from.',
-    branchHistoryTooLarge: 'This chat is too large to load in full, so a turn from earlier history can\'t be branched. Branch a more recent turn instead.',
-    branchHistoryUnreadable: 'The chat\'s saved history couldn\'t be read, so this turn wasn\'t branched. Try again.',
+    branchHistoryMissing: "This turn is no longer in the chat's saved history, so there is nothing to branch from.",
+    branchHistoryTooLarge:
+      "This chat is too large to load in full, so a turn from earlier history can't be branched. Branch a more recent turn instead.",
+    branchHistoryUnreadable: "The chat's saved history couldn't be read, so this turn wasn't branched. Try again.",
     branchTitle: n => `Draft: Branch #${n}`,
     branchFailed: 'Branch failed',
     deleteFailed: 'Delete failed',
@@ -5265,8 +5284,7 @@ export const en: Translations = {
     toolsKeys: 'Keys that let your agents use outside tools, like web search or voice.',
     mainModel: 'The model new chats start with, backup models if it fails, and how hard it thinks.',
     behavior: 'How your agents talk to you and what they show in a chat.',
-    projectsDiscovery:
-      'Where your agents work on this computer, and which folders Hermes checks for projects.'
+    projectsDiscovery: 'Where your agents work on this computer, and which folders Hermes checks for projects.'
   },
 
   errors: {

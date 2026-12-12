@@ -30,7 +30,13 @@ const stamp = (tag = 'v1.0.3'): InstallStamp => ({
  * `ready` suppresses `ready` forever; one that loses after `ready` notifies the holder.
  */
 function fakeElectronApp(otherHoldsLock: boolean) {
-  const state = { ready: false, readySuppressed: false, secondInstanceDelivered: 0, exits: 0, lockCalls: [] as boolean[] }
+  const state = {
+    ready: false,
+    readySuppressed: false,
+    secondInstanceDelivered: 0,
+    exits: 0,
+    lockCalls: [] as boolean[]
+  }
   let fireReady: () => void = () => undefined
   const whenReady = new Promise<void>(resolve => {
     fireReady = resolve

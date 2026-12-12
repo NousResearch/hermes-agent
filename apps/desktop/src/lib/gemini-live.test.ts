@@ -77,9 +77,7 @@ function makeFakeMic() {
   return { getUserMedia, stream, track }
 }
 
-function installSessionApi(
-  factory?: (callIndex: number, request: Record<string, unknown>) => Record<string, unknown>
-) {
+function installSessionApi(factory?: (callIndex: number, request: Record<string, unknown>) => Record<string, unknown>) {
   let index = 0
   const api = vi.fn(async (request: Record<string, unknown>) => {
     const current = index
@@ -197,7 +195,9 @@ describe('GeminiLiveSession', () => {
     const { session, ws } = await startLiveSession()
 
     await vi.waitFor(() => expect(ws.parsedSent().some(frame => 'realtimeInput' in frame)).toBe(true))
-    const notices = ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    const notices = ws
+      .parsedSent()
+      .filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
     expect(notices).toHaveLength(1)
     expect((notices[0].realtimeInput as { text: string }).text).toContain('Hey, what can I do?')
     session.close()
@@ -208,9 +208,9 @@ describe('GeminiLiveSession', () => {
     const { session, ws } = await startLiveSession()
     await vi.advanceTimersByTimeAsync(2_000)
 
-    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual(
-      []
-    )
+    expect(
+      ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    ).toEqual([])
     session.close()
   })
 
@@ -251,7 +251,9 @@ describe('GeminiLiveSession', () => {
     })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-2', name: 'steer_hermes', response: { status: 'steered', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-2', name: 'steer_hermes', response: { status: 'steered', scheduling: 'SILENT' } }
+        ]
       }
     })
 
@@ -265,7 +267,9 @@ describe('GeminiLiveSession', () => {
     expect(handlers.onDelegation).toHaveBeenLastCalledWith('call-1', expect.any(Array), { action: 'cancel' })
     expect(ws.parsedSent().at(-1)).toEqual({
       toolResponse: {
-        functionResponses: [{ id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled', scheduling: 'SILENT' } }]
+        functionResponses: [
+          { id: 'call-3', name: 'cancel_hermes', response: { status: 'cancelled', scheduling: 'SILENT' } }
+        ]
       }
     })
 
@@ -321,11 +325,18 @@ describe('GeminiLiveSession', () => {
       {
         clientContent: {
           turnComplete: false,
-          turns: [{ parts: [{ text: '[Task status] Still working, nothing is finished yet. Now reading a web page.' }], role: 'user' }]
+          turns: [
+            {
+              parts: [{ text: '[Task status] Still working, nothing is finished yet. Now reading a web page.' }],
+              role: 'user'
+            }
+          ]
         }
       }
     ])
-    expect(ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))).toEqual([])
+    expect(
+      ws.parsedSent().filter(frame => 'realtimeInput' in frame && 'text' in (frame.realtimeInput as object))
+    ).toEqual([])
 
     session.close()
   })

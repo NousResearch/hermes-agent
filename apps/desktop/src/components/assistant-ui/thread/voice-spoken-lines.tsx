@@ -4,11 +4,7 @@ import { memo } from 'react'
 import { SCAFFOLD_GLYPH_CLASS, SCAFFOLD_LABEL_CLASS } from '@/components/chat/scaffold-row'
 import { useI18n } from '@/i18n'
 import { AudioLines, Mic } from '@/lib/icons'
-import {
-  $voiceSpokenLines,
-  type VoiceSpokenLinePlacement,
-  voiceSpokenLinesFor
-} from '@/store/voice-spoken-lines'
+import { $voiceSpokenLines, type VoiceSpokenLinePlacement, voiceSpokenLinesFor } from '@/store/voice-spoken-lines'
 
 /**
  * What Voice Chat said out loud in a turn that is not its answer ("One moment.", "Still
@@ -45,7 +41,10 @@ export const VoiceSpokenLines = memo(function VoiceSpokenLines({
           data-speaker={line.speaker ?? 'voice'}
           key={`${line.at}:${line.speaker ?? ''}:${line.text}`}
         >
-          <span aria-hidden="true" className={`${SCAFFOLD_GLYPH_CLASS} h-(--conversation-line-height) text-(--conversation-scaffold-meta)`}>
+          <span
+            aria-hidden="true"
+            className={`${SCAFFOLD_GLYPH_CLASS} h-(--conversation-line-height) text-(--conversation-scaffold-meta)`}
+          >
             {line.speaker === 'user' ? <Mic size={12} /> : <AudioLines size={12} />}
           </span>
           <span className={`${SCAFFOLD_LABEL_CLASS} min-w-0 italic`}>

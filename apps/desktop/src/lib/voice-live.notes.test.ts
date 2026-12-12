@@ -53,7 +53,9 @@ async function connected() {
   await session.start([])
 
   const userSays = (delta: string) =>
-    listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' }) })
+    listeners.message({
+      data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' })
+    })
 
   return { sent, session, userSays }
 }

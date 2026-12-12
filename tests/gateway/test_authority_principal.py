@@ -1,4 +1,6 @@
 """Server-stamped grants retain their scope through connection admission."""
+import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -8,6 +10,87 @@ from gateway.session_authority import LiveSession, SessionAuthority
 from gateway.session_controls import AuthorityConnection
 from persistence_assembly import open_persistence, profile_scope
 from tests.fixtures.storage_seed import seed_session
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("close_storage_handles")
+async def test_attach_lock_contention_keeps_owner_loop_responsive(tmp_path):
+    """A contended stream lock must not freeze ping/heartbeat work on the owner loop."""
+    from gateway.session_contract import SessionActor, SessionRef
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='owned',
+                                     instance_id='current', epoch=epoch, persistence=storage_handle(tmp_path))
+        authority.sessions['s'] = LiveSession(None, 'route')
+        live = authority.sessions['s']
+        actor = SessionActor('human', 'owned', frozenset({'session:read'}), 'viewer')
+        ref = SessionRef('owned', 's')
+        held, release = threading.Event(), threading.Event()
+
+        def hold_stream_lock_for_heartbeat():
+            with live.event_stream.lock:
+                held.set()
+                release.wait(2)
+
+        holder = threading.Thread(target=hold_stream_lock_for_heartbeat, name='held-stream-lock')
+        holder.start()
+        assert held.wait(1)
+        attaching = asyncio.create_task(authority.attach(actor, ref, history=False))
+        try:
+            heartbeat = asyncio.Event()
+            asyncio.get_running_loop().call_soon(heartbeat.set)
+            await asyncio.wait_for(heartbeat.wait(), .5)
+            assert not attaching.done(), 'attach completed while the stream lock was still held'
+            release.set()
+            await asyncio.wait_for(attaching, 2)
+        finally:
+            release.set()
+            holder.join(2)
+            if not attaching.done():
+                attaching.cancel()
+                await asyncio.gather(attaching, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("close_storage_handles")
+async def test_cancelled_stream_lock_attach_does_not_leak_lock(tmp_path):
+    """Cancelling a queued attach must not acquire or leak the stream RLock later."""
+    from gateway.session_contract import SessionActor, SessionRef
+
+    with open_persistence(profile_scope(home=tmp_path)) as db:
+        seed_session(db, 's', 'test')
+        epoch = db.runtime.begin_epoch(instance_id='current')
+        authority = SessionAuthority(SimpleNamespace(_draining=False), profile_id='owned',
+                                     instance_id='current', epoch=epoch, persistence=storage_handle(tmp_path))
+        authority.sessions['s'] = LiveSession(None, 'route')
+        live = authority.sessions['s']
+        actor = SessionActor('human', 'owned', frozenset({'session:read'}), 'viewer')
+        ref = SessionRef('owned', 's')
+        held, release = threading.Event(), threading.Event()
+
+        def hold_stream_lock_for_cancellation():
+            with live.event_stream.lock:
+                held.set()
+                release.wait(2)
+
+        holder = threading.Thread(target=hold_stream_lock_for_cancellation, name='cancelled-attach-held-lock')
+        holder.start()
+        assert held.wait(1)
+        attaching = asyncio.create_task(authority.attach(actor, ref, history=False))
+        try:
+            await asyncio.sleep(0)
+            attaching.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await attaching
+        finally:
+            release.set()
+            holder.join(2)
+        assert not holder.is_alive()
+        assert live.event_stream.lock.acquire(blocking=False)
+        live.event_stream.lock.release()
+        assert not live.subscribers
 
 
 @pytest.mark.asyncio

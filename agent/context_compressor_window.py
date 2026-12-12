@@ -196,10 +196,11 @@ class CompactionWindowMixin:
     def _take_prepared_summary(
         self, messages: list[dict[str, Any]], compress_start: int, *, fresh: bool, provider_context: bool,
     ) -> Optional[PreparedSummary]:
-        """The summary prepared in the background for this window, which an automatic compaction splices at
-        ITS boundary; every newer message stays outside the summary, in the tail. ``fresh`` compactions
-        (manual, focus, overflow recovery, memory-provider context) summarize anew, and once a memory
-        provider supplies context no further summaries are prepared (each would be thrown away)."""
+        """The summary prepared in the background for this window, which an automatic compaction or a plain
+        manual ``/compress`` splices at ITS boundary; every newer message stays outside the summary, in the
+        tail. ``fresh`` compactions (a focus topic, ``/compress here N``, overflow recovery, memory-provider
+        context) summarize anew, and once a memory provider supplies context no further summaries are
+        prepared (each would be thrown away)."""
         if self.prepared_compaction is None:
             return None
         self.prepared_compaction.restore(self)  # a summary the session's previous agent saved when it closed

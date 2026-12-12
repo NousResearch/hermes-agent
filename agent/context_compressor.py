@@ -4946,7 +4946,7 @@ Write only the summary body. Do not include any preamble or prefix."""
 
     def compress(
         self, messages: list[dict[str, Any]], current_tokens: Optional[int] = None, focus_topic: Optional[str] = None,
-        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False,
+        force: bool = False, memory_context: str = "", bypass_cooldown: bool = False, fresh_summary: bool = False,
     ) -> list[dict[str, Any]]:
         """Summarize the middle turns: prune tool-result bodies (tool-call args untouched), protect head and a
         token-budget tail from the pruned copy, summarize, then clean orphaned tool pairs. ``force`` clears the failure cooldown and bypasses
@@ -4954,14 +4954,14 @@ Write only the summary body. Do not include any preamble or prefix."""
 
         Args: focus_topic: Optional focus string for guided compression. When provided, the summariser will
         prioritise preserving information related to this topic and be more aggressive about compressing
-        everything else. Inspired by Claude Code's ``/compact``. force: If True, clear any active
-        summary-failure cooldown before running so a manual ``/compress`` can retry immediately after an
-        auto-compression abort, and bypass the pre-LLM feasibility skip so an explicit user request always
-        exercises the full summary path. Auto-compress callers pass False. memory_context: Optional
+        everything else. Inspired by Claude Code's ``/compact``. force: If True (manual ``/compress``), clear any
+        summary-failure cooldown so it can retry right after an auto-compression abort, and bypass the pre-LLM
+        feasibility skip. A ready prepared summary that fits is still spliced. memory_context: Optional
         provider-supplied context to preserve in the summary prompt. Whitespace-only values are ignored.
         bypass_cooldown: If True, run the summary LLM even while the summary-failure cooldown is armed,
         WITHOUT clearing it (#100661). Set by provider-proven overflow recovery, which is already bounded by
-        the caller's attempt budget.
+        the caller's attempt budget. fresh_summary: write a new summary even when a prepared one fits (``/compress
+        here N`` chose its own boundary); a plain forced ``/compress`` splices a ready prepared summary.
         """
         # A detached stale attempt must not even reset per-call state the fallback owns. Staleness that
         # arises mid-compress is caught by the write-point gates below; this covers stale-at-entry.
@@ -5001,7 +5001,7 @@ Write only the summary body. Do not include any preamble or prefix."""
             )
             return canonical_messages
         prepared = self._take_prepared_summary(
-            messages, compress_start, fresh=bool(force or focus_topic or bypass_cooldown),
+            messages, compress_start, fresh=bool(fresh_summary or focus_topic or bypass_cooldown),
             provider_context=bool(memory_context.strip()),
         )
         compress_end = prepared.compress_end if prepared is not None else compress_end

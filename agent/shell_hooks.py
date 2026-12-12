@@ -65,6 +65,16 @@ _process_accept = False
 _skip_logged: set[tuple[str, str, str]] = set()
 
 
+def _clear_compaction_skip_log() -> None:
+    """Test-only: clear the once-per-process unreachable-hook log in ``agent.compaction_events`` so a
+    test starts from a clean slate (the module is imported lazily, so this is a no-op until it is)."""
+    module = sys.modules.get("agent.compaction_events")
+    if module is not None:
+        clear = getattr(module, "_clear_skip_log_for_tests", None)
+        if callable(clear):
+            clear()
+
+
 def _home_key() -> str:
     return str(get_hermes_home().expanduser().resolve())
 
@@ -167,7 +177,7 @@ def register_from_config(cfg: Optional[dict[str, Any]], *, accept_hooks: bool = 
     from hermes_cli.plugins import get_plugin_manager  # lazy: avoids import cycle
     manager, home_key = get_plugin_manager(), _home_key()
     with _registered_lock:  # an already-wired hook is never re-asked for (main checked this first)
-        specs = [spec for spec in specs if _key(home_key, spec) not in _registered]
+        specs = [spec for spec in specs if not _key_live_on(manager, home_key, spec, _registered)]
     accept, allowed = _resolve_effective_accept(cfg, accept_hooks), allowlisted_pairs()
     # TTY prompt outside the lock; _wire takes the lock and re-checks.
     consented = []
@@ -290,12 +300,38 @@ def _key(home_key: str, spec: ShellHookSpec) -> tuple[str, str, Optional[str], s
     return (home_key, spec.event, spec.matcher, spec.command)
 
 
+def _key_live_on(manager: Any, home_key: str, spec: ShellHookSpec,
+                 registered: set[tuple[str, str, Optional[str], str]]) -> bool:
+    """Whether ``spec`` is already wired on THIS manager.
+
+    A key recorded in the process-global ``_registered`` set only skips re-wiring while it is
+    actually live on the manager now; the set outlives any single manager (a profile switch, a
+    force-reload that cleared it, the per-home keyed cache), so a key the manager no longer holds
+    is re-wired rather than skipped forever (#161238)."""
+    key = _key(home_key, spec)
+    if key not in registered:
+        return False
+    live = getattr(manager, "_hooks", None)
+    if not isinstance(live, dict):
+        return False
+    return any(getattr(cb, "shell_hook_key", None) == key
+               for cbs in live.values() for cb in cbs)
+
+
 def _wire(manager: Any, home_key: str, specs: list[ShellHookSpec]) -> list[ShellHookSpec]:
-    """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``."""
+    """Register ``specs`` not yet wired for this home; caller holds ``_registered_lock``.
+
+    Idempotency is checked against the MANAGER, not the process-global key set
+    alone: the set outlives any single manager (profile switch, a force-reload
+    that cleared the manager, the per-home keyed cache), so a key recorded under
+    an old manager must not block re-wiring on a new one — otherwise
+    ``has_hook`` stays False for the process lifetime and config-owned events
+    (e.g. ``post_compaction``) skip silently (#161238; the #60036
+    force-reload path had the same gap, closed separately)."""
     registered = []
     for spec in specs:
         key = _key(home_key, spec)
-        if key in _registered:
+        if _key_live_on(manager, home_key, spec, _registered):
             continue
         callback = _make_callback(spec)
         callback.shell_hook_key = key  # type: ignore[attr-defined]  # identifies it for sync_from_config
@@ -335,6 +371,23 @@ def iter_configured_hooks(cfg: Optional[dict[str, Any]]) -> list[ShellHookSpec]:
     return _parse_hooks_block(cfg.get("hooks")) if isinstance(cfg, dict) else []
 
 
+def consented_configured_hooks(event: Optional[str] = None) -> list[ShellHookSpec]:
+    """Configured, currently-consented hooks for ``event`` (all events when ``None``): what the gateway
+    *should* have registered. Reads the live config + allowlist; never raises (a failed read yields []),
+    so a diagnostic caller (the unreachable-hook log) never breaks its own path. ``event`` filters on the
+    spec's event."""
+    try:
+        from hermes_cli.config import load_config_readonly
+
+        specs, _complete = _parse_hooks(load_config_readonly().get("hooks"))
+        accept, allowed = _resolve_effective_accept(load_config_readonly(), False), allowlisted_pairs()
+        return [spec for spec in specs if event is None or spec.event == event
+                if accept or (spec.event, spec.command) in allowed]
+    except Exception:
+        logger.debug("consented_configured_hooks read failed", exc_info=True)
+        return []
+
+
 def re_register_config_hooks() -> None:
     """Re-register after a plugin force-reload cleared the manager's hooks; only this home's keys
     are cleared (profile A's reload never drops B), never re-prompts.
@@ -362,6 +415,7 @@ def reset_for_tests() -> None:
     _launch_consent.clear()
     _skip_logged.clear()
     _process_accept = False
+    _clear_compaction_skip_log()
 
 
 # --- Config parsing ---

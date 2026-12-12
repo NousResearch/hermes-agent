@@ -970,9 +970,9 @@ VISION_ANALYZE_SCHEMA = {
         # Dieted (#95681): routing mechanics (native attach vs aux-model text fallback) removed — the route
         # is automatic and the native path's own tool result says "you can see it natively now"; the schema
         # doesn't need to predict plumbing.
-        "Load an image into the conversation so you can see it. Call it "
-        "any time the user references an image — then answer from what "
-        "you see."
+        "If you can already see the image in the conversation, answer "
+        "directly unless you need to zoom in. Otherwise, call this tool "
+        "to load the image."
     ),
     "parameters": {
         "type": "object",
@@ -993,9 +993,9 @@ VISION_ANALYZE_SCHEMA = {
                 "description": (
                     "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel "
                     "coordinates, applied before any downscaling — the crop "
-                    "keeps full resolution. Load the full image first, then "
-                    "re-call with a region to zoom into small text or fine "
-                    "detail."
+                    "keeps full resolution. Use a region to zoom into small "
+                    "text or fine detail. Load the full image first only if "
+                    "it isn't already visible."
                 )
             }
         },

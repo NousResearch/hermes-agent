@@ -114,11 +114,11 @@ async function launch(opts: {
 }
 
 describe('macOS handoff-only launch facing a live older GUI', () => {
-  it('reproduces the hang: a pre-ready lock loss suppresses ready, so the handoff prompt never runs', async () => {
-    // No live-owner evidence -> the old ordering: lock requested before ready and lost.
+  it('exits without a handoff when the macOS owner probe misses and the pre-ready lock request loses', async () => {
     const { lock, state, handoff } = await launch({ otherHoldsLock: true, ownerBundle: null })
 
-    expect(lock).toEqual({ isPrimaryInstance: false, secondaryBundleHandoff: true })
+    expect(state.exits).toBe(1)
+    expect(lock).toEqual({ isPrimaryInstance: false, secondaryBundleHandoff: false })
     expect(state.lockCalls).toEqual([false])
     expect(state.readySuppressed).toBe(true)
     expect(handoff).not.toHaveBeenCalled()

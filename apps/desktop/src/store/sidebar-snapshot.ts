@@ -400,13 +400,13 @@ function readIndex(): SnapshotIndexEntry[] {
   }
 }
 
-function writeIndex(entries: SnapshotIndexEntry[]): void {
-  writeKey(SIDEBAR_SNAPSHOT_INDEX_KEY, JSON.stringify(entries))
+function writeIndex(entries: SnapshotIndexEntry[]): boolean {
+  return writeKey(SIDEBAR_SNAPSHOT_INDEX_KEY, JSON.stringify(entries))
 }
 
 /** Record `key` as freshly written, evicting the oldest scopes (and deleting
  *  their keys) past the cap. A corrupt index is replaced, not trusted. */
-function touchIndex(key: string, at: number, baseEntries: SnapshotIndexEntry[] = readIndex()): void {
+function touchIndex(key: string, at: number, baseEntries: SnapshotIndexEntry[] = readIndex()): boolean {
   const entries = baseEntries.filter(entry => entry.key !== key)
   entries.push({ key, at })
 
@@ -422,16 +422,15 @@ function touchIndex(key: string, at: number, baseEntries: SnapshotIndexEntry[] =
       }
     }
   }
-  writeIndex(entries)
+
+  return writeIndex(entries) && entries.some(entry => entry.key === key)
 }
 
 /** Evict oldest cached scopes one at a time when a write hits quota, stopping
  *  immediately if deletion itself fails (e.g. read-only storage). */
 function writeWithQuotaRecovery(scopeKey: string, encoded: string, savedAt: number): boolean {
   if (writeKey(scopeKey, encoded)) {
-    touchIndex(scopeKey, savedAt)
-
-    return true
+    return touchIndex(scopeKey, savedAt)
   }
 
   const remaining = readIndex().sort((a, b) => a.at - b.at)
@@ -454,9 +453,7 @@ function writeWithQuotaRecovery(scopeKey: string, encoded: string, savedAt: numb
     indexDirty = true
 
     if (writeKey(scopeKey, encoded)) {
-      touchIndex(scopeKey, savedAt, remaining)
-
-      return true
+      return touchIndex(scopeKey, savedAt, remaining)
     }
   }
 
@@ -513,6 +510,7 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
 
   const savedAt = Date.now()
   const encoded = `{"v":${SIDEBAR_SNAPSHOT_VERSION},"savedAt":${savedAt},"rows":${rowsJson}}`
+  lastSavedRowsByScope.delete(scopeKey)
 
   try {
     if (writeWithQuotaRecovery(scopeKey, encoded, savedAt)) {
@@ -555,7 +553,7 @@ export function hydrateSidebarSnapshot(scopeKey: string): number {
     return 0
   }
 
-  if (decoded) {
+  if (decoded && readIndex().some(entry => entry.key === scopeKey)) {
     lastSavedRowsByScope.set(scopeKey, decoded.rowsJson)
   }
 

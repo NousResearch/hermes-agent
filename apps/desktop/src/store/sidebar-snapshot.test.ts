@@ -439,6 +439,40 @@ describe('sidebar snapshot sign-out', () => {
 })
 
 describe('sidebar snapshot write deduplication', () => {
+  it.each([false, true])('repairs a failed index write before eviction (reload: %s)', reload => {
+    const originalSetItem = window.localStorage.setItem
+    const rows = [row('a')]
+
+    window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+      if (key === `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`) {
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+
+      return originalSetItem.call(this, key, value)
+    }
+
+    try {
+      saveSidebarSnapshot(localScope, rows)
+    } finally {
+      window.localStorage.setItem = originalSetItem
+    }
+
+    expect(readSidebarSnapshot(localScope)).toHaveLength(1)
+
+    if (reload) {
+      _resetSidebarSnapshotForTests()
+      expect(hydrateSidebarSnapshot(localScope)).toBe(1)
+    }
+
+    saveSidebarSnapshot(localScope, rows)
+
+    for (let i = 0; i < SIDEBAR_SNAPSHOT_MAX_SCOPES; i += 1) {
+      saveSidebarSnapshot(sidebarSnapshotScopeKey('local', `other-${i}`), rows)
+    }
+
+    expect(readSidebarSnapshot(localScope)).toBeNull()
+  })
+
   it('skips rewriting localStorage and the scope index when rows are unchanged', () => {
     const writes: string[] = []
     const unsubscribe = onPersistenceEvent(event => {

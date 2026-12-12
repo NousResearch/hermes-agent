@@ -21,18 +21,25 @@ PASS = "pool-open"
 
 
 def execute(root: Path, source: str = SOURCE, target: str = TARGET, *, machine: Machine | None = None):
-    from hermes_upgrade.passes.pool_open import BINDING, VARIANTS
+    from hermes_upgrade.passes.pool_open import BINDING, NOTICES, VARIANTS
 
     slots = plan.PLANS[target][PASS]
     keys = {(slot.routine, slot.since) for slot in slots}
     variants = [v for v in VARIANTS if (v.routine, v.since) in keys]
     binding = replace(BINDING, machine=machine)
-    only = Registry({target: {PASS: slots}}, plan.PASSES, {PASS: binding}, variants)
+    only = Registry(
+        {target: {PASS: slots}},
+        plan.PASSES,
+        {PASS: binding},
+        variants,
+        notice_rows={key: plan.NOTICES[key] for key in NOTICES},
+        notice_predicates=NOTICES,
+    )
     reporter = Mock(spec=api.Reporter)
     installation = discover(root)
     result = run(
         installation,
-        [api.Migration(source, target, only.steps(target))],
+        [api.Migration(source, target, only.steps(target), notices=only.notices(target))],
         reporter=reporter,
         evidence=detect(installation),
     )

@@ -2,11 +2,9 @@
 
 from collections.abc import Iterator
 from contextlib import contextmanager
-from pathlib import PurePosixPath
 
 from hermes_upgrade.engine.api import StepContext
-from hermes_upgrade.lib.writers import jsonfiles
-from hermes_upgrade.passes.api import Binding, Member, PassState
+from hermes_upgrade.passes.api import Binding, Member, NoticePredicate, PassState
 from hermes_upgrade.passes.machine import Machine
 from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
@@ -25,6 +23,8 @@ from hermes_upgrade.passes.pool_open_memory import (
     read_config,
     read_env,
     read_pkce,
+    reconcile,
+    save_auth,
     typed,
 )
 from hermes_upgrade.routines import (
@@ -113,11 +113,18 @@ def _row_supported(row: object) -> bool:
         return False
     try:
         hash(row.get("id"))
-        return isinstance(row.get("priority", 0), (int, float)) and all(
-            row.get(key, "") is None or isinstance(row.get(key, ""), str) for key in ("label", "source")
-        )
+        return not row.get("source") or isinstance(row["source"], str)
     except TypeError:
         return False
+
+
+# Copied from hermes-agent v2026.9.11 hermes_cli/auth.py:767-784; changes: staged documents.
+def effective_block(local: dict, root: dict | None, provider: str) -> dict | None:
+    for document in (local, root):
+        block = mapping(mapping(document).get("providers")).get(provider)
+        if isinstance(block, dict):
+            return block
+    return None
 
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:3115-3177 and
@@ -139,11 +146,11 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     if not all(map(_row_supported, raw)):
         yield Work(provider, doc, [], []), Memory(damage=True)
         return
-    root_doc = auth_document(ctx.root, ctx.target) if not home.is_root and not raw else {}
-    fallback = mapping(mapping(root_doc).get("credential_pool")).get(provider)
+    root_doc = auth_document(ctx.root, ctx.target) if not home.is_root else {}
+    fallback = mapping(mapping(root_doc).get("credential_pool")).get(provider) if not raw else None
     cfg = read_config(home, ctx.target)
-    singleton = read_pkce(home) if provider == "anthropic" else mapping(doc.get("providers")).get(provider)
-    work = Work(provider, doc, raw, [typed(row, provider, machine) for row in raw])
+    singleton = read_pkce(home) if provider == "anthropic" else effective_block(doc, root_doc, provider)
+    work = Work(provider, doc, raw, [typed(row, provider, machine, ctx.target) for row in raw])
     memory = Memory(
         cfg,
         read_env(home),
@@ -156,11 +163,12 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
     if ctx.target in FORK_TARGETS:
         fork = fork_0211.project(work, state)
         memory.fork = fork
-        if fork is not None and not (fork.ambiguous or fork.damaged):
+        if fork is not None and not fork.damaged:
             doc = work.doc = fork.local
             pool = mapping(doc.get("credential_pool"))
             raw = work.raw_rows = fork_0211.rows(doc, provider)
-            work.rows = [typed(row, provider, machine) for row in raw]
+            work.raw_rows = [row for row in raw if not any(row is kept for kept in fork.protected_rows)]
+            work.rows = [typed(row, provider, machine, ctx.target) for row in work.raw_rows]
             memory.fallback_update_only = not raw
             memory.fallback_rows = not raw and bool(fork_0211.rows(fork.root, provider))
             if memory.fallback_update_only:
@@ -168,28 +176,53 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
                 if not all(map(_row_supported, raw)):
                     fork.damaged = True
                     raw = []
-                work.rows = [typed(row, provider, machine) for row in raw]
+                work.rows = [typed(row, provider, machine, ctx.target) for row in raw]
             if fork.drop_local_singleton:
                 memory.singleton = {}
-            elif provider in fork_0211.SINGLE_USE - {"anthropic"}:
-                memory.singleton = mapping(doc.get("providers")).get(provider)
-                if memory.singleton is None:
-                    memory.singleton = mapping(fork.root.get("providers")).get(provider)
+            elif provider != "anthropic":
+                memory.singleton = effective_block(doc, fork.root, provider)
     yield work, memory
-    if not write or not work.dirty:
+
+
+def _save(work: Work, state: PassState[Memory], stopped: bool) -> None:
+    if stopped or state.held:
+        return
+    ctx, home, machine, memory = state.ctx, state.home, state.machine, state.extra
+    provider, doc, raw = work.provider, work.doc, work.raw_rows
+    pool = mapping(doc.get("credential_pool"))
+    if memory.fork is not None and not memory.fork.damaged:
+        raw = fork_0211.rows(memory.fork.root if memory.fallback_update_only else doc, provider)
+    if memory.fork is not None:
+        fork_0211.publish(state)
+    if memory.fork is not None and memory.fork.block_adopted and not memory.fallback_update_only:
+        root_member = Member(ctx.root, state.key)
+        with _open(ctx, root_member, True, machine) as (root_work, root_memory):
+            root_state = PassState(ctx.target, ctx.root, state.key, root_memory, ctx, machine)
+            if not root_memory.damage:
+                root_work.dirty |= reconcile(root_work, root_state, apply=True, fingerprint_rotation=True)
+                _save(root_work, root_state, False)
+    if not work.dirty:
         return
     disk = {row["id"]: row for row in raw if row.get("id")}
     rows = []
     for row in sorted(work.rows, key=lambda row: row["priority"]):
         if "id" not in row:
             row["id"] = machine.new_uuid_hex()[:6]
-        exported = export(row, provider)
-        rows.append(merge_status(exported, disk.get(row["id"], {}), state))
+        exported = export(row, provider, ctx.target)
+        rows.append(
+            exported
+            if memory.fallback_update_only
+            else merge_status(exported, disk.get(row["id"], {}), state)
+        )
+    if memory.fork is not None:
+        rows.extend(memory.fork.protected_rows)
     if rows == raw:
         return
     if memory.fallback_update_only and memory.fork is not None:
         incoming = {row["id"]: row for row in rows if row.get("id")}
-        merged = [incoming.get(row.get("id"), row) for row in raw]
+        merged = [
+            merge_status(incoming[row["id"]], row, state) if row.get("id") in incoming else row for row in raw
+        ]
         if merged == raw:
             return
         home = ctx.root
@@ -197,15 +230,21 @@ def _open(ctx: StepContext, member: Member, write: bool, machine: Machine) -> It
         pool = mapping(doc.get("credential_pool"))
         rows = merged
     doc["credential_pool"] = {**pool, provider: rows}
-    image = jsonfiles.auth(ctx.target, doc, machine.now().isoformat(), platform=machine.platform)
-    path = home.writable(AUTH) if home.exists(AUTH) else home.create(AUTH)
-    if image.mode is not None:
-        path.chmod(image.mode)
-        # secure_parent_dir checks the real home, not the staged file's parent.
-        info = home.info()
-        if info and info.mode != 0o700 and len(PurePosixPath(home.location()).parts) >= 3:
-            home.chmod("", 0o700)
-    path.write_bytes(image.data)
+    save_auth(home, doc, state)
 
 
-BINDING = Binding(_open, members=_members, writes=_writes)
+def _undated_forks(ctx: StepContext) -> Iterator[str]:
+    if ctx.target != "0.21.1":
+        return
+    machine = Machine.current()
+    for member in _members(ctx):
+        if member.home.is_root or member.key.partition("#")[2] not in fork_0211.SINGLE_USE:
+            continue
+        with _open(ctx, member, False, machine) as (_, memory):
+            if memory.fork is not None and memory.fork.ambiguous:
+                yield member.home.id + ":" + member.key
+
+
+NOTICES = {"credentials-grant-era": NoticePredicate(entries=_undated_forks)}
+
+BINDING = Binding(_open, members=_members, writes=_writes, save=_save)

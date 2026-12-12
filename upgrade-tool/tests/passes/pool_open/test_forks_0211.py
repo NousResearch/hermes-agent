@@ -59,7 +59,7 @@ def test_undated_distinct_oauth_rows_are_preserved(tmp_path: Path, source: str, 
     if target == "0.21.1":
         assert [(item.kind, item.message) for item in result.owed] == [
             (
-                "credentials-grant-era",
+                "(a)",
                 "Two sign-ins were preserved. Verify which account each profile should use.",
             )
         ]

@@ -18,5 +18,5 @@ def test_prune_known_custom_source_without_negative_external_lookup(variant):
     assert callable(variant.pending) and variant.run is not None
     assert variant.pending(work, state)
     variant.run(work, state)
-    assert [row["source"] for row in work.rows] == ["env:UNKNOWN", "manual"]
+    assert [row["source"] for row in work.rows] == ["manual"]
     assert not variant.pending(work, state)

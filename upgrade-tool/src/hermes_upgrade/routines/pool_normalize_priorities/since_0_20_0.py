@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 from hermes_upgrade.passes.pool_open_memory import State, Work, manual
 
 
@@ -39,9 +41,30 @@ def pending(work: Work, state: State) -> bool:
     return bool(replacements(work))
 
 
+# Original: compare the row multiset modulo the one field this routine can change.
+def without_priority(row: dict) -> dict:
+    return {key: value for key, value in row.items() if key != "priority"}
+
+
 # Original: apply the same indexed rank replacements as the tagged opener.
 def run(work: Work, state: State) -> None:
-    for i, row in replacements(work):
+    updates = replacements(work)
+    ids = [row.get("id", (i,)) for i, row in enumerate(work.rows)]
+    if updates and len(set(ids)) != len(ids):
+        trial = work.rows.copy()
+        for i, row in updates:
+            trial[i] = row
+        ordered = sorted(trial, key=lambda row: row["priority"])
+        originals = list(map(without_priority, work.rows))
+        losing = False
+        for row in map(without_priority, trial):
+            if row not in originals:
+                losing = True
+                break
+            originals.remove(row)
+        if losing or replacements(replace(work, rows=ordered)):
+            state.stop("A13", "Duplicate Anthropic credential IDs prevent stable priority normalization.")
+    for i, row in updates:
         work.rows[i] = row
         work.dirty = True
 

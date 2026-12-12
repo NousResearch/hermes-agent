@@ -6,6 +6,7 @@ import json
 import re
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any
 from urllib.parse import urlparse
 
@@ -13,12 +14,27 @@ from ruamel.yaml.error import YAMLError as RuamelError
 from yaml import YAMLError
 
 from hermes_upgrade.engine.api import HomeView
+from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib.envfile import decode_input
 from hermes_upgrade.lib.writers import config, jsonfiles
 from hermes_upgrade.passes.api import PassState
 from hermes_upgrade.passes.machine import Machine
 
 AUTH = "auth.json"
+
+
+def save_auth(home: HomeView, doc: dict, state: PassState) -> None:
+    machine = state.machine
+    image = jsonfiles.auth(state.target, doc, machine.now().isoformat(), platform=machine.platform)
+    path = home.writable(AUTH) if home.exists(AUTH) else home.create(AUTH)
+    if image.mode is not None:
+        home.chmod(AUTH, image.mode)
+        info = home.info()
+        if info and info.mode != 0o700 and len(PurePosixPath(home.location()).parts) >= 3:
+            home.chmod("", 0o700)
+    path.write_bytes(image.data)
+
+
 ANTHROPIC = ".anthropic_oauth.json"
 SINGLETONS = ("nous", "openai-codex", "xai-oauth", "minimax-oauth")
 ANTHROPIC_ENV = ("ANTHROPIC_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY")
@@ -212,7 +228,9 @@ class Fork:
     singleton: dict | None = None
     drop_local_singleton: bool = False
     ambiguous: bool = False
+    protected_rows: list[dict] = field(default_factory=list)
     damaged: bool = False
+    block_adopted: bool = False
 
     @property
     def pending(self) -> bool:
@@ -221,7 +239,6 @@ class Fork:
             or self.root_changed
             or self.singleton is not None
             or self.drop_local_singleton
-            or self.ambiguous
             or self.damaged
         )
 
@@ -303,24 +320,38 @@ def auth_type(provider: str, row: dict) -> str:
 def timestamp(raw: Any, machine: Machine) -> float | None:
     if raw is None or raw == "":
         return None
-    if not isinstance(raw, (str, int, float)) or (isinstance(raw, str) and not raw.strip()):
-        return None
-    try:
+    if isinstance(raw, (int, float)):
         numeric = float(raw)
-    except ValueError:
+        if numeric <= 0:
+            return None
+        return numeric / 1000.0 if numeric > 1_000_000_000_000 else numeric
+    if isinstance(raw, str):
+        value = raw.strip()
+        if not value:
+            return None
         try:
-            dt = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+            numeric = float(value)
+            return numeric / 1000.0 if numeric > 1_000_000_000_000 else numeric
+        except ValueError:
+            pass
+        try:
+            dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            return dt.timestamp() if dt.tzinfo is not None else machine.local_timestamp(dt)
         except ValueError:
             return None
-        return dt.timestamp() if dt.tzinfo is not None else machine.local_timestamp(dt)
-    if not isinstance(raw, str) and numeric <= 0:
-        return None
-    return numeric / 1000.0 if numeric > 1_000_000_000_000 else numeric
+    return None
 
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:225-240;
 # changes: no UUID allocated while probing or for an already materialized row.
-def typed(row: dict, provider: str, machine: Machine) -> dict:
+GUEST_FIELDS = frozenset({"auth_method", "account_tier", "anon_token", "user_id", "org_id"})
+
+
+def extra_fields(target: str) -> frozenset[str]:
+    return EXTRA | GUEST_FIELDS if index_of(target) >= index_of("0.21.2") else EXTRA
+
+
+def typed(row: dict, provider: str, machine: Machine, target: str) -> dict:
     data = {key: row[key] for key in FIELDS if key in row}
     data.setdefault("label", row.get("source", provider))
     data.setdefault("auth_type", "api_key")
@@ -330,14 +361,16 @@ def typed(row: dict, provider: str, machine: Machine) -> dict:
     data.setdefault("request_count", 0)
     if isinstance(data.get("last_status_at"), str):
         data["last_status_at"] = timestamp(data["last_status_at"], machine)
-    data.update((key, row[key]) for key in EXTRA if key in row and row[key] is not None)
+    data.update((key, row[key]) for key in extra_fields(target) if key in row and row[key] is not None)
     return data
 
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:242-261; changes: ordered field projection.
-def export(row: dict, provider: str) -> dict:
+def export(row: dict, provider: str, target: str) -> dict:
     data = {key: row.get(key) for key in FIELDS if row.get(key) is not None or key in STATUS}
-    data.update((key, value) for key, value in row.items() if key in EXTRA and value is not None)
+    data.update(
+        (key, value) for key, value in row.items() if key in extra_fields(target) and value is not None
+    )
     return sanitize(data, provider)
 
 
@@ -358,7 +391,15 @@ def merge_status(row: dict, disk: dict, state: State) -> dict:
         if prior == "exhausted":
             until = timestamp(disk.get("last_error_reset_at"), machine)
             if until is None and disk_time:
-                until = disk_time + (300 if disk.get("last_error_code") == 401 else 3600)
+                code = disk.get("last_error_code")
+                ttl = 300 if code == 401 else 3600
+                if (
+                    code not in (401, 402)
+                    and disk.get("failure_reason") == "billing_unverified"
+                    and state.target != "0.20.1"
+                ):
+                    ttl = 60
+                until = disk_time + ttl
             if until is None or until <= state.machine.now().timestamp():
                 return row
         return {**row, **{key: disk.get(key) for key in STATUS}}
@@ -381,7 +422,7 @@ def reconcile(work: Work, state: State, *, apply: bool, fingerprint_rotation: bo
             priority = max((row["priority"] for row in entries), default=-1) + 1
             row = {**payload, "priority": priority, "id": state.machine.new_uuid_hex()[:6]}
             row["auth_type"] = auth_type(work.provider, row)
-            entries.append(typed(row, work.provider, state.machine))
+            entries.append(typed(row, work.provider, state.machine, state.target))
             changed = True
             continue
         i, *duplicates = indices
@@ -413,12 +454,12 @@ def reconcile(work: Work, state: State, *, apply: bool, fingerprint_rotation: bo
         if changed_token and existing.get("last_status") is not None:
             updated.update(dict.fromkeys(STATUS))
         updated["auth_type"] = auth_type(work.provider, updated)
-        new_disk = export(updated, work.provider)
+        new_disk = export(updated, work.provider, state.target)
         # The release's writer merge can restore still-binding status even without a competing writer.
         original = next((row for row in reversed(work.raw_rows) if row.get("id") == existing.get("id")), {})
-        if work.dirty or duplicates or new_disk != export(existing, work.provider):
+        if work.dirty or duplicates or new_disk != export(existing, work.provider, state.target):
             new_disk = merge_status(new_disk, original, state)
-        changed |= bool(duplicates) or new_disk != export(existing, work.provider)
+        changed |= bool(duplicates) or new_disk != export(existing, work.provider, state.target)
         entries[i] = updated
     return changed
 
@@ -479,8 +520,10 @@ def stage_diagnostic(state: State) -> None:
         elif old.kind == "file" and home.read_bytes(rel) != image.data:
             stage = home.writable(rel)
             if image.mode is not None:
-                stage.chmod(image.mode)
+                home.chmod(rel, image.mode)
             stage.write_bytes(image.data)
+        elif old.kind == "file" and image.mode is not None and old.mode != image.mode:
+            home.chmod(rel, image.mode)
     except OSError:
         # The release's best-effort copy cannot turn bad input into a writable empty store.
         return
@@ -700,9 +743,8 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
         if not explicit_anthropic(work, memory):
             return [], {"hermes_pkce", "claude_code"}, set()
         oauth_names = ANTHROPIC_ENV[:2]
-        # An absent process value is not affirmative evidence of opting out.
         api_only = env_value(memory.env, "ANTHROPIC_API_KEY") and all(
-            name in memory.env and not text(memory.env[name]) for name in oauth_names
+            not text(memory.env.get(name)) for name in oauth_names
         )
         if api_only:
             return [], set(), {"hermes_pkce", "claude_code"}
@@ -752,6 +794,8 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
             "agent_key_obtained_at",
         )
         seed = {key: local.get(key) for key in keys}
+        if index_of(state.target) >= index_of("0.21.2"):
+            seed.update((key, local.get(key)) for key in GUEST_FIELDS)
         token = local.get("access_token", "")
         seed.update(
             source="device_code",
@@ -905,17 +949,22 @@ def sources(work: Work, state: State) -> tuple[list[dict], set[str], set[str]]:
         seeds, protected, deleted = custom_sources(work, memory)
         if memory.fallback_rows:
             return [], {row["source"] for row in work.rows}, set()
-        return (
-            seeds,
-            protected | {r["source"] for r in work.rows if str(r["source"] or "").startswith("env:")},
-            deleted,
-        )
+        return seeds, protected, deleted
     seeds, protected, deleted = singleton_sources(work, state)
-    if work.provider not in SINGLETONS and work.provider not in memory.env_inputs:
-        protected |= {r["source"] for r in work.rows if not suppressed(work, r["source"])}
+    observed = {"hermes_pkce", "claude_code"} if work.provider == "anthropic" else set()
+    protected |= {
+        source
+        for row in work.rows
+        if isinstance(source := row.get("source"), str)
+        and source not in observed
+        and not suppressed(work, source)
+    }
     if memory.fallback_rows and not memory.fallback_update_only:
         return [], protected, set()
     seeds.extend(env_sources(work, memory))
+    if memory.fork is not None:
+        protected_sources = {row.get("source", "manual") for row in memory.fork.protected_rows}
+        seeds = [seed for seed in seeds if seed["source"] not in protected_sources]
     if memory.fallback_update_only:
         inherited = {
             source for row in work.rows if row.get("id") and isinstance(source := row.get("source"), str)

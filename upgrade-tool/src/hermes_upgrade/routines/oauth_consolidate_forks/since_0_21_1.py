@@ -7,7 +7,6 @@ from copy import deepcopy
 from hermes_upgrade.engine.api import HomeView
 from hermes_upgrade.engine.versions import index_of
 from hermes_upgrade.lib.writers import jsonfiles
-from hermes_upgrade.passes.api import StopMember
 from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
     AUTH,
@@ -18,6 +17,7 @@ from hermes_upgrade.passes.pool_open_memory import (
     auth_document,
     mapping,
     read_pkce,
+    save_auth,
     text,
     timestamp,
 )
@@ -92,7 +92,7 @@ def counterpart(row: dict, rows: list, *, strict: bool = False) -> tuple[int | N
 
 # Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:224-233; changes: compare freshness here.
 def adopt(target: dict, winner: dict, state: State) -> dict:
-    if freshness(winner, state) <= freshness(target, state):
+    if not freshness(winner, state) > freshness(target, state):
         return target
     result = target.copy()
     for key in TOKEN_FIELDS:
@@ -130,7 +130,7 @@ def heal_block(fork: Fork, provider: str, state: State, dated: bool, lineage: bo
     r = {**mapping(right.get("tokens")), "last_refresh": right.get("last_refresh")}
     shared = any(text(p.get(key)) and p[key] == r.get(key) for key in TOKEN_FIELDS[:2])
     if state.target != "0.21.1":
-        if not (lineage or shared):
+        if not (lineage or any(p.get(key) and p.get(key) == r.get(key) for key in TOKEN_FIELDS[:2])):
             return
     else:
         pi, ri = identity(p), identity(r)
@@ -141,7 +141,7 @@ def heal_block(fork: Fork, provider: str, state: State, dated: bool, lineage: bo
             return
     if freshness(p, state) > freshness(r, state):
         root[provider] = left.copy()
-        fork.root_changed = True
+        fork.root_changed = fork.block_adopted = True
     del local[provider]
     fork.local_changed = True
 
@@ -184,8 +184,20 @@ def project(work: Work, state: State) -> Fork | None:
             kept.append(row)
             continue
         index, weak = counterpart(row, r_rows, strict=strict)
+        # A profile with no device block materializes its own row from the effective root block.
+        # Equal generated material is not evidence that an independently indexed row was cloned.
+        if (
+            index is not None
+            and provider != "anthropic"
+            and row.get("source") == r_rows[index].get("source") == "device_code"
+            and row.get("id") != r_rows[index].get("id")
+            and not isinstance(mapping(fork.local.get("providers")).get(provider), dict)
+            and isinstance(mapping(fork.root.get("providers")).get(provider), dict)
+        ):
+            index = None
         if index is not None and weak and not dated:
             fork.ambiguous = True
+            fork.protected_rows.append(row)
         elif index is not None:
             lineage = True
             merged = adopt(r_rows[index], row, state)
@@ -242,41 +254,28 @@ def pending(work: Work, state: State) -> bool:
     return state.extra.fork is not None and state.extra.fork.pending
 
 
-# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:514-529; changes: overlay writes.
+# Original: reject unreadable participating stores before the later slots run.
 def run(work: Work, state: State) -> None:
+    if state.extra.fork is not None and state.extra.fork.damaged:
+        state.stop("A03", "Credential fork cannot be read safely; consolidation withheld.")
+
+
+# Copied from hermes-agent v2026.9.7 hermes_cli/auth_oauth_grants.py:514-529; changes: overlay writes.
+def publish(state: State) -> None:
     fork = state.extra.fork
     if fork is None:
         return
-    if fork.ambiguous:
-        state.ctx.owe(
-            "credentials-grant-era",
-            "Two sign-ins were preserved. Verify which account each profile should use.",
-        )
-        raise StopMember
-    if fork.damaged:
-        state.stop("A03", "Credential fork cannot be read safely; consolidation withheld.")
     if fork.drop_local_singleton:
         state.home.remove(ANTHROPIC)
     if fork.root_changed:
-        _save_auth(state.ctx.root, fork.root, state)
+        save_auth(state.ctx.root, fork.root, state)
     if fork.singleton is not None:
         image = jsonfiles.anthropic(state.target, fork.singleton, platform=state.machine.platform)
         root = state.ctx.root
         if root.read_bytes(ANTHROPIC) != image.data:
             stage = root.writable(ANTHROPIC)
             if image.mode is not None:
-                stage.chmod(image.mode)
+                root.chmod(ANTHROPIC, image.mode)
             stage.write_bytes(image.data)
     if fork.local_changed:
-        _save_auth(state.home, fork.local, state)
-
-
-# Original: publish through the release-specific writer in the current overlay.
-def _save_auth(home: HomeView, document: dict, state: State) -> None:
-    image = jsonfiles.auth(
-        state.target, document, state.machine.now().isoformat(), platform=state.machine.platform
-    )
-    stage = home.writable(AUTH)
-    if image.mode is not None:
-        stage.chmod(image.mode)
-    stage.write_bytes(image.data)
+        save_auth(state.home, fork.local, state)

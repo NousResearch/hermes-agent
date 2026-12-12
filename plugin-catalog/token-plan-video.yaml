@@ -1,0 +1,26 @@
+name: token-plan-video
+title: "Token Plan Video (Wan 3.0)"
+repo: https://github.com/xxairsky/hermes-token-plan-video
+sha: d941c17f140c6014b03b63947cb8a7e50e5b836a
+subdir: ''
+version: "1.0.0"
+description: "Native Aliyun Bailian Token Plan video generation (wan3.0-video All-in-One) for the video_generate tool: async task API (submit -> poll -> download), 2-30 s, 480P-1080P, native audio, first-frame and reference-image modes, 21:9, billed as subscription Credits. Complements dashscope-video (HappyHorse 1.1) with the newer Wan 3.0 model on the China-site endpoint. Disclosure — sends the prompt and any reference-media URLs, with the account's Token Plan key, to Alibaba Cloud's official China Token Plan host token-plan.cn-beijing.maas.aliyuncs.com (the same aliyuncs.com host Hermes core's own alibaba-token-plan-cn provider uses), falling back only on network/404-class errors to the Qwen platform host token-plan.maas.qianwenaiapi.com (documented at platform.qianwenai.com); both hosts are Alibaba-operated. Downloads the generated video to the local Hermes cache; keys are read through Hermes's secret API; no telemetry, no pay-as-you-go fallback, no automatic model substitution."
+maintainer: xxairsky
+tier: community
+category: tools
+platforms: [linux, macos, windows]
+docs_url: https://github.com/xxairsky/hermes-token-plan-video#readme
+readme: true
+requires_hermes: ">=0.23.0"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - HERMES_CUSTOM_ALIYUN_TOKEN_PLAN_API_KEY
+  - ALIBABA_TOKEN_PLAN_CN_PERSONAL_API_KEY
+  - ALIBABA_TOKEN_PLAN_CN_API_KEY
+  - QWEN_TOKEN_PLAN_API_KEY
+  - BAILIAN_TOKEN_PLAN_API_KEY
+  - ALIBABA_TOKEN_PLAN_API_KEY
+  - TOKEN_PLAN_API_KEY

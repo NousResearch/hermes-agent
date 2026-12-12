@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+from urllib.parse import urlsplit
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Optional, Protocol, Sequence
@@ -91,7 +92,8 @@ class StorageTransport(Protocol):
         url: str,
         *,
         headers: Optional[dict] = None,
-        data: Optional[bytes] = None,
+        data: Any = None,
+        allow_redirects: bool = False,
         timeout: Optional[float] = None,
         stream: bool = False,
     ) -> Any: ...
@@ -215,24 +217,34 @@ class ConnectorClient:
         reply = self._post(wire.CONNECTOR_FILE_UPLOAD_PATH, body, retries=0)
         return self._checked(wire.ConnectorFileUploadResponse, reply, "connector file upload").model_dump()
 
-    def put_file(self, url: str, headers: Mapping[str, str], body: bytes) -> None:
+    def stage_files(self, request: wire.ConnectorFileStageRequest) -> wire.ConnectorFileStageResponse:
+        reply = self._post(wire.CONNECTOR_FILE_STAGE_PATH, request.model_dump(by_alias=True),
+                           idempotency_key=str(uuid.uuid4()))
+        return self._checked(wire.ConnectorFileStageResponse, reply, "connector stage")
+
+    def put_file(self, url: str, headers: Mapping[str, str], body: Any) -> None:
         """PUT the bytes to a presigned storage URL with exactly the headers the gateway returned."""
         try:
             response = self._storage.request("PUT", url, headers=dict(headers), data=body,
-                                             timeout=STORAGE_TIMEOUT_SECONDS)
+                                             timeout=STORAGE_TIMEOUT_SECONDS, allow_redirects=False)
         except requests.RequestException as exc:
             log_connector_outcome(_STORAGE_PUT_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
             raise ToolGatewayError(f"storage upload failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
         status = int(getattr(response, "status_code", 0))
+        response.close()
         failed = not 200 <= status < 300
         log_connector_outcome(_STORAGE_PUT_ROUTE, status, code=f"HTTP_{status}" if failed else None, call=self._call)
         if failed:
             raise ToolGatewayError(f"storage upload answered {status}", code=f"HTTP_{status}", status=status)
 
-    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int) -> None:
+    def get_file(self, url: str, sink: Callable[[bytes], None], *, max_bytes: int, deadline: float) -> None:
         """Stream a presigned storage GET into ``sink``; more than ``max_bytes`` raises ``TOO_LARGE``."""
         try:
-            response = self._storage.request("GET", url, headers={}, timeout=STORAGE_TIMEOUT_SECONDS, stream=True)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
+            response = self._storage.request("GET", url, headers={}, timeout=min(remaining, STORAGE_TIMEOUT_SECONDS),
+                                             stream=True, allow_redirects=False)
         except requests.RequestException as exc:
             log_connector_outcome(_STORAGE_GET_ROUTE, None, code="TRANSPORT_ERROR", call=self._call)
             raise ToolGatewayError(f"download failed: {type(exc).__name__}", code="TRANSPORT_ERROR") from exc
@@ -243,6 +255,8 @@ class ConnectorClient:
                 raise ToolGatewayError(f"download answered {status}", code=f"HTTP_{status}", status=status)
             received = 0
             for chunk in response.iter_content(chunk_size=_STORAGE_CHUNK_BYTES):
+                if time.monotonic() > deadline:
+                    raise ToolGatewayError("download deadline exceeded", code="DOWNLOAD_FAILED")
                 received += len(chunk)
                 if received > max_bytes:
                     log_connector_outcome(_STORAGE_GET_ROUTE, status, code="TOO_LARGE", call=self._call)
@@ -463,6 +477,8 @@ class ConnectorClient:
             )
         headers.update(connector_headers(self._call))
         headers["Content-Type"] = "application/json"
+        if urlsplit(url).path.endswith("/" + wire.CONNECTOR_EXECUTE_PATH):
+            headers["x-hermes-file-delivery"] = "1"
         if idempotency_key:
             headers["x-idempotency-key"] = idempotency_key
         return headers
@@ -506,6 +522,8 @@ def _route_key(path: str) -> str:
 def _result_dict(result: wire.ConnectorExecuteResult | wire.ConnectorExecuteSingleResult) -> dict[str, Any]:
     error = getattr(result, "error", None)
     entry = {"data": result.data, "error": _error_dict(error) if error is not None else None}
+    if result.files is not None:
+        entry["files"] = result.files
     if result.account:
         entry["account"] = result.account
     if result.data_use is not None and result.data_use.requires:

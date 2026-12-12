@@ -325,6 +325,35 @@ HOME_CREDENTIAL_FILES = (".netrc", "_netrc", ".pgpass", ".npmrc", ".pypirc", ".g
 HOME_CREDENTIAL_DIRS = (".ssh", ".aws", ".gnupg", ".kube", ".docker", ".azure", ".config/gh", ".config/gcloud")
 
 
+# Basename globs (matched case-folded) that name credential material wherever it sits. Outbound uploads
+# refuse or skip them under every root, including operator-allowed ones (agent.outbound_files).
+CREDENTIAL_NAME_GLOBS = (
+    ".env*", ".envrc", "*.pem", "*.key", "*.p12", "*.pfx", "id_rsa*", "id_dsa*", "id_ecdsa*", "id_ed25519*",
+    "*_history", *HOME_CREDENTIAL_FILES)
+
+
+def is_credential_name(name: str) -> bool:
+    """True when basename ``name`` matches ``CREDENTIAL_NAME_GLOBS`` (case-folded, like ``is_project_env_basename``)."""
+    import fnmatch
+    folded = name.casefold()
+    return any(fnmatch.fnmatchcase(folded, glob) for glob in CREDENTIAL_NAME_GLOBS)
+
+
+def credential_locations() -> tuple[frozenset[str], tuple[str, ...]]:
+    """``(files, dirs)`` as ``deny_key`` text: every resolved home credential store plus the Hermes credential
+    files and directories of every Hermes home, for callers that vet many paths against one snapshot."""
+    files, dirs = resolved_home_credential_stores()
+    for home in _credential_store_dirs():
+        files.update(os.path.realpath(home / name) for name in _CREDENTIAL_FILE_NAMES)
+        dirs.extend(os.path.realpath(home / entry[0]) for entry in _READ_DENIED_DIRS)
+    return frozenset(map(deny_key, files)), tuple(map(deny_key, dirs))
+
+
+def is_broad_root(resolved: str) -> bool:
+    """True for ``/`` (or a drive root) and every guard home: never a sensible tree to send anywhere."""
+    return os.path.dirname(resolved) == resolved or resolved in _guard_homes()
+
+
 def hermes_credential_homes() -> list[Path]:
     """Every resolved Hermes home the credential guards cover (the active home, the root, each profile home),
     for a caller that anchors a Hermes-only store name to them instead of matching it anywhere."""
@@ -729,3 +758,16 @@ def get_container_mirror_warning(path: str, mirror_prefix: str | None = None) ->
         "the real HERMES_HOME.",
         "after explicit user direction, retry",
     )
+
+
+# The outbound upload guard lives in agent.outbound_files, which imports this module; re-export it lazily.
+_OUTBOUND_EXPORTS = frozenset({
+    "OutboundFileError", "UploadFile", "UploadScan",
+    "scan_outbound_directory", "scan_outbound_file", "validate_outbound_upload_path"})
+
+
+def __getattr__(name: str):
+    if name in _OUTBOUND_EXPORTS:
+        from agent import outbound_files
+        return getattr(outbound_files, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

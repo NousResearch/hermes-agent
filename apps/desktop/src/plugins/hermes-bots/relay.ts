@@ -10,7 +10,7 @@
 import { host, LruCache } from '@hermes/plugin-sdk'
 
 import { botHandle, clearBotAttention, noteBotAttention } from './data'
-import { RELAY_DELIVER_TIMEOUT_MS } from './relay-budget'
+import { RELAY_DELIVER_TIMEOUT_MS, RELAY_REPLY_WAIT_MS } from './relay-budget'
 import { ID } from './shared'
 import type { ProfileRoute, RosterRow } from './types'
 
@@ -42,6 +42,12 @@ const RELAY_DRAIN_INTERVAL_MS = 30_000
 // to ONE drain. The interval poll above stays as the backstop for older
 // backends (and connections whose events don't reach the tap).
 const RELAY_PUSH_DEBOUNCE_MS = 250
+// #147756: the target finishing a turn is not an outbox event, so while an
+// envelope awaits its reply the relay asks the target again itself, backing
+// off from MIN to MAX. A repeated id answers with that delivery's receipt,
+// never a second turn. Nothing is scheduled once no envelope is outstanding.
+const RELAY_FOLLOW_UP_MIN_MS = 2_000
+const RELAY_FOLLOW_UP_MAX_MS = 10_000
 
 /** Everything the two loops mutate. */
 interface RelayLifecycle {
@@ -52,6 +58,8 @@ interface RelayLifecycle {
    *  re-broadcast) — so remember it and re-schedule after the drain finishes. */
   drainRerun: boolean
   drainTimer: null | ReturnType<typeof setInterval>
+  followUpDelayMs: number
+  followUpTimer: null | ReturnType<typeof setTimeout>
   pushDebounceTimer: null | ReturnType<typeof setTimeout>
   pushUnsub: (() => void) | null
   rosterBusy: boolean
@@ -67,6 +75,8 @@ const relay: RelayLifecycle = {
   drainBusy: false,
   drainRerun: false,
   drainTimer: null,
+  followUpDelayMs: RELAY_FOLLOW_UP_MIN_MS,
+  followUpTimer: null,
   pushDebounceTimer: null,
   pushUnsub: null,
   rosterBusy: false,
@@ -85,11 +95,20 @@ const relay: RelayLifecycle = {
 const relayRouteRetentions = new Map<string, () => void>()
 // Claimed envelopes remain pinned to their sender until terminal reply ACK.
 // The sender's durable claimed directory restores these after renderer restart.
-const pendingRelays = new Map<string, Map<string, RelayEnvelope>>()
+const pendingRelays = new Map<string, Map<string, RelayPin>>()
 
-function pendingRelaysFor(sender: RelayConnection): Map<string, RelayEnvelope> {
+/** One claimed envelope held until its reply is posted to the sender. */
+interface RelayPin {
+  /** The target answered this id with an admission: its outcome is the target's to report. */
+  admitted: boolean
+  envelope: RelayEnvelope
+  /** When this Desktop first held it. Past the sender's reply wait nobody is waiting. */
+  pinnedAt: number
+}
+
+function pendingRelaysFor(sender: RelayConnection): Map<string, RelayPin> {
   const senderKey = JSON.stringify(sender.route)
-  const pending = pendingRelays.get(senderKey) || new Map<string, RelayEnvelope>()
+  const pending = pendingRelays.get(senderKey) || new Map<string, RelayPin>()
   pendingRelays.set(senderKey, pending)
 
   return pending
@@ -102,6 +121,13 @@ function pendingRelaysFor(sender: RelayConnection): Map<string, RelayEnvelope> {
 // opening a socket to drain it is the idle dial.
 const RELAY_OUTBOX_ANY = '*'
 const routesWithOutboxWork = new Set<string>()
+// Routes drained since they joined the relay set. The gateway signals a NEW
+// outbox file only, so an envelope a previous Desktop claimed is announced by
+// nothing: one drain per route when it appears is what finds it (#147756).
+const drainedRelayRoutes = new Set<string>()
+// `senderRoute::envelopeId` of every delivery waiting in or running on a lane,
+// so a drain that re-offers a pinned envelope never stacks a second check.
+const relayDeliveriesInLane = new Set<string>()
 
 function relayBotModeOn(): boolean {
   const decisions = host.pluginDecisions?.get() ?? {}
@@ -525,6 +551,17 @@ async function syncRelayRosters() {
   }
 }
 
+/** A route that left the relay set is asked afresh when it returns. */
+function forgetDepartedRelayRoutes(connections: RelayConnection[]) {
+  const live = new Set(connections.map(connection => JSON.stringify(connection.route)))
+
+  for (const key of [...drainedRelayRoutes]) {
+    if (!live.has(key)) {
+      drainedRelayRoutes.delete(key)
+    }
+  }
+}
+
 /** Drain every gateway's outbox and deliver each envelope on the target
  *  connection's own socket; the reply (or error) is posted back to the
  *  sender gateway for its waiter. */
@@ -564,6 +601,8 @@ async function drainRelayOutboxes() {
 
     const byId = new Map(connections.map(connection => [connection.id, connection]))
 
+    forgetDepartedRelayRoutes(connections)
+
     // Phase 1 — claim every gateway's outbox before delivering anything. The
     // gateway checks an envelope's age against bot_mode.envelope_ttl_seconds
     // AT the claim, so a claim must never wait behind another gateway's
@@ -572,9 +611,13 @@ async function drainRelayOutboxes() {
     // past the TTL before it was even claimed, and that sender's waiter got
     // `queued_expired` for a message nothing was wrong with.
     const queued: RelayQueuedEnvelope[] = []
+    let claimedNew = false
 
     for (const sender of connections) {
-      if (pushDoor && !routeSignaledOutboxWork(sender.id, work)) {
+      const routeKey = JSON.stringify(sender.route)
+
+      // A route not asked since it joined is asked once, signal or not.
+      if (pushDoor && !routeSignaledOutboxWork(sender.id, work) && drainedRelayRoutes.has(routeKey)) {
         continue
       }
 
@@ -587,15 +630,20 @@ async function drainRelayOutboxes() {
 
         const pending = pendingRelaysFor(sender)
 
+        drainedRelayRoutes.add(routeKey)
+
         for (const envelope of Array.isArray(res?.envelopes) ? res.envelopes : []) {
-          if (envelope.id && !pending.has(envelope.id)) {pending.set(envelope.id, structuredClone(envelope))}
+          if (envelope.id && !pending.has(envelope.id)) {
+            pending.set(envelope.id, { admitted: false, envelope: structuredClone(envelope), pinnedAt: Date.now() })
+            claimedNew = true
+          }
         }
 
         // Every claimed-but-unACKed envelope rides again: a delivery that
         // settled without an exact identity, or whose ACK was lost, retries
         // from the sender's pin instead of being silently dropped.
-        for (const envelope of pending.values()) {
-          queued.push({ envelope, sender })
+        for (const pin of pending.values()) {
+          queued.push({ envelope: pin.envelope, sender })
         }
       } catch {
         // Older backend without the relay RPCs — skip this connection.
@@ -614,6 +662,8 @@ async function drainRelayOutboxes() {
     for (const { envelope, sender } of queued) {
       enqueueRelayDelivery(sender, envelope, byId)
     }
+
+    scheduleRelayFollowUp(connections, claimedNew)
   } finally {
     relay.drainBusy = false
 
@@ -624,6 +674,64 @@ async function drainRelayOutboxes() {
       scheduleRelayPushDrain()
     }
   }
+}
+
+/** Ask again while any sender still has an envelope without its reply. A newly
+ *  claimed envelope restarts the short delay an older turn has backed off. */
+function scheduleRelayFollowUp(connections: RelayConnection[], claimedNew: boolean) {
+  if (!connections.some(connection => pendingRelaysFor(connection).size > 0)) {
+    relay.followUpDelayMs = RELAY_FOLLOW_UP_MIN_MS
+
+    return
+  }
+
+  if (relay.disposed || (relay.followUpTimer !== null && !claimedNew)) {
+    return
+  }
+
+  if (relay.followUpTimer !== null) {
+    clearTimeout(relay.followUpTimer)
+  }
+
+  const delay = claimedNew ? RELAY_FOLLOW_UP_MIN_MS : relay.followUpDelayMs
+
+  relay.followUpDelayMs = Math.min(delay * 2, RELAY_FOLLOW_UP_MAX_MS)
+  relay.followUpTimer = setTimeout(() => {
+    relay.followUpTimer = null
+    void recheckPinnedRelays()
+  }, delay)
+}
+
+/** Ask each target for the receipt of every envelope still pinned. No sender
+ *  gateway is dialed: the pins are this Desktop's own record of what is owed. */
+async function recheckPinnedRelays() {
+  if (relay.disposed || !relayBotModeOn()) {
+    return
+  }
+
+  const connections = await relayConnections()
+
+  if (relay.disposed) {
+    return
+  }
+
+  const byId = new Map(connections.map(connection => [connection.id, connection]))
+  const relaying = peerCount(connections) >= 2
+
+  for (const sender of connections) {
+    const pending = pendingRelaysFor(sender)
+
+    for (const [id, pin] of [...pending]) {
+      if (Date.now() - pin.pinnedAt > RELAY_REPLY_WAIT_MS) {
+        // The sender's waiter has stopped watching: nobody is owed this reply.
+        pending.delete(id)
+      } else if (relaying) {
+        enqueueRelayDelivery(sender, pin.envelope, byId)
+      }
+    }
+  }
+
+  scheduleRelayFollowUp(connections, false)
 }
 
 interface RelayQueuedEnvelope {
@@ -640,6 +748,13 @@ const relayLanes = new Map<string, Promise<void>>()
  *  same target profile; other targets are untouched. */
 function enqueueRelayDelivery(sender: RelayConnection, envelope: RelayEnvelope, byId: Map<string, RelayConnection>) {
   const key = `${String(envelope?.target_connection || '')}::${String(envelope?.target_profile || '')}`
+  const inLane = `${JSON.stringify(sender.route)}::${String(envelope?.id || '')}`
+
+  if (relayDeliveriesInLane.has(inLane)) {
+    return
+  }
+
+  relayDeliveriesInLane.add(inLane)
 
   const tail = (relayLanes.get(key) ?? Promise.resolve()).then(() =>
     relay.disposed ? undefined : deliverRelayEnvelope(sender, envelope, byId)
@@ -647,6 +762,8 @@ function enqueueRelayDelivery(sender: RelayConnection, envelope: RelayEnvelope, 
 
   relayLanes.set(key, tail)
   void tail.finally(() => {
+    relayDeliveriesInLane.delete(inLane)
+
     if (relayLanes.get(key) === tail) {
       relayLanes.delete(key)
     }
@@ -720,10 +837,11 @@ async function deliverRelayEnvelope(
   const envelopeId = String(envelope?.id || '')
   const target = byId.get(String(envelope?.target_connection || ''))
   const pending = pendingRelaysFor(sender)
+  const pin = pending.get(envelopeId)
 
   // A later drain re-queues every pinned envelope; the lane serialises them, so
   // one already ACKed by an earlier delivery in this lane must not ride twice.
-  if (!envelopeId || !pending.has(envelopeId)) {
+  if (!envelopeId || !pin) {
     return
   }
 
@@ -740,6 +858,12 @@ async function deliverRelayEnvelope(
   }
 
   if (!target) {
+    // The first reply written for an id is final, so "not connected" must not
+    // beat the answer of a turn the target already admitted: wait for it.
+    if (pin.admitted) {
+      return
+    }
+
     await postReply({
       error: `connection '${envelope?.target_connection}' is not connected to this Desktop right now`
     })
@@ -758,6 +882,10 @@ async function deliverRelayEnvelope(
       relayDeliverParams(sender, envelope, envelopeId),
       RELAY_DELIVER_TIMEOUT_MS
     )
+
+    if (res.delivery_id === envelopeId && res.admission_id) {
+      pin.admitted = true
+    }
 
     await settleRelayDelivery(res, envelopeId, attentionKey, postReply)
   } catch (error: any) {
@@ -874,6 +1002,8 @@ export function stopBotRelay() {
   // it would fire one stale drain after restart.
   relay.drainRerun = false
   routesWithOutboxWork.clear()
+  drainedRelayRoutes.clear()
+  relayDeliveriesInLane.clear()
   // Queued deliveries check `disposed` before they run; forget the lane tails
   // so a restart starts every target fresh instead of behind stale chains.
   relayLanes.clear()
@@ -895,6 +1025,13 @@ export function stopBotRelay() {
     clearTimeout(relay.pushDebounceTimer)
     relay.pushDebounceTimer = null
   }
+
+  if (relay.followUpTimer !== null) {
+    clearTimeout(relay.followUpTimer)
+    relay.followUpTimer = null
+  }
+
+  relay.followUpDelayMs = RELAY_FOLLOW_UP_MIN_MS
 
   if (relay.pushUnsub !== null) {
     try {

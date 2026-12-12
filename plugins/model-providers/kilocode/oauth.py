@@ -96,12 +96,15 @@ def _grant_error(response: httpx.Response, payload: dict[str, Any]) -> AuthError
 
 
 def _browser_login(client: httpx.Client, args: Any) -> Grant:
+    exchanged: list[Grant] = []
+
     def exchange(form: dict[str, str]) -> dict[str, Any]:
         response = _post(client, "/token", form)
         payload = _json(response)
         if response.status_code != 200:
             raise _grant_error(response, payload)
         grant = _grant(payload)
+        exchanged[:] = [grant]
         return {"access_token": grant.access_token, "refresh_token": grant.refresh_token, "expires_in": grant.expires_in}
 
     timeout = getattr(args, "timeout", None)
@@ -112,7 +115,12 @@ def _browser_login(client: httpx.Client, args: Any) -> Grant:
         timeout_seconds=timeout if timeout and timeout > 0 else pkce.DEFAULT_OAUTH_TIMEOUT_SECONDS,
     )
     fields = pkce.login(PROVIDER, cfg, force_consent=bool(getattr(args, "force_consent", False)))
-    return Grant(fields["access_token"], fields["expires_in"], fields["refresh_token"])
+    if exchanged and exchanged[0].access_token == fields.get("access_token") and exchanged[0].refresh_token == fields.get("refresh_token"):
+        return exchanged[0]
+    expires_in = fields.get("expires_in")
+    if expires_in is None and isinstance(fields.get("expires_at_ms"), (int, float)):
+        expires_in = max(1, int((float(fields["expires_at_ms"]) - time.time() * 1000) // 1000))
+    return Grant(fields["access_token"], _positive_seconds(expires_in), fields["refresh_token"])
 
 
 def _device_login(client: httpx.Client, *, timeout: float | None = None) -> Grant:

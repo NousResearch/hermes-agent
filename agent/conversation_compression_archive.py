@@ -79,6 +79,30 @@ def held_message(message: dict[str, Any]) -> HeldMessage:
         own_row=bool(message.get(OWN_ROW)), retired_row=bool(message.get(RETIRED_ROW)))
 
 
+def durable_compaction_messages(messages: Sequence[Any]) -> list[Any]:
+    """The compacted rows as they should be PERSISTED: authored user text, not the model view.
+
+    The gateway renders a leading timestamp prefix onto user rows for the model's view
+    (``gateway.message_timestamps.render_user_content_with_timestamp``); replay re-applies it from
+    the stored row's timestamp. An in-memory compaction list holds that rendered text, so persisting
+    it verbatim wrote the model-view prefix as the person's message and broke the store's
+    match against the clean stored row (#166805). Strip it here, where every compaction commit
+    passes, and leave the live list untouched: the running turn keeps the rendered view, replay
+    re-renders it from the durable row.
+    """
+    from gateway.message_timestamps import strip_leading_message_timestamps
+
+    durable: list[Any] = []
+    for message in messages:
+        if (not isinstance(message, dict) or message.get("role") != "user"
+                or not isinstance(message.get("content"), str)):
+            durable.append(message)
+            continue
+        clean, _embedded = strip_leading_message_timestamps(message["content"])
+        durable.append(message if clean == message["content"] else {**message, "content": clean})
+    return durable
+
+
 def commit_compaction(
     session_db: Any, persistence: Any, session_id: str, compacted_messages: list[dict[str, Any]], **kwargs: Any,
 ) -> None:
@@ -86,8 +110,9 @@ def commit_compaction(
     storage interface handle *persistence*, which stamps each dict with the row state the commit gave it as
     the store's own writer does, else the method of *session_db*, a client of the file's owner. Held dicts
     become held records; a ``None`` ``covered_ids`` keeps the watermark path."""
+    durable = durable_compaction_messages(compacted_messages)
     if persistence is None:
-        session_db.archive_and_compact(session_id, compacted_messages, **kwargs)
+        session_db.archive_and_compact(session_id, durable, **kwargs)
         return
 
     def held(key: str) -> Optional[tuple[HeldMessage, ...]]:
@@ -96,7 +121,7 @@ def commit_compaction(
 
     watermark, covered_ids = kwargs.get("watermark"), kwargs.get("covered_ids")
     result = persistence.messages.compact(
-        SessionId(session_id), [NewMessage.from_live(m) for m in compacted_messages],
+        SessionId(session_id), [NewMessage.from_live(m) for m in durable],
         watermark=None if watermark is None else Watermark(MessageId(int(watermark)) if watermark else None),
         carried_tail_count=kwargs.get("tail_count", 0), lock_holder=kwargs.get("lock_holder"),
         model_config_patch=kwargs.get("model_config_patch"), carried=held("carried_messages") or (),

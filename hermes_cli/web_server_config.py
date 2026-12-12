@@ -213,7 +213,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
     "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
     "context.engine": _select("Context management engine", "compressor"),
-    "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
+    "human_delay.mode": _select("Simulated typing delay mode", "off", "natural", "custom"),
     "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
     "agent.service_tier": _select(
         "Fast mode: fast = always, auto = first N seconds of each turn, cold = first turn only",

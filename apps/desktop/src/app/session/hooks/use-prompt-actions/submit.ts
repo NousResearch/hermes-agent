@@ -355,6 +355,31 @@ function noteAcceptedPromptSubmit(receiptSessionId: string): void {
   noteSentMessage(sentFrom?.workspaceMode ?? 'sessions')
 }
 
+/** The first large-paste preview among the attachments (titler input only). */
+function firstTitlePreview(attachments: ComposerAttachment[]): string | undefined {
+  return attachments.find(a => typeof a.titlePreview === 'string' && a.titlePreview.trim())?.titlePreview
+}
+
+/**
+ * The model-facing `api_text` (`cli_turn_v1`) for a send whose agent copy differs from what the
+ * chat shows and stores (`options.apiText`): the same context refs as `text`, then the agent's
+ * copy, frozen and sanitized like the visible text. The persisted row keeps `text`.
+ */
+function agentOnlyTextParam(
+  options: Pick<SubmitTextOptions, 'apiText' | 'fromQueue'> | undefined,
+  text: string,
+  visibleText: string
+): { api_text?: string } {
+  if (options?.apiText === undefined || !text.endsWith(visibleText)) {
+    return {}
+  }
+
+  const frozen = options.fromQueue ? options.apiText : freezeComposerTransportPayload(options.apiText).transportText
+  const body = sanitizeComposerInput(frozen).trim()
+
+  return body && body !== visibleText ? { api_text: text.slice(0, text.length - visibleText.length) + body } : {}
+}
+
 export function useSubmitPrompt(deps: SubmitPromptDeps) {
   const {
     activeSessionIdRef,
@@ -387,9 +412,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
         Boolean(a)
       )
 
-      const titlePreview = attachments.find(
-        a => typeof a.titlePreview === 'string' && a.titlePreview.trim()
-      )?.titlePreview
+      const titlePreview = firstTitlePreview(attachments)
 
       // Freeze `@terminal:` chips into transport text before send. Queue drains
       // already carry frozen transport (tokens stripped at enqueue) — never
@@ -419,14 +442,6 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       }
 
       const visibleText = sanitizeComposerInput(transportRaw).trim()
-
-      // The agent's copy, frozen and sanitized the same way as the text the chat keeps.
-      const apiVisibleText =
-        options?.apiText === undefined
-          ? undefined
-          : sanitizeComposerInput(
-              options.fromQueue ? options.apiText : freezeComposerTransportPayload(options.apiText).transportText
-            ).trim()
       const hasImage = attachments.some(a => a.kind === 'image')
 
       // Refs are recomputed after sync (file.attach rewrites @file: refs to
@@ -436,7 +451,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
       // renders inline without embedding the full source — see optimisticAttachmentRef.
       let attachmentRefs = attachments.map(optimisticAttachmentRef).filter((r): r is string => Boolean(r))
 
-      const buildContextText = (atts: ComposerAttachment[], body = visibleText): string => {
+      const buildContextText = (atts: ComposerAttachment[]): string => {
         // atts may be the post-sync array, which can reintroduce holes; filter
         // before touching a.refText / a.kind.
         const present = atts.filter((a): a is ComposerAttachment => Boolean(a))
@@ -448,7 +463,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
 
         // Terminal fences live inside visibleText (frozen above / at enqueue).
         return (
-          [contextRefs, body].filter(Boolean).join('\n\n') ||
+          [contextRefs, visibleText].filter(Boolean).join('\n\n') ||
           (present.some(a => a.kind === 'image') ? 'What do you see in this image?' : '')
         )
       }
@@ -1239,9 +1254,7 @@ export function useSubmitPrompt(deps: SubmitPromptDeps) {
           session_id: targetId,
           text,
           submission_id: submissionId,
-          // The model-facing text (`cli_turn_v1.api_text`): the persisted row keeps `text`.
-          ...(apiVisibleText &&
-            apiVisibleText !== visibleText && { api_text: buildContextText(syncedAttachments, apiVisibleText) }),
+          ...agentOnlyTextParam(options, text, visibleText),
           ...(imageAttachments.length && { attachments: imageAttachments }),
           ...(interrupted && { interrupted }),
           // Off-screen widget intent: the gateway types the persisted user

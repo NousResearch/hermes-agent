@@ -41,7 +41,8 @@ from speech.command_provider import (
 from tools.tool_backend_helpers import NOUS_MANAGED_PROVIDER
 from speech.synthesis.delivery import (
     _resolve_max_text_length, _build_audio_delivery_files, _convert_to_opus, _remove_quietly,
-    _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts)
+    _repair_ogg_container, _resolve_audio_delivery_profile, _split_text_for_tts,
+    _sniff_audio_container)
 from speech.synthesis.providers import (
     _generate_edge_tts, _generate_elevenlabs, _generate_gemini_tts, _generate_minimax_tts,
     _generate_mistral_tts, _generate_xai_tts, _resolve_minimax_tts_runtime)
@@ -246,16 +247,32 @@ def _finalize_voice_delivery(
     ffmpeg-converted only when the platform needs Opus."""
     if command_provider_config is not None:
         opted_in = _is_command_tts_voice_compatible(command_provider_config)
+        if not opted_in:
+            return file_str, False
     elif provider not in BUILTIN_TTS_PROVIDERS:
         opted_in = _plugin_provider_is_voice_compatible(provider)
-    elif want_opus and provider in _FFMPEG_OPUS_PROVIDERS and not file_str.endswith(".ogg"):
-        opus_path = _convert_to_opus(file_str)
-        return (opus_path, True) if opus_path else (file_str, False)
+        if not opted_in:
+            return file_str, False
+    elif want_opus and provider in _FFMPEG_OPUS_PROVIDERS:
+        # The extension the CALLER asked for must never decide voice-bubble eligibility. Gateway
+        # auto-TTS deliberately requests an ``.ogg`` path on Opus platforms
+        # (``build_auto_tts_output_path``), and ``.ogg`` is also this tool's own default for
+        # native-Opus providers, so the old ``not file_str.endswith(".ogg")`` guard returned
+        # ``voice_compatible=False`` for the very case the branch exists to serve: ffmpeg-backed
+        # providers (edge, piper, xai, ...) whose bytes are already real Ogg/Opus thanks to
+        # ``_repair_ogg_container``. Telegram then delivered a DOCUMENT instead of a voice bubble,
+        # while the same text requested as ``.mp3`` was normalised to ``.ogg`` and delivered
+        # correctly. Whether the bytes are Opus is the only fact that matters; verify the
+        # container, not the filename.
+        if not file_str.endswith(".ogg"):
+            opus_path = _convert_to_opus(file_str)
+            if not opus_path:
+                return file_str, False
+            file_str = opus_path
+        return file_str, _sniff_audio_container(file_str) == "ogg"
     else:
         native = provider in _NATIVE_OPUS_PROVIDERS
         return file_str, native and want_opus and file_str.endswith(".ogg")
-    if not opted_in:
-        return file_str, False
     # Plugin-registered provider (issue #30398). Voice-bubble delivery opts in via
     # ``TTSProvider.voice_compatible`` (mirrors the command-provider opt-in). Plugins that already write
     # Opus skip the ffmpeg conversion.

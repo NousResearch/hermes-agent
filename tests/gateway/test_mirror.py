@@ -298,3 +298,33 @@ class TestSessionsIndexProfileScoping:
         monkeypatch.setenv("HERMES_HOME", str(tmp_path / "elsewhere"))
 
         assert mirror_mod._find_session_id("telegram", "12345") == "sess_patched"
+def test_cross_profile_mirror_writes_to_owning_real_sqlite_store(tmp_path, monkeypatch):
+    """Real SQLite E2E: mirroring a secondary profile's session under the launch scope
+    succeeds against the owning profile's state.db instead of failing with SessionRowMissing."""
+    import sqlite3
+
+    from gateway.mirror import _append_to_sqlite
+    from persistence.conversation.sessions import NewSession
+    from persistence_assembly import open_persistence, profile_scope
+
+    launch_home = tmp_path / "hermes"
+    secondary_home = launch_home / "profiles" / "secondary"
+    launch_home.mkdir(parents=True)
+    secondary_home.mkdir(parents=True)
+
+    with open_persistence(profile_scope(home=launch_home)) as launch_store:
+        launch_store.sessions.create(NewSession(session_id="sess_launch", source="discord"))
+    with open_persistence(profile_scope(home=secondary_home)) as secondary_store:
+        secondary_store.sessions.create(NewSession(session_id="sess_secondary", source="discord"))
+
+    monkeypatch.setenv("HERMES_HOME", str(launch_home))
+    monkeypatch.setattr("hermes_constants.get_default_hermes_root", lambda: launch_home)
+
+    _append_to_sqlite("sess_secondary", {"role": "assistant", "content": "mirrored reply"})
+
+    with sqlite3.connect(launch_home / "state.db") as conn:
+        assert conn.execute("SELECT session_id, content FROM messages").fetchall() == []
+    with sqlite3.connect(secondary_home / "state.db") as conn:
+        assert conn.execute("SELECT session_id, content FROM messages").fetchall() == [
+            ("sess_secondary", "mirrored reply")
+        ]

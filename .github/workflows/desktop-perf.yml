@@ -1,0 +1,262 @@
+name: Desktop perf
+
+# Advisory Desktop rendering & interaction performance check, run with the
+# release E2E pipeline: ci.yaml's `e2e-desktop-perf` lane calls it on every
+# release run (stable-release.yml's daily canaries and stable claims,
+# canary-e2e.yml) and on a manual dispatch of ci.yaml. Never on pull requests or
+# pushes, never part of `All required checks pass (v2)`, and the job is
+# continue-on-error: a regression or a harness failure shows red here and in the
+# step summary without failing the release's `ci` result.
+#
+# It runs the CI perf tier (`stream keystroke transcript multitab render-churn`,
+# production renderer, `--spawn` isolated instance, under xvfb) on a BASELINE and
+# on the commit under test interleaved on the same VM (one fresh instance per side
+# per run, ABBA order), then diffs the per-metric medians with
+# scripts/perf/compare.mjs. The baseline is `base_ref` when given,
+# else the newest canary (`canary.<ts>-v<x.y.z>`) or stable (`v<x.y.z>`) tag
+# reachable from the commit under test that is not on that commit itself, i.e.
+# the previous release. Same-VM pairs cancel the cross-runner noise a stored
+# baseline would carry.
+#
+# Runner: blacksmith-4vcpu-ubuntu-2404. The harness drives ONE Electron app
+# (browser, renderer and software-GL GPU processes) and one `hermes serve`
+# backend, scenarios one at a time; 4 vCPUs keep those from contending for a
+# core during a frame measurement, which 2 would not, while 8 (the 10-shard
+# Playwright lane's class) would sit idle. Base and head share the VM, so only
+# their relative numbers matter. It is a Linux runner: these are Linux/xvfb
+# numbers, not the reference-device numbers in scripts/perf/baseline.json.
+#
+# Re-run by hand:
+#   gh workflow run desktop-perf.yml --ref <branch> -f runs=1 \
+#     [-f base_ref=<tag|sha>] [-f head_ref=<ref|sha>] [-f scenarios='multitab keystroke']
+
+on:
+  workflow_call:
+    inputs:
+      commit:
+        description: Commit to measure. Empty keeps the triggering commit.
+        type: string
+        default: ''
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: Space-separated perf scenarios. Empty runs the CI tier.
+        type: string
+        default: ''
+      runs:
+        description: Repetitions per scenario (median reported)
+        type: string
+        default: '3'
+      base_ref:
+        description: Baseline ref/SHA. Empty uses the previous canary or stable tag.
+        type: string
+        default: ''
+      head_ref:
+        description: Ref/SHA to measure. Empty keeps the dispatched ref.
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-perf-${{ inputs.commit != '' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ inputs.commit == '' }}
+
+jobs:
+  perf:
+    name: Desktop perf (base vs head, same VM)
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    # Advisory: a red job must not fail the calling ci.yaml run (and through it a release).
+    continue-on-error: true
+    # Off the release's critical path, and capped so it stays off it. stable-release.yml's
+    # acceptance waits on the whole `ci` run, but in the last two canaries (48943846055,
+    # 48732110620) `ci` finished at +14.3 / +18.9 min (slowest E2E legs: e2e-upgrade (git)
+    # 13.3 min, e2e 17.9 min) while acceptance started at +33.7 / +36.1 min, gated by the
+    # packaging/signing legs. This job takes ~17.3 min at runs=3 (dispatches 48960993819,
+    # 48962731827); 30 min leaves headroom and still ends before acceptance can start.
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          # Full history and tags: the baseline is the previous release tag.
+          fetch-depth: 0
+          ref: ${{ inputs.commit || inputs.head_ref }}
+          persist-credentials: false
+
+      - name: Resolve baseline and scenarios
+        id: plan
+        env:
+          INPUT_SCENARIOS: ${{ inputs.scenarios }}
+          INPUT_RUNS: ${{ inputs.runs }}
+          INPUT_BASE_REF: ${{ inputs.base_ref }}
+        run: |
+          set -euo pipefail
+          scenarios=${INPUT_SCENARIOS:-stream keystroke transcript multitab render-churn}
+          runs=${INPUT_RUNS:-3}
+          [[ "$scenarios" =~ ^[a-z0-9-]+(\ [a-z0-9-]+)*$ ]] || { echo "::error::invalid scenarios: $scenarios"; exit 2; }
+          [[ "$runs" =~ ^[1-9][0-9]*$ ]] || { echo "::error::invalid runs: $runs"; exit 2; }
+          head=$(git rev-parse HEAD)
+          if [ -n "$INPUT_BASE_REF" ]; then
+            base=$(git rev-parse --verify "${INPUT_BASE_REF}^{commit}" 2>/dev/null \
+              || git rev-parse --verify "origin/${INPUT_BASE_REF}^{commit}")
+            label=$INPUT_BASE_REF
+          else
+            label=
+            while read -r tag; do
+              [[ "$tag" =~ ^(canary\.[0-9]{8}T[0-9]{6}Z-v[0-9]+\.[0-9]+\.[0-9]+|v[0-9]+\.[0-9]+\.[0-9]+)$ ]] || continue
+              [ "$(git rev-parse "${tag}^{commit}")" != "$head" ] || continue
+              label=$tag
+              break
+            done < <(git tag --merged "$head" --sort=-creatordate)
+            [ -n "$label" ] || { echo "::error::no earlier canary or stable tag is reachable from $head"; exit 1; }
+            base=$(git rev-parse "${label}^{commit}")
+          fi
+          echo "baseline $label ($base) vs head $head: $scenarios x$runs"
+          {
+            echo "head=$head"
+            echo "base=$base"
+            echo "base_label=$label"
+            echo "scenarios=$scenarios"
+            echo "runs=$runs"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Install system dependencies for Electron
+        uses: ./.github/actions/retry
+        with:
+          command: >-
+            sudo apt-get update -qq &&
+            sudo apt-get install -y -qq xvfb libgtk-3-0 libnotify4 libnss3 libxss1 libxtst6
+            xdg-utils libatspi2.0-0 libdrm2 libgbm1 libasound2t64
+
+      - name: Prepare locked Desktop build and test toolchain
+        id: pm
+        uses: ./.github/actions/setup-pm
+        with:
+          toolchain: all
+          extras: '[]'
+          test-environment: 'false'
+
+      - uses: ./.github/actions/retry
+        with:
+          command: just js-install
+
+      - name: Prepare locked Electron runtime
+        run: just electron-runtime
+
+      - name: Prepare the baseline worktree
+        env:
+          BASE_SHA: ${{ steps.plan.outputs.base }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/base-wt" "$BASE_SHA"
+          cd "$RUNNER_TEMP/base-wt"
+          # The baseline's own lockfile and workspace links, from the warm store where it can.
+          pnpm install --frozen-lockfile --prefer-offline
+          node scripts/build/electron-runtime.mjs --source .
+
+      - name: Seed a minimal offline Hermes config (skips first-run onboarding)
+        run: |
+          mkdir -p "$HOME/.hermes"
+          cat > "$HOME/.hermes/config.yaml" <<'EOF'
+          model:
+            default: mock-model
+            provider: mock
+          providers:
+            mock:
+              api: http://127.0.0.1:1/v1
+              name: Mock
+              api_mode: chat_completions
+              key_env: MOCK_API_KEY
+              models:
+                mock-model: {}
+              context_length: 64000
+          auxiliary:
+            title_generation:
+              enabled: false
+          approvals:
+            mode: "off"
+          EOF
+          printf 'MOCK_API_KEY=perf-ci-mock-key\n' > "$HOME/.hermes/.env"
+
+      # Interleaved, not all-base-then-all-head: run i is one fresh instance per side, in the
+      # order B,H then H,B (ABBA), so drift over the job (thermal, page cache, a noisy neighbour)
+      # lands on both sides alike. compare.mjs takes each side's per-metric median.
+      - name: Benchmark baseline and head, interleaved
+        env:
+          CI: 'true'
+          ELECTRON_DISABLE_SANDBOX: '1'
+          HERMES_DESKTOP_PYTHON: ${{ steps.pm.outputs.python-path }}
+          PERF_SCENARIOS: ${{ steps.plan.outputs.scenarios }}
+          PERF_RUNS: ${{ steps.plan.outputs.runs }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/desktop-perf"
+          mkdir -p "$out"
+          read -ra scenarios <<< "$PERF_SCENARIOS"
+          run_suite() {
+            local json=$1
+            # Stamp each checkout with its own commit: the stamp reads GITHUB_SHA first, which
+            # names the dispatched ref for both.
+            GITHUB_SHA=$(git rev-parse HEAD) GITHUB_REF_NAME= node scripts/write-build-stamp.mjs
+            # A release older than --no-gate exits 1 when it misses the committed reference-device
+            # baseline; that verdict is not this comparison's, so only a missing report fails.
+            local gate=()
+            grep -q -- "'no-gate'" scripts/perf/run.mjs && gate=(--no-gate)
+            xvfb-run -a --server-args="-screen 0 1280x1024x24" \
+              node scripts/perf/run.mjs "${scenarios[@]}" --spawn --prod "${gate[@]}" \
+                --runs 1 --json "$json" || true
+            test -s "$json"
+          }
+          run_side() {
+            echo "::group::run $2: $1"
+            if [ "$1" = base ]; then
+              (cd "$RUNNER_TEMP/base-wt/apps/desktop" && run_suite "$out/base-$2.json")
+            else
+              (cd apps/desktop && run_suite "$out/head-$2.json")
+            fi
+            echo "::endgroup::"
+          }
+          for ((i = 1; i <= PERF_RUNS; i++)); do
+            if ((i % 2)); then run_side base "$i"; run_side head "$i"; else run_side head "$i"; run_side base "$i"; fi
+          done
+
+      - name: Compare and report
+        env:
+          # The comparator comes from this workflow's revision, so a dispatch measuring a
+          # commit from before compare.mjs existed still reports.
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+          HEAD_SHA: ${{ steps.plan.outputs.head }}
+          BASE_LABEL: ${{ steps.plan.outputs.base_label }}
+          BASE_SHA: ${{ steps.plan.outputs.base }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/desktop-perf"
+          tools="$RUNNER_TEMP/desktop-perf-tools"
+          mkdir -p "$tools/perf"
+          git show "$WORKFLOW_SHA:apps/desktop/scripts/utils.mjs" > "$tools/utils.mjs"
+          git show "$WORKFLOW_SHA:apps/desktop/scripts/perf/compare.mjs" > "$tools/perf/compare.mjs"
+          set +e
+          args=()
+          for f in "$out"/base-*.json; do args+=(--base "$f"); done
+          for f in "$out"/head-*.json; do args+=(--head "$f"); done
+          node "$tools/perf/compare.mjs" "${args[@]}" --markdown --fail-on-regression \
+            --base-label "$BASE_LABEL (${BASE_SHA:0:10})" --head-label "${HEAD_SHA:0:10}" \
+            --run-url "$RUN_URL" --out "$out/report.md" > /dev/null
+          rc=$?
+          set -e
+          cat "$out/report.md" >> "$GITHUB_STEP_SUMMARY"
+          [ "$rc" -ne 1 ] || echo "::warning title=Desktop perf regression::$BASE_LABEL -> ${HEAD_SHA:0:10}; see the step summary"
+          exit "$rc"
+
+      - name: Upload perf reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a  # v7.0.1
+        with:
+          name: desktop-perf-${{ steps.plan.outputs.head || github.run_id }}
+          path: ${{ runner.temp }}/desktop-perf
+          retention-days: 30
+          overwrite: true
+          if-no-files-found: ignore

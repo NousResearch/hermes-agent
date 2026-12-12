@@ -1,0 +1,264 @@
+// Same-VM base-vs-head comparator for Desktop perf runs (.github/workflows/desktop-perf.yml).
+//
+// Compare `scripts/perf/run.mjs --json` reports captured on the same runner. Each side
+// may be several reports (one per interleaved run); a side's value for a metric is the
+// median across its reports:
+//   node scripts/perf/compare.mjs --base b1.json [--base b2.json ...] --head h1.json [...] \
+//     [--markdown] [--fail-on-regression]
+//
+// Exit 2 when the reports share no comparable scenario, 1 on a regression with
+// --fail-on-regression, else 0.
+
+import { readFileSync, writeFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+
+import { isMain } from '../utils.mjs'
+
+const COUNT_METRICS = new Set([
+  'commits',
+  'sidebar_renders',
+  'sidebar_wasted',
+  'total_renders',
+  'wasted_notifies',
+  'wasted_renders'
+])
+
+const EVENT_SPIKE_METRICS = new Set(['keystroke_slow_16', 'longtasks_n', 'slow_frames_33'])
+
+// The regression rule. A metric regresses only when the head median clears BOTH a relative
+// threshold and an absolute floor; improvements mirror it. Floors are sized from an A/A run
+// (one commit against itself, 3 interleaved runs per side, blacksmith-4vcpu under xvfb: run
+// 48960993819): each is at least the widest single-run swing seen there, so one noisy
+// instance cannot trip a metric even before the median absorbs it.
+//   Each class is two independent comparisons (relative, absolute), never an additive mix.
+//   counts (render-churn): > +15% and > +5. Deterministic to within 11 per run in the A/A
+//     (`commits`), so they keep this tight rule, not the timing floors.
+//   event counts (slow frames, slow keystrokes, long tasks): > 1.5x and > +30 (A/A swing: 30).
+//   timings: > +30% and > the floor below (A/A single-run swing in brackets).
+const TIMING_FLOORS_MS = {
+  frame_p95_ms: 12, // [10.5]; #165125 was +26.6
+  frame_p99_ms: 13, // [12.4]
+  intermut_p95_ms: 20, // [19.9]
+  keystroke_p50_ms: 7, // [0.8]
+  keystroke_p95_ms: 7, // [6.9]
+  keystroke_p99_ms: 7 // [1.7]
+}
+// Unlisted timings: 12 ms below a 100 ms baseline [11.0 transcript_longtask_max_ms],
+// 45 ms from 100 ms up [41.5 reveal_max_ms, 31 transcript_longtask_ms].
+const timingFloorMs = (metric, base) => TIMING_FLOORS_MS[metric] ?? (base >= 100 ? 45 : 12)
+
+// Whether `to` is more than `pct` percent past `from`, in integer-safe form (100 * 1.15 is
+// 114.99999999999999 in floating point, which would make an exact +15% read as over it).
+const pastPct = (from, to, pct) => Math.abs(to - from) * 100 > Math.abs(from) * pct
+
+// Each class: [relative %, absolute floor] to regress, [relative %] to improve.
+function judge(base, head, regressPct, improvePct, floor) {
+  if (head - base > floor && pastPct(base, head, regressPct)) return 'REGRESSED'
+  if (base - head > floor && pastPct(base, head, improvePct)) return 'improved'
+
+  return 'ok'
+}
+
+function classifyMetricDelta(metric, base, head) {
+  const delta = Math.round((head - base) * 10) / 10
+  const deltaPct = base > 0 ? Math.round(((head - base) / base) * 1000) / 10 : null
+
+  const status = COUNT_METRICS.has(metric)
+    ? judge(base, head, 15, 15, 5)
+    : EVENT_SPIKE_METRICS.has(metric)
+      ? judge(base, head, 50, 33, 30)
+      : judge(base, head, 30, 25, timingFloorMs(metric, base))
+
+  return { delta, deltaPct, status }
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = sorted.length >> 1
+
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/** Fold several `run.mjs --json` reports of one side into one: per scenario, the median of each metric. */
+export function mergeReports(reports) {
+  const byName = new Map()
+
+  for (const report of reports) {
+    for (const { name, metrics } of report?.results ?? []) {
+      const merged = byName.get(name) ?? new Map()
+      byName.set(name, merged)
+
+      for (const [metric, value] of Object.entries(metrics ?? {})) {
+        if (Number.isFinite(value)) {
+          merged.set(metric, [...(merged.get(metric) ?? []), value])
+        }
+      }
+    }
+  }
+
+  return {
+    results: [...byName].map(([name, metrics]) => ({
+      metrics: Object.fromEntries([...metrics].map(([metric, values]) => [metric, Math.round(median(values) * 10) / 10])),
+      name
+    }))
+  }
+}
+
+/**
+ * Compare two `run.mjs --json` reports (`{ results: [{ name, metrics }] }`).
+ * Only scenarios present in both reports are compared.
+ */
+export function compareRuns(baseReport, headReport) {
+  const baseByName = new Map((baseReport?.results ?? []).map(r => [r.name, r]))
+  const headNames = new Set((headReport?.results ?? []).map(r => r.name))
+  const scenarios = []
+  const unmatched = []
+  let regressed = false
+
+  for (const baseEntry of baseReport?.results ?? []) {
+    if (!headNames.has(baseEntry.name)) {
+      unmatched.push(baseEntry.name)
+    }
+  }
+
+  for (const headEntry of headReport?.results ?? []) {
+    const baseEntry = baseByName.get(headEntry.name)
+
+    if (!baseEntry) {
+      unmatched.push(headEntry.name)
+      continue
+    }
+
+    const rows = []
+    let scenarioRegressed = false
+
+    for (const [metric, headVal] of Object.entries(headEntry.metrics ?? {})) {
+      const baseVal = baseEntry.metrics?.[metric]
+
+      if (!Number.isFinite(headVal) || !Number.isFinite(baseVal)) {
+        continue
+      }
+
+      const verdict = classifyMetricDelta(metric, baseVal, headVal)
+      scenarioRegressed = scenarioRegressed || verdict.status === 'REGRESSED'
+      rows.push({
+        base: baseVal,
+        delta: verdict.delta,
+        deltaPct: verdict.deltaPct,
+        head: headVal,
+        metric,
+        status: verdict.status
+      })
+    }
+
+    if (rows.length > 0) {
+      regressed = regressed || scenarioRegressed
+      scenarios.push({ name: headEntry.name, regressed: scenarioRegressed, rows })
+    } else {
+      unmatched.push(headEntry.name)
+    }
+  }
+
+  return { regressed, scenarios, unmatched }
+}
+
+export function renderMarkdownReport(comparison, options = {}) {
+  const baseLabel = options.baseLabel ?? 'base'
+  const headLabel = options.headLabel ?? 'head'
+  const runUrl = options.runUrl ?? ''
+  const emptyComparison = comparison.scenarios.length === 0
+  const headline = emptyComparison
+    ? '### ⚠️ Desktop Perf Check — No Matching Scenarios'
+    : comparison.regressed
+      ? '### ⚠️ Desktop Perf Check — Regression Detected'
+      : '### ✅ Desktop Perf Check — No Regressions'
+
+  const lines = [
+    headline,
+    '',
+    `Same-runner comparison (\`${baseLabel}\` → \`${headLabel}\`, production renderer under \`xvfb\`, median of runs). Advisory only — never blocks a release.`
+  ]
+
+  if (emptyComparison) {
+    lines.push('', 'No overlapping scenarios were found between base and head reports.')
+  } else {
+    lines.push('', '| Scenario | Metric | Base | Head | Delta | Status |', '|---|---|---:|---:|---:|---|')
+
+    for (const scenario of comparison.scenarios) {
+      for (const row of scenario.rows) {
+        const sign = row.delta > 0 ? '+' : ''
+        const pct = row.deltaPct === null ? '' : ` (${row.deltaPct > 0 ? '+' : ''}${row.deltaPct}%)`
+        const badge =
+          row.status === 'REGRESSED' ? '⚠️ **REGRESSED**' : row.status === 'improved' ? '🟢 improved' : 'ok'
+        lines.push(
+          `| \`${scenario.name}\` | \`${row.metric}\` | ${row.base} | ${row.head} | ${sign}${row.delta}${pct} | ${badge} |`
+        )
+      }
+    }
+  }
+
+  if (comparison.unmatched?.length) {
+    lines.push('', `Unmatched scenarios skipped: ${comparison.unmatched.map(name => `\`${name}\``).join(', ')}`)
+  }
+
+  if (runUrl) {
+    lines.push('', `[View workflow run](${runUrl})`)
+  }
+
+  return `${lines.join('\n')}\n`
+}
+
+export function parseCliArgs(argv) {
+  const { values } = parseArgs({
+    args: argv,
+    options: {
+      base: { multiple: true, type: 'string' },
+      'base-label': { type: 'string' },
+      'fail-on-regression': { default: false, type: 'boolean' },
+      head: { multiple: true, type: 'string' },
+      'head-label': { type: 'string' },
+      markdown: { default: false, type: 'boolean' },
+      out: { type: 'string' },
+      'run-url': { type: 'string' }
+    }
+  })
+
+  return values
+}
+
+function runCli() {
+  const flags = parseCliArgs(process.argv.slice(2))
+
+  if (!flags.base?.length || !flags.head?.length) {
+    console.error('usage: node scripts/perf/compare.mjs --base <json>... --head <json>... [--markdown] [--fail-on-regression]')
+    process.exit(2)
+  }
+
+  const load = paths => mergeReports(paths.map(path => JSON.parse(readFileSync(resolve(path), 'utf8'))))
+  const comparison = compareRuns(load(flags.base), load(flags.head))
+  const markdown = renderMarkdownReport(comparison, {
+    baseLabel: flags['base-label'] ?? 'base',
+    headLabel: flags['head-label'] ?? 'head',
+    runUrl: flags['run-url'] ?? ''
+  })
+
+  if (flags.out) {
+    writeFileSync(resolve(flags.out), flags.markdown ? markdown : `${JSON.stringify(comparison, null, 2)}\n`)
+  }
+
+  console.log(flags.markdown ? markdown : JSON.stringify(comparison, null, 2))
+
+  if (comparison.scenarios.length === 0) {
+    console.error('no overlapping scenarios between base and head reports')
+    process.exit(2)
+  }
+
+  if (flags['fail-on-regression'] && comparison.regressed) {
+    process.exit(1)
+  }
+}
+
+if (isMain(import.meta.url)) {
+  runCli()
+}

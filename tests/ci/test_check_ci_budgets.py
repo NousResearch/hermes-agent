@@ -32,6 +32,7 @@ EXEMPT_CI_JOBS: tuple[str, ...] = (
     "Windows E2E (real processes)",
     "Desktop core E2E (Linux, */*)",
     "Desktop install/update E2E (Linux, *)",
+    "Desktop perf (base vs head, same VM)",
 )
 
 

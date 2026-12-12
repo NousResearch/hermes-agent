@@ -95,6 +95,7 @@ jobs:
       e2e_upgrade: ${{ steps.gate-lanes.outputs.e2e_upgrade }}
       e2e_desktop_core: ${{ steps.gate-lanes.outputs.e2e_desktop_core }}
       e2e_desktop_update: ${{ steps.gate-lanes.outputs.e2e_desktop_update }}
+      e2e_desktop_perf: ${{ steps.gate-lanes.outputs.e2e_desktop_perf }}
       event_name: ${{ github.event_name }}
     steps:
       # Upstream checkout, not Blacksmith's: Blacksmith's post step refreshes its git mirror
@@ -141,14 +142,17 @@ jobs:
                   if '\n' in value or '\r' in value:
                       continue
                   output.write(f'{lane}={value}\n')
+              # No diff selects the Desktop perf comparison: it measures each release
+              # against the previous one, so it runs exactly when E2E may.
+              output.write(f"e2e_desktop_perf={'true' if e2e_allowed else 'false'}\n")
           PY
 
   # ─────────────────────────────────────────────────────────────────────
   # Lane-gated sub-workflows. Each runs in parallel after detect finishes.
   # Skipped workflows (if condition is false) don't spin up runners.
   #
-  # The E2E suites (e2e, e2e-upgrade, both Desktop suites, and the two
-  # Windows journeys in tests-os) run ONLY on a release run (inputs.release)
+  # The E2E suites (e2e, e2e-upgrade, both Desktop suites, the advisory
+  # Desktop perf check, and the two Windows journeys in tests-os) run ONLY on a release run (inputs.release)
   # or a manual dispatch; the detect gate forces their lanes off for pull
   # requests and pushes to main.
   # ─────────────────────────────────────────────────────────────────────
@@ -279,6 +283,20 @@ jobs:
     with:
       commit: ${{ inputs.commit }}
 
+  e2e-desktop-perf:
+    name: Desktop perf (advisory)
+    needs: detect
+    permissions:
+      contents: read
+    # The Desktop perf tier on the commit under test vs the previous canary/stable
+    # tag, back to back on one VM (desktop-perf.yml). Advisory: deliberately NOT in
+    # all-checks-pass, and its job is continue-on-error, so a perf regression is
+    # reported on a release without blocking it.
+    if: needs.detect.outputs.e2e_desktop_perf == 'true'
+    uses: ./.github/workflows/desktop-perf.yml
+    with:
+      commit: ${{ inputs.commit }}
+
   docs-site:
     name: Docs Site
     needs: detect
@@ -348,6 +366,7 @@ jobs:
       - e2e-desktop-update
       - docs-site
       - repo-guards
+      # e2e-desktop-perf is advisory and stays out of this list on purpose.
       # OSV runs weekly against main (osv-scanner.yml schedule), not per PR:
       # every PR was reporting the same repo-wide baseline of pinned-dep CVEs
       # in its review comment, and the SARIF upload tripped GitHub's

@@ -14,8 +14,8 @@
 //   --cpuprofile [dir]     also record a V8 CPU profile per scenario (top-30 self time)
 //   --update-baseline      overwrite baseline.json with this run's numbers
 //   --json <path>          write the full results JSON here
+//   --no-gate              skip the committed-baseline exit code (still writes --json)
 //   --tier <ci|backend>    run all scenarios of a tier
-//   ...scenario opts       e.g. --tokens 600, --turns 400, --real, --a <sid> --b <sid>, --profile <name>
 //
 // Examples:
 //   pnpm run perf                      # attach to :9222, run CI suite, gate on baseline
@@ -207,12 +207,12 @@ async function main() {
     return
   }
 
-  if (regressed) {
+  if (regressed && !flags['no-gate']) {
     console.error('\n✗ perf regression vs baseline (see REGRESSED rows above)')
     process.exit(1)
   }
 
-  console.log('\n✓ no perf regressions')
+  console.log(flags['no-gate'] ? '\n✓ perf run complete (--no-gate)' : '\n✓ no perf regressions')
 }
 
 main().catch(err => {

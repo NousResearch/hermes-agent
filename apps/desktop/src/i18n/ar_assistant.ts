@@ -64,6 +64,7 @@ export const arAssistant = {
       worked: 'عمل',
       workedFor: duration => `عمل لمدة ${duration}`,
       turnDuration: duration => `استغرقت هذه الجولة ${duration}`,
+      reviewGroup: count => `${count} مراجعات للتحسين الذاتي`,
       today: time => `اليوم ${time}`,
       yesterday: time => `أمس ${time}`,
       copy: 'نسخ',

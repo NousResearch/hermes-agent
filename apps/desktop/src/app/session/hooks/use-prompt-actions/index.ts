@@ -99,6 +99,7 @@ import {
   type GatewayRequest,
   inlineErrorMessage,
   isDeepTruncateRefusal,
+  isLocalFilePathReadFallbackError,
   markSessionRecentlyInterrupted,
   readFileDataUrlForAttach,
   readImageForRemoteAttach,
@@ -110,6 +111,60 @@ import {
 interface HandoffResult {
   ok: boolean
   error?: string
+}
+
+interface AttachFileWithFallbackArgs {
+  fileDataUrl: null | string
+  label: string
+  liveSessionId: string
+  path: string
+  requestGateway: GatewayRequest
+  stagedUpload: ComposerAttachment['stagedUpload']
+  uploadBytes: boolean
+}
+
+async function attachFileWithLocalReadFallback(
+  args: AttachFileWithFallbackArgs
+): Promise<{ fileDataUrl: null | string; result: FileAttachResponse }> {
+  const { label, liveSessionId, path, requestGateway, stagedUpload, uploadBytes } = args
+  let { fileDataUrl } = args
+
+  try {
+    const payload = stagedUpload
+      ? { staged_upload: stagedUpload }
+      : fileDataUrl
+        ? { data_url: fileDataUrl, ...(uploadBytes ? { path } : {}) }
+        : { path }
+    const result = await requestGateway<FileAttachResponse>('file.attach', {
+      name: label,
+      session_id: liveSessionId,
+      ...payload
+    })
+
+    return { fileDataUrl, result }
+  } catch (err) {
+    if (uploadBytes || stagedUpload || fileDataUrl || !path || !isLocalFilePathReadFallbackError(err)) {
+      throw err
+    }
+
+    const fallbackDataUrl = await readFileDataUrlForAttach(path)
+
+    if (!fallbackDataUrl) {
+      throw err
+    }
+
+    // Cache bytes across session-recovery retries, and omit `path` on the
+    // fallback RPC so older gateways (<= v1.0.0) decode `data_url` directly
+    // instead of hitting the same TCC EPERM on the host path (#149139).
+    fileDataUrl = fallbackDataUrl
+    const result = await requestGateway<FileAttachResponse>('file.attach', {
+      data_url: fallbackDataUrl,
+      name: label,
+      session_id: liveSessionId
+    })
+
+    return { fileDataUrl, result }
+  }
 }
 
 /**
@@ -216,15 +271,17 @@ export async function uploadComposerAttachment(
       }
     }
 
-    const result = await requestGateway<FileAttachResponse>('file.attach', {
-      name: label,
-      session_id: liveSessionId,
-      // Omit path as well as bytes for the provenance-aware branch: an older
-      // RPC implementation must reject it rather than ignore source ownership.
-      ...(stagedUpload
-        ? { staged_upload: stagedUpload }
-        : { path, ...(fileDataUrl ? { data_url: fileDataUrl } : {}) })
+    const attached = await attachFileWithLocalReadFallback({
+      fileDataUrl,
+      label,
+      liveSessionId,
+      path,
+      requestGateway,
+      stagedUpload,
+      uploadBytes
     })
+    fileDataUrl = attached.fileDataUrl
+    const result = attached.result
 
     if (!result.attached || !result.ref_text) {
       throw new Error(result.message || `Could not attach ${label}`)

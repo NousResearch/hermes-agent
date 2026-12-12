@@ -1810,7 +1810,8 @@ def _plugins_update(rid, params):
         return _err(rid, 4021, result.get("error") or "update failed")
     payload = {"ok": True, "unchanged": bool(result.get("unchanged")), "name": result.get("name") or name,
                "warnings": list(result.get("warnings") or []),
-               **{k: result[k] for k in ("sha", "gateway_reloaded", "activation", "restart_required") if k in result}}
+               **{k: result[k] for k in ("sha", "gateway_reloaded", "platforms_restarted", "activation", "restart_required")
+                  if k in result}}
     if result.get("unchanged"):
         return _ok(rid, payload)
     return _ok(rid, _with_activation(payload, payload["name"]))

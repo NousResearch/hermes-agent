@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "фоновый процесс"
     last_output: "последнее: {detail}"
     starting: "запускается"
+    running: "выполняется"
     exit_code: "код выхода {code}"
     verdict_killed: "убит"
     verdict_lost: "потерян"
@@ -3957,6 +3958,13 @@ tips:
     p11: "Введите / для просмотра команд или Ctrl+P для палитры"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: использовано {used}% (осталось {remaining}%)"
+    reset: "Сброс {time}"
+    shares: "Доля использования по моделям:"
+    unavailable: "Данные об использовании временно недоступны"
+
 plan_usage:
   level_free: "Бесплатно"
   basis_line: "1× = цена {model}"

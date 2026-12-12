@@ -227,7 +227,7 @@ describe('ModelMenuPanel search', () => {
 
     // One row per configured provider (MoA excluded).
     await vi.waitFor(() => {
-      expect(content.getAllByText(/^zzz-no-such-model/)).toHaveLength(2)
+      expect(content.getAllByText(/^Use “zzz-no-such-model” as a custom model on /)).toHaveLength(2)
     })
 
     fireEvent.keyDown(input, { key: 'Enter' })

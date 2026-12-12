@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "processo em segundo plano"
     last_output: "última: {detail}"
     starting: "iniciando"
+    running: "em execução"
     exit_code: "saída {code}"
     verdict_killed: "encerrado"
     verdict_lost: "perdido"
@@ -3957,6 +3958,13 @@ tips:
     p11: "Digite / para navegar pelos comandos ou Ctrl+P para a paleta"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% usado ({remaining}% restante)"
+    reset: "Redefine {time}"
+    shares: "Proporção de uso por modelo:"
+    unavailable: "Uso temporariamente indisponível"
+
 plan_usage:
   level_free: "Grátis"
   basis_line: "1× = preço de {model}"

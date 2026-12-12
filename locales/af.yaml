@@ -2304,6 +2304,7 @@ cli:
     process_goal_label: "agtergrondproses"
     last_output: "laaste: {detail}"
     starting: "begin"
+    running: "loop"
     exit_code: "uitgang {code}"
     verdict_killed: "doodgemaak"
     verdict_lost: "verlore"
@@ -3957,6 +3958,13 @@ tips:
     p11: "Tik / om deur opdragte te blaai, of Ctrl+P vir die palet"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% gebruik ({remaining}% oor)"
+    reset: "Herstel {time}"
+    shares: "Aandeel van gebruik per model:"
+    unavailable: "Gebruik tydelik onbeskikbaar"
+
 plan_usage:
   level_free: "Gratis"
   basis_line: "1× = prys van {model}"

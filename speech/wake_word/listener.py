@@ -487,6 +487,9 @@ class WakeWordDetector:
         # True when the stream is open but every frame is (near-)silence, so status
         # surfaces can tell "armed" from "deaf".
         self.audio_silent, self._silent_frames = False, 0
+        # The engine's last exception while the stream is live ("" once a frame scores again), and
+        # every distinct one already logged: a failing engine must not look like silence.
+        self.engine_error, self._engine_errors_logged = "", set()
 
     @property
     def running(self) -> bool:
@@ -619,7 +622,11 @@ class WakeWordDetector:
 
     def _note_silence(self, frame, silent_alert_frames: int) -> None:
         """Track consecutive near-zero frames; flag/unflag ``audio_silent``. ``frame`` is None when
-        no client frame arrived (counts as silence for status, but is never logged as a dead mic)."""
+        no client frame arrived (counts as silence for status, but is never logged as a dead mic).
+        Client capture is exempt: the client sends nothing in a quiet room and judges a dead mic
+        itself (exact zeros, ended track, stalled graph), so missing or quiet feeds mean nothing."""
+        if self.external_audio:
+            return
         try:
             peak = 0 if frame is None or not len(frame) else int(abs(frame).max())
         except Exception:
@@ -669,6 +676,16 @@ class WakeWordDetector:
         logger.warning("wake word: microphone recovery exhausted; toggle wake word to retry")
         return None
 
+    def _note_engine_error(self, error: Exception) -> None:
+        """A frame the engine could not score. Logged at WARNING once per distinct error (it repeats
+        every 80 ms) and kept for ``wake.status``: at DEBUG a failing engine read as a silent room
+        while status said LISTENING."""
+        self.engine_error = f"{type(error).__name__}: {error}"
+        if self.engine_error not in self._engine_errors_logged:
+            self._engine_errors_logged.add(self.engine_error)
+            logger.warning("wake word: engine error (detection cannot fire while it repeats): %s",
+                           self.engine_error, exc_info=error)
+
     def _run(self, ready: threading.Event, startup_errors: list[BaseException]) -> None:
         frame_length = self.engine.frame_length
         try:
@@ -715,10 +732,13 @@ class WakeWordDetector:
                     frame = _resample_audio_frame(cap.np, frame, frame_length)
                 self._note_silence(frame, silent_alert_frames)
                 try:
-                    if self.engine.process(frame):
-                        self._fire()
-                except Exception as e:
-                    logger.debug("wake word: engine error: %s", e)
+                    fired = self.engine.process(frame)
+                except Exception as e:  # health: allow BLE001 -- third-party engine boundary: any failure means an unscored frame; logged with its traceback once per distinct error
+                    self._note_engine_error(e)
+                    continue
+                self.engine_error = ""
+                if fired:
+                    self._fire()
         finally:
             if cap is not None:
                 cap.close()
@@ -877,6 +897,11 @@ def audio_is_silent() -> bool:
     """True when the armed stream opens fine but delivers only silence (dead mic), so
     detection can never fire; status shows "listening but the microphone appears silent"."""
     return (det := _current_detector()) is not None and det.audio_silent
+
+
+def engine_error() -> str:
+    """The armed engine's current failure (``""``: scoring fine, or nothing armed)."""
+    return "" if (det := _current_detector()) is None else det.engine_error
 
 
 def get_input_device_status(cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:

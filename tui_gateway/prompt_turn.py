@@ -91,8 +91,9 @@ def _is_successful_goal_turn(result: Any, status: str, raw: Any) -> bool:
     return result.get("completed") is not False or is_max_iteration_handoff(result)
 
 
-def _active_goal_manager(session: dict):
-    """The session's GoalManager when a goal is active, else None."""
+def _active_goal_manager(session: dict, *, judging: bool = False):
+    """The session's GoalManager when a goal is active (``judging``: or paused waiting on the user,
+    whose blocker this turn may clear), else None."""
     from hermes_cli.goals import GoalManager
     try:
         max_turns = int((_load_cfg().get("goals") or {}).get("max_turns", 20) or 20)
@@ -100,7 +101,7 @@ def _active_goal_manager(session: dict):
         max_turns = 20
     goal_mgr = GoalManager(
         session_id=str(session.get("session_key") or ""), default_max_turns=max_turns)
-    return goal_mgr if goal_mgr.is_active() else None
+    return goal_mgr if (goal_mgr.judges_after_turn() if judging else goal_mgr.is_active()) else None
 
 
 def _plan_goal_compression_recovery(
@@ -388,7 +389,7 @@ def _goal_followup_after_turn(
     if compression_exhausted or not _is_successful_goal_turn(result, status, raw):
         return goal_followup
     try:
-        if session.get("session_key") and (goal_mgr := _active_goal_manager(session)) is not None:
+        if session.get("session_key") and (goal_mgr := _active_goal_manager(session, judging=True)) is not None:
             _active_deleg = 0
             try:
                 from hermes_cli.goals import count_active_delegations, gather_background_processes as _gather_bg
@@ -776,7 +777,10 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    agent._voice_turn_pending = bool(session.pop("voice_turn", False))  # auxiliary.voice_chat route
+    # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
+    # delegation takes only the voice reasoning (it keeps the session's model and its own note)
+    agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
+    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 

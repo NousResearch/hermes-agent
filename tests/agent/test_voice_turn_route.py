@@ -53,8 +53,8 @@ def test_voice_turn_routes_then_restores(tmp_path, monkeypatch, voice_window_ok)
         if voice_window_ok:
             assert voice_models == ["voice-model"]
             assert "stream_options" in voice.main_requests()[0]
-            # Unconfigured voice effort inherits the live session, not the disk default (medium).
-            assert voice.main_requests()[0]["reasoning_effort"] == "high"
+            # Unconfigured voice effort: the voice turn goes out with reasoning off, the main turns untouched.
+            assert voice.main_requests()[0]["reasoning_effort"] == "none"
             assert {r["reasoning_effort"] for r in main.main_requests()} == {"high"}
             assert main_models == ["fake-model", "fake-model"]
             assert spoken["model"] == "voice-model"
@@ -146,11 +146,11 @@ def test_mid_voice_turn_reports_the_sessions_own_route(tmp_path, monkeypatch, se
         agent._voice_turn_pending = True
         begin_voice_turn_route(agent, [{"role": "user", "content": "hi"}], "system")
         try:
-            expected = ({"enabled": False} if voice_effort == "none" else
-                        {"enabled": True, "effort": voice_effort or "high"})
+            sent = voice_effort or "none"  # the shipped voice effort
+            expected = {"enabled": False} if sent == "none" else {"enabled": True, "effort": sent}
             assert agent.reasoning_config == expected
             wire = build_api_kwargs(agent, [{"role": "user", "content": "hi"}], [])
-            assert wire["reasoning_effort"] == (voice_effort or "high")
+            assert wire["reasoning_effort"] == sent
             assert agent.model == ("voice-model" if separate_voice_model else "fake-model")
             info = _session_info(agent, {})
             persisted = _runtime_model_config(agent)
@@ -160,3 +160,63 @@ def test_mid_voice_turn_reports_the_sessions_own_route(tmp_path, monkeypatch, se
         finally:
             end_voice_turn_route(agent)
         assert _session_info(agent, {})["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize("concise", [True, False])
+def test_spoken_reply_note_rides_only_the_spoken_turns_user_message(tmp_path, monkeypatch, concise):
+    """A turn whose reply is heard carries the brief-spoken-reply note and the user's
+    ``voice.instructions`` on its user message; the next typed turn does not, the system prompt never
+    varies, and ``voice.concise_responses: false`` withholds only the brief-reply guidance."""
+    from agent.voice_turn_route import VOICE_TURN_NOTE
+
+    mine = "Always reply in English."
+    with FakeLLMServer([Text("one"), Text("two"), Text("three")]) as main:
+        extra = f"voice:\n  instructions: {mine!r}\n" + ("" if concise else "  concise_responses: false\n")
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=extra)
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = _agent(home, main.base_url)
+
+        first = agent.run_conversation("typed question")
+        agent._spoken_reply_pending = True
+        spoken = agent.run_conversation("spoken question", conversation_history=first["messages"])
+        agent.run_conversation("typed again", conversation_history=spoken["messages"])
+
+        def last_user(body):
+            content = next(m["content"] for m in reversed(body["messages"]) if m["role"] == "user")
+            return content if isinstance(content, str) else "".join(p.get("text", "") for p in content)
+
+        users = [last_user(body) for body in main.main_requests()]
+        assert [VOICE_TURN_NOTE in u for u in users] == [False, concise, False]
+        assert [mine in u for u in users] == [False, True, False]
+        assert len({body["messages"][0]["content"] for body in main.main_requests()}) == 1
+        # The persisted transcript keeps what the user said.
+        assert all(VOICE_TURN_NOTE not in str(m.get("content")) and mine not in str(m.get("content"))
+                   for m in spoken["messages"] if m.get("role") == "user")
+
+
+def test_live_voice_delegation_takes_only_the_voice_reasoning(tmp_path, monkeypatch):
+    """A GPT-Live/Grok/Gemini delegation (surface ``voice-live``) is waited on out loud: it runs
+    reasoning off on the SESSION's model (never the voice_chat model, no spoken-style note), and the
+    next typed turn sends the session's effort again."""
+    from agent.voice_turn_route import VOICE_TURN_NOTE
+    from gateway.session_surface import arm_surface_turn, surface_turn_scope
+
+    with FakeLLMServer([Text("one"), Text("two"), Text("three")]) as main, FakeLLMServer([]) as voice:
+        home = write_hermes_home(tmp_path / ".hermes", main.base_url, extra_config=(
+            "auxiliary:\n  voice_chat:\n    provider: custom\n"
+            f"    base_url: {voice.base_url}\n    model: voice-model\n    api_key: sk-fake-voice\n"))
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        agent = _agent(home, main.base_url)
+        agent.reasoning_config = {"enabled": True, "effort": "high"}
+        history = None
+        for surface in ({}, {"surface": "voice-live", "voice_context": "user: book it"}, {}):
+            with surface_turn_scope(surface):
+                arm_surface_turn(agent)
+            history = agent.run_conversation("question", conversation_history=history)["messages"]
+
+        requests = main.main_requests()
+        assert [r["reasoning_effort"] for r in requests] == ["high", "none", "high"]
+        assert [r["model"] for r in requests] == ["fake-model"] * 3
+        assert voice.main_requests() == []
+        assert not any(VOICE_TURN_NOTE in str(m.get("content")) for r in requests for m in r["messages"])
+        assert agent.reasoning_config == {"enabled": True, "effort": "high"}

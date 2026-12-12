@@ -456,7 +456,7 @@ def _run_task_turns(agent, frame, history, context):
     # the honest exit path without re-entering the model under an unprovable claim.
     if _holds_steer(result) or not context['goal_mode'] or turn_exit_code(result, kanban_worker=True) != 0:
         return result
-    from hermes_cli.goals import run_kanban_goal_loop, DEFAULT_MAX_TURNS
+    from hermes_cli.goals import DEFAULT_MAX_TURNS, run_kanban_goal_loop
     from hermes_cli import kanban_db as kb
     from hermes_cli.kanban_db_connect import connect_closing
     def status():

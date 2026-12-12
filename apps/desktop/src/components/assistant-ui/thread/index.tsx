@@ -18,6 +18,7 @@ import { Intro, type IntroProps } from '@/components/chat/intro'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { type ChatMessage, messageRowIds } from '@/lib/chat-messages'
 import { $webappSignedOut } from '@/store/boot'
 import { notifyError } from '@/store/notifications'
 
@@ -45,7 +46,8 @@ interface ThreadProps {
   gateway?: HermesGateway | null
   intro?: IntroProps
   loading?: ThreadLoadingState
-  onBranchInNewChat?: (messageId: string) => void
+  /** `historyRowId` is set for a bubble on a history page: see historyBranchRowId. */
+  onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onCancel?: () => Promise<void> | void
   onDismissError?: (messageId: string) => void
   onRestoreToMessage?: (messageId: string, target?: RestoreMessageTarget) => Promise<void> | void
@@ -55,6 +57,18 @@ interface ThreadProps {
   sessionId?: string | null
   sessionKey?: string | null
   scrollProfile?: string
+}
+
+// A history page (a timeline-rail jump) is a display window, not the live
+// transcript, so its bubbles are named to Branch by the last durable row they
+// show; the branch is then cut from the full transcript at the bubble showing
+// that row, never by the bubble's position on the page. Null for a page bubble
+// with no row (nothing to branch from).
+function historyBranchRowId(page: readonly ChatMessage[], messageId: string): null | number {
+  const message = page.find(candidate => candidate.id === messageId)
+  const rows = message ? messageRowIds(message) : []
+
+  return rows.length ? Math.max(...rows) : null
 }
 
 // memo'd on purpose, and load-bearing for session-switch cost. ChatView
@@ -81,7 +95,7 @@ export const Thread = memo(function Thread({
 }: ThreadProps) {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const { isHistorical } = useTranscriptWindow()
+  const { currentMessages, isHistorical } = useTranscriptWindow()
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
   // Messages mount again from the session once the tab signs back in.
   const signedOut = useStore($webappSignedOut)
@@ -89,8 +103,9 @@ export const Thread = memo(function Thread({
   // spinner on the way to its transcript. Slow loads still get the loader.
   const showSessionSpinner = useDelayedLoading(loading === 'session')
 
+  // A history page is read-only except Branch, which copies the full transcript
+  // through the clicked row. Restore stays live-only: it rewinds the live chat.
   if (isHistorical) {
-    onBranchInNewChat = undefined
     onCancel = undefined
     onDismissError = undefined
     onRestoreToMessage = undefined
@@ -137,8 +152,17 @@ export const Thread = memo(function Thread({
   // transcript — thousands of renders of a thread that was about to be
   // replaced, all of it before the resume RPC had even been sent. They
   // reach the edit composer through ThreadEditContext instead (see above).
-  const callbacksRef = useRef({ onBranchInNewChat, onCancel, onDismissError, onRestoreToMessage, onRetryFailedTurn })
-  callbacksRef.current = { onBranchInNewChat, onCancel, onDismissError, onRestoreToMessage, onRetryFailedTurn }
+  const callbacks = {
+    historyPage: isHistorical ? currentMessages : null,
+    onBranchInNewChat,
+    onCancel,
+    onDismissError,
+    onRestoreToMessage,
+    onRetryFailedTurn
+  }
+
+  const callbacksRef = useRef(callbacks)
+  callbacksRef.current = callbacks
 
   // Only changes identity when one of the three values does, so Thread
   // re-renders for unrelated reasons never re-render the composer.
@@ -155,7 +179,17 @@ export const Thread = memo(function Thread({
       AssistantMessage: () => (
         <AssistantMessage
           onBranchInNewChat={
-            hasBranchInNewChat ? messageId => callbacksRef.current.onBranchInNewChat?.(messageId) : undefined
+            hasBranchInNewChat
+              ? messageId => {
+                  const { historyPage, onBranchInNewChat: branch } = callbacksRef.current
+
+                  if (historyPage) {
+                    branch?.(messageId, historyBranchRowId(historyPage, messageId))
+                  } else {
+                    branch?.(messageId)
+                  }
+                }
+              : undefined
           }
           onDismissError={hasDismissError ? messageId => callbacksRef.current.onDismissError?.(messageId) : undefined}
         />

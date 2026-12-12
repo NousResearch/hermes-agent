@@ -27,6 +27,7 @@ from persistence.authority.runtime import (
     MutationCommand,
     MutationOutcome,
     PinnedIdentity,
+    PreparedMessagingBranch,
     PreparedMutation,
     RoomGenerations,
     SessionRuntimeState,
@@ -58,10 +59,12 @@ def _mutation_call(command: MutationCommand) -> dict[str, Any]:
     return {"operation": getattr(command, "operation", None), "payload": payload() if callable(payload) else None}
 
 
-def _legacy_prepared(prepared: PreparedMutation | None) -> dict[str, Any] | None:
+def _legacy_prepared(prepared: PreparedMutation | PreparedMessagingBranch | None) -> dict[str, Any] | None:
     """The prepared commit as the mutation body takes it: the snapshot under ``snapshot`` beside the prepared values."""
     if prepared is None:
         return None
+    if isinstance(prepared, PreparedMessagingBranch):
+        return {"messaging_branch": prepared}
     snapshot = prepared.snapshot
     return {"snapshot": {"receipt": snapshot.receipt, "target": snapshot.target, "target_revision": snapshot.target_revision},
             **prepared.values}
@@ -100,7 +103,7 @@ class SQLiteSessionRuntimeRepository:
 
     def mutate(self, epoch: int, *, principal_id: str, session_id: str, request_id: str, expected_revision: int,
                command: MutationCommand, expected_generation: int | None = None, live_guard: GateRefusal | None = None,
-               history: HistoryWrite | None = None, prepared: PreparedMutation | None = None,
+               history: HistoryWrite | None = None, prepared: PreparedMutation | PreparedMessagingBranch | None = None,
                media_root: str | None = None, owner: OwnerRule | None) -> MutationOutcome:
         holder = self._store.holder()
         with refused(holder, session_id):

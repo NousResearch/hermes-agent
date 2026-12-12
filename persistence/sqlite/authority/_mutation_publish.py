@@ -103,7 +103,11 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     row = conn.execute('SELECT value FROM state_meta WHERE key=?',
                        (POLICY_PREFIX + session_id,)).fetchone()
     if row is None:
-        raise AuthorityRefusal('runtime_coordination_required')
+        if prepared is None or (messaging := prepared.get('messaging_branch')) is None:
+            raise AuthorityRefusal('runtime_coordination_required')
+        return _branch_messaging_chat(holder, conn, session_id, payload, messaging)
+    if prepared is not None and 'messaging_branch' in prepared:
+        raise AuthorityRefusal('revision_conflict')
     saved = json.loads(row[0])
     target = validate_local_lineage(conn, saved)
     require_idle(holder, conn, list({session_id, target}))
@@ -125,24 +129,7 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
         cwd=policy['cwd'], profile_name=parent['profile_name'])
     conn.execute('UPDATE sessions SET session_key=?,chat_id=?,origin_json=?,system_prompt_hash=? WHERE id=?',
                  (route, child, _json(source.to_dict()), parent['system_prompt_hash'], child))
-    from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
-    ids, tools = _tail_rows_after_watermark(holder, conn,
-        'SELECT id,tool_calls FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id',
-        [target, _branch_boundary(conn, target, payload.get('through_message_id'))])
-    _clone_message_rows(holder, conn, ids, session_id=child)
-    max_copied = conn.execute('SELECT MAX(id) FROM messages WHERE session_id=?', (child,)).fetchone()
-    fork_after_row_id = int(max_copied[0]) if (max_copied and max_copied[0] is not None) else 0
-    conn.execute('UPDATE sessions SET message_count=?,tool_call_count=?,model_config=? WHERE id=?',
-                 (len(ids), tools, _json({'_branched_from': target, '_fork_after_row_id': fork_after_row_id}), child))
-    from ..conversation._store.titles import _set_session_title_in_transaction
-    if payload.get('title'):
-        _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)
-    else:
-        from .._schema import next_title_in_lineage
-        # Untitled branch: the next name in the parent's lineage ("my session" → "my session #2"),
-        # same rule as the legacy TUI /branch, so the child is its own titled sidebar row.
-        _set_session_title_in_transaction(holder, conn, child, next_title_in_lineage(conn, parent['title'] or 'branch'),
-                                          source=TITLE_SOURCE_DERIVED)
+    copied = _copy_branch_prefix(holder, conn, target, child, parent['title'], payload)
     receipt = dict(profile_id=saved['profile_id'], principal_id=saved['principal_id'],
                    request_id=request_id, session_id=child, route=route, entry=entry.to_dict(), policy=policy)
     # The copied policy holds the parent's picks; the child's refresh must keep them as picks, not defaults.
@@ -152,7 +139,43 @@ def branch_in_transaction(holder, conn, session_id, payload, prepared=None):
     conn.execute("INSERT INTO gateway_routing(scope,session_key,entry_json,updated_at) VALUES('',?,?,?)",
                  (route, _json(entry.to_dict()), now.timestamp()))
     conn.execute('INSERT INTO state_meta(key,value) VALUES(?,?)', (POLICY_PREFIX + child, _json(receipt)))
-    return {session_id}, {'branched_session_id': child, 'copied_messages': len(ids)}
+    return {session_id}, {'branched_session_id': child, 'copied_messages': copied}
+
+
+def _branch_messaging_chat(holder, conn, session_id, payload, staged):
+    """Publish a local fork without writing a policy or rebinding the messaging lane."""
+    from ..conversation._store.compression import _compression_tip_on
+    from ._local import insert_local_binding
+    target = _compression_tip_on(holder, conn, session_id)
+    parent = conn.execute('SELECT session_key, title FROM sessions WHERE id=?', (target,)).fetchone()
+    if target != staged.target or parent is None or parent['session_key'] != staged.parent_route:
+        raise AuthorityRefusal('revision_conflict')
+    require_idle(holder, conn, list({session_id, target}))
+    receipt = dict(staged.child_receipt)
+    child = receipt['session_id']
+    insert_local_binding(holder, conn, receipt, created_source='desktop')
+    copied = _copy_branch_prefix(holder, conn, target, child, parent['title'], payload)
+    return {session_id}, {'branched_session_id': child, 'copied_messages': copied}
+
+
+def _copy_branch_prefix(holder, conn, target, child, title, payload):
+    from ..conversation._store.messages import _clone_message_rows, _tail_rows_after_watermark
+    from ..conversation._store.titles import _set_session_title_in_transaction
+    ids, tools = _tail_rows_after_watermark(holder, conn,
+        'SELECT id,tool_calls FROM messages WHERE session_id=? AND active=1 AND id<=? ORDER BY id',
+        [target, _branch_boundary(conn, target, payload.get('through_message_id'))])
+    _clone_message_rows(holder, conn, ids, session_id=child)
+    max_copied = conn.execute('SELECT COALESCE(MAX(id), 0) FROM messages WHERE session_id=?', (child,)).fetchone()[0]
+    conn.execute('UPDATE sessions SET parent_session_id=?,message_count=?,tool_call_count=?,model_config=? WHERE id=?',
+                 (target, len(ids), tools, _json({'_branched_from': target, '_fork_after_row_id': max_copied}), child))
+    if payload.get('title'):
+        _set_session_title_in_transaction(holder, conn, child, payload['title'], source=TITLE_SOURCE_USER)
+    else:
+        from .._schema import next_title_in_lineage
+        # An untitled branch is listed under the next name in the parent's lineage.
+        _set_session_title_in_transaction(holder, conn, child, next_title_in_lineage(conn, title or 'branch'),
+                                          source=TITLE_SOURCE_DERIVED)
+    return len(ids)
 
 
 def reset_in_transaction(holder, conn, session_id, payload):

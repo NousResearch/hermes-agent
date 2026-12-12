@@ -146,6 +146,9 @@ class CLITuiRuntimeMixin:
             if not is_seeded_query:
                 if self.handle_bang_shell(user_input):
                     return
+                # `\!foo` opted out of shell mode: drop the escape so the model sees `!foo`.
+                from hermes_cli.bang_shell import unescape_bang
+                user_input = unescape_bang(user_input)
                 if _looks_like_slash_command(user_input):
                     user_input = self._tui_run_slash_input(user_input)
                     if user_input is None:

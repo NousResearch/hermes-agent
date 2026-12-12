@@ -108,9 +108,10 @@ class CLILoopsMixin:
         from hermes_cli.banner import build_welcome_banner
         if self._confirm_destructive_slash(
             "clear",
-            "This clears the screen and starts a new session.\n"
-            "The current conversation history will be discarded.",
+            "This clears the screen and switches to a new, empty session.\n"
+            "The current session is kept; reopen it with /resume <title or id>.",
             cmd_original=cmd_original,
+            title=t("cli.modal.new_session_title", command="clear"),
         ) is None:
             return True  # confirmation cancelled — command handled, keep REPL alive
         self.new_session(silent=True)
@@ -208,9 +209,10 @@ class CLILoopsMixin:
         title = _new_args.strip() or None
         if self._confirm_destructive_slash(
             "new",
-            "This starts a fresh session.\n"
-            "The current conversation history will be discarded.",
+            "This window switches to a new, empty session.\n"
+            "The current session is kept; reopen it with /resume <title or id>.",
             cmd_original=cmd_original,
+            title=t("cli.modal.new_session_title", command="new"),
         ) is None:
             return True  # confirmation cancelled — command handled, keep REPL alive
         self.new_session(title=title)

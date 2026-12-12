@@ -962,6 +962,15 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
     restore_user_proxy_env()  # a gateway an update restarted keeps the user's proxy env, not the update's
     _start_gateway_resolve_terminal_cwd()
 
+    # Plugin discovery off the serving path: the gateway skips the CLI's background discovery
+    # (hermes_cli/main.py's chat-runs-at-gateway fast path), so without this the first on-loop
+    # consumer (slash command resolution, context engine, system prompt sections) pays the whole
+    # scan — directory walks plus plugin imports, seconds under memory pressure — on the event
+    # loop. Kicked as a daemon thread here, every later idempotent discovery (config load, authz,
+    # boot passes, late on-loop consumers) joins this scan instead of paying it inline.
+    from hermes_cli.plugins import start_background_plugin_discovery
+    start_background_plugin_discovery()
+
     from hermes_cli.resource_limits import apply_nofile_soft_limit
     apply_nofile_soft_limit()
 

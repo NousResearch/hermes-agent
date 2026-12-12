@@ -237,8 +237,8 @@ async def _run_runner_command(runner, live, name, arg, kind, shell):
     # Plugin-only: the runner's quick commands are the launch profile's under multiplex, and this
     # session's own were already resolved above in its profile (``_resolve_alias``/``_runner_command``),
     # so is the registered name (``shell``) the handler is looked up by.
-    from hermes_cli.plugins import get_plugin_command_handler
-    handler = get_plugin_command_handler(shell)
+    from hermes_cli.plugins import get_plugin_command_handler_async
+    handler = await get_plugin_command_handler_async(shell)
     if handler is None:
         raise AuthorityRefusal('unsupported_command')
     event = MessageEvent(text='/' + name + (' ' + arg if arg else ''), source=live.source)

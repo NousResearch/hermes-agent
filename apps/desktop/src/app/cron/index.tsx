@@ -1261,24 +1261,29 @@ function deliverTargetLabel(target: CronDeliveryTarget, c: Translations['cron'])
 // blueprint form. The scheduler accepts comma-separated targets, so users can
 // keep results local while also sending them to connected platforms. Preserve
 // selected targets missing from discovery so editing never drops a saved route.
+// The Inbox files a run's own session, which a script-only job never writes, so
+// it is offered to agent jobs only (the backend refuses the pair).
 export function DeliverCheckboxes({
   c,
   id,
   onChange,
+  scriptOnly = false,
   targets,
   value
 }: {
   c: Translations['cron']
   id: string
   onChange: (next: string) => void
+  scriptOnly?: boolean
   targets: CronDeliveryTarget[]
   value: string
 }) {
   const selected = parseCronDeliveryTargets(value)
-  const knownIds = new Set(targets.map(target => target.id))
+  const offered = targets.filter(target => !(scriptOnly && target.id === 'inbox' && !selected.includes('inbox')))
+  const knownIds = new Set(offered.map(target => target.id))
 
   const options = [
-    ...targets,
+    ...offered,
     ...selected
       .filter(target => !knownIds.has(target))
       .map(target => ({ home_env_var: null, home_target_set: true, id: target, name: target }))
@@ -1630,6 +1635,7 @@ function CronEditorDialog({
                   c={c}
                   id="cron-deliver"
                   onChange={setDeliver}
+                  scriptOnly={scriptOnlyJob}
                   targets={deliveryTargets.data ?? []}
                   value={deliver}
                 />

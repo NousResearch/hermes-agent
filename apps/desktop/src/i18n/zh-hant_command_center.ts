@@ -547,6 +547,7 @@ export const zhHantCommandCenter = {
     },
     deliveryLabels: {
       local: '此桌面',
+      inbox: '收件匣',
       telegram: 'Telegram',
       discord: 'Discord',
       slack: 'Slack',

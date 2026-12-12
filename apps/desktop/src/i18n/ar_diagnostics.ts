@@ -76,6 +76,7 @@ export const arDiagnostics = {
     voice: {
       configureSpeechToText: 'اضبط تحويل الكلام إلى نص لاستخدام وضع الصوت.',
       couldNotStartSession: 'تعذر بدء جلسة الصوت',
+      autoFallback: (engine, vendor, next) => `لم يبدأ ${engine} بحسابك في ${vendor}، لذا يستخدم الوضع التلقائي ${next} لهذه المكالمة.`,
       microphoneAccessDenied: 'تم رفض الوصول إلى الميكروفون.',
       microphoneConstraintsUnsupported: 'قيود الميكروفون غير مدعومة على هذا الجهاز.',
       microphoneFailed: 'فشل الميكروفون',

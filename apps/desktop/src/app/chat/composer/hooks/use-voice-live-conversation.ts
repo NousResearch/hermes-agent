@@ -61,6 +61,9 @@ interface VoiceLiveConversationOptions {
   /** Redirect the Hermes turn already running (`session.redirect`); false when refused. */
   onSteer?: (text: string) => Promise<boolean> | boolean
   onFatalError?: () => void
+  /** The session for `mode` would not start (not a microphone error). Return true when the caller
+   *  moved the conversation to another engine: the hook then reports nothing itself. */
+  onStartFailed?: (error: unknown, mode: LiveEngineMode) => boolean
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
@@ -176,6 +179,7 @@ export function useVoiceLiveConversation({
   mode = 'gpt-live',
   onFatalError,
   onInterrupt,
+  onStartFailed,
   onSteer,
   onStopWord,
   onSubmit,
@@ -339,6 +343,7 @@ export function useVoiceLiveConversation({
     beforeMicOpen,
     onFatalError,
     onInterrupt,
+    onStartFailed,
     onSteer,
     onStopWord,
     onSubmit,
@@ -354,6 +359,7 @@ export function useVoiceLiveConversation({
     beforeMicOpen,
     onFatalError,
     onInterrupt,
+    onStartFailed,
     onSteer,
     onStopWord,
     onSubmit,
@@ -680,7 +686,8 @@ export function useVoiceLiveConversation({
       }
     }
 
-    const session = LIVE_ENGINES[modeRef.current].create(handlers, ownerRef.current)
+    const sessionMode = modeRef.current
+    const session = LIVE_ENGINES[sessionMode].create(handlers, ownerRef.current)
 
     sessionRef.current = session
     startingRef.current = false
@@ -705,6 +712,12 @@ export function useVoiceLiveConversation({
       session.close()
 
       if (startEpochRef.current !== epoch) {
+        return
+      }
+
+      if (!(error instanceof DOMException) && latest.current.onStartFailed?.(error, sessionMode)) {
+        setStatus('idle')
+
         return
       }
 
@@ -897,6 +910,23 @@ export function useVoiceLiveConversation({
   const stopTurn = useCallback(() => {
     sessionRef.current?.instruct('The user has finished speaking. Respond now to what they said.')
   }, [])
+
+  // Auto's fallback swaps the engine while the conversation stays on: a new mode with no session
+  // up starts that engine. Declared before the enable effect, so the first start is that effect's.
+  const effectModeRef = useRef(mode)
+
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- last-seen engine, not an atom mirror
+  useEffect(() => {
+    if (mode === effectModeRef.current) {
+      return
+    }
+
+    effectModeRef.current = mode
+
+    if (enabled && wasEnabledRef.current && !sessionRef.current && !startingRef.current) {
+      void start()
+    }
+  }, [enabled, mode, start])
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {

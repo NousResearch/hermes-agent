@@ -44,7 +44,7 @@ const ENGINE_COPY: Record<LiveEngineMode, (c: ComposerCopy) => { label: string; 
   })
 }
 
-function engineShortName(c: ComposerCopy, mode: Exclude<VoiceChatMode, 'auto'>): string {
+export function engineShortName(c: ComposerCopy, mode: Exclude<VoiceChatMode, 'auto'>): string {
   return isLiveEngineMode(mode) ? ENGINE_COPY[mode](c).short : c.voiceEngineChainedShort
 }
 

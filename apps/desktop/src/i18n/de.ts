@@ -512,6 +512,7 @@ export const deOverrides = {
     voice: {
       configureSpeechToText: 'Richten Sie Speech-to-Text ein, um den Sprachmodus zu verwenden.',
       couldNotStartSession: 'Sprachsession konnte nicht gestartet werden',
+      autoFallback: (engine, vendor, next) => `${engine} ist mit deinem ${vendor}-Konto nicht gestartet, daher nutzt Auto für diesen Anruf ${next}.`,
       microphoneAccessDenied: 'Mikrofonzugriff verweigert.',
       microphoneConstraintsUnsupported: 'Mikrofon-Einschränkungen werden von diesem Gerät nicht unterstützt.',
       microphoneFailed: 'Mikrofon fehlgeschlagen',

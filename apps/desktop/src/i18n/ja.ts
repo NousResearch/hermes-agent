@@ -212,6 +212,7 @@ export const jaOverrides = {
     voice: {
       configureSpeechToText: '音声モードを使用するには音声認識を設定してください。',
       couldNotStartSession: '音声セッションを開始できませんでした',
+      autoFallback: (engine, vendor, next) => `${engine} はお使いの ${vendor} アカウントで開始できなかったため、この通話では自動で${next}を使います。`,
       microphoneAccessDenied: 'マイクへのアクセスが拒否されました。',
       microphoneConstraintsUnsupported: 'このデバイスはマイクの制約をサポートしていません。',
       microphoneFailed: 'マイクが失敗しました',

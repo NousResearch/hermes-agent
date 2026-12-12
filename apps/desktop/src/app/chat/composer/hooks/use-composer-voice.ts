@@ -13,16 +13,19 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { isLiveEngineMode, type LiveEngineMode } from '@/lib/voice-live'
+import { isLiveEngineMode, LIVE_ENGINE_VENDOR, type LiveEngineMode } from '@/lib/voice-live'
 import { isVoiceAsideNote, voiceAsideNote, type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
 import { notify, notifyError } from '@/store/notifications'
+import { requestRoute } from '@/store/recovery-requests'
 import { $todosBySession } from '@/store/todos'
 import {
   $voiceLiveStatus,
+  autoFallbackMode,
+  configuredVoiceChatMode,
   engineStatusFor,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode
@@ -37,6 +40,7 @@ import type { ComposerTarget } from '../focus'
 import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
+import { engineKeyRoute, engineShortName } from '../voice-engine-rows'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -127,6 +131,8 @@ export function useComposerVoice({
   // applies to the next conversation, never mid-call).
   const [activeLiveMode, setActiveLiveMode] = useState<null | LiveEngineMode>(null)
   const liveEngineActive = activeLiveMode !== null
+  // Engines Auto tried this conversation that would not start (reset at each start).
+  const autoRefusedRef = useRef<LiveEngineMode[]>([])
   // Barge-in can retain a submit callback from a render where the interrupted
   // turn was still busy. Read the current gate when its transcript arrives so
   // that stale closure does not silently drop the next voice turn.
@@ -310,6 +316,35 @@ export function useComposerVoice({
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
   })
 
+  /** Auto promised the best voice that works, not the first one with a credential: when that
+   *  engine's session is refused (rejected key, vendor 4xx/5xx), move this call to the next engine
+   *  with a credential, else chained, and say once which one and why. A chosen engine keeps
+   *  failing loudly instead (the hook's own error toast). */
+  const fallBackFromRefusedEngine = (error: unknown, refused: LiveEngineMode): boolean => {
+    const status = $voiceLiveStatus.get()
+
+    if (configuredVoiceChatMode(status) !== 'auto') {
+      return false
+    }
+
+    autoRefusedRef.current = [...autoRefusedRef.current, refused]
+    const next = autoFallbackMode(status, autoRefusedRef.current)
+    notify({
+      action: { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      detail: error instanceof Error ? error.message : undefined,
+      id: 'voice-auto-fallback',
+      kind: 'warning',
+      message: t.notifications.voice.autoFallback(
+        engineShortName(t.composer, refused),
+        LIVE_ENGINE_VENDOR[refused],
+        engineShortName(t.composer, next)
+      )
+    })
+    setActiveLiveMode(isLiveEngineMode(next) ? next : null)
+
+    return true
+  }
+
   const liveConversation = useVoiceLiveConversation({
     turnProgress,
     voicePrompts,
@@ -320,6 +355,7 @@ export function useComposerVoice({
     mode: activeLiveMode ?? 'gpt-live',
     onFatalError: () => setVoiceConversationActive(false),
     onInterrupt,
+    onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
     onSteer: onSteer ? text => onSteer(text, 'interrupt') : undefined,
     beginSpokenLine,
@@ -353,6 +389,7 @@ export function useComposerVoice({
       }
     }
 
+    autoRefusedRef.current = []
     setActiveLiveMode(liveMode)
     setVoiceConversationActive(true)
     recordFeatureUse('voice_conversation')

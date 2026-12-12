@@ -3,9 +3,10 @@ import { mergeUsage, usageFromTick } from '@hermes/shared'
 import { finalizeInterruptedMessages } from '@/lib/chat-messages'
 import { normalizePersonalityValue } from '@/lib/chat-runtime'
 import { modelOptionsQueryKey } from '@/lib/model-options'
-import { reconcileApprovalModeForProfile } from '@/store/approval-mode'
+import { reconcileApprovalModeForOwner } from '@/store/approval-mode'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting } from '@/store/compaction'
+import { refreshBackgroundProcesses } from '@/store/composer-status'
 import { requestDesktopOnboardingForCredentialWarning } from '@/store/onboarding'
 import { pendingSnapshotFence, reconcilePendingSubmissions } from '@/store/pending-submissions'
 import { followActiveSessionCwd } from '@/store/projects'
@@ -41,6 +42,7 @@ import {
   noteHeldConfirmedPolicy,
   shouldHoldBackSessionInfoModel
 } from '../../model-pick-ledger'
+import { sessionInfoApprovalOwner } from '../../use-session-actions/runtime-owner'
 import {
   applySessionInfoStatePatch,
   hasSessionInfoStatePatch,
@@ -161,7 +163,8 @@ function reconcileSessionInfoPendingSubmissions(ctx: GatewayEventContext): void 
     reconcilePendingSubmissions(
       storedId,
       (payload as Record<string, unknown>)?.pending_submissions,
-      pendingSnapshotFence(event.replay_epoch, event.seq)
+      pendingSnapshotFence(event.replay_epoch, event.seq),
+      (payload as Record<string, unknown>)?.queue_held
     )
   }
 }
@@ -458,6 +461,26 @@ export function handleSessionUpdatedEvent(ctx: GatewayEventContext): boolean {
   return true
 }
 
+// Config belongs to one agent (connection, profile), and session.info also
+// arrives for background sessions. Only an active-session event from the
+// currently active gateway may reconcile, under the agent it names. Requiring
+// the renderer's source tag prevents an event queued before a profile swap
+// from being attributed to the newly active agent.
+function reconcileSessionInfoApprovalMode({
+  event,
+  fromActiveSource,
+  isActiveEvent,
+  payload,
+  sessionId
+}: GatewayEventContext): void {
+  if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
+    reconcileApprovalModeForOwner(
+      sessionInfoApprovalOwner(sessionId, event.connectionId, event.profile),
+      payload.approval_mode
+    )
+  }
+}
+
 /** session.info / session.usage / session.title. */
 export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, explicitSid, isActiveEvent, occurredAt, fromActiveSource } = ctx
@@ -492,14 +515,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
     const { hasStatePatch, holdModel, invalidateModelOptions, staleRevision, statePatch } =
       resolveSessionInfoModelPatch(ctx, knownState)
 
-    // Config is profile-scoped, but session.info also arrives for background
-    // sessions. Only an active-session event from the currently active
-    // gateway may reconcile the foreground cache. Requiring the renderer's
-    // source tag prevents an event queued before a profile swap from being
-    // attributed to the newly active profile.
-    if (isActiveEvent && typeof payload?.approval_mode === 'string' && event.profile && fromActiveSource()) {
-      reconcileApprovalModeForProfile(event.profile, payload.approval_mode)
-    }
+    reconcileSessionInfoApprovalMode(ctx)
 
     if (apply) {
       // Do not call setCurrentModel / setCurrentProvider here. Composer
@@ -772,6 +788,7 @@ export function handleSessionInfoEvent(ctx: GatewayEventContext): boolean {
         // heartbeat — so it costs one coalesced refresh per ended turn,
         // not one per tick.
         scheduleSessionsRefresh()
+        void refreshBackgroundProcesses(sessionId)
 
         // The transcript catch-up IS scoped, and skipped when a streamed
         // bubble survived the settle (its late complete owns it, see above).

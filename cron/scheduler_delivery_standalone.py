@@ -55,7 +55,7 @@ def _standalone_send(
 
     def _failed(e) -> tuple[None, str]:
         msg = f"delivery to {t.where} failed: {e}"
-        logger.error("Job '%s': %s", job["id"], msg, exc_info=True)
+        logger.error("Job '%s': %s", job["id"], msg, exc_info=e)
         # An exception escaping the sender says nothing about what already went out, unless it
         # proves the request never left.
         from gateway.platforms._shared import request_never_left

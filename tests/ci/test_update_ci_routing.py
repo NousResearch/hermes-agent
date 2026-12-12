@@ -635,13 +635,19 @@ def test_sibling_pr_allowance_admits_only_named_pending_consumers(monkeypatch, t
 
 # -- ownership: the update entry points' real imports ---------------------------------------
 
-_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", ".worktrees", "tests", "website", "__pycache__"}
+_SKIP_DIRS = {".git", ".venv", "venv", "node_modules", ".worktrees", "tests", "__pycache__"}
+# The docs app is a static site generator tree (scripts + content), not product Python.
+_SKIP_PATHS = ("apps/docs",)
 
 
 def _product_python() -> list[Path]:
     """Product modules where they live; a file left at a path ``MOVES`` maps elsewhere only forwards."""
     out = []
     for dirpath, dirnames, filenames in os.walk(_REPO):
+        rel = os.path.relpath(dirpath, _REPO)
+        if rel != "." and any(rel == p or rel.startswith(p + "/") for p in _SKIP_PATHS):
+            dirnames[:] = []
+            continue
         dirnames[:] = [d for d in dirnames if d not in _SKIP_DIRS and not d.startswith(".")]
         out += [Path(dirpath) / f for f in filenames if f.endswith(".py")]
     return [p for p in out if current_path(rel := p.relative_to(_REPO).as_posix()) == rel]
@@ -873,3 +879,34 @@ def test_run_tests_forwards_the_strict_switch():
     text = (_REPO / "scripts/run_tests.sh").read_text(encoding="utf-8-sig")
     allow = re.search(r"for _test_var in (.*?); do", text, re.DOTALL)
     assert allow and "HERMES_E2E_STRICT_ACCEPTANCE" in allow.group(1).split()
+
+
+def test_windows_arm64_is_path_gated_on_prs_and_fails_open_on_push_and_release():
+    pr_plain = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_plain, "tests-os", "os-tests") is not None
+    assert _reached(pr_plain, "tests-os", "os-tests-win-arm64") is None
+
+    pr_arm64 = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify(["pm/packages.py"]), "pull_request"),
+        event_name="pull_request",
+    )
+    assert _reached(pr_arm64, "tests-os", "os-tests-win-arm64") is not None
+
+    push_main = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={},
+        detect=_detect_outputs(cc.classify([]), "push"),
+        event_name="push",
+    )
+    assert _reached(push_main, "tests-os", "os-tests-win-arm64") is not None
+
+    release_run = _run_workflow(
+        ".github/workflows/ci.yaml", inputs={"release": True},
+        detect=_detect_outputs(cc.classify(["agent/x.py"]), "workflow_dispatch", {"release": True}),
+        event_name="workflow_dispatch",
+    )
+    assert _reached(release_run, "tests-os", "os-tests-win-arm64") is not None

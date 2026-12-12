@@ -6,11 +6,11 @@ collaborators are resolved on the origin module at call time via :func:`_rp` so 
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any, Dict, Optional
 
 from agent.azure_identity_adapter import is_token_provider
+from agent.custom_entry_pool import bare_custom_withheld
 from agent.secret_scope import get_secret_str
 from hermes_constants import OPENROUTER_BASE_URL
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -158,7 +158,8 @@ def _resolve_openrouter_runtime(
     )
     # A ``providers:`` entry that owns the resolved URL and declares a credential supplies it: on a bare
     # ``custom`` route, and on an OpenRouter mirror off openrouter.ai (the built-in key is another account's).
-    from hermes_cli.runtime_provider_custom import _model_cfg_key_env_for, _owning_entry_credential
+    from hermes_cli.runtime_provider_custom import (_model_cfg_key_env_for, _owning_entry_credential,
+                                                    _warn_model_key_withheld)
     owned_route = requested_norm == "custom" or (is_openrouter_context and not is_openrouter_url)
     declared, entry_key = _owning_entry_credential(rp, base_url) if owned_route else (False, "")
     if is_openrouter_context:
@@ -178,13 +179,22 @@ def _resolve_openrouter_runtime(
             openai_key_ok = bool(openai_origin[1]) and openai_origin == base_url_origin(base_url)
         else:
             openai_key_ok = not is_openrouter_url or rp.looks_like_openrouter_key(openai_key)
-        candidates = [explicit_api_key]
+        # A bare ``custom`` block on a trusted openrouter.ai ``model.base_url`` whose same-URL entries are
+        # other accounts gets no pool from them: it sends the key declared beside it (an unexpanded
+        # ``${VAR}`` is none). Otherwise the env keys keep their documented precedence.
+        own_block = requested_norm == "custom" and use_config_base_url and base_url == cfg_base_url.strip().rstrip("/") \
+            and bare_custom_withheld(base_url, rp._FROZEN_RUNTIME_CONFIG.get())
+        candidates = [explicit_api_key, *((cfg_api_key if "${" not in cfg_api_key else "",
+                                          _model_cfg_key_env_for(model_cfg, base_url)) if own_block else ())]
         if not declared:  # an owning entry's declared credential replaces the implicit env keys
             candidates += [get_env_value_prefer_dotenv("OPENROUTER_API_KEY"), openai_key if openai_key_ok else ""]
     else:
         # ``model.api_key`` and ``model.key_env`` back a trusted config base_url only; the key_env
-        # rung is what a bare ``provider: custom`` block relies on (#67453).
-        candidates = [explicit_api_key, (cfg_api_key if use_config_base_url else ""),
+        # rung is what a bare ``provider: custom`` block relies on (#67453). CUSTOM_BASE_URL
+        # outranks that URL in ``base_url``, so the inline key also checks the URL it is sent to,
+        # as _model_cfg_key_env_for does (#154435).
+        cfg_key_url = cfg_base_url.strip().rstrip("/")
+        candidates = [explicit_api_key, (cfg_api_key if use_config_base_url and base_url == cfg_key_url else ""),
                       (_model_cfg_key_env_for(model_cfg, base_url) if use_config_base_url else ""),
                       *([] if declared else rp._host_gated_env_key_candidates(base_url, ollama=True))]
     api_key = next((str(c or "").strip() for c in candidates if rp.has_usable_secret(c)), "") or entry_key
@@ -192,6 +202,7 @@ def _resolve_openrouter_runtime(
     cfg_api_mode = rp._parse_api_mode(model_cfg.get("api_mode"))
     # Explicit "custom" stays "custom" rather than relabeling to "openrouter".
     if requested_norm != "custom":
+        _warn_model_key_withheld(model_cfg, base_url, api_key, use_config_base_url, is_openrouter_context)
         return rp._runtime("openrouter", cfg_api_mode or rp._detect_api_mode_for_url(base_url) or "chat_completions", base_url,
                            api_key, source=source)
     # An explicit launch key is the operator's credential for this route and wins over the pool (R2-M1).
@@ -199,6 +210,7 @@ def _resolve_openrouter_runtime(
         pool_result = rp._try_resolve_from_custom_pool(base_url, "custom", cfg_api_mode, provider_name=None)
         if pool_result:
             return pool_result
+    _warn_model_key_withheld(model_cfg, base_url, api_key, use_config_base_url, is_openrouter_context)
     # Local no-auth servers get a placeholder key — the OpenAI SDK requires a non-empty string.
     if not api_key and not is_openrouter_url:
         api_key = "no-key-required"
@@ -237,7 +249,9 @@ def _resolve_bedrock_runtime(requested_provider: str, model_cfg: dict[str, Any],
     auth_source = resolve_aws_auth_env_var() or "aws-sdk-default-chain"
     guardrail_config = bedrock_guardrail_config({"bedrock": bedrock_cfg})
     current_model = str(target_model or model_cfg.get("default") or "").strip()
-    has_bearer_token = bool(os.environ.get("AWS_BEARER_TOKEN_BEDROCK", "").strip())
+    # Scoped read, not os.environ: under multiplexing the process env holds the LAUNCH profile's
+    # bearer, which must not steer a served profile's model routing (#132685).
+    has_bearer_token = bool(resolve_bedrock_bearer_token())
     runtime = rp._runtime("bedrock", "bedrock_converse", f"https://bedrock-runtime.{region}.amazonaws.com", "aws-sdk",
                           source=auth_source, region=region, requested_provider=requested_provider)
     if bedrock_openai_uses_mantle(current_model):
@@ -277,7 +291,10 @@ def _is_external_process_provider(provider: str) -> bool:
 
 def _resolve_external_process_runtime(provider: str, requested_provider: str) -> dict[str, Any]:
     rp = _rp()
-    creds = rp.resolve_external_process_provider_credentials(provider)
+    # The pool's selection picks the login (credential_pool_strategies apply) and it rides as api_key; the pool, on that
+    # row, rides along so a usage-limit error benches it and rotates to the next login.
+    creds = rp.resolve_external_process_provider_credentials(provider, login="select")
+    pooled = {"credential_pool": creds["credential_pool"]} if creds["credential_pool"] is not None else {}
     return rp._runtime(provider, "chat_completions", creds.get("base_url", "").rstrip("/"), creds.get("api_key", ""),
                        command=creds.get("command", ""), args=list(creds.get("args") or []),
-                       source=creds.get("source", "process"), requested_provider=requested_provider)
+                       source=creds.get("source", "process"), requested_provider=requested_provider, **pooled)

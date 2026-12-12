@@ -280,7 +280,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
     """
 
     def _run_as(self, session_key, code, task_id, **kwargs):
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.context import reset_current_session_key, set_current_session_key
 
         token = set_current_session_key(session_key)
         try:
@@ -399,7 +399,7 @@ class TestKernelOwnershipAndLifecycle(unittest.TestCase):
         self.assertIn("2", still["output"])
 
     def test_session_clear_disposes_the_owners_kernels(self):
-        from tools.approval import clear_session
+        from approval.gate import clear_session
 
         with _kernel_config():
             self._run_as("conv-a", "x = 41", task_id="turn-1")
@@ -499,7 +499,7 @@ class TestInScriptToolErrors(unittest.TestCase):
                 return json.dumps({"error": "Refusing to overwrite a.py: never read"})
             return json.dumps({"ok": True})
 
-        with _kernel_config(), patch("model_tools.handle_function_call", new=_handle):
+        with _kernel_config(), patch("tools.calls.handle_function_call", new=_handle):
             failed = _run("import hermes_tools\nhermes_tools.write_file('a.py', 'x')\nprint('done')\n")
             clean = _run("import hermes_tools\nhermes_tools.web_search(query='q')\n")
         self.assertEqual(failed["status"], "success", failed)
@@ -512,9 +512,9 @@ class TestPerCellRpcAuthority(unittest.TestCase):
 
     def _recorder(self, seen):
         def _handle(tool_name, tool_args, task_id=None):
-            from tools.thread_context import _callback_api
+            from tools.context import prompt_callback_accessors
 
-            (get_approval, _set_a), *_rest = _callback_api()
+            (get_approval, _set_a), *_rest = prompt_callback_accessors()
             seen.append(
                 {
                     "tool": tool_name,
@@ -532,7 +532,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
         seen = []
         cell = "import hermes_tools\nhermes_tools.web_search(query='q')\n"
         with _kernel_config(), patch(
-            "model_tools.handle_function_call", new=self._recorder(seen)
+            "tools.calls.handle_function_call", new=self._recorder(seen)
         ):
             def cb_one():
                 return "one"
@@ -564,7 +564,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
 
         seen = []
         with _kernel_config(), patch(
-            "model_tools.handle_function_call", new=self._recorder(seen)
+            "tools.calls.handle_function_call", new=self._recorder(seen)
         ):
             def cb_one():
                 return "one"
@@ -594,7 +594,7 @@ class TestPerCellRpcAuthority(unittest.TestCase):
             return json.dumps({"ok": True})
 
         authority = CellAuthority("turn-1", session_id="sess-A", turn_id="turn-A")
-        with patch("model_tools.handle_function_call", new=_handle):
+        with patch("tools.calls.handle_function_call", new=_handle):
             assert json.loads(authority.dispatch("web_search", {"query": "q"})) == {"ok": True}
         self.assertEqual(
             seen,
@@ -627,7 +627,7 @@ class TestBackgroundIdleReaper(unittest.TestCase):
     on its own schedule, and staging dirs that outlived a dead host are swept by age."""
 
     def _run_as(self, session_key, code, task_id, **kwargs):
-        from tools.approval_context import reset_current_session_key, set_current_session_key
+        from approval.context import reset_current_session_key, set_current_session_key
 
         token = set_current_session_key(session_key)
         try:

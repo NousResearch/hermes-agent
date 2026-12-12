@@ -1,0 +1,33 @@
+name: pricebell
+title: PriceBell
+repo: https://github.com/pricebelldev/hermes-plugin-pricebell
+sha: ef7a51b24ef297aeb70b5e2e0bd66c7e8df1ca23
+version: "1.0.0"
+description: "Google Shopping prices in 33 countries for Hermes through the PriceBell API: search Google Shopping, read a product's price history and sellers, compare its price across countries, and keep a watchlist that checks prices on a schedule and emails on drops. Disclosure — sends the tool arguments to www.pricebell.dev with your PRICEBELL_API_KEY. Searching, price history, sellers, comparisons and the watchlist are free; each price check of a tracked product uses 1 PriceBell credit and each alert email 1 credit (stated in each tool description). pricebell_track_product, pricebell_update_tracking, pricebell_check_now, pricebell_stop_tracking, pricebell_track_in_countries, pricebell_update_comparison and pricebell_leave_comparison change your PriceBell watchlist, and PriceBell emails the account owner on price alerts; pricebell_stop_tracking removes a tracked product and its price history from your PriceBell watchlist without a Hermes approval prompt. Reads the key only through Hermes's secret scope. Registers 14 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
+maintainer: pricebelldev
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/pricebelldev/hermes-plugin-pricebell#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - pricebell_search_google_shopping
+    - pricebell_price_history
+    - pricebell_track_product
+    - pricebell_list_tracked
+    - pricebell_tracked_product
+    - pricebell_update_tracking
+    - pricebell_check_now
+    - pricebell_stop_tracking
+    - pricebell_sellers
+    - pricebell_compare_countries
+    - pricebell_track_in_countries
+    - pricebell_update_comparison
+    - pricebell_leave_comparison
+    - pricebell_account
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - PRICEBELL_API_KEY

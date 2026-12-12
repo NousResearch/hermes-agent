@@ -2,19 +2,31 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { registerTerminalContextMenu } from '@/app/right-sidebar/terminal/terminal-context-menu'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import { setApiRequestConnection, setApiRequestProfile } from '@/hermes'
 import { createClientSessionState } from '@/lib/chat-runtime'
+import { activeConnectionScopeSuffix } from '@/lib/connection-scoped'
 import { adoptNewSessionDraft, stashSessionDraft, takeSessionDraft } from '@/store/composer'
 import { $confirmRequest, runConfirm, settleConfirm } from '@/store/confirm'
-import { keepRoute, keptRouteOpened } from '@/store/gateway-kept-routes'
+import { $fleetRoster } from '@/store/fleet-roster'
+import {
+  $hydratingSecondaryConnections,
+  clearSecondaryConnectionsHydrating,
+  keepRoute,
+  keptRouteOpened,
+  secondaryRouteOpened
+} from '@/store/gateway-kept-routes'
 import { $hubInstalledOverride } from '@/store/hub-actions'
 import { requestMcpInstallFromDeepLink } from '@/store/mcp-deeplink-install'
 import { requestPluginCatalogInstallFromDeepLink } from '@/store/plugin-catalog-install'
 import { openPluginInstallRequest } from '@/store/plugin-install-request'
 import {
+  $selectedStoredSessionId,
   _resetLegacyDiscardForTests,
   _resetSessionOwnerHintsForTests,
   getSessionOwnerHint,
+  requestSessionResume,
   setSessionOwnerHint
 } from '@/store/session'
 import { dropSessionState, publishSessionState } from '@/store/session-states'
@@ -119,8 +131,20 @@ describe('useDesktopIntegrations', () => {
     document.body.replaceChildren()
   })
 
+  type RenderProps = {
+    activeProfile: string
+    creatingSessionRef?: { current: boolean }
+    locationPathname: string
+    profileReady: boolean
+    resumeExhaustedSessionId: string | null
+    resumeLastSession: boolean | null
+    routedSessionId: string | null
+    sessions: readonly SessionInfo[]
+  }
+
   function render({
     activeProfile = 'default',
+    creatingSessionRef,
     locationPathname = '/',
     profileReady = false,
     resumeExhaustedSessionId = null as string | null,
@@ -128,28 +152,22 @@ describe('useDesktopIntegrations', () => {
     resumeLastSession = true as boolean | null,
     routedSessionId = null as string | null,
     sessions = [] as readonly SessionInfo[]
-  } = {}) {
-    return renderHook(
+  }: Partial<RenderProps> = {}) {
+    return renderHook<void, RenderProps>(
       ({
         activeProfile,
+        creatingSessionRef,
         locationPathname,
         profileReady,
         resumeExhaustedSessionId,
         resumeLastSession,
         routedSessionId,
         sessions
-      }: {
-        activeProfile: string
-        locationPathname: string
-        profileReady: boolean
-        resumeExhaustedSessionId: string | null
-        resumeLastSession: boolean | null
-        routedSessionId: string | null
-        sessions: readonly SessionInfo[]
       }) =>
         useDesktopIntegrations({
           activeProfile,
           chatOpen: false,
+          creatingSessionRef,
           hasPreview: false,
           locationPathname,
           navigate,
@@ -164,6 +182,7 @@ describe('useDesktopIntegrations', () => {
       {
         initialProps: {
           activeProfile,
+          creatingSessionRef,
           locationPathname,
           profileReady,
           resumeExhaustedSessionId,
@@ -208,6 +227,21 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
     })
 
+    it('skips cold-start remembered-session restore on main Webapp when the hash targets an explicit new-chat draft owner', () => {
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
+      window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+      window.history.replaceState(null, '', '/#/?connection=hosted&profile=Reviewer')
+
+      try {
+        render({ profileReady: true, sessions: [session({ id: 'remembered-session', profile: 'default' })] })
+        expect(navigate).not.toHaveBeenCalled()
+      } finally {
+        delete window.document.documentElement.dataset.hermesDesktopHost
+        window.history.replaceState(null, '', '/#/')
+      }
+    })
+
     it('announces the restored session so the pre-session draft follows the cold-start navigation', () => {
       window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
       // Typed on the fresh chat while the backend was still coming up.
@@ -231,6 +265,7 @@ describe('useDesktopIntegrations', () => {
 
       result.rerender({
         activeProfile: 'default',
+        creatingSessionRef: { current: false },
         locationPathname: '/',
         profileReady: true,
         resumeExhaustedSessionId: null,
@@ -240,6 +275,181 @@ describe('useDesktopIntegrations', () => {
       })
 
       expect(navigate).toHaveBeenCalledWith('/remembered-session', { replace: true })
+    })
+
+    it('does not hijack an in-flight new-session create when profileReady arrives mid-submit', () => {
+      window.localStorage.setItem('hermes.desktop.lastRoute.profile.default', '/remembered-session')
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'remembered-session')
+      const creatingSessionRef = { current: false }
+      const sessions = [session({ id: 'remembered-session', profile: 'default' })]
+
+      const result = render({ creatingSessionRef, profileReady: false, sessions })
+
+      // User submits on `/` before boot publishes renderer.ready.
+      creatingSessionRef.current = true
+      result.rerender({
+        activeProfile: 'default',
+        creatingSessionRef,
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions
+      })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      // Even after session.create finishes, the cold-start latch stays closed. A new list
+      // identity re-runs the effect, as a session refresh would.
+      creatingSessionRef.current = false
+      result.rerender({
+        activeProfile: 'default',
+        creatingSessionRef,
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [...sessions]
+      })
+
+      expect(navigate).not.toHaveBeenCalled()
+    })
+
+    it('still remembers an open session route when the latch closes during a create', () => {
+      render({
+        creatingSessionRef: { current: true },
+        locationPathname: '/deep-session',
+        profileReady: true,
+        routedSessionId: 'deep-session',
+        sessions: [session({ id: 'deep-session', profile: 'default' })]
+      })
+
+      expect(window.localStorage.getItem('hermes.desktop.lastSessionId.profile.default')).toBe('deep-session')
+      expect(window.localStorage.getItem('hermes.desktop.lastRoute.profile.default')).toBe('/deep-session')
+    })
+
+    describe('late by-id remembered-session lookup', () => {
+      // A remembered delegate child is unlisted, so restore resolves it by id to
+      // its listed parent: the late lookup reaches the restore branch instead of
+      // clearing an id the list never had.
+      const sessions = [
+        session({ id: 'parent-session', profile: 'default' }),
+        session({ id: 'other-session', profile: 'default' })
+      ]
+
+      const deferLookup = () => {
+        let resolveLookup!: (value: unknown) => void
+
+        vi.mocked(desktopWindow.hermesDesktop!.api as ReturnType<typeof vi.fn>).mockImplementationOnce(
+          () =>
+            new Promise(resolve => {
+              resolveLookup = resolve
+            })
+        )
+
+        // A macrotask turn drains the whole by-id promise chain, whichever branch it takes.
+        return () =>
+          act(async () => {
+            resolveLookup(
+              session({
+                id: 'delegate-child',
+                parent_session_id: 'parent-session',
+                profile: 'default',
+                source: 'subagent'
+              })
+            )
+            await new Promise(resolve => setTimeout(resolve, 0))
+          })
+      }
+
+      beforeEach(() => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'delegate-child')
+      })
+
+      // The per-test reset leaves the URL alone, and later restore tests read the live hash.
+      afterEach(() => {
+        window.history.replaceState(null, '', '/')
+      })
+
+      it('restores the resolved parent when nothing happened on `/` meanwhile', async () => {
+        const settleLookup = deferLookup()
+
+        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+        await settleLookup()
+
+        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
+      })
+
+      it('does not hijack a create that started while the lookup was in flight', async () => {
+        const settleLookup = deferLookup()
+        const creatingSessionRef = { current: false }
+
+        render({ creatingSessionRef, profileReady: true, sessions })
+        creatingSessionRef.current = true
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not hijack a route the user opened while the lookup was in flight', async () => {
+        const settleLookup = deferLookup()
+        const result = render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+
+        result.rerender({
+          activeProfile: 'default',
+          creatingSessionRef: { current: false },
+          locationPathname: '/other-session',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: 'other-session',
+          sessions
+        })
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('restores like the listed path when the user left `/` only before the lookup started', async () => {
+        const settleLookup = deferLookup()
+        const result = render({
+          creatingSessionRef: { current: false },
+          locationPathname: '/other-session',
+          routedSessionId: 'other-session',
+          sessions
+        })
+        const onFreshChat: RenderProps = {
+          activeProfile: 'default',
+          creatingSessionRef: { current: false },
+          locationPathname: '/',
+          profileReady: false,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions
+        }
+
+        // Booted on a deep link, back on the fresh chat before boot publishes renderer.ready.
+        result.rerender(onFreshChat)
+        result.rerender({ ...onFreshChat, profileReady: true })
+        await settleLookup()
+
+        expect(navigate).toHaveBeenCalledWith('/parent-session', { replace: true })
+      })
+
+      it('does not hijack a route a direct hash write opened before the route effect ran', async () => {
+        const settleLookup = deferLookup()
+
+        render({ creatingSessionRef: { current: false }, profileReady: true, sessions })
+        // Tour steps and settings deep links assign location.hash; HashRouter re-renders this
+        // hook only on the next event, so the lookup can settle while the props still say `/`.
+        window.location.hash = '#/other-session'
+        await settleLookup()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
     })
   })
 
@@ -572,6 +782,263 @@ describe('useDesktopIntegrations', () => {
     })
   })
 
+  describe('the last chat on screen, whichever agent owns it (#167578)', () => {
+    const workChat = () => session({ connection_id: 'local', id: 'work-chat', profile: 'work' })
+    const defaultChat = () => session({ connection_id: 'local', id: 'default-chat', profile: 'default' })
+    const focusedKey = () => `hermes.desktop.lastFocusedChat${activeConnectionScopeSuffix()}`
+
+    it("reopens another agent's chat through that agent's route after a relaunch", () => {
+      const sessions = [defaultChat(), workChat()]
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      // The window runs on default and shows a chat the work agent owns.
+      const open = render({
+        activeProfile: 'default',
+        locationPathname: '/work-chat',
+        profileReady: true,
+        routedSessionId: 'work-chat',
+        sessions
+      })
+
+      open.unmount()
+      _resetSessionOwnerHintsForTests()
+      navigate.mockClear()
+
+      render({ activeProfile: 'default', profileReady: true, sessions })
+
+      expect(navigate).toHaveBeenCalledWith('/work-chat', { replace: true })
+      expect(getSessionOwnerHint('work-chat')).toMatchObject({ connectionId: 'local', profile: 'work' })
+    })
+
+    it.each([
+      ['the chat was deleted', { id: 'gone-chat', owner: { connectionId: 'local', profile: 'work' } }],
+      ['its agent no longer exists', { id: 'work-chat', owner: { connectionId: 'local', profile: 'ghost' } }],
+      ['the entry names the wrong owner', { id: 'work-chat', owner: { connectionId: 'local', profile: 'default' } }],
+      ['the entry is an ownerless id', 'work-chat']
+    ])("falls back to the startup agent's own chat when %s", (_case, stored) => {
+      vi.useFakeTimers()
+      window.localStorage.setItem(focusedKey(), JSON.stringify(stored))
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+      // An owner that never lists (the gone agent) is given up on after the bounded wait.
+      act(() => {
+        vi.advanceTimersByTime(10_000)
+      })
+      vi.useRealTimers()
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      expect(window.localStorage.getItem(focusedKey())).toBeNull()
+    })
+
+    it("waits for a slower owner's chats instead of treating its chat as deleted", () => {
+      const remoteChat = session({ connection_id: 'remote-1', id: 'remote-chat', profile: 'work' })
+      window.localStorage.setItem(
+        focusedKey(),
+        JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+      )
+      window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+      // The startup agent's list answers first.
+      const view = render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+      expect(navigate).not.toHaveBeenCalled()
+
+      view.rerender({
+        activeProfile: 'default',
+        locationPathname: '/',
+        profileReady: true,
+        resumeExhaustedSessionId: null,
+        resumeLastSession: true,
+        routedSessionId: null,
+        sessions: [defaultChat(), remoteChat]
+      })
+
+      expect(navigate).toHaveBeenCalledTimes(1)
+      expect(navigate).toHaveBeenCalledWith('/remote-chat', { replace: true })
+      expect(getSessionOwnerHint('remote-chat')).toMatchObject({ connectionId: 'remote-1', profile: 'work' })
+    })
+
+    describe('user input ends every pending restore', () => {
+      it("keeps the user's fresh chat when they type while the remembered owner is awaited", () => {
+        vi.useFakeTimers()
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'ghost' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 't' }))
+        })
+        act(() => {
+          vi.advanceTimersByTime(10_000)
+        })
+        vi.useRealTimers()
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('does not restore once the user clicked before the session list answered', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: true, sessions: [] })
+
+        act(() => {
+          window.dispatchEvent(new Event('pointerdown'))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('counts input made while the backend was still connecting', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: false, sessions: [] })
+
+        // The composer is already on screen while boot connects; the user clicks into it.
+        act(() => {
+          window.dispatchEvent(new Event('pointerdown'))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).not.toHaveBeenCalled()
+      })
+
+      it('still restores after a bare modifier press', () => {
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        const view = render({ activeProfile: 'default', profileReady: true, sessions: [] })
+
+        act(() => {
+          window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Meta' }))
+        })
+        view.rerender({
+          activeProfile: 'default',
+          locationPathname: '/',
+          profileReady: true,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: true,
+          routedSessionId: null,
+          sessions: [defaultChat()]
+        })
+
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      })
+    })
+
+    it("restores only its own agent's chats in a window launched with ?profile=", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default')
+
+      try {
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'work-chat', owner: { connectionId: 'local', profile: 'work' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), workChat()] })
+
+        expect(navigate).toHaveBeenCalledTimes(1)
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+        // Another window's last chat stays remembered for that window.
+        expect(window.localStorage.getItem(focusedKey())).toContain('work-chat')
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it("does not hold a ?profile= window's own restore for another agent's unlisted chat", () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default')
+
+      try {
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'remote-chat', owner: { connectionId: 'remote-1', profile: 'work' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        // No timers advanced: the restore must not wait on the other agent's owner.
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat()] })
+
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it('skips a same-named agent on another connection in a window launched for one connection', () => {
+      const previous = window.location.href
+      window.history.replaceState(null, '', '/?profile=default&connectionId=remote-a')
+
+      try {
+        const otherConnectionChat = session({ connection_id: 'remote-b', id: 'remote-b-chat', profile: 'default' })
+        window.localStorage.setItem(
+          focusedKey(),
+          JSON.stringify({ id: 'remote-b-chat', owner: { connectionId: 'remote-b', profile: 'default' } })
+        )
+        window.localStorage.setItem('hermes.desktop.lastSessionId.profile.default', 'default-chat')
+
+        render({ activeProfile: 'default', profileReady: true, sessions: [defaultChat(), otherConnectionChat] })
+
+        expect(navigate).toHaveBeenCalledTimes(1)
+        expect(navigate).toHaveBeenCalledWith('/default-chat', { replace: true })
+      } finally {
+        window.history.replaceState(null, '', previous)
+      }
+    })
+
+    it('remembers which of two same-id chats was opened last', () => {
+      const twins = [
+        session({ connection_id: 'local', id: 'twin', profile: 'default' }),
+        session({ connection_id: 'local', id: 'twin', profile: 'work' })
+      ]
+      // Both twins were opened this run, so both carry a hint; the work one was opened last.
+      setSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })
+      setSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })
+      requestSessionResume('twin', { connectionId: 'local', profile: 'work' })
+
+      const open = render({
+        activeProfile: 'default',
+        locationPathname: '/twin',
+        profileReady: true,
+        routedSessionId: 'twin',
+        sessions: twins
+      })
+
+      open.unmount()
+      _resetSessionOwnerHintsForTests()
+      navigate.mockClear()
+
+      render({ activeProfile: 'default', profileReady: true, sessions: twins })
+
+      expect(navigate).toHaveBeenCalledWith('/twin', { replace: true })
+      expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'work' })).toBeDefined()
+      expect(getSessionOwnerHint('twin', { connectionId: 'local', profile: 'default' })).toBeUndefined()
+    })
+  })
+
   describe('⌘W close-preview routing over a focused terminal (#65457)', () => {
     let closeRequested: (() => void) | undefined
 
@@ -849,6 +1316,36 @@ describe('useDesktopIntegrations', () => {
       expect(navigate).toHaveBeenCalledWith('/index-network/intent/1')
     })
 
+    it('fronts the main pane when hermes://open/<id> names the chat main already holds (#168305)', () => {
+      let deepLink: ((payload: { kind: string; name: string; params: Record<string, string> }) => void) | undefined
+      desktopWindow.hermesDesktop = {
+        ...desktopWindow.hermesDesktop,
+        onDeepLink: (cb: (payload: { kind: string; name: string; params: Record<string, string> }) => void) => {
+          deepLink = cb
+
+          return () => undefined
+        },
+        signalDeepLinkReady: vi.fn()
+      } as unknown as Window['hermesDesktop']
+
+      // Main holds the chat, but a Bot Chat tab sits in front of it in the same group.
+      $selectedStoredSessionId.set('thread-x')
+      $layoutTree.set(group(['workspace', 'session-tile:bot-chat'], { active: 'session-tile:bot-chat', id: 'main' }))
+
+      try {
+        render({ profileReady: true, sessions: [] })
+        deepLink?.({ kind: 'open', name: 'thread-x', params: {} })
+
+        const tree = $layoutTree.get()
+
+        expect(navigate).toHaveBeenCalledWith('/thread-x')
+        expect(tree?.type === 'group' ? tree.active : null).toBe('workspace')
+      } finally {
+        $layoutTree.set(null)
+        $selectedStoredSessionId.set(null)
+      }
+    })
+
     it('routes hermes://mcp/install to the pending-install dialog, not navigation', () => {
       let deepLink: ((payload: { kind: string; name: string; params: Record<string, string> }) => void) | undefined
       desktopWindow.hermesDesktop = {
@@ -1058,8 +1555,9 @@ describe('useDesktopIntegrations', () => {
   describe('kept gateway opens', () => {
     afterEach(() => {
       vi.useRealTimers()
+      $fleetRoster.set(null)
+      clearSecondaryConnectionsHydrating()
     })
-
     it('folds the launch burst of kept-route opens into one sessions refresh, and drops a pending one on unmount', () => {
       vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
       const refreshSessions = vi.fn()
@@ -1099,6 +1597,112 @@ describe('useDesktopIntegrations', () => {
         expect(refreshSessions).toHaveBeenCalledTimes(1)
       } finally {
         releases.forEach(release => release())
+      }
+    })
+
+    it('HADESK-234: refreshes sessions once when a secondary gateway becomes reachable in $fleetRoster or opens, marks it hydrating, and does not loop on steady roster polls', async () => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      let resolveRefresh!: () => void
+      const refreshSessions = vi.fn(
+        () =>
+          new Promise<void>(resolve => {
+            resolveRefresh = resolve
+          })
+      )
+
+      const { unmount } = renderHook(() =>
+        useDesktopIntegrations({
+          activeProfile: 'default',
+          chatOpen: false,
+          hasPreview: false,
+          locationPathname: '/',
+          navigate,
+          profileReady: false,
+          refreshSessions,
+          resumeExhaustedSessionId: null,
+          resumeLastSession: false,
+          routedSessionId: null,
+          runtimeIdByStoredSessionId: { current: new Map() },
+          sessions: []
+        })
+      )
+
+      try {
+        // Primary-only roster: no secondary refresh yet.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [{ connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true }]
+        })
+        vi.advanceTimersByTime(1_000)
+        expect(refreshSessions).not.toHaveBeenCalled()
+
+        // Secondary gateway ham-sdhost-cc becomes reachable after cold boot -> schedules coalesced refresh & marks hydrating.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(true)
+
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+
+        // Steady-state roster poll with identical reachable sources must NOT trigger another refresh.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        vi.advanceTimersByTime(1_000)
+        expect(refreshSessions).toHaveBeenCalledTimes(1)
+
+        // Multiple profiles opening on another secondary ('local') fold into ONE refresh.
+        secondaryRouteOpened('local')
+        secondaryRouteOpened('local')
+        expect($hydratingSecondaryConnections.get().has('local')).toBe(true)
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(2)
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('local')).toBe(false)
+
+        // HADESK-439: a later transient offline -> online roster flap on an already-hydrated
+        // secondary refreshes sessions silently without flashing "Loading…" again.
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', error: 'timed out', kind: 'ssh', label: 'ham.sdhost.cc', reachable: false }
+          ]
+        })
+        $fleetRoster.set({
+          agents: [],
+          primaryConnectionId: 'causal-premise',
+          sources: [
+            { connectionId: 'causal-premise', kind: 'remote', label: 'Cloud', reachable: true },
+            { connectionId: 'ham-sdhost-cc', kind: 'ssh', label: 'ham.sdhost.cc', reachable: true }
+          ]
+        })
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+        vi.advanceTimersByTime(500)
+        expect(refreshSessions).toHaveBeenCalledTimes(3)
+        resolveRefresh()
+        await Promise.resolve()
+        expect($hydratingSecondaryConnections.get().has('ham-sdhost-cc')).toBe(false)
+      } finally {
+        unmount()
       }
     })
   })

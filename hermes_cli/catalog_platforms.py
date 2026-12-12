@@ -118,7 +118,9 @@ def recover_in(home: Path, *, report: Callable[[str], None]) -> list[str]:
 
 def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> list[str]:
     """One pass over the pending entries not in *seen* (which it extends): a re-pass never repeats one."""
-    from hermes_cli.default_plugins import _filter_defaults, fetch_allowed, install_defaults, installer_lock
+    from hermes_cli.default_plugins import (
+        _filter_defaults, fetch_allowed, install_defaults, installer_lock, installing_in_background,
+    )
     from hermes_cli.left_core_migration import startup_lock_wait
     from hermes_cli.memory_provider_migration import _install_command
     try:
@@ -149,9 +151,14 @@ def _recover(home: Path, *, report: Callable[[str], None], seen: set[str]) -> li
             with installer_lock(startup_lock_wait(gateway_start=True)):
                 outcome = install_defaults(home, say=lambda message: report(message.strip()), entries=unattended)
         except TimeoutError:
-            report(f"⚠ Another Hermes process is still installing plugins, so "
-                   f"{', '.join(repr(e.name) for e in unattended)} was not installed now; Hermes retries at the "
-                   "next gateway start.")
+            landing = [entry.name for entry in unattended if installing_in_background(home, entry.name)]
+            if landing:
+                report(f"ℹ {', '.join(map(repr, landing))} is being installed in the background now; the running "
+                       "gateway connects it once it is ready (no restart needed).")
+            waiting = [entry.name for entry in unattended if entry.name not in landing]
+            if waiting:
+                report(f"⚠ Another Hermes process is still installing plugins, so {', '.join(map(repr, waiting))} "
+                       "was not installed now; Hermes retries at the next gateway start.")
             return []
         return list(outcome["installed"])
     except Exception as exc:  # health: allow BLE001 -- never take a gateway start down

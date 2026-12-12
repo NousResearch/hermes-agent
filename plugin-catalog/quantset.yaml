@@ -1,0 +1,21 @@
+name: quantset
+title: QuantSet
+repo: https://github.com/quantset/skills
+sha: fe9b6a8e963cf401899a784aa3d412c53f4afda2
+version: "0.1.13"
+description: "Global stock market, SEC filings, ETF look-throughs, and quant analytics through QuantSet's official MCP server (Streamable HTTP at https://api.quantset.dev/mcp, OAuth 2.1 with PKCE and dynamic client registration, or free mw_demo sandbox key): 90,000+ symbols and 52,000+ stocks across 67 countries, 734 crypto pairs, 42 FX currencies, 36,000+ companies with standardized financial statements, 127M+ SEC EDGAR XBRL facts, 4,899 ETF look-through holdings, consensus estimates, and 40-factor stock screening. Bundles ten research skills (quantset, stock-screen, filing-research, tear-sheet, dcf-valuation, comps-analysis, investment-memo, earnings-playbook, forensic-red-flags, portfolio-xray) plus four offline Python stdlib-only math/diff helper scripts (dcf_math.py, comps_stats.py, portfolio_math.py, section_diff.py; no network calls or third-party dependencies). Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/). Disclosure — every MCP tool call goes to api.quantset.dev/mcp and tool results enter the session context; all market-data tools are annotated read-only except submit_feedback, which sends a data-discrepancy note to QuantSet, and the package marks the server untrusted so Hermes asks before any non-read-only tool runs; when the REST API is used without OAuth, an optional user-consented in-chat signup sends the user's email to QuantSet and, on running out of credits, the agent creates a paid checkout link only when the user asks to continue; the tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: QuantSet
+tier: community
+category: tools
+docs_url: https://quantset.dev/docs/agents
+requires_hermes: ">=0.22.0"
+image: https://raw.githubusercontent.com/quantset/skills/fe9b6a8e963cf401899a784aa3d412c53f4afda2/assets/logo.png
+readme: true
+platforms: []
+known_issues:
+  - "Sign in with OAuth once after installing: hermes mcp add quantset --url https://api.quantset.dev/mcp --auth oauth && hermes mcp login quantset"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

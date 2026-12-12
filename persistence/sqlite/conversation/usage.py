@@ -98,7 +98,7 @@ class SQLiteUsageRepository:
         holder = self._store.holder()
         with refusals(holder):
             totals = usage_totals(holder, min_message_count=query.min_message_count, include_archived=query.include_archived)
-        return UsageTotals(tokens=totals["tokens"], cost_usd=totals["cost_usd"])
+        return UsageTotals(tokens=int(totals["tokens"]), cost_usd=float(totals["cost_usd"]))
 
     def auxiliary_usage_by_task(self, session_id: SessionId) -> Mapping[str, AuxiliaryTaskUsage]:
         holder = self._store.holder()

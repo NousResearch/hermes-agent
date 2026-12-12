@@ -15,9 +15,12 @@ from hermes_cli.config import (
 )
 from hermes_cli.config_backend import refusing_locked_omissions
 from hermes_cli.config_route_guard import clear_aux_credentials_on_route_change
+from hermes_cli.plugins_cmd_toggle import _discover_context_engines
+from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
-from tools.transcription_common import STT_MODEL_CATALOG
-from tools.wake_word import _PROVIDER_PREFERENCE
+from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.voice.live_engines import VOICE_CHAT_MODES
+from speech.wake_word.listener import _PROVIDER_PREFERENCE
 from utils import same_base_url_origin
 
 if TYPE_CHECKING:
@@ -136,6 +139,55 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "stt.mistral.model": _select("Mistral Voxtral transcription model", *STT_MODEL_CATALOG["mistral"]),
     "stt.xai.model": _select("xAI transcription model", *STT_MODEL_CATALOG["xai"]),
     "stt.elevenlabs.model_id": _select("ElevenLabs Scribe model", *STT_MODEL_CATALOG["elevenlabs"]),
+    "voice.voice_chat_mode": _select("Desktop voice conversation engine", *VOICE_CHAT_MODES),
+    "voice.greeting": {
+        "type": "boolean",
+        "description": "The live voice greets you when a call connects",
+    },
+    "voice.gpt_live.model": {
+        "type": "string",
+        "description": "OpenAI GPT-Live voice model",
+    },
+    "voice.gpt_live.voice": {
+        "type": "string",
+        "description": "OpenAI GPT-Live voice name",
+    },
+    "voice.gpt_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for GPT-Live",
+    },
+    "voice.grok_live.model": {
+        "type": "string",
+        "description": "xAI Grok Voice realtime model",
+    },
+    "voice.grok_live.voice": {
+        "type": "string",
+        "description": "xAI Grok Voice voice name",
+    },
+    "voice.grok_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for Grok Voice",
+    },
+    "voice.gemini_live.model": {
+        "type": "string",
+        "description": "Google Gemini Live voice model",
+    },
+    "voice.gemini_live.voice": {
+        "type": "string",
+        "description": "Google Gemini Live prebuilt voice name",
+    },
+    "voice.gemini_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for Gemini Live",
+    },
+    "voice.gemini_live.google_search": {
+        "type": "boolean",
+        "description": "Allow Gemini Live built-in Google Search grounding",
+    },
+    "voice.gemini_live.turn_detection": _select(
+        "Gemini Live end-of-speech turn detection sensitivity",
+        "patient", "balanced", "snappy",
+    ),
     "display.skin": _select("CLI visual theme", "default", "ares", "mono", "slate"),
     "dashboard.theme": _select(
         "Web dashboard visual theme", "default", "midnight", "ember", "mono", "cyberpunk", "rose"
@@ -143,7 +195,7 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "display.resume_display": _select("How resumed sessions display history", "minimal", "full", "off"),
     "display.busy_input_mode": _select("Input behavior while agent is running", "interrupt", "queue", "steer"),
     "approvals.mode": _select("Dangerous command approval mode", "manual", "smart", "off"),
-    "context.engine": _select("Context management engine", "default", "custom"),
+    "context.engine": _select("Context management engine", "compressor"),
     "human_delay.mode": _select("Simulated typing delay mode", "off", "typing", "fixed"),
     "logging.level": _select("Log level for agent.log", "DEBUG", "INFO", "WARNING", "ERROR"),
     "agent.service_tier": _select(
@@ -278,8 +330,8 @@ CONFIG_SCHEMA = _config_schema_with_virtual_fields()
 def _is_command_provider_block(value: Any) -> bool:
     """True when *value* declares a command-type voice provider.
 
-    Mirrors the runtime discriminators (``tools.tts_command_provider._is_command_provider_config`` /
-    ``tools.transcription_command._is_command_stt_provider_config``) and the desktop's
+    Mirrors the runtime discriminators (``speech.command_provider._is_command_provider_config`` /
+    ``speech.transcription.command._is_command_stt_provider_config``) and the desktop's
     ``isCommandProvider``: ``type`` is OPTIONAL and case/space-insensitive (absent or
     normalizing to ``"command"``); ``command`` MUST be a non-empty string.
     """
@@ -300,8 +352,8 @@ def _custom_provider_options(kind: str, builtin_names: list[str], cfg: dict[str,
        top-level ``<kind>.<name>`` — the runtime's dual resolution order. Names colliding
        with a RUNTIME built-in are excluded (the runtime rejects them before config lookup);
        the runtime sets are used rather than the display shortlist, which drifts.
-    2. Plugin-registered names from the tts/transcription registries — opportunistic: this
-       process may never call ``discover_plugins()``, so the registry may be empty.
+    2. Plugin-registered names from the tts/transcription registries — the caller runs
+       discovery first, reflecting the active profile's enabled plugins.
     3. The current ``<kind>.provider`` value, so a custom active name stays selectable.
     Guard semantics mirror the desktop's ``commandProviderNames`` so both surfaces agree.
     """
@@ -310,7 +362,7 @@ def _custom_provider_options(kind: str, builtin_names: list[str], cfg: dict[str,
     if kind == "tts":
         from tools.tts_tool import BUILTIN_TTS_PROVIDERS as _runtime_builtins
     else:
-        from tools.transcription_common import BUILTIN_STT_PROVIDERS as _runtime_builtins
+        from speech.transcription.settings import BUILTIN_STT_PROVIDERS as _runtime_builtins
 
     def _add(name: Any) -> None:
         stripped = name.strip() if isinstance(name, str) else ""
@@ -359,6 +411,17 @@ def _memory_provider_schema_options(cfg: dict[str, Any]) -> list[str]:
     return options
 
 
+def _context_engine_schema_options(cfg: dict[str, Any]) -> list[str]:
+    """The built-in compressor first, then every discovered engine (bundled, user-installed and
+    plugin-registered: the `hermes plugins` picker's list) the loader would run — a user engine parked in
+    ``plugins.disabled`` is left out — plus the configured one so an engine
+    whose plugin was removed never vanishes from the select."""
+    options = ["compressor", *(name for name, _desc in _discover_context_engines() if not is_turned_off(name))]
+    # The configured engine, normalized so a legacy ``default`` reads as the compressor already listed.
+    options.append(configured_engine(cfg))
+    return list(dict.fromkeys(options))
+
+
 def _schema_select_options(key: str) -> Optional[list[str]]:
     entry = CONFIG_SCHEMA.get(key)
     options = entry.get("options") if isinstance(entry, dict) else None
@@ -381,6 +444,12 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
     except Exception:  # pragma: no cover - schema must survive config errors
         return CONFIG_SCHEMA
 
+    try:
+        from hermes_cli.plugins import discover_plugins
+        discover_plugins()  # idempotent; plugin voice providers must be registered before the merge
+    except Exception:  # health: allow BLE001 -- arbitrary plugin load errors; the schema must still serve
+        _log.debug("plugin discovery failed; schema voice options omit plugin providers", exc_info=True)
+
     overlay: dict[str, dict[str, Any]] = {}
 
     def merge(key: str, options: list[str]) -> None:
@@ -391,8 +460,16 @@ def _schema_with_dynamic_provider_options() -> dict[str, dict[str, Any]]:
         existing = _schema_select_options(f"{kind}.provider")
         if existing is not None:
             merge(f"{kind}.provider", _custom_provider_options(kind, list(existing), cfg))
+        elif cfg_get(cfg, kind, "provider"):
+            # ``stt.provider`` has no seeded default (unset = autodetect), so it is not in
+            # CONFIG_SCHEMA. Once set, the frontends show it, so serve its merged options.
+            base = _SCHEMA_OVERRIDES[f"{kind}.provider"]
+            overlay[f"{kind}.provider"] = {
+                **base, "category": _CATEGORY_MERGE.get(kind, kind),
+                "options": _custom_provider_options(kind, list(base["options"]), cfg)}
 
     merge("memory.provider", _memory_provider_schema_options(cfg))
+    merge("context.engine", _context_engine_schema_options(cfg))
 
     tb_options = _schema_select_options("terminal.backend")
     if tb_options is not None:
@@ -547,7 +624,7 @@ def _apply_nous_gateway_defaults(cfg: dict) -> list:
     key or explicit backend are skipped. Failures never block saving the assignment."""
     try:
         from hermes_cli.nous_subscription import apply_nous_managed_defaults
-        from hermes_cli.tools_config import _get_platform_tools
+        from tools.toolsets import _get_platform_tools
 
         enabled = _get_platform_tools(cfg, "cli", include_default_mcp_servers=False)
         return sorted(apply_nous_managed_defaults(cfg, enabled_toolsets=enabled, force_fresh=True))
@@ -666,6 +743,7 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
     from hermes_cli.model_assignment import (
         BARE_CUSTOM_SELECTORS, apply_main_model_assignment, entry_points_elsewhere, is_explicit_custom_endpoint,
     )
+    from hermes_cli.model_switch_providers import alias_credential_on_disk
     # Recorded from the SUBMITTED args, before preparation fills a URL from a named entry.
     explicit_endpoint = is_explicit_custom_endpoint(provider, base_url)
     base_url, result = prepared or _prepare_main_assignment(cfg, provider, model, base_url, api_key)
@@ -693,7 +771,11 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
     model_cfg = apply_main_model_assignment(cfg.get("model", {}), result, stored_key)
-    if not (explicit_endpoint and entry_points_elsewhere(provider_entry, base_url)):
+    # A picked alias's own key pointer (applied by the canonical shape) outranks any entry's: another
+    # ``providers:`` block at the alias URL hydrating here would relaunch the pick on that account.
+    alias_credential = alias_credential_on_disk(None, result)
+    alias_owned = bool(alias_credential) and all(model_cfg.get(k) == v for k, v in alias_credential.items())
+    if not alias_owned and not (explicit_endpoint and entry_points_elsewhere(provider_entry, base_url)):
         # A submitted endpoint carries its own key (or none); a ``providers.custom`` block for
         # ANOTHER host shares the selector's name, and hydrating from it would pair the new URL with
         # that host's key. A block for the same host (its ``key_env``) still supplies the credential.
@@ -725,8 +807,6 @@ def _apply_main_assignment_sync(cfg: dict, provider: str, model: str, base_url: 
         "base_url": model_cfg.get("base_url", ""),
         "gateway_tools": gateway_tools,
         "stale_aux": _stale_aux_pins(cfg, new_provider),
-        # Window plans, Large model: the warning (never a confirm). Absent for everyone else.
-        **({"notice": result.usage_notice} if getattr(result, "usage_notice", "") else {}),
     }
 
 

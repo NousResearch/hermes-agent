@@ -795,7 +795,7 @@ def apply_database_pragmas(conn: sqlite3.Connection, *, db_label: str = "state.d
 def _version_tuple(parts: Iterable[object]) -> tuple[int, int, int]:
     values = [int(part) for part in parts]
     values.extend([0] * (3 - len(values)))
-    return tuple(values[:3])
+    return (values[0], values[1], values[2])
 
 
 def _is_sqlite_wal_reset_vulnerable(version_info: tuple[int, ...]) -> bool:

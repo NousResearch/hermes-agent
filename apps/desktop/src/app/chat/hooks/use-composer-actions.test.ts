@@ -1,8 +1,15 @@
-import { act, renderHook, waitFor } from '@testing-library/react'
+// @vitest-environment jsdom
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { $composerAttachments, type ComposerAttachment, updateComposerAttachment } from '@/store/composer'
-import { $notifications } from '@/store/notifications'
+import {
+  $composerAttachments,
+  type ComposerAttachment,
+  stashSessionDraft,
+  takeSessionDraft,
+  updateComposerAttachment
+} from '@/store/composer'
+import { $notifications, clearNotifications } from '@/store/notifications'
 import { $connection, $messagingSessions, $selectedStoredSessionId } from '@/store/session'
 
 import { droppedFileInlineRefs } from '../composer/inline-refs'
@@ -1034,5 +1041,413 @@ describe('resolveImageAttachmentPreview', () => {
 
     await expect(resolveImageAttachmentPreview('/tmp/shot.png', empty)).resolves.toBe(LOCAL_PREVIEW)
     expect(readFileDataUrl).toHaveBeenCalledWith('/tmp/shot.png')
+  })
+})
+
+describe('useComposerActions pickContextPaths', () => {
+  const PREVIEW = 'data:image/png;base64,c2hvdA=='
+
+  afterEach(() => {
+    $composerAttachments.set([])
+    takeSessionDraft('chat-a')
+    $connection.set(null)
+    clearNotifications()
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  it('keeps classic file picks as @file: refs unless attachImages is opted in, and keeps unsupported image formats as @file:', async () => {
+    const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/icon.svg', '/workspace/fav.ico', '/workspace/scan.tiff'])
+    const readFileDataUrl = vi.fn(async () => PREVIEW)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    // Classic "Files" command calls pickContextPaths('file') without attachImages -> stays @file:.
+    await act(async () => {
+      await result.current.pickContextPaths('file')
+    })
+
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect($composerAttachments.get().map(a => ({ id: a.id, kind: a.kind }))).toEqual([
+      { id: 'file:/client/shot.PNG', kind: 'file' },
+      { id: 'file:icon.svg', kind: 'file' },
+      { id: 'file:fav.ico', kind: 'file' },
+      { id: 'file:scan.tiff', kind: 'file' }
+    ])
+
+    // Portal "Files and photos" opts into attachImages: only image-upload-supported formats become image chips.
+    $composerAttachments.set([])
+    await act(async () => {
+      await result.current.pickContextPaths('file', { attachImages: true })
+    })
+
+    expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+    expect(readFileDataUrl).toHaveBeenCalledWith('/client/shot.PNG')
+    expect($composerAttachments.get().map(a => ({ id: a.id, kind: a.kind }))).toEqual([
+      { id: 'image:/client/shot.PNG', kind: 'image' },
+      { id: 'file:icon.svg', kind: 'file' },
+      { id: 'file:fav.ico', kind: 'file' },
+      { id: 'file:scan.tiff', kind: 'file' }
+    ])
+  })
+
+  it('routes picked images to image attachments while keeping non-image files as @file: refs', async () => {
+    const selectPaths = vi.fn(async () => ['/client/shot.PNG', '/workspace/notes.txt'])
+    const readFileDataUrl = vi.fn(async () => PREVIEW)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.pickContextPaths('file', { attachImages: true })
+    })
+
+    expect(selectPaths).toHaveBeenCalledWith({
+      defaultPath: '/workspace',
+      directories: false,
+      multiple: true,
+      title: 'Add files as context'
+    })
+    expect(readFileDataUrl).toHaveBeenCalledTimes(1)
+    expect(readFileDataUrl).toHaveBeenCalledWith('/client/shot.PNG')
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({
+        detail: '/client/shot.PNG',
+        id: 'image:/client/shot.PNG',
+        kind: 'image',
+        label: 'shot.PNG',
+        path: '/client/shot.PNG',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      }),
+      expect.objectContaining({
+        detail: 'notes.txt',
+        id: 'file:notes.txt',
+        kind: 'file',
+        label: 'notes.txt',
+        path: '/workspace/notes.txt',
+        refText: '@file:notes.txt'
+      })
+    ])
+    expect($composerAttachments.get()[0]?.refText).toBeUndefined()
+  })
+
+  it('keeps a folder whose name ends in an image extension as a @folder: attachment', async () => {
+    const selectPaths = vi.fn(async () => ['/workspace/exports.png'])
+    const readFileDataUrl = vi.fn(async () => PREVIEW)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.pickContextPaths('folder', { attachImages: true })
+    })
+
+    expect(readFileDataUrl).not.toHaveBeenCalled()
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({
+        detail: 'exports.png',
+        id: 'folder:exports.png',
+        kind: 'folder',
+        label: 'exports.png',
+        path: '/workspace/exports.png',
+        refText: '@folder:exports.png'
+      })
+    ])
+  })
+
+  it('keeps the original display name for a browser-staged photo without attaching file provenance', async () => {
+    const stagedPath = '/srv/hermes/uploads/web-deadbeef-photo.jpg'
+    const selectPaths = vi.fn(async () => [stagedPath])
+    const readFileDataUrl = vi.fn(async () => 'data:image/jpeg;base64,/9j/')
+    const getStagedFileDisplayName = vi.fn((filePath: string) => (filePath === stagedPath ? 'photo.jpg' : undefined))
+    const getStagedFileForAttach = vi.fn(() => ({
+      install_id: 'install-1',
+      path: stagedPath,
+      profile_home: '/srv/hermes'
+    }))
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { getStagedFileDisplayName, getStagedFileForAttach, readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    await act(async () => {
+      await result.current.pickContextPaths('file', { attachImages: true })
+    })
+
+    expect(getStagedFileForAttach).not.toHaveBeenCalled()
+    expect($composerAttachments.get()).toEqual([
+      expect.objectContaining({
+        detail: stagedPath,
+        id: `image:${stagedPath}`,
+        kind: 'image',
+        label: 'photo.jpg',
+        path: stagedPath,
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      })
+    ])
+    expect($composerAttachments.get()[0]?.stagedUpload).toBeUndefined()
+  })
+
+  it('adds every picked chip before awaiting previews so switching chats does not leak later files', async () => {
+    let resolvePreview!: (url: string) => void
+    const previewDeferred = new Promise<string>(resolve => {
+      resolvePreview = resolve
+    })
+    const selectPaths = vi.fn(async () => ['/client/shot.png', '/workspace/notes.txt'])
+    const readFileDataUrl = vi.fn(() => previewDeferred)
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    let pickPromise!: Promise<void>
+
+    await act(async () => {
+      pickPromise = result.current.pickContextPaths('file', { attachImages: true })
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    // User switches from chat-a to chat-b while the image preview is still loading.
+    stashSessionDraft('chat-a', '', $composerAttachments.get())
+    $composerAttachments.set([])
+
+    await act(async () => {
+      resolvePreview(PREVIEW)
+      await pickPromise
+    })
+
+    // chat-b must stay clean; chat-a's stashed draft must hold both the image (with thumbnail) and the file.
+    expect($composerAttachments.get()).toEqual([])
+    const restored = takeSessionDraft('chat-a')
+    expect(restored.attachments).toEqual([
+      expect.objectContaining({
+        id: 'image:/client/shot.png',
+        kind: 'image',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      }),
+      expect.objectContaining({
+        id: 'file:notes.txt',
+        kind: 'file',
+        refText: '@file:notes.txt'
+      })
+    ])
+  })
+
+  it('adds every pickImages chip before awaiting previews so switching chats does not leak later photos', async () => {
+    let resolveFirst!: (url: string) => void
+    const firstDeferred = new Promise<string>(resolve => {
+      resolveFirst = resolve
+    })
+    const selectPaths = vi.fn(async () => ['/client/first.png', '/client/second.png'])
+    const readFileDataUrl = vi.fn((filePath: string) =>
+      filePath === '/client/first.png' ? firstDeferred : Promise.resolve(PREVIEW)
+    )
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      value: { readFileDataUrl, selectPaths }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    let pickPromise!: Promise<void>
+
+    await act(async () => {
+      pickPromise = result.current.pickImages()
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+
+    stashSessionDraft('chat-a', '', $composerAttachments.get())
+    $composerAttachments.set([])
+
+    await act(async () => {
+      resolveFirst(PREVIEW)
+      await pickPromise
+    })
+
+    expect($composerAttachments.get()).toEqual([])
+    const restored = takeSessionDraft('chat-a')
+    expect(selectPaths).toHaveBeenCalledWith(expect.objectContaining({ multiple: true }))
+    expect(restored.attachments).toEqual([
+      expect.objectContaining({
+        id: 'image:/client/first.png',
+        kind: 'image',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      }),
+      expect.objectContaining({
+        id: 'image:/client/second.png',
+        kind: 'image',
+        thumbnailUrl: expect.stringMatching(/^data:image\//)
+      })
+    ])
+  })
+})
+
+describe('batch attachment ingestion (HADESK-593)', () => {
+  afterEach(() => {
+    cleanup()
+    $composerAttachments.set([])
+    $notifications.set([])
+    Reflect.deleteProperty(window, 'hermesDesktop')
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const previewUrl = () => {
+    let created = 0
+    const createObjectURL = vi.fn(() => `blob:batch-preview-${++created}`)
+
+    vi.stubGlobal('URL', { ...URL, createObjectURL, revokeObjectURL: vi.fn() })
+
+    return createObjectURL
+  }
+
+  it('attaches every image and mixed file in a single multi-file drop, in drop order', async () => {
+    previewUrl()
+
+    let saved = 0
+    const saveImageBuffer = vi.fn(async (_data: Uint8Array, ext: string, name?: string) => {
+      saved += 1
+
+      return `/tmp/drop-${saved}-${name || `image${ext}`}`
+    })
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveImageBuffer }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const attached = await result.current.attachDroppedItems([
+      { file: new File(['a'], 'a.png', { type: 'image/png' }), path: '/drops/a.png' },
+      { file: new File(['pdf'], 'report.pdf', { type: 'application/pdf' }), path: '/drops/report.pdf' },
+      { file: new File(['b'], 'b.png', { type: 'image/png' }), path: '/drops/b.png' }
+    ])
+
+    expect(attached).toBe(true)
+    expect($composerAttachments.get().map(attachment => attachment.id)).toEqual([
+      'image:/tmp/drop-1-a.png',
+      'file:/drops/report.pdf',
+      'image:/tmp/drop-2-b.png'
+    ])
+    expect(saveImageBuffer.mock.calls.map(([, , name]) => name)).toEqual(['a.png', 'b.png'])
+    expect($notifications.get()).toEqual([])
+  })
+
+  it('keeps the valid images and files when one item in the drop fails', async () => {
+    previewUrl()
+
+    const saveImageBuffer = vi.fn(async (_data: Uint8Array, ext: string, name?: string) => {
+      if (name === 'broken.png') {
+        throw new Error('Could not write image')
+      }
+
+      return `/tmp/good-${name || `image${ext}`}`
+    })
+    const stageFileForAttach = vi.fn(async () => '/staged/report.pdf')
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveImageBuffer, stageFileForAttach }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const attached = await result.current.attachDroppedItems([
+      { file: new File(['a'], 'good.png', { type: 'image/png' }), path: '' },
+      { file: new File(['b'], 'broken.png', { type: 'image/png' }), path: '' },
+      { file: new File(['pdf'], 'report.pdf', { type: 'application/pdf' }), path: '' }
+    ])
+
+    expect(attached).toBe(true)
+    expect($composerAttachments.get().map(attachment => attachment.id)).toEqual([
+      'image:/tmp/good-good.png',
+      'file:/staged/report.pdf'
+    ])
+    expect($notifications.get()).toContainEqual(
+      expect.objectContaining({ kind: 'warning', message: expect.stringContaining('broken.png') })
+    )
+  })
+
+  it('keeps two pasted images with the same clipboard name as distinct attachments', async () => {
+    previewUrl()
+
+    let saved = 0
+    const saveImageBuffer = vi.fn(async (_data: Uint8Array, ext: string, _name?: string) => {
+      saved += 1
+
+      return `/composer-images/image-${saved}${ext}`
+    })
+
+    Object.defineProperty(window, 'hermesDesktop', {
+      configurable: true,
+      writable: true,
+      value: { saveImageBuffer }
+    })
+
+    const { result } = renderHook(() =>
+      useComposerActions({ activeSessionId: null, currentCwd: '/workspace', requestGateway: vi.fn() })
+    )
+
+    const first = new File(['first'], 'image.png', { type: 'image/png' })
+    const second = new File(['second'], 'image.png', { type: 'image/png' })
+
+    await Promise.all([
+      result.current.attachImageBlob(first),
+      result.current.attachImageBlob(second)
+    ])
+
+    const attachments = $composerAttachments.get()
+
+    expect(attachments.map(attachment => attachment.id)).toEqual([
+      'image:/composer-images/image-1.png',
+      'image:/composer-images/image-2.png'
+    ])
+    expect(new Set(attachments.map(attachment => attachment.occurrenceId)).size).toBe(2)
+    expect(attachments.map(attachment => attachment.previewUrl)).toEqual([
+      'blob:batch-preview-1',
+      'blob:batch-preview-2'
+    ])
   })
 })

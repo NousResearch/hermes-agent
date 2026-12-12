@@ -1,0 +1,175 @@
+name: Publish desktop release bundles
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: 'Release tag to publish (e.g. v1.0.0).'
+        required: true
+        type: string
+      claim-tag:
+        description: 'Admitted claim tag whose verified candidate files are published.'
+        required: true
+        type: string
+      claim-object:
+        description: 'Annotated tag object SHA of the admitted claim.'
+        required: true
+        type: string
+      manifest-sha256:
+        description: 'SHA256 digest of the admitted candidate manifest.'
+        required: true
+        type: string
+      skip-store:
+        description: 'Skip submitting the verified Store bundle to Microsoft Partner Center.'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+  actions: read
+  packages: write
+  id-token: write
+
+env:
+  RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+  RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+
+jobs:
+  validate:
+    name: Verify publication claim custody
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      sha: ${{ steps.admission.outputs.sha }}
+      archive-tag: ${{ steps.admission.outputs.archive-tag }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          filter: blob:none
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Revalidate stable claim custody
+        id: admission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_CLAIM_TAG: ${{ inputs.claim-tag }}
+          RELEASE_CLAIM_OBJECT: ${{ inputs.claim-object }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          python3 -m scripts.releases.stable verify
+          echo "archive-tag=$RELEASE_CLAIM_TAG" >> "$GITHUB_OUTPUT"
+
+  stable-publish:
+    name: Verify published candidate files
+    needs: validate
+    runs-on: blacksmith-32vcpu-ubuntu-2404
+    environment: release-signing
+    timeout-minutes: 90
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
+      CANDIDATE_MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      CLOUDFLARE_R2_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_R2_ACCOUNT_ID }}
+      CLOUDFLARE_R2_ACCESS_KEY_ID: ${{ secrets.CLOUDFLARE_R2_ACCESS_KEY_ID }}
+      CLOUDFLARE_R2_SECRET_ACCESS_KEY: ${{ secrets.CLOUDFLARE_R2_SECRET_ACCESS_KEY }}
+      CLOUDFLARE_R2_BUCKET: ${{ vars.CLOUDFLARE_R2_BUCKET }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - run: python -m scripts.bundles.release_artifacts publish --root verified
+
+  stable-store:
+    name: Submit the verified Store package
+    # Runs beside stable-publish: it materializes and digest-checks its own Store candidate
+    # from the admitted manifest and never reads stable-publish's output. It leaves an
+    # uncommitted Immediate draft; only the publication pass commits it, and it then goes
+    # live as soon as it passes certification. A run whose stable-publish fails leaves a
+    # draft no customer sees, never a live build.
+    needs: [validate]
+    # Never a canary or commit claim: only stable submits a Store package.
+    if: inputs.skip-store != true && !startsWith(inputs.tag, 'canary.') && !startsWith(inputs.tag, 'commit.')
+    # The Store is not a release gate: a failed submission leaves the release publishable
+    # and the summary names the Store package for a manual Partner Center upload.
+    continue-on-error: true
+    runs-on: blacksmith-32vcpu-windows-2025
+    environment: release-signing
+    timeout-minutes: 60
+    env:
+      RELEASE_TAG: ${{ inputs.tag }}
+      RELEASE_COMMIT: ${{ needs.validate.outputs.sha }}
+      HERMES_ARCHIVE_TAG: ${{ needs.validate.outputs.archive-tag }}
+      CANDIDATE_MANIFEST_SHA256: ${{ inputs.manifest-sha256 }}
+      CLOUDFLARE_R2_PUBLIC_URL: ${{ vars.CLOUDFLARE_R2_PUBLIC_URL }}
+      MS_STORE_TENANT_ID: ${{ secrets.MS_STORE_TENANT_ID }}
+      MS_STORE_SELLER_ID: ${{ secrets.MS_STORE_SELLER_ID }}
+      MS_STORE_CLIENT_ID: ${{ secrets.MS_STORE_CLIENT_ID }}
+      MS_STORE_CLIENT_SECRET: ${{ secrets.MS_STORE_CLIENT_SECRET }}
+      MS_STORE_PRODUCT_ID: ${{ vars.MS_STORE_PRODUCT_ID }}
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ needs.validate.outputs.sha }}
+      - uses: ./.github/actions/setup-pm
+        with:
+          cache-python: false
+      - name: Retrieve the exact Store candidate
+        shell: bash
+        run: python -m scripts.bundles.release_artifacts materialize --root verified --store-only
+      - uses: microsoft/microsoft-store-apppublisher@cc9910a8d59f2eb55cbb83df0a3800cf3b5300e0 # v1.4
+      - name: Submit without rebuilding
+        shell: bash
+        run: |
+          test -n "$MS_STORE_PRODUCT_ID"
+          msstore reconfigure --tenantId "$MS_STORE_TENANT_ID" --sellerId "$MS_STORE_SELLER_ID" --clientId "$MS_STORE_CLIENT_ID" --clientSecret "$MS_STORE_CLIENT_SECRET"
+          files=(verified/Store-*.msixbundle)
+          test "${#files[@]}" -eq 1
+          test -f "${files[0]}"
+          # An uncommitted Immediate draft; the publication pass commits
+          # it (scripts/releases/store.py).
+          python -m scripts.releases.store submit "${files[0]}"
+      - name: Name the Store package for a manual upload
+        if: failure()
+        shell: bash
+        run: |
+          name=$(cd verified 2>/dev/null && ls Store-*.msixbundle 2>/dev/null | head -1)
+          base="${CLOUDFLARE_R2_PUBLIC_URL%/}/releases/tag/$HERMES_ARCHIVE_TAG"
+          url="$base/${name:-handoff-windows-universal.json}"
+          msg="Store submission failed; the release is still publishable. Upload this package in Partner Center: $url"
+          echo "::warning title=Microsoft Store::$msg"
+          { echo "## Microsoft Store: manual upload needed"; echo; echo "$msg"; } >> "$GITHUB_STEP_SUMMARY"
+
+  stable-phase-result:
+    name: Stable bundle publish phase completed
+    if: always()
+    needs: [validate, stable-publish, stable-store]
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.sha }}
+      - name: Require publish verification
+        env:
+          RELEASE_NEEDS: ${{ toJSON(needs) }}
+        run: |
+          python - <<'PY'
+          import json, os
+          from scripts.releases.job_groups import phase_jobs
+          from scripts.releases.stable import require_success
+          needs = json.loads(os.environ['RELEASE_NEEDS'])
+          require_success(needs, phase_jobs({}, 'publish'))
+          PY

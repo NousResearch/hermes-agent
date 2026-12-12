@@ -37,13 +37,13 @@ def _message(**fields):
 
 def _update(msg, field="business_message"):
     fields = {k: None for k in ("message", "edited_message", "channel_post", "business_message",
-                                "edited_business_message")}
+                                "edited_business_message", "guest_message")}
     fields[field] = msg
     return SimpleNamespace(update_id=900, effective_message=msg, **fields)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field", ["business_message", "edited_business_message"])
+@pytest.mark.parametrize("field", ["business_message", "edited_business_message", "guest_message"])
 async def test_business_text_from_the_owner_never_starts_a_turn(field):
     adapter = _adapter()
     adapter._is_user_authorized_from_message = lambda _m: True  # the owner IS allowlisted
@@ -55,12 +55,13 @@ async def test_business_text_from_the_owner_never_starts_a_turn(field):
 
 
 @pytest.mark.asyncio
-async def test_business_media_is_not_downloaded_or_dispatched():
+@pytest.mark.parametrize("field", ["business_message", "guest_message"])
+async def test_business_media_is_not_downloaded_or_dispatched(field):
     adapter = _adapter()
     adapter._is_user_authorized_from_message = lambda _m: True
     photo = SimpleNamespace(get_file=AsyncMock())
 
-    await adapter._handle_media_message(_update(_message(photo=[photo], caption="look")), SimpleNamespace())
+    await adapter._handle_media_message(_update(_message(photo=[photo], caption="look"), field), SimpleNamespace())
 
     photo.get_file.assert_not_awaited()
     adapter.handle_message.assert_not_called()

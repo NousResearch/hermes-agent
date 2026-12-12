@@ -2,10 +2,12 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import electronUpdater from 'electron-updater'
+import electronUpdater, { type UpdateCheckResult } from 'electron-updater'
 import type { AppAdapter } from 'electron-updater/out/AppAdapter'
+import type { UpdateInfoAndProvider } from 'electron-updater/out/AppUpdater'
 import type { InstallOptions } from 'electron-updater/out/BaseUpdater'
 import { load } from 'js-yaml'
+import type { SemVer } from 'semver'
 
 import feedContract from '../../update-feed.cjs'
 import { LAUNCHER_READY_FD_ENV } from '../linux-launcher-ready'
@@ -14,6 +16,7 @@ import { canRelaunch, mountFreeEnv, spawnRelaunch } from '../relaunch-target'
 import { collectRelaunchArgs } from '../updater-process'
 
 import { AppImageStrategy, type AppImageStrategyDeps } from './appimage'
+import { sameBaseCanaryFloorVersion } from './canary-version'
 import { channelPublicBase } from './channel-protocol'
 import { ExternalStrategy } from './external'
 
@@ -89,11 +92,46 @@ function moveIntoPlace(download: string, destination: string): void {
 }
 
 export class RelaunchingAppImageUpdater extends electronUpdater.AppImageUpdater {
+  private readonly installedVersion: SemVer
+
   constructor(
     private readonly relaunch: (target: string, env: NodeJS.ProcessEnv) => void,
     app?: AppAdapter
   ) {
     super(undefined, app)
+    this.installedVersion = this.currentVersion
+  }
+
+  private setUpdaterVersion(version: SemVer): void {
+    Object.defineProperty(this, 'currentVersion', {
+      value: version,
+      configurable: true,
+      writable: true
+    })
+  }
+
+  override async checkForUpdates(): Promise<UpdateCheckResult | null> {
+    this.setUpdaterVersion(this.installedVersion)
+
+    try {
+      return await super.checkForUpdates()
+    } finally {
+      this.setUpdaterVersion(this.installedVersion)
+    }
+  }
+
+  protected override async getUpdateInfoAndProvider(): Promise<UpdateInfoAndProvider> {
+    this.setUpdaterVersion(this.installedVersion)
+    const result: UpdateInfoAndProvider = await super.getUpdateInfoAndProvider()
+    const floor: SemVer | null = sameBaseCanaryFloorVersion(this.installedVersion, result.info.version)
+
+    if (floor) {
+      // Bypass electron-updater's build-metadata-blind semver.eq() while keeping its
+      // isUpdateSupported / isUserWithinRollout / allowDowngrade=false checks intact.
+      this.setUpdaterVersion(floor)
+    }
+
+    return result
   }
 
   /**
@@ -179,7 +217,9 @@ export function createAppImageStrategy(
   updater.on('error', error => deps.log(`AppImage updater: ${error.message}`))
 
   if (override) {
-    updater.setFeedURL({ provider: 'generic', url: override, channel: feed.channel })
+    // Cloudflare R2 rejects multipart Range headers with HTTP 400; disable multi-range so
+    // electron-updater fetches individual blockmap ranges instead of falling back to full downloads.
+    updater.setFeedURL({ provider: 'generic', url: override, channel: feed.channel, useMultipleRangeRequest: false })
   }
 
   return new AppImageStrategy({ ...deps, updater, appImage, feedUrl: override ?? baked })

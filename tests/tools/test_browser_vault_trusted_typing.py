@@ -19,7 +19,7 @@ import pytest
 
 from agent.vault_store import VaultStore
 from tests.bot_desktop_lease import reset_lease
-from tools.bot_desktop import lease, runtime
+from bots.desktop import lease, runtime
 
 PASSWORD = "s3cret-pw"
 IDENTIFIER = "user-7731@example.com"

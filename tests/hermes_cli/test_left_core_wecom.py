@@ -237,7 +237,7 @@ async def test_media_of_a_media_via_adapter_platform_goes_through_the_live_adapt
 
 
 def test_the_callback_toolset_keeps_its_core_era_name(_plugin_platform):
-    import toolsets
+    from tools import toolsets
     _plugin_platform("seam_cb")
     assert toolsets._plugin_platform_bundle("hermes-seam-cb")
     assert toolsets._plugin_platform_bundle("hermes-seam_cb")

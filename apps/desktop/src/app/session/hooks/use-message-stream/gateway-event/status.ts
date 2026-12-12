@@ -1,11 +1,21 @@
+import { registryBackendScopeKey } from '@hermes/shared'
+
 import { isSessionNotOwnedError } from '@/app/session/hooks/use-prompt-actions/utils'
 import { runtimeTranslations, translateNow } from '@/i18n'
 import { textPart } from '@/lib/chat-messages'
 import { coerceGatewayText } from '@/lib/chat-runtime'
-import type { ErrorSurface } from '@/lib/error-surface'
+import { type ErrorSurface, parseErrorSurface } from '@/lib/error-surface'
 import { errorCardText } from '@/lib/error-surface-copy'
 import { isProviderSetupErrorCode, isProviderSetupErrorMessage } from '@/lib/provider-setup-errors'
-import { type AgentNoticePayload, clearAgentNotice, nativeNoticeInput, showAgentNotice } from '@/store/agent-notices'
+import { markReviewArrival } from '@/lib/review-entrance'
+import {
+  type AgentNoticePayload,
+  clearAgentNotice,
+  nativeNoticeInput,
+  type NoticeEnding,
+  type NoticeOwner,
+  showAgentNotice
+} from '@/store/agent-notices'
 import { clearSettledClarifyRequest } from '@/store/clarify'
 import { reconcileSessionCompacting, setSessionCompacting, takeCompressDeferred } from '@/store/compaction'
 import { refreshBackgroundProcesses } from '@/store/composer-status'
@@ -19,6 +29,21 @@ import { setTurnStartedAt } from '@/store/session'
 import { clearActiveSessionTodos } from '@/store/todos'
 
 import type { GatewayEventContext } from './types'
+
+/** The session a notice frame names (never the routed/focused one), scoped by its (connection, profile) backend. */
+function noticeOwner({ event, explicitSid }: GatewayEventContext): NoticeOwner {
+  return {
+    backend: registryBackendScopeKey(event.connectionId ?? null, event.profile ?? null),
+    sessionId: explicitSid || null
+  }
+}
+
+/** What a scoped clear ended, with the backend and session of the frame that said so; unscoped = undefined. */
+function noticeEnding(ctx: GatewayEventContext, cleared: AgentNoticePayload | undefined): NoticeEnding | undefined {
+  const scope = cleared?.scope
+
+  return scope === 'session' || scope === 'account' ? { owner: noticeOwner(ctx), scope } : undefined
+}
 
 /** Lifecycle text that announces the session left its selected model for a fallback. */
 export function isFallbackSwitchStatus(kind: string | undefined, text: string): boolean {
@@ -62,8 +87,25 @@ function toastGatewayError(
   })
 }
 
+function recoverGatewayErrorSurface(rawSurface: unknown, errorMessage: string): ErrorSurface | null {
+  return (
+    parseErrorSurface(rawSurface, errorMessage) ??
+    (isSessionNotOwnedError(new Error(errorMessage))
+      ? { code: 'SESSION_NOT_OWNED', layer: 'gateway', retryable: false }
+      : isDiskFullErrorMessage(errorMessage)
+        ? { code: 'disk_full', layer: 'disk', retryable: false }
+        : null)
+  )
+}
+
 /** status.update / review.summary / notification.show / notification.clear /
  *  error — the status-and-notice tail of the dispatcher. */
+function markLiveReviewArrival(id: string, replayed?: boolean): void {
+  if (!replayed) {
+    markReviewArrival(id)
+  }
+}
+
 export function handleStatusEvent(ctx: GatewayEventContext): boolean {
   const { deps, event, payload, sessionId, isActiveEvent, occurredAt } = ctx
 
@@ -224,13 +266,18 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
       .replace(/^[^\p{L}\p{N}]+/u, '')
 
     if (text && sessionId) {
+      const id = `review-summary-${Date.now()}`
+
+      // Only this live arrival earns the row's one-shot entrance (HADESK-590);
+      // reconnect replays, remounts, chat switches and reloads render it settled.
+      markLiveReviewArrival(id, event.replayed)
       flushQueuedDeltas(sessionId)
       updateSessionState(sessionId, state => ({
         ...state,
         messages: [
           ...state.messages,
           {
-            id: `review-summary-${Date.now()}`,
+            id,
             role: 'system',
             parts: [textPart(`review:${text}`, occurredAt)],
             timestamp: occurredAt
@@ -281,7 +328,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // which session is focused.
     const notice = event.payload as AgentNoticePayload | undefined
 
-    showAgentNotice(notice)
+    showAgentNotice(notice, noticeOwner(ctx))
 
     // The urgent pair (access paused / restored) also breaks through as a
     // native OS notification when Hermes is backgrounded; dispatch is gated
@@ -304,9 +351,11 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
 
   if (event.type === 'notification.clear') {
     // Key-matched dismissal (e.g. credits restored clears the depleted
-    // notice). notify() keys the toast by the notice key, so this maps
-    // straight to dismissNotification(key).
-    clearAgentNotice((event.payload as AgentNoticePayload | undefined)?.key)
+    // notice). A scoped clear withdraws only the claims it ended, so the
+    // shared toast stays while another chat or backend still raised it.
+    const cleared = event.payload as AgentNoticePayload | undefined
+
+    clearAgentNotice(cleared?.key, noticeEnding(ctx, cleared))
 
     return true
   }
@@ -324,11 +373,7 @@ export function handleStatusEvent(ctx: GatewayEventContext): boolean {
     // as a classified turn: a live-owner refusal (SESSION_NOT_OWNED, #106217)
     // is deterministic — Retry hits the same wall, only a new chat helps —
     // and disk-full is a machine problem, not a provider one.
-    const surface: ErrorSurface | null = isSessionNotOwnedError(new Error(errorMessage))
-      ? { code: 'SESSION_NOT_OWNED', layer: 'gateway', retryable: false }
-      : isDiskFullErrorMessage(errorMessage)
-        ? { code: 'disk_full', layer: 'disk', retryable: false }
-        : null
+    const surface: ErrorSurface | null = recoverGatewayErrorSurface(payload?.error_surface, errorMessage)
 
     // When a code was recovered, the glossed card sentence explains it better
     // than the raw refusal. When none was, the server's own text IS the plain

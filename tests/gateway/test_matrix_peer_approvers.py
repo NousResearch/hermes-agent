@@ -20,7 +20,7 @@ PEER, HUMAN, GUEST = "@peer:hs", "@human:hs", "@guest:hs"
 
 @pytest.fixture(autouse=True)
 def _clean_approvals():
-    from tools import approval
+    from approval import gate as approval
 
     approval._gateway_queues.clear()
     yield

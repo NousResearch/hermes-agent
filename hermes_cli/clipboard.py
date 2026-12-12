@@ -296,7 +296,7 @@ def _get_ps_exe() -> str | None:
         _ps_exe = next((name for name in ("powershell", "pwsh") if _probe(
             [name, *_PS_FLAGS, "-Command", "echo ok"], 5,
             lambda r: r.returncode == 0 and "ok" in r.stdout)), None)
-    return _ps_exe
+    return _ps_exe if isinstance(_ps_exe, str) else None
 
 
 def _windows_has_image() -> bool:

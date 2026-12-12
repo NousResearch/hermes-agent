@@ -5,6 +5,7 @@ import { Card, CardContent } from "@nous-research/ui/ui/components/card";
 import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
 import {
+  accessAfterMove,
   applyOutcome,
   backendMigrationApi,
   blockerAdvice,
@@ -25,6 +26,7 @@ import {
   SAVE_BOTH_WARNING,
   stepWords,
   viewOf,
+  webappCommand,
   type BackendMigrationPlan,
   type BackendMigrationPlanResponse,
   type MigrateCommands,
@@ -197,13 +199,13 @@ export function BackendMigrationCard({ initial }: { initial?: BackendMigrationPl
         </div>
 
         {p && foundBackend(p) && !finished && (
-          <PlanDetails plan={p} profile={profile} busy={busy} onMove={(force) => setConfirm({ force })}
+          <PlanDetails plan={p} profile={profile} commands={commands} busy={busy} onMove={(force) => setConfirm({ force })}
             onShowSteps={() => void showStepsAnyway()} />
         )}
 
         {refusal && <RefusalNotice refusal={refusal} />}
 
-        {view && <Progress view={view} profile={profile} commands={commands} onCheckAgain={followed ? checkAgain : undefined}
+        {view && <Progress view={view} plan={p} profile={profile} commands={commands} onCheckAgain={followed ? checkAgain : undefined}
           onTryAgain={tryAgain} />}
       </CardContent>
 
@@ -212,30 +214,55 @@ export function BackendMigrationCard({ initial }: { initial?: BackendMigrationPl
         onCancel={() => setConfirm(null)}
         onConfirm={() => void move(confirm?.force ?? false)}
         title="Move to a single Hermes?"
-        description={confirmText(p, confirm?.force ?? false)}
+        description={confirmText(p, confirm?.force ?? false, profile, commands)}
         confirmLabel="Move now"
       />
     </Card>
   );
 }
 
-function confirmText(p: BackendMigrationPlan | null | undefined, force: boolean): string {
+/** How to get in at the moved address, as a sentence: the launch link where no sign-in exists there. */
+function wayIn(p: BackendMigrationPlan | null | undefined, webapp: string): string {
+  const access = accessAfterMove(p);
+  if (access === "launch") {
+    return `No sign-in is set up on this loopback address: open the web app by running ${webapp} on this computer.`;
+  }
+  if (access === "stays") return "The web app opens at its address the way it does today.";
+  return access === "signIn"
+    ? "Sign in again at this same address."
+    : `Sign in again at this same address (on a loopback address with no sign-in, run ${webapp} on this computer instead).`;
+}
+
+function confirmText(
+  p: BackendMigrationPlan | null | undefined,
+  force: boolean,
+  profile: string | null,
+  commands: MigrateCommands | null,
+): string {
   const stops = (p?.takes_over ?? []).map((t) => ` ${t}`).join("");
   // Forced: the chats and gateways the plan named are stopped; messaging is down until the gateway service runs.
   const forced = force
     ? " Running chats are stopped, and messaging and the gateway are unavailable for a few seconds."
     : "";
+  const address = p?.old_address ?? "this address";
+  const after = p?.keep_webapp_address
+    ? p.old_address && p.old_address === p.new_address
+      ? `Afterwards the web app stays on ${address} and this dashboard's pages are not served there.`
+      : "Afterwards this address stops answering and the web app stays where it is; this dashboard's pages are not part of the web app."
+    : `Afterwards ${address} serves the Hermes web app instead of this dashboard, and this dashboard's pages are not part of it.`;
   return (
-    `This page stops working while Hermes takes over ${p?.old_address ?? "this address"}; ` +
-    "afterwards you sign in again at this same address." + forced + stops +
-    " If anything goes wrong, everything is put back."
+    `This page stops working while Hermes takes over ${address}. ${after} ` +
+    wayIn(p, webappCommand(profile, commands)) + forced + stops +
+    " If anything goes wrong during the move, everything is put back." +
+    ` To undo a finished move, run ${migrateCommand(profile, "--restore", commands)} on this computer.`
   );
 }
 
 /** What the move would change, what blocks it, and the Move / Move anyway buttons. */
-function PlanDetails({ plan: p, profile, busy, onMove, onShowSteps }: {
+function PlanDetails({ plan: p, profile, commands, busy, onMove, onShowSteps }: {
   plan: BackendMigrationPlan;
   profile: string | null;
+  commands: MigrateCommands | null;
   busy: boolean;
   onMove: (force: boolean) => void;
   onShowSteps: () => void;
@@ -249,7 +276,7 @@ function PlanDetails({ plan: p, profile, busy, onMove, onShowSteps }: {
   return (
     <>
       <ul className="list-disc pl-6 text-muted-foreground">
-        {impactLines(p).map((line) => (
+        {impactLines(p, profile, commands).map((line) => (
           <li key={line}>{line}</li>
         ))}
       </ul>
@@ -312,14 +339,16 @@ function Cmd({ children }: { children: string }) {
   return <code className="select-all">{children}</code>;
 }
 
-function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
+function Progress({ view, plan, profile, commands, onCheckAgain, onTryAgain }: {
   view: PollView;
+  plan: BackendMigrationPlan | null | undefined;
   profile: string | null;
   commands: MigrateCommands | null;
   onCheckAgain?: () => void;
   onTryAgain?: () => void;
 }) {
   const status = migrateCommand(profile, "--status", commands);
+  const webapp = webappCommand(profile, commands);
   const checkAgain = onCheckAgain && (
     <div>
       <Button size="sm" ghost className="uppercase" onClick={onCheckAgain}>
@@ -345,19 +374,7 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
         </div>
       );
     case "signInAgain":
-      return (
-        <div className="flex flex-col gap-2" data-slot="backend-migration-signin">
-          <span>
-            This address restarted, so your sign-in ended. Sign in again at this same address to see how the move
-            ended: if it worked, you will see the new Hermes web app.
-          </span>
-          <div>
-            <Button size="sm" className="uppercase" onClick={() => window.location.assign(`${HERMES_BASE_PATH}/`)}>
-              Sign in again
-            </Button>
-          </div>
-        </div>
-      );
+      return <SignInAgain plan={plan} webapp={webapp} />;
     case "unknown":
     case "unreachable":
       return (
@@ -384,8 +401,8 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
     case "done":
       return (
         <div className="text-success" data-slot="backend-migration-done">
-          Done. Hermes now answers {view.address ? `at ${view.address}` : "at the same address"}. Sign in again at this
-          same address. To undo it, run{" "}
+          Done. Hermes now answers {view.address ? `at ${view.address}` : "at the same address"} with the Hermes web
+          app, not this dashboard. {wayIn(plan, webapp)} To undo it, run{" "}
           <Cmd>{migrateCommand(profile, "--restore", commands)}</Cmd> on this computer.
         </div>
       );
@@ -420,6 +437,43 @@ function Progress({ view, profile, commands, onCheckAgain, onTryAgain }: {
         </div>
       );
   }
+}
+
+/** The address restarted and refused this page: how to get back in, which on a loopback address with no
+ *  sign-in is `hermes webapp`, never a sign-in that does not exist there. */
+function SignInAgain({ plan, webapp }: { plan: BackendMigrationPlan | null | undefined; webapp: string }) {
+  const access = accessAfterMove(plan);
+  const launch = access === "launch";
+  return (
+    <div className="flex flex-col gap-2" data-slot="backend-migration-signin">
+      {launch ? (
+        <span>
+          This address restarted, so this page's access ended. No sign-in is set up on this loopback address: if
+          the move worked, the address serves the Hermes web app instead of this dashboard, and you open it by
+          running <Cmd>{webapp}</Cmd> on this computer. If the move was put back, reloading opens this dashboard
+          again.
+        </span>
+      ) : access === "stays" ? (
+        <span>
+          This address restarted, so this page's access ended. If the move worked, the Hermes web app opens at its
+          address the way it does today. Reload to see how the move ended.
+        </span>
+      ) : (
+        <span>
+          This address restarted, so your sign-in ended. Sign in again at this same address to see how the move
+          ended: if it worked, you will see the Hermes web app instead of this dashboard.
+          {access === "unknown" && (
+            <> On a loopback address with no sign-in, run <Cmd>{webapp}</Cmd> on this computer instead.</>
+          )}
+        </span>
+      )}
+      <div>
+        <Button size="sm" className="uppercase" onClick={() => window.location.assign(`${HERMES_BASE_PATH}/`)}>
+          {launch || access === "stays" ? "Reload" : "Sign in again"}
+        </Button>
+      </div>
+    </div>
+  );
 }
 
 /** Engine steps to follow by hand: the save-both-files warning first when a step replaces or removes

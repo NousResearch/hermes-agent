@@ -25,15 +25,17 @@ SUPPRESS = "# profile-create: ok"
 NAME = "create_profile"
 
 
-def scan_file(path: Path) -> list[str]:
-    src = path.read_text(encoding="utf-8-sig")
+def scan_file(path: Path, *, src: str | None = None, tree: ast.Module | None = None) -> list[str]:
+    if src is None:
+        src = path.read_text(encoding="utf-8-sig")
     if NAME not in src:
         return []
     rel = path.relative_to(ROOT).as_posix()
-    try:
-        tree = ast.parse(src, filename=str(path))
-    except SyntaxError as exc:
-        return [f"{rel}:{exc.lineno}: does not parse, so it cannot be checked"]
+    if tree is None:
+        try:
+            tree = ast.parse(src, filename=str(path))
+        except SyntaxError as exc:
+            return [f"{rel}:{exc.lineno}: does not parse, so it cannot be checked"]
     lines = src.splitlines()
     hits: set[int] = set()
     for node in ast.walk(tree):
@@ -47,8 +49,8 @@ def scan_file(path: Path) -> list[str]:
     return [f"{rel}:{n}: uses create_profile directly" for n in sorted(hits) if SUPPRESS not in lines[n - 1]]
 
 
-def main(argv: list[str]) -> int:
-    targets = [(ROOT / a).resolve() for a in argv] or [ROOT]
+def run_check(argv: list[str] | None = None, *, read_text=None, parse_ast=None) -> tuple[int, str]:
+    targets = [(ROOT / a).resolve() for a in (argv or [])] or [ROOT]
     files: list[Path] = []
     for t in targets:
         if t.is_dir():
@@ -61,15 +63,23 @@ def main(argv: list[str]) -> int:
             files.append(t)
     problems: list[str] = []
     for f in sorted(set(files)):
-        if f.resolve() not in ALLOWED_FILES:
-            problems.extend(scan_file(f))
+        if f.resolve() in ALLOWED_FILES:
+            continue
+        src = read_text(f) if read_text is not None else f.read_text(encoding="utf-8-sig")
+        if NAME not in src:
+            continue
+        tree = parse_ast(f) if parse_ast is not None else None
+        problems.extend(scan_file(f, src=src, tree=tree))
     if problems:
-        print("Create profiles through hermes_cli.profile_provision.provision_profile:", file=sys.stderr)
-        for p in problems:
-            print(f"  {p}", file=sys.stderr)
-        return 1
-    print(f"check_profile_create_entry: OK ({len(files)} files)")
-    return 0
+        lines = ["Create profiles through hermes_cli.profile_provision.provision_profile:", *(f"  {p}" for p in problems)]
+        return 1, "\n".join(lines)
+    return 0, f"check_profile_create_entry: OK ({len(files)} files)"
+
+
+def main(argv: list[str]) -> int:
+    rc, output = run_check(argv)
+    print(output, file=sys.stderr if rc != 0 else sys.stdout)
+    return rc
 
 
 if __name__ == "__main__":

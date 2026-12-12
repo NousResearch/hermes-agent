@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 import agent.file_safety as fs
-import tools.file_tools_write_guards as write_guards
+import tools.builtin.files.guards as write_guards
 from agent.context_references import _ensure_reference_path_allowed
 from gateway.platforms import base as gateway_base
 

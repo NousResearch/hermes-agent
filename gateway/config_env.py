@@ -261,7 +261,9 @@ def _bundled_env_fallbacks(config: GatewayConfig, entries: list, *, only: Option
     if only is not None:  # bundled_env_rows() answers for one name without scanning every manifest
         names = {only.value} - have
     else:
-        names = set(Platform._scan_bundled_plugin_platforms()[0]) - have
+        # The once-per-process scan: a fresh one parses every bundled manifest, and the dashboard's
+        # /api/status reloads the gateway config on each poll (#160281).
+        names = set(Platform._bundled_plugin_platforms()[0]) - have
     if not names:
         return []
     wanted = activation_predicate(yaml_cfg={}, platform_names=config.platforms)

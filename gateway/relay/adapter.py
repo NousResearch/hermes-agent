@@ -27,7 +27,9 @@ from gateway.platforms.base import (
 from gateway.platforms.event import ProcessingOutcome
 from gateway.platforms.helpers import clarify_text_with_choices
 from agent.i18n import t
+from gateway.relay.adapter_auth import RelayAuthLifecycleMixin
 from gateway.relay.adapter_discord_interaction import RelayDiscordInteractionMixin
+from gateway.relay.adapter_routing import with_cached_scope
 from gateway.relay.admitted_authors import note_delivered
 from gateway.relay.descriptor import CapabilityDescriptor
 from gateway.relay.egress import (
@@ -37,7 +39,7 @@ from gateway.relay.egress import (
     log_decline,
 )
 from gateway.relay.media import RelayMediaClient
-from gateway.relay.transport import RelayTransport
+from gateway.relay.transport import RelayCredentialsMissing, RelayTransport
 from datetime import UTC
 
 logger = logging.getLogger(__name__)
@@ -115,7 +117,7 @@ def _profile_from_session_key(session_key: str) -> Optional[str]:
     return None if profile == "default" else profile
 
 
-class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
+class RelayAdapter(RelayAuthLifecycleMixin, RelayDiscordInteractionMixin, BasePlatformAdapter):
     """Generic relay adapter advertising a connector-negotiated capability profile."""
 
     # The connector splits to max_message_length (never pre-truncate); its result cannot report a lost chunk.
@@ -258,12 +260,11 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
                     or self._chat_platform(chat_id))
         return super().warning_notifications_enabled(platform)
 
-    def _descriptor_for_chat(self, chat_id: str) -> CapabilityDescriptor:
-        """The descriptor governing a specific chat. Platform caps genuinely differ
-        (Discord 2000 / Telegram 4096 / Slack 39000), so the primary's scalar cap
-        either fragments needlessly or over-sends into a platform 400. Falls back to
-        the scalar when the chat's platform is unknown (never saw inbound)."""
-        per_platform = self._negotiated_descriptor(self._platform_by_chat.get(str(chat_id)))
+    def _descriptor_for_chat(self, chat_id: str, platform: Optional[str] = None) -> CapabilityDescriptor:
+        """The descriptor governing a specific chat (caps AND supported_ops are per platform:
+        Discord 2000 / Telegram 4096 / Slack 39000). ``platform`` is an explicit target (cron);
+        else the chat's inbound platform; else the scalar (chat never seen inbound)."""
+        per_platform = self._negotiated_descriptor(platform or self._platform_by_chat.get(str(chat_id)))
         return per_platform if per_platform is not None else self.descriptor
 
     def max_message_length_for_chat(self, chat_id: str) -> int:
@@ -442,7 +443,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         a lost ack too, unless ``surface_ambiguous`` (a fallback there would re-send).
         """
         op = action["op"]
-        if self._transport is None or not self.descriptor.supports_op(op):
+        if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op(op):
             return None
         try:
             result = await self._transport.send_outbound(
@@ -836,11 +837,16 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             setter = getattr(self._transport, setter_name, None)
             if callable(setter):
                 setter(handler)
-        if not await self._transport.connect():
-            return False
+        try:
+            if not await self._transport.connect():
+                return False
+        except RelayCredentialsMissing as exc:
+            return self._await_relay_credentials(exc)
         # Adopt the connector-advertised descriptor in place of the placeholder.
         try:
             descriptor = await self._transport.handshake()
+        except RelayCredentialsMissing as exc:
+            return self._await_relay_credentials(exc)
         except Exception as exc:
             logger.warning("relay handshake failed: %s", exc)
             return False
@@ -849,38 +855,6 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         if hasattr(self._transport, "auth_revoked"):
             self._start_revocation_monitor()
         return True
-
-    def _start_revocation_monitor(self) -> None:
-        """Spawn (once) the task turning a transport auth-revocation into a clean
-        non-retryable 'relay disabled' fatal. Idempotent."""
-        if self._revocation_monitor is not None and not self._revocation_monitor.done():
-            return
-        try:
-            self._revocation_monitor = asyncio.create_task(
-                self._watch_for_revocation(), name="relay-revocation-monitor"
-            )
-        except RuntimeError:
-            # No running loop (a unit test calling connect() via a stub).
-            self._revocation_monitor = None
-
-    async def _watch_for_revocation(self, poll_interval_s: float = 1.0) -> None:
-        """Poll for a terminal 4401 revocation (opt-out), then surface a non-retryable
-        `relay_disabled` fatal so the adapter is cleanly removed rather than queued
-        for reconnection (the credential is dead until the instance is recreated)."""
-        transport = self._transport
-        if transport is None:
-            return
-        while not getattr(transport, "auth_revoked", False):
-            await asyncio.sleep(poll_interval_s)
-        logger.warning("relay credential revoked (opt-out) — marking the relay adapter disabled")
-        self._set_fatal_error(
-            "relay_disabled", "Relay disabled (opted out — recreate the instance to re-enable)",
-            retryable=False,
-        )
-        try:
-            await self._notify_fatal_error()
-        except Exception:
-            logger.debug("relay revocation fatal-error notify failed", exc_info=True)
 
     def _apply_descriptor(self, descriptor: CapabilityDescriptor) -> None:
         """Adopt a (re)negotiated descriptor into the live capability surface."""
@@ -1090,21 +1064,14 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             pass
 
     def _with_scope(self, chat_id: str, metadata: Optional[dict[str, Any]]) -> dict[str, Any]:
-        """Outbound metadata carrying the tenant discriminators (see _capture_scope).
-        Both are attached when known and not already set; the connector tries scope_id
-        first and only falls back to user_id on a route miss, so carrying both never
-        overrides routing-table resolution."""
-        meta: dict[str, Any] = dict(metadata or {})
-        # ``getattr``: relay tests build bare adapters via ``__new__`` without ``__init__``.
-        for key, cache in (
-            ("scope_id", self._scope_by_chat), ("user_id", self._dm_user_by_chat),
-            ("profile", getattr(self, "_profile_by_chat", {})),
-        ):
-            if not meta.get(key):
-                value = cache.get(str(chat_id))
-                if value:
-                    meta[key] = value
-        return meta
+        return with_cached_scope(self, chat_id, metadata)
+
+    def _final_delivery_metadata(self, source, metadata):
+        metadata = dict(metadata or {})
+        for key in ("scope_id", "user_id", "profile"):
+            if value := getattr(source, key, None):
+                metadata.setdefault(key, value)
+        return self._with_scope(source.chat_id, metadata)
 
     def fronts_platform(self, platform: Any) -> bool:
         """Whether the authenticated relay transport advertises ``platform`` — a
@@ -1224,11 +1191,14 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         content: str,
         reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
+        *,
+        replay: bool = False,
     ) -> SendResult:
         """Send to an explicitly advertised logical platform over Relay. Scheduled and
         persisted-home deliveries have no fresh inbound event to populate
         ``_platform_by_chat``. The delivery resolver calls this only after
-        ``fronts_platform`` succeeds; repeated here fail-closed."""
+        ``fronts_platform`` succeeds; repeated here fail-closed. A persisted replay
+        uses its saved routing and cannot seal a newer turn's live stream."""
         platform_value = str(getattr(logical_platform, "value", logical_platform))
         if not self.fronts_platform(platform_value):
             return SendResult(success=False, error=f"relay does not front platform {platform_value}")
@@ -1237,23 +1207,23 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         _interim = bool(_sfp_metadata.pop("_interim_send", False))
         # The delivery resolver calls THIS method directly, bypassing send() — an
         # open native stream must absorb the turn-final here too.
-        seal = await self._absorb_into_open_draft(chat_id, content, _sfp_metadata, _interim)
-        if seal is not None:
-            return seal
+        if not replay:
+            seal = await self._absorb_into_open_draft(chat_id, content, _sfp_metadata, _interim)
+            if seal is not None:
+                return seal
         if self._transport is None:
             return SendResult(success=False, error="no transport")
         self._stamp_slack_unfurl(platform_value, _sfp_metadata)
+        _sfp_metadata = self._with_format_hints_for_platform(platform_value, _sfp_metadata)
+        if not replay:
+            _sfp_metadata = self._with_scope(chat_id, _sfp_metadata)
         result = await self._transport.send_outbound(
             {
                 "op": "send",
                 "chat_id": chat_id,
                 "content": content,
                 "reply_to": reply_to,
-                # format_hints on the explicit-platform lane too: the cron brief
-                # must render blocks exactly like an interactive send.
-                "metadata": self._with_scope(
-                    chat_id, self._with_format_hints_for_platform(platform_value, _sfp_metadata)
-                ),
+                "metadata": _sfp_metadata,
             },
             platform=platform_value,
         )
@@ -1590,7 +1560,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
     async def get_chat_info(self, chat_id: str) -> dict[str, Any]:
         # Op-gated so a legacy connector (which would only answer "unsupported op")
         # gets the same local fallback without a round trip.
-        if self._transport is None or not self.descriptor.supports_op("get_chat_info"):
+        if self._transport is None or not self._descriptor_for_chat(chat_id).supports_op("get_chat_info"):
             return {"name": chat_id, "type": "dm"}
         return await self._transport.get_chat_info(chat_id)
 
@@ -1671,15 +1641,17 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         reply_to: Optional[str] = None,
         metadata: Optional[dict[str, Any]] = None,
     ) -> Optional[SendResult | _MediaNotDelivered]:
-        """Egress one media object via the connector's ``send_media`` op. ``source`` is
-        a LOCAL path (uploaded to /relay/media first — the connector cannot reach our
-        filesystem) or an already-public URL (passed through). None when the lane is
-        unavailable (op not advertised, no transport, no media client) so each caller
-        falls back to its pre-media behaviour; ``_MediaNotDelivered`` when the lane was
-        there but a LOCAL file never reached the platform (upload failed after its
-        retries, connector decline/transport failure): the caller still falls back, but
-        reports the send failed (``_send_local_media``)."""
-        if self._transport is None or not self.descriptor.supports_op("send_media"):
+        """Send media via the connector, re-hosting local files before egress.
+
+        None allows the legacy fallback when the lane is unavailable.
+        _MediaNotDelivered keeps a failed local attachment distinct from that fallback.
+        """
+        media_metadata = dict(metadata or {})
+        # Cron knows the destination even before the inbound chat cache is warm.
+        platform = media_metadata.pop("_relay_logical_platform", None)
+        if platform and not self.fronts_platform(platform):
+            return SendResult(success=False, error=f"relay does not front platform {platform}")
+        if self._transport is None or not self._descriptor_for_chat(chat_id, platform).supports_op("send_media"):
             return None
         source_url = source
         if source_is_path:
@@ -1690,9 +1662,6 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             if not uploaded:
                 return _MediaNotDelivered(f"relay media upload failed: {why}")
             source_url = uploaded
-        # Same Slack thread-anchor contract as the text lane: media frames go through
-        # the connector's Slack sender too (threadTs() reads metadata only).
-        media_metadata: dict[str, Any] = dict(metadata or {})
         effective_reply_to = self._prepare_slack_egress(chat_id, reply_to, media_metadata)
         action: dict[str, Any] = {
             "op": "send_media",
@@ -1705,8 +1674,9 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         }
         if filename:
             action["filename"] = filename
-        # Capacity decline -> caller's fallback notice; AUTHORIZATION decline never degrades.
-        result = await self._gated_op(chat_id, action, surface_declines=True, surface_ambiguous=True)
+        result = await self._gated_op(
+            chat_id, action, platform=platform, surface_declines=True, surface_ambiguous=True,
+        )
         if result is None:
             return _MediaNotDelivered("connector did not deliver the attachment") if source_is_path else None
         if result.get("ambiguous"):  # ack lost: possibly delivered (as cron's live-send timeout); no notice/re-send
@@ -1736,7 +1706,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
             chat_id, media_kind="image", source=image_url, source_is_path=False,
             caption=caption, reply_to=reply_to, metadata=metadata,
         )
-        return result if result is not None else await super().send_image(
+        return result if isinstance(result, SendResult) else await super().send_image(
             chat_id, image_url, caption=caption, reply_to=reply_to, metadata=metadata
         )
 
@@ -1906,7 +1876,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
 
     async def _send_exec_approval_prompt(self, prompt: ExecApprovalPrompt) -> SendResult:
         """Native-button exec approval over the relay (the press resolves via
-        tools.approval.resolve_gateway_approval). When the lane is unavailable the send FAILS
+        approval.gate.resolve_gateway_approval). When the lane is unavailable the send FAILS
         (success=False) so run.py's button→text fallback runs."""
         options = [{"id": choice, "label": label, **({"style": style} if style else {})}
                    for label, choice, style in prompt.actions]
@@ -1927,7 +1897,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         metadata: Optional[dict[str, Any]] = None,
     ) -> SendResult:
         """Three-button slash-command confirmation over the relay (resolves via
-        tools.slash_confirm.resolve; success=False falls back to text-intercept)."""
+        approval.slash_confirm.resolve; success=False falls back to text-intercept)."""
         options = [
             {"id": "once", "label": t("platform.relay.confirm_approve_once"), "style": "primary"},
             {"id": "always", "label": t("platform.relay.confirm_always_approve")},
@@ -1954,7 +1924,7 @@ class RelayAdapter(RelayDiscordInteractionMixin, BasePlatformAdapter):
         positional (c0..cN / other) — choice text is arbitrary UTF-8 and would blow
         the 64-byte callback budget. Open-ended clarifies and unavailable lanes fall
         back to base."""
-        if choices and self.descriptor.supports_op("prompt"):
+        if choices and self._descriptor_for_chat(chat_id).supports_op("prompt"):
             # Clipped button labels are unreadable (#78115): long options go in full in the text.
             text, numbered = clarify_text_with_choices(f"❓ {question}", choices, max_label_cols=48,
                 limit=self.max_message_length_for_chat(chat_id), len_fn=self.message_len_fn_for_chat(chat_id))

@@ -598,8 +598,10 @@ class CLIModelSwitchMixin:
 
         Skips when no model is recorded or the CLI got an explicit ``-m`` (user intent wins).
         A different stored provider gets its credentials re-resolved — the ambient ``api_key``
-        must not be sent to the session's endpoint; on failure the ambient credentials are kept
-        so the session still opens (the first turn surfaces the auth error).
+        must not be sent to the session's endpoint. If re-resolution fails (or the live-agent
+        swap is refused), the ambient route is restored whole and the failure is shown: keeping
+        ambient credentials under the stored route's name would pin a mismatched
+        provider/key/endpoint triple that later persists back into the session row.
         """
         from cli import logger
         if not (session_meta or {}).get("model") or getattr(self, "_explicit_model_override", False):
@@ -610,6 +612,28 @@ class CLIModelSwitchMixin:
         stored_model, stored_provider, stored_base_url, stored_api_mode, provider_changed = route
         from hermes_cli.local_runtime.endpoint import LLAMACPP_ALIASES
         managed = str(stored_provider or "").strip().lower() in LLAMACPP_ALIASES
+        # Snapshot the ambient route before mutating anything: every failure below rolls back
+        # to it whole (provider/model/key/endpoint/explicit overrides/reasoning), so a resume
+        # that cannot resolve the stored route never leaves a mismatched triple behind.
+        _ambient = {
+            _k: getattr(self, _k, None)
+            for _k in ("model", "provider", "requested_provider", "base_url", "api_mode",
+                       "api_key", "reasoning_config", "_credential_pool",
+                       "_explicit_api_key", "_explicit_base_url")
+        }
+
+        def _rollback_and_warn() -> None:
+            for _k, _v in _ambient.items():
+                setattr(self, _k, _v)
+            _msg = t(
+                "cli.model.restore_failed_ambient",
+                provider=stored_provider or "the stored provider", model=stored_model,
+                ambient_provider=_ambient.get("provider") or "?", ambient_model=_ambient.get("model") or "?")
+            if quiet:
+                print(_msg, file=sys.stderr)
+            else:
+                self._console_print(f"[yellow]{_escape(_msg)}[/yellow]")
+
         self.model = stored_model
         if stored_provider:
             self.provider = stored_provider
@@ -627,20 +651,23 @@ class CLIModelSwitchMixin:
             try:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
                 resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None)
+                if not resolved.get("base_url"):
+                    # No live managed endpoint resolved: the stored loopback URL is exactly
+                    # the dead endpoint this branch exists to avoid pinning.
+                    raise RuntimeError("no live managed endpoint resolved")
                 if resolved.get("api_key"):
                     self.api_key = resolved["api_key"]
                     self._credential_pool = resolved.get("credential_pool")
-                if resolved.get("base_url"):
-                    self.base_url = resolved["base_url"]
+                self.base_url = resolved["base_url"]
                 if not stored_api_mode and resolved.get("api_mode"):
                     self.api_mode = resolved["api_mode"]
             except Exception:
-                if stored_base_url:
-                    self.base_url = stored_base_url
-                logger.debug(
+                logger.warning(
                     "Credential re-resolution for resumed session provider "
-                    "%s failed; keeping ambient credentials",
+                    "%s failed; rolling back to the ambient route",
                     stored_provider, exc_info=True)
+                _rollback_and_warn()
+                return
         elif provider_changed:
             # Launch-time explicit overrides belong to the AMBIENT provider and would poison
             # _ensure_runtime_credentials for the restored one. api_key is never persisted to
@@ -650,28 +677,55 @@ class CLIModelSwitchMixin:
             try:
                 from hermes_cli.runtime_provider import resolve_runtime_provider
                 resolved = resolve_runtime_provider(requested=stored_provider, target_model=self.model or None)
+                _pool = resolved.get("credential_pool")
+                _has_pool = bool(_pool is not None and getattr(_pool, "has_credentials", lambda: False)())
+                from hermes_cli.runtime_provider_missing_key import provider_requires_key
+                if provider_requires_key(stored_provider) and not resolved.get("api_key") and not _has_pool:
+                    # Keyless resolution for a hosted provider: keeping the ambient key
+                    # under the stored provider's name pairs one provider's credential with
+                    # another's endpoint and persists that mismatch into the session row.
+                    # Keyless-class stored routes (custom/local) keep the historical
+                    # keep-ambient behaviour below — their endpoint may legitimately run
+                    # keyless or on the launch key.
+                    raise RuntimeError("no credentials resolved for the stored provider")
                 if resolved.get("api_key"):
                     self.api_key = resolved["api_key"]
-                    self._credential_pool = resolved.get("credential_pool")
+                    self._credential_pool = _pool
                 if not stored_base_url and resolved.get("base_url"):
                     self.base_url = resolved["base_url"]
                 if not stored_api_mode and resolved.get("api_mode"):
                     self.api_mode = resolved["api_mode"]
             except Exception:
+                from hermes_cli.runtime_provider_missing_key import provider_requires_key
+                if provider_requires_key(stored_provider):
+                    logger.warning(
+                        "Credential re-resolution for resumed session provider "
+                        "%s failed; rolling back to the ambient route",
+                        stored_provider, exc_info=True)
+                    _rollback_and_warn()
+                    return
                 logger.debug(
                     "Credential re-resolution for resumed session provider "
                     "%s failed; keeping ambient credentials",
                     stored_provider, exc_info=True)
         _resolve_cli_reasoning(self)
         # Mid-chat /resume swaps the live agent; on startup --resume _init_agent picks up
-        # self.model / self.provider / self.reasoning_config.
+        # self.model / self.provider / self.reasoning_config. GatewayAgent.switch_model
+        # returns False when the user declines a guarded switch (nothing written) and raises
+        # on any other refusal — its contract is that callers roll their own fields back.
         if self.agent is not None:
             try:
-                self.agent.switch_model(
+                _swapped = self.agent.switch_model(
                     new_model=self.model, new_provider=self.provider, api_key=self.api_key or "",
                     base_url=self.base_url or "", api_mode=self.api_mode or "")
             except Exception:
-                logger.debug("In-place agent model swap on resume failed", exc_info=True)
+                logger.warning("In-place agent model swap on resume failed; rolling back", exc_info=True)
+                _rollback_and_warn()
+                return
+            if _swapped is False:
+                logger.warning("In-place agent model swap on resume declined; rolling back")
+                _rollback_and_warn()
+                return
         msg = t("cli.model.restored_from_session", model=stored_model)
         if stored_provider:
             msg += f" ({stored_provider})"
@@ -893,6 +947,12 @@ class CLIModelSwitchMixin:
                     # Declined at the gateway owner's guard prompt: nothing was committed.
                     _rollback_model_switch(self, snapshot, previous_agent)
                     _cprint(f"  {t('cli.model.switch_cancelled')}")
+                    return False
+                if getattr(self.agent, "deferred_model_switch", False):
+                    # The owner queued the pick behind the running turn and commits it at the next
+                    # boundary: the turn keeps its route, so do not claim a switch that has not
+                    # happened (the fields stay staged for the pending pick).
+                    _cprint(f"  {t('cli.model.switch_queued', model=result.new_model)}")
                     return False
         except Exception as exc:
             _rollback_model_switch(self, snapshot, previous_agent)

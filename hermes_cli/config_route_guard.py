@@ -86,6 +86,27 @@ def _safe(value: Any) -> str:
     return redact_sensitive_text(str(value), force=True, redact_url_credentials=True)
 
 
+def _drop_pin_for_new_default(block: dict, value: Any) -> str:
+    """Drop ``model.context_length`` when ``model.default`` is re-pointed at a different model.
+
+    The pin describes the model it was entered for (entered once for a subq default, it must
+    not transmit to whatever model becomes the default later — the runtime scoping compares
+    the pin against the *current* configured default, so an orphaned pin would otherwise
+    silently override the new model's advertised window). Mirrors the persisted-switch clear
+    in ``model_selection_config_updates`` for the direct ``config set`` path, which has no
+    such guard. Same-model re-sets keep the pin."""
+    if block.get("context_length") in (None, ""):
+        return ""
+    old_default = str(block.get("default") or block.get("model") or "").strip()
+    if not old_default or old_default == str(value or "").strip():
+        return ""
+    old_pin = block.pop("context_length")
+    return (
+        f"  Cleared model.context_length ({_safe(old_pin)}) — that pin described {old_default}, "
+        f"not {value}. Set model.context_length again if you meant a custom window for it."
+    )
+
+
 def stale_route_notice(user_config: dict, dotted_key: str, value: Any) -> str:
     """Drop the route keys a previous provider left in the block *dotted_key* re-points, and
     return the notice line describing what happened ('' when there is nothing to say).
@@ -99,7 +120,7 @@ def stale_route_notice(user_config: dict, dotted_key: str, value: Any) -> str:
 
     parts = _split_key_path(dotted_key.strip())
     block: Any = None
-    if len(parts) == 2 and parts[0].lower() == "model" and parts[1].lower() == "provider":
+    if len(parts) == 2 and parts[0].lower() == "model" and parts[1].lower() in ("provider", "default"):
         candidate = user_config.get("model")
         block = candidate if isinstance(candidate, dict) else None
     elif len(parts) == 3 and parts[0].lower() == "auxiliary" and parts[2].lower() == "provider":
@@ -109,6 +130,8 @@ def stale_route_notice(user_config: dict, dotted_key: str, value: Any) -> str:
             block = candidate if isinstance(candidate, dict) else None
     if not isinstance(block, dict):
         return ""
+    if len(parts) == 2 and parts[1].lower() == "default":
+        return _drop_pin_for_new_default(block, value)
     raw_old = str(block.get("provider") or "").strip()
     old_provider = raw_old or "the previous provider"
     if raw_old.lower() == str(value).strip().lower():

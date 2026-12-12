@@ -1,0 +1,483 @@
+//! Typed `config.yaml` schema, dot-path getter/setter, and atomic persistence.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::{HermesError, HermesResult};
+use crate::types::ThemeName;
+
+/// Approval enforcement mode for shell commands, writes, and sensitive tools.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMode {
+    /// Prompt human approval for every mutating or elevated command.
+    #[default]
+    Ask,
+    /// Allow read-only operations automatically; refuse or ask for mutations.
+    Safe,
+    /// Auto-allow low-risk dev commands; prompt on destructive/network/privilege patterns.
+    Smart,
+    /// Auto-approve all non-forbidden tool calls (non-interactive automation).
+    Yolo,
+}
+
+/// Terminal execution backend kind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBackendKind {
+    /// Direct local host subprocess with scoped environment.
+    #[default]
+    Local,
+    /// Isolated Docker / Podman container workspace.
+    Docker,
+    /// Remote SSH workspace.
+    Ssh,
+    /// Ephemeral Kubernetes sandbox Pod (gVisor / Kata / KUBSEM).
+    Kubernetes,
+    /// Modal serverless sandbox.
+    Modal,
+    /// Daytona workspace sandbox.
+    Daytona,
+    /// Vercel sandbox.
+    Vercel,
+}
+
+/// Root Hermes configuration persisted at `<HERMES_HOME>/config.yaml`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HermesConfig {
+    /// Primary LLM provider identifier (`openai`, `anthropic`, `openrouter`, `nous`, `compatible`).
+    pub provider: String,
+    /// Default model identifier.
+    pub model: String,
+    /// Optional custom OpenAI-compatible base URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// API wire dialect (`chat_completions`, `responses`, `anthropic_messages`).
+    pub api_mode: String,
+    /// Maximum agent tool-loop iterations per user turn.
+    pub max_iterations: usize,
+    /// Optional system personality name (`default`, `concise`, `architect`, etc.).
+    pub personality: String,
+    /// Maximum context file characters loaded from CWD `AGENTS.md` / `SOUL.md`.
+    pub context_file_max_chars: usize,
+    /// Save conversation trajectories for evaluation / replay.
+    pub save_trajectories: bool,
+    /// Display & `mad-core-ux` TUI settings.
+    pub display: DisplayConfig,
+    /// Approval & security settings.
+    pub approval: ApprovalConfig,
+    /// Terminal execution backend settings.
+    pub terminal: TerminalConfig,
+    /// Context compression settings.
+    pub compression: CompressionConfig,
+    /// Curated persistent memory settings.
+    pub memory: MemoryConfig,
+    /// HTTP/WebSocket gateway and messaging platform settings.
+    pub gateway: GatewayConfig,
+    /// Enabled and disabled toolset overrides.
+    pub toolsets: ToolsetsConfig,
+    /// Auxiliary side-LLM route overrides (`compression`, `title`, `session_search`, `curator`).
+    pub auxiliary: BTreeMap<String, AuxiliaryRouteConfig>,
+    /// Configured MCP servers keyed by logical server name.
+    pub mcp_servers: BTreeMap<String, McpServerConfig>,
+}
+
+impl Default for HermesConfig {
+    fn default() -> Self {
+        Self {
+            provider: "openai".to_owned(),
+            model: "gpt-4o".to_owned(),
+            base_url: None,
+            api_mode: "chat_completions".to_owned(),
+            max_iterations: 64,
+            personality: "default".to_owned(),
+            context_file_max_chars: 32_000,
+            save_trajectories: false,
+            display: DisplayConfig::default(),
+            approval: ApprovalConfig::default(),
+            terminal: TerminalConfig::default(),
+            compression: CompressionConfig::default(),
+            memory: MemoryConfig::default(),
+            gateway: GatewayConfig::default(),
+            toolsets: ToolsetsConfig::default(),
+            auxiliary: BTreeMap::new(),
+            mcp_servers: BTreeMap::new(),
+        }
+    }
+}
+
+/// UI, theme, and localization configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DisplayConfig {
+    /// Active `mad-core-ux` TUI theme.
+    pub theme: ThemeName,
+    /// BCP-47 language code (`en`, `fr`, `es`, `zh-CN`, ...).
+    pub language: String,
+    /// Stream assistant tokens live as they arrive.
+    pub streaming: bool,
+    /// Render collapsible reasoning/thinking blocks.
+    pub show_thinking: bool,
+    /// Show token & cost telemetry in the status rail.
+    pub show_usage: bool,
+    /// Background process completion notification level (`off`, `summary`, `verbose`).
+    pub background_process_notifications: String,
+}
+
+impl Default for DisplayConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeName::Dark,
+            language: "en".to_owned(),
+            streaming: true,
+            show_thinking: true,
+            show_usage: true,
+            background_process_notifications: "summary".to_owned(),
+        }
+    }
+}
+
+/// Approval gate configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ApprovalConfig {
+    /// Active approval mode.
+    pub mode: ApprovalMode,
+    /// Additional regex patterns always allowed without prompt.
+    pub allow_patterns: Vec<String>,
+    /// Additional regex patterns always denied (fail-closed).
+    pub deny_patterns: Vec<String>,
+}
+
+impl Default for ApprovalConfig {
+    fn default() -> Self {
+        Self {
+            mode: ApprovalMode::Smart,
+            allow_patterns: Vec::new(),
+            deny_patterns: Vec::new(),
+        }
+    }
+}
+
+/// Terminal backend configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TerminalConfig {
+    /// Execution backend.
+    pub backend: TerminalBackendKind,
+    /// Default command timeout in seconds.
+    pub timeout_secs: u64,
+    /// Maximum stdout+stderr bytes captured per command.
+    pub max_output_bytes: usize,
+    /// Optional Docker image for `TerminalBackendKind::Docker`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub docker_image: Option<String>,
+    /// Optional SSH destination (`user@host`) for `TerminalBackendKind::Ssh`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssh_target: Option<String>,
+    /// Optional Kubernetes namespace for `TerminalBackendKind::Kubernetes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k8s_namespace: Option<String>,
+}
+
+impl Default for TerminalConfig {
+    fn default() -> Self {
+        Self {
+            backend: TerminalBackendKind::Local,
+            timeout_secs: 120,
+            max_output_bytes: 256 * 1024,
+            docker_image: None,
+            ssh_target: None,
+            k8s_namespace: None,
+        }
+    }
+}
+
+/// Context compression configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CompressionConfig {
+    /// Enable automatic context compression when history crosses `threshold_pct`.
+    pub enabled: bool,
+    /// Context window utilization percentage triggering compaction (10..=95).
+    pub threshold_pct: u8,
+    /// Recent user/assistant turns preserved verbatim during compaction.
+    pub keep_recent_turns: usize,
+    /// Optional dedicated summary model override.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+impl Default for CompressionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            threshold_pct: 60,
+            keep_recent_turns: 4,
+            model: None,
+        }
+    }
+}
+
+/// Curated memory and learning-loop nudge settings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MemoryConfig {
+    /// Enable agent-curated persistent memory.
+    pub enabled: bool,
+    /// Nudge frequency in turns for memory/skill curation.
+    pub nudge_every_turns: usize,
+    /// Maximum stored memory entries per profile.
+    pub max_entries: usize,
+}
+
+impl Default for MemoryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            nudge_every_turns: 10,
+            max_entries: 250,
+        }
+    }
+}
+
+/// Gateway HTTP/WS control plane and messaging bridge configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GatewayConfig {
+    /// Bind address (loopback by default for safety).
+    pub bind: String,
+    /// TCP listening port.
+    pub port: u16,
+    /// Expose OpenAI-compatible `/v1/chat/completions` API.
+    pub enable_openai_api: bool,
+    /// Allowlisted user IDs for paired DM platforms.
+    pub allow_from: Vec<String>,
+    /// Admin user IDs permitted to execute `/login` and `/config`.
+    pub allow_admin_from: Vec<String>,
+}
+
+impl Default for GatewayConfig {
+    fn default() -> Self {
+        Self {
+            bind: "127.0.0.1".to_owned(),
+            port: 8787,
+            enable_openai_api: true,
+            allow_from: Vec::new(),
+            allow_admin_from: Vec::new(),
+        }
+    }
+}
+
+/// Enabled/disabled toolset lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolsetsConfig {
+    /// Enabled toolset names.
+    pub enabled: Vec<String>,
+    /// Explicitly disabled toolset names (overrides `enabled`).
+    pub disabled: Vec<String>,
+}
+
+impl Default for ToolsetsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: vec![
+                "file".to_owned(),
+                "terminal".to_owned(),
+                "search".to_owned(),
+                "web".to_owned(),
+                "memory".to_owned(),
+                "session_search".to_owned(),
+                "skills".to_owned(),
+                "todo".to_owned(),
+                "cronjob".to_owned(),
+                "delegation".to_owned(),
+                "clarify".to_owned(),
+                "mcp".to_owned(),
+            ],
+            disabled: Vec::new(),
+        }
+    }
+}
+
+/// Per-task auxiliary LLM routing override.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AuxiliaryRouteConfig {
+    /// Optional provider override.
+    pub provider: Option<String>,
+    /// Optional model override.
+    pub model: Option<String>,
+    /// Optional base URL override.
+    pub base_url: Option<String>,
+    /// Optional reasoning effort (`low`, `medium`, `high`).
+    pub reasoning_effort: Option<String>,
+}
+
+/// Configured MCP server transport entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct McpServerConfig {
+    /// Transport type (`stdio` or `http`).
+    pub transport: String,
+    /// Command binary for `stdio` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Arguments for `stdio` transport.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub args: Vec<String>,
+    /// Endpoint URL for `http` transport.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Optional SHA-256 description pin per tool name to block MCP rug-pull attacks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pinned_tool_hashes: BTreeMap<String, String>,
+    /// Enable/disable switch.
+    pub enabled: bool,
+}
+
+impl Default for McpServerConfig {
+    fn default() -> Self {
+        Self {
+            transport: "stdio".to_owned(),
+            command: None,
+            args: Vec::new(),
+            url: None,
+            pinned_tool_hashes: BTreeMap::new(),
+            enabled: true,
+        }
+    }
+}
+
+impl HermesConfig {
+    /// Load configuration from `path`, returning [`HermesConfig::default`] if the file does not exist.
+    pub fn load(path: &Path) -> HermesResult<Self> {
+        if !path.exists() {
+            return Ok(Self::default());
+        }
+        let raw = std::fs::read_to_string(path)?;
+        if raw.trim().is_empty() {
+            return Ok(Self::default());
+        }
+        let cfg: Self = serde_yaml_ng::from_str(&raw)?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    /// Validate structural bounds so invalid values fail closed early.
+    pub fn validate(&self) -> HermesResult<()> {
+        if self.max_iterations == 0 || self.max_iterations > 2000 {
+            return Err(HermesError::Config(
+                "max_iterations must be within 1..=2000".to_owned(),
+            ));
+        }
+        if !(10..=95).contains(&self.compression.threshold_pct) {
+            return Err(HermesError::Config(
+                "compression.threshold_pct must be within 10..=95".to_owned(),
+            ));
+        }
+        if self.terminal.timeout_secs == 0 || self.terminal.timeout_secs > 86_400 {
+            return Err(HermesError::Config(
+                "terminal.timeout_secs must be within 1..=86400".to_owned(),
+            ));
+        }
+        if self.gateway.port == 0 {
+            return Err(HermesError::Config(
+                "gateway.port must be non-zero".to_owned(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Persist configuration atomically to `path` (`0600` permissions on Unix).
+    pub fn save_atomic(&self, path: &Path) -> HermesResult<()> {
+        self.validate()?;
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            crate::paths::ensure_private_dir(parent)?;
+        }
+        let yaml = serde_yaml_ng::to_string(self)?;
+        let tmp = path.with_extension(format!("yaml.tmp.{}", uuid::Uuid::new_v4()));
+        std::fs::write(&tmp, yaml)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+        }
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+
+    /// Query any configuration value by dot-separated key path (e.g. `"display.theme"`).
+    pub fn get_dot_path(&self, key: &str) -> HermesResult<serde_json::Value> {
+        let root = serde_json::to_value(self)?;
+        let mut cur = &root;
+        for segment in key.split('.') {
+            cur = cur.get(segment).ok_or_else(|| {
+                HermesError::NotFound(format!("config key '{key}' (missing segment '{segment}')"))
+            })?;
+        }
+        Ok(cur.clone())
+    }
+
+    /// Mutate a configuration value by dot-separated key path and re-validate into `Self`.
+    pub fn set_dot_path(&mut self, key: &str, raw_value: &str) -> HermesResult<()> {
+        let mut root = serde_json::to_value(&*self)?;
+        let segments: Vec<&str> = key.split('.').collect();
+        if segments.is_empty() || segments.iter().any(|s| s.is_empty()) {
+            return Err(HermesError::Validation(format!(
+                "invalid config key '{key}'"
+            )));
+        }
+
+        let mut cur = &mut root;
+        for segment in &segments[..segments.len() - 1] {
+            cur = cur.get_mut(*segment).ok_or_else(|| {
+                HermesError::NotFound(format!("config key '{key}' (missing segment '{segment}')"))
+            })?;
+        }
+        let leaf = segments[segments.len() - 1];
+        let obj = cur.as_object_mut().ok_or_else(|| {
+            HermesError::Validation(format!("parent of '{key}' is not an object"))
+        })?;
+        if !obj.contains_key(leaf) {
+            return Err(HermesError::NotFound(format!("unknown config key '{key}'")));
+        }
+
+        let parsed = parse_scalar_or_json(raw_value);
+        obj.insert(leaf.to_owned(), parsed);
+        let updated: Self = serde_json::from_value(root)
+            .map_err(|e| HermesError::Config(format!("invalid value for '{key}': {e}")))?;
+        updated.validate()?;
+        *self = updated;
+        Ok(())
+    }
+}
+
+fn parse_scalar_or_json(raw: &str) -> serde_json::Value {
+    let trimmed = raw.trim();
+    if trimmed == "null" || trimmed == "none" {
+        return serde_json::Value::Null;
+    }
+    if trimmed == "true" {
+        return serde_json::Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return serde_json::Value::Bool(false);
+    }
+    if let Ok(n) = trimmed.parse::<i64>() {
+        return serde_json::Value::Number(n.into());
+    }
+    let looks_json = (trimmed.starts_with('[') && trimmed.ends_with(']'))
+        || (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('"') && trimmed.ends_with('"'));
+    if looks_json && let Ok(val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+        return val;
+    }
+    serde_json::Value::String(trimmed.to_owned())
+}

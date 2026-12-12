@@ -1,4 +1,381 @@
-//! `hermes-core` crate of the Hermes Agent Rust workspace.
+//! `hermes-core`: profile-scoped paths, typed config, secret scopes, i18n, context loading,
+//! and canonical wire types for the Hermes Agent Rust workspace.
 
-/// Crate version string.
+pub mod config;
+pub mod context;
+pub mod error;
+pub mod i18n;
+pub mod paths;
+pub mod secrets;
+pub mod types;
+
+pub use config::{
+    ApprovalConfig, ApprovalMode, AuxiliaryRouteConfig, CompressionConfig, DisplayConfig,
+    GatewayConfig, HermesConfig, McpServerConfig, MemoryConfig, TerminalBackendKind,
+    TerminalConfig, ToolsetsConfig,
+};
+pub use context::{
+    DEFAULT_CONTEXT_MAX_CHARS, LoadedContext, load_startup_context, load_subdirectory_hint,
+    truncate_head_tail,
+};
+pub use error::{HermesError, HermesResult};
+pub use i18n::{I18nCatalog, normalize_language};
+pub use paths::{DEFAULT_PROFILE, HermesHome, ensure_private_dir, validate_profile_name};
+pub use secrets::SecretScope;
+pub use types::{
+    AgentEvent, ApprovalChoice, Message, Role, SessionId, SessionMetadata, ThemeName, TokenUsage,
+    ToolCall,
+};
+
+/// Crate semantic version.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn profile_paths_isolate_non_default_profiles() {
+        let base = tempdir().unwrap();
+        let def = HermesHome::resolve(Some(base.path()), None).unwrap();
+        let prod = HermesHome::resolve(Some(base.path()), Some("work_1")).unwrap();
+        assert_eq!(def.root(), base.path());
+        assert_eq!(prod.root(), base.path().join("profiles/work_1"));
+        assert_eq!(prod.profile(), "work_1");
+        prod.ensure_layout().unwrap();
+        assert!(prod.skills_dir().is_dir());
+        assert!(prod.logs_dir().is_dir());
+        assert!(prod.backups_dir().is_dir());
+    }
+
+    #[test]
+    fn profile_name_rejects_traversal() {
+        assert!(validate_profile_name("../escape").is_err());
+        assert!(validate_profile_name("a/b").is_err());
+        assert!(validate_profile_name("").is_err());
+        assert_eq!(validate_profile_name("ops-2").unwrap(), "ops-2");
+    }
+
+    #[test]
+    fn config_roundtrip_and_dot_path_mutations() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("config.yaml");
+        let mut cfg = HermesConfig::default();
+        cfg.set_dot_path("display.theme", "light").unwrap();
+        cfg.set_dot_path("max_iterations", "128").unwrap();
+        cfg.set_dot_path("compression.enabled", "false").unwrap();
+        cfg.save_atomic(&path).unwrap();
+
+        let reloaded = HermesConfig::load(&path).unwrap();
+        assert_eq!(reloaded.display.theme, ThemeName::Light);
+        assert_eq!(reloaded.max_iterations, 128);
+        assert!(!reloaded.compression.enabled);
+        assert_eq!(
+            reloaded.get_dot_path("display.theme").unwrap(),
+            serde_json::json!("light")
+        );
+    }
+
+    #[test]
+    fn config_validation_rejects_out_of_bounds_values() {
+        let mut cfg = HermesConfig::default();
+        assert!(cfg.set_dot_path("max_iterations", "0").is_err());
+        assert!(cfg.set_dot_path("compression.threshold_pct", "99").is_err());
+        assert!(cfg.set_dot_path("gateway.port", "0").is_err());
+        assert!(cfg.set_dot_path("does.not.exist", "1").is_err());
+    }
+
+    #[test]
+    fn secret_scope_persists_quotes_and_redacts() {
+        let dir = tempdir().unwrap();
+        let env_path = dir.path().join(".env");
+        let mut scope = SecretScope::load(&env_path, false).unwrap();
+        scope
+            .set("OPENAI_API_KEY", "sk-test-secret-998877")
+            .unwrap();
+        scope.set("COMPLEX_VAL", "hello # world").unwrap();
+        scope.save_atomic().unwrap();
+
+        let loaded = SecretScope::load(&env_path, false).unwrap();
+        assert_eq!(
+            loaded.get("OPENAI_API_KEY").unwrap().as_str(),
+            "sk-test-secret-998877"
+        );
+        assert_eq!(loaded.get("COMPLEX_VAL").unwrap().as_str(), "hello # world");
+        assert_eq!(
+            loaded.redact("leaked key=sk-test-secret-998877 in logs"),
+            "leaked key=[REDACTED] in logs"
+        );
+        assert!(scope.set("1BAD_KEY", "x").is_err());
+    }
+
+    #[test]
+    fn context_loader_truncates_and_confines_symlinks() {
+        let home_dir = tempdir().unwrap();
+        let work_dir = tempdir().unwrap();
+        let outside_dir = tempdir().unwrap();
+        let home = HermesHome::new(home_dir.path(), "default").unwrap();
+        std::fs::write(home.soul_file(), "Be sharp and truthful.").unwrap();
+        std::fs::write(work_dir.path().join("AGENTS.md"), "A".repeat(200)).unwrap();
+
+        let ctx = load_startup_context(&home, work_dir.path(), 100).unwrap();
+        assert!(ctx.soul.as_deref().unwrap().contains("sharp"));
+        assert_eq!(ctx.project_files.len(), 1);
+        assert!(ctx.project_files[0].1.contains("chars truncated"));
+
+        // Subdirectory symlink escaping workspace root must fail closed.
+        #[cfg(unix)]
+        {
+            let secret = outside_dir.path().join("AGENTS.md");
+            std::fs::write(&secret, "SECRET").unwrap();
+            let sub = work_dir.path().join("sub");
+            std::fs::create_dir(&sub).unwrap();
+            std::os::unix::fs::symlink(&secret, sub.join("AGENTS.md")).unwrap();
+            assert!(load_subdirectory_hint(work_dir.path(), &sub, 1000).is_err());
+        }
+    }
+
+    #[test]
+    fn i18n_catalog_merges_layers_and_formats() {
+        let home_dir = tempdir().unwrap();
+        let bundled = tempdir().unwrap();
+        let home = HermesHome::new(home_dir.path(), "default").unwrap();
+        home.ensure_layout().unwrap();
+        std::fs::write(
+            bundled.path().join("en.yaml"),
+            "greeting:\n  hello: \"Hello {name}\"\n  bye: \"Bye\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            bundled.path().join("fr.yaml"),
+            "greeting:\n  hello: \"Bonjour {name}\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            home.locales_dir().join("fr.yaml"),
+            "greeting:\n  bye: \"Salut\"\n",
+        )
+        .unwrap();
+
+        let cat = I18nCatalog::load(&home, Some(bundled.path()), "fr_FR.UTF-8").unwrap();
+        assert_eq!(cat.language(), "fr");
+        assert_eq!(
+            cat.format("greeting.hello", &[("name", "Hermes")]),
+            "Bonjour Hermes"
+        );
+        assert_eq!(cat.translate("greeting.bye"), "Salut");
+        assert_eq!(cat.translate("missing.key"), "missing.key");
+    }
+
+    #[test]
+    fn token_usage_and_theme_cycle_work() {
+        let mut a = TokenUsage {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 3,
+            ..Default::default()
+        };
+        a.add_assign(TokenUsage {
+            input_tokens: 20,
+            output_tokens: 7,
+            reasoning_tokens: 4,
+            ..Default::default()
+        });
+        assert_eq!(a.total(), 42);
+        assert_eq!(a.cache_read_tokens, 3);
+        assert_eq!(a.reasoning_tokens, 4);
+
+        assert_eq!(
+            ThemeName::parse("hc-dark"),
+            Some(ThemeName::HighContrastDark)
+        );
+        assert_eq!(ThemeName::Dark.next().next().next().next(), ThemeName::Dark);
+    }
+
+    #[test]
+    fn profile_name_edge_cases() {
+        assert_eq!(validate_profile_name("default").unwrap(), "default");
+        assert!(validate_profile_name(".hidden").is_err());
+        assert!(validate_profile_name("a".repeat(65).as_str()).is_err());
+        assert!(validate_profile_name("bad space").is_err());
+        assert_eq!(validate_profile_name("ok_name-1").unwrap(), "ok_name-1");
+    }
+
+    #[test]
+    fn hermes_home_layout_and_derived_paths() {
+        let base = tempdir().unwrap();
+        let home = HermesHome::resolve(Some(base.path()), Some("default")).unwrap();
+        home.ensure_layout().unwrap();
+        assert_eq!(home.db_file(), base.path().join("state.db"));
+        assert_eq!(home.config_file(), base.path().join("config.yaml"));
+        assert_eq!(home.env_file(), base.path().join(".env"));
+        assert_eq!(home.soul_file(), base.path().join("SOUL.md"));
+        assert_eq!(home.cache_dir(), base.path().join("cache"));
+        assert_eq!(home.trajectories_dir(), base.path().join("trajectories"));
+        assert_eq!(home.locales_dir(), base.path().join("locales"));
+    }
+
+    #[test]
+    fn config_missing_file_returns_default() {
+        let dir = tempdir().unwrap();
+        let cfg = HermesConfig::load(&dir.path().join("does-not-exist.yaml")).unwrap();
+        assert_eq!(cfg, HermesConfig::default());
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn config_dot_path_types_and_unknown_fields() {
+        let mut cfg = HermesConfig::default();
+        cfg.set_dot_path("display.language", "fr").unwrap();
+        cfg.set_dot_path("terminal.timeout_secs", "300").unwrap();
+        cfg.set_dot_path("memory.enabled", "false").unwrap();
+        assert_eq!(
+            cfg.get_dot_path("display.language").unwrap(),
+            serde_json::json!("fr")
+        );
+        assert_eq!(
+            cfg.get_dot_path("terminal.timeout_secs").unwrap(),
+            serde_json::json!(300)
+        );
+        assert_eq!(
+            cfg.get_dot_path("memory.enabled").unwrap(),
+            serde_json::json!(false)
+        );
+        assert!(cfg.get_dot_path("no.such.path").is_err());
+    }
+
+    #[test]
+    fn config_validation_bounds_comprehensive() {
+        let cfg = HermesConfig {
+            max_iterations: 2001,
+            ..Default::default()
+        };
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = HermesConfig::default();
+        cfg.compression.threshold_pct = 5;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = HermesConfig::default();
+        cfg.terminal.timeout_secs = 0;
+        assert!(cfg.validate().is_err());
+
+        let mut cfg = HermesConfig::default();
+        cfg.memory.max_entries = 0;
+        assert!(cfg.validate().is_ok());
+    }
+
+    #[test]
+    fn secret_scope_remove_and_comments_parsing() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join(".env");
+        std::fs::write(
+            &path,
+            "# comment line\nexport FOO=\"bar\\nbaz\"\nSINGLE='x y'\nPLAIN=hello\n",
+        )
+        .unwrap();
+        let mut scope = SecretScope::load(&path, false).unwrap();
+        assert_eq!(scope.get("FOO").unwrap().as_str(), "bar\nbaz");
+        assert_eq!(scope.get("SINGLE").unwrap().as_str(), "x y");
+        assert_eq!(scope.get("PLAIN").unwrap().as_str(), "hello");
+        assert!(scope.remove("PLAIN"));
+        assert!(!scope.remove("PLAIN"));
+        assert!(scope.get("PLAIN").is_none());
+        assert_eq!(scope.keys().len(), 2);
+    }
+
+    #[test]
+    fn secret_scope_redacts_longest_first_and_skips_short_values() {
+        let dir = tempdir().unwrap();
+        let mut scope = SecretScope::load(&dir.path().join(".env"), false).unwrap();
+        scope.set("SHORT", "abc").unwrap();
+        scope.set("PREFIX", "tok_123456").unwrap();
+        scope.set("LONGER", "tok_123456_extended").unwrap();
+        let out = scope.redact("abc tok_123456_extended tok_123456");
+        assert_eq!(out, "abc [REDACTED] [REDACTED]");
+    }
+
+    #[test]
+    fn secret_scope_rejects_control_chars_in_value() {
+        let dir = tempdir().unwrap();
+        let mut scope = SecretScope::load(&dir.path().join(".env"), false).unwrap();
+        assert!(scope.set("VALID_KEY", "bad\0nul").is_err());
+        assert!(scope.set("has-hyphen", "val").is_err());
+    }
+
+    #[test]
+    fn truncate_head_tail_preserves_utf8_boundaries() {
+        let text = "é".repeat(200);
+        let out = truncate_head_tail(&text, 100);
+        assert!(out.contains("chars truncated"));
+        assert!(out.starts_with("éé"));
+        assert!(out.ends_with("éé"));
+        assert_eq!(truncate_head_tail(&"é".repeat(50), 20).chars().count(), 20);
+        assert_eq!(truncate_head_tail("short", 100), "short");
+    }
+
+    #[test]
+    fn context_render_is_deterministic_for_prompt_caching() {
+        let ctx = LoadedContext {
+            soul: Some("Soul text".to_owned()),
+            project_files: vec![("AGENTS.md".to_owned(), "Rule 1".to_owned())],
+        };
+        let a = ctx.render_system_prefix("helpful");
+        let b = ctx.render_system_prefix("helpful");
+        assert_eq!(a, b);
+        assert!(a.contains("Soul text"));
+        assert!(a.contains("AGENTS.md"));
+    }
+
+    #[test]
+    fn i18n_normalize_language_variants() {
+        assert_eq!(normalize_language("fr_FR.UTF-8"), "fr");
+        assert_eq!(normalize_language("en-US"), "en");
+        assert_eq!(normalize_language("zh_CN"), "zh-CN");
+        assert_eq!(normalize_language("pt-BR"), "pt");
+        assert_eq!(normalize_language("  "), "en");
+        assert_eq!(normalize_language("../../../etc"), "en");
+    }
+
+    #[test]
+    fn message_constructors_and_serialization_roundtrip() {
+        let sys = Message::system("sys");
+        let usr = Message::user("hello");
+        let call = ToolCall {
+            id: "call_1".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({"path": "Cargo.toml"}),
+        };
+        let ast = Message::assistant("thinking", Some("plan".to_owned()), vec![call.clone()]);
+        let tool = Message::tool_result("call_1", "read_file", "ok");
+        assert_eq!(sys.role, Role::System);
+        assert_eq!(usr.role, Role::User);
+        assert_eq!(ast.tool_calls, vec![call]);
+        assert_eq!(tool.tool_call_id.as_deref(), Some("call_1"));
+
+        let json = serde_json::to_string(&ast).unwrap();
+        let back: Message = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, ast);
+    }
+
+    #[test]
+    fn session_id_uniqueness_and_display() {
+        let a = SessionId::generate();
+        let b = SessionId::generate();
+        assert_ne!(a, b);
+        assert_ne!(a.as_str(), "");
+        assert_eq!(a.to_string(), a.as_str());
+    }
+
+    #[test]
+    fn error_variants_preserve_diagnostics() {
+        let e1 = HermesError::Config("bad yaml".into());
+        let e2 = HermesError::Security("blocked".into());
+        let e3 = HermesError::Timeout("max iterations".into());
+        assert!(e1.to_string().contains("bad yaml"));
+        assert!(e2.to_string().contains("blocked"));
+        assert!(e3.to_string().contains("max iterations"));
+    }
+}

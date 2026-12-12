@@ -57,11 +57,16 @@ async def test_fresh_local_binding_after_reset_can_recover_and_observe_its_recei
     from gateway.session_mutations import mutate_session
 
     ctx, _, authority, actor, ref, identity = local_submission
+    before_reset = await asyncio.to_thread(ctx.submit_message, 'same request', **identity)
+    old = authority.persistence.admissions.claim(epoch=authority.epoch, session_id=ref.session_id)
+    authority.persistence.admissions.settle(epoch=authority.epoch, admission_id=old.admission_id,
+                                             generation=old.generation, outcome='completed')
     reset = await mutate_session(authority, actor, ref, reset_params(authority, ref))
     fresh = {**identity, 'expected_session_id': reset['target_session_id']}
-    first = await asyncio.to_thread(ctx.submit_message, 'after reset', **fresh)
+    first = await asyncio.to_thread(ctx.submit_message, 'same request', **fresh)
     assert first['ok'], first
-    repeated = await asyncio.to_thread(ctx.submit_message, 'after reset', **fresh)
+    assert first['admission_id'] != before_reset['admission_id']
+    repeated = await asyncio.to_thread(ctx.submit_message, 'same request', **fresh)
     observed = await asyncio.to_thread(ctx.submission_status, **fresh)
     assert repeated['admission_id'] == observed['admission_id'] == first['admission_id']
     assert observed['ok'] and observed['status'] == 'queued', observed
@@ -74,6 +79,15 @@ async def test_fresh_local_binding_after_reset_can_recover_and_observe_its_recei
                   outcome='completed', result={'result': {'final_response': 'done'}})
     final = await asyncio.to_thread(ctx.submission_status, **fresh)
     assert final['status'] == 'terminal' and final['result']['final_response'] == 'done'
+
+
+@pytest.mark.asyncio
+async def test_local_plugin_can_cancel_its_owned_submission(local_submission):
+    ctx, _, _, _, _, identity = local_submission
+    queued = await asyncio.to_thread(ctx.submit_message, 'local owned work', **identity)
+    cancelled = await asyncio.to_thread(ctx.control_submission, 'cancel', **identity,
+                                        authority_epoch=queued['authority_epoch'])
+    assert cancelled['control'] == {'action': 'cancel', 'status': 'accepted', 'delivery': 'none'}
 
 
 @pytest.mark.asyncio

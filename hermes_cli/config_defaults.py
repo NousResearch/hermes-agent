@@ -1151,7 +1151,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
         "local": {
             "model": "base",  # tiny, base, small, medium, large-v3, turbo
             "language": "",  # blank = inherit stt.language; set "en", "es", ... to force
-            "initial_prompt": "",
+            "initial_prompt": "", "device": "auto", "compute_type": "auto", "cuda_lib_dir": "",
             # Anti-hallucination (faster-whisper decodes junk from silence). vad: Silero filter
             # (false = raw audio, for music/ambient). A segment is dropped only if no_speech_prob
             # ABOVE no_speech_prob_threshold AND avg_logprob BELOW logprob_threshold.

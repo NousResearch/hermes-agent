@@ -17,6 +17,7 @@ import queue
 import threading
 import time
 
+from hermes_cli.gateway_chat_chrome import plugin_of, sanitize
 from hermes_cli.gateway_client import (DEFAULT_RPC_TIMEOUT, DISCONNECTED, NOT_SENT, RESUME_KEY_MISMATCH,
                                        GatewayClientError, GatewayRPCError)
 
@@ -126,6 +127,11 @@ class SessionState:
         # Called (loop thread) with each ``request.cancel`` payload: the agent thread may be parked in a
         # modal answering that very request (another viewer settled it), so it cannot read the queue.
         self.request_listeners: list = []
+        # Each plugin's latest sanitized ``plugin.<id>.terminal`` payload (``gateway_chat_chrome``), so an
+        # agent that takes over the session starts from it. Listeners get ``(session_id, plugin_id,
+        # payload)`` on the loop thread; ``(session_id, None, None)`` means drop all chrome.
+        self.chrome: dict = {}
+        self.chrome_listeners: list = []
         # A gateway-admitted notification turn the idle CLI queued a header for (gateway_tools_notify).
         self.admitted_turn: dict | None = None
         # The owner's pending admissions as last published (snapshot or ``session.info``), and the
@@ -218,6 +224,20 @@ class SessionState:
                 listener(payload)
         elif kind == "session.replay_gap":
             self.gaps += 1
+            self.forget_chrome()  # a missed "clear" would leave a stale animation
+        elif (plugin_id := plugin_of(kind)) is not None:
+            entry = sanitize(payload)  # None clears
+            self.chrome.pop(plugin_id, None)
+            if entry is not None:
+                self.chrome[plugin_id] = entry
+            for listener in list(self.chrome_listeners):
+                listener(self.session_id, plugin_id, entry)
+
+    def forget_chrome(self):
+        """Drop every plugin's chrome, which may be stale, and tell the listeners."""
+        self.chrome.clear()
+        for listener in list(self.chrome_listeners):
+            listener(self.session_id, None, None)
 
     def apply_usage(self, usage):
         """One session-cumulative usage dict (``session.usage`` payload or ``session.stats`` result)."""
@@ -366,6 +386,8 @@ class GatewayConnection:
         finally:
             self.client = None
             self._live = None
+            for state in list(self.states.values()):  # no more frames: stop the animation
+                state.forget_chrome()
 
     def _put_loss(self, error):
         error.connection_epoch = self.epoch

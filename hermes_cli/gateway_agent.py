@@ -163,6 +163,8 @@ class GatewayAgent:
         # Set by the CLI after construction: a ``session.control.update`` mid-turn (a tool moved the goal
         # or loop) marks its mirrored managers stale; the dock re-reads them off this thread.
         self.control_update_callback = None
+        # ``callback(plugin_id, payload)`` for plugin terminal chrome; ``(None, None)`` drops all of it.
+        self._terminal_chrome_callback = None
         # Set by the CLI: paints a turn another surface sent into this session (``gateway_tools_notify``)
         # from frames this agent reads between or ahead of its own turns.
         self.viewer_turn_callback = None
@@ -249,6 +251,7 @@ class GatewayAgent:
         self.prompt_cache_warm_until = state.cache_warm_until
         state.usage_listeners.append(self.apply_session_usage)
         state.request_listeners.append(self._on_request_withdrawn)
+        state.chrome_listeners.append(self._terminal_chrome)
         self._adopt_attach_usage(state)
 
     # -- session-scope settings ------------------------------------------------------------------
@@ -423,6 +426,8 @@ class GatewayAgent:
             left.usage_listeners.remove(self.apply_session_usage)
         with suppress(ValueError):
             left.request_listeners.remove(self._on_request_withdrawn)
+        with suppress(ValueError):
+            left.chrome_listeners.remove(self._terminal_chrome)
         store = self._session_db
         if store is not None and hasattr(store, "attach"):
             try:
@@ -439,6 +444,9 @@ class GatewayAgent:
             state.usage_listeners.append(self.apply_session_usage)
         if self._on_request_withdrawn not in state.request_listeners:
             state.request_listeners.append(self._on_request_withdrawn)
+        if self._terminal_chrome not in state.chrome_listeners:
+            state.chrome_listeners.append(self._terminal_chrome)
+        self._show_chrome(reset=True)  # replace the previous session's chrome
         self._apply_info(state.info)
         self._adopt_attach_usage(state)
         self._sync_show_reasoning()
@@ -627,7 +635,7 @@ class GatewayAgent:
         return None
 
     def close(self, *a, **k):
-        return None
+        self._drop_chrome_listeners(lambda agent: agent is self)
 
     def _restore_primary_runtime(self, *a, **k):
         return None
@@ -1021,6 +1029,52 @@ class GatewayAgent:
         handler = _HANDLERS.get(kind)
         if handler is not None:
             handler(self, payload, stream_callback, starts)
+
+    # -- plugin terminal chrome (``gateway_chat_chrome``) ------------------------------------------
+    @property
+    def terminal_chrome_callback(self):
+        return getattr(self, "_terminal_chrome_callback", None)
+
+    @terminal_chrome_callback.setter
+    def terminal_chrome_callback(self, callback):
+        """Set by the CLI. Takes over delivery from any agent this one replaced (which keeps the tab
+        live until now) and shows the session's current chrome."""
+        self._terminal_chrome_callback = callback
+        if callback is not None:
+            self._drop_chrome_listeners(lambda agent: agent is not self and agent.terminal_chrome_callback == callback)
+        self._show_chrome(reset=False)
+
+    def _show_chrome(self, *, reset):
+        """Deliver the session's current chrome, first clearing what is shown when ``reset``."""
+        if self.terminal_chrome_callback is None or not self.session_id:
+            return
+        if reset:
+            self._deliver_chrome(None, None)
+        for plugin_id, payload in list(self._state().chrome.items()):
+            self._deliver_chrome(plugin_id, payload)
+
+    def _drop_chrome_listeners(self, drop):
+        """Remove the chrome listener of each agent on this connection for which ``drop(agent)`` is true."""
+        states = getattr(getattr(self, "connection", None), "states", None) or {}
+        for state in list(states.values()):
+            for listener in list(state.chrome_listeners):
+                agent = getattr(listener, "__self__", None)
+                if isinstance(agent, GatewayAgent) and drop(agent):
+                    with suppress(ValueError):
+                        state.chrome_listeners.remove(listener)
+
+    def _terminal_chrome(self, session_id, plugin_id, payload):
+        """``SessionState.chrome_listeners`` entry (loop thread); ignores sessions this agent has left."""
+        if session_id == self.session_id:
+            self._deliver_chrome(plugin_id, payload)
+
+    def _deliver_chrome(self, plugin_id, payload):
+        callback = self.terminal_chrome_callback
+        if callback is not None:
+            try:
+                callback(plugin_id, payload)
+            except Exception:  # health: allow BLE001 -- chrome must not fail a turn
+                logger.debug("terminal chrome callback failed", exc_info=True)
 
     # event handlers (agent thread) ------------------------------------------------------------
     def _on_delta(self, payload, stream_callback, starts):

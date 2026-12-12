@@ -2492,6 +2492,56 @@ Beyond that, any client the gateway authenticated can call any plugin method wit
 not check callers per method (`SECURITY.md` §2.6, rule 4): treat a plugin method like a plugin tool, validate
 its params, and never expose through it more than the plugin's own data and actions.
 
+### Show status in the user's terminal tab and status bar
+
+Plugins run in the gateway, not in `hermes chat`, so a plugin shows status in the user's terminal by
+sending a `terminal` session event. The classic CLI animates the tab title and adds a segment to its
+status bar (the `plugins` field of `display.status_bar.fields`), styled by the user's skin. The TUI,
+Desktop and the transport client (`--safe-mode`, stream-json) do not render it yet.
+
+```python
+def register(ctx):
+    def working(session_id="", **kwargs):
+        if not session_id:  # emit_to_session needs a session
+            return
+        ctx.emit_to_session(session_id, "terminal", {
+            "frames": ["⚒ϟ", "⚒✦", "⚒✧"], "interval_ms": 220,   # tab title prefixes, cycled
+            "label": "Fix the build",                             # text after the frame
+            "status": "forging…", "tone": "strong",               # status-bar segment + skin style
+        })
+
+    def done(session_id="", **kwargs):
+        if session_id:
+            ctx.emit_to_session(session_id, "terminal", {"frames": ["⚒·"], "label": "Fix the build",
+                                                         "status": "idle", "tone": "dim"})
+
+    ctx.register_hook("pre_llm_call", working)
+    ctx.register_hook("on_session_end", done)
+    ctx.register_hook("on_session_finalize",
+                      lambda session_id="", **kw: session_id and ctx.emit_to_session(session_id, "terminal", {"clear": True}))
+```
+
+- Send one event per state change and let the client animate; never one per frame. Every field is
+  optional, and each event replaces the plugin's previous one.
+- The client keeps the latest event while it stays attached. A new `hermes` process, or one that may
+  have missed events (it left the session, reconnected or hit a replay gap), shows nothing until the
+  plugin's next event.
+- `frames`: up to 16, each up to 8 characters; zero-width joiners are kept, so joined emoji work.
+- `interval_ms`: whole milliseconds per frame, 100 to 60,000; 0 or a single frame is static. Each
+  plugin animates on its own clock.
+- `label`, `status`: up to 60 characters. The title is the current frame plus `label`; the status-bar
+  segment is the current frame plus `status`. Keep `status` short: the bar is shared and trimmed to the
+  terminal width.
+- `tone`: `strong`, `good`, `warn` or `dim`, drawn with the skin's `status-bar-<tone>` style.
+- `{"clear": true}` removes the plugin's chrome. When no chrome is left, or the chat ends, the title
+  is restored on Windows; other terminals cannot report their title, so it is cleared there and the
+  shell's next prompt usually sets it again.
+- With several plugins, the most recently updated one with `frames` or a `label` owns the title (a
+  status-only event does not take it), and every plugin's segment shows in the bar. Events also apply between turns, for example after a plugin slash command.
+- Payload text is untrusted: the client reads at most 512 characters of each string, strips escape
+  sequences and replaces other non-printable characters with spaces. Only an interactive terminal
+  renders chrome; `-q`, `-z` and JSON modes ignore it.
+
 ### Follow the user's self-learning cadence (`review_signals`)
 
 After every successful turn, `post_llm_call` carries `review_signals`: the counters behind Hermes' own background memory/skill review (`skills.creation_nudge_interval`, `memory.nudge_interval`) and whether that review is due and enabled this turn. A plugin with after-turn work of its own (judging the skills a turn touched, say) can run on the same cadence the user already tuned instead of counting tool calls itself:

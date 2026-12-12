@@ -16,10 +16,15 @@ import time
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
 from agent import terminal_image
+from collections.abc import Callable
 from contextlib import suppress
+from typing import TYPE_CHECKING
 from hermes_constants import get_hermes_home
 from prompt_toolkit.application import Application
 from rich.markup import escape as _escape
+
+if TYPE_CHECKING:
+    from hermes_cli.gateway_chat_chrome import TerminalChrome
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("cli")
@@ -27,6 +32,8 @@ logger = logging.getLogger("cli")
 
 class CLITuiRuntimeMixin:
     """Classic-TUI run loop phases: input processing, after-turn bookkeeping, startup banner/prewarm/maintenance, prompt_toolkit application build, signal handlers and shutdown."""
+
+    _terminal_chrome: Callable[[], TerminalChrome]  # provided by CLIStatusBarMixin
 
     def _tui_process_loop(self):
         """REPL worker thread: drain ``_pending_input``, run idle housekeeping, dispatch each input."""
@@ -470,7 +477,7 @@ class CLITuiRuntimeMixin:
             # Vi editing mode when display.vim_mode is on.
             # EMACS is prompt_toolkit's own default, so non-opted-in behaviour is unchanged.
             extra_kw["editing_mode"] = EditingMode.VI if self._vim_mode else EditingMode.EMACS
-        return Application(
+        app = Application(
             layout=layout,
             key_bindings=kb,
             style=style,
@@ -488,6 +495,9 @@ class CLITuiRuntimeMixin:
             erase_when_done=True,
             **extra_kw,
         )
+        # Plugin terminal chrome (``gateway_chat_chrome``) runs on the app's own loop.
+        app.pre_run_callables.append(lambda: self._terminal_chrome().start(app.output, app))
+        return app
 
     def _tui_install_signal_handlers(self):
         """SIGTERM/SIGHUP -> graceful shutdown; Windows absorbs SIGINT (see body)."""
@@ -562,6 +572,8 @@ class CLITuiRuntimeMixin:
         else:
             self._program_resume.keep()
         self._pet_stop_anim()
+        with suppress(Exception):  # restore the title before anything else prints
+            self._terminal_chrome().restore()
         # Without this line the terminal sits silent through the whole cleanup window.
         with suppress(Exception):
             print(f"{_DIM}{t('cli.tui.shutting_down')}{_RST}", flush=True)

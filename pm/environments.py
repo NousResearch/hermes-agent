@@ -505,17 +505,30 @@ class NoCommittedEnvironment(RuntimeError):
     """PM's store Python with no committed generation: no retry fixes it, only `hermes pm repair`."""
 
 
+def owns_no_dependencies(project_root: Path) -> bool:
+    """Whether this interpreter boots with nothing of its own: PM's store Python.
+
+    A venv interpreter (developer .venv, test env) carries its own packages; a system
+    Python keeps whatever PYTHONPATH it inherited. Only the store Python under this
+    install's store root starts empty — the interpreter condition behind
+    ``NoCommittedEnvironment``. Startup recovery reads this to tell a never-installed
+    checkout (fatal for this interpreter, worth installing) from a foreign-interpreter
+    launch that owns its dependencies (t_6e458d8a).
+    """
+    import sys
+
+    if sys.prefix != sys.base_prefix:
+        return False
+    return Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve())
+
+
 def _require_own_dependencies(project_root: Path) -> None:
     """With nothing committed, an interpreter keeps the packages it booted with.
 
     PM's store Python boots with none, so for it there is nothing to keep: refuse instead of
     running on whatever PYTHONPATH it inherited (historically the pre-PM in-tree venv).
     """
-    import sys
-
-    if sys.prefix != sys.base_prefix:
-        return  # a venv interpreter (developer .venv, test env) carries its own packages
-    if Path(sys.base_prefix).resolve().is_relative_to(store_root(project_root).resolve()):
+    if owns_no_dependencies(project_root):
         raise NoCommittedEnvironment("no dependency environment is committed for this install")
 
 

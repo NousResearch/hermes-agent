@@ -374,6 +374,37 @@ def _supervised_child() -> bool:
     )
 
 
+MANAGED_WORKER_ENTRY = "agent.managed_worker"
+
+
+def managed_worker_launch() -> bool:
+    """True inside the gateway's one-turn worker (``python -m agent.managed_worker``).
+
+    Read off the entry point, not an environment marker: the spawn site hands a routed profile's
+    worker a scrubbed environment, and a marker any caller can set is one the dependency repair
+    could be skipped by accident.
+    """
+    import sys
+
+    spec = getattr(sys.modules.get("__main__"), "__spec__", None)
+    return getattr(spec, "name", None) == MANAGED_WORKER_ENTRY
+
+
+def launch_repair_not_owed(root: Path) -> bool:
+    """Cheap proof that no dependency repair can start for this launch.
+
+    Two states put real work past the currency probe in :func:`prepare_launch`: the update's
+    completion marker is armed (its tail is still owed), and the checkout is borrowed from
+    another data root, which builds its own environment (#123238). Both answer from a stat and
+    a launcher read; neither needs PM's stamp.
+    """
+    from pm.environments import owning_home_root
+
+    if owning_home_root(root) is not None:
+        return False
+    return not completion_pending_path(root).is_file()
+
+
 def _tree_matches_completed_stamp(root: Path) -> bool:
     """True when the checkout is the exact clean tree the last install/update completed.
 
@@ -552,6 +583,24 @@ def prepare_launch(project_root: Path, argv: list[str]) -> Path | None:
         stamp = read_install_stamp(root)
     if stamp.get("updateMechanism") != "self":
         return None  # Developer checkouts and packaged runtimes retain their owner.
+
+    # t_38098310: the gateway's one-turn worker owns no update tail — its parent's launch does —
+    # so past this point its only possible outcome is the answer None. Getting there costs it a
+    # PM currency probe, and a probe from a boot interpreter that has no dependencies yet
+    # (``hermes_bootstrap`` prepares the launch BEFORE activating the recorded generation) cannot
+    # be answered in-process: ``pm.client.venv_is_current`` falls back to a PM worker child.
+    # Measured 2026-12-12: 2.4 s of child startup per ask, ~30% of the worker's spawn->ready
+    # wall, because the one-turn worker spawns fresh for every chat message.
+    #
+    # With nothing owed and nothing borrowed the rest of this function returns None whenever the
+    # dependencies are current, which is the steady state. The one state this skips is
+    # dependencies that went stale AFTER the parent's own launch (a plugin toggle, a pull): the
+    # worker no longer rebuilds them inside someone's chat turn. PM retains the previous
+    # generation and keeps it selected, so the worker boots on it; `hermes update`, a lazy
+    # install at first use, or the parent's next launch remain the remedies — the same division
+    # of labour #122206 and :func:`_memory_pressure_deferral` chose for repeated launches.
+    if managed_worker_launch() and launch_repair_not_owed(root):
+        return None
 
     import pm
     from hermes_cli._launchers import resolve_store_python

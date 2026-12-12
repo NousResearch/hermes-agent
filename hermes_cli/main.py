@@ -2976,20 +2976,20 @@ def _register_plugin_cli_commands(subparsers) -> None:
         from hermes_cli.plugins import discover_plugins, get_plugin_manager
         from hermes_cli.left_core_migration import recover_for_command
 
-        recover_for_command(_first_positional_argv())
-        seen_plugin_commands = set()
-        for cmd_info in discover_plugin_cli_commands():
-            _attach_plugin_cli_command(subparsers, cmd_info)
-            seen_plugin_commands.add(cmd_info["name"])
-
-        discover_plugins()
-        # The invoked platform may still be a deferred entry; import it so its
-        # register_cli_command side effect runs before we read _cli_commands.
-        # See #54678.
-        _resolve_deferred_platform_cli_command(_first_positional_argv())
-        for cmd_info in get_plugin_manager()._cli_commands.values():
-            if cmd_info["name"] not in seen_plugin_commands:
+        with contextlib.redirect_stdout(sys.stderr):
+            recover_for_command(_first_positional_argv())
+            seen_plugin_commands = set()
+            for cmd_info in discover_plugin_cli_commands():
                 _attach_plugin_cli_command(subparsers, cmd_info)
+                seen_plugin_commands.add(cmd_info["name"])
+
+            discover_plugins()
+            # The invoked platform may still be a deferred entry; import it so its
+            # register_cli_command side effect runs before we read _cli_commands. See #54678.
+            _resolve_deferred_platform_cli_command(_first_positional_argv())
+            for cmd_info in get_plugin_manager()._cli_commands.values():
+                if cmd_info["name"] not in seen_plugin_commands:
+                    _attach_plugin_cli_command(subparsers, cmd_info)
     except Exception as _exc:
         logging.getLogger(__name__).debug("Plugin CLI discovery failed: %s", _exc)
 

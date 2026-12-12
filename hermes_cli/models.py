@@ -1339,8 +1339,7 @@ def _codex_catalog(normalized: str, force_refresh: bool) -> list[str]:
     # catalog without a token / when unreachable. Read-only (#68004): a picker never imports,
     # refreshes or persists a credential, so an expired stored token means the hardcoded catalog
     # until the runtime lease refreshes it.
-    # The token and the host it is routed to come from the same resolution (#121486): a pooled
-    # gateway key is only ever sent to that gateway, never to the chatgpt.com default.
+    # Pool-first selection keeps a pooled gateway key paired with its own route, never chatgpt.com.
     base_url = None
     try:  # a usage-limit cooldown still lists models: resolve_codex_catalog_credentials
         from hermes_cli.auth import _codex_access_token_is_expiring, resolve_codex_catalog_credentials

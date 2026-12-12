@@ -33,6 +33,7 @@ import {
 import { writeBootPalette } from './boot-palette'
 import { $chatFontFamily, chosenChatFontFamily, resolveChatFontFamily } from './chat-font'
 import { harmonize, normalizeHex, readableInk } from './color'
+import { isOneDark, oneDarkProperties, themeAccent } from './one-dark'
 import {
   BUILTIN_THEME_LIST,
   DEFAULT_TYPOGRAPHY,
@@ -252,7 +253,7 @@ export function accentedTheme(theme: DesktopTheme, accent: string): DesktopTheme
   const base = accentBase(theme)
   const hex = normalizeHex(accent)
 
-  if (!hex || hex === normalizeHex(base.colors.primary)) {
+  if (!hex || hex === normalizeHex(themeAccent(base))) {
     return base
   }
 
@@ -345,6 +346,8 @@ function applyTypographyKnobs(root: HTMLElement, typo: Partial<DesktopThemeTypog
   }
 }
 
+let previousPaletteProperties: string[] = []
+
 /** A live Light/Dark switch swaps every colour token at once; a control whose `color` eases (hover
  *  returns, chrome buttons) would spend its transition passing through the new background, so its
  *  label reads blank for a frame. Transitions stand down until the new mode has painted. */
@@ -355,6 +358,16 @@ function holdTransitionsThroughModeSwitch(root: HTMLElement, rendered: 'dark' | 
 
   root.dataset.themeSwitching = ''
   requestAnimationFrame(() => requestAnimationFrame(() => delete root.dataset.themeSwitching))
+}
+
+// The attribute-style switches (exact palette marker, custom-skin marker) share
+// one set-or-clear shape; `dataset` typing forces the literal key names.
+const setDatasetFlag = (root: HTMLElement, key: 'hermesPalette' | 'customSkin', on: boolean, value = '') => {
+  if (on) {
+    root.dataset[key] = value
+  } else {
+    delete root.dataset[key]
+  }
 }
 
 function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily = $chatFontFamily.get()) {
@@ -375,17 +388,22 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
   // portal-artwork.css) and is absent for the default Portal skin, so its dark and light modes stay
   // exactly as drawn. An accent-retinted copy of Portal is still Portal (it only moves the accent).
   const customSkin = (theme.accentOf ?? skinName) !== PORTAL_SKIN_NAME
+  const exactPalette = isOneDark(theme)
+
+  // Clear before defaults: success/input/solid-primary are also default-owned.
+  for (const property of previousPaletteProperties) {
+    root.style.removeProperty(property)
+  }
+  previousPaletteProperties = []
+
+  setDatasetFlag(root, 'hermesPalette', exactPalette, 'one-dark')
 
   holdTransitionsThroughModeSwitch(root, rendered)
   root.style.setProperty('color-scheme', rendered)
   root.dataset.hermesTheme = skinName
   root.dataset.hermesMode = rendered
 
-  if (customSkin) {
-    root.dataset.customSkin = ''
-  } else {
-    delete root.dataset.customSkin
-  }
+  setDatasetFlag(root, 'customSkin', customSkin)
 
   root.classList.toggle('dark', isDark)
 
@@ -449,10 +467,18 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     root.style.setProperty(k, v)
   }
 
+  if (exactPalette) {
+    const properties = oneDarkProperties(c)
+    for (const [key, value] of Object.entries(properties)) {
+      root.style.setProperty(key, value)
+    }
+    previousPaletteProperties = Object.keys(properties)
+  }
+
   applyChosenFont(root, chatFontFamily)
   applyTypographyKnobs(root, typo)
 
-  const chromeBg = chromeBackground(c.background, isDark)
+  const chromeBg = exactPalette ? c.background : chromeBackground(c.background, isDark)
 
   window.hermesDesktop?.setTitleBarTheme?.({
     background: chromeBg,
@@ -486,12 +512,15 @@ function applyTheme(theme: DesktopTheme, mode: 'light' | 'dark', chatFontFamily 
     INJECTED_FONT_URLS.add(typo.fontUrl)
   }
 
-  // Inject / clear customCSS from the skin (mirrors web/src/themes/context.tsx).
-  // A theme carries the optional customCSS field; we inject/remove a single
-  // <style> tag to keep the DOM clean and avoid stale rules on switch.
+  setThemeCustomCSS(theme.customCSS?.trim())
+}
+
+// Inject / clear customCSS from the skin (mirrors web/src/themes/context.tsx).
+// A theme carries the optional customCSS field; we inject/remove a single
+// <style> tag to keep the DOM clean and avoid stale rules on switch.
+const setThemeCustomCSS = (customCSS: string | undefined) => {
   const cssId = 'hermes-desktop-custom-css'
   let cssEl = document.getElementById(cssId) as HTMLStyleElement | null
-  const customCSS = theme.customCSS?.trim()
 
   if (!customCSS) {
     if (cssEl) {

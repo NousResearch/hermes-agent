@@ -77,7 +77,7 @@ export function NewTerminalButton({ className, horizontal = false }: { className
   )
 
   if (!choices.length) {
-    return <li className={cn("flex justify-center", horizontal ? "shrink-0" : "w-full")}>{tipped(button)}</li>
+    return <li className={cn('flex justify-center shrink-0', !horizontal && 'w-full')}>{tipped(button)}</li>
   }
 
   const items = (Item: typeof ContextMenuItem | typeof DropdownMenuItem): ReactNode =>
@@ -89,7 +89,7 @@ export function NewTerminalButton({ className, horizontal = false }: { className
     ))
 
   return (
-    <li className={cn("flex items-center", horizontal ? "shrink-0" : "w-full flex-col")}>
+    <li className={cn('flex items-center shrink-0', !horizontal && 'w-full flex-col gap-0.5')}>
       <ContextMenu>
         {tipped(<ContextMenuTrigger asChild>{button}</ContextMenuTrigger>)}
         <ContextMenuContent>

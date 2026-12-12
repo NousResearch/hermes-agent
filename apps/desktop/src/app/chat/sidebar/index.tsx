@@ -1500,9 +1500,9 @@ export function ChatSidebar({
                       // the row declares no window-drag region of its own (a
                       // `no-drag` in a scroller folds over the titlebar once
                       // scrolled; see the window-drag carve-out in styles.css).
-                      'flex h-7 w-full justify-start gap-2 rounded-md border border-transparent px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
+                      'flex h-7 w-full justify-start gap-2 rounded-md border-b border-b-(--ui-stroke-tertiary) px-2 text-left text-[0.8125rem] font-medium text-(--ui-text-secondary) transition-colors duration-100 ease-out hover:bg-(--ui-control-hover-background) hover:text-foreground hover:transition-none',
                       active &&
-                        'border-(--ui-stroke-tertiary) bg-(--ui-control-active-background) text-foreground shadow-none hover:border-(--ui-stroke-tertiary)!',
+                        'border-b-2! border-b-(--pane-tab-active-accent,var(--theme-primary))! bg-(--ui-control-active-background) text-foreground shadow-none',
                       !isInteractive &&
                         'cursor-default hover:border-transparent hover:bg-transparent hover:text-inherit'
                     )}

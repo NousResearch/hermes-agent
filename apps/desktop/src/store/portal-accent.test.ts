@@ -96,4 +96,30 @@ describe('the redesign’s accent', () => {
       expect(recorded()).toContain(`"ia.theme_pick.color_${accent}|click":1`)
     }
   })
+
+  it('migrates the retired atom pick: read as salmon, never saved back', async () => {
+    window.localStorage.setItem('hermes.desktop.portalAccent.v1', 'atom')
+
+    const { $portalAccent, installPortalAccentAttribute, PORTAL_ACCENT_KEY } = await load()
+    expect($portalAccent.get()).toBe('salmon')
+    const stop = installPortalAccentAttribute()
+    expect(document.documentElement.dataset.portalAccent).toBe('salmon')
+    stop()
+
+    // Re-saving under the retired name is impossible: the type has no atom, and the
+    // next real pick overwrites the stored string with its own code.
+    expect(PORTAL_ACCENTS.includes('atom' as never)).toBe(false)
+    $portalAccent.set('violet')
+    expect(window.localStorage.getItem(PORTAL_ACCENT_KEY)).toBe('violet')
+    $portalAccent.set('salmon')
+    expect(window.localStorage.getItem(PORTAL_ACCENT_KEY)).toBe('salmon')
+  })
+
+  it('emits the salmon pick under its new code, not the retired atom id', async () => {
+    await setMetricsGate(captureDesktopMetricsGate, 'on')
+
+    pickPortalAccent('salmon')
+    expect(recorded()).toContain('"ia.theme_pick.color_salmon|click":1')
+    expect(recorded()).not.toContain('color_atom')
+  })
 })

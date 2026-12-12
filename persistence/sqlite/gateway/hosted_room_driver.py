@@ -794,16 +794,16 @@ class SQLiteHostedRoomDriverRepository:
             return self._files._hosted_write(placement, _txn, immediate=True)
 
     # Deletes published terminal tasks past retention or beyond the newest ``retain``, at most one batch per call.
+    # A room's supervisor calls this on every preparation cycle, so the candidates are read first and the writer is
+    # entered only when there is one to delete; the transaction re-reads them, which is the answer that counts.
     def prune_published_terminal_tasks(self, *, placement: HostedPlacement, room_id: str, now: float | None = None,
                                        retention_seconds: float = TERMINAL_TASK_RETENTION_SECONDS,
                                        retain: int = MAX_RETAINED_TERMINAL_TASKS) -> int:
         now = clock(now)
 
-        def _txn(conn: sqlite3.Connection) -> int:
-            publications = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='hosted_room_policy_publications'").fetchone()
-            if publications is None:
-                return 0
+        def _candidates(conn: sqlite3.Connection) -> list[str]:
+            if not table_exists(conn, "hosted_room_policy_publications"):
+                return []
             rows = conn.execute("""SELECT t.task_id, t.terminal_at FROM hosted_room_driver_tasks t
                     WHERE t.room_id=? AND t.status IN ('settled', 'failed', 'cancelled')
                       AND EXISTS (SELECT 1 FROM hosted_room_policy_publications p
@@ -811,10 +811,13 @@ class SQLiteHostedRoomDriverRepository:
                                     AND p.kind IN ('turn.settled', 'turn.failed', 'turn.cancelled'))
                     ORDER BY t.terminal_at DESC, t.task_id ASC""", (room_id,)).fetchall()
             cutoff = now - float(retention_seconds)
-            candidates = [
+            return [
                 str(row["task_id"]) for index, row in enumerate(rows)
                 if index >= retain or (row["terminal_at"] is not None and float(row["terminal_at"]) <= cutoff)
             ][:MAX_TASK_PRUNE_BATCH]
+
+        def _txn(conn: sqlite3.Connection) -> int:
+            candidates = _candidates(conn)
             if not candidates:
                 return 0
             deleted = conn.execute(
@@ -822,6 +825,10 @@ class SQLiteHostedRoomDriverRepository:
                 (room_id, *candidates))
             return max(0, int(deleted.rowcount))
         with translated():
+            # One predicate for both passes: a cheaper approximate gate would be a second rule to keep in step with
+            # this one, and a gate that answers "prunable" where the transaction finds nothing takes the writer anyway.
+            if not self._files._hosted_read(placement, _candidates):
+                return 0
             return self._files._hosted_write(placement, _txn, immediate=True)
 
     # ── reads ───────────────────────────────────────────────────────────────

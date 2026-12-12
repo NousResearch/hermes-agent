@@ -655,6 +655,16 @@ class TestNativeScreenshots:
         out = f"step one saved {a}\nthen saved {b}\n"
         assert bu_cli._find_screenshot(out, since=time.time() - 5) == b
 
+    def test_find_screenshot_in_stderr(self, tmp_path):
+        shot = self._shot(tmp_path)
+        assert bu_cli._find_screenshot("", since=time.time() - 5, stderr=shot) == shot
+
+    def test_find_screenshot_scans_only_fresh_workspace_files(self, tmp_path):
+        shot = self._shot(tmp_path)
+        assert bu_cli._find_screenshot("", since=time.time() - 5, workspace=str(tmp_path), scan_workspace=True) == shot
+        os.utime(shot, (time.time() - 900, time.time() - 900))
+        assert bu_cli._find_screenshot("", since=time.time(), workspace=str(tmp_path), scan_workspace=True) is None
+
     def test_find_screenshot_rejects_stale_and_missing(self, tmp_path):
         stale = self._shot(tmp_path)
         os.utime(stale, (time.time() - 900, time.time() - 900))
@@ -826,6 +836,137 @@ class TestBrowserExec:
         assert result["success"] is False
         assert result["exit_code"] == 3
         assert "boom" in result["stderr"]
+
+    def test_nonzero_empty_output_finds_workspace_screenshot_and_redacts_log(self, tmp_path, monkeypatch):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        shot = workspace / "shot.png"
+        shot.write_bytes(b"\x89PNG fake")
+        secret = "sk-sensitive-workspace-value"
+        log = workspace / "stderr.log"
+        log.write_text(f"CLI failed with {secret}\n")
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\nexit 1\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        monkeypatch.setattr(bu_cli, "_workspace_dir", lambda task_id: str(workspace))
+        monkeypatch.setattr(bu_cli, "_run_cli_killing_process_group", lambda *args: subprocess.CompletedProcess(args[0], 1, "", ""))
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["exit_code"] == 1
+        assert result["output"] == ""
+        assert result["screenshot_path"] == str(shot)
+        assert secret not in result.get("stderr", "")
+        # The sentinel, not merely "the literal is absent": the log mask keeps head/tail
+        # fragments of the real value, so a bare `not in` passes on a mask that still leaks.
+        assert "«redacted:" in result["stderr"]
+
+    def test_workspace_log_masks_assignment_shaped_credentials(self, tmp_path, monkeypatch):
+        """file_read alone disarms the ENV/JSON assignment passes; the log path must keep them."""
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        # Built from parts: a token-shaped literal in source gets masked in transit.
+        opaque = "Qz" + "8Lm" + "4Rt" + "9Wv" + "2Xy" + "7Nb" + "5Kc"
+        (workspace / "run.log").write_text(f"api_key={opaque}\n")
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+        assert opaque not in diagnostic
+        assert "***" in diagnostic or "«redacted" in diagnostic
+
+    def test_workspace_log_keeps_ordinary_config_values_readable(self, tmp_path, monkeypatch):
+        """Masking must not eat the integers a failure log exists to show."""
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        (workspace / "run.log").write_text("max_tokens=4096 port=10100 attempts=3\n")
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+        assert "max_tokens=4096" in diagnostic
+        assert "port=10100" in diagnostic
+        assert "attempts=3" in diagnostic
+
+    def test_workspace_log_redacts_assignments_after_urls_and_url_credentials(self, tmp_path):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        opaque = "Qz" + "8Lm" + "4Rt" + "9Wv" + "2Xy" + "7Nb" + "5Kc"
+        (workspace / "run.log").write_text(
+            "CDP ws://127.0.0.1:9222/devtools\n"
+            f"api_key={opaque}\n"
+            f"api_key: {opaque}\n"
+            f'{{"api_key":"{opaque}"}}\n'
+            f"https://example.com/auth?token={opaque}\n"
+            f"machine api.example.com login bot password {opaque}\n"
+        )
+
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+
+        assert opaque not in diagnostic
+        assert "«redacted-secret»" in diagnostic
+        assert "?token=***" in diagnostic
+        assert "password «redacted-secret»" in diagnostic
+
+    def test_workspace_log_preserves_urls_and_assignments_adjacent_to_them(self):
+        opaque = "Qz" + "8Lm" + "4Rt" + "9Wv" + "2Xy" + "7Nb" + "5Kc"
+        url_json = '{"url":"https://example.com"}'
+        text = (
+            f'{url_json},api_key={opaque}\n'
+            f"url=https://example.com,api_key={opaque}\n"
+            f"https://example.com/a?q=1,api_key={opaque}\n"
+            "token_url=https://example.com/oauth/token\n"
+            "AUTH_URL=https://example.com/login\n"
+            'auth_url = "https://example.com/callback"\n'
+            f"Authorization: Bearer {opaque}\n"
+        )
+
+        diagnostic = bu_cli._redact_workspace_log(text)
+
+        assert diagnostic.count("api_key=«redacted-secret»") == 3
+        assert "https://example.com/oauth/token" in diagnostic
+        assert "https://example.com/login" in diagnostic
+        assert "https://example.com/callback" in diagnostic
+        assert opaque not in diagnostic
+
+    def test_workspace_log_keeps_mixed_diagnostics_readable(self):
+        text = (
+            "2026-12-07T11:41:10Z:ERROR:browser:failed to connect\n"
+            "2001:db8:85a3:0:0:8a2e:370:7334 failed to connect\n"
+            "default route failed at password prompt\n"
+            "login attempt failed: password required\n"
+            "max_tokens=4096 port=10100 attempts=3\n"
+        )
+
+        diagnostic = bu_cli._redact_workspace_log(text)
+
+        assert text == diagnostic
+
+    def test_workspace_log_redacts_credentials_before_bounded_tail_slice(self, tmp_path):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        token = "sk-" + "A" * 40
+        prefix = "x" * (bu_cli._STDERR_CAP_CHARS * 3 - len(token) - 1)
+        suffix = "z" * (bu_cli._STDERR_CAP_CHARS - 20)
+        (workspace / "stderr.log").write_text(prefix + " " + token + " " + suffix)
+
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+
+        assert len(diagnostic) <= bu_cli._STDERR_CAP_CHARS
+        assert "A" * 20 not in diagnostic
+        assert "«redacted:" in diagnostic
+
+    def test_workspace_log_drops_partial_assignment_when_bounded_byte_read_starts_midline(self, tmp_path):
+        workspace = tmp_path / "task-workspace"
+        workspace.mkdir()
+        # The read window is _STDERR_CAP_CHARS * 4 bytes; the file must be larger than that or
+        # the bounded read starts at 0 and the midline branch is never exercised.
+        secret = "Qz" + "8Lm4Rt9Wv2Xy7Nb5Kc" * 850
+        prefix = "x" * (bu_cli._STDERR_CAP_CHARS * 4 + 750 - len("api_key=") - len(secret) - 32)
+        log = workspace / "stderr.log"
+        log.write_text(prefix + "api_key=" + secret + "\n" + "ok\n" * 10)
+
+        diagnostic = bu_cli._workspace_failure_diagnostic(str(workspace), 0)
+
+        assert secret not in diagnostic
+        assert "ok" in diagnostic
+
+    def test_nonzero_with_normal_stderr_does_not_replace_it(self, tmp_path, monkeypatch):
+        cli = _fake_cli(tmp_path, 'cat > /dev/null\necho "ordinary error" >&2\nexit 1\n')
+        monkeypatch.setattr(bu_cli, "_find_cli", lambda: [cli])
+        result = json.loads(bu_cli.browser_exec("print(1)"))
+        assert result["stderr"].strip() == "ordinary error"
 
 
 
@@ -1143,3 +1284,128 @@ class TestExecHybridPrivateUrlRouting:
         assert daemons == [want for _, want in steps]
         assert self.cloud_keys == ["t"]
         assert self.local_keys == ["t::local", "t::local"]
+
+
+class TestWorkspaceLogRedactionEdges:
+    """Regressions for the diagnostic workspace-log redactor (reviewer findings on #165081)."""
+
+    def test_json_authorization_without_scheme_does_not_crash_and_is_masked(self):
+        text = '{"Proxy-Authorization": "xyzOPAQUE987"}'
+        out = bu_cli._redact_workspace_log(text)
+        assert "xyzOPAQUE987" not in out
+        assert '"Proxy-Authorization": "' in out
+
+    def test_netrc_password_after_url_machine_is_masked(self):
+        text = "machine https://example.com login bob password P4ssSECRET"
+        out = bu_cli._redact_workspace_log(text)
+        assert "P4ssSECRET" not in out
+        assert "login bob" in out
+
+    @pytest.mark.parametrize("line, secret", [
+        ("db.example.com:5432:app:alice:s3cretPW", "s3cretPW"),
+        ("localhost:*:*:postgres:hunter2pw", "hunter2pw"),
+        ("*:*:*:*:wildPW99", "wildPW99"),
+    ])
+    def test_pgpass_record_password_is_masked(self, line, secret):
+        out = bu_cli._redact_workspace_log(line)
+        assert secret not in out
+        assert out.startswith(line[: line.rindex(":") + 1])
+
+
+class TestWorkspaceLogRedactionBlocks:
+    """Multiline and header-shaped credentials, from the external review of #165081."""
+
+    @pytest.mark.parametrize("block, secret", [
+        ("-----BEGIN RSA PRIVATE KEY-----\nMIIEowSECRETBODY\n-----END RSA PRIVATE KEY-----",
+         "MIIEowSECRETBODY"),
+        ("-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaSECRETzE\n-----END OPENSSH PRIVATE KEY-----",
+         "b3BlbnNzaSECRETzE"),
+        ("-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBF9SECRET\n-----END PGP PRIVATE KEY BLOCK-----",
+         "lQOYBF9SECRET"),
+    ])
+    def test_multiline_private_key_blocks_are_masked(self, block, secret):
+        out = bu_cli._redact_workspace_log(block)
+        assert secret not in out
+        assert "PRIVATE KEY" in out
+
+    @pytest.mark.parametrize("text, secret", [
+        ('{"Cookie": "session=mySessionSECRET123; csrftoken=myCsrfSECRET456"}', "mySessionSECRET123"),
+        ('{"Set-Cookie": "sid=mySessionSECRET123; Path=/; HttpOnly"}', "mySessionSECRET123"),
+        ("SESSION_COOKIE=mySessionSECRET123", "mySessionSECRET123"),
+        ('{"Authorization": "Bearer abc\\/defSECRET123"}', "defSECRET123"),
+        ('{"Proxy-Authorization": "Bearer tok\\u0065nSECRET12345"}', "nSECRET12345"),
+        ("{'Authorization': 'Bearer myReprSECRET123456'}", "myReprSECRET123456"),
+    ])
+    def test_cookie_and_json_credential_forms_are_masked(self, text, secret):
+        assert secret not in bu_cli._redact_workspace_log(text)
+
+    @pytest.mark.parametrize("text, secret", [
+        ("x-api-key: Bearer myApiKeySECRET123", "myApiKeySECRET123"),
+        ("X-Auth-Token: Bearer myAuthTokenSECRET1", "myAuthTokenSECRET1"),
+        ("X-Auth: Bearer myXAuthSECRET1234", "myXAuthSECRET1234"),
+        ("Authorization: Digest username=\"alice\", response=\"respSECRET123456\"", "respSECRET123456"),
+        ("Authorization: AWS4-HMAC-SHA256 Credential=AKIA123, Signature=sigSECRET1234567890ab",
+         "sigSECRET1234567890ab"),
+        ("Authorization: Basic dXNlcjpwYXNTd29yZDEyMw==", "dXNlcjpwYXNTd29yZDEyMw=="),
+    ])
+    def test_header_shaped_keys_mask_the_whole_value(self, text, secret):
+        assert secret not in bu_cli._redact_workspace_log(text)
+
+    @pytest.mark.parametrize("text, secret", [
+        ("PGPASSWORD=myPgPASS123", "myPgPASS123"),
+        ("SSHPASS=mySshPASS123", "mySshPASS123"),
+        ("DB_PASS=myDbPASS123", "myDbPASS123"),
+        ("USER_PW=myUserPw123", "myUserPw123"),
+        ("accessToken=myCamelSECRET123", "myCamelSECRET123"),
+        ('{"accessToken": "myCamelSECRET123"}', "myCamelSECRET123"),
+        ('{"dbPassword": "myCamelSECRET123"}', "myCamelSECRET123"),
+        ("env:API_KEY=myPrefixedSECRET123", "myPrefixedSECRET123"),
+        ("api_key=part1,part2SECRET", "part2SECRET"),
+    ])
+    def test_assignment_key_spellings_are_masked(self, text, secret):
+        assert secret not in bu_cli._redact_workspace_log(text)
+
+    @pytest.mark.parametrize("line, secret", [
+        ("[::1]:5432:app:alice:pgPASS123", "pgPASS123"),
+        ("db\\:1.example.com:5432:app:alice:pgPASS123", "pgPASS123"),
+        ("localhost:5432:db#1:alice:pgPASS123", "pgPASS123"),
+        ("localhost:5432:app:user=1:pgPASS123", "pgPASS123"),
+    ])
+    def test_pgpass_record_shapes_are_masked(self, line, secret):
+        out = bu_cli._redact_workspace_log(line)
+        assert secret not in out
+        assert out.endswith(":«redacted-secret»")
+
+    def test_pgpass_password_with_space_is_masked_and_newline_survives(self):
+        out = bu_cli._redact_workspace_log("localhost:5432:app:alice:my secret pw\nnext line\n")
+        assert "my secret pw" not in out
+        assert "\nnext line\n" in out
+
+    def test_sentinel_prefixed_value_is_not_left_visible(self):
+        out = bu_cli._redact_workspace_log("api_key=«redacted:sk-\u2026»realTailSECRET123")
+        assert "realTailSECRET123" not in out
+
+    def test_ipv6_url_token_is_masked(self):
+        url = "http://[2001:db8::1]/secretCdpToken1234567890abcdef123456/json"
+        out = bu_cli._redact_workspace_log(url)
+        assert "secretCdpToken1234567890abcdef123456" not in out
+
+    @pytest.mark.parametrize("line", [
+        "max_tokens=4096",
+        "token_count=12",
+        "status=200 exit_code=1",
+        "WARN:ws:retry:attempt:3",
+    ])
+    def test_non_secret_diagnostics_stay_readable(self, line):
+        assert bu_cli._redact_workspace_log(line) == line
+
+    @pytest.mark.parametrize("line", [
+        "WARN:ws:retry:attempt:3",
+        "docs:about:this:thing:here",
+        "browser:exec:failed:after:timeout",
+    ])
+    def test_colon_separated_diagnostics_are_not_pgpass_records(self, line):
+        # A .pgpass record's second field is a port or ``*``; five colon-separated words are not one.
+        # A line whose second field is numeric stays ambiguous and is masked: over-masking a log
+        # line is the safe side of that trade.
+        assert bu_cli._redact_workspace_log(line) == line

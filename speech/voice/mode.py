@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+from agent.memory_provider import spawn_context_thread
 from hermes_constants import is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
 from hermes_platform.resolver import locate_command
@@ -554,8 +555,8 @@ def start_thinking_sound(should_play=None) -> bool:
             return True
         stop = threading.Event()
         _thinking_stop = stop
-    threading.Thread(target=_thinking_sound_loop, args=(stop, should_play),
-                     daemon=True, name="voice-thinking-sound").start()
+    # Bound to the caller's profile: the blip loop reads voice.output_device (shared gateway).
+    spawn_context_thread(_thinking_sound_loop, args=(stop, should_play), name="voice-thinking-sound").start()
     return True
 
 
@@ -1120,15 +1121,29 @@ def _play_decoded_on_output_device(file_path: str) -> bool:
         return False
     ffmpeg = found[0]
     wav_path = f"{file_path}.device.wav"
+    proc = None
     try:
-        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", file_path, "-ac", "1",
-                        "-acodec", "pcm_s16le", wav_path],
-                       check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        proc = subprocess.Popen([ffmpeg, "-y", "-loglevel", "error", "-i", file_path, "-ac", "1",
+                                 "-acodec", "pcm_s16le", wav_path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                stdin=subprocess.DEVNULL)
+        _set_active_playback(proc)  # a stop during the decode cuts the reply, not just the decode
+        rc = proc.wait(timeout=60)
+        # A cut decode is a finished reply: returning False would hand it to the system players.
+        if proc in _cut_playbacks:
+            return True
+        if rc != 0:
+            logger.debug("decode for voice.output_device failed: ffmpeg exited %d", rc)
+            return False
         return _play_wav_via_sounddevice(wav_path)
     except (OSError, subprocess.SubprocessError) as e:
         logger.debug("decode for voice.output_device failed: %s", e)
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+            proc.wait()
         return False
     finally:
+        _set_active_playback(None)
         with suppress(OSError):
             os.unlink(wav_path)
 

@@ -237,6 +237,7 @@ def _load_sibling_file(name: str):
 
 
 _nostr_auth = _load_sibling("nostr_auth")
+_relay_quota = _load_sibling("relay_quota")
 
 # bech32 (BIP-173) npub <-> hex so mention detection and allow-lists accept either form.
 from gateway.authz_mixin import (
@@ -553,6 +554,8 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
         self._poll_task: Optional[asyncio.Task] = None
         self._ws_task: Optional[asyncio.Task] = None
         self._ws_ready: Optional[asyncio.Event] = None
+        self._ws_resend_tasks: set[asyncio.Task] = set()  # delayed rate-limited REQs; cancelled with their socket
+        self._ws_quota = _relay_quota.RelayQuota()  # bounded re-sends behind one shared relay cooldown
         self._membership_since = self._poll_count = 0
         # Channels the relay permanently rejected ("restricted"); persists across reconnects so we never re-subscribe.
         # channel_id -> { "chat_type", "last_ts", "seen": OrderedDict[event_id, None], "event_meta":
@@ -1057,16 +1060,43 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
     async def _subscribe_websocket(self, websocket) -> dict[str, Optional[str]]:
         """Subscribe to every watched conversation plus membership events (kind 44100 p-tagged to us) for DM discovery."""
         subscriptions: dict[str, Optional[str]] = {}
+        self._ws_quota.retries.clear()  # a new connection gets a fresh re-send budget
         for index, channel_id in enumerate(list(self._channel_state)):
             if channel_id in self._restricted_channels:
                 continue
             subscriptions[f"hermes-buzz-{index}"] = channel_id
             await self._send_channel_subscription(websocket, f"hermes-buzz-{index}", channel_id)
         if self._self_pubkey:
-            membership = {"kinds": [_WS_MEMBERSHIP_KIND], "#p": [self._self_pubkey], "since": max(self._membership_since - 1, 0)}
-            await self._send_req(websocket, _WS_MEMBERSHIP_SUB_ID, membership)
+            await self._send_membership_subscription(websocket)
             subscriptions[_WS_MEMBERSHIP_SUB_ID] = None
         return subscriptions
+
+    async def _send_membership_subscription(self, websocket) -> None:
+        membership = {"kinds": [_WS_MEMBERSHIP_KIND], "#p": [self._self_pubkey], "since": max(self._membership_since - 1, 0)}
+        await self._send_req(websocket, _WS_MEMBERSHIP_SUB_ID, membership)
+
+    def _resend_after_rate_limit(self, websocket, subscription_id: str, channel_id: Optional[str], message: list) -> None:
+        """Re-send one REQ the relay throttled; reconnecting would re-send every REQ into the same quota, forever."""
+        if not self._ws_quota.deny(subscription_id, message):
+            logger.warning("Buzz: relay still rate-limits subscription %s after %d re-sends; it stays closed until the next reconnect: %s",
+                           subscription_id, _relay_quota.MAX_RETRIES, message[2])
+            self._write_runtime_status_safe("connected_degraded", platform_state="retrying", error_code="buzz_rate_limited",
+                                            error_message=f"relay rate limit: subscription {subscription_id} stays closed until the next reconnect")
+            return
+        logger.info("Buzz: relay rate-limited subscription %s; re-sending it after the relay cooldown", subscription_id)
+
+        async def resend() -> None:
+            from websockets.exceptions import ConnectionClosed
+            await self._ws_quota.wait()
+            with contextlib.suppress(ConnectionClosed):  # the reconnect re-sends every subscription
+                if channel_id is None:
+                    await self._send_membership_subscription(websocket)
+                else:
+                    await self._send_channel_subscription(websocket, subscription_id, channel_id)
+
+        task = asyncio.create_task(resend())
+        self._ws_resend_tasks.add(task)
+        task.add_done_callback(self._ws_resend_tasks.discard)
 
     async def _rediscover_and_subscribe(self, websocket, subscriptions: dict[str, Optional[str]]) -> None:
         """Rediscover conversations and subscribe to any adopted since (fresh DMs dispatch from their start)."""
@@ -1135,6 +1165,7 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
                         for finished in done:
                             finished.result()
                     finally:
+                        tasks |= self._ws_resend_tasks
                         for task in tasks:
                             task.cancel()
                         await asyncio.gather(*tasks, return_exceptions=True)
@@ -1198,9 +1229,12 @@ class BuzzAdapter(BuzzCursorMixin, BasePlatformAdapter):
             if channel_id and state is not None:
                 await self._handle_events(channel_id, state, [event])
         elif message[0] == "CLOSED":
-            detail = message[-1] if len(message) > 2 else "subscription closed"
+            detail = str(message[2]) if len(message) > 2 else "subscription closed"  # NIP-01: [CLOSED, sub, reason, <params>]
             sub_id = str(message[1]) if len(message) > 1 else ""
             closed_channel = subscriptions.get(sub_id)
+            if detail.startswith("rate-limited:") and sub_id in subscriptions:
+                self._resend_after_rate_limit(websocket, sub_id, closed_channel, message)
+                return
             # A membership rejection is permanent — drop the channel instead of reconnect-looping.
             rejected = any(m in str(detail).lower() for m in ("restricted", "not a channel member", "auth-required"))
             if not (rejected and closed_channel):

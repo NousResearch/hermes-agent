@@ -8,14 +8,18 @@ lifecycle as wired into BuzzAdapter.
 
 import asyncio
 import json
+import logging
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from tests.gateway._plugin_adapter_loader import load_plugin_adapter
+from tests.waiting import async_wait_until
 
 _buzz_mod = load_plugin_adapter("buzz")
 BuzzAdapter = _buzz_mod.BuzzAdapter
+_relay_quota = _buzz_mod._relay_quota
 
 import importlib.util as _ilu
 from pathlib import Path as _Path
@@ -702,6 +706,187 @@ async def test_restricted_channel_not_readopted_by_discovery():
     assert CHANNEL not in adapter._channel_state, (
         "restricted channel must not be re-adopted by discovery"
     )
+
+
+# ── Rate-limited CLOSED: re-send that one REQ, keep the socket ────────────
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sub_id", "tag", "value"),
+    [("hermes-buzz-1", "#h", "0f0e0d0c-0b0a-4123-8123-cafecafecafe"), (_buzz_mod._WS_MEMBERSHIP_SUB_ID, "#p", SELF_PUBKEY)],
+)
+async def test_rate_limited_closed_resends_only_that_subscription(sub_id, tag, value):
+    """A relay that throttles the subscribe burst answers each suppressed REQ with a
+    rate-limited CLOSED. Reconnecting re-sends every REQ into the same quota, so an agent
+    in enough conversations reconnect-looped forever: the socket must stay up and only
+    the throttled REQ (channel or membership) go out again."""
+    other = "0f0e0d0c-0b0a-4123-8123-cafecafecafe"
+    adapter = _make_adapter()
+    adapter._channel_state = {
+        CHANNEL: {"chat_type": "group", "last_ts": 1_700_000_000, "seen": {}},
+        other: {"chat_type": "group", "last_ts": 1_700_000_000, "seen": {}},
+    }
+    subscriptions = {"hermes-buzz-0": CHANNEL, "hermes-buzz-1": other, _buzz_mod._WS_MEMBERSHIP_SUB_ID: None}
+
+    class _Ws:
+        def __init__(self):
+            self.sent = []
+
+        async def send(self, raw):
+            self.sent.append(json.loads(raw))
+
+    ws = _Ws()
+    closed = ["CLOSED", sub_id, "rate-limited: quota exceeded; retry in 1s"]  # the shortest Buzz hint the adapter keeps
+    await adapter._handle_ws_message(ws, subscriptions, closed)
+    await async_wait_until(lambda: ws.sent, what="the rate-limited REQ to be re-sent")
+
+    assert [frame[:2] for frame in ws.sent] == [["REQ", sub_id]]
+    assert ws.sent[0][2][tag] == [value]
+    assert set(subscriptions) == {"hermes-buzz-0", "hermes-buzz-1", _buzz_mod._WS_MEMBERSHIP_SUB_ID}
+    assert not adapter._restricted_channels
+    # Any other non-membership CLOSED still tears the socket down to reconnect.
+    with pytest.raises(ConnectionError):
+        await adapter._handle_ws_message(ws, subscriptions, ["CLOSED", sub_id, "error: shutting down"])
+
+
+class _SendRecorder:
+    def __init__(self):
+        self.sent = []
+
+    async def send(self, raw):
+        self.sent.append(json.loads(raw))
+
+
+def _one_channel_adapter():
+    adapter = _make_adapter()
+    adapter._channel_state = {CHANNEL: {"chat_type": "group", "last_ts": 1_700_000_000, "seen": {}}}
+    return adapter, {"hermes-buzz-0": CHANNEL}
+
+
+def test_rate_limited_backoff_reads_the_nip01_ms_param_then_the_buzz_hint():
+    """NIP-01's four-element CLOSED carries the back-off in milliseconds; Buzz puts
+    "retry in <N>s" in the reason. A missing or malformed hint is never "retry now"."""
+    backoff = _relay_quota.backoff_seconds
+    assert backoff(["CLOSED", "sub-1", "rate-limited: slow down there chief", "2500"]) == 2.5
+    assert backoff(["CLOSED", "sub-1", "rate-limited: quota exceeded; retry in 7s"]) == 7
+    assert backoff(["CLOSED", "sub-1", "rate-limited: quota exceeded; retry in 0s"]) == 1
+    assert backoff(["CLOSED", "sub-1", "rate-limited: slow down"]) == 5
+    for malformed in ("0", "-5", "0250", "soon", "", None):
+        assert backoff(["CLOSED", "sub-1", "rate-limited: slow down", malformed]) == 5
+
+
+def test_rate_limited_cooldown_is_shared_and_spreads_the_burst(monkeypatch):
+    """Every pending re-send waits out one shared cooldown, which a later, longer denial
+    extends (the Buzz client's shared admission pause), and one burst's re-sends do not
+    come back as one burst."""
+    clock = [100.0]
+
+    async def fake_sleep(seconds):
+        clock[0] += seconds
+
+    monkeypatch.setattr(_relay_quota, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(_relay_quota, "asyncio", SimpleNamespace(sleep=fake_sleep))
+    quota = _relay_quota.RelayQuota()
+    assert quota.deny("sub-1", ["CLOSED", "sub-1", "rate-limited: slow down", "1000"])
+    assert quota.deny("sub-2", ["CLOSED", "sub-2", "rate-limited: slow down", "4000"])
+    assert quota.until == 104.0, "sub-1's re-send must also wait for sub-2's longer cooldown"
+    waited = []
+    for _ in range(20):
+        clock[0] = 100.0
+        asyncio.run(quota.wait())
+        waited.append(clock[0] - 100.0)
+    assert all(4 <= wait <= 8 for wait in waited)
+    assert len(set(waited)) > 1
+
+
+@pytest.mark.asyncio
+async def test_nip01_closed_with_millisecond_param_is_resent_after_it():
+    """["CLOSED", sub, "rate-limited: ...", "<ms>"] is NIP-01's standard form. Reading the
+    last element as the reason raised ConnectionError("<ms>") and reconnected."""
+    adapter, subscriptions = _one_channel_adapter()
+    ws = _SendRecorder()
+    started = time.monotonic()
+    await adapter._handle_ws_message(ws, subscriptions, ["CLOSED", "hermes-buzz-0", "rate-limited: slow down there chief", "250"])
+    assert ws.sent == []
+    await async_wait_until(lambda: ws.sent, what="the rate-limited REQ to be re-sent")
+    assert time.monotonic() - started >= 0.25
+    assert [frame[:2] for frame in ws.sent] == [["REQ", "hermes-buzz-0"]]
+
+
+@pytest.mark.asyncio
+async def test_closed_reason_is_matched_by_its_nip01_prefix_not_its_words():
+    """A terminal rejection whose human text mentions "rate-limited" is not a rate limit:
+    it reconnects like any other CLOSED instead of being re-sent forever."""
+    adapter, subscriptions = _one_channel_adapter()
+    frame = ["CLOSED", "hermes-buzz-0", "invalid: malformed filter; the words rate-limited appear only in this explanation"]
+    with pytest.raises(ConnectionError, match="^invalid:"):
+        await adapter._handle_ws_message(_SendRecorder(), subscriptions, frame)
+    assert not adapter._ws_resend_tasks
+    assert not adapter._ws_quota.retries
+
+
+@pytest.mark.asyncio
+async def test_persistent_quota_denial_stops_after_max_retries_and_reports_degraded(monkeypatch, caplog):
+    """A relay with zero capacity refuses every re-send. The adapter re-sends at most
+    MAX_RETRIES times, then leaves that subscription closed, warns, and reports Buzz
+    degraded: no endless loop inside a healthy-looking socket, and no reconnect."""
+    adapter, subscriptions = _one_channel_adapter()
+    states = []
+    monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda context, **kw: states.append((kw["platform_state"], kw["error_code"])))
+    ws = _SendRecorder()
+    denied = ["CLOSED", "hermes-buzz-0", "rate-limited: quota exceeded", "1"]
+
+    with caplog.at_level(logging.WARNING):
+        await adapter._handle_ws_message(ws, subscriptions, denied)
+        for attempt in range(1, 10):
+            await async_wait_until(lambda: not adapter._ws_resend_tasks, what="the pending re-send to finish")
+            if len(ws.sent) < attempt:
+                break
+            await adapter._handle_ws_message(ws, subscriptions, denied)  # zero capacity: refused again
+
+    assert len(ws.sent) == _relay_quota.MAX_RETRIES == 3
+    assert states == [("retrying", "buzz_rate_limited")]
+    assert "stays closed until the next reconnect" in caplog.text
+    assert subscriptions == {"hermes-buzz-0": CHANNEL}
+    # A new connection gets a fresh budget.
+    await adapter._subscribe_websocket(_SendRecorder())
+    assert adapter._ws_quota.retries == {}
+
+
+@pytest.mark.asyncio
+async def test_pending_resend_is_cancelled_when_its_socket_closes(monkeypatch):
+    """A re-send scheduled on a socket must not outlive it: the reconnect re-sends every
+    subscription anyway, and a stale task would write to a dead socket."""
+    adapter, _ = _one_channel_adapter()
+    monkeypatch.setattr(adapter, "_write_runtime_status_safe", lambda context, **kw: None)
+    frames = [json.dumps(["CLOSED", "hermes-buzz-0", "rate-limited: quota exceeded; retry in 30s"])]
+    pending = set()
+
+    async def throttle_then_close():
+        if frames:
+            return frames.pop()
+        pending.update(adapter._ws_resend_tasks)
+        raise StopAsyncIteration
+
+    sockets = []
+
+    def fake_connect(*args, **kwargs):
+        if sockets:
+            raise asyncio.CancelledError()
+        sockets.append(_ScriptedWebSocket(throttle_then_close))
+        return sockets[0]
+
+    import websockets as _ws_mod
+
+    monkeypatch.setattr(_ws_mod, "connect", fake_connect)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(asyncio.create_task(adapter._websocket_loop()), 10.0)
+
+    assert pending, "the rate-limited CLOSED never scheduled a re-send"
+    assert all(task.cancelled() for task in pending)
+    assert not adapter._ws_resend_tasks
+    assert [frame[1] for frame in sockets[0].sent if frame[0] == "REQ"] == ["hermes-buzz-0", _buzz_mod._WS_MEMBERSHIP_SUB_ID]
 
 
 # ── WS periodic discovery (#93557 / #75107) ────────────────────────────────

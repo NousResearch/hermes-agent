@@ -9,6 +9,7 @@ import { clearNotifications } from '@/store/notifications'
 import { setMessages } from '@/store/session'
 
 import { actRender, Harness, type HarnessHandle, RUNTIME_SESSION_ID } from './index-test-utils'
+import { runRewindSubmit } from './rewind'
 import { clearSingleFlightSessionResumeState } from './single-flight-resume'
 
 vi.mock('@/hermes', () => ({
@@ -72,5 +73,45 @@ describe('agent-only context from a composer middleware', () => {
       .map(chatMessageText)
 
     expect(userTexts).toEqual(['@research check the sources'])
+  })
+
+  it('rides on the expanded skill body of a /skill send', async () => {
+    const skillBody = 'Load the work skill, then: ask @research to check the sources'
+
+    const requestGateway = vi.fn(
+      async (method: string, _params?: Record<string, unknown>) =>
+        (method === 'slash.exec' ? { type: 'skill', name: 'work', message: skillBody, display: '/work' } : {}) as never
+    )
+
+    let handle: HarnessHandle | null = null
+    await actRender(
+      <Harness onReady={h => (handle = h)} refreshSessions={async () => undefined} requestGateway={requestGateway} />
+    )
+
+    const { result } = renderHook(() => useMiddlewareSubmit(handle!.submitText))
+    await result.current.onSubmit('/work ask @research to check the sources')
+
+    const submit = requestGateway.mock.calls.find(([method]) => method === 'prompt.submit')
+
+    expect(submit?.[1]).toMatchObject({ text: skillBody, api_text: skillBody + NOTE })
+  })
+
+  it('is resolved again when a sent message is resent (regenerate, restore, edit)', async () => {
+    const requestGateway = vi.fn(async () => ({}) as never)
+
+    await runRewindSubmit(
+      requestGateway,
+      RUNTIME_SESSION_ID,
+      '@research check the sources',
+      undefined,
+      undefined,
+      false
+    )
+
+    expect(requestGateway).toHaveBeenCalledWith(
+      'prompt.submit',
+      expect.objectContaining({ text: '@research check the sources', api_text: '@research check the sources' + NOTE }),
+      1_800_000
+    )
   })
 })

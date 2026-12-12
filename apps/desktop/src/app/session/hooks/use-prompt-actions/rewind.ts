@@ -12,6 +12,7 @@
 import type { AppendMessage, ThreadMessage } from '@assistant-ui/react'
 import { JsonRpcGatewayError, randomUuid } from '@hermes/shared'
 
+import { agentOnlyNoteFor } from '@/app/chat/composer/contrib'
 import type { ClientSessionState, ImageAttachResponse } from '@/app/types'
 import { unquoteReferenceValue } from '@/components/assistant-ui/reference-kinds'
 import { PROMPT_SUBMIT_REQUEST_TIMEOUT_MS } from '@/hermes'
@@ -32,6 +33,7 @@ import type { ConfirmRequest } from '@/store/confirm'
 import { captureSubmissionDestination } from './submission-destination'
 import { uploadServerOwnedImage } from './upload-server-image'
 import {
+  agentOnlyTextParam,
   appendText,
   isAdmittedFailedTurn,
   isFailedUserTurn,
@@ -540,6 +542,10 @@ export async function runRewindSubmit(
   // never ran). The retry drops it — and the canonical image fields with it.
   let submissionIdUnsupported = false
 
+  // The resent text is what the chat shows; agent-only context (Bot Mode's @-mention note) is
+  // resolved again, as the composer did on the first send.
+  const agentNote = await agentOnlyNoteFor(text)
+
   const submitTo = async (targetId: string) => {
     for (;;) {
       // Staging precedes admission, so a stale runtime id fails here first and
@@ -551,6 +557,7 @@ export async function runRewindSubmit(
         session_id: targetId,
         ...(submissionId && !submissionIdUnsupported ? { submission_id: submissionId } : {}),
         text: retryWireText(text, textRefs, hasImages),
+        ...agentOnlyTextParam(retryWireText(text, textRefs, hasImages), { agentNote }),
         ...(imageAttachments.length && !legacyWire ? { attachments: imageAttachments } : {}),
         ...truncateSubmitParams(
           resolvedOrdinal,

@@ -498,6 +498,14 @@ button.portal-section-title:hover {
   white-space: nowrap;
 }
 
+/* A section's leading platform glyph (messaging sections): the caption's 16px slot and the avatar
+   chip's small radius. The chip's own type token sizes a monogram. */
+.portal-sidebar .portal-section-icon {
+  width: var(--portal-sidebar-label-glyph);
+  height: var(--portal-sidebar-label-glyph);
+  border-radius: var(--portal-radius-chip);
+}
+
 /* 147:6260: a brand-tinted pill, bold brand ink, at the caption's end. */
 .portal-section-count {
   margin-inline-start: auto;

@@ -34,6 +34,7 @@ import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
   $sessionsLimit,
+  $sidebarMessagingOpenIds,
   $sidebarOpen,
   $sidebarPinsOpen,
   $sidebarRecentsOpen,
@@ -194,6 +195,8 @@ describe('Portal sidebar', () => {
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
+    $sidebarStatusFilter.set([])
+    $sidebarMessagingOpenIds.set([])
     $archivedSessions.set([])
     $portalPinnedSectionOpen.set(true)
     navigate.mockClear()
@@ -348,7 +351,7 @@ describe('Portal sidebar', () => {
       act(() => setSidebarOpen(initiallyOpen))
       const sidebar = mount()
       act(() => requestSessionSearchFocus())
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+      await waitFor(() => expect(window.document.activeElement).toBe(screen.getByRole('textbox')))
       expect($sidebarOpen.get()).toBe(true)
       sidebar.unmount()
     }
@@ -362,12 +365,12 @@ describe('Portal sidebar', () => {
 
     fireEvent.click(toggle)
     const field = screen.getByRole('textbox', { name: 'Search sessions' })
-    await waitFor(() => expect(document.activeElement).toBe(field))
+    await waitFor(() => expect(window.document.activeElement).toBe(field))
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
 
     fireEvent.keyDown(field, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Search sessions' })).toBeNull()
-    expect(document.activeElement).toBe(toggle)
+    expect(window.document.activeElement).toBe(toggle)
 
     // Putting the search away ends it: it comes back empty.
     searchFor('missing')
@@ -651,39 +654,33 @@ describe('Portal sidebar', () => {
     expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
   })
 
-  it('keeps an unloaded messaging page reachable from the agents that may own it', async () => {
-    $sessions.set([
-      ...$sessions.get(),
-      makeSessionInfo({ id: 'research-note', title: 'Research note', profile: 'research' })
-    ])
+  it('pages an unloaded messaging platform from its own section, never from an agent card', async () => {
     const telegram = makeSessionInfo({ id: 'tg', source: 'telegram', connection_id: 'local', profile: 'default' })
     $messagingSessions.set([telegram])
     $messagingTruncated.set(true)
-    vi.spyOn(apiClient, 'hermesApi').mockResolvedValue({
-      sessions: [telegram],
-      total: 2,
-      profile_totals: { default: 1, research: 1 }
-    })
-    const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
-    mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
-    const hermes = () => screen.getByRole('group', { name: /^Hermes ·/ })
-    const research = () => screen.getByRole('group', { name: /^Research ·/ })
+    const loadMessaging = vi.fn()
+    mount({ onLoadMoreMessaging: loadMessaging })
 
-    // Which profile the unloaded Telegram chats belong to is not known yet: folding the agent whose
-    // chat was loaded hands the pager to the agents still open.
-    expect(await within(hermes()).findByRole('button', { name: 'Load more' })).toBeTruthy()
-    fireEvent.click(screen.getByRole('button', { name: 'Collapse: Hermes' }))
-    expect(await within(research()).findByRole('button', { name: 'Load more' })).toBeTruthy()
+    // No agent card claims the platform's unloaded page: the platform section owns it.
+    expect(
+      within(screen.getByRole('group', { name: /^Hermes ·/ })).queryByRole('button', { name: 'Load more' })
+    ).toBeNull()
 
-    // A page reports each profile's share: the other Telegram chat is Research's, so its pager stays
-    // with Research even after Hermes opens again.
-    fireEvent.click(within(research()).getByRole('button', { name: 'Load more' }))
-    await waitFor(() => expect($messagingPlatformTotals.get()).toMatchObject({ 'research:telegram': 1 }))
-    fireEvent.click(screen.getByRole('button', { name: 'Expand: Hermes' }))
-    await waitFor(() =>
-      expect(within(research()).getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false)
-    )
-    expect(within(hermes()).queryByRole('button', { name: 'Load more' })).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
+  })
+
+  it('filters platform rows by the status filter and stands the platform down when it empties', () => {
+    $messagingSessions.set([
+      makeSessionInfo({ connection_id: 'local', id: 't1', profile: 'default', source: 'telegram', title: 'Telegram idle' })
+    ])
+    $sidebarStatusFilter.set(['unread'])
+    mount()
+
+    expect(screen.queryByText('Telegram idle')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Telegram' })).toBeNull()
+    expect(screen.getAllByText(/match these filters/).length).toBeGreaterThan(0)
   })
 
   it('offers Show less after a page only when folding would hide a chat', async () => {
@@ -984,6 +981,7 @@ describe('Portal sidebar', () => {
       $messagingPlatformTotals.set(totals)
       const loadMessaging = vi.fn()
       mount({ onLoadMoreMessaging: loadMessaging })
+      fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
       fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
       await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
     }
@@ -997,6 +995,7 @@ describe('Portal sidebar', () => {
     const actions = renderHook(() => useSessionListActions({ profileScope: ALL_PROFILES }))
     mount({ onLoadMoreMessaging: actions.result.current.loadMoreMessagingForPlatform })
 
+    fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await waitFor(() => expect($messagingPlatformTotals.get()).toEqual({ 'all:telegram': 160 }))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Load more' }).hasAttribute('disabled')).toBe(false))

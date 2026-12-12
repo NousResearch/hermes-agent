@@ -5,7 +5,7 @@ import { mutateSessionHttp } from '@/api/sessions'
 import { type SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { sessionMatchesSearch } from '@/lib/session-search'
-import { allMessagingSessionSourceIds, normalizeSessionSource } from '@/lib/session-source'
+import { isMessagingSource, normalizeSessionSource } from '@/lib/session-source'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $hiddenSidebarAgents, $sidebarAgentExpanded } from '@/store/agent-sidebar-preferences'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -27,7 +27,7 @@ import {
   sidebarPortalNoProjectPreviewRows,
   withPortalCarriedMembership
 } from '@/store/portal-projects-carried'
-import { $sessionListProfileScope, messagingTotalsKey, sidebarProfileForScope } from '@/store/profile'
+import { $sessionListProfileScope, sidebarProfileForScope } from '@/store/profile'
 import {
   $cronSessions,
   $messagingPlatformTotals,
@@ -49,14 +49,15 @@ import { $sessionWindows } from '@/store/session-windows'
 import { $archivedSessions, $archivedSessionsLoading, loadArchivedSessions } from '@/store/sidebar-archive'
 import { $sidebarEffectiveHideMessaging, $sidebarMessagingEligible } from '@/store/sidebar-messaging'
 
-import { fullWindowConnections, messagingPageOwners } from './portal/agent-paging'
+import { buildMessagingSections, type MessagingSection } from './messaging-sections'
+import { fullWindowConnections } from './portal/agent-paging'
 import { isDelegatedSubagent } from './portal/portal-branch-groups'
 import { filterPortalSessions, hasPortalSessionFilter } from './portal/portal-session-filter'
 import { openProvisionalChat, useProvisionalChats } from './provisional-chats'
 import { sessionOwnerKey, sessionRowKey, useAmbientOwnerConnectionId } from './simplified-session-identity'
 import { ambiguousSessionIds, onePinnedRowPerChat, simplifiedPins } from './simplified-session-model'
 import { useIaSearchMetrics } from './use-ia-search-metrics'
-import { agentKey, sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
+import { sessionAgentKey, type SimplifiedAgent, useSimplifiedAgents, useSimplifiedOwner } from './use-simplified-agents'
 import { useSimplifiedPinWrites } from './use-simplified-pin-writes'
 import { useSimplifiedSessionSearch } from './use-simplified-session-search'
 
@@ -116,21 +117,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
       void loadArchivedSessions()
     }
   }, [showArchived])
-  const pageableMessaging = useMemo(
-    () =>
-      allMessagingSessionSourceIds().filter(platform => {
-        const loaded = messaging.filter(
-          row =>
-            normalizeSessionSource(row.source) === platform &&
-            (messagingProfile === 'all' || (row.profile || 'default') === messagingProfile)
-        ).length
-
-        const total = messagingTotals[messagingTotalsKey(messagingProfile, platform)]
-
-        return loaded > 0 && (total === undefined ? messagingTruncated : loaded < total)
-      }),
-    [messaging, messagingProfile, messagingTotals, messagingTruncated]
-  )
 
   const [query, setQuery] = useState('')
   const expanded = useStore($sidebarAgentExpanded)
@@ -277,7 +263,8 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
         !isDelegatedSubagent(row) &&
         (showArchived
           ? Boolean(row.archived)
-          : isSearching || (!row.archived && normalizeSessionSource(row.source) !== 'cron')) &&
+          : isSearching ||
+            (!row.archived && normalizeSessionSource(row.source) !== 'cron' && !isMessagingSource(row.source))) &&
         !removed.has(row.id) &&
         !removed.has(sessionRowKey(row))
     )
@@ -313,19 +300,18 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // Search keystrokes re-render this hook; the pin bucket, its key set and owner collisions only move
   // when the sessions, pins or filters they read from do.
+  const pinnedAll = useMemo(
+    () => (showArchived ? [] : simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner)),
+    [all, ambientOwner, pinIds, pinWrites.value, showArchived, unconfirmed]
+  )
   const pinnedBase = useMemo(
-    () =>
-      showArchived
-        ? []
-        : filterPortalSessions(
-            simplifiedPins(all, pinIds, unconfirmed, pinWrites.value, ambientOwner),
-            statusFilter,
-            dotStates,
-            hideMessaging
-          ),
-    [all, ambientOwner, dotStates, hideMessaging, pinIds, pinWrites.value, showArchived, statusFilter, unconfirmed]
+    () => filterPortalSessions(pinnedAll, statusFilter, dotStates, hideMessaging),
+    [dotStates, hideMessaging, pinnedAll, statusFilter]
   )
   const pinnedIds = useMemo(() => new Set(pinnedBase.map(row => sessionRowKey(row))), [pinnedBase])
+  // The platform sections discount every pinned chat the Pinned bucket owns, even one the active
+  // status filter hides: a filtered-out pin must not leak back into its platform section.
+  const pinnedAllIds = useMemo(() => new Set(pinnedAll.map(row => sessionRowKey(row))), [pinnedAll])
   // Only a pinned main chat is held to one route, so the selection is read through the pins: opening
   // an unpinned chat leaves the pinned rows (and everything built on them) alone.
   const selectedPinnedId = useStoreSelector($selectedStoredSessionId, id =>
@@ -381,10 +367,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     setLoadingMore(true)
 
     try {
-      await Promise.all([
-        props.onLoadMoreSessions(),
-        ...(props.onLoadMoreMessaging ? pageableMessaging.map(platform => props.onLoadMoreMessaging!(platform)) : [])
-      ])
+      await props.onLoadMoreSessions()
     } catch (error) {
       notifyError(error, t.errors.genericFailure)
     } finally {
@@ -406,20 +389,6 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     props.onResumeSession(id, row)
   }
 
-  // Older chats are paged in from inside the agent that owns them (HADESK-268), so each agent answers
-  // for its own profile's page flag. The flags are keyed by profile alone and come from the machine
-  // the list was read from (portal-agent-groups' chat counts read them the same way).
-  const messagingPages = useMemo(
-    () =>
-      messagingPageOwners({
-        messaging,
-        platforms: props.onLoadMoreMessaging ? pageableMessaging : [],
-        scope: messagingProfile,
-        totals: messagingTotals
-      }),
-    [messaging, messagingProfile, messagingTotals, pageableMessaging, props.onLoadMoreMessaging]
-  )
-
   const fullConnections = useMemo(
     () => fullWindowConnections(sessions, sessionWindows, sessionsLimit, agents.owner),
     [agents.owner, sessionWindows, sessions, sessionsLimit]
@@ -427,35 +396,19 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   const agentHasMore = useCallback(
     (agent: SimplifiedAgent) => {
-      const profile = agent.targetProfile || agent.profile
-      const open = (other: SimplifiedAgent) =>
-        !hiddenAgents.includes(agentKey(other)) && (expanded[agentKey(other)] ?? true)
-
-      // Until a page says whose they are, unloaded messaging chats stay reachable: from the agents
-      // they were loaded from, or from every open agent once all of those are folded.
-      const unowned =
-        messagingPages.maybe.has(profile) ||
-        (messagingPages.unknown &&
-          !agents.agents.some(
-            other =>
-              other.connectionId === agents.owner &&
-              messagingPages.maybe.has(other.targetProfile || other.profile) &&
-              open(other)
-          ))
-
       if (showArchived) {
         return false
       }
 
-      // Another machine's agent pages by its connection's window: the per-profile flags and messaging
-      // totals describe only the window's own connection.
+      // Another machine's agent pages by its connection's window: the per-profile flags describe only
+      // the window's own connection.
       if (agent.connectionId !== agents.owner) {
         return fullConnections.has(agent.connectionId ?? '')
       }
 
-      return Boolean(truncated[profile]) || (!hideMessaging && (messagingPages.owners.has(profile) || unowned))
+      return Boolean(truncated[agent.targetProfile || agent.profile])
     },
-    [agents, expanded, fullConnections, hiddenAgents, hideMessaging, messagingPages, showArchived, truncated]
+    [agents.owner, fullConnections, showArchived, truncated]
   )
 
   // Which gateway each connection reaches, by its install id: the roster's live answer, else the one
@@ -508,6 +461,52 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     [gateway, hiddenAgents, isSearching, matches, owner, pinnedBase, query, search.reportedActivity]
   )
 
+  // Messaging platforms keep their own sections beside the agent cards (classic's
+  // `messagingGroups`): a pinned messaging chat still belongs to Pinned, search still answers from
+  // every loaded row, and the hide filter empties them. The status filter narrows the platform rows
+  // like the agent lists; while it is on, the sections state only what matched — the backend's
+  // per-platform total counts chats the filter hid, so it cannot drive counts or Load more.
+  const messagingFiltered = statusFilter.length > 0
+  const messagingSections = useMemo<MessagingSection[]>(
+    () =>
+      hideMessaging
+        ? []
+        : buildMessagingSections({
+            sessions: filterPortalSessions(
+              messaging.filter(
+                row =>
+                  !row.hidden &&
+                  !row.archived &&
+                  !isDelegatedSubagent(row) &&
+                  !hiddenAgents.includes(sessionAgentKey(row, owner)) &&
+                  !removed.has(row.id) &&
+                  !removed.has(sessionRowKey(row))
+              ),
+              statusFilter,
+              dotStates,
+              hideMessaging
+            ),
+            totals: messagingFiltered ? {} : messagingTotals,
+            scope: messagingProfile,
+            truncated: !messagingFiltered && messagingTruncated,
+            isPinned: row => pinnedAllIds.has(sessionRowKey(row))
+          }),
+    [
+      dotStates,
+      hiddenAgents,
+      hideMessaging,
+      messaging,
+      messagingFiltered,
+      messagingProfile,
+      messagingTotals,
+      messagingTruncated,
+      owner,
+      pinnedAllIds,
+      removed,
+      statusFilter
+    ]
+  )
+
   return {
     t,
     all,
@@ -530,6 +529,7 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
     showArchived,
     hideMessaging,
     messagingEligible,
+    messagingSections,
     dotStates,
     filtering,
     statusOrArchivedFiltering,

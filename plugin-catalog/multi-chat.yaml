@@ -1,0 +1,27 @@
+name: multi-chat
+title: Multi Chat
+repo: https://github.com/BColsey/hermes-multi-chat
+sha: 3696cac31a7ac38b49ec292bb96b2e0386c76401
+subdir: catalog
+description: "Experimental 1–16 real-TUI panes for the Web Dashboard; default profile only. Reads terminal retention through Hermes's own GET /api/pty/status and fails closed where that route is missing."
+maintainer: BColsey
+tier: community
+category: desktop
+requires_hermes: ">=0.22.6"
+version: "0.2.3"
+docs_url: https://github.com/BColsey/hermes-multi-chat/tree/3696cac31a7ac38b49ec292bb96b2e0386c76401/catalog#readme
+readme: true
+platforms: [linux]
+screenshots:
+  - https://raw.githubusercontent.com/BColsey/hermes-multi-chat/3696cac31a7ac38b49ec292bb96b2e0386c76401/docs/media/five-panes.png
+  - https://raw.githubusercontent.com/BColsey/hermes-multi-chat/3696cac31a7ac38b49ec292bb96b2e0386c76401/docs/media/two-panes.png
+known_issues:
+  - "Needs a Hermes build that serves the read-only GET /api/pty/status route. On a build without it every pane fails closed with a message and never attaches or spawns a terminal; compatibility is detected at runtime, not pinned by version. Only the default-profile dashboard is supported."
+  - "Retention inspection and WebSocket upgrade are not atomic: a child exit in that window can create an idle replacement. No prompt/input is replayed."
+  - "Hidden connected panes continue working and count against the existing shared 16-PTY cap. Closing, disabling or uninstalling this view is not cancellation."
+  - "Model inference/tools/approvals, sixteen active model sessions, sustained load, Firefox/Safari and real mobile IME/clipboard behavior remain unverified."
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

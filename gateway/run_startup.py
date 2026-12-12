@@ -140,6 +140,11 @@ class GatewayStartupMixin:
             queue = self._startup_restore_queue = []
         queue.append(event)
         with suppress(Exception):
+            # No turn has run yet: a platform that owes a reply for this input (A2A's per-task
+            # future, whose outcome rides on ``on_processing_complete``) must leave the work in
+            # flight rather than settle it on the deferral. Cleared by meaning on replay, which
+            # marks ``_hermes_startup_restore_replay``.
+            event._hermes_startup_restore_queued = True
             source = event.source
             logger.info(
                 "Queued inbound message during gateway startup restore: platform=%s chat=%s",

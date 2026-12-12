@@ -77,6 +77,26 @@ def _platform_defaults(platform_key: str) -> dict[str, Any]:
 OVERRIDEABLE_KEYS = frozenset(_GLOBAL_DEFAULTS.keys())
 
 
+def _platform_entry(platform_key: str):
+    """The registered ``PlatformEntry`` for *platform_key*, or None (core table, unknown, no plugins)."""
+    try:
+        from gateway.platform_registry import platform_registry
+        return platform_registry.get(platform_key)
+    except Exception:
+        return None
+
+
+def platform_projects_reasoning(platform_key: str) -> bool:
+    """False when the platform declared ``projects_reasoning=False`` — its surface reads the sent
+    text AS the answer (an A2A task result), so a reasoning preview or runtime footer spliced into
+    it becomes part of what the consumer parses.
+
+    Deliberately NOT a display setting: ``display.show_reasoning: true`` outranks every tier default,
+    which is how the live A2A peer received ``💭 **Reasoning:** ...`` in front of the answer.
+    """
+    return getattr(_platform_entry(platform_key), "projects_reasoning", True) is not False
+
+
 def resolve_display_setting(user_config: dict, platform_key: str, setting: str, fallback: Any = None) -> Any:
     """Resolve a display setting with per-platform override support (see module docstring for order).
 

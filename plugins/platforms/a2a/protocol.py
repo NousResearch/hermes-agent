@@ -327,6 +327,10 @@ class Metrics:
         # Session gauges, published by the adapter's reaper (see sessions.SessionManager).
         self.sessions_active = {"ephemeral": 0, "continual": 0}
         self.sessions_idle = 0
+        # Background-pool gauges/counter, published by the adapter (bounded forward workers).
+        self.forwards_active = 0
+        self.forwards_queued = 0
+        self.forwards_rejected = 0
 
     def record_latency(self, seconds: float) -> None:
         self._latencies.append(seconds)
@@ -339,7 +343,10 @@ class Metrics:
                 "avg_latency_ms": round(self.avg_latency() * 1000, 1),
                 "a2a_sessions_active_ephemeral": self.sessions_active.get("ephemeral", 0),
                 "a2a_sessions_active_continual": self.sessions_active.get("continual", 0),
-                "a2a_sessions_idle": self.sessions_idle}
+                "a2a_sessions_idle": self.sessions_idle,
+                "a2a_forwards_active": self.forwards_active,
+                "a2a_forwards_queued": self.forwards_queued,
+                "a2a_forwards_rejected": self.forwards_rejected}
 
 
 metrics = Metrics()

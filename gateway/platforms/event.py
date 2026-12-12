@@ -140,6 +140,11 @@ class MessageEvent:
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)
+    # Startup auto-resume holds inbound for replay instead of running it (gateway.run_startup):
+    # "queued" is set when it parks the event, "replay" when the drain re-dispatches it. A platform
+    # whose reply rides on ``on_processing_complete`` reads the pair to tell a deferral from a turn.
+    _hermes_startup_restore_queued: bool = field(default=False, init=False, repr=False, compare=False)
+    _hermes_startup_restore_replay: bool = field(default=False, init=False, repr=False, compare=False)
     # Set when ``admit_internal_event`` hands its producer a receipt before any drain began. The
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).

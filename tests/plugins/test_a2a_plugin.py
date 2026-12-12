@@ -17,6 +17,7 @@ import re
 import os
 import socket
 import threading
+import time
 import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -24,6 +25,9 @@ from types import SimpleNamespace
 
 import pytest
 
+import gateway.run  # imported at collection: the first import activates the dependency
+# generation, which the per-test home-IO guard refuses (it resolves this checkout's manifest one dir
+# up). The reasoning-projection tests below need it on sys.modules before a guarded test imports it.
 from plugins.platforms.a2a import protocol, security, sessions, tools
 
 
@@ -118,6 +122,75 @@ class TestBindSafety:
         monkeypatch.setenv("A2A_HOST", "0.0.0.0")
         assert security.localhost_only() is False
         assert security.A2ASecurityContext.capture().resolve_bind_host() == "0.0.0.0"
+
+    def test_a_sibling_profile_never_binds_a_port_this_process_serves(self, tmp_path, monkeypatch, caplog):
+        """Live P0 (tierprobe): a secondary profile's copied ``A2A_PORT`` made it bind the default
+        profile's listener every 5 minutes — ``[Errno 98] Address already in use`` then
+        ``a2a failed to connect (profile: tierprobe)``, forever. The port a profile may own is
+        decided at bind time by what this process already serves: one INFO line, and a
+        NON-retryable fatal error so the secondary reconnect loop stops instead of repeating."""
+        import logging
+
+        from gateway.config import PlatformConfig
+        from plugins.platforms.a2a import adapter as adapter_mod
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.delenv("A2A_PORT", raising=False)
+        port = _free_port()
+        owner = adapter_mod.A2AAdapter(PlatformConfig(enabled=True))
+        owner.port, owner._active_profile = port, "default"
+        sibling = adapter_mod.A2AAdapter(PlatformConfig(enabled=True))
+        sibling.port, sibling._active_profile = port, "tierprobe"
+        assert asyncio.run(owner.connect()) is True
+        try:
+            with caplog.at_level(logging.INFO):
+                assert asyncio.run(sibling.connect()) is False
+            text = caplog.text
+            assert text.count("already served by profile 'default'") == 1
+            assert "could not bind" not in text  # not reported as a generic bind failure
+            assert sibling.has_fatal_error is True
+            assert sibling.fatal_error_code == "port_served_in_process"
+            assert sibling.fatal_error_retryable is False  # a permanent condition: never retried
+            assert sibling._httpd is None and adapter_mod._listener_owner(owner.host, port) == "default"
+        finally:
+            asyncio.run(sibling.disconnect())
+            asyncio.run(owner.disconnect())
+        # The claim is released with the listener, so a reconnect of the owner (or a rebuild after a
+        # real disconnect) binds again.
+        assert adapter_mod._listener_owner("127.0.0.1", port) is None
+        assert asyncio.run(owner.connect()) is True
+        asyncio.run(owner.disconnect())
+
+    def test_a_refused_sibling_disconnect_never_releases_the_winners_claim(self, tmp_path, monkeypatch):
+        """The claim belongs to whoever bound the socket: a profile that was REFUSED (or whose bind
+        failed) must not release it by disconnecting — that would let a third profile bind the same
+        port and turn the one-INFO-line refusal back into a reconnect loop."""
+        from gateway.config import PlatformConfig
+        from plugins.platforms.a2a import adapter as adapter_mod
+
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.delenv("A2A_PORT", raising=False)
+        port = _free_port()
+        owner = adapter_mod.A2AAdapter(PlatformConfig(enabled=True))
+        owner.port, owner._active_profile = port, "default"
+        sibling = adapter_mod.A2AAdapter(PlatformConfig(enabled=True))
+        sibling.port, sibling._active_profile = port, "tierprobe"
+        assert asyncio.run(owner.connect()) is True
+        try:
+            assert asyncio.run(sibling.connect()) is False
+            asyncio.run(sibling.disconnect())
+            assert adapter_mod._listener_owner("127.0.0.1", port) == "default"
+            # Still refused for a third profile: the claim survived the refused sibling's teardown.
+            third = adapter_mod.A2AAdapter(PlatformConfig(enabled=True))
+            third.port, third._active_profile = port, "another"
+            try:
+                assert asyncio.run(third.connect()) is False
+                assert third.fatal_error_retryable is False
+            finally:
+                asyncio.run(third.disconnect())
+        finally:
+            asyncio.run(owner.disconnect())
+        assert adapter_mod._listener_owner("127.0.0.1", port) is None
 
     def test_loopback_host_allowed_without_token(self, monkeypatch):
         monkeypatch.delenv("A2A_BEARER_TOKEN", raising=False)
@@ -636,6 +709,174 @@ def _bare_adapter():
     from plugins.platforms.a2a.adapter import A2AAdapter
     from gateway.config import PlatformConfig
     return A2AAdapter(PlatformConfig(enabled=True))
+
+
+def wait_until(predicate, timeout: float = 5.0) -> bool:
+    """Poll a predicate (background pool counters settle asynchronously)."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if predicate():
+            return True
+        time.sleep(0.01)
+    return predicate()
+
+
+class TestBoundedBackgroundPool:
+    """Background work (non-blocking runs + profile forwards) ran on ONE THREAD PER TASK, so a slow
+    destination could open hundreds of threads in the gateway process. It now runs on a bounded
+    ThreadPoolExecutor sized by A2A_FORWARD_WORKERS, refuses overflow instead of growing, reports the
+    pool on /metrics, and is shut down in disconnect()."""
+
+    @staticmethod
+    def _adapter(workers: int = 2):
+        from plugins.platforms.a2a import adapter as adapter_mod
+
+        adapter = _bare_adapter()
+        adapter._forward_workers = workers
+        adapter._forward_capacity = workers * 2  # workers running + one queued per worker
+        return adapter_mod, adapter
+
+    def test_pool_is_bounded_and_overflow_is_refused_and_counted(self):
+        adapter_mod, adapter = self._adapter(workers=2)
+        gate, started = threading.Event(), []
+
+        def blocking_run():
+            started.append(threading.current_thread().name)
+            gate.wait(10)
+
+        try:
+            admitted = [adapter._submit_background(blocking_run, "a2a-forward")
+                        for _ in range(adapter._forward_capacity)]
+            assert admitted == [True] * adapter._forward_capacity
+            # The third-and-on submission is refused, not queued forever, and counted.
+            assert adapter._submit_background(blocking_run, "a2a-forward") is False
+            assert adapter._submit_background(blocking_run, "a2a-forward") is False
+            stats = adapter._forward_stats()
+            assert stats["rejected"] == 2
+            # Bounded: an OS thread per task is gone (2 workers, 2 queued, never a thread each).
+            assert len(adapter._forward_executor()._threads) <= adapter._forward_workers
+            # /metrics: queue depth, active forwards, refused total.
+            snap = adapter_mod.protocol.metrics.snapshot()
+            assert snap["a2a_forwards_queued"] >= 0 and "a2a_forwards_rejected" in snap
+            assert snap["a2a_forwards_rejected"] == stats["rejected"]
+            assert "A2A_FORWARD_WORKERS=2" in adapter._busy_message()
+        finally:
+            gate.set()
+        assert wait_until(lambda: adapter._forward_stats()["active"] == 0)
+        assert wait_until(lambda: adapter._forward_stats()["queued"] == 0)
+        assert adapter_mod.protocol.metrics.snapshot()["a2a_forwards_active"] == 0
+
+    def test_disconnect_shuts_the_pool_down_and_refuses_later_work(self):
+        _, adapter = self._adapter(workers=1)
+        gate = threading.Event()
+
+        def blocking_run():
+            gate.wait(10)
+
+        assert adapter._submit_background(blocking_run, "a2a-forward") is True
+        gate.set()
+        asyncio.run(adapter.disconnect())
+        assert adapter._forward_pool is None
+        # A submit after shutdown is refused (and does not quietly create a new pool).
+        assert adapter._submit_background(lambda: None, "a2a-forward") is False
+        assert adapter._forward_pool is None
+
+
+class TestBackgroundCompletionLocking:
+    """A non-blocking task's outcome is recorded by a Future done-callback. That callback runs INLINE
+    in whichever thread called ``set_result`` — and every resolver holds ``_pending_lock`` while
+    doing it, so finalizing there would re-enter ``_pop_pending`` on a non-reentrant Lock and wedge
+    the gateway. The callback must always hop off the resolving thread."""
+
+    def test_resolving_a_non_blocking_task_never_reenters_the_pending_lock(self):
+        adapter = _bare_adapter()  # no loop: the daemon-thread hop is the fallback under test
+        fut = adapter._add_pending("task-bg", "ctx-bg")
+        pending = {"task_id": "task-bg", "context_id": "ctx-bg", "peer": "peer-x", "agent": "dev",
+                   "future": fut, "created_iso": "", "started": time.time(), "session": {}}
+        adapter.tasks.create("task-bg", "ctx-bg", "peer-x", "dev", "dev", input_id="task-bg")
+        adapter._complete_in_background(pending)
+        # Resolve from another thread and JOIN with a bound: an inline finalize would re-enter the
+        # lock and block that thread forever, so the test fails here instead of hanging the suite.
+        resolved: list = []
+
+        def resolver() -> None:
+            resolved.append(adapter._resolve_task("task-bg", protocol.STATE_COMPLETED, "A2A-OK"))
+
+        thread = threading.Thread(target=resolver, daemon=True)
+        thread.start()
+        thread.join(timeout=10)
+        assert not thread.is_alive(), "the resolving thread deadlocked inside _pending_lock"
+        assert resolved == [True], resolved
+        assert wait_until(lambda: adapter.tasks.get("task-bg") is not None
+                          and (adapter.tasks.get("task-bg") or {}).get("state") == protocol.STATE_COMPLETED)
+        # The finalize ends with _pop_pending (state first, then the pop): poll for both.
+        assert wait_until(lambda: "task-bg" not in adapter._pending_order.get("ctx-bg", ()))
+        assert wait_until(lambda: adapter._pending_deadlines == {})
+
+
+class TestFinalAnswerOnly:
+    """A peer parses our task result as the answer. Live: ``delegate[default]`` returned
+    ``'💭 **Reasoning:** ...followed by the answer'`` because the gateway projects the turn's
+    reasoning into the final response when ``display.show_reasoning`` is true — and a global setting
+    outranks every display tier. The surface therefore declares itself incapable of showing scratch
+    text (``projects_reasoning=False``) and the gateway honours that before it composes anything."""
+
+    @staticmethod
+    def _entry():
+        from hermes_cli.plugins import discover_plugins
+        from gateway.platform_registry import platform_registry
+
+        discover_plugins()
+        return platform_registry.get("a2a")
+
+    def test_the_a2a_platform_declares_final_answer_only(self):
+        entry = self._entry()
+        assert entry is not None, "the a2a platform is not registered"
+        assert entry.projects_reasoning is False
+        # And it stays quiet by default: no progress bubbles, no interim chatter, no streaming.
+        from gateway.display_config import resolve_display_setting
+
+        assert resolve_display_setting({}, "a2a", "tool_progress") == "off"
+        assert resolve_display_setting({}, "a2a", "interim_assistant_messages") is False
+        assert resolve_display_setting({}, "a2a", "streaming") is False
+
+    def test_a_global_show_reasoning_never_reaches_the_a2a_result(self, monkeypatch):
+        from gateway.config import Platform
+        from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+
+        self._entry()  # registration is what carries the capability
+        import gateway.run as gateway_run
+        monkeypatch.setattr(gateway_run, "_load_gateway_config",
+                            lambda: {"display": {"show_reasoning": True}})
+        runner = GatewayTurnPersistenceMixin()
+        runner._show_reasoning = True  # the /reasoning toggle that opened the window live
+        result = {"last_reasoning": "The user requested a reply of exactly \"A2A-LIVE-OK\""}
+
+        a2a_response = runner._hmwa_prepend_reasoning(
+            result, "A2A-LIVE-OK", SimpleNamespace(platform=Platform("a2a")), False)
+        telegram_response = runner._hmwa_prepend_reasoning(
+            result, "A2A-LIVE-OK", SimpleNamespace(platform=Platform.TELEGRAM), False)
+
+        assert a2a_response == "A2A-LIVE-OK"  # the answer alone, nothing prepended
+        assert "Reasoning" not in a2a_response
+        assert telegram_response.endswith("A2A-LIVE-OK") and "The user requested" in telegram_response
+
+    def test_no_runtime_footer_is_spliced_into_the_a2a_result(self, monkeypatch):
+        from gateway import runtime_footer
+
+        self._entry()
+        monkeypatch.setattr(runtime_footer, "build_footer_line", lambda **kw: "⏱ 3.1s · 12k ctx")
+        # The stub is what lets the telegram control reach the footer builder in this test.
+        monkeypatch.setattr("gateway.session_finite.finite_turn_required", lambda: False)
+        from gateway.config import Platform
+        from gateway.run_turn_persistence import GatewayTurnPersistenceMixin
+
+        runner = GatewayTurnPersistenceMixin()
+        result = {"model": "m", "provider": "p"}
+        assert runner._hmwa_runtime_footer_line(
+            result, SimpleNamespace(platform=Platform("a2a")), 3.1) == ""
+        assert runner._hmwa_runtime_footer_line(
+            result, SimpleNamespace(platform=Platform.TELEGRAM), 3.1) == "⏱ 3.1s · 12k ctx"
 
 
 class TestReplyCapture:

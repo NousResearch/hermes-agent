@@ -280,6 +280,43 @@ three counters: expired, purged, orphaned. The counters are folded in by
 whichever thread ran the sweep, which in production is the reaper, so a value
 cannot be lost with a request's local scope.
 
+Background work — a non-blocking run and a forwarded profile dispatch — runs on
+one bounded `ThreadPoolExecutor` per adapter (`A2A_FORWARD_WORKERS`, default 8,
+capped at 64), not on a thread per task. Admission is workers + one queued slot
+per worker; beyond that a task is refused with an explicit capacity message
+instead of growing the backlog, and the refusal is counted. The pool is created
+on first use and shut down in `disconnect()`, so an adapter that only answers
+synchronously pays for no threads. `/metrics` carries three further series:
+`a2a_forwards_active` (running), `a2a_forwards_queued` (admitted, waiting) and
+`a2a_forwards_rejected` (refused since start).
+
+**The task result is the final answer, and only that.** A peer parses
+`status.message` as the answer, so nothing the gateway adds for human surfaces
+may be spliced into it: no reasoning preview, no tool-progress bubble, no
+interim message, no runtime footer. The platform therefore registers with the
+MINIMAL display tier and with `projects_reasoning=False` on its `PlatformEntry`.
+The tier alone is not sufficient — a global `display.show_reasoning: true`
+outranks every tier default — so the capability is a hard gate the gateway
+consults before it composes the reply.
+
+## One listener per port per process
+
+Under multiplexing one gateway process serves every profile. A profile's
+`.env` is not evidence that it should bind an inbound listener: copied from the
+default profile it carries *that* profile's `A2A_PORT`, and there is no second
+process to hold a second socket. Binding is therefore decided at connect time
+against a process-wide registry of `(host, port) → profile` claims:
+
+- a profile whose port is already claimed by a sibling is refused with one INFO
+  line and a **non-retryable** fatal error (`port_served_in_process`) — the
+  claim is a permanent property of the running process, so retrying it every
+  reconnect interval only repeats `[Errno 98]` in the log;
+- the claim is made against the port that the socket actually bound (so
+  `A2A_PORT=0` behaves), and released on disconnect **only** by the profile that
+  made it, so a refused sibling cannot free the winner's port for a third one;
+- a profile running its own gateway (`gateway.standalone`, or a single-profile
+  process) is not a secondary: env-based enablement keeps working there.
+
 ## Consequences
 
 - Continuity, isolation and cleanup stop depending on client behaviour. A
@@ -289,6 +326,10 @@ cannot be lost with a request's local scope.
   drift from A2A.
 - The registry is durable: a gateway restart resumes continual sessions instead
   of falling back to a title lookup.
+- A turn the gateway *defers* (inbound parked for startup-restore replay) is not
+  mistaken for a finished one: the task stays in flight and is answered by the
+  replayed turn, or failed at `A2A_REPLY_TIMEOUT` by the sweep if that replay
+  never comes. No peer is left holding a WORKING task indefinitely.
 - Cost: one SQLite file plus a sweep thread per A2A adapter. Both are bounded
   and local; there is no new daemon, unit or cron entry.
 - A2A now has a *closed* state, which the v1.0 Task model has no field for. The

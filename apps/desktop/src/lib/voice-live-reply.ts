@@ -1,4 +1,5 @@
 import { sanitizeTextForSpeech } from './speech-text'
+import { SENTENCE_END_CHARS } from './voice-reply-length'
 
 /**
  * Hermes' reply as the sentences a live voice is handed. The reply is read from the chat on every
@@ -8,8 +9,8 @@ import { sanitizeTextForSpeech } from './speech-text'
  */
 
 // A sentence is complete at terminal punctuation (optionally closed by a quote or bracket).
-const SENTENCE_END_RE = /[.!?…]["'”’)\]]*$/
-const SENTENCE_SPLIT_RE = /(?<=[.!?…]["'”’)\]]*)\s+/
+const SENTENCE_END_RE = new RegExp(`[${SENTENCE_END_CHARS}]["'”’)\\]]*$`)
+const SENTENCE_SPLIT_RE = new RegExp(`(?<=[${SENTENCE_END_CHARS}]["'”’)\\]]*)\\s+`)
 
 export interface ReplyState {
   /** The turn has stopped writing (not pending, not busy). */

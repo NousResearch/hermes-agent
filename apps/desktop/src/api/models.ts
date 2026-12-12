@@ -35,6 +35,7 @@ export function getUsageAnalytics(days = 30, profile?: ProfileScope): Promise<An
 export function getGlobalModelOptions(
   opts?: {
     refresh?: boolean
+    pickerUsage?: boolean
     includeUnconfigured?: boolean
     explicitOnly?: boolean
   },
@@ -44,6 +45,10 @@ export function getGlobalModelOptions(
 
   if (opts?.refresh) {
     params.set('refresh', '1')
+  }
+
+  if (opts?.pickerUsage) {
+    params.set('picker_usage', '1')
   }
 
   if (opts?.includeUnconfigured) {

@@ -218,6 +218,19 @@ export function checkHermesUpdate(force = false, owner?: ResolvedOwner): Promise
     : hermesApi<BackendUpdateCheckResponse>({ ...profileScoped(), ...request })
 }
 
+/** Persist the connected source backend's update channel (`stable` | `canary` | `main`)
+ *  in its root config.yaml and return a fresh forced update check against that channel. */
+export function setHermesUpdateChannel(
+  channel: 'stable' | 'canary' | 'main',
+  owner?: ResolvedOwner
+): Promise<BackendUpdateCheckResponse> {
+  const request = { path: '/api/hermes/update/channel', method: 'POST', body: { channel } }
+
+  return owner
+    ? hermesApiAs<BackendUpdateCheckResponse>(owner, request)
+    : hermesApi<BackendUpdateCheckResponse>({ ...profileScoped(), ...request })
+}
+
 export function getActionStatus(
   name: string,
   lines = 200,
@@ -368,9 +381,19 @@ export function runDebugShare(owner: ResolvedOwner): Promise<DebugShareResponse>
   return hermesApiAs<DebugShareResponse>(owner, {
     path: '/api/ops/debug-share',
     method: 'POST',
-    // Only called after the user confirmed the upload; the backend refuses a missing consent.
-    body: { consent: true },
-    // Synchronous upload of the allowlisted summary to the public paste service.
+    // Only called after the user confirmed the Nous-private notice. `nous_consent`, not the old
+    // `consent`: an older backend refuses this body (400) instead of publishing a public paste.
+    body: { nous_consent: true },
+    // Synchronous: collect the full logs and upload them to Nous diagnostics storage.
     timeoutMs: 120_000
   })
+}
+
+// A backend from before the private debug share knows only the public-paste `consent` field, so it
+// refuses `nous_consent` with this 400. Nothing was uploaded; the fix is updating Hermes on that
+// machine, not retrying. The current backend's own refusal names `nous_consent` and is not this.
+export function isPreNousDebugShareRefusal(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+
+  return /\b400\b/.test(message) && message.includes('(consent: true)') && !message.includes('nous_consent')
 }

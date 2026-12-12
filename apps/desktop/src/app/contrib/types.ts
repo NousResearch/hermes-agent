@@ -82,5 +82,8 @@ export interface WiringApi {
   sidebar: ReactNode
   chatRoutes: ReactNode
   terminal: ReactNode
+  /** The persistent xterm host — a SURFACE, not shell chrome: the shell mounts it inside the
+   *  workspace frame so the frame's own drop veils (z-40) paint above it (see workspace-frame.tsx). */
+  terminalHost: ReactNode
   statusbar: ReactNode
 }

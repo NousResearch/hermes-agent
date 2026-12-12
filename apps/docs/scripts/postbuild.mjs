@@ -30,7 +30,10 @@ function manifestRoutes(appDir) {
     throw new Error('The Next prerender manifest has no route map');
   }
   const notFound = new Set(manifest.notFoundRoutes ?? []);
-  const routes = Object.keys(manifest.routes).filter((route) => !internalRoutes.has(route) && !notFound.has(route)).sort();
+  // /og/** are the share-card images (src/app/og/[...slug]/route.tsx), not pages.
+  const routes = Object.keys(manifest.routes)
+    .filter((route) => !internalRoutes.has(route) && !notFound.has(route) && !route.startsWith('/og/'))
+    .sort();
   if (!routes.length) throw new Error('The export contains no prerendered pages');
   return routes;
 }
@@ -87,6 +90,7 @@ export const LEGACY_REDIRECTS = {
   '/user-guide/skills/bundled/media/media-gif-search': '/user-guide/skills/optional/media/media-gif-search',
   '/user-guide/skills/bundled/media/media-songsee': '/user-guide/skills/optional/media/media-songsee',
   '/user-guide/skills/bundled/productivity/productivity-box': '/user-guide/skills/optional/productivity/productivity-box',
+  '/user-guide/skills/bundled/productivity/productivity-google-workspace': '/user-guide/skills/optional/productivity/productivity-google-workspace',
   '/user-guide/skills/bundled/research/research-llm-wiki': '/user-guide/skills/optional/research/research-llm-wiki',
   '/user-guide/skills/bundled/software-development/software-development-hermes-agent-skill-authoring': '/user-guide/skills/optional/software-development/software-development-hermes-agent-skill-authoring',
   '/user-guide/skills/bundled/software-development/software-development-inspecting-hermes-desktop-dom': '/user-guide/skills/optional/software-development/software-development-inspecting-hermes-desktop-dom',

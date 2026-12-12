@@ -290,8 +290,41 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
         if out.returncode != 0 or not out.stdout.strip():
             _gpu_query_cache = (now, None)
             return None
-        rows = list(csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True))
-        total_mib, free_mib, name, raw_id, used_mib, util = rows[0]
+        # Multi-GPU hosts: nvidia-smi lists every card and llama.cpp splits layers across all
+        # of them, so the budget must see the SUMMED memory — reading only the first row hides
+        # the other cards and forces needless spills. Name/pci/util stay on the primary row:
+        # they are display and identification fields. Every field accumulates behind its own
+        # suppress so one N/A cannot lose the rest; a card reporting N/A used contributes 0
+        # (cosmetic — the per-card readout in ``gpus`` carries the real values). The free sum
+        # assumes llama.cpp's default split (proportional to each card's TOTAL memory): a small
+        # card with little free can still be the binding constraint — an accepted approximation
+        # until --tensor-split is derived from per-card free memory.
+        parsed = [row for row in csv.reader(out.stdout.strip().splitlines(), skipinitialspace=True)
+                  if len(row) >= 6]
+        total_mib = free_mib = used_mib = 0
+        saw_memory = False
+        name = raw_id = ""
+        util_percent: int | None = None
+        if parsed:
+            name, raw_id = parsed[0][2], parsed[0][3]
+            util = parsed[0][5].strip()
+            if util.isdigit():  # N/A util must not lose the query; the UI shows '—' for None.
+                util_percent = int(util)
+        for row in parsed:
+            with suppress(ValueError):  # N/A fields must not lose the other cards' memory data.
+                total_mib += int(row[0])
+                saw_memory = True
+            with suppress(ValueError):
+                free_mib += int(row[1])
+            with suppress(ValueError):
+                used_mib += int(row[4])
+        # No rows, or rows that printed N/A for capacity (vGPU, MIG without an instance, WSL1):
+        # the card is UNKNOWN, not zero-capacity. Synthesizing total_bytes=0 would outrank the
+        # RAM-backed budget and force a spilled floor launch on exactly the hosts this parser
+        # should accommodate; None restores the RAM-backed path.
+        if not parsed or not saw_memory:
+            _gpu_query_cache = (now, None)
+            return None
         pci_id = None
         with suppress(ValueError):  # N/A or unsupported identity must not lose memory data.
             pci_id = int(raw_id, 16)
@@ -300,11 +333,12 @@ def _cached_nvidia_gpu_query(ttl_s: float = _GPU_QUERY_TTL_S) -> dict | None:
             "total_bytes": int(total_mib) << 20,
             "free_bytes": int(free_mib) << 20,
             "used_bytes": int(used_mib) << 20,
-            "gpu_util_percent": int(util),
+            "gpu_util_percent": util_percent,
             "gpu_pci_id": pci_id,
             # Per-card facts for the statusbar's per-GPU readout: one entry per row,
-            # in driver order. The flat fields above stay the primary row's.
-            "gpus": [_gpu_row_facts(row) for row in rows if len(row) >= 6],
+            # in driver order. The flat memory fields above are the SUM across cards (the
+            # budget's view); the flat identity fields stay the primary row's.
+            "gpus": [_gpu_row_facts(row) for row in parsed],
         }
         _gpu_query_cache = (now, data)
         return data

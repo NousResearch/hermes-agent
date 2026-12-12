@@ -634,7 +634,7 @@ def test_cached_nvidia_gpu_query_lists_every_card(monkeypatch):
     facts = local_models._nvidia_smi_facts()
     assert facts["gpu_name"] == "NVIDIA GeForce RTX 4060 Ti"  # primary row identity
     assert facts["gpu_util_percent"] == 34
-    assert facts["vram_used_bytes"] == 3000 << 20  # primary row: flat fields unchanged
+    assert facts["vram_used_bytes"] == 10000 << 20  # summed across cards: the budget's view
     assert facts["gpus"] == [
         dict(name="NVIDIA GeForce RTX 4060 Ti", util_percent=34,
              vram_total_bytes=8192 << 20, vram_used_bytes=3000 << 20),

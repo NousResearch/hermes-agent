@@ -20,9 +20,9 @@ from tools.schema_sanitizer import resolve_local_schema_ref
 logger = logging.getLogger("model_tools")
 
 _LEAKED_TOOL_ARG_CLOSER_PATTERN = re.compile(
-    r"(?:</arg_value>>?|</parameter>)(?P<trailing_ws>\\s*)$", re.IGNORECASE
+    r"(?:</arg_value>>?|</parameter>)(?P<trailing_ws>\s*)$", re.IGNORECASE
 )
-_TOOL_ARG_OPENING_TAG_PATTERN = re.compile(r"<\\s*(?:arg_value|parameter)\\b", re.IGNORECASE)
+_TOOL_ARG_OPENING_TAG_PATTERN = re.compile(r"<\s*(?:arg_value|parameter)\b", re.IGNORECASE)
 
 
 def _strip_leaked_tool_arg_closer(value: str) -> str:

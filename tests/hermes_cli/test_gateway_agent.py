@@ -123,6 +123,40 @@ def test_tool_events_drive_progress_and_complete_callbacks(make_agent):
     assert completes == [("c1", "read_file", {"path": "notes.txt"}, "{}")]
 
 
+def _write_with_diff():
+    return [frame("tool.complete", {"tool_id": "c1", "name": "write_file", "args": {"path": "a.txt"},
+                                    "result": "{}", "is_error": False, "duration_s": 0.1,
+                                    "inline_diff": "a.txt\n@@ -0,0 +1 @@\n+alpha\n"}),
+            frame("message.complete", {"text": "DONE", "outcome": "completed"})]
+
+
+def test_inline_diff_printed_when_complete_callback_wired(make_agent, monkeypatch):
+    import cli
+    printed, completes = [], []
+    monkeypatch.setattr(cli, "_cprint", lambda text, *a, **k: printed.append(text))
+    agent, _ = make_agent(_write_with_diff(), tool_complete_callback=lambda *a: completes.append(a))
+    agent.run_conversation("write it")
+    assert any("+alpha" in line for line in printed)
+    assert completes == []  # the CLI callback would render the same diff again
+
+
+@pytest.mark.parametrize("mode", ["inline_diffs_off", "quiet"])
+def test_inline_diff_never_printed_when_suppressed(make_agent, monkeypatch, mode):
+    """display.inline_diffs: false (no complete callback) and -Q (_configure_quiet_agent) keep the
+    gateway's inline diff off stdout, and the callback is never invoked to render it instead."""
+    import cli
+    from hermes_cli.cli_single_query import _configure_quiet_agent
+    printed, completes = [], []
+    monkeypatch.setattr(cli, "_cprint", lambda text, *a, **k: printed.append(text))
+    wired = None if mode == "inline_diffs_off" else (lambda *a: completes.append(a))
+    agent, _ = make_agent(_write_with_diff(), tool_complete_callback=wired)
+    if mode == "quiet":
+        _configure_quiet_agent(agent)
+    agent.run_conversation("write it")
+    assert not any("+alpha" in line for line in printed)
+    assert completes == []
+
+
 def test_approval_request_calls_cli_approval_callback_then_responds(make_agent):
     from tools.terminal_tool import set_approval_callback
     seen = []

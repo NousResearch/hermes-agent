@@ -193,7 +193,11 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const trigger = screen.getByTestId('composer-compact-controls-trigger')
     expect(trigger.hasAttribute('data-non-default-approval')).toBe(true)
     expect(screen.getByTestId('composer-compact-approval-badge').textContent).toContain('Off')
-    expect(screen.getByTestId('composer-compact-approval-badge').querySelector('[data-pixel-icon="shield"], .tabler-icon-shield-off')).not.toBeNull()
+    expect(
+      screen
+        .getByTestId('composer-compact-approval-badge')
+        .querySelector('[data-pixel-icon="shield"], .tabler-icon-shield-off')
+    ).not.toBeNull()
     expect(trigger.textContent).toContain('Hermes Desktop')
 
     // Keyboard-open 1-tap settings icon also carries a visible non-default approval dot.
@@ -226,7 +230,13 @@ describe('ComposerCompactControlsSheet (HADESK-369)', () => {
     const approvalTrigger = screen.getByTestId('composer-approval-pill')
     fireEvent.pointerDown(approvalTrigger, { button: 0, ctrlKey: false })
     fireEvent.click(await screen.findByRole('menuitemradio', { name: /Smart/i }))
-    await waitFor(() => expect(setApprovalModeForOwner).toHaveBeenCalledWith(expect.any(Function), { connectionId: null, profile: 'ops' }, 'smart'))
+    await waitFor(() =>
+      expect(setApprovalModeForOwner).toHaveBeenCalledWith(
+        expect.any(Function),
+        { connectionId: null, profile: 'ops' },
+        'smart'
+      )
+    )
     expect(screen.getByRole('dialog', { name: 'Session controls' })).toBeTruthy()
 
     // Nested Project dropdown also stays interactive inside the sheet.

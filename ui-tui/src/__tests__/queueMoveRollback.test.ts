@@ -55,16 +55,18 @@ const failNth = (step: 'rename' | 'sync', failures: number[], beforeFailing: () 
   const fn = step === 'rename' ? renameSync : fsyncSync
   const original = step === 'rename' ? real.renameSync : real.fsyncSync
 
-  vi.mocked(fn).mockClear().mockImplementation(((...args: unknown[]) => {
-    calls += 1
+  vi.mocked(fn)
+    .mockClear()
+    .mockImplementation(((...args: unknown[]) => {
+      calls += 1
 
-    if (failures.includes(calls)) {
-      beforeFailing()
-      throw new Error(`disk full on call ${calls}`)
-    }
+      if (failures.includes(calls)) {
+        beforeFailing()
+        throw new Error(`disk full on call ${calls}`)
+      }
 
-    return (original as (...a: unknown[]) => unknown)(...args)
-  }) as never)
+      return (original as (...a: unknown[]) => unknown)(...args)
+    }) as never)
 }
 
 // Another native client's /queue rm (or a send) of the row with this text.
@@ -158,7 +160,7 @@ it('leaves a record another client restamped after this move saved it', () => {
   expect(onDisk()).toEqual(['A', 'B', 'C2'])
 })
 
-it('leaves a record another client edited, keeping this move\'s stamp, after this move saved it', () => {
+it("leaves a record another client edited, keeping this move's stamp, after this move saved it", () => {
   const items = saved('A', 'B', 'C')
   failNth('rename', [3], () => saveElsewhere('C', { display: 'C2', text: 'C2' })) // /queue edit keeps createdAt
 
@@ -184,7 +186,14 @@ it('says the saved order was not restored when a saved record has no live sessio
   const items = saved('A', 'B', 'C')
   const path = join(destination.profileHome, 'tui-pending-inputs', `${items[2]!.submissionId}.json`)
   const detached = { ...destination, sid: null }
-  real.writeFileSync(path, JSON.stringify({ ...JSON.parse(real.readFileSync(path, 'utf8')), destination: detached, ownerDestination: detached }))
+  real.writeFileSync(
+    path,
+    JSON.stringify({
+      ...JSON.parse(real.readFileSync(path, 'utf8')),
+      destination: detached,
+      ownerDestination: detached
+    })
+  )
   failNth('rename', [3]) // C and A saved, B fails; C's old record cannot be saved back
 
   expect(move(items, '/queue move 3 1')).toMatch(/could not be restored$/)

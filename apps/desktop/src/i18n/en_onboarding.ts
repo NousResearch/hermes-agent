@@ -67,7 +67,8 @@ export const enOnboarding: Translations['onboarding'] = {
   signInWith: provider => `Sign in with ${provider}`,
   openedBrowser: provider => `We opened ${provider} in your browser.`,
   authorizeThere: 'Authorize Hermes there.',
-  copyAuthCode: "If the browser doesn't return here automatically, copy the authorization code or the full callback URL from the browser's address bar and paste it below.",
+  copyAuthCode:
+    "If the browser doesn't return here automatically, copy the authorization code or the full callback URL from the browser's address bar and paste it below.",
   pasteAuthCode: 'Paste authorization code or callback URL',
   reopenAuthPage: 'Re-open authorization page',
   waitingAuthorize: 'Waiting for you to authorize...',

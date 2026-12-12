@@ -53,14 +53,21 @@ async function connected(own: Partial<VoiceLiveHandlers> = {}) {
   await session.start([])
 
   const userSays = (delta: string) =>
-    listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' }) })
+    listeners.message({
+      data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.input_transcript.delta' })
+    })
 
   const voiceSays = (delta: string) =>
-    listeners.message({ data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.output_transcript.delta' }) })
+    listeners.message({
+      data: JSON.stringify({ delta, end_ms: 1, start_ms: 0, type: 'session.output_transcript.delta' })
+    })
 
   const delegates = (id: string) =>
     listeners.message({
-      data: JSON.stringify({ delegation: { id, target: 'client', type: 'delegation' }, type: 'session.delegation.created' })
+      data: JSON.stringify({
+        delegation: { id, target: 'client', type: 'delegation' },
+        type: 'session.delegation.created'
+      })
     })
 
   return { delegates, sent, session, userSays, voiceSays }
@@ -178,7 +185,11 @@ describe('GPT-Live corrections it keeps to itself', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(2)
     expect(onDelegation.mock.calls[1][0]).toBe('d1')
-    expect(onDelegation.mock.calls[1][2]).toEqual({ action: 'aside', request: 'Actually, swap Paris for Rome.', utterance: 2 })
+    expect(onDelegation.mock.calls[1][2]).toEqual({
+      action: 'aside',
+      request: 'Actually, swap Paris for Rome.',
+      utterance: 2
+    })
 
     userSays('And add Berlin.')
     delegates('d2')
@@ -212,7 +223,11 @@ describe('GPT-Live corrections it keeps to itself', () => {
     // Said once the delegation is out, it is its own utterance, an aside to the task.
     userSays('And add Berlin.')
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(onDelegation.mock.calls[1]).toEqual(['d1', expect.any(Array), { action: 'aside', request: 'And add Berlin.', utterance: 2 }])
+    expect(onDelegation.mock.calls[1]).toEqual([
+      'd1',
+      expect.any(Array),
+      { action: 'aside', request: 'And add Berlin.', utterance: 2 }
+    ])
     vi.useRealTimers()
   })
 })

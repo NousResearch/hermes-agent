@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -59,6 +61,138 @@ def _server(tmp_path: Path, body: str) -> list[str]:
     script = tmp_path / "fake_agent.py"
     script.write_text(body, encoding="utf-8")
     return [sys.executable, str(script)]
+
+
+_USAGE_SERVER = """import json
+import sys
+
+for line in sys.stdin:
+    request = json.loads(line)
+    method = request.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": 1}
+    elif method == "session/new":
+        result = {"sessionId": "s1"}
+    elif method == "session/prompt":
+        prompt = "\\n".join(part.get("text", "") for part in request["params"]["prompt"])
+        if "usage-sequence" in prompt:
+            used_values = [11, 23]
+        elif "invalid-string" in prompt:
+            used_values = ["23"]
+        elif "invalid-bool" in prompt:
+            used_values = [True]
+        elif "invalid-negative" in prompt:
+            used_values = [-1]
+        elif "invalid-zero" in prompt:
+            used_values = [0]
+        elif "invalid-null" in prompt:
+            used_values = [None]
+        elif "stream-usage" in prompt:
+            used_values = [29]
+        elif "subclass-signature" in prompt:
+            used_values = [41]
+        elif "concurrent-A" in prompt:
+            used_values = [31]
+        elif "concurrent-B" in prompt:
+            used_values = [67]
+        else:
+            used_values = []
+        print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "s1", "update": {"sessionUpdate": "agent_message_chunk", "content": {"text": "hello"}}}}), flush=True)
+        for used in used_values:
+            print(json.dumps({"jsonrpc": "2.0", "method": "session/update", "params": {
+                "sessionId": "s1", "update": {"sessionUpdate": "usage_update", "used": used, "size": 100}}}), flush=True)
+        result = {"stopReason": "end_turn"}
+    else:
+        result = {}
+    print(json.dumps({"jsonrpc": "2.0", "id": request["id"], "result": result}), flush=True)
+"""
+
+
+def _completion(client: ACPClient, prompt: str, *, stream: bool = False):
+    return client.chat.completions.create(
+        model="test-acp", messages=[{"role": "user", "content": prompt}], timeout=30, stream=stream)
+
+
+def test_usage_update_sets_latest_prompt_usage(tmp_path):
+    command, *args = _server(tmp_path, _USAGE_SERVER)
+    completion = _completion(ACPClient(command=command, args=args, acp_cwd=str(tmp_path)), "usage-sequence")
+    usage = completion.usage
+    assert completion.choices[0].message.content == "hello"
+    assert (usage.prompt_tokens, usage.completion_tokens, usage.total_tokens) == (23, 0, 23)
+    assert usage.prompt_tokens_details.cached_tokens == 0
+
+
+def test_usage_is_zero_when_agent_sends_no_usage_update(tmp_path):
+    command, *args = _server(tmp_path, _USAGE_SERVER)
+    completion = _completion(ACPClient(command=command, args=args, acp_cwd=str(tmp_path)), "no-usage")
+    assert (completion.usage.prompt_tokens, completion.usage.completion_tokens, completion.usage.total_tokens) == (0, 0, 0)
+
+
+@pytest.mark.parametrize("prompt", ["invalid-string", "invalid-bool", "invalid-negative", "invalid-zero", "invalid-null"])
+def test_invalid_usage_update_values_are_ignored(tmp_path, prompt):
+    command, *args = _server(tmp_path, _USAGE_SERVER)
+    completion = _completion(ACPClient(command=command, args=args, acp_cwd=str(tmp_path)), prompt)
+    assert (completion.usage.prompt_tokens, completion.usage.completion_tokens, completion.usage.total_tokens) == (0, 0, 0)
+
+
+def test_stream_usage_update_is_returned_on_the_trailing_chunk(tmp_path):
+    command, *args = _server(tmp_path, _USAGE_SERVER)
+    chunks = _completion(ACPClient(command=command, args=args, acp_cwd=str(tmp_path)), "stream-usage", stream=True)
+    assert chunks[-1].usage.prompt_tokens == 29
+    assert chunks[-1].usage.completion_tokens == 0
+    assert chunks[-1].usage.total_tokens == 29
+    assert chunks[-1].usage.prompt_tokens_details.cached_tokens == 0
+
+
+def test_legacy_subclass_hook_signatures_still_work(tmp_path):
+    class LegacyHooksClient(ACPClient):
+        message_kinds: list[str]
+        prompt_result: tuple[str, str]
+
+        def _handle_server_message(
+            self, msg, *, process, cwd, text_parts, reasoning_parts, allow_file_requests=True,
+        ):
+            if msg.get("method") == "session/update":
+                self.message_kinds.append((msg.get("params") or {}).get("update", {}).get("sessionUpdate"))
+            return super()._handle_server_message(
+                msg, process=process, cwd=cwd, text_parts=text_parts,
+                reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,
+            )
+
+        def _run_prompt(self, prompt_text, *, timeout_seconds, model=None):
+            self.prompt_result = super()._run_prompt(prompt_text, timeout_seconds=timeout_seconds, model=model)
+            return self.prompt_result
+
+    command, *args = _server(tmp_path, _USAGE_SERVER)
+    client = LegacyHooksClient(command=command, args=args, acp_cwd=str(tmp_path))
+    client.message_kinds = []
+    completion = _completion(client, "subclass-signature")
+    assert completion.choices[0].message.content == "hello"
+    assert client.message_kinds == ["agent_message_chunk", "usage_update"]
+    assert client.prompt_result == ("hello", "")
+    assert completion.usage.prompt_tokens == 41
+
+
+def test_concurrent_requests_keep_usage_updates_separate(tmp_path):
+    command, *args = _server(tmp_path, _USAGE_SERVER)
+    client = ACPClient(command=command, args=args, acp_cwd=str(tmp_path))
+    start = threading.Barrier(2)
+
+    def send(prompt):
+        start.wait(timeout=10)
+        completion = _completion(client, prompt)
+        return completion.choices[0].message.content, completion.usage.prompt_tokens
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(send, "concurrent-A")
+        second = executor.submit(send, "concurrent-B")
+        first_result, second_result = first.result(timeout=40), second.result(timeout=40)
+
+    assert first_result[0] == second_result[0] == "hello"
+    # The base implementation returns two zeroes; when usage is reported, each
+    # concurrent completion must carry its own request's value.
+    assert (first_result[1], second_result[1]) == (31, 67)
 
 
 def test_subclass_launch_fallback_reads_its_env_vars_in_order(monkeypatch, tmp_path):

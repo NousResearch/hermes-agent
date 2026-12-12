@@ -28,6 +28,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterator
+from contextvars import ContextVar
 from pathlib import Path
 from types import SimpleNamespace
 from typing import IO, Any, cast
@@ -43,6 +44,8 @@ from agent.redact import redact_sensitive_text
 from agent.runtime_cwd import resolve_agent_cwd
 
 logger = logging.getLogger(__name__)
+# Per-request context keeps usage isolated without changing subclass hook signatures.
+_REQUEST_USAGE: ContextVar[list[int] | None] = ContextVar("acp_request_usage", default=None)
 _DEFAULT_TIMEOUT_SECONDS = 900.0
 # ACP JSON-RPC error code meaning "authentication required" (the agent CLI is not signed in).
 _ACP_AUTH_REQUIRED = -32000
@@ -140,6 +143,19 @@ def _send_line(process: subprocess.Popen, stdin: IO[str], message: dict[str, Any
             process.wait(timeout=5)  # dying: report its exit text, not a bare EPIPE
         if process.poll() is None:  # alive but deaf: fail now, not after the whole request timeout
             raise
+
+
+def _record_usage_update(msg: dict[str, Any]) -> None:
+    if msg.get("method") != "session/update":
+        return
+    params = msg.get("params")
+    update = params.get("update") if isinstance(params, dict) else None
+    if not isinstance(update, dict) or update.get("sessionUpdate") != "usage_update":
+        return
+    used = update.get("used")
+    usage_sink = _REQUEST_USAGE.get()
+    if usage_sink is not None and isinstance(used, int) and not isinstance(used, bool) and used > 0:
+        usage_sink[:] = [used]
 
 
 def _never_disabled(entry: dict[str, Any]) -> bool:
@@ -392,7 +408,14 @@ class ACPClient:
         tools: list[dict[str, Any]] | None = None, tool_choice: Any = None, stream: bool = False, **_: Any,
     ) -> Any:
         prompt_text = _format_messages_as_prompt(messages or [], model=model, tools=tools, tool_choice=tool_choice)
-        response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        usage_sink: list[int] = []
+        usage_token = _REQUEST_USAGE.set(usage_sink)
+        try:
+            response_text, reasoning = self._run_prompt(prompt_text, timeout_seconds=_effective_timeout(timeout), model=model)
+        finally:
+            _REQUEST_USAGE.reset(usage_token)
+        prompt_tokens = usage_sink[-1] if usage_sink else 0
+        completion_tokens = 0
         tool_calls, cleaned_text = _extract_tool_calls_from_text(response_text)
         message = SimpleNamespace(
             content=cleaned_text, tool_calls=tool_calls, reasoning=reasoning or None, reasoning_content=reasoning or None,
@@ -400,7 +423,9 @@ class ACPClient:
         )
         completion = SimpleNamespace(
             choices=[SimpleNamespace(message=message, finish_reason="tool_calls" if tool_calls else "stop")],
-            usage=SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
+            usage=SimpleNamespace(
+                prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
+                total_tokens=prompt_tokens + completion_tokens, prompt_tokens_details=SimpleNamespace(cached_tokens=0)),
             model=model or self.placeholder_model,
         )
         return _completion_to_stream_chunks(completion) if stream else completion
@@ -486,6 +511,7 @@ class ACPClient:
                     if exit_deadline is not None and not stdout_pump.is_alive() and inbox.empty():
                         break
                     continue
+                _record_usage_update(msg)
                 if self._handle_server_message(
                     msg, process=proc, cwd=self._acp_cwd, text_parts=text_parts,
                     reasoning_parts=reasoning_parts, allow_file_requests=allow_file_requests,

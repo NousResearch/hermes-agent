@@ -20,4 +20,39 @@ describe('voice answers to a card', () => {
     expect(spokenApproval("No, don't do that.")).toBe('deny')
     expect(spokenApproval('what does it do?')).toBeNull()
   })
+
+  it.each([
+    "Okay, don't run it.",
+    'Sure... no, wait.',
+    'Yeah no.',
+    'Yes, actually no.',
+    'Go ahead, never mind.',
+    'Okay wait, cancel that.',
+    'I don’t think so',
+    'run it? no'
+  ])('a refusal anywhere denies, even after a yes word: %j', said => {
+    expect(spokenApproval(said)).toBe('deny')
+  })
+
+  it.each(['Okay, run it.', 'Yeah, go ahead and do it.', 'Sure, please.', 'Hermes, approve it.', 'Yes please'])(
+    'a clearly affirmative answer approves: %j',
+    said => {
+      expect(spokenApproval(said)).toBe('once')
+    }
+  )
+
+  it.each(['Yes, but delete the other folder first', 'okay so what does it touch', 'sure wait', 'maybe'])(
+    'anything else stays pending: %j',
+    said => {
+      expect(spokenApproval(said)).toBeNull()
+    }
+  )
+
+  it('prefers the whole label over a shorter one it contains', () => {
+    const cities = ['Paris', 'Paris, Texas']
+
+    expect(spokenChoice('Paris, Texas.', cities)).toBe('Paris, Texas')
+    expect(spokenChoice('Paris', cities)).toBe('Paris')
+    expect(spokenChoice('the one in Paris Texas please', cities)).toBe('Paris, Texas')
+  })
 })

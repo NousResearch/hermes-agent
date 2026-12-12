@@ -99,18 +99,28 @@ export function voicePromptSpeech(prompt: VoicePrompt, copy: VoicePromptCopy): s
 const normalize = (text: string) =>
   text
     .toLowerCase()
+    .replace(/[\u2018\u2019]/g, "'")
     .replace(/[^\p{L}\p{N}\s']/gu, ' ')
     .replace(/\s+/g, ' ')
     .trim()
 
-const YES_RE = /^(?:yes|yeah|yep|yup|sure|ok|okay|approve[d]?|allow(?: it)?|go ahead|do it|run it|proceed|please do)\b/
-const NO_RE = /^(?:no|nope|nah|don't|do not|deny|denied|reject|cancel|stop|never mind)\b/
+// A refusal word anywhere wins: "Okay, don't run it", "sure... no wait" and "yeah no" all deny.
+const NO_RE =
+  /(?:^| )(?:no|nope|nah|not|never|never mind|don't|dont|do not|deny|denied|reject|cancel|stop|abort|refuse|negative)(?= |$)|n't(?= |$)/
 
-/** "yes / approve / go ahead" → once, "no / deny / don't" → deny, anything else → null. */
+// An approval is the whole answer made of yes-phrases and filler, nothing else: a yes with a
+// condition ("yes, but delete the other folder first") or a hesitation ("sure wait") is no answer.
+const YES_WORDS =
+  "yes|yeah|yep|yup|sure|ok|okay|alright|all right|approve|approved|allow|allowed|confirm|confirmed|go ahead|go for it|do it|run it|proceed|please do|fine|absolutely|definitely|of course|sounds good|correct"
+
+const FILLER_WORDS = "hermes|um|uh|well|please|and|then|just|it|that|that's|you|can|thanks|thank you"
+const YES_ONLY_RE = new RegExp(`^(?:(?:${FILLER_WORDS}) )*(?:${YES_WORDS})(?: (?:${YES_WORDS}|${FILLER_WORDS}))*$`)
+
+/** A clear yes → once, a refusal anywhere → deny, anything else → null (the card stays pending). */
 export function spokenApproval(transcript: string): 'deny' | 'once' | null {
-  const said = normalize(transcript).replace(/^(?:hermes |um |uh |well )+/, '')
+  const said = normalize(transcript)
 
-  return NO_RE.test(said) ? 'deny' : YES_RE.test(said) ? 'once' : null
+  return NO_RE.test(said) ? 'deny' : YES_ONLY_RE.test(said) ? 'once' : null
 }
 
 const ORDINALS: Readonly<Record<string, number>> = {
@@ -126,7 +136,12 @@ const NUMBERS: Readonly<Record<string, number>> = { five: 4, four: 3, one: 0, th
 /** The choice an answer names: its label, an ordinal ("the second one", "last"), or "option 2". */
 export function spokenChoice(transcript: string, choices: readonly string[]): null | string {
   const said = normalize(transcript)
-  const named = choices.find(choice => normalize(choice) && said.includes(normalize(choice)))
+  // The whole label said wins, then the longest one contained: "Paris, Texas" is not "Paris".
+  const named =
+    choices.find(choice => normalize(choice) === said) ??
+    choices
+      .filter(choice => normalize(choice) && said.includes(normalize(choice)))
+      .sort((a, b) => normalize(b).length - normalize(a).length)[0]
 
   if (named) {
     return named

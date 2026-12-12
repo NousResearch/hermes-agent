@@ -44,6 +44,15 @@ def test_release_tag_at_detached_head_is_the_version(tmp_path: Path, packed: boo
     assert read_checkout_version(repo, git_cmd=_GIT) == "1.0.0"
 
 
+def test_relative_checkout_reads_release_tag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = tmp_path / "checkout"
+    _placeholder_checkout(repo)
+    _git(repo, "tag", "v1.0.0")
+    monkeypatch.chdir(tmp_path)
+
+    assert read_checkout_version(Path("checkout"), git_cmd=_GIT) == "1.0.0"
+
+
 def test_highest_stable_tag_wins_and_other_tags_are_ignored(tmp_path: Path) -> None:
     repo = tmp_path / "hermes-agent"
     _placeholder_checkout(repo)

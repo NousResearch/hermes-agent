@@ -234,16 +234,16 @@ def _release_tag_version_at_head(source_root: Path, *, git_cmd: str | None = Non
     fetch, no describe walk. Without a usable git (an explicit *git_cmd*, else the pm-managed or
     PATH git) the version is unknown.
     """
-    git_entry = source_root / ".git"
-    if not git_entry.exists():
+    if not (source_root / ".git").exists():
         return None
     git_cmd = _resolve_git(git_cmd)
     if not git_cmd:
         return None
     from hermes_cli.update_channel import STABLE_TAG_RE
 
+    # _run_git already changes into source_root with -C, even when the path is relative.
     rc, out = _run_git(
-        source_root, f"--git-dir={git_entry}", "tag", "--points-at", "HEAD", "--list", "v[0-9]*", git_cmd=git_cmd
+        source_root, "--git-dir=.git", "tag", "--points-at", "HEAD", "--list", "v[0-9]*", git_cmd=git_cmd
     )
     if rc != 0:
         return None

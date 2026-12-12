@@ -2,6 +2,8 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { useState } from 'react'
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
+import { $touchPointer } from '@/lib/touch-interaction'
+
 import { Dialog, DialogContent } from './dialog'
 import {
   DropdownMenu,
@@ -24,6 +26,7 @@ beforeAll(() => {
 
 afterEach(() => {
   cleanup()
+  $touchPointer.set(false)
   vi.useRealTimers()
 })
 
@@ -49,6 +52,23 @@ function SearchableMenu({ withSearch = true }: { withSearch?: boolean }) {
     </DropdownMenu>
   )
 }
+
+describe('DropdownMenuSearch autofocus', () => {
+  it('autofocuses the search input on a fine pointer', () => {
+    render(<SearchableMenu />)
+
+    const search = screen.getByRole('textbox', { name: 'Search' })
+    expect(search.ownerDocument.activeElement).toBe(search)
+  })
+
+  it('skips search autofocus on touch pointers', () => {
+    $touchPointer.set(true)
+    render(<SearchableMenu />)
+
+    const search = screen.getByRole('textbox', { name: 'Search' })
+    expect(search.ownerDocument.activeElement).not.toBe(search)
+  })
+})
 
 describe('DropdownMenuSearch hover focus', () => {
   it('keeps focus in the search field while the mouse moves over rows (#53980)', () => {

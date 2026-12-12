@@ -69,7 +69,7 @@ try:  # sibling modules; support both package and flat plugin-dir import
     from .adapter_slash_payload import slash_command_text, slash_thread_id
     from .adapter_reactions_context import slack_reactions_marker
     from .adapter_socket_lifecycle import SlackSocketLifecycleMixin
-    from .adapter_vault_code import SlackVaultCodeMixin
+    from .adapter_vault_code import SlackVaultCodeMixin, _mrkdwn_escape
     from .adapter_image_batch import collect_image_uploads
     from .file_urls import is_slack_file_url, is_slack_signin_redirect
     from .adapter_authorship import (
@@ -91,7 +91,7 @@ except ImportError:  # pragma: no cover - plugin loaded outside package context
     from adapter_slash_payload import slash_command_text, slash_thread_id  # type: ignore
     from adapter_reactions_context import slack_reactions_marker  # type: ignore
     from adapter_socket_lifecycle import SlackSocketLifecycleMixin  # type: ignore
-    from adapter_vault_code import SlackVaultCodeMixin  # type: ignore
+    from adapter_vault_code import SlackVaultCodeMixin, _mrkdwn_escape  # type: ignore
     from adapter_image_batch import collect_image_uploads  # type: ignore
     from file_urls import is_slack_file_url, is_slack_signin_redirect  # type: ignore
 
@@ -5039,13 +5039,13 @@ class SlackAdapter(SlackSocketLifecycleMixin, SlackVaultCodeMixin, BasePlatformA
             logger.error("[Slack] %s failed: %s", label, e, exc_info=True)
             return SendResult(success=False, error=str(e))
 
-    # The fence uses the base's own-line opener/closer: a fence touching the command's own backticks
-    # would merge into one longer run.
-    # Resolved per call (not at class-body time) so the active language applies; the budget
-    # below measures ``len()`` of these resolved strings against the 3000-char section cap.
+    # The base's own-line fence (else the command's backticks merge into it); wording resolved per call (active language).
     @property
     def _EA_HEADER(self) -> str:
         return f":warning: *{t('gateway.exec_approval.header')}*\n"
+
+    def _ea_escape(self, text: str) -> str:  # literal mrkdwn (no mentions/links), as send_clarify escapes its question
+        return _mrkdwn_escape(text)
 
     @property
     def _EA_SMART_DENY_LINE(self) -> str:

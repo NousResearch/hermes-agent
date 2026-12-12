@@ -25,7 +25,7 @@ from ..conversation._store.core import _session_row_dict
 from ..conversation._store.local import owned_lineage_ids
 from ..conversation._store.sessions import _own_profile_name
 from ..conversation.sessions import session_record
-from ._local_lineage import hand_off_conversations, moved_receipts
+from ._local_lineage import declare_lane_repoint, repointed_ids
 from ._routes import (
     _COMPRESSION_LINEAGE_CTE, _ORPHAN_CONTIGUITY_DONORS_SQL, _ORPHAN_LINEAGE_DONOR_SQL, _ORPHANS_SQL,
     _PEER_BY_KEY_SQL, _PEER_BY_TUPLE_SQL, ROUTE_RETIRED_SQL, apply_telegram_topic_migration, fence_shared_routes,
@@ -155,6 +155,10 @@ class SQLiteRoutingRepository:
         query_params = [session_id, *identity] if ancestors else [*identity, session_id]
 
         def _do(conn):
+            # Read BEFORE the UPDATE: the walk drops a ``tool`` child and the UPDATE stamps
+            # ``source``, so its answer is only faithful while the columns still describe the
+            # pre-write rows. It is the set the UPDATE targets, and the set the taps declare.
+            repointed = repointed_ids(conn, session_id) if ancestors else ()
             conn.execute(
                 f"""{_COMPRESSION_LINEAGE_CTE if ancestors else ""}
                    UPDATE sessions
@@ -167,12 +171,7 @@ class SQLiteRoutingRepository:
                 query_params,
             )
             if ancestors:
-                # An explicit repoint to a messaging lane moved these rows: the local conversation whose receipt
-                # names one of them goes with it in the same write, or it would match neither lane.
-                if messaging_lane:
-                    moved = {row[0] for row in conn.execute(
-                        f"{_COMPRESSION_LINEAGE_CTE} SELECT id FROM compression_lineage", (session_id,))}
-                    hand_off_conversations(holder, conn, moved_receipts(conn, moved))
+                declare_lane_repoint(holder, conn, repointed, messaging_lane=messaging_lane)
                 return
             # The UPDATE silently no-ops on a missing row: insert it with full identity.
             if conn.execute("SELECT 1 FROM sessions WHERE id = ? LIMIT 1", (session_id,)).fetchone() is None:

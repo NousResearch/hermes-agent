@@ -21,6 +21,8 @@ import { machineRowFacts, machineState } from './machine-status'
 const boxUrl = 'wss://box.invalid/api/ws?profile=default'
 const sockets: FakeSocket[] = []
 let boxUp = true
+// Whether the roster skips dialing box (`connect-on-demand`, as it does an SSH box it has not used).
+let boxDeferred = false
 // How long a new socket takes to open: a returning gateway's handshake is slow enough to watch.
 let openDelayMs = 1
 let primary: HermesGateway
@@ -89,6 +91,7 @@ beforeEach(async () => {
   vi.stubGlobal('WebSocket', FakeSocket)
   sockets.length = 0
   boxUp = true
+  boxDeferred = false
   openDelayMs = 1
   ;(window as unknown as { hermesDesktop: unknown }).hermesDesktop = {
     getConnectionFor: vi.fn(async () => {
@@ -109,7 +112,11 @@ beforeEach(async () => {
     }),
     getAgentRoster: vi.fn(async () => ({
       agents: [],
-      sources: [{ connectionId: 'box', kind: 'remote', label: 'Box', reachable: boxUp }]
+      sources: [
+        boxDeferred
+          ? { connectionId: 'box', error: 'connect-on-demand', kind: 'ssh', label: 'Box', reachable: true }
+          : { connectionId: 'box', kind: 'remote', label: 'Box', reachable: boxUp }
+      ]
     })),
     getGatewayWsUrlFor: vi.fn(async () => boxUrl)
   }
@@ -178,7 +185,13 @@ it('a pruned socket to a stopped gateway keeps the machine down until the roster
   pruneSecondaryGateways(new Set())
   expect(boxState()).toBe('closed')
 
-  // Asked again, the roster is the newer word: down while box is, up once it is back.
+  // A roster that deferred box did not ask it, so it says nothing newer than box's own socket.
+  boxDeferred = true
+  await askRoster()
+  expect(boxState()).toBe('closed')
+
+  // Asked again (and this time dialed), the roster is the newer word: down while box is, up once it is back.
+  boxDeferred = false
   await askRoster()
   expect(boxState()).toBe('closed')
   boxUp = true

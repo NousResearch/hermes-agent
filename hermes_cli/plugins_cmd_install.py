@@ -702,6 +702,64 @@ def recorded_install(install: Callable[[], tuple], *, catalog_name: Optional[str
     return result
 
 
+def _plugins_one_level_down(target: Path) -> list[tuple[str, Path]]:
+    """``(key, directory)`` of the plugins discovery registers directly under *target*. A directory with
+    no manifest of its own is read as a category, so they are keyed ``<target>/<subfolder>``."""
+    root = target.resolve()
+    return sorted((entry[5], Path(str(entry[4]))) for entry in _pc()._discover_all_plugins()
+                  if entry[4] and Path(str(entry[4])).resolve().parent == root)
+
+
+def _split_by_loadable(nested: list[tuple[str, Path]]) -> tuple[list[tuple[str, Path]], list[tuple[str, Path]]]:
+    """``(enableable, stranded)`` of the plugins one level down. A model provider is loaded by
+    ``providers._scan_home_layer``, which does not look inside a category directory (other than
+    ``model-providers/``), so a ``plugins.enabled`` entry for one kept there loads nothing."""
+    from providers import _declares_model_provider_kind
+    stranded = [entry for entry in nested
+                if _declares_model_provider_kind(entry[1]) and not _pc()._default_on(entry[1], "user")]
+    return [entry for entry in nested if entry not in stranded], stranded
+
+
+def _settle_installed_plugin(console, target: Path, manifest: dict, name: str, enable: Optional[bool],
+                             source: tuple[str, Optional[str]]) -> tuple[Path, dict, str, Optional[bool], bool]:
+    """``(target, manifest, name, enable, enableable)`` for the plugin an install actually placed.
+
+    A tree with no manifest of its own is read by discovery as a category: a plugin one level down is
+    registered as ``<repo>/<subfolder>``. That key, never the repo name, is what enable, the consent
+    questions and the closing hint have to name. One such plugin stands in for the tree. None, several or
+    a model provider leave nothing to enable (*enable* comes back False), and what to run instead is named.
+    *source* is the ``(git url, subdir)`` the tree came from."""
+    if _pc()._looks_like_plugin_dir(target):
+        return target, manifest, name, enable, True
+    nested = _plugins_one_level_down(target)
+    enableable, stranded = _split_by_loadable(nested)
+    if len(nested) == 1 and enableable:
+        name, target = nested[0]
+        console.print(f"[dim]The plugin sits in a subfolder of this repository: {name}.[/dim]")
+        return target, _pc()._read_manifest(target), name, enable, True
+    if not stranded or enableable:
+        console.print(
+            f"[yellow]Warning:[/yellow] {name} doesn't contain plugin.yaml, "
+            f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
+    if enableable:
+        console.print(f"[dim]It holds {len(nested)} plugins. Enable the ones you want with "
+                      f"`hermes plugins enable <name>`: {', '.join(key for key, _ in enableable)}.[/dim]")
+    for key, path in stranded:
+        subdir = "/".join(part for part in (source[1], path.name) if part)
+        console.print(f"[yellow]Warning:[/yellow] {key} is a model provider in a subfolder, and Hermes does not "
+                      f"load one from there. Install it on its own: "
+                      f"`hermes plugins install {_pc()._canonical_source(source[0], subdir)}`.")
+    if not nested:
+        console.print("[dim]Nothing here can be turned on.[/dim]")
+    return target, manifest, name, False, False
+
+
+def _say_not_enabled(console, target: Path, name: str, enableable: bool) -> None:
+    """The closing install outcome line, kept for a name ``hermes plugins enable`` accepts."""
+    if enableable:
+        console.print(_not_enabled_notice(target, name))
+
+
 def _announce_source(identifier: str, console, *, brief: bool) -> tuple[Optional[Any], str]:
     """``(catalog entry or None, install identifier)``, printing where the install comes from: the
     catalog pin (plus the entry's description unless *brief*) or the custom-source warning."""
@@ -797,10 +855,8 @@ def cmd_install(
         # The message quotes plugin and catalog text (findings, a reviewed reason): never parsed as markup.
         _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
                              f"{escape(str(e))}")
-    if not _pc()._looks_like_plugin_dir(target):
-        console.print(
-            f"[yellow]Warning:[/yellow] {installed_name} doesn't contain plugin.yaml, "
-            f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
+    target, installed_manifest, installed_name, enable, enableable = _settle_installed_plugin(
+        console, target, installed_manifest, installed_name, enable, (git_url, _subdir))
     _prompt_plugin_env_vars(installed_manifest, console)
 
     # Active replacements (and default-on model providers) settled consent against the staged tree
@@ -869,7 +925,7 @@ def cmd_install(
                 f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.",
             )
     else:
-        console.print(_not_enabled_notice(target, installed_name))
+        _say_not_enabled(console, target, installed_name, enableable)
 
     from hermes_cli.plugin_provider_requests import requires_auth_notice
     if notice := requires_auth_notice(installed_manifest):

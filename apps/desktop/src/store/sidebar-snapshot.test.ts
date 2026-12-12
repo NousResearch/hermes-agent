@@ -2,7 +2,7 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { HermesConnection } from '@/global'
-import { readKey, writeKey } from '@/lib/storage'
+import { onPersistenceEvent, readKey, writeKey } from '@/lib/storage'
 import { $sessions, $sessionsLoading, mergeSessionPage, setConnection, setSessions, setSessionsLoading } from '@/store/session'
 import type { SessionInfo } from '@/types/hermes'
 
@@ -435,5 +435,57 @@ describe('sidebar snapshot sign-out', () => {
     expect(readKey(workScope)).toBeNull()
     expect(readKey(`${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`)).toBeNull()
     expect(readSidebarSnapshot(localScope)).toBeNull()
+  })
+})
+
+describe('sidebar snapshot write deduplication', () => {
+  it('skips rewriting localStorage and the scope index when rows are unchanged', () => {
+    const writes: string[] = []
+    const unsubscribe = onPersistenceEvent(event => {
+      if (event.op === 'write') {
+        writes.push(event.key)
+      }
+    })
+
+    try {
+      const initial = [row('a', { last_active: 2_000, title: 'Alpha' }), row('b', { last_active: 1_000, title: 'Beta' })]
+
+      markSidebarSnapshotLive(localScope, initial)
+      expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
+
+      writes.length = 0
+      // Periodic refresh returning identical rows (even in different input order) writes nothing.
+      markSidebarSnapshotLive(localScope, [
+        row('b', { last_active: 1_000, title: 'Beta' }),
+        row('a', { last_active: 2_000, title: 'Alpha' })
+      ])
+      expect(writes).toEqual([])
+
+      // Cold hydration seeds the dedup cache so an identical first live refresh also skips rewriting.
+      _resetSidebarSnapshotForTests()
+      setSessions([])
+      expect(hydrateSidebarSnapshot(localScope)).toBe(2)
+      writes.length = 0
+      markSidebarSnapshotLive(localScope, initial)
+      expect(writes).toEqual([])
+
+      // A real metadata change persists again.
+      markSidebarSnapshotLive(localScope, [
+        row('a', { last_active: 3_000, title: 'Alpha updated' }),
+        row('b', { last_active: 1_000, title: 'Beta' })
+      ])
+      expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
+
+      // A cross-window storage event clears the scope's dedup entry so the next save writes.
+      writes.length = 0
+      window.dispatchEvent(new StorageEvent('storage', { key: localScope, newValue: null }))
+      saveSidebarSnapshot(localScope, [
+        row('a', { last_active: 3_000, title: 'Alpha updated' }),
+        row('b', { last_active: 1_000, title: 'Beta' })
+      ])
+      expect(writes).toEqual([localScope, `${SIDEBAR_SNAPSHOT_KEY_PREFIX}.index`])
+    } finally {
+      unsubscribe()
+    }
   })
 })

@@ -52,6 +52,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import logging
+import sqlite3
 import threading
 import time
 from dataclasses import dataclass, field, replace
@@ -59,6 +60,7 @@ from typing import Any, Callable, Optional
 
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.native_compaction import native_compaction_enabled
+from persistence.core.errors import PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -221,11 +223,12 @@ def _origin(entry: Optional[PreparedSummary]) -> Optional[str]:
 
 
 def _saved_row(entry: PreparedSummary) -> dict[str, Any]:
-    """*entry* as the JSON object saved on the session row."""
+    """*entry* as the JSON object saved on the session row. The pass's per-call summary state (the summary model it
+    fell back to, its aux failure) is the closed agent's and is not saved: the next agent resolves its own."""
     return {
         "version": _SAVED_VERSION, "session_id": entry.session_id, "compress_start": entry.compress_start,
         "compress_end": entry.compress_end, "identities": [list(identity) for identity in entry.identities],
-        "summary": entry.summary, "body": entry.body, "call_state": entry.call_state, "telemetry": entry.telemetry,
+        "summary": entry.summary, "body": entry.body, "telemetry": entry.telemetry,
     }
 
 
@@ -237,8 +240,7 @@ def _from_saved_row(row: Any) -> Optional[PreparedSummary]:
         identities = tuple((str(s), None if u is None else str(u), str(d)) for s, u, d in row["identities"])
         return PreparedSummary(
             str(row["session_id"]), int(row["compress_start"]), int(row["compress_end"]), identities,
-            str(row["summary"]), str(row["body"]), call_state=dict(row.get("call_state") or {}),
-            telemetry=dict(row.get("telemetry") or {}), restored=True,
+            str(row["summary"]), str(row["body"]), telemetry=dict(row.get("telemetry") or {}), restored=True,
         )
     except (AttributeError, KeyError, TypeError, ValueError):
         return None
@@ -686,6 +688,17 @@ def release_for_agent(agent: Any) -> None:
         prepared.save(compressor, "agent released", "agent_released")
 
 
+def forget_saved(store: Any, session_id: Optional[str]) -> None:
+    """/new or /reset with no live agent to forget through: delete the summary saved for *session_id* on *store*
+    (the owning profile's storage interface handle; None is a no-op). Best-effort, like every saved-state write."""
+    if store is None or not session_id:
+        return
+    try:
+        store.sessions.patch_model_config(session_id, {SAVED_SUMMARY_KEY: None})
+    except (sqlite3.Error, PersistenceError) as exc:
+        logger.info("prepared summary delete failed for %s: %s", session_id, exc)
+
+
 def forget_for_agent(agent: Any) -> None:
     """/new or /reset on *agent*'s chat: drop its summary and delete the one saved for the session it leaves."""
     compressor = getattr(agent, "context_compressor", None)
@@ -711,7 +724,8 @@ def hand_over(source: Any, target: Any) -> None:
 
 def adopt(compressor: Any, prepared: PreparedSummary) -> None:
     """Leave the live compressor as the inline summary call would have: the summary is the iterative base,
-    failure state cleared, the pass's main-model fallback (if any) carried over, its call in the telemetry."""
+    failure state cleared, the pass's main-model fallback (if any) carried over, its call in the telemetry. A
+    restored summary's pass ran on another agent, so its per-call state is never applied here."""
     state = getattr(compressor, "prepared_compaction", None)
     telemetry = getattr(compressor, "_active_compression_telemetry", None)
     if state is not None:
@@ -720,7 +734,7 @@ def adopt(compressor: Any, prepared: PreparedSummary) -> None:
                 state._taken = None
             state.spliced_attempt_id = telemetry.get("attempt_id") if isinstance(telemetry, dict) else None
     compressor._record_summary_success(prepared.body)
-    for name, value in prepared.call_state.items():
+    for name, value in ({} if prepared.restored else prepared.call_state).items():
         setattr(compressor, name, value)
     if isinstance(telemetry, dict):
         telemetry.update({key: value for key, value in prepared.telemetry.items() if value is not None})

@@ -1022,6 +1022,25 @@ class TestStreamTtsToSpeaker:
         assert done_evt.is_set()
 
 
+class TestReceiverPauseNesting:
+    """Bot speech pauses capture; overlapping speakers (ack + reply) nest their pauses."""
+
+    def test_overlapping_pauses_hold_until_the_last_resume(self):
+        """An ack and a reply overlap: the first to finish must not re-open the mic under the other."""
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
+
+        receiver = VoiceReceiver(MagicMock())
+        receiver.pause()  # ack
+        receiver.pause()  # reply
+        receiver.resume()  # ack drained
+        assert receiver._paused
+        receiver.resume()  # reply drained
+        assert not receiver._paused
+        receiver.resume()  # an unmatched resume never goes negative
+        receiver.pause()
+        assert receiver._paused
+
+
 # =====================================================================
 # Bug 1: VoiceReceiver.stop() must hold lock while clearing shared state
 # =====================================================================

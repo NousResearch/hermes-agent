@@ -23,6 +23,12 @@ _GLOBAL_DEFAULTS: dict[str, Any] = {
     "reasoning_style": "code",  # "code" (💭 **Reasoning:** + fence), "blockquote" ("> "), "subtext" ("-# " Discord)
     "tool_preview_length": 0,
     "streaming": None,  # None = follow top-level streaming config
+    # Completion message effect (Telegram private chats only): an animated effect on the final
+    # message of turns lasting at least message_effect_min_seconds. Emoji name keys the adapter's
+    # id table; false/off = disabled.
+    "message_effects": False,
+    "message_effect": "🎉",
+    "message_effect_min_seconds": 60,
     # Gateway-only assistant/status chatter; mobile platforms opt down to final-answer-first.
     "interim_assistant_messages": True,
     "suppress_warning_notifications": False,
@@ -201,6 +207,8 @@ _NORMALISERS: dict[str, Any] = {
     "tool_progress": _norm_tristate("all", "off", {"off", "new", "all", "verbose", "log"}),
     "show_reasoning": _norm_bool,
     "streaming": _norm_bool,
+    "message_effects": _norm_bool,
+    "message_effect_min_seconds": _norm_int,
     "interim_assistant_messages": _norm_bool,
     "suppress_warning_notifications": _norm_suppress_warning_notifications,
     "long_running_notifications": _norm_long_running,

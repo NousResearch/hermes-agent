@@ -18,7 +18,9 @@ from persistence.sqlite._holder import ReadHolder, StoreHolder
 from persistence.sqlite._schema_ddl import (
     _MERGE_DISPLAY_META, _RESET_END_REASONS, _RESET_END_REASONS_SQL, _legacy_reset_child_sql, _sql_json_extract,
 )
-from persistence.sqlite.conversation._store.sql_common import _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _in_one_read, _placeholders
+from persistence.sqlite.conversation._store.sql_common import (
+    _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _RESUME_SUBAGENT_CHILD_CLAUSE, _in_one_read, _placeholders,
+)
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
     display_copy_order_sql, later_tool_copy_ids, not_a_later_tool_copy_sql,
@@ -1428,6 +1430,22 @@ def get_messages_around(holder: StoreHolder, session_id: str, around_message_id:
     return {"window": window_msgs, "messages_before": max(0, len(before_rows) - 1), "messages_after": len(after_rows)}
 
 
+# The resume walk's next step: the newest child that is not a branch, delegate, reset or tool row, nor a row a
+# subagent created under a chat (a markerless one would otherwise take the chat's resume, see
+# ``_RESUME_SUBAGENT_CHILD_CLAUSE``).
+_RESUME_CHILD_SQL = ("SELECT id FROM sessions AS child WHERE child.parent_session_id = ? "
+    f"  AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL "
+    f"  AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL "
+    f"  AND {_sql_json_extract('child.model_config', '$._reset_from')} IS NULL "
+    f"  AND NOT {_legacy_reset_child_sql('child', _RESET_END_REASONS_SQL)} "
+    "  AND COALESCE(child.source, '') != 'tool' "
+    f"  {_RESUME_SUBAGENT_CHILD_CLAUSE} "
+    "ORDER BY child.started_at DESC, child.id DESC LIMIT 1")
+# A reader never migrates, so a store from before ``created_source`` lacks the column; none of its rows can then be
+# subagent-created without the ``_delegate_from`` marker the step already excludes.
+_RESUME_CHILD_SQL_WITHOUT_CREATED = _RESUME_CHILD_SQL.replace(_RESUME_SUBAGENT_CHILD_CLAUSE, "")
+
+
 def resolve_resume_session_id(holder: ReadHolder, session_id: str) -> str:
     """Redirect a resume target to the descendant holding the messages: follow the compression chain to
     the live tip (lineage-aware, so delegate/branch children never hijack it), then walk
@@ -1450,18 +1468,18 @@ def resolve_resume_session_id(holder: ReadHolder, session_id: str) -> str:
         current = session_id
         seen = {current}
         best = None  # deepest node with messages
+        child_sql = _RESUME_CHILD_SQL
         for _ in range(32):
             try:
                 if conn.execute("SELECT 1 FROM messages WHERE session_id = ? LIMIT 1", (current,)).fetchone() is not None:
                     best = current
-                child_row = conn.execute(
-                    "SELECT id FROM sessions AS child WHERE child.parent_session_id = ? "
-                    f"  AND {_sql_json_extract('child.model_config', '$._branched_from')} IS NULL "
-                    f"  AND {_sql_json_extract('child.model_config', '$._delegate_from')} IS NULL "
-                    f"  AND {_sql_json_extract('child.model_config', '$._reset_from')} IS NULL "
-                    f"  AND NOT {_legacy_reset_child_sql('child', _RESET_END_REASONS_SQL)} "
-                    "  AND COALESCE(child.source, '') != 'tool' "
-                    "ORDER BY child.started_at DESC, child.id DESC LIMIT 1", (current,)).fetchone()
+                try:
+                    child_row = conn.execute(child_sql, (current,)).fetchone()
+                except sqlite3.OperationalError as exc:
+                    if "created_source" not in str(exc):
+                        raise
+                    child_sql = _RESUME_CHILD_SQL_WITHOUT_CREATED  # an old store: the rest of the walk skips it
+                    child_row = conn.execute(child_sql, (current,)).fetchone()
             except Exception:  # health: allow BLE001 -- a failed lookup resumes the id reached
                 return session_id
             if child_row is None or not child_row["id"] or child_row["id"] in seen:

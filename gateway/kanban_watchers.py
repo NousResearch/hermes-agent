@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -149,10 +150,23 @@ class GatewayKanbanWatchersMixin:
         """Undo a claimed notification cursor after send failure."""
         self._kanban_sub_op(board, "rewind_notify_cursor", sub, claimed_cursor=claimed_cursor, old_cursor=old_cursor)
 
-    async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task) -> None:
+    def _kanban_attachment_paths(self, board: Optional[str], task_id: str) -> list[str]:
+        """Sync helper (runs in to_thread): stored paths of the files attached to *task_id* on its board."""
+        from hermes_cli import kanban_db as _kb
+        from hermes_cli import kanban_db_connect as _kbc
+        with _kb.pin_first_board_resolution():
+            conn = _kbc.connect(board=board)
+            try:
+                return [a.stored_path for a in _kb.list_attachments(conn, task_id) if a.stored_path]
+            finally:
+                conn.close()
+
+    async def _deliver_kanban_artifacts(self, *, adapter, chat_id: str, metadata: dict, event_payload: Optional[dict], task,
+                                        board: Optional[str] = None) -> None:
         """Upload artifact files referenced by a completed kanban task.
 
-        Sources, in priority order: ``event_payload['artifacts']``,
+        Sources, in priority order: ``event_payload['artifacts']``, the files
+        attached to the task (``kanban_attach``, the dashboard or the CLI),
         ``event_payload['summary']``, then ``task.result`` (legacy). Paths are
         deduplicated, missing files are skipped (may be mentioned for
         reference only), and upload errors are logged, never raised.
@@ -168,6 +182,17 @@ class GatewayKanbanWatchersMixin:
                 prose_paths += adapter.extract_local_files(summary)[0]
         if task is not None and getattr(task, "result", None):
             prose_paths += adapter.extract_local_files(str(task.result))[0]
+        # A worker in an isolated sandbox can hand files over only by attaching
+        # them to its card: those never appear as paths in the payload or result.
+        task_id = getattr(task, "id", None) if task is not None else None
+        if task_id:
+            try:
+                attached = await asyncio.to_thread(self._kanban_attachment_paths, board, task_id)
+            except (sqlite3.Error, OSError) as exc:
+                logger.warning("kanban notifier: reading attachments of %s failed: %s", task_id, exc)
+                attached = []
+            staged = {os.path.basename(p) for p in raw_paths}
+            raw_paths += [p for p in attached if os.path.basename(p) not in staged]
         # A staged copy and the scratch original it was copied from are the
         # same deliverable; on a review handoff the original still exists, so
         # prose mentions of it must not upload the file a second time.

@@ -566,7 +566,7 @@ def test_startup_never_prints_any_part_of_oauth_bearer(kilo, monkeypatch, capsys
     from agent import agent_init
 
     bearer = "unique-prefix.jwt.unique-suffix"
-    agent = SimpleNamespace(provider="kilocode", model="kilo/test-model", quiet_mode=False, auth_mode="oauth",
+    agent = SimpleNamespace(provider="kilocode", model="kilo/test-model", base_url=GATEWAY, quiet_mode=False, auth_mode="oauth",
                             _create_openai_client=lambda *a, **k: object())
     monkeypatch.setattr(agent_init, "_explicit_client_kwargs", lambda *_: {"api_key": bearer, "base_url": GATEWAY})
     monkeypatch.setattr(agent_init, "_apply_openai_header_policy", lambda *_: None)

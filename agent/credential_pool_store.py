@@ -22,13 +22,13 @@ def rows_for_provider(store: dict, provider: str) -> list:
 
 
 def strict_pool_snapshot(provider: str) -> tuple[list, Path | None]:
-    from agent.credential_pool import _borrowed_single_use_pool_root
+    from agent.credential_pool import _guarded_global_root
     from agent.credential_pool_plugin import strict_refresh_enabled
 
     if not strict_refresh_enabled(provider):
         return auth_mod.read_credential_pool(provider), None
     local_rows = rows_for_provider(auth_mod._load_auth_store(), provider)
-    if local_rows or (root := _borrowed_single_use_pool_root()) is None:
+    if local_rows or (root := _guarded_global_root(auth_mod._global_auth_file_path())) is None:
         return local_rows, None
     return rows_for_provider(auth_mod._load_auth_store(root), provider), root
 

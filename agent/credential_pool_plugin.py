@@ -85,6 +85,14 @@ def strict_refresh_availability(entry: PooledCredential, strict: bool, now: floa
     return rotate or (entry.expires_at_ms or 0) > int(now * 1000), rotate
 
 
+def cooling_oauth_bearer(entry: PooledCredential | None, now: float) -> PooledCredential | None:
+    if entry is not None and (entry.expires_at_ms or 0) > int(now * 1000):
+        state, _, deadline = refresh_fence_state(entry)
+        if state == "cooldown_until" and now < deadline:
+            return entry
+    return None
+
+
 def refresh_fenced_row(
     pool: CredentialPool, entry: PooledCredential, post: Callable[[PooledCredential], Any], *,
     allow_post: bool, failed_key: Optional[str],
@@ -175,7 +183,7 @@ def refresh_fenced_row(
             commit(replace(stored, extra={**stored.extra, REFRESH_FENCE: cooldown}))
         except OSError:
             reconnect()
-    except Exception:  # no response or commit failure is safe to retry
+    except Exception:  # health: allow BLE001 -- plugin errors are untrusted, never log or replay the submitted grant
         reconnect()
     return None
 

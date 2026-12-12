@@ -2140,17 +2140,15 @@ def get_auth_status(provider_id: Optional[str] = None) -> dict[str, Any]:
                 ]
                 if rows:
                     now = time.time()
-                    usable = []
+                    live = needs_refresh = False
                     for row in rows:
                         state, _, deadline = refresh_fence_state(row)
-                        if row.last_status != STATUS_DEAD and (
-                            state == "ready" or (state == "cooldown_until" and now >= deadline)
-                        ):
-                            usable.append(row)
-                    live = any(row.access_token and (row.expires_at_ms or 0) > now * 1000 for row in usable)
+                        if row.last_status != STATUS_DEAD and state in ("ready", "cooldown_until"):
+                            live |= bool(row.access_token and (row.expires_at_ms or 0) > now * 1000)
+                            needs_refresh |= bool(row.refresh_token and now >= deadline)
                     return {**status, "configured": True, "logged_in": live, "auth_type": AUTH_TYPE_OAUTH,
                             "base_url": profile.oauth_base_url, "accounts": len(rows),
-                            "needs_refresh": not live and any(row.refresh_token for row in usable)}
+                            "needs_refresh": not live and needs_refresh}
         return status
     return {"logged_in": False}
 

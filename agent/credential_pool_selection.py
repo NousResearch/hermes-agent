@@ -209,7 +209,8 @@ class CredentialPoolSelectionMixin:
     def _save_rotation_unlocked(self, entry: PooledCredential, rotated: PooledCredential, *,
                                 clear_status: bool) -> None:
         """Save a POST's rotated pair before the pool lock is back; ``clear_status`` lifts the row's status too."""
-        from agent.credential_pool import _MARK_OK, persist_pool_entries
+        from agent.credential_pool import _MARK_OK
+        from agent.credential_pool_store import persist_pool_entries
         from hermes_cli.auth import _entry_ids, read_credential_pool
         saved = replace(rotated, **_MARK_OK) if clear_status else rotated
         try:

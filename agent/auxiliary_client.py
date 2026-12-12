@@ -39,7 +39,7 @@ from agent.auxiliary_custom_credentials import (
 from agent.errors import InvalidProviderResponseError
 from agent.auxiliary_fallback_recovery import reapply_repairs
 from agent.auxiliary_managed_local import _is_managed_local_endpoint
-from agent.auxiliary_oauth import _pool_cache_hint as _pool_cache_hint, _resolve_api_key_branch, cached_pool as _cached_pool
+from agent.auxiliary_oauth import _pool_cache_hint, _resolve_api_key_branch, cached_pool as _cached_pool
 from agent.auxiliary_reasoning_floor import remember_reasoning_floor, with_reasoning_floor
 from agent.auxiliary_profile_gates import (
     PROFILE_REASONING_KEYS, contains_profile_reasoning_fields, profile_forwards_max_tokens, resolve_aux_extra_body_reasoning,

@@ -20,7 +20,7 @@ def build_logout_parser(subparsers, *, cmd_logout: Callable) -> None:
 def _configured_provider(auth) -> str:
     try:
         config = auth.read_raw_config()
-    except Exception:
+    except (OSError, ValueError):
         return ""
     model = config.get("model") if config else None
     provider = model.get("provider") if isinstance(model, dict) else None

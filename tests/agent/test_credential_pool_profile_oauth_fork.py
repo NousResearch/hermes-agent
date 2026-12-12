@@ -464,10 +464,10 @@ def test_auth_add_never_reports_added_for_a_row_the_store_did_not_keep(fleet, mo
     """"Added" is printed only for a credential the store holds afterwards."""
     from argparse import Namespace
 
-    from agent import credential_pool
+    from hermes_cli import auth
     from hermes_cli.auth_commands import auth_add_command
 
-    monkeypatch.setattr(credential_pool, "write_credential_pool", lambda *a, **kw: [])
+    monkeypatch.setattr(auth, "write_credential_pool", lambda *a, **kw: [])
     with pytest.raises(SystemExit, match="not saved"):
         auth_add_command(Namespace(
             provider="openrouter", auth_type="api-key", api_key="sk-or-v1-new", label="new", priority=None,

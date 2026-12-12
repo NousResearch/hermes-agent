@@ -267,6 +267,15 @@ def close_shared_transports() -> int:
     return len(transports)
 
 
+def print_startup_auth_banner(agent: Any, api_key: Any, print_key_banner) -> None:
+    if getattr(agent, "auth_mode", "") == "oauth":
+        print("🔑 Authentication: OAuth")
+        return
+    from gateway.warning_notifications import warning_notifications_enabled
+
+    print_key_banner(api_key, "API key", warn_missing=warning_notifications_enabled(agent.platform))
+
+
 def ensure_route_client_headers(client_kwargs: dict, provider: str) -> None:
     """Supply required provider headers on rebuild without overriding caller headers."""
     from agent.provider_route_hooks import route_answer

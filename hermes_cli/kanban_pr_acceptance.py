@@ -45,7 +45,10 @@ def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
         # code + endpoint, never gh's stderr (credentials/host details).
         denied = re.search(r"HTTP (40[134])", exc.stderr or "")
         if denied:
-            raise _GateAuthError(f"HTTP {denied[1]} on {endpoint.split('?')[0]}") from None
+            where = f"HTTP {denied[1]} on {endpoint.split('?')[0]}"
+            if denied[1] == "403" and _is_plan_unavailable(exc.stdout):
+                raise _PlanUnavailableError(where) from None
+            raise _GateAuthError(where) from None
         if exc.returncode == 4:  # gh's authentication-required exit: this profile has no login
             raise _GateAuthError(f"gh has no login for {endpoint.split('?')[0]}") from None
         raise
@@ -59,6 +62,125 @@ class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""
+
+
+# GitHub's structured refusal of a plan-gated feature (branch rules on a private repository of a
+# plan without them), as gh prints the body: the exact message with status "403", alone or as the
+# only element of a --slurp page list. Anything else at HTTP 403 stays an auth refusal.
+_PLAN_UNAVAILABLE_MESSAGE = "Upgrade to GitHub Pro or make this repository public to enable this feature."
+
+
+class _PlanUnavailableError(_GateAuthError):
+    """GitHub refused a read because the repository's plan lacks the feature. Only the branch-rules
+    read handles it (with the managed policy fallback); anywhere else it stays an auth refusal."""
+
+
+class _PlanPolicyError(RuntimeError):
+    """The plan-limited fallback has no usable managed required-check policy."""
+
+
+def _is_plan_unavailable(stdout: str | None) -> bool:
+    try:
+        body = json.loads(stdout or "")
+    except ValueError:
+        return False
+    if isinstance(body, list) and len(body) == 1:
+        body = body[0]
+    return (isinstance(body, dict) and body.get("message") == _PLAN_UNAVAILABLE_MESSAGE
+            and str(body.get("status")) == "403")
+
+
+_POLICY_KEY = "kanban.pr_acceptance.plan_limited_required_checks"
+
+
+def _plan_limited_policy(repo: str, branch: str) -> set[tuple[str, int]]:
+    """The operator-declared required checks for *repo*'s *branch* when GitHub cannot serve branch
+    rules on the repository's plan. Hermes enforces them at completion; GitHub does not.
+
+    The only source is managed config, read strictly: agents can write a profile's config.yaml,
+    so a profile layer could let a worker author the policy that completes its own card. A
+    missing managed file, a non-mapping root, an absent key, or an unreadable or malformed file
+    all leave no policy, and the card stays blocked. Every entry pins a GitHub App: a commit
+    status (no App attribution) never satisfies one. Values are literal: no ``${VAR}`` expansion."""
+    from hermes_cli.config_backend import ConfigBackendUnavailable
+    from hermes_cli.managed_scope import load_managed_config
+    from hermes_yaml import YAMLError
+
+    where = f"{_POLICY_KEY} for {repo} base {branch!r} in managed config"
+    try:
+        managed = load_managed_config(strict=True)
+    except (OSError, ValueError, YAMLError, ConfigBackendUnavailable) as exc:  # ValueError: undecodable or non-mapping root
+        raise _PlanPolicyError(f"{where} is invalid: managed config is unreadable or malformed ({type(exc).__name__})") from None
+    node = _policy_map(managed, where)
+    if node is None:
+        raise _PlanPolicyError(f"no local required-check policy ({where}) is declared")
+    # GitHub owner/repo names are case-insensitive; two spellings of one repository are ambiguous.
+    declared = [v for k, v in node.items() if isinstance(k, str) and k.casefold() == repo.casefold()]
+    if len(declared) > 1:
+        raise _PlanPolicyError(f"{where} is invalid: the repository is declared more than once")
+    if not declared:
+        raise _PlanPolicyError(f"no local required-check policy ({where}) is declared")
+    branches = declared[0]
+    if not isinstance(branches, dict) or not all(isinstance(k, str) for k in branches):
+        raise _PlanPolicyError(f"{where} is invalid: the repository must map quoted base branch names to checks")
+    if branches.get(branch) is None:
+        raise _PlanPolicyError(f"no local required-check policy ({where}) is declared")
+    return _policy_checks(branches[branch], where)
+
+
+def _policy_map(document, where: str) -> dict | None:
+    """The ``OWNER/REPO`` map at :data:`_POLICY_KEY` in the managed config, or None when undeclared."""
+    node = document
+    for key in _POLICY_KEY.split("."):
+        if node is None:
+            return None
+        if not isinstance(node, dict):
+            raise _PlanPolicyError(f"{where} is invalid: a parent of {key!r} is not a mapping")
+        node = node.get(key)
+    if node is not None and not isinstance(node, dict):
+        raise _PlanPolicyError(f"{where} is invalid: it must map OWNER/REPO to base branches")
+    return node
+
+
+def _policy_checks(checks, where: str) -> set[tuple[str, int]]:
+    if not isinstance(checks, list) or not checks:
+        raise _PlanPolicyError(f"{where} is invalid: it must be a nonempty list of checks")
+    required = set()
+    for item in checks:
+        if not isinstance(item, dict) or set(item) != {"context", "app_id"}:
+            raise _PlanPolicyError(f"{where} is invalid: each check needs exactly context and app_id")
+        context, app_id = item["context"], item["app_id"]
+        if not isinstance(context, str) or not context.strip():
+            raise _PlanPolicyError(f"{where} is invalid: a context is empty")
+        if type(app_id) is not int or app_id <= 0:
+            raise _PlanPolicyError(f"{where} is invalid: {context!r} needs a positive GitHub App ID")
+        required.add((context, app_id))
+    return required
+
+
+def _required_checks(repo: str, branch: str, repository: dict, protection: dict, receipt: dict,
+                     profile_home: str | None) -> set:
+    """Classic protection plus active ruleset contexts; on a private repository whose plan lacks
+    branch rules, the operator's managed policy is added to (never substituted for) what GitHub
+    still reports. Observed runs and workflow files never become requirements."""
+    required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
+    try:
+        rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
+                     paginate=True, profile_home=profile_home)
+    except _PlanUnavailableError:
+        if repository.get("isPrivate") is not True:
+            raise  # a public repository is never plan-limited: an unexplained refusal
+        local = _plan_limited_policy(repo, branch)
+        receipt["policy"] = {"rulesets": "plan_unavailable", "key": _POLICY_KEY, "source": "managed config",
+                             "enforced_by": "hermes completion gate, not GitHub branch protection",
+                             "local_required": [{"context": c, "app_id": a} for c, a in sorted(local)]}
+        return required | local
+    for page in rules:
+        for rule in page:
+            if rule["type"] == "required_status_checks":
+                required.update((r["context"], r.get("integration_id"))
+                                for r in rule["parameters"]["required_status_checks"])
+    return required
 
 
 # Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
@@ -152,7 +274,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         repo, number = match[1], int(match[2])
         receipt["pr_url"] = url
         owner, name = repo.split("/")
-        query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{pullRequest(number:{number:d}){{headRefOid baseRefName state\n            baseRef{{branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
+        query = f'{{repository(owner:{json.dumps(owner)},name:{json.dumps(name)}){{isPrivate pullRequest(number:{number:d}){{headRefOid baseRefName state\n            baseRef{{branchProtectionRule{{requiredStatusChecks{{context app{{databaseId}}}}}}}}}}}}}}'
         repository = _api("graphql", query=query, profile_home=profile_home)["data"]["repository"]
         if repository is None:
             # A private repo the login cannot read resolves to null, not an error.
@@ -163,14 +285,7 @@ def collect_acceptance(contract: str, published_pr: str | None,
         if not re.fullmatch(r"[0-9a-f]{40}", sha) or pr["state"] not in {"OPEN", "MERGED"}:
             raise ValueError("PR is closed or current head is unavailable")
         protection = (pr.get("baseRef") or {}).get("branchProtectionRule") or {}
-        required = {(r["context"], (r.get("app") or {}).get("databaseId")) for r in protection.get("requiredStatusChecks", [])}
-        rules = _api(f"repos/{repo}/rules/branches/{quote(branch, safe='')}?per_page=100",
-                     paginate=True, profile_home=profile_home)
-        for page in rules:
-            for rule in page:
-                if rule["type"] == "required_status_checks":
-                    required.update((r["context"], r.get("integration_id"))
-                                    for r in rule["parameters"]["required_status_checks"])
+        required = _required_checks(repo, branch, repository, protection, receipt, profile_home)
         receipt["required"] = [{"context": c, "app_id": a} for c, a in sorted(required, key=str)]
         if not required:
             receipt["detail"] = "No repository-required checks are configured; explicitly use a local-only contract for non-CI tasks."
@@ -212,6 +327,17 @@ def collect_acceptance(contract: str, published_pr: str | None,
             return receipt
         receipt["classification"] = next((x for x in outcomes if x != "success"), "missing" if not outcomes else "success")
         receipt["ok"] = receipt["classification"] == "success"
+        return receipt
+    except _PlanPolicyError as exc:
+        receipt.update(
+            classification="plan_unavailable",
+            detail=f"GitHub does not serve branch rules on this private repository's plan, and {exc}.",
+            recovery=f"An operator must declare {_POLICY_KEY} for this repository and base branch "
+                     "(a nonempty list of contexts, each with its GitHub App ID) in Hermes managed "
+                     "config, or enable branch rules on GitHub. A profile's config.yaml is never "
+                     "consulted, and agents must not author this policy. The policy is enforced by "
+                     "this Hermes completion gate only; GitHub does not enforce it. Use kanban_block "
+                     "to retain the task and workspace while this capability is unavailable.")
         return receipt
     except _GateAuthError as exc:
         login = f"assignee profile {assignee!r}'s gh login" if assignee else "the ambient gh login"

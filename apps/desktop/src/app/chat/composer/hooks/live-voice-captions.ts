@@ -11,8 +11,8 @@
  *   own sentence first.
  * - A backchannel ("Uh-huh", "Sounds great!" while the user is still talking) is not a line: a
  *   voice line that began inside an utterance the user then went on talking in is dropped, and so
- *   are the few words the voice had just said when the user talks on ("Mm-hm." before its "I'll
- *   compare the forecasts.").
+ *   is a short exclamation the voice had just finished when the user talks on ("Mm-hm." before its
+ *   "I'll compare the forecasts."); words it is still in the middle of are its reply.
  * - A reply the user cut off keeps only the words they heard (`voiceCut`).
  * - Each line is bound to the chat on screen, and to where that chat stood, when it starts
  *   (`begin`), and filed once over, in the order the lines were said.
@@ -59,12 +59,17 @@ const UNANSWERED_HOLD_MS = 15_000
 const SAID_SETTLE_MS = 1_200
 /** Quiet after the user's last words before their utterance is over (GPT-Live closes one at 1.5 s). */
 const HEARD_SETTLE_MS = 1_600
-/** At most this many words said before the user talks on are an interjection, not a reply. */
+/** A finished exclamation of at most this many words before the user talks on is an interjection. */
 const BACKCHANNEL_WORDS = 3
 
 const WORD_RE = /[\p{L}\p{N}]/u
 const SENTENCE_END_RE = /[.!?。！？]["'”’)\]]*(?:\s|$)/u
 const ENDS_SENTENCE_RE = /[.!?。！？]["'”’)\]]*\s*$/u
+
+/** A short finished exclamation ("Mm-hm.", "Sounds great!"), not the start of a sentence. */
+function isInterjection(text: string): boolean {
+  return ENDS_SENTENCE_RE.test(text) && text.trim().split(/\s+/).length <= BACKCHANNEL_WORDS
+}
 
 /** Where `text`'s first sentence ends (the index after it), or -1. */
 function sentenceEnd(text: string): number {
@@ -101,7 +106,7 @@ export class LiveVoiceCaptions {
     if (WORD_RE.test(fragment.text)) {
       const said = this.said
 
-      if (said && !said.relayed && fragment.startMs > said.startMs && said.text.trim().split(/\s+/).length <= BACKCHANNEL_WORDS) {
+      if (said && !said.relayed && fragment.startMs > said.startMs && isInterjection(said.text)) {
         this.clearTimer('saidTimer')
         this.said = null
       }

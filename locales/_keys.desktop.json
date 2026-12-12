@@ -1242,6 +1242,7 @@
     "composer.voiceEngineLive",
     "composer.voiceEngineLiveNeedsKey",
     "composer.voiceEngineLiveShort",
+    "composer.voiceEngineNotInNous",
     "composer.voiceOptions",
     "composer.voiceSettings",
     "composer.wakeWord",

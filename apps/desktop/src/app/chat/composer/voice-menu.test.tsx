@@ -76,10 +76,14 @@ describe('VoiceMenu wake-word feedback (HADESK-85)', () => {
 })
 
 describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
-  it('offers an enabled menu item opening Voice settings when live voice is unavailable', () => {
+  it("opens each missing engine's own vendor key card, and says the live engines are not part of Nous", () => {
     $voiceLiveStatus.set({
       available: false,
-      engines: { 'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' } },
+      engines: {
+        'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, voice: 'Kore' },
+        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', voice: 'marin' },
+        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', voice: 'ara' }
+      },
       greeting: true,
       mode: 'chained',
       model: '',
@@ -97,13 +101,25 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       </I18nProvider>
     )
 
-    const reason = screen.getByText('Needs an OpenAI API key')
-    const actionItem = reason.closest('[role="menuitem"]')
-    expect(actionItem).not.toBeNull()
-    expect(actionItem?.getAttribute('aria-disabled')).not.toBe('true')
+    const opened = (text: string) => {
+      const item = screen.getByText(text).closest('[role="menuitem"]')
+      expect(item?.getAttribute('aria-disabled')).not.toBe('true')
+      fireEvent.click(item!)
+      const url = new URL($routeRequest.get()!.path, 'app://hermes')
 
-    fireEvent.click(actionItem!)
-    expect($routeRequest.get()?.path).toBe('/settings?tab=config:voice&full=1')
+      return [url.pathname, url.searchParams.get('tab'), url.searchParams.get('pview'), url.searchParams.get('key')]
+    }
+
+    expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual(['/settings', 'providers', 'keys', 'XAI_API_KEY'])
+    expect(opened('GPT-Live: sign in or add an OpenAI API key')).toEqual([
+      '/settings',
+      'providers',
+      'keys',
+      'OPENAI_API_KEY'
+    ])
+    // Gemini has its key: no row for it.
+    expect(screen.queryByText(/^Gemini Live: sign in/)).toBeNull()
+    expect(screen.getByText(/not on your Nous subscription/)).toBeTruthy()
   })
 })
 

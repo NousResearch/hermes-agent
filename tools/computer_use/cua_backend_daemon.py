@@ -23,8 +23,9 @@ from hermes_cli.process_identity import release_process_group_once_empty, spawn_
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
 # The only bundle identity the private daemon may launch through, and the teams that sign official
-# releases. Exact matches only: a suffixed identifier or other team is an impostor.
-_CUA_DRIVER_TEAM_IDS = ("4YEC26S9KF", "YCK386LBJ7")
+# releases: Cua's own teams plus Nous Research, which re-signs the CuaDriver.app bundled inside
+# Hermes Agent.app. Exact matches only: a suffixed identifier or other team is an impostor.
+_CUA_DRIVER_TEAM_IDS = ("4YEC26S9KF", "YCK386LBJ7", "763K57MW7Z")
 _QUIET_ERRORS = (OSError, subprocess.SubprocessError)
 
 def _cb():

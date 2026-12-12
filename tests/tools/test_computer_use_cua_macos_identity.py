@@ -71,7 +71,7 @@ def test_resolve_app_path_does_not_fall_back_to_an_unrelated_bundle(monkeypatch)
     assert cua_backend_daemon._resolve_cua_driver_app_path("cua-driver") is None
 
 
-@pytest.mark.parametrize("team_id", ["4YEC26S9KF", "YCK386LBJ7"])
+@pytest.mark.parametrize("team_id", ["4YEC26S9KF", "YCK386LBJ7", "763K57MW7Z"])
 def test_driver_signature_accepts_official_team_ids(monkeypatch, team_id):
     _patch_codesign(monkeypatch, _codesign_proc(team_id=team_id))
 

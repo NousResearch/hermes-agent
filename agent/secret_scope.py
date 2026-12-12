@@ -318,17 +318,17 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
     *process_home* says whether *hermes_home* is this process's own profile, for a caller that decided
     it by another rule (the plugin host's launcher, by the key remembered for the process's own path);
     by default it is ``is_process_home``, where that path leads now. *template_env* is what the process's
-    own profile's ``.env`` templates resolve against in place of the live process env, its dotenv output
+    own profile's ``.env`` templates resolve against (None: ``resolve_profile_dotenv``'s default), its dotenv output
     already peeled back (``env_loader.dotenv_lookup_from``); a process-global key keeps the live env's value,
     as ``get_secret`` reads that key from ``os.environ``, and a line naming one sees that value."""
-    secrets = profile_env.load_env_file(Path(hermes_home) / ".env")
+    env_file = profile_env.load_env_file(Path(hermes_home) / ".env")
     # Launch-only keys are never profile secrets (#135200): get_secret consults
     # is_global_env first, but direct scope.get readers (e.g. platform_gate_env
     # under multiplexing) do not — a planted .env entry would otherwise survive
     # into the mapping as a readable value. The external/managed paths below
     # already drop them via is_global_env; this is the one entry that doesn't.
     from hermes_constants import is_launch_only_env_key
-    secrets = {k: v for k, v in secrets.items() if not is_launch_only_env_key(k)}
+    secrets = {k: v for k, v in env_file.items() if not is_launch_only_env_key(k)}
     dotenv = dict(secrets)
     try:
         from hermes_cli.env_loader import get_secret_source_values
@@ -354,8 +354,8 @@ def build_profile_secret_scope(hermes_home: Path, *, process_home: Optional[bool
 
     managed = {k: v for k, v in load_managed_env().items() if not profile_env.is_global_env(k)}
     secrets.update(managed)
-    _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, process_home=process_home,
-                             template_env=template_env)
+    _expand_dotenv_templates(secrets, hermes_home, {**dotenv, **managed}, own_text=env_file.text,
+                             process_home=process_home, template_env=template_env)
     return secrets
 
 
@@ -365,7 +365,7 @@ def _owns(hermes_home: Path, process_home: Optional[bool]) -> bool:
     return profile_env.is_process_home(hermes_home) if process_home is None else process_home
 
 
-def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *,
+def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: dict[str, str], *, own_text: str,
                              process_home: Optional[bool], template_env: Optional[dict[str, str]]) -> None:
     """Resolve ``${VAR}`` / ``${VAR:-default}`` in values that came from the dotenv layers, with
     ``load_hermes_dotenv``'s own resolver, so the scope and ``os.environ`` agree on what a file says:
@@ -374,19 +374,32 @@ def _expand_dotenv_templates(secrets: dict[str, str], hermes_home: Path, raw: di
 
     Another profile's references resolve against process-global vars only: the launch process's
     shell exports and external secrets are the launch profile's, and ``${OPENAI_API_KEY:-default}``
-    in a satellite must take its default, never the gateway's key."""
+    in a satellite must take its default, never the gateway's key. *own_text* is the home's ``.env`` as the
+    scope read it (``EnvFileValues.text``), so the expansion cannot see other bytes than the values did."""
     templated = {k: v for k, v in raw.items() if "${" in v and secrets.get(k) == v}
     if not templated:
         return
-    from hermes_cli.env_loader import resolve_home_dotenv
+    resolved = resolve_profile_dotenv(hermes_home, process_home=process_home, template_env=template_env,
+                                      own_text=own_text)
+    secrets.update((k, resolved[k]) for k in templated if k in resolved)
+
+
+def resolve_profile_dotenv(hermes_home: Path, *, process_home: Optional[bool], template_env: Optional[dict[str, str]],
+                           include_managed: bool = True, own_text: Optional[str] = None) -> dict[str, str]:
+    """*hermes_home*'s dotenv layers with ``${VAR}`` expanded by the scope's rules (see ``_expand_dotenv_templates``):
+    the process's own home against *template_env* (None: ``launch_template_lookup``, the launch env multiplexing
+    froze, else the live env, peeled as it is read), another home against process-global vars only. Every scope build
+    and the dotenv-first readers resolve here, so none can drift. *own_text* is ``resolve_home_dotenv``'s."""
+    from hermes_cli.env_loader import _launch_policy, resolve_home_dotenv
     owned = _owns(hermes_home, process_home)
+    if owned and template_env is None and (policy := _launch_policy()) is not None:
+        template_env = policy.launch_template_lookup()
     # A process-global key is read from os.environ, where the dotenv load expanded it against the live env: with
     # a template env it keeps that expansion, and a later line naming it sees it (a value config.yaml bridged over
     # it still differs, as on main).
     pinned = profile_env.is_global_env if owned and template_env is not None else None
-    resolved = resolve_home_dotenv(Path(hermes_home), process_home=owned, lookup_env=template_env if owned else None,
-                                   live_names=pinned)
-    secrets.update((k, resolved[k]) for k in templated if k in resolved)
+    return resolve_home_dotenv(Path(hermes_home), include_managed=include_managed, process_home=owned,
+                               lookup_env=template_env if owned else None, live_names=pinned, own_text=own_text)
 
 
 def refresh_installed_secret_scope(hermes_home: Path) -> bool:

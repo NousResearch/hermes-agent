@@ -11,7 +11,7 @@ import os
 import threading
 from collections import OrderedDict
 from pathlib import Path
-from typing import Optional
+from typing import Mapping, Optional
 
 import hermes_constants
 from hermes_cli import dotenv_parser as _dotenv_parser
@@ -88,7 +88,7 @@ def is_process_home(hermes_home: Path) -> bool:
 # re-parse the whole file.
 #
 # FRESHNESS: every call still OPENS and READS the file (a few hundred bytes) and keys on its exact
-# bytes; only the decode + parse is skipped. A stat identity is not enough: a kernel that stamps
+# bytes; only the parse is skipped. A stat identity is not enough: a kernel that stamps
 # mtime/ctime from the coarse (jiffy) clock leaves (mtime, size, inode, ctime) unchanged across an
 # in-place same-size rewrite inside one tick, and ``/reload`` then served the old value (CI run
 # 39146191939). The open keeps close-to-open revalidation on NFS, and a vanished/unreadable file
@@ -128,12 +128,22 @@ def invalidate_env_file_cache(env_path: Optional[Path] = None) -> None:
             _ENV_FILE_CACHE.pop(str(env_path), None)
 
 
+class EnvFileValues(dict[str, str]):
+    """``load_env_file``'s values, and in ``text`` the decoded bytes that one read parsed them from ("" when the file
+    was not read). A reader that expands a template expands this snapshot: a second read can fail or see a rotated file,
+    and the shared memo can hold another thread's older bytes."""
+
+    def __init__(self, values: Optional[Mapping[str, str]] = None, text: str = "") -> None:
+        super().__init__(values or {})
+        self.text = text
+
+
 def _parse_env_text(text: str) -> dict[str, str]:
     """Tokenize already-read ``.env`` text with the loader's own tokenizer. See :func:`load_env_file`."""
     return {name: value for name, value in _dotenv_parser.parse_dotenv_text(text) if value is not None}
 
 
-def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[str, str]:
+def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> EnvFileValues:
     """THE ``.env`` tokenizer: every reader (profile scope, ``hermes_cli.config.load_env``, the dashboard
     scrub, skill secret capture, managed .env, setup prompts) parses through here so no two boundaries
     disagree on which keys/values a file defines. Dict only — never touches ``os.environ``. The text is
@@ -151,25 +161,26 @@ def load_env_file(env_path: Path, *, for_overwrite_check: bool = False) -> dict[
 
     Memoised per path on the file's exact bytes (see the cache comment above). Always
     returns a fresh dict: callers mutate what they get back (``build_profile_secret_scope`` layers
-    external secrets over it).
+    external secrets over it). Its ``text`` is what this call read (:class:`EnvFileValues`).
     """
     key = str(env_path)
     if not for_overwrite_check and profiles_run_elsewhere.home_runs_elsewhere(Path(env_path).parent):
-        return {}
+        return EnvFileValues()
     try:
         with open(env_path, "rb") as handle:
             raw = handle.read()
     except OSError:
         with _ENV_FILE_CACHE_LOCK:
             _ENV_FILE_CACHE.pop(key, None)
-        return {}
+        return EnvFileValues()
 
+    text = _dotenv_parser.decode_dotenv_bytes(raw)
     with _ENV_FILE_CACHE_LOCK:
         cached = _ENV_FILE_CACHE.get(key)
         if cached is not None and cached[0] == raw:
             _ENV_FILE_CACHE.move_to_end(key)
-            return dict(cached[1])
-    secrets = _parse_env_text(_dotenv_parser.decode_dotenv_bytes(raw))
+            return EnvFileValues(cached[1], text)
+    secrets = EnvFileValues(_parse_env_text(text), text)
     with _ENV_FILE_CACHE_LOCK:
         _ENV_FILE_CACHE[key] = (raw, dict(secrets))
         _ENV_FILE_CACHE.move_to_end(key)

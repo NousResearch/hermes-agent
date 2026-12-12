@@ -203,19 +203,19 @@ def load_profile_config(home=None):
 
 @contextmanager
 def profile_env_scope(home=None):
-    """Bind the profile's current ``.env`` (see ``load_profile_config``) unless a scope is bound."""
+    """Bind the profile's home and current secrets together so dotenv readers see the same owner.
+
+    The body runs inside a bound local scope; legacy home/secret setters inside it rebind or refuse."""
     from pathlib import Path
-    from agent.secret_scope import build_profile_secret_scope, current_secret_scope, reset_secret_scope, set_secret_scope
+    from agent.runtime_scope import bind_state, scope_for_profile
+    from agent.secret_scope import build_profile_secret_scope, current_secret_scope
     from gateway.run import _gateway_config_home
     if current_secret_scope() is not None:
         yield
         return
     home = Path(home) if home is not None else _gateway_config_home()  # default: the active gateway home
-    token = set_secret_scope(build_profile_secret_scope(home), profile_home=str(home))
-    try:
+    with bind_state(scope_for_profile(home), secrets=build_profile_secret_scope(home), terminal=False):
         yield
-    finally:
-        reset_secret_scope(token)
 
 
 def project_plugins_warning(policy):

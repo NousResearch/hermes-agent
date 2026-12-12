@@ -22,6 +22,7 @@ from hermes_cli.dotenv_parser import (
     dotenv_multiline,
     parse_dotenv_bindings_text,
     parse_dotenv_file as _parse_dotenv_file,
+    parse_dotenv_text,
     resolve_dotenv_assignments as _resolve_dotenv_assignments,
 )
 from hermes_constants import hermes_home_key, is_launch_only_env_key
@@ -538,17 +539,17 @@ def resolve_project_dotenv(project_env: Path, home: Path, *, removed: frozenset[
 
 def resolve_home_dotenv(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
                         lookup_env: dict[str, str] | None = None,
-                        live_names: Callable[[str], bool] | None = None) -> dict[str, str]:
+                        live_names: Callable[[str], bool] | None = None, own_text: str | None = None) -> dict[str, str]:
     """What ``load_hermes_dotenv`` would publish from *home*'s dotenv layers, read-only: the layers of
     :func:`resolve_home_dotenv_layers`, the managed one over the home's."""
     own, managed = resolve_home_dotenv_layers(home, include_managed=include_managed, process_home=process_home,
-                                              lookup_env=lookup_env, live_names=live_names)
+                                              lookup_env=lookup_env, live_names=live_names, own_text=own_text)
     return {**own, **managed}
 
 
 def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, process_home: bool | None = None,
                                lookup_env: dict[str, str] | None = None,
-                               live_names: Callable[[str], bool] | None = None,
+                               live_names: Callable[[str], bool] | None = None, own_text: str | None = None,
                                ) -> tuple[dict[str, str], dict[str, str]]:
     """*home*'s ``.env`` and the administrator-managed ``.env`` as ``load_hermes_dotenv`` would publish them,
     read-only and each on its own: both with override and ``${VAR}`` expanded by the same rules, the managed
@@ -566,7 +567,8 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
     instead. A line naming one sees its live value, set or unset, and one a line assigns takes what the live
     resolution gives it (what a load published), which later lines then see. ``HERMES_HOME`` then reads *home*
     in the lookup and in the live expansion alike, as the load of *home* saw it: an embedding host mirrors the
-    active turn's profile into the live env's."""
+    active turn's profile into the live env's. *own_text*, when given, is the home's ``.env`` as already read
+    (not re-read)."""
     from hermes_cli import managed_scope
 
     home = Path(home)
@@ -594,7 +596,8 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
         if path is None:
             return {}
         try:
-            assignments = _parse_dotenv_file(path)
+            assignments = (parse_dotenv_text(own_text) if own_text is not None and path is own_path
+                           else _parse_dotenv_file(path))
         except OSError:
             return {}
         values: dict[str, str] = {}
@@ -607,6 +610,18 @@ def resolve_home_dotenv_layers(home: Path, *, include_managed: bool = True, proc
 
     own = layer(own_path)
     return own, layer(managed_path)
+
+
+def expand_home_template(key: str, text: str) -> str:
+    """*key*'s ``${VAR}`` template in the current home's own ``.env`` (the managed layer is not consulted, as for a
+    literal), expanded as the home's secret scope expands it (``resolve_profile_dotenv``), from *text*, the
+    ``EnvFileValues.text`` of the caller's ``load_env()``: one snapshot, so neither a failed second read nor another
+    thread's older bytes can replace the credential the caller read."""
+    from agent.secret_scope import resolve_profile_dotenv
+    from hermes_constants import get_hermes_home
+
+    return resolve_profile_dotenv(get_hermes_home(), process_home=None, template_env=None, include_managed=False,
+                                  own_text=text).get(key, "")
 
 
 def _release_bridge_claim(name: str) -> None:

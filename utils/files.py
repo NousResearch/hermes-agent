@@ -312,22 +312,22 @@ def probe_atomic_write(path: str | Path, size: int = 0) -> None:
             os.unlink(temporary)
 
 
-def fsync_directory(path: str | Path) -> None:
-    """Best-effort fsync of a directory entry so a just-renamed file survives power loss.
-
-    No-op on Windows (directories can't be opened with ``os.open``; the file fsync still applies)
-    and on any OSError — durability of the directory entry is never worth failing a write that
-    has already been replaced into place.
-    """
+def fsync_directory(path: str | Path, *, strict: bool = False) -> None:
+    """Sync the rename on POSIX; only strict writes fail on a sync error."""
     if os.name == "nt":
         return
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
     except OSError:
+        if strict:
+            raise
         return
     try:
-        with suppress(OSError):
+        if strict:
             os.fsync(fd)
+        else:
+            with suppress(OSError):
+                os.fsync(fd)
     finally:
         os.close(fd)
 
@@ -417,7 +417,8 @@ def rmtree_readonly(path: str | Path, *, ignore_errors: bool = False) -> None:
 
 
 def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mode: int | None = None,
-                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False) -> None:
+                  preserve_owner: bool = True, binary: bool = False, fsync_dir: bool = False,
+                  strict_fsync: bool = False) -> None:
     """Temp file + fsync + :func:`atomic_replace`, then re-apply owner/mode.
 
     *write(f)* emits the payload into the open handle (text, or bytes when *binary*). The temp file
@@ -449,9 +450,15 @@ def _atomic_write(path: Path, write, *, prefix: str, encoding: str = "utf-8", mo
             write(f)
             f.flush()
             os.fsync(f.fileno())
-        replaced = Path(atomic_replace(tmp_path, path))  # symlink-preserving actual destination
+        if strict_fsync:
+            replaced = Path(_publish_path(str(path)))
+            os.replace(tmp_path, replaced)
+        else:
+            replaced = Path(atomic_replace(tmp_path, path))
         _restore_file_metadata(replaced, original_owner, mode)
-        if fsync_dir:
+        if strict_fsync:
+            fsync_directory(replaced.parent, strict=True)
+        elif fsync_dir:
             fsync_directory(replaced.parent)
     except BaseException:
         with suppress(OSError):
@@ -509,7 +516,7 @@ def _dump_json(data: Any, f, *, indent: int | None, ensure_ascii: bool, dump_kwa
 
 def atomic_json_write(
     path: str | Path, data: Any, *, indent: int | None = 2, mode: int | None = None,
-    ensure_ascii: bool = False, fsync_dir: bool = False, **dump_kwargs: Any,
+    ensure_ascii: bool = False, fsync_dir: bool = False, strict_fsync: bool = False, **dump_kwargs: Any,
 ) -> None:
     """Write JSON to *path* atomically (temp file + fsync + replace).
 
@@ -521,7 +528,7 @@ def atomic_json_write(
     path = Path(path)
     _atomic_write(path, lambda f: _dump_json(data, f, indent=indent, ensure_ascii=ensure_ascii, dump_kwargs=dump_kwargs),
                   prefix=f".{path.stem}_", mode=mode if mode is not None else preserve_file_mode(path),
-                  fsync_dir=fsync_dir)
+                  fsync_dir=fsync_dir, strict_fsync=strict_fsync)
 
 
 def read_json_or_empty(path: str | Path) -> dict:

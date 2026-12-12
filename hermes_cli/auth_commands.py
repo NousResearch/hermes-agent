@@ -680,6 +680,10 @@ def auth_remove_command(args) -> None:
     index, matched, error = pool.resolve_target(target)
     if matched is None or index is None:
         raise SystemExit(f"{error} Provider: {provider}.")
+    if provider == "kilocode" and matched.auth_type == AUTH_TYPE_OAUTH and matched.source == "manual:kilo_uts":
+        if dispatch_plugin_auth("remove", SimpleNamespace(sub=matched.id), provider):
+            return
+        raise SystemExit("Kilo OAuth removal was not handled; no credentials were changed.")
     removed = pool.remove_index(index)
     if removed is None:
         raise SystemExit(f'No credential matching "{target}" for provider {provider}.')
@@ -765,6 +769,19 @@ def auth_refresh_command(args) -> None:
             f"{provider} credential #{index} ({matched.label}) is stored under the alias pool {provider!r}, "
             f"which only the {canonical} pool can refresh. Sign in again with "
             f"`hermes auth add {canonical} --type oauth`.")
+    from agent.credential_pool_plugin import refresh_fence_state, strict_refresh_enabled
+
+    def stop_if_fenced(entry: PooledCredential) -> None:
+        if entry.auth_type != AUTH_TYPE_OAUTH or not strict_refresh_enabled(provider):
+            return
+        state, _, deadline = refresh_fence_state(entry)
+        if state in ("posting", "in_flight", "reconnect_required"):
+            raise SystemExit(f"Sign in again with `hermes auth add {provider} --type oauth`.")
+        remaining = deadline - time.time()
+        if state == "cooldown_until" and remaining > 0:
+            raise SystemExit(f"Refresh temporarily unavailable. Try again in {int(remaining) + 1}s.")
+
+    stop_if_fenced(matched)
     if (not is_refreshable_oauth_provider(provider) or matched.auth_type != AUTH_TYPE_OAUTH
             or not matched.refresh_token):
         raise SystemExit(
@@ -779,6 +796,8 @@ def auth_refresh_command(args) -> None:
     refreshed = pool.try_refresh_matching(credential_id=matched.id)
     if refreshed is None:
         after = next((e for e in pool.entries() if e.id == matched.id), None)
+        if after is not None:
+            stop_if_fenced(after)
         label = PROVIDER_REGISTRY[provider].name if provider in PROVIDER_REGISTRY else provider
         state = ("it was removed from the pool" if after is None
                  else "the saved session is no longer valid")
@@ -808,7 +827,7 @@ def auth_status_command(args) -> None:
         return
     if moved := _moved_auth_hint("status", provider):
         raise SystemExit(moved)
-    if auth_mod.uses_single_use_refresh_grants(provider):
+    if provider != "kilocode" and auth_mod.uses_single_use_refresh_grants(provider):
         load_pool(provider)  # runs the forked-grant heal first so the report reflects the consolidated grant
     status = auth_mod.get_auth_status(provider)
     _print_oauth_heal_notices()

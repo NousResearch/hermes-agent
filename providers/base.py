@@ -371,6 +371,8 @@ class ProviderProfile:
     # The provider rotates refresh tokens on every use: its pool rows get the same single-grant,
     # no-profile-fork handling as the built-in single-use-refresh providers.
     single_use_refresh_token: bool = False
+    strict_refresh_fence: bool = False
+    oauth_base_url: str = ""
     # ``model_setup_flow(config, current_model, args)``: this provider's own ``hermes model`` step
     # (credential prompt, catalog, persist); None = the generic flow for its auth_type.
     model_setup_flow: Callable[[Any, str, Any], Any] | None = None

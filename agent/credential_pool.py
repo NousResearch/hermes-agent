@@ -27,7 +27,10 @@ from hermes_cli.config import load_env
 from agent.secret_scope import get_secret as _get_secret, get_secret_str
 from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
-from agent.credential_pool_plugin import apply_plugin_refresh_result, plugin_row_is_expiring, recover_failed_plugin_refresh
+from agent.credential_pool_plugin import (
+    apply_plugin_refresh_result, owns_oauth_store, plugin_row_is_expiring, recover_failed_plugin_refresh, refresh_fenced_row,
+    refresh_for_lease, strict_lease_candidate, strict_lease_row, strict_lease_rows, strict_refresh_availability, strict_refresh_enabled,
+)
 from agent.credential_persistence import (
     fingerprint_secret_value,
     is_borrowed_credential_source,
@@ -1444,18 +1447,14 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             if force:
                 self._mark_exhausted(entry, None)
             return None
-        # Plugin providers with a ``refresh_credential`` hook are treated as single-use by default:
-        # the pool cannot know their grant semantics, and a needless in-lock re-read is cheaper than
-        # a ``refresh_token_reused`` login loss. Eligibility comes from the hook, never a name set.
-        if self.provider not in _SINGLE_USE_REFRESH_PROVIDERS and plugin_refresh_hook(self.provider) is None:
+        post = plugin_refresh_hook(self.provider)
+        if self.provider not in _SINGLE_USE_REFRESH_PROVIDERS and post is None:
             return self._refresh_entry_impl(entry, force=force, failed_key=failed_key) if allow_post else None
 
-        # Single-use refresh tokens: sync -> POST -> write-back must be atomic across Hermes processes, or two
-        # processes adopt the same on-disk token, both POST it, and the loser gets ``refresh_token_reused`` /
-        # ``invalid_grant`` (for Anthropic sources other than claude_code there was no recovery path at all).
-        # Serialize through the shared cross-process auth-store flock, then re-sync: a changed stored row is adopted
-        # on the rules below; an unchanged one lets a late 401 take the bearer a sibling already rotated in memory.
+        # Re-read single-use grants under the store lock before spending them.
         with self._refresh_locked(self._single_use_refresh_lock_timeout()):
+            if post is not None and strict_refresh_enabled(self.provider):
+                return refresh_fenced_row(self, entry, post, allow_post=allow_post, failed_key=failed_key)
             if self.provider == "openai-codex":
                 synced = self._sync_entry_from_pool_store(self._sync_entry_from_auth_store(entry))
                 if synced is not entry and not force and not self._entry_needs_refresh(synced):
@@ -1935,31 +1934,20 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
     def _available_entries(
         self, *, clear_expired: bool = False, refresh: bool = False, model: Optional[str] = None,
     ) -> tuple[list[PooledCredential], list[PooledCredential]]:
-        """Return (available, pending_refresh) for entries not in cooldown.
-
-        *clear_expired* resets elapsed cooldowns to STATUS_OK and persists.
-        *refresh* refreshes entries needing a token refresh (skipped on
-        failure) — except single-use-token providers (openai-codex,
-        xai-oauth), which are returned as *pending_refresh* so the caller
-        refreshes them outside the lock instead of stalling every pool
-        consumer during cross-process flock acquisition + OAuth network I/O.
-        """
+        """Return available rows and singleton rows needing refresh outside the lock."""
         now = time.time()
         cleared_any = False
         entries_to_prune: list[str] = []
         available: list[PooledCredential] = []
         pending_refresh: list[PooledCredential] = []
-        sole_credential = self._is_sole_credential()
-        for entry in self._entries:
-            # Borrowed credentials persist as metadata-only references and are
-            # hydrated from their live source on load; never lease an
-            # unhydrated duplicate as an empty key.
-            if entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key:
+        sole_credential, strict_rows = self._is_sole_credential(), strict_lease_rows(self)
+        for candidate in self._entries:
+            pair = strict_lease_candidate(self, candidate, strict_rows, now, refresh)
+            if pair is None:
                 continue
-            synced = self._resync_stale_entry(entry)
-            if synced is not entry:
-                entry = synced
-                cleared_any = True
+            entry, rotate = pair
+            if (synced := self._resync_stale_entry(entry)) is not entry:
+                entry, cleared_any = synced, True
             if entry.last_status == STATUS_DEAD:
                 # Manual DEAD credentials are pruned after a 24h quiet window;
                 # singleton-seeded ones stay (audit trail, and the seeder would
@@ -1998,18 +1986,18 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
                     entry = self._find(lambda e, i=entry.id: e.id == i) or entry
                     entry = self._adopt(entry, persist=False, **_MARK_OK)
                     cleared_any = True
-            if refresh and self._entry_needs_refresh(entry):
+            if rotate and self._entry_needs_refresh(entry):
                 if self.provider in _TOKENS_SINGLETON_PROVIDERS:
                     pending_refresh.append(entry)
                     continue
-                refreshed = self._refresh_entry(entry, force=False)
+                refreshed = refresh_for_lease(self, entry, now, strict_rows is not None)
                 if refreshed is None:
                     continue
                 entry = refreshed
-            if entry.auth_type == AUTH_TYPE_OAUTH and not (entry.access_token or "").strip():
-                # A borrowed OAuth row that failed to hydrate (or a sanitized
-                # row read straight off disk); leasing it would send an empty
-                # bearer. The API-key guard above does not cover it.
+            if entry.auth_type == AUTH_TYPE_OAUTH and (
+                not (entry.access_token or "").strip()
+                or not strict_refresh_availability(entry, strict_rows is not None, time.time(), False)[0]
+            ):
                 continue
             available.append(entry)
         if entries_to_prune:
@@ -2017,7 +2005,12 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
             self._entries = [e for e in self._entries if e.id not in pruned_ids]
         if cleared_any:
             self._persist(removed_ids=entries_to_prune)
-            available = self._still_available({e.id for e in available}, model)  # the write may adopt newer rows
+            available = self._still_available({e.id for e in available}, model)
+            if strict_rows is not None:
+                rows = strict_lease_rows(self)
+                available = [row for entry in available
+                             if (row := strict_lease_row(self, entry, rows, adopt=True)) is not None
+                             and strict_refresh_availability(row, True, time.time(), False)[0]]
         return available, pending_refresh
 
     def _log_no_available_entries(self) -> None:
@@ -2777,9 +2770,7 @@ def _seed_custom_pool(pool_key: str, entries: list[PooledCredential]) -> tuple[b
 
 def load_pool(provider: str) -> CredentialPool:
     provider = (provider or "").strip().lower()
-    if uses_single_use_refresh_grants(provider):
-        # One-time heal for installs that forked this grant across profiles
-        # before the clone-strip / root write-through existed (#100339).
+    if uses_single_use_refresh_grants(provider) and not strict_refresh_enabled(provider):
         auth_mod.heal_forked_single_use_oauth_grants(provider)
     raw_entries = read_credential_pool(provider)
     disk_ids = {e.get("id") for e in raw_entries if isinstance(e, dict) and e.get("id")}
@@ -2838,7 +2829,7 @@ def load_pool(provider: str) -> CredentialPool:
     pool = CredentialPool(provider, entries)
     pool._persisted_token_pairs = auth_mod._token_pairs_by_id(raw_entries)
     pool._store_seen = seen_in_store(raw_entries) if _profile_owns_pool_provider(provider) else None  # rows it owns
-    if changed:
+    if changed and (not strict_refresh_enabled(provider) or owns_oauth_store()):
         pool._persist_loaded(sorted(disk_ids - {entry.id for entry in entries}), reordered=reordered)
     # Remember the root's borrowed rows so a later ``add_entry`` in this
     # profile leaves them out of the profile's own store (#100339).

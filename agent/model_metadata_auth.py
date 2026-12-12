@@ -116,11 +116,30 @@ def probe_api_key(api_key: object, base_url: str) -> object:
     return _resolve(base_url)[0]
 
 
+def _is_kilo_oauth(token: str) -> bool:
+    from hermes_cli.auth import read_credential_pool
+    from providers import get_provider_profile
+
+    profile = get_provider_profile("kilocode")
+    if not profile or not profile.oauth_base_url:
+        return False
+    stale = getattr(profile, "is_stale_oauth_bearer", None)
+    if callable(stale) and stale(token):
+        return True
+    return any(isinstance(row, dict) and row.get("auth_type") == "oauth" and row.get("access_token") == token
+               for row in read_credential_pool(profile.name))
+
+
 def probe_headers(api_key: object, base_url: str) -> dict[str, str]:
     """Headers for a metadata probe of *base_url*: the bearer of :func:`probe_api_key` plus configured headers."""
     token = materialize_probe_api_key(probe_api_key(api_key, base_url))
     headers = _resolve(base_url)[1] if base_url else {}
-    return {**({"Authorization": f"Bearer {token}"} if token else {}), **headers}
+    if token and _is_kilo_oauth(token):
+        return {}
+    return {**({"Authorization": f"Bearer {token}"} if token else {}), **{
+        name: value for name, value in headers.items()
+        if name.lower() != "authorization" or not _is_kilo_oauth(value.split(maxsplit=1)[-1] if value.strip() else "")
+    }}
 
 
 def probe_memo_key(normalized: str, api_key: object) -> tuple[str, str]:

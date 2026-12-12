@@ -154,3 +154,65 @@ def test_openai_gpt55_pro_warns_for_nous_portal_pricing(monkeypatch):
     assert warning.input_cost_per_million == Decimal("25.000000")
     assert warning.output_cost_per_million == Decimal("125.000000")
     assert "did you mean to select openai/gpt-5.5?" in warning.message
+
+
+@pytest.mark.parametrize("provider,models_dev_provider,base_url", [
+    ("google-ai-ultra", "google", "https://generativelanguage.googleapis.com/v1beta"),
+    ("google-account", "google", "https://generativelanguage.googleapis.com/v1beta"),
+    ("solstice", "google", "https://generativelanguage.googleapis.com/v1beta"),
+    ("solstice-oauth", "google", "https://generativelanguage.googleapis.com/v1beta"),
+    ("openai-codex", "openai", "https://chatgpt.com/backend-api/codex"),
+])
+def test_subscription_included_routes_skip_pay_per_token_expensive_model_warning(
+    monkeypatch, provider, models_dev_provider, base_url
+):
+    info = ModelInfo(
+        id="expensive/subscription-model",
+        name="expensive/subscription-model",
+        family="",
+        provider_id=models_dev_provider,
+        cost_input=50.0,
+        cost_output=200.0,
+    )
+    monkeypatch.setattr("agent.models_dev.get_model_info", lambda *_args, **_kwargs: info)
+
+    assert (
+        expensive_model_warning(
+            "expensive/subscription-model",
+            provider=provider,
+            base_url=base_url,
+            model_info=info,
+        )
+        is None
+    )
+
+
+def test_pay_per_token_gemini_still_warns_and_codex_keeps_gpt55_pro_confusion_warning(monkeypatch):
+    info = ModelInfo(
+        id="expensive/gemini-model",
+        name="expensive/gemini-model",
+        family="",
+        provider_id="google",
+        cost_input=50.0,
+        cost_output=200.0,
+    )
+    monkeypatch.setattr("agent.models_dev.get_model_info", lambda *_args, **_kwargs: info)
+
+    # Positive control: pay-per-token Gemini on the same host still triggers the cost warning.
+    gemini_warning = expensive_model_warning(
+        "expensive/gemini-model",
+        provider="gemini",
+        base_url="https://generativelanguage.googleapis.com/v1beta",
+        model_info=info,
+    )
+    assert gemini_warning is not None
+    assert gemini_warning.input_cost_per_million == Decimal(50)
+
+    # Subscription-included routes still emit id-keyed confusion warnings (openai/gpt-5.5-pro).
+    codex_confusion = expensive_model_warning(
+        "openai/gpt-5.5-pro",
+        provider="openai-codex",
+        base_url="https://chatgpt.com/backend-api/codex",
+    )
+    assert codex_confusion is not None
+    assert "did you mean to select openai/gpt-5.5?" in codex_confusion.message

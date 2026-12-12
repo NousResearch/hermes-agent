@@ -21,7 +21,7 @@ _NOUS_DEFAULT_BASE_URL = "https://inference-api.nousresearch.com/v1"
 # the snapshot below is priced from models.dev only on HTTPS:443 to that domain
 # (or with no base URL, i.e. the provider default): a proxy, relay or custom
 # endpoint serving the same model id may bill differently, and subscription
-# routes (openai-codex, xai-oauth) keep their own policy.
+# routes (openai-codex, xai-oauth, google-ai-ultra) keep their own policy.
 _MODELS_DEV_DIRECT_HOSTS = {
     "openai": "openai.com", "xai": "x.ai", "anthropic": "anthropic.com", "google": "googleapis.com",
     "deepseek": "deepseek.com", "xiaomi": "xiaomimimo.com",
@@ -441,6 +441,14 @@ def _first_nonzero(obj: Any, *paths: tuple[str, ...]) -> int:
 _SNAPSHOT_PROVIDER_ALIASES = {
     "anthropic": "anthropic", "openai": "openai", "openai-api": "openai", "minimax": "minimax", "minimax-cn": "minimax-cn",
 }
+# Provider slugs that bill against a subscription quota rather than pay-per-token invoices.
+_SUBSCRIPTION_PROVIDER_ALIASES = {
+    "openai-codex": "openai-codex",
+    "google-ai-ultra": "google-ai-ultra",
+    "google-account": "google-ai-ultra",
+    "solstice": "google-ai-ultra",
+    "solstice-oauth": "google-ai-ultra",
+}
 # AI Studio and Vertex host the same Gemini models (the Vertex "google/" vendor
 # prefix is stripped with the rest of the path).
 _GOOGLE_PROVIDER_NAMES = {"google", "gemini", "vertex", "google-gemini", "google-ai-studio", "google-vertex", "vertex-ai"}
@@ -466,8 +474,9 @@ def resolve_billing_route(
     def host(name: str) -> bool:
         return base_url_host_matches(url, name)
 
-    if provider_name == "openai-codex":
-        return BillingRoute(provider="openai-codex", model=model, base_url=url, billing_mode="subscription_included")
+    subscription_provider = _SUBSCRIPTION_PROVIDER_ALIASES.get(provider_name)
+    if subscription_provider:
+        return BillingRoute(provider=subscription_provider, model=model, base_url=url, billing_mode="subscription_included")
     if provider_name == "openrouter" or host("openrouter.ai"):
         return BillingRoute(provider="openrouter", model=model, base_url=url, billing_mode="official_models_api")
     if provider_name == "nous" or host("inference-api.nousresearch.com"):

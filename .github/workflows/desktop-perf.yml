@@ -69,8 +69,13 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     # Advisory: a red job must not fail the calling ci.yaml run (and through it a release).
     continue-on-error: true
-    # Two dependency installs + two production builds + two suites.
-    timeout-minutes: 60
+    # Off the release's critical path, and capped so it stays off it. stable-release.yml's
+    # acceptance waits on the whole `ci` run, but in the last two canaries (48943846055,
+    # 48732110620) `ci` finished at +14.3 / +18.9 min (slowest E2E legs: e2e-upgrade (git)
+    # 13.3 min, e2e 17.9 min) while acceptance started at +33.7 / +36.1 min, gated by the
+    # packaging/signing legs. This job takes ~17.3 min at runs=3 (dispatches 48960993819,
+    # 48962731827); 30 min leaves headroom and still ends before acceptance can start.
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
         uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1

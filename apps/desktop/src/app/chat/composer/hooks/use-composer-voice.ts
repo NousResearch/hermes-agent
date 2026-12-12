@@ -442,7 +442,9 @@ export function useComposerVoice({
     onInterrupt,
     onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
-    onSteer: onSteer ? text => onSteer(text, 'interrupt') : undefined,
+    // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
+    // where the redirected answer starts: live-voice-corrections.ts).
+    onSteer: onSteer ? text => onSteer(text, 'interrupt', spokenAside('live')) : undefined,
     beginSpokenLine,
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,

@@ -164,7 +164,7 @@ describe('GPT-Live corrections it keeps to itself', () => {
     userSays('Check the weekend weather')
     delegates('d1')
     await vi.advanceTimersByTimeAsync(2_000)
-    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options])).toEqual([['d1', undefined]])
+    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options])).toEqual([['d1', { utterance: 1 }]])
 
     userSays('Actually, swap')
     await vi.advanceTimersByTimeAsync(800)
@@ -175,7 +175,7 @@ describe('GPT-Live corrections it keeps to itself', () => {
 
     expect(onDelegation).toHaveBeenCalledTimes(2)
     expect(onDelegation.mock.calls[1][0]).toBe('d1')
-    expect(onDelegation.mock.calls[1][2]).toEqual({ action: 'aside', request: 'Actually, swap Paris for Rome.' })
+    expect(onDelegation.mock.calls[1][2]).toEqual({ action: 'aside', request: 'Actually, swap Paris for Rome.', utterance: 2 })
 
     userSays('And add Berlin.')
     delegates('d2')
@@ -184,6 +184,25 @@ describe('GPT-Live corrections it keeps to itself', () => {
       ['d1', undefined],
       ['d1', 'aside'],
       ['d2', undefined]
+    ])
+    vi.useRealTimers()
+  })
+
+  it('a correction said right after the delegation is its own utterance, however soon (review repro: 800 ms)', async () => {
+    vi.useFakeTimers()
+    const onDelegation = vi.fn()
+    const { delegates, userSays } = await connected({ onDelegation })
+
+    userSays('Weekend weather in Lisbon, Madrid and Paris')
+    await vi.advanceTimersByTimeAsync(500)
+    delegates('d1')
+    await vi.advanceTimersByTimeAsync(800)
+    userSays('Actually, swap Paris for Rome.')
+    await vi.advanceTimersByTimeAsync(2_000)
+
+    expect(onDelegation.mock.calls.map(([id, , options]) => [id, options])).toEqual([
+      ['d1', { utterance: 1 }],
+      ['d1', { action: 'aside', request: 'Actually, swap Paris for Rome.', utterance: 2 }]
     ])
     vi.useRealTimers()
   })

@@ -1530,7 +1530,8 @@ describe('collectUnspokenTurnSpeech', () => {
     ]
 
     expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
-      bubbles: [{ id: 'a2', text: 'The top story is about Rust.' }],
+      bubbles: [{ correction: 0, id: 'a2', text: 'The top story is about Rust.' }],
+      corrections: 0,
       id: 'a2',
       pending: false,
       text: 'The top story is about Rust.'

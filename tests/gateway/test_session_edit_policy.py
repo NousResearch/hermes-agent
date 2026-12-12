@@ -168,14 +168,15 @@ def test_a_policy_stored_before_the_field_restores_as_ask_with_its_identity_unch
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('name, policy, asks', [
-    ('edit.txt', 'ask', True),                    # Default: every edit asks
-    ('edit.txt', 'workspace_session', False),     # Accept Edits: a workspace edit runs
-    ('.env', 'workspace_session', True),          # ... a sensitive path still asks
-    ('edit.txt', 'session', False),               # Don't Ask
-    ('.git/config', 'session', True),             # ... a sensitive path still asks
+@pytest.mark.parametrize('name, policy, bypass, asks', [
+    ('edit.txt', 'ask', False, True),                    # Default: every edit asks
+    ('edit.txt', 'workspace_session', False, False),     # Accept Edits: a workspace edit runs
+    ('.env', 'workspace_session', False, True),          # ... a sensitive path still asks
+    ('edit.txt', 'session', False, False),               # Don't Ask
+    ('.git/config', 'session', False, True),             # ... a sensitive path still asks
+    ('.env', 'ask', True, False),                         # Profile approval bypass includes ACP edits
 ])
-async def test_the_owners_edit_guard_enforces_the_sessions_policy(tmp_path, name, policy, asks):
+async def test_the_owners_edit_guard_enforces_the_sessions_policy(tmp_path, name, policy, bypass, asks, monkeypatch):
     from acp_adapter.edit_approval import maybe_require_edit_approval
     from gateway.session_policy import build_policy, policy_scope
     from approval.gate import register_gateway_notify, unregister_gateway_notify
@@ -195,6 +196,9 @@ async def test_the_owners_edit_guard_enforces_the_sessions_policy(tmp_path, name
                                                    what='the edit approval to deny'), daemon=True).start()
 
     register_gateway_notify(route, notify)
+    if bypass:
+        from approval import context as approval_context
+        monkeypatch.setattr(approval_context, '_get_approval_mode', lambda: 'off')
     frozen = replace(build_policy({'source': 'acp', 'cwd': str(tmp_path), 'model': 'fixture'}, {}),
                      edit_approval_policy=policy)
     path = tmp_path / name

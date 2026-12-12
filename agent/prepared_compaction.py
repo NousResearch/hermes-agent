@@ -540,6 +540,21 @@ def release_for_agent(agent: Any) -> None:
         prepared.discard("agent released", "agent_released")
 
 
+def hand_over(source: Any, target: Any) -> None:
+    """A detached compaction of the same session (gateway hygiene) takes over what the live agent *source*
+    prepared: *target*'s compressor gets the state, a running pass included, so its compaction splices or
+    waits for it under the rules of ``take``, and *target*'s release (not *source*'s eviction) discards
+    what is left. *source* keeps empty state. A no-op unless both compressors have prepared state."""
+    live = getattr(source, "context_compressor", None)
+    detached = getattr(target, "context_compressor", None)
+    if live is None or detached is None:
+        return
+    state = getattr(live, "prepared_compaction", None)
+    if state is None or getattr(detached, "prepared_compaction", None) is None:
+        return
+    detached.prepared_compaction, live.prepared_compaction = state, PreparedCompaction()
+
+
 def adopt(compressor: Any, prepared: PreparedSummary) -> None:
     """Leave the live compressor as the inline summary call would have: the summary is the iterative base,
     failure state cleared, the pass's main-model fallback (if any) carried over, its call in the telemetry."""

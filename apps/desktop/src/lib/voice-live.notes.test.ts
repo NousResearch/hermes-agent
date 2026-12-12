@@ -401,8 +401,9 @@ describe('GPT-Live results handed over while it is reading', () => {
     expect(said()).toHaveLength(3)
   })
 
-  // Review of #168915: queued text outlived its request.
-  it('text queued behind a reading is dropped once the user speaks over it', async () => {
+  // Greptile on #168915: words over the reading (a status question) do not replace the task, so the
+  // rest of the answer still goes out once the voice is quiet; a replacement drops it (tests below).
+  it('text queued behind a reading still goes out after the user asks how it is going', async () => {
     vi.useFakeTimers()
     const { sent, session, userSays, voiceSays } = await connected()
     const said = () => sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)
@@ -411,10 +412,10 @@ describe('GPT-Live results handed over while it is reading', () => {
     await vi.advanceTimersByTimeAsync(300)
     voiceSays('Paris reaches')
     session.speak('d1', 'Madrid reaches 12 degrees.')
-    userSays('Actually, swap Paris for Rome.', 5_000, 6_000)
+    userSays("How's it going?", 5_000, 6_000)
     await vi.advanceTimersByTimeAsync(3_000)
 
-    expect(said()).toEqual(['Paris reaches 11 degrees.'])
+    expect(said()).toEqual(['Paris reaches 11 degrees.', 'Madrid reaches 12 degrees.'])
   })
 
   it('a newer request drops text queued for an older one, even with no words over the reading', async () => {

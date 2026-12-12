@@ -1137,6 +1137,20 @@ def patch_tool(mode: str | None = None, path: str | None = None, old_string: str
                 _r: _current_version_for_ops(_r, file_ops)
                 for _r in {r for r in _path_to_resolved.values() if r}
             }
+            # A sibling task wrote a target after this task's last read: the patch was
+            # built from content that is no longer on disk (it may re-apply the sibling's
+            # own change), so refuse BEFORE editing, as write_file does. Other staleness
+            # still only warns below.
+            if not file_state.guard_disabled():
+                _ledger = file_state.get_ledger()
+                for _p, _r in _path_to_resolved.items():
+                    sibling = (_ledger.sibling_wrote_after_read(task_id, _r, _current_versions.get(_r))
+                               if _r else None)
+                    if sibling:
+                        return tool_error(
+                            f"Refusing to patch {_p}: {sibling} The file was NOT modified. "
+                            "Reload it with read_file, check whether the change is still "
+                            "needed, then patch again.", stale_write_blocked=True, path=_p)
             stale_warnings = _edit_warnings(
                 _paths_to_check, _path_to_resolved, task_id, current_versions=_current_versions
             )

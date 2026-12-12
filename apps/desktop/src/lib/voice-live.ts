@@ -76,7 +76,10 @@ const ICE_GATHER_TIMEOUT_MS = 10_000
 const APPEND_CHAR_LIMIT = 1_400
 // How much conversation the backend receives per delegation.
 const CONTEXT_WINDOW_MS = 5 * 60_000
-const CONTEXT_MAX_FRAGMENTS = 80
+// Bound by characters, not fragments: transcript deltas are a few words each, so a fragment cap
+// silently dropped everything but the last ~30-60s of a long spoken request. Matches the gateway's
+// voice_context limit (which keeps the newest tail).
+const CONTEXT_MAX_CHARS = 6_000
 
 export async function fetchVoiceLiveStatus(): Promise<null | VoiceLiveStatus> {
   try {
@@ -262,7 +265,7 @@ export class VoiceLiveSession {
     return true
   }
 
-  /** Recent conversation, oldest first, bounded by time and count. */
+  /** Recent conversation, oldest first, bounded by time and total characters (newest kept). */
   contextWindow(): LiveTranscriptFragment[] {
     const last = this.transcript.at(-1)
 
@@ -271,8 +274,21 @@ export class VoiceLiveSession {
     }
 
     const floor = last.endMs - CONTEXT_WINDOW_MS
+    const kept: LiveTranscriptFragment[] = []
+    let chars = 0
 
-    return this.transcript.filter(fragment => fragment.endMs >= floor).slice(-CONTEXT_MAX_FRAGMENTS)
+    for (let i = this.transcript.length - 1; i >= 0; i--) {
+      const fragment = this.transcript[i]
+
+      if (fragment.endMs < floor || chars + fragment.text.length > CONTEXT_MAX_CHARS) {
+        break
+      }
+
+      chars += fragment.text.length
+      kept.push(fragment)
+    }
+
+    return kept.reverse()
   }
 
   async start(history: LiveHistoryMessage[]): Promise<void> {

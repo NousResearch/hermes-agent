@@ -908,6 +908,107 @@ describe('Live voice while Hermes works', () => {
     expect(context).toContain('never spoken')
   })
 
+  /** A GPT-Live call that handed Hermes the hike plan, with the submit and interrupt seams recorded. */
+  async function hikePlan() {
+    const onSubmit = vi.fn()
+    const onInterrupt = vi.fn()
+    const turn: { reply: null | VoiceReply } = { reply: null }
+
+    const hook = renderHook(({ busy }: { busy: boolean }) =>
+      useVoiceLiveConversation({
+        busy,
+        consumePendingResponse: () => {
+          turn.reply = null
+        },
+        enabled: true,
+        onInterrupt,
+        onSubmit,
+        pendingResponse: () => turn.reply,
+        seedHistory: () => []
+      }), { initialProps: { busy: false } }
+    )
+
+    await act(async () => {
+      await hook.result.current.start()
+    })
+    const handlers = transport.handlers.at(-1)!
+    const session = transport.sessions.at(-1)!
+    const wait = (ms: number) => act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+    const userSays = (text: string) => act(() => handlers.onTranscript?.({ endMs: 1, speaker: 'user', startMs: 0, text }))
+
+    act(() => {
+      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'plan a hike for the better weekend day' }])
+    })
+    hook.rerender({ busy: true })
+
+    // GPT-Live opens a delegation for the status question too (hl3, hl7).
+    const asksStatus = () =>
+      act(() => {
+        handlers.onDelegation('d2', [
+          { endMs: 1, speaker: 'user', startMs: 0, text: 'plan a hike for the better weekend day' },
+          { endMs: 2, speaker: 'assistant', startMs: 1, text: "Sure, I'll check the forecast and the trails." },
+          { endMs: 3, speaker: 'user', startMs: 2, text: 'How far along are you?' }
+        ])
+      })
+
+    return { asksStatus, hook, onInterrupt, onSubmit, session, turn, userSays, wait }
+  }
+
+  it('a status question asked as the answer lands starts no second Hermes turn: the answer is said once', async () => {
+    // hl3/hl7: the answer finished while the user asked "How far along are you?"; the question went to
+    // Hermes with the unheard answer attached, and the chat ended with the same answer twice.
+    const { asksStatus, hook, onInterrupt, onSubmit, session, turn, userSays, wait } = await hikePlan()
+    const answer = 'Saturday is the better day. I saved three trails to your hike plan.'
+
+    await wait(5_000)
+    userSays('How far along')
+    turn.reply = voiceReply(false, ['a1', answer])
+    hook.rerender({ busy: false })
+    await wait(300)
+    userSays(' are you?')
+    asksStatus()
+    await wait(4_000)
+
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(session.speak.mock.calls).toEqual([['d1', answer]])
+  })
+
+  it('the voice knows the task is done as soon as the answer is complete, before it says it', async () => {
+    // fix3 take: asked as the answer started, the voice said "Still on it ... it's not finished yet".
+    const { hook, session, turn, userSays, wait } = await hikePlan()
+
+    await wait(5_000)
+    userSays('How far along')
+    turn.reply = voiceReply(false, ['a1', 'Saturday is the better day. I saved three trails to your hike plan.'])
+    hook.rerender({ busy: false })
+    await wait(300)
+
+    expect(session.speak).not.toHaveBeenCalled()
+    expect(session.think.mock.calls.at(-1)).toEqual([
+      'd1',
+      'Status (do not read out): the task is done and its result is about to be said to the user: "Saturday is the better ' +
+        'day." If asked how it is going, say it is done and repeat that briefly; it is not still in progress.'
+    ])
+  })
+
+  it('a status question while Hermes works neither interrupts the task nor starts another', async () => {
+    const { asksStatus, hook, onInterrupt, onSubmit, session, turn, wait } = await hikePlan()
+
+    await wait(5_000)
+    asksStatus()
+    await wait(1_000)
+    expect(onInterrupt).not.toHaveBeenCalled()
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    turn.reply = voiceReply(false, ['a1', 'Saturday is the better day.'])
+    hook.rerender({ busy: false })
+    await wait(3_000)
+    expect(session.speak.mock.calls).toEqual([['d1', 'Saturday is the better day.']])
+  })
+
   it('a running turn\'s partial answer is not carried into the request that supersedes it', async () => {
     const onSubmit = vi.fn()
     const reply = voiceReply(true, ['a1', 'Lisbon will be'])

@@ -15,6 +15,7 @@ import time as _time
 import webbrowser
 
 from agent.i18n import t
+from approval.slash_confirm import CONFIRM_ALIASES, gate_on, persist_opt_out
 from hermes_cli.callbacks import prompt_for_secret
 from typing import Optional
 
@@ -27,12 +28,6 @@ def _raise_if_unanswered(result) -> None:
         # health: allow PLC0415 -- the vault store costs ~30 ms; only a timed-out vault panel needs it
         from agent.vault_backends.unlock import VaultPromptUnavailable
         raise VaultPromptUnavailable
-
-# Typed answers accepted by the slash-confirm modal, mapped onto the canonical choice values.
-_CONFIRM_ALIASES = {
-    "1": "once", "once": "once", "approve": "once", "yes": "once", "y": "once", "ok": "once",
-    "2": "always", "always": "always", "remember": "always",
-    "3": "cancel", "cancel": "cancel", "nevermind": "cancel", "no": "cancel", "n": "cancel"}
 
 # Approval result -> catalog key of the outcome label shown in the persisted prompt summary.
 # Resolved at call time (``_approval_outcome_label``) so the active language applies.
@@ -98,16 +93,12 @@ class ClarifyLine:
 
 
 def _approval_gate_on(key: str) -> bool:
-    """Read ``approvals.<key>`` (default on); any load failure keeps the prompt enabled."""
+    """``approvals.<key>`` of the CLI's config (default on); any load failure keeps the prompt enabled."""
     from cli import load_cli_config
     try:
-        cfg = load_cli_config()
-        approvals = cfg.get("approvals") if isinstance(cfg, dict) else None
-        if isinstance(approvals, dict):
-            return bool(approvals.get(key, True))
+        return gate_on(load_cli_config(), key)
     except Exception:
-        pass
-    return True
+        return True
 
 
 def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, always_msg, once_verb=None,
@@ -119,7 +110,6 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
     ``persist_failed_msg`` is the full sentence printed when the opt-out could not be saved;
     ``once_verb`` is the legacy fragment spliced into the default sentence.
     """
-    from cli import save_config_value
     if not _approval_gate_on(key):
         return "once"
     raw = self._prompt_text_input_modal(title=title, detail=detail, choices=choices)
@@ -134,7 +124,7 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
         print(t("cli.modal.cancelled", command=command, unchanged=unchanged))
         return None
     if choice == "always":
-        if save_config_value(f"approvals.{key}", False):
+        if persist_opt_out(key):
             print(always_msg)
             print(t("cli.modal.re_enable_hint", setting=key))
         else:
@@ -583,7 +573,7 @@ class CLIModalMixin:
         if not choice_raw:
             return None
         allowed = {choice[0] for choice in choices}
-        normalized = _CONFIRM_ALIASES.get(choice_raw)
+        normalized = CONFIRM_ALIASES.get(choice_raw)
         if normalized in allowed:
             return normalized
         if choice_raw in allowed:

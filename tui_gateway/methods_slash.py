@@ -7,6 +7,7 @@ method_ctx.bind_module), so they reference server.py globals bare.
 from __future__ import annotations
 
 import contextlib
+import uuid
 
 from .method_ctx import HandlerRegistry, bind_module
 
@@ -349,6 +350,25 @@ def _format_live_model_output(session: dict) -> str:
     return f"Current model: {model}" + (f" ({provider})" if provider else "")
 
 
+def _format_live_reload_output(sid: str, session: dict | None, arg: str) -> str | None:
+    """``/reload mcp [now|always]`` runs the gateway's own ``reload.mcp`` with the typed answer (consent gate,
+    reconcile its MCP servers with config, refresh every live session's tools); other ``/reload`` forms stay
+    with the slash worker, whose MCP reload reached only the worker's own connections, never the live agent."""
+    words = arg.split()
+    if [w.lower() for w in words[:1]] != ["mcp"]:
+        return None
+    params = {"session_id": sid, **({"answer": words[1]} if len(words) > 1 else {})}
+    response = _methods["reload.mcp"](f"slash-reload-{uuid.uuid4().hex}", params)  # ty: ignore[unresolved-reference]  # rebound from server.py
+    from agent.i18n import t
+    if error := response.get("error"):
+        return t("gateway.reload_mcp.failed", error=str(error.get("message") or ""))
+    result = response.get("result") or {}
+    if result.get("status") == "confirm_required":
+        return str(result.get("message") or "")
+    lines = [t("gateway.reload_mcp.header").strip(), *([result["message"]] if result.get("message") else [])]
+    return "\n".join([*lines, t("gateway.reload_mcp.always_followup")] if result.get("opted_out") else lines)
+
+
 def _format_live_status_output(sid: str, session: dict, arg: str) -> str:
     response = _methods["session.status"]("status", {"session_id": sid})
     if response.get("error"):
@@ -366,6 +386,7 @@ _LIVE_SLASH_OUTPUT = {
     "history": ("No conversation history yet.", _format_live_history_output),
     "refine": (None, _format_live_refine_output),
     "status": (None, _format_live_status_output),
+    "reload": (None, _format_live_reload_output),
     "context": ("Conversation is empty (no messages yet).", _format_live_context_output),
     "tools": ("No tools available.", _format_live_tools_output),
     "help": (None, _format_live_help_output),
@@ -483,11 +504,6 @@ def _mirror_fast(sid, session, agent, arg) -> None:
         _emit("session.info", sid, _session_info(agent, session))
 
 
-def _mirror_reload_mcp(sid, session, agent, arg) -> None:
-    if arg.split()[:1] == ["mcp"] and agent and hasattr(agent, "reload_mcp_tools"):
-        agent.reload_mcp_tools()
-
-
 def _mirror_stop(sid, session, agent, arg) -> None:
     from terminal_backends.process_registry import process_registry
     # Deliberate user stop: an explicit source keeps it reaching
@@ -514,7 +530,7 @@ _SLASH_MIRRORS = {
     "compress": lambda sid, session, agent, arg: (
         _compress_live_with_feedback(sid, session, agent, arg, snapshot_kwargs=False) if agent else ""),
     "fast": _mirror_fast,
-    "reload": _mirror_reload_mcp, "stop": _mirror_stop,
+    "stop": _mirror_stop,
     "autoprune": _mirror_autoprune}
 
 

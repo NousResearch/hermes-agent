@@ -1234,7 +1234,7 @@ def build_turn_context(
     persist_user_display_metadata: Optional[dict[str, Any]]=None, turn_author: Optional[dict[str, Any]]=None,
     restore_or_build_system_prompt,
     install_safe_stdio, sanitize_surrogates, summarize_user_message_for_log, set_session_context,
-    set_current_write_origin, ra, moa_active: bool=False,
+    set_current_write_origin, ra,
     title_user_message: Optional[str]=None,
 ) -> TurnContext:
     """Run the once-per-turn setup and return the loop's input context.
@@ -1423,7 +1423,7 @@ def build_turn_context(
     if not plugin_block_message:
         _maybe_title_session_at_turn_start(agent, messages, title_user_message)
 
-    # Sidecar skipped for codex_app_server/MoA; list content carries its context as a part in every mode.
+    # Sidecar skipped for codex_app_server; list content carries its context as a part in every mode.
     if 0 <= current_turn_user_idx < len(messages) and messages[current_turn_user_idx].get("role") == "user":
         if plugin_block_message:
             _withhold_blocked_prompt(agent, messages[current_turn_user_idx], original_user_message)
@@ -1432,7 +1432,7 @@ def build_turn_context(
                 agent, messages[current_turn_user_idx], ext_prefetch_cache, plugin_user_context,
                 preflight_compressed=compaction.compressed,
             )
-        elif not moa_active and getattr(agent, "api_mode", None) != "codex_app_server":
+        elif getattr(agent, "api_mode", None) != "codex_app_server":
             _stamp_api_content_sidecar(
                 agent, messages, current_turn_user_idx, ext_prefetch_cache,
                 plugin_user_context, preflight_compressed=compaction.compressed,
@@ -1451,28 +1451,18 @@ def build_turn_context(
     )
 
 
-def _sanitize_model_for(agent: Any, moa_config: Any) -> Any:
+def _sanitize_model_for(agent: Any) -> Any:
     """Model name for strict-API tool-call sanitization. In MoA mode ``agent.model`` is
-    the virtual preset name; use the resolved aggregator so Gemini keeps
-    thought_signature (extra_content)."""
-    _sanitize_model = agent.model
+    the virtual preset name; use the facade's aggregator slot from the previous create()
+    so Gemini keeps thought_signature (extra_content)."""
     if agent.provider == "moa":
-        if moa_config:
-            _agg = moa_config.get("aggregator") or {}
-            if _agg.get("model"):
-                _sanitize_model = _agg["model"]
-        if _sanitize_model == agent.model:
-            # Virtual-provider mode: no moa_config is threaded through; ask the facade
-            # for the aggregator slot from the previous create().
-            _agg_slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
-            if _agg_slot and _agg_slot.get("model"):
-                _sanitize_model = _agg_slot["model"]
-    return _sanitize_model
+        _agg_slot = getattr(getattr(agent, "client", None), "last_aggregator_slot", None)
+        if _agg_slot and _agg_slot.get("model"):
+            return _agg_slot["model"]
+    return agent.model
 
 
-def _backfill_committed_api_content(
-    agent: Any, msg: dict[str, Any], composed: str, *, moa_config: Any,
-) -> bool:
+def _backfill_committed_api_content(agent: Any, msg: dict[str, Any], composed: str) -> bool:
     """Persist ``composed`` onto an already-committed user row before sending it.
 
     Mid-turn compaction commits its summary / restatement row to ``state.db`` with
@@ -1483,7 +1473,7 @@ def _backfill_committed_api_content(
     """
     from agent.context_compressor import _DB_PERSISTED_MARKER
 
-    if not msg.get(_DB_PERSISTED_MARKER) or moa_config or getattr(agent, "api_mode", None) == "codex_app_server":
+    if not msg.get(_DB_PERSISTED_MARKER) or getattr(agent, "api_mode", None) == "codex_app_server":
         return True
     from agent.session_persistence import _persist_lock
 
@@ -1519,7 +1509,7 @@ def _backfill_committed_api_content(
 
 def build_api_messages(
     agent: Any, messages: list[dict[str, Any]], *, current_turn_user_idx: Any,
-    ext_prefetch_cache: Any, plugin_user_context: Any, moa_config: Any, active_system_prompt: Any,
+    ext_prefetch_cache: Any, plugin_user_context: Any, active_system_prompt: Any,
 ) -> tuple[list[dict[str, Any]], str]:
     """Build the wire copy of ``messages`` for one API call plus the effective system
     message. Returns ``(api_messages, effective_system)``.
@@ -1580,9 +1570,7 @@ def build_api_messages(
                 _composed = compose_user_api_content(
                     api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
                 )
-                if _composed is not None and _backfill_committed_api_content(
-                    agent, msg, _composed, moa_config=moa_config
-                ):
+                if _composed is not None and _backfill_committed_api_content(agent, msg, _composed):
                     api_msg["content"] = _composed
         elif (
             isinstance(_api_content, str) and _api_content
@@ -1610,7 +1598,7 @@ def build_api_messages(
         # reject unknown fields. New dicts keep the internal list intact for Codex.
         if agent._should_sanitize_tool_calls():
             agent._sanitize_tool_calls_for_strict_api(
-                api_msg, model=_sanitize_model_for(agent, moa_config),
+                api_msg, model=_sanitize_model_for(agent),
                 base_url=agent.base_url, provider=agent.provider,
             )
         # 'reasoning_details' is shaped by the replay policy above on chat_completions and

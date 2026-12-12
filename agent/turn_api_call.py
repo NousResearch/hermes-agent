@@ -113,13 +113,7 @@ def perform_api_call(
             metadata={
                 "api_mode": agent.api_mode,
                 "api_request_id": api_request_id,
-                "call_role": (
-                    "delegated"
-                    if getattr(agent, "is_subagent", False)
-                    else "fallback"
-                    if int(getattr(agent, "_fallback_index", 0) or 0) > 0
-                    else "primary"
-                ),
+                "call_role": relay_llm.model_call_role(agent),
                 "retry_count": retry_count,
             },
             defer_logical_completion=True,

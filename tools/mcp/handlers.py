@@ -1542,7 +1542,7 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
         expected_session = getattr(server, "session", None)
         if expected_session is None or not _loop._server_is_ready(server):
             return False
-        expected_gen = getattr(server, "_lifecycle_gen", None)
+        expected_gen = server._generation
         with _owner_secret_scope():
             resolved_id = _adopter_identity_digest(name, config)
         if resolved_id is None:
@@ -1550,7 +1550,7 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
         if not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id):
             if (
                 getattr(server, "session", None) is expected_session
-                and getattr(server, "_lifecycle_gen", None) == expected_gen
+                and server._generation == expected_gen
             ):
                 _remove_adopter_scope_if_owned_free(key, name, scope)
             return False
@@ -1571,7 +1571,7 @@ def restore_adopter_overlay_for_server(key: Any, name: str, server: Any, scope: 
                 if (
                     getattr(server, "session", None) is not expected_session
                     or not _loop._server_is_ready(server)
-                    or getattr(server, "_lifecycle_gen", None) != expected_gen
+                    or server._generation != expected_gen
                     or not _same_server_route(server, config, cross_profile=True, resolved_identity=resolved_id)
                 ):
                     return False

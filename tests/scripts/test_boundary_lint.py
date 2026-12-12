@@ -1,9 +1,11 @@
-"""scripts/boundary_lint.py: CI fails when a core/module boundary crossing occurs more often than the
-committed baseline records (One Core P2); a reduction sticks once the baseline is rewritten with
-``--update``."""
+"""scripts/boundary_lint.py: CI fails when a core/module boundary crossing or a Blindfold Wiring site
+(scripts/blindfold_lint.py) occurs more often than the committed baseline records (One Core P2); a
+reduction sticks once the baseline is rewritten with ``--update``."""
 
 import importlib.util
 from pathlib import Path
+
+import pytest
 
 SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "boundary_lint.py"
 
@@ -23,7 +25,7 @@ def _write(path: Path, text: str = "") -> None:
 def test_boundary_violations_do_not_rise_above_the_baseline():
     lint = _load()
     assert not (rises := lint.regressions(lint.tally(lint.collect()), lint.read_baseline())), (
-        "New core/module boundary imports:\n  " + "\n  ".join(rises) + "\n" + lint.FIX_HINT
+        "New boundary sites:\n  " + "\n  ".join(rises) + "\n" + lint.FIX_HINT + "\n" + lint.blindfold_lint.FIX_HINT
     )
 
 
@@ -110,3 +112,86 @@ def test_two_branches_adding_one_target_from_different_files_merge_green():
     later = "tools/x.py:30 plugins.a"
     assert lint.regressions(tally(x, later), _merge(tally(x), tally(later))) == [
         "core_to_module: tools/x.py plugins.a (2, baseline 1)"]
+
+
+
+_HELPERS = """\
+import inspect
+from inspect import signature as sig
+
+
+def probe(fn, box):
+    inspect.signature(fn)
+    sig(fn)
+    getattr(box, "filled", None)
+    try:
+        box.call(1, flag=True)
+    except TypeError:
+        box.call(1)
+
+
+def guard(client):
+    import os
+    import sys
+    from unittest.mock import Mock
+    if isinstance(client, Mock):
+        return True
+    return os.environ.get("PYTEST_CURRENT_TEST") or "pytest" in sys.modules
+
+
+def spawn(box, board):
+    try:
+        if board:
+            return box.spawn(1, board=board)
+        return box.spawn(1)
+    except (TypeError, ValueError):
+        return box.spawn(1)
+"""
+_TURN_PHASE = """\
+def phase(agent, name):
+    if getattr(agent, "model", None) and hasattr(agent, "__dict__"):
+        setattr(agent, "seen", True)
+    return agent.model, getattr(agent, name)
+"""
+
+
+def _blindfold_tree(root: Path) -> None:
+    _write(root / "plugins" / "plugin_utils.py")
+    _write(root / "agent" / "helpers.py", _HELPERS)
+    _write(root / "agent" / "turn_phase.py", _TURN_PHASE)
+
+
+def test_blindfold_rules_find_each_kind_of_contract_guess(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    assert lint.blindfold(tmp_path) == {
+        # Only the turn runtime gates reflection; dunders and computed names are not a guessed contract.
+        "reflection": ["agent/turn_phase.py:2 getattr", "agent/turn_phase.py:3 setattr"],
+        "signature_probe": ["agent/helpers.py:6 inspect.signature", "agent/helpers.py:7 inspect.signature"],
+        "test_double_guard": ["agent/helpers.py:18 unittest.mock import", "agent/helpers.py:19 isinstance Mock",
+                              "agent/helpers.py:21 PYTEST_CURRENT_TEST", "agent/helpers.py:21 pytest in sys.modules"],
+        "typeerror_retry": ["agent/helpers.py:11 box.call", "agent/helpers.py:29 box.spawn"],
+    }
+
+
+def test_a_new_probe_fails_the_ratchet_by_file_and_kind(tmp_path):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    baseline = lint.tally(lint.blindfold(tmp_path))
+    assert lint.regressions(baseline, baseline) == []
+    _write(tmp_path / "agent" / "turn_phase.py", _TURN_PHASE + "\n\ndef more(agent):\n    return getattr(agent, 'x', 1)\n")
+    _write(tmp_path / "gateway" / "runner.py", "import inspect as _i\n\n\ndef run(agent):\n"
+           "    return _i.signature(agent.run_conversation)\n")
+    assert lint.regressions(lint.tally(lint.blindfold(tmp_path)), baseline) == [
+        "reflection: agent/turn_phase.py getattr (2, baseline 1)",
+        "signature_probe: gateway/runner.py inspect.signature (1, baseline 0)",
+    ]
+
+
+def test_blindfold_fails_closed_when_no_file_is_turn_runtime(tmp_path, capsys):
+    lint = _load()
+    _blindfold_tree(tmp_path)
+    (tmp_path / "agent" / "turn_phase.py").unlink()
+    with pytest.raises(SystemExit) as missing:
+        lint.blindfold(tmp_path)
+    assert missing.value.code == 2 and "TURN_RUNTIME" in capsys.readouterr().err

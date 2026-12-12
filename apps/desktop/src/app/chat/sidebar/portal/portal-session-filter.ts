@@ -81,18 +81,22 @@ function sortKeyOf(
   }
 }
 
-/** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order. */
+/** Order one agent's (or Pinned's) sessions by the active sort key; `updated`/`manual` preserve drag order.
+ *  Unsent drafts (provisional "Untitled chat" rows) are not chats: they lead the list in arrival
+ *  order under every sort key, so neither a drag arrangement nor a cost/status rank sinks them. */
 export function sortPortalSessions(
   rows: readonly SessionInfo[],
   ordering: SidebarOrdering,
   dotStates: Readonly<Record<string, SessionDotState>>,
   manualOrder?: AgentChatOrder
 ): SessionInfo[] {
+  const drafts = rows.filter(row => row.provisional)
+  const chats = rows.filter(row => !row.provisional)
   const rank = sortKeyOf(ordering, dotStates)
 
   if (!rank) {
-    return orderAgentChats([...rows], manualOrder)
+    return [...drafts, ...orderAgentChats(chats, manualOrder)]
   }
 
-  return [...rows].sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))
+  return [...drafts, ...chats.sort((a, b) => rank(a) - rank(b) || activityOf(b) - activityOf(a))]
 }

@@ -1,0 +1,36 @@
+name: session-inbox
+title: Session Inbox
+repo: https://github.com/didiermortier/hermes-session-inbox
+sha: a7d244b0659d453cbc87a9f00bfad234be366f73
+description: >-
+  One flat list of sessions from every Hermes profile, like the inbox of a mail
+  app. "Ready for you" (needs you, done, due, pinned) stays on top; Working,
+  Scheduled, Earlier and Archived sit at the foot. Archive, pin, or park a
+  session with Later until a date, start a new session in any folder, and show
+  a project's own folder-icon.png on its rows. Disclosure: reads the session
+  list of every profile through the public Desktop SDK; pin, archive and new
+  session write to Hermes; archiving and folder pictures use the raw
+  window.hermesDesktop.api REST door (PATCH /api/sessions, /api/fs/list,
+  /api/fs/read-data-url) because the SDK has no call for them; reads only
+  folder-icon.* files in project folders. Stores read, pin, archive and Later
+  marks in plugin storage. No third-party network, credentials, shell,
+  background process, telemetry or self-updater.
+maintainer: didiermortier
+tier: community
+category: desktop
+requires_hermes: ">=0.23.6"
+version: "1.0.1"
+docs_url: https://github.com/didiermortier/hermes-session-inbox#readme
+readme: true
+platforms: []
+screenshots:
+  - https://raw.githubusercontent.com/didiermortier/hermes-session-inbox/a7d244b0659d453cbc87a9f00bfad234be366f73/assets/screenshot.png
+known_issues:
+  - Requires Hermes Desktop; enable the plugin after installation.
+  - Uses the raw window.hermesDesktop.api REST door for archiving and folder pictures until the SDK offers calls for them.
+  - The screenshot is a layout preview drawn with sample data.
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

@@ -345,6 +345,29 @@ Always set `MATTERMOST_ALLOWED_USERS` to restrict who can interact with the bot.
 
 For more information on securing your Hermes Agent deployment, see the [Security Guide](../security.md).
 
+## Approval buttons
+
+When a dangerous command needs your OK, the adapter can render Approve Once / Approve Session / Always Approve / Deny **buttons** on a card in the chat (instead of the plain-text `/approve` prompt). A press follows the same rules as every other button adapter: it answers only the request its card was rendered for (a card whose request already settled resolves nothing — never the next one queued in the session), the presser must be allowed to answer it (the requester, anyone in `approvals.approvers`, or a chat admin — exactly as for typed `/approve`), and a card that could not show the whole command offers Deny only. A press is also checked against `MATTERMOST_ALLOWED_USERS` (and the other gateway allowlists), the gate a typed `/approve` passes on the way in: under the default `approvals.approvers: ["*"]`, someone the bot otherwise ignores cannot answer another user's request from the card. A settled press swaps the buttons for the decision and keeps the command and reason on the card as a record; a refused press answers the presser alone and leaves the card live for whoever may answer.
+
+The buttons need a small HTTP endpoint the Mattermost *server* can call back. Configure under `platforms.mattermost` in `config.yaml`:
+
+```yaml
+platforms:
+  mattermost:
+    approval_actions_url: http://<hermes-host>:8647   # base URL the Mattermost server can reach
+    approval_actions_secret: <random-token>           # buttons stay off until this is set
+    approval_actions_port: 8647                       # local bind (default 8647, 0 = ephemeral)
+    approval_escalate_after: 300                      # optional ntfy nudge after N seconds
+```
+
+Every Mattermost bot in one gateway process (several profiles under `multiplex_profiles`) that names the same `approval_actions_port` shares one listener, so the bots can carry identical settings; a press is routed back to the bot that posted the card and checked against that bot's allowlist. If the port is held by another process the buttons stay off and the text prompt is used (the port is not stepped past, because the card URL names it).
+
+With `approval_actions_url` + `approval_actions_secret` unset (the default), the adapter reports buttons unsupported and the runner falls back to the plain-text `/approve` prompt — nothing changes for existing installs.
+
+Two server-side notes, both hit live on Mattermost 11.9.0: the card uses legacy attachment actions (`mm_blocks` requires the server-side `MmBlocksEnabled` feature flag, and bot REST posts silently lose those props when it is off), and a plain-HTTP callback URL requires the Hermes host to be in the server's `ServiceSettings.AllowedUntrustedInternalConnections` list.
+
+With `approval_escalate_after` set and an ntfy platform configured (`NTFY_SERVER_URL`/`NTFY_TOPIC`), an approval still unanswered after that many seconds publishes a high-priority ntfy notification whose button deep-links back to the approval card — silence still denies once `approvals.timeout` elapses, and the card is patched with the timeout notice so no dead buttons remain.
+
 ## Notes
 
 - **Self-hosted friendly**: Works with any self-hosted Mattermost instance. No Mattermost Cloud account or subscription required.

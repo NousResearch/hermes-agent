@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { toFramelessWire } from './voice-live'
+import { fromFramelessEvent, toFramelessWire } from './voice-live'
 
 // The ChatGPT-subscription lane (gpt-live-1-codex) runs Codex's frameless data-channel
 // dialect and rejects the public `session.*.append` events with "Invalid value".
@@ -47,5 +47,40 @@ describe('toFramelessWire', () => {
 
   it('passes other events through unchanged', () => {
     expect(toFramelessWire({ type: 'session.close' })).toEqual([{ type: 'session.close' }])
+  })
+})
+
+describe('fromFramelessEvent', () => {
+  it('reads transcripts off item.text', () => {
+    expect(fromFramelessEvent({ end_ms: 900, item: { text: 'check my calendar' }, start_ms: 100, type: 'input_transcript.added' })).toEqual({
+      delta: 'check my calendar',
+      end_ms: 900,
+      start_ms: 100,
+      type: 'session.input_transcript.delta'
+    })
+    expect(fromFramelessEvent({ item: { end_ms: 5, start_ms: 2, text: 'Sure.' }, type: 'output_transcript.added' })).toEqual({
+      delta: 'Sure.',
+      end_ms: 5,
+      start_ms: 2,
+      type: 'session.output_transcript.delta'
+    })
+  })
+
+  it('turns a frameless delegation into session.delegation.created', () => {
+    const created = {
+      item: { content: [{ text: 'calendar', type: 'input_text' }], handoff_id: 'h1', id: 'item_9', target: 'client', type: 'delegation' },
+      type: 'delegation.created'
+    }
+
+    expect(fromFramelessEvent(created)).toEqual({
+      delegation: { id: 'item_9', target: 'client', type: 'delegation' },
+      type: 'session.delegation.created'
+    })
+  })
+
+  it('passes other events through unchanged', () => {
+    const closed = { reason: 'client', type: 'session.closed' }
+
+    expect(fromFramelessEvent(closed)).toBe(closed)
   })
 })

@@ -395,7 +395,8 @@ function framelessChunks(text: string): string[] {
   return chunks
 }
 
-/** Map one public-Live client event onto the frameless dialect (Codex
+/** Map one public-Live client event onto the frameless dialect (verified on a live call in
+ *  #168875; Codex
  *  `codex-rs/codex-api/src/endpoint/realtime_websocket/protocol.rs`): thinking and
  *  instructions become quiet `commentary`-channel context, commentary becomes `speakable`
  *  context, a delegation id routes to `delegation.context.append`, mute/unmute become
@@ -428,6 +429,37 @@ export function toFramelessWire(event: Record<string, unknown>): Array<Record<st
       ? { delegation_item_id: delegationId, type: 'delegation.context.append' }
       : { type: 'session.context.append' })
   }))
+}
+
+/** Map one frameless server event onto the public-Live shape `handleEvent` reads. Seen on a
+ *  live ChatGPT-subscription call (#168875): transcripts arrive as `input_transcript.added` /
+ *  `output_transcript.added` with the text on `item.text`, and a hand-off as `delegation.created`
+ *  with `item: { id, type: 'delegation', target: 'client', … }`. Everything else passes through. */
+export function fromFramelessEvent(event: Record<string, unknown>): Record<string, unknown> {
+  const item = (event.item && typeof event.item === 'object' ? event.item : {}) as Record<string, unknown>
+  const timing = (key: 'end_ms' | 'start_ms') => (typeof event[key] === 'number' ? event[key] : item[key])
+
+  switch (event.type) {
+    case 'input_transcript.added':
+    case 'output_transcript.added':
+      return {
+        delta: typeof item.text === 'string' ? item.text : '',
+        end_ms: timing('end_ms'),
+        start_ms: timing('start_ms'),
+        type: event.type === 'input_transcript.added' ? 'session.input_transcript.delta' : 'session.output_transcript.delta'
+      }
+
+    case 'delegation.created':
+      return typeof item.id === 'string' && item.id
+        ? {
+            delegation: { id: item.id, target: typeof item.target === 'string' ? item.target : 'client', type: 'delegation' },
+            type: 'session.delegation.created'
+          }
+        : event
+
+    default:
+      return event
+  }
 }
 
 /** Split a reply into append-sized chunks on sentence boundaries. */
@@ -806,7 +838,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     let event: LiveServerEvent
 
     try {
-      event = JSON.parse(raw) as LiveServerEvent
+      const parsed = JSON.parse(raw) as Record<string, unknown>
+      event = (this.wire === 'frameless' ? fromFramelessEvent(parsed) : parsed) as unknown as LiveServerEvent
     } catch {
       return
     }

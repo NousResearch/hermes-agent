@@ -81,7 +81,8 @@ function packLayers(locale: string, namespace: string, english: unknown): Record
 }
 
 /** A copy module's resolver: the bundled dictionary for `locale` (English otherwise), with
- *  registered packs layered on. Memoized per locale and registry version. */
+ *  registered packs layered on. Memoized per locale and registry version, so a render reading it
+ *  once per row does no work until a pack arrives or leaves. */
 export function redesignCopy<D extends Record<BundledLocale, unknown>>(
   namespace: string,
   dictionaries: D
@@ -89,13 +90,6 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
   const resolved = new Map<string, { value: D[BundledLocale]; version: number }>()
 
   const resolve = (locale: string): D[BundledLocale] => {
-    const base = dictionaries[isBundledLocale(locale) ? locale : 'en']
-    const layers = packLayers(locale, namespace, dictionaries.en)
-
-    if (!layers.length) {
-      return base
-    }
-
     const version = $appLocaleVersion.get()
     const cached = resolved.get(locale)
 
@@ -103,7 +97,13 @@ export function redesignCopy<D extends Record<BundledLocale, unknown>>(
       return cached.value
     }
 
-    const value = layers.reduce<D[BundledLocale]>((merged, layer) => mergeCopy(merged, layer), base)
+    const base = dictionaries[isBundledLocale(locale) ? locale : 'en']
+    // No pack for this language leaves the bundled dictionary itself, same object as before.
+    const value = packLayers(locale, namespace, dictionaries.en).reduce<D[BundledLocale]>(
+      (merged, layer) => mergeCopy(merged, layer),
+      base
+    )
+
     resolved.set(locale, { value, version })
 
     return value

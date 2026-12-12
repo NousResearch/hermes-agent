@@ -76,6 +76,7 @@ import {
   setBusy,
   setMessages
 } from '@/store/session'
+import { $focusedStoredSessionId } from '@/store/session-focus'
 import { $sessionTiles, sessionOwnerOpenable } from '@/store/session-states'
 import { reportPendingUpdateRun } from '@/store/shared-metrics'
 import { usePortalShell } from '@/store/shell-variant'
@@ -173,6 +174,7 @@ import { WindowControls } from '../shell/window-controls'
 import { StableNavigateContext, useStableNavigateSource } from '../stable-navigate'
 import { UpdatesOverlay } from '../updates-overlay'
 
+import { resolveArchiveHotkeyTarget } from './archive-hotkey'
 import { ContribWiringContext } from './context'
 import {
   hydrateStoredSessionTranscript,
@@ -210,6 +212,23 @@ import {
 // WiringActions/WiringApi contracts all live in sibling modules — this file is
 // the controller that assembles them.
 export { WiredPane } from './context'
+
+// Pin/unpin one stored session, pinned on the durable lineage-root id so it
+// survives auto-compression. Shared by the focused hotkey and the main header.
+const toggleSessionPinById = (sessionId: null | string | undefined): void => {
+  if (!sessionId) {
+    return
+  }
+
+  const session = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))
+  const pinId = session ? sessionPinId(session) : sessionId
+
+  if ($pinnedSessionIds.get().includes(pinId)) {
+    unpinSession(pinId)
+  } else {
+    pinSession(pinId)
+  }
+}
 
 // Generic in-app route intents raised by toast recovery buttons (Open Keys,
 // Open Gateways, Maintenance …) fired from stores with no router context.
@@ -1043,37 +1062,36 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     sessions
   })
 
-  // Pin/unpin the selected session (statusbar keybind + chat header) — pinned
-  // on the durable lineage-root id so it survives auto-compression.
-  const toggleSelectedPin = useCallback(() => {
-    const sessionId = $selectedStoredSessionId.get()
+  // Hotkey targets resolve the FOCUSED chat (tile or main) — see
+  // archive-hotkey.ts, including the canonical Bot Chat guard.
+  const toggleFocusedSessionPin = useCallback(() => {
+    const sessionId = $focusedStoredSessionId.get()
 
     if (!sessionId) {
       return
     }
 
-    const session = ownerLookupSessionRows().find(s => sessionMatchesStoredId(s, sessionId))
-    const pinId = session ? sessionPinId(session) : sessionId
-
-    if ($pinnedSessionIds.get().includes(pinId)) {
-      unpinSession(pinId)
-    } else {
-      pinSession(pinId)
-    }
+    toggleSessionPinById(sessionId)
   }, [])
+
+  // MAIN chat pin (chat header); the `session.togglePin` hotkey uses the focused one.
+  const toggleSelectedPin = useCallback(() => toggleSessionPinById($selectedStoredSessionId.get()), [])
 
   // The tab-strip "+" and ⌘T share one action (see `openNewSessionTab`).
   const openNewSessionTab = useCallback(() => openNewSessionTabAction(openNewSessionTile), [openNewSessionTile])
 
-  // Archive the selected session (rebindable `session.archive` hotkey).
+  // Archive the FOCUSED session (rebindable `session.archive` hotkey). Used to
+  // read the main selection only, so pressing the hotkey while typing in a
+  // session tile archived the main chat (often a canonical Bot Chat) instead of
+  // the tile's (#144163).
   const archiveSelectedSession = useCallback(() => {
-    const sessionId = $selectedStoredSessionId.get()
+    const resolution = resolveArchiveHotkeyTarget()
 
-    if (!sessionId) {
+    if (resolution.kind !== 'archive') {
       return
     }
 
-    void archiveSession(sessionId)
+    void archiveSession(resolution.sessionId)
   }, [archiveSession])
 
   // Single global listener for every rebindable hotkey plus the on-screen
@@ -1084,7 +1102,9 @@ export function ContribWiring({ children }: { children: ReactNode }) {
     requestGateway,
     startFreshSession: startFreshSessionDraft,
     toggleCommandCenter,
-    toggleSelectedPin
+    // The `session.togglePin` HOTKEY pins the focused chat (tile or main);
+    // the main-chat HEADER keeps the main-only `toggleSelectedPin`.
+    toggleSelectedPin: toggleFocusedSessionPin
   })
 
   // Register the tab-strip "+" action (the generic renderer stays

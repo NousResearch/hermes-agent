@@ -354,6 +354,11 @@ describe('fmtDuration', () => {
     expect(fmtDuration(134)).toBe('2m 14s')
     expect(fmtDuration(605)).toBe('10m 5s')
   })
+
+  it('rolls a value that rounds up to 60 into the next unit', () => {
+    expect(fmtDuration(59.6)).toBe('1m')
+    expect(fmtDuration(119.7)).toBe('2m')
+  })
 })
 
 describe('topLevelSubagents', () => {

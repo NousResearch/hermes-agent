@@ -7,6 +7,7 @@ import {
   defaultPick,
   describePick,
   describeSchedule,
+  formatDuration,
   formatMoment,
   machineZoneNote,
   pickForSchedule,
@@ -177,5 +178,12 @@ describe('A schedule read on a machine in another time zone', () => {
   it('leaves schedules without a wall-clock time alone', () => {
     expect(describeSchedule({ kind: 'interval', minutes: 30 }, words, stamp(-60))).toBe('Every 30 minutes')
     expect(describeSchedule({ expr: '*/15 * * * *', kind: 'cron' }, words, stamp(-60))).toBe('Every 15 minutes')
+  })
+})
+
+describe('how long a run took', () => {
+  it('rolls a value that rounds up to 60 into the next unit', () => {
+    expect(formatDuration(59.6, 'en')).toBe(formatDuration(60, 'en'))
+    expect(formatDuration(3599, 'en')).toBe(formatDuration(3600, 'en'))
   })
 })

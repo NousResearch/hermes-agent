@@ -178,6 +178,11 @@ class TestFormatDuration:
         result = _format_duration(5400)  # 1.5 hours
         assert result == "1h 30m"
 
+    @pytest.mark.parametrize("seconds", [59.5, 59.99, 3570, 3599.9])
+    def test_never_prints_a_full_unit_below_the_next_one(self, seconds):
+        # 59.6 s read "60s" and 59.6 min read "60m": 60 of a unit always rolls into the next one.
+        assert _format_duration(seconds) not in {"60s", "60m"}
+
 class TestBarChart:
     def test_basic_bars(self):
         bars = _bar_chart([10, 5, 0, 20], max_width=10)

@@ -559,11 +559,21 @@ def _env_name_list(value: Any) -> list:
 MANIFEST_FILES = ("plugin.yaml", "plugin.yml", "plugin.json")
 
 
-def declared_version(text: str) -> str:
+def declared_version(text: str, *, parsed: Any = None) -> str:
     """The ``version`` a manifest's text declares, spelled as written: ``version: 1.10`` is ``1.10``, not
     the float ``1.1``. JSON is YAML, so ``plugin.json`` reads here too. The agent row and the app's
     desktop-half marker both read versions here; Electron's marker writer parses the same text with
-    YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``)."""
+    YAML's failsafe schema (``packageVersion`` in ``desktop-plugins-root.ts``).
+
+    When the caller already parsed *text* with ``safe_load`` and passes *parsed*, a ``str`` value
+    (or absent key) already carries the exact declared spelling so the second YAML parse is skipped.
+    """
+    if isinstance(parsed, Mapping):
+        if "version" not in parsed:
+            return ""
+        raw = parsed.get("version")
+        if isinstance(raw, str):
+            return raw.strip()
     data = yaml.text_load(text) if yaml is not None else None
     version = data.get("version") if isinstance(data, Mapping) else None
     return version.strip() if isinstance(version, str) else ""
@@ -607,7 +617,7 @@ def parse_manifest_file(
             "Parsed manifest: key=%s name=%s kind=%s source=%s path=%s", key, name, kind, source, plugin_dir)
         provides_locales, locale_metadata = parse_provides_locales(data.get("provides_locales"), key)
         return PluginManifest(
-            name=name, version=declared_version(text),
+            name=name, version=declared_version(text, parsed=data),
             description=data.get("description", ""), author=_display_author(data.get("author", "")),
             requires_env=_env_name_list(data.get("requires_env")),
             optional_env=_env_name_list(data.get("optional_env")),

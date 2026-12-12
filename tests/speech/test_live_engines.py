@@ -46,13 +46,16 @@ def keys(monkeypatch):
     def key_for(mode):
         return _KEYS[mode] if mode in state.available else ""
 
-    def cred(mode, base, source):
-        return live_auth.LiveCredential(key_for(mode), base, live_auth.KIND_API_KEY, source) if key_for(mode) else None
+    def cred(mode, base, source, key_name):
+        key = key_for(mode)
+        return live_auth.LiveCredential(key, base, live_auth.KIND_API_KEY, source, key_name) if key else None
 
     monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
-    monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://openai.test/v1", live.SOURCE_API_KEY))
+    monkeypatch.setattr(live, "_api_key", lambda _s: cred("gpt-live", "https://openai.test/v1", live.SOURCE_API_KEY,
+                                                          "OPENAI_API_KEY"))
     monkeypatch.setattr(grok_live, "_credentials", lambda _s, **_kw: (
-        "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY)) else [], None, c))
+        "auto", [c] if (c := cred("grok-live", "https://xai.test/v1", grok_live.SOURCE_API_KEY, "XAI_API_KEY"))
+        else [], None, c))
     monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key",
                         lambda _s=None: (key_for("gemini-live"), "GEMINI_API_KEY"))
     monkeypatch.setattr(elevenlabs_live, "_api_key", lambda _s: key_for("elevenlabs-live"))
@@ -290,12 +293,12 @@ def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_sock
 # Each vendor's real answer to a bad key (ElevenLabs' body as captured from a live 401).
 _KEY_REFUSALS = {
     "gpt-live": (401, {"error": {"message": "Incorrect API key provided.", "code": "invalid_api_key"}},
-                 "OpenAI", "Incorrect API key provided.", "OPENAI_API_KEY"),
+                 "OpenAI", "Incorrect API key provided", "OPENAI_API_KEY"),
     "grok-live": (400, {"code": "Client specified an invalid argument", "error": "Incorrect API key provided."},
-                  "xAI", "Incorrect API key provided.", "XAI_API_KEY"),
+                  "xAI", "Incorrect API key provided", "XAI_API_KEY"),
     "gemini-live": (400, {"error": {"code": 400, "message": "API key not valid. Please pass a valid API key.",
                                     "status": "INVALID_ARGUMENT"}},
-                    "Gemini", "API key not valid. Please pass a valid API key.", "GEMINI_API_KEY"),
+                    "Gemini", "API key not valid", "GEMINI_API_KEY"),
     "elevenlabs-live": (401, {"detail": {"type": "authentication_error", "code": "unauthorized",
                                          "message": "Invalid API key", "status": "invalid_api_key"}},
                         "ElevenLabs", "Invalid API key", "ELEVENLABS_API_KEY"),
@@ -322,6 +325,55 @@ def test_a_rejected_api_key_says_so_with_the_vendors_reason_and_where_to_replace
     assert f"{vendor_name} rejected the API key ({status}: {reason})" in message
     assert f"Replace your {vendor_name} API key ({env}) in Settings → Providers → API keys." in message
     assert "{" not in message and '"' not in message
+
+
+def _refuse_with(status, body):
+    def refuse(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, status, "refused", {}, io.BytesIO(json.dumps(body).encode()))
+    return refuse
+
+
+def test_a_rejected_key_names_the_env_var_it_was_read_from(monkeypatch):
+    """GPT-Live reads ``VOICE_TOOLS_OPENAI_KEY`` before ``OPENAI_API_KEY``: replacing the latter would
+    leave every retry on the same bad key."""
+    monkeypatch.setenv("VOICE_TOOLS_OPENAI_KEY", "sk-voice-tools-test")
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.setattr(live, "_chatgpt_sign_in", lambda _read_only: None)
+    monkeypatch.setattr(live, "open_credentialed_url", _refuse_with(
+        401, {"error": {"message": "Incorrect API key provided.", "code": "invalid_api_key"}}))
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+
+    with pytest.raises(live_auth.KeyRejected) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer\r\n"))
+
+    assert err.value.key == "VOICE_TOOLS_OPENAI_KEY"
+    assert "Replace your OpenAI API key (VOICE_TOOLS_OPENAI_KEY) in Settings" in str(err.value)
+
+
+@pytest.mark.parametrize("body, key_advice", [
+    # The key reached the vendor and was accepted: the account or the caller's location is refused.
+    ({"error": {"message": "Country, region, or territory not supported",
+                "code": "unsupported_country_region_territory"}}, False),
+    ({"code": "personal-team-blocked:spending-limit", "error": "Your team has either used all available "
+      "credits or reached its monthly spending limit. To continue making API requests, please purchase more "
+      "credits or raise your spending limit."}, False),
+    ({"error": "Forbidden"}, False),
+    # The key itself lacks the permission.
+    ({"error": {"message": "You have insufficient permissions for this operation. Missing scopes: "
+                "api.model.realtime."}}, True),
+])
+def test_only_a_403_about_the_key_asks_to_replace_it(keys, monkeypatch, body, key_advice):
+    """Region and spending-limit 403s keep the neutral refusal; replacing the key fixes neither."""
+    monkeypatch.setattr(live, "open_credentialed_url", _refuse_with(403, body))
+    keys.available = {"gpt-live"}
+    _use_config(monkeypatch, {"gpt_live": {"auth": "api_key"}})
+
+    with pytest.raises(RuntimeError) as err:
+        create_live_session(LiveSessionRequest(engine="gpt-live", sdp="v=0 offer\r\n"))
+
+    assert isinstance(err.value, live_auth.KeyRejected) is key_advice
+    assert ("Replace your OpenAI API key" in str(err.value)) is key_advice
+    assert str(err.value).startswith("GPT-Live")
 
 
 def test_a_rejected_config_key_points_at_config_yaml(keys, monkeypatch):
@@ -390,7 +442,8 @@ def openai_creds(monkeypatch):
             raise AuthError("No Codex credentials stored", provider="openai-codex", code="codex_auth_missing")
         return {"api_key": _SIGN_IN, "base_url": _CODEX_BASE, "provider": "openai-codex"}
 
-    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key", lambda: state.api_key)
+    monkeypatch.setattr(tool_backend_helpers, "resolve_openai_audio_api_key_source",
+                        lambda: (state.api_key, "OPENAI_API_KEY" if state.api_key else ""))
     monkeypatch.setattr(auth_codex, "resolve_codex_runtime_credentials", codex)
     return state
 

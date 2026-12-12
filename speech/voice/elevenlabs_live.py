@@ -27,7 +27,7 @@ import urllib.request
 from typing import Any, Optional
 
 from hermes_cli.urllib_security import open_credentialed_url
-from speech.voice.live_auth import key_rejected_message, rejects_key, vendor_reason
+from speech.voice.live_auth import KeyRejected, rejects_key, vendor_reason
 from speech.voice.live_policy import MissingLiveCredential, openai_function_tools, realtime_instructions
 
 logger = logging.getLogger(__name__)
@@ -138,10 +138,9 @@ def create_elevenlabs_session(voice: dict[str, Any], history: Optional[list[Any]
         detail = exc.read().decode("utf-8", "replace")[:400]
         logger.warning("ElevenLabs Realtime client secret mint failed: %s %s", exc.code, detail)
         reason = vendor_reason(detail)
-        if rejects_key(exc.code, reason):
-            key_source = "voice.elevenlabs_live.api_key" if section.get("api_key") else "ELEVENLABS_API_KEY"
-            raise RuntimeError(key_rejected_message("ElevenLabs Realtime", "ElevenLabs", exc.code, reason,
-                                                    key_source)) from exc
+        if rejects_key(exc.code, detail):
+            key = "voice.elevenlabs_live.api_key" if section.get("api_key") else "ELEVENLABS_API_KEY"
+            raise KeyRejected("ElevenLabs Realtime", "ElevenLabs", exc.code, reason, key) from exc
         raise RuntimeError(f"ElevenLabs refused the realtime session ({exc.code}): {reason}") from exc
     token = str(payload.get("value") or "").strip()
     if not token:

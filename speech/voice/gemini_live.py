@@ -31,7 +31,7 @@ from typing import Any, Optional
 
 from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
-from speech.voice.live_auth import key_rejected_message, rejects_key
+from speech.voice.live_auth import KeyRejected, rejects_key
 from speech.voice.live_policy import (
     LIVE_PERSONA, MissingLiveCredential, gemini_function_declarations, history_brief, tool_guidance,
     voice_section)
@@ -184,8 +184,8 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         detail = str(err_obj.get("message") or "") if isinstance(err_obj, dict) else raw
         scrubbed = _scrub(detail or raw) or f"Gemini API returned HTTP {exc.code}"
         logger.warning("Gemini Live API request failed (%s): %s", exc.code, scrubbed)
-        if rejects_key(exc.code, scrubbed):
-            raise RuntimeError(key_rejected_message("Gemini Live", "Gemini", exc.code, scrubbed, key_source)) from None
+        if rejects_key(exc.code, raw):
+            raise KeyRejected("Gemini Live", "Gemini", exc.code, scrubbed, key_source) from None
         raise RuntimeError(f"Gemini Live API request failed ({exc.code}): {scrubbed}") from None
     except urllib.error.URLError as exc:
         scrubbed = _scrub(exc.reason)

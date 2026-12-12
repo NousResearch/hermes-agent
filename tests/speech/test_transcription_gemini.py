@@ -40,3 +40,35 @@ def test_posts_inline_audio_and_reads_model_output_text(monkeypatch, tmp_path):
     assert body["model"] == "gemini-transcribe-1"
     assert body["input"][0]["type"] == "audio" and body["input"][0]["mime_type"] == "audio/ogg"
     assert body["generation_config"] == {"transcription_config": {"language_codes": ["en"], "mode": "smart"}}
+
+
+def test_saved_config_yaml_reaches_the_gemini_request(monkeypatch, tmp_path):
+    """Gemini model, language and smart mode written to config.yaml reach the wire through
+    ``transcribe_audio`` and the real config loader; only the HTTP POST is mocked."""
+    import wave
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("GEMINI_API_KEY", "saved-key")
+    monkeypatch.delenv("HERMES_LOCAL_STT_LANGUAGE", raising=False)
+    (tmp_path / "config.yaml").write_text(
+        "stt:\n  provider: gemini\n  language: en\n"
+        "  gemini:\n    model: gemini-transcribe-2-preview\n    language: de\n    mode: smart\n",
+        encoding="utf-8")
+    audio = tmp_path / "note.wav"
+    with wave.open(str(audio), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(b"\x00\x00" * 16000)
+    response = MagicMock(status_code=200)
+    response.json.return_value = {"status": "completed", "steps": [
+        {"type": "model_output", "content": [{"type": "text", "text": "Hallo Welt."}]}]}
+    with patch("requests.post", return_value=response) as post:
+        from speech.transcription.transcriber import transcribe_audio
+        result = transcribe_audio(str(audio))
+
+    assert result["success"] is True and result["transcript"] == "Hallo Welt."
+    assert result["provider"] == "gemini"
+    body = json.loads(post.call_args.kwargs["data"])
+    assert body["model"] == "gemini-transcribe-2-preview"
+    assert body["input"][0]["mime_type"] == "audio/wav"
+    assert body["generation_config"] == {"transcription_config": {"language_codes": ["de"], "mode": "smart"}}

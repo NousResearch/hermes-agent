@@ -169,6 +169,10 @@ _SPECS = [
         _arg("--workspace",
              help="scratch | worktree | worktree:<path> | dir:<path> (default: scratch; "
                   "an explicit 'scratch' also opts out of a project-scoped board's project)"),
+        _arg("--remote-workspace-verified", action="store_true",
+             help="Acknowledge that a non-local (docker/modal/etc.) assignee has been probed to "
+                  "see the exact persistent workspace path. SSH assignees remain restricted to "
+                  "scratch or paths below the board's shared workspaces root."),
         _arg("--branch", help="Branch name for worktree tasks, e.g. wt/t6-wire"),
         _arg("--project",
              help="Link to a project (id or slug). Anchors the task's "

@@ -14,11 +14,16 @@ import subprocess
 import time
 import unicodedata
 from pathlib import Path
+from typing import Any
 from typing import Optional
 from typing import TYPE_CHECKING
 import contextlib
 
+from agent.runtime_scope import bind_profile_scope
+from hermes_cli.config import load_config
+from hermes_cli.profiles import normalize_profile_name, profile_exists, resolve_profile_env
 from hermes_cli.worktree_ops import release_lsp_clients
+from terminal_backends.terminal_scope import terminal_env
 from utils.git import run_git
 
 if TYPE_CHECKING:
@@ -829,6 +834,217 @@ def set_workspace_path(conn: sqlite3.Connection, task_id: str, path: Path | str)
 
 def set_branch_name(conn: sqlite3.Connection, task_id: str, branch_name: str) -> None:
     _set_task_column(conn, task_id, "branch_name", str(branch_name))
+
+
+def prepare_claimed_workspace(
+    conn: sqlite3.Connection, claimed: Task, *, board: Optional[str] = None,
+) -> Path:
+    """Resolve and persist ``claimed``'s workspace directory and branch metadata."""
+    resolved_branch_name = None
+    if claimed.workspace_kind == "worktree":
+        workspace, resolved_branch_name = _resolve_worktree_workspace(claimed, board=board)
+    else:
+        workspace = resolve_workspace(claimed, board=board)
+    set_workspace_path(conn, claimed.id, str(workspace))
+    if claimed.workspace_kind == "worktree":
+        set_branch_name(
+            conn, claimed.id,
+            resolved_branch_name or (claimed.branch_name or "").strip() or f"wt/{claimed.id}",
+        )
+    _maybe_emit_scratch_tip(conn, claimed.id, claimed.workspace_kind)
+    return workspace
+
+
+def _assignee_terminal_backend(assignee: str) -> str:
+    """Return an assignee profile's effective terminal backend.
+
+    Use the same profile home, secret scope, environment expansion and
+    ``TERMINAL_ENV`` precedence as the worker process. An unreadable profile is
+    ``unknown`` rather than local: the persistent-workspace rail must fail
+    closed when it cannot prove where files will be written.
+    """
+    try:
+        home = Path(resolve_profile_env(normalize_profile_name(assignee)))
+        with bind_profile_scope(str(home), hydrate_secrets=False):
+            data = load_config() or {}
+            terminal = data.get("terminal") if isinstance(data, dict) else None
+            configured = terminal.get("backend") if isinstance(terminal, dict) else None
+            backend = terminal_env("TERMINAL_ENV") or configured or "local"
+        return str(backend).strip().lower() or "local"
+    except Exception as exc:  # health: allow BLE001 -- fail-closed boundary: unreadable profile config returns 'unknown' instead of aborting dispatch
+        _kb._log.warning(
+            "kanban dispatch: cannot resolve terminal backend for assignee %r: %s",
+            assignee, exc, exc_info=True,
+        )
+        return "unknown"
+
+
+def _row_field(row: Any, name: str, default: Any = None) -> Any:
+    if hasattr(row, name):
+        return getattr(row, name)
+    try:
+        return row[name]
+    except (KeyError, IndexError, TypeError):
+        return default
+
+
+def _is_shared_workspace_path(raw_path: Optional[str], *, board: Optional[str]) -> bool:
+    if not raw_path:
+        return False
+    try:
+        path = Path(raw_path).expanduser().resolve(strict=False)
+        shared_root = Path(_kb.workspaces_root(board=board)).expanduser().resolve(strict=False)
+        return path == shared_root or path.is_relative_to(shared_root)
+    except (OSError, RuntimeError, ValueError):
+        return False
+
+
+def validate_create_workspace(
+    assignee: Optional[str],
+    workspace_kind: Optional[str],
+    workspace_path: Optional[str],
+    *,
+    remote_workspace_verified: bool = False,
+    board: Optional[str] = None,
+) -> None:
+    """Enforce remote persistent-workspace rules on materialized ``create_task`` paths.
+
+    Runs after ``create_task`` resolves board ``default_workdir`` and project
+    worktree paths so path-less ``dir``/``worktree`` and project-linked cards
+    cannot bypass the check on ``kanban_create``, CLI ``kanban create``, or the
+    dashboard API. Unknown assignees (no profile directory on disk) stay
+    exempt here to preserve existing unknown-assignee create semantics; the
+    dispatcher still blocks ``ssh``/``unknown`` profiles fail-closed before spawn.
+    """
+    if not assignee or not profile_exists(assignee):
+        return
+    kind = str(workspace_kind or "scratch").strip().lower()
+    raw_path = str(workspace_path or "").strip() or None
+    if kind == "scratch" and raw_path is None:
+        return
+    backend = _assignee_terminal_backend(assignee)
+    if backend == "local":
+        return
+    if backend in {"ssh", "unknown"}:
+        if _is_shared_workspace_path(raw_path, board=board):
+            return
+        raise ValueError(
+            f"assignee profile {assignee!r} uses terminal backend {backend!r}; host directory "
+            f"{raw_path or '<unset>'!r} is outside the board's shared workspaces root "
+            f"{_kb.workspaces_root(board=board)!s}. The dispatcher will block it even with "
+            "remote_workspace_verified=true. Use workspace_kind='scratch' or an explicit "
+            "path below that shared root. The card was not created."
+        )
+    if raw_path is None:
+        raise ValueError(
+            f"assignee profile {assignee!r} uses terminal backend {backend!r}; {kind} workspace "
+            "has no workspace_path, project repo, or board default_workdir to verify. "
+            "Pass an explicit workspace_path (or configure board default_workdir / project) "
+            "and probe it from that profile/backend with remote_workspace_verified=true, "
+            "or use a local assignee / remote scratch workspace. The card was not created."
+        )
+    if not remote_workspace_verified:
+        raise ValueError(
+            f"assignee profile {assignee!r} uses terminal backend {backend!r}; host directory "
+            f"{raw_path!r} is not proof that the worker can read the same bytes. "
+            "Probe the exact path from that profile/backend first, then retry with "
+            "remote_workspace_verified=true, or use a local assignee / remote scratch "
+            "workspace. Host-created worktrees require the same remote visibility proof. "
+            "The card was not created."
+        )
+
+
+def resolve_create_workspace(
+    *,
+    assignee: Optional[str],
+    workspace_kind: str,
+    workspace_path: Optional[str],
+    branch_name: Optional[str],
+    project_obj: Any,
+    project_repo: Optional[str],
+    task_id: str,
+    title: str,
+    board: Optional[str],
+    remote_workspace_verified: bool = False,
+) -> tuple[Optional[str], Optional[str]]:
+    """Materialize ``(workspace_path, branch_name)`` for ``create_task`` and validate remote access."""
+    eff_path, eff_branch = workspace_path, branch_name
+    if eff_path is None and project_repo is None and workspace_kind in {"dir", "worktree"}:
+        board_default = _kb._board_meta_for(board).get("default_workdir")
+        if board_default:
+            eff_path = str(board_default)
+    if project_obj is not None and workspace_kind == "worktree":
+        if project_repo and not eff_path:
+            eff_path = os.path.join(project_repo, ".worktrees", task_id)
+        if not eff_branch:
+            eff_branch = _kb._project_branch_name(project_obj, task_id, title)
+    validate_create_workspace(
+        assignee, workspace_kind, eff_path,
+        remote_workspace_verified=bool(remote_workspace_verified), board=board,
+    )
+    return eff_path, eff_branch
+
+
+def _ssh_workspace_guard_reason(
+    row: Any, assignee: str, *, board: Optional[str],
+) -> Optional[str]:
+    """Reject host-local persistent workspaces for SSH-backed profiles.
+
+    SSH environments synchronize ``~/.hermes`` only. A host path such as
+    ``/home/hermes/workspace/foo`` is independently created on the remote VM:
+    inputs are absent and outputs never return to the board host. Scratch
+    workspaces already live below the board's shared workspaces root; explicit
+    dir/worktree paths are safe only when they stay below that same root.
+    """
+    backend = _assignee_terminal_backend(assignee)
+    if backend not in {"ssh", "unknown"}:
+        return None
+    kind = str(_row_field(row, "workspace_kind", "scratch") or "scratch").strip().lower()
+    raw_path = str(_row_field(row, "workspace_path", "") or "").strip()
+    if kind == "scratch" and not raw_path:
+        return None
+    if _is_shared_workspace_path(raw_path, board=board):
+        return None
+    return (
+        f"workspace incompatible with {'SSH' if backend == 'ssh' else backend} assignee "
+        f"{assignee!r}: {kind} workspace "
+        f"{raw_path or '<unset>'!r} is host-local. Use workspace_kind='scratch' or an "
+        f"explicit path below {_kb.workspaces_root(board=board)!s}; SSH file sync covers "
+        "~/.hermes only, so other inputs are absent remotely and outputs cannot return."
+    )
+
+
+def guard_dispatch_workspace(
+    conn: sqlite3.Connection,
+    task_id: str,
+    row: Any,
+    assignee: str,
+    auto_blocked: list[str],
+    *,
+    board: Optional[str],
+    dry_run: bool = False,
+    expected_run_id: Optional[int] = None,
+) -> bool:
+    """Block ``task_id`` when its persistent workspace is unreachable by ``assignee``."""
+    target = row if expected_run_id is not None else (_kb.get_task(conn, task_id) or row)
+    reason = _ssh_workspace_guard_reason(target, assignee, board=board)
+    if reason is None:
+        return False
+    auto_blocked.append(task_id)
+    if not dry_run:
+        _kb.block_task(
+            conn, task_id, reason=reason, kind="capability",
+            expected_run_id=expected_run_id,
+        )
+    return True
+
+
+def is_review_workspace_blocked(
+    conn: sqlite3.Connection, task_id: str, assignee: str, *, board: Optional[str],
+) -> bool:
+    """Return True when ``task_id`` would be rejected by :func:`_ssh_workspace_guard_reason`."""
+    review_task = _kb.get_task(conn, task_id)
+    return review_task is not None and _ssh_workspace_guard_reason(review_task, assignee, board=board) is not None
 
 
 # Late-bound origin namespace (see module docstring); imported LAST so this

@@ -56,6 +56,7 @@ export const zhHantDiagnostics = {
     voice: {
       configureSpeechToText: '設定語音轉文字後即可使用語音模式。',
       couldNotStartSession: '無法啟動語音工作階段',
+      autoFallback: (engine, vendor, next) => `${engine} 無法使用你的 ${vendor} 帳戶啟動，因此這次通話自動改用${next}。`,
       microphoneAccessDenied: '麥克風存取被拒絕。',
       microphoneConstraintsUnsupported: '此裝置不支援目前的麥克風限制條件。',
       microphoneFailed: '麥克風發生錯誤',

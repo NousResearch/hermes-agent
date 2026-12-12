@@ -474,6 +474,7 @@ export const en: Translations = {
     voice: {
       configureSpeechToText: 'Configure speech-to-text to use voice mode.',
       couldNotStartSession: 'Could not start voice session',
+      autoFallback: (engine, vendor, next) => `${engine} didn't start with your ${vendor} account, so Auto is using ${next} for this call.`,
       microphoneAccessDenied: 'Microphone access denied.',
       microphoneConstraintsUnsupported: 'Microphone constraints are not supported by this device.',
       microphoneFailed: 'Microphone failed',

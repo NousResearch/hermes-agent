@@ -27,6 +27,13 @@ export type LiveEngineMode = (typeof LIVE_ENGINE_MODES)[number]
 /** `voice.voice_chat_mode`: `auto` resolves to the first live engine with a key, else chained. */
 export type VoiceChatMode = 'auto' | 'chained' | LiveEngineMode
 
+/** Whose account each live engine runs on (brand names, not translated). */
+export const LIVE_ENGINE_VENDOR: Record<LiveEngineMode, string> = {
+  'gemini-live': 'Google',
+  'gpt-live': 'OpenAI',
+  'grok-live': 'xAI'
+}
+
 export function isLiveEngineMode(mode: unknown): mode is LiveEngineMode {
   return typeof mode === 'string' && (LIVE_ENGINE_MODES as readonly string[]).includes(mode)
 }

@@ -5,6 +5,7 @@ import type { OwnerScope } from '@/api/client'
 import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
+  LIVE_ENGINE_MODES,
   type LiveEngineMode,
   type LiveEngineStatus,
   type LiveHistoryMessage,
@@ -79,6 +80,15 @@ export function selectedVoiceChatMode(
   status: null | VoiceLiveStatus = $voiceLiveStatus.get()
 ): Exclude<VoiceChatMode, 'auto'> {
   return status?.mode ?? 'chained'
+}
+
+/** Where Auto goes when the engines in `refused` would not start: the next engine in Auto's order
+ *  that has a credential, else chained. Mirrors `speech/voice/live_engines.py::AUTO_ORDER`. */
+export function autoFallbackMode(
+  status: null | VoiceLiveStatus,
+  refused: readonly LiveEngineMode[]
+): Exclude<VoiceChatMode, 'auto'> {
+  return LIVE_ENGINE_MODES.find(mode => !refused.includes(mode) && status?.engines[mode]?.available) ?? 'chained'
 }
 
 /** What the user picked (`auto` stays `auto`): the checked row in the engine menu. */

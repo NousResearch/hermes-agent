@@ -2536,6 +2536,7 @@
     "notifications.voice.ackDefault",
     "notifications.voice.ackSteer",
     "notifications.voice.ackWeb",
+    "notifications.voice.autoFallback",
     "notifications.voice.configureSpeechToText",
     "notifications.voice.couldNotStartSession",
     "notifications.voice.fullAnswerInChat",

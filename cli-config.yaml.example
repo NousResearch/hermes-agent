@@ -866,17 +866,18 @@ compression:
 #   mcp_result_size_chars: 50000   # per-result spillover threshold for mcp_* tools
 
 # =============================================================================
-# Anthropic prompt caching TTL
+# Prompt caching and automatic keep-alives
 # =============================================================================
 # When prompt caching is active (Claude via OpenRouter or native Anthropic),
 # Anthropic supports two TTL tiers for cached prefixes: "5m" and "1h". The
-# default "auto" picks per session: "1h" when a person types the turns (CLI,
-# TUI, Desktop, messaging), "5m" for subagents, cron, one-shots, webhooks,
-# Kanban, the API server and batch runs. "off" (or false/none/disabled/no)
+# default "auto" starts at "5m" and upgrades interactive chats to "1h"
+# after the first cache expiry. Subagents, cron, one-shots, webhooks,
+# Kanban, the API server and batch runs stay at "5m". "off" (or false/none/disabled/no)
 # turns prompt caching off entirely; any other unrecognised value means "5m".
 #
 # prompt_caching:
 #   cache_ttl: "auto"   # or pin "5m" / "1h" for every session, or "off"
+#   warming_enabled: true   # false skips paid keep-alives while retaining ordinary prompt caching
 
 # =============================================================================
 # Auxiliary Models (Advanced — Experimental)

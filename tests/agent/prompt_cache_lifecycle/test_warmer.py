@@ -222,7 +222,7 @@ def test_chat_completions_gateway_is_warmed_on_the_tier_it_keeps(priced, tmp_pat
 
 
 def test_warming_needs_no_config_and_slow_responses_refresh_sooner(priced, tmp_path, monkeypatch):
-    """With an empty config.yaml warming arms (no knob), and a response that took 200 s to
+    """With an empty config.yaml warming arms by default, and a response that took 200 s to
     finish refreshes 200 s sooner: the entry's lifetime started when the request was sent."""
     import time as _time
 
@@ -427,3 +427,118 @@ def test_a_refresh_moves_the_clock_and_the_next_one_is_due_from_its_new_deadline
     assert warmer._run.next_warm_at == pytest.approx(after.guaranteed_until - 50, rel=0, abs=0.5)
     (row,) = booked
     assert row["task"] == "cache_warm" and json.loads(row["prompt_cache_clock"])["read_tokens"] == 119_997
+
+
+def _openrouter_agent():
+    from run_agent import AIAgent
+
+    return AIAgent(provider="openrouter", model="anthropic/claude-fable-5.2", api_mode="chat_completions",
+                   api_key="fixture", base_url="https://openrouter.ai/api/v1", enabled_toolsets=[], quiet_mode=True,
+                   skip_memory=True, skip_context_files=True, save_trajectories=False)
+
+
+@pytest.mark.parametrize("mode,in_flight", [("stream", False), ("stream", True), ("plain", False), ("retry", False)])
+def test_openrouter_claude_refresh_matches_the_actual_chat_dispatch(priced, monkeypatch, mode, in_flight):
+    """#167667: stream is decided after the in-flight snapshot. Switching it on replay can
+    cost the entire conversation prefix even with byte-identical signed reasoning."""
+    import httpx
+
+    from agent.prompt_cache_clock import record_attempt_sent, record_cache_response
+    from agent.turn_api_call import perform_api_call
+    from agent.usage_pricing import normalize_usage
+
+    sent = []
+
+    def serve(_transport, request):
+        body = json.loads(request.content)
+        sent.append(body)
+        if mode == "retry" and body.get("stream") and body["max_tokens"] != 1:
+            # A 5xx before the first delta can succeed on a plain retry within the same attempt.
+            return httpx.Response(500, headers={"x-should-retry": "false"}, json={"error": {"message": "failed"}})
+        common = dict(id="gen-example", provider="Anthropic", model=body["model"], created=1)
+        usage = _cc_usage(6940, 0, 2)
+        if body.get("stream"):
+            # OpenRouter names the upstream on a delta and can report usage in a choices-free trailer.
+            first = dict(common, object="chat.completion.chunk", choices=[
+                dict(index=0, delta={"role": "assistant", "content": "x"}, finish_reason="length")])
+            last = dict(common, object="chat.completion.chunk", choices=[], usage=usage)
+            last.pop("provider")
+            return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                                  text=f"data: {json.dumps(first)}\n\ndata: {json.dumps(last)}\n\ndata: [DONE]\n\n")
+        return httpx.Response(200, json=dict(common, object="chat.completion", usage=usage, choices=[
+            dict(index=0, message={"role": "assistant", "content": "x"}, finish_reason="length")]))
+
+    agent = _openrouter_agent()
+    agent._disable_streaming = mode == "plain"
+    monkeypatch.setattr(httpx.HTTPTransport, "handle_request", serve)
+    warmer = pcw.get_prompt_cache_warmer(agent)
+    request = dict(model=agent.model, max_tokens=2048, verbosity="xhigh", extra_body={"provider": {"only": ["Anthropic"]}},
+                   messages=[{"role": "user", "content": "prompt " * 3000},
+                             {"role": "assistant", "content": "ok", "reasoning_details": [
+                                 {"type": "reasoning.text", "text": "thought", "signature": "opaque"}]},
+                             *_cc_request()["messages"]])
+    try:
+        record_attempt_sent(agent, request)
+        assert warmer.start_in_flight(request) is None
+        response = perform_api_call(
+            agent, api_kwargs=request, _original_api_kwargs=request, _llm_middleware_trace=[],
+            _moa_prepared_request=None, _retry=SimpleNamespace(), thinking_spinner=None,
+            retry_count=0, api_call_count=1, api_request_id="fixture", effective_task_id=None,
+            turn_id="fixture", interrupted=False,
+        ).response
+        if not in_flight:
+            usage = normalize_usage(response.usage, provider=agent.provider, api_mode=agent.api_mode)
+            record_cache_response(agent, usage, model=agent.model, provider=agent.provider,
+                                  base_url=agent.base_url, api_mode=agent.api_mode)
+            assert warmer.start(request, response) is None
+        _fire(warmer)
+        if mode == "retry":
+            assert sent.pop(0)["stream"]
+        original, replay = sent
+        assert original.get("stream", False) is (mode == "stream")
+        assert replay == {**original, "max_tokens": 1}
+        assert agent.session_cache_read_tokens == 6940 and agent.session_cache_warm_calls == 1
+        assert agent._prompt_cache_clock.upstream == "Anthropic"
+    finally:
+        warmer.cancel()
+        agent.close()
+
+
+@pytest.mark.parametrize("tool,read,write", [(True, 6947, 389), (False, 20503, 229087)])
+def test_shorter_replay_cannot_renew_or_refund_the_original_prefix(priced, caplog, tool, read, write):
+    """Both the apparent hit and the expensive partial miss in #167667 covered a shorter prompt."""
+    agent = _agent(api_mode="chat_completions", provider="openrouter", model="anthropic/claude-fable-5.2",
+                   base_url="https://openrouter.ai/api/v1", client=_Client(), _executing_tools=tool)
+    warmer = pcw.get_prompt_cache_warmer(agent)
+    request = dict(_cc_request(), model=agent.model)
+    response = SimpleNamespace(usage=_cc_usage(6947, 682, 2) if tool else _cc_usage(327256, 11849, 2))
+    agent.client.chat.completions.create = lambda **kw: SimpleNamespace(usage=_cc_usage(read, write, 2))
+    assert _arm(agent, request, response) is None
+    clock, run = agent._prompt_cache_clock, warmer._run
+    with caplog.at_level(logging.INFO, logger=pcw.warmer.__name__):
+        _fire(warmer)
+    assert agent._prompt_cache_clock is clock
+    assert warmer._run is None
+    spent = run.tool_spent_usd if tool else run.budget.spent_usd
+    assert spent == pytest.approx(agent.session_estimated_cost_usd) and spent > 0
+    assert f"spent=${spent:.4f}" in caplog.text
+
+
+def test_warming_opt_out_keeps_normal_cache_markers(priced, tmp_path, monkeypatch):
+    from agent.conversation_loop import _redecorate_prompt_cache_for_provider
+    from agent.prompt_cache_clock import attempt_facts
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  cache_ttl: 1h\n  warming_enabled: false\n")
+    agent = _openrouter_agent()
+    try:
+        history = [{"role": "system", "content": "Stable prompt " * 1500}, {"role": "user", "content": "Hello"}]
+        messages, _, _ = _redecorate_prompt_cache_for_provider(agent, history)
+        request = dict(model=agent.model, messages=messages)
+        assert attempt_facts(request)["marker_ttl"] == "1h"
+        warmer = pcw.get_prompt_cache_warmer(agent)
+        assert warmer.start_in_flight(request) == "keep-alives disabled by configuration"
+        assert _arm(agent, request) == "keep-alives disabled by configuration"
+        assert warmer._run is None
+    finally:
+        agent.close()

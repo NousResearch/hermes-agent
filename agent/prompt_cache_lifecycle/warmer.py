@@ -33,7 +33,9 @@ from agent.prompt_cache_lifecycle.replay import (
     is_replayable,
     replay_cap_honoured,
     replay_output_cap,
+    send_chat_replay,
 )
+from utils.urls import base_url_host_matches
 
 logger = logging.getLogger(__name__)
 
@@ -135,8 +137,8 @@ class _Run:
     #: Armed when the request went out (:meth:`PromptCacheWarmer.start_in_flight`): it keeps that request's
     #: prompt warm while the reply generates, booked like a tool wait (never on the idle budget).
     awaiting_reply: bool = False
-    #: That request's ``prompt_cache_clock.attempt_facts`` (the agent's ``_prompt_cache_attempt``): each
-    #: keep-alive moves its send time on, so the reply folds from the latest renewal, not from its send.
+    #: Shared with the turn, which adds chat_stream when it opens the stream *after* the in-flight
+    #: snapshot. Each in-flight keep-alive moves the attempt's send time to the latest renewal.
     attempt: Optional[dict[str, Any]] = None
     #: That request's own reply was folded (:meth:`PromptCacheWarmer.fold_reply`): a keep-alive reply
     #: landing later folds after it as a later read of the same prompt.
@@ -147,6 +149,14 @@ class _Run:
     stable_prefix_tokens: int = 0
     #: What the last keep-alive was billed (``None`` when unpriced).
     last_billed_usd: Optional[float] = None
+
+    @property
+    def openrouter_claude(self) -> bool:
+        """Switching streaming mode here can drop historical thinking from the prompt (#167667)."""
+        return self.api_mode == "chat_completions" and "claude" in (self.model or "").lower() and (
+            self.billing["provider"] in ("openrouter", "or")
+            or base_url_host_matches(self.billing["base_url"], "openrouter.ai")
+        )
 
     @property
     def warm_count(self) -> int:
@@ -283,7 +293,7 @@ class PromptCacheWarmer:
             deadline_at=window[0], is_current=self._currency(), api_mode=agent.api_mode,
             witness=context_witness(agent), billing=self._billing_snapshot(),
             idle_ok=human_paced(agent), budget=budget,
-            upstream=response_upstream(response),
+            upstream=response_upstream(response), attempt=getattr(agent, "_prompt_cache_attempt", None),
             stable_prefix_tokens=_stable_prefix_tokens(api_kwargs, agent.api_mode),
         )
         return self._arm(run)
@@ -361,6 +371,8 @@ class PromptCacheWarmer:
         whether it carries cache markers: an OpenAI-spec automatic cache bills a miss at the plain input
         rate (no write surcharge)."""
         agent = self.agent
+        if not getattr(agent, "_cache_warming_enabled", True):
+            return "keep-alives disabled by configuration"
         if getattr(agent, "_skip_prompt_cache_warming", False):
             return "the parent agent keeps this prefix warm"
         api_mode = getattr(agent, "api_mode", None)
@@ -492,7 +504,7 @@ class PromptCacheWarmer:
             routine = lifecycle and not sent
             if not routine and reason != self._logged_reason:
                 logger.info("%sprompt cache warming stopped: %s (refreshes=%d, spent=$%.4f)",
-                            self._prefix(), reason, sent, run.budget.spent_usd if run else 0.0)
+                            self._prefix(), reason, sent, run.budget.spent_usd + run.tool_spent_usd if run else 0.0)
                 self._logged_reason = reason
             elif routine:
                 logger.debug("%sprompt cache warming ended: %s", self._prefix(), reason)
@@ -828,10 +840,14 @@ class PromptCacheWarmer:
         kwargs.pop("timeout", None)  # the warm request keeps its own short timeout
         if run.api_mode == "chat_completions":
             kwargs = bounded_chat_replay(kwargs, run.model)
+            if run.openrouter_claude:
+                kwargs.update((run.attempt or {}).get("chat_stream", {}))
             # A byte-identical replay inside OpenRouter's response-cache TTL would be answered
             # from that cache and never reach (or refresh) the prompt cache upstream.
             kwargs["extra_headers"] = {**(kwargs.get("extra_headers") or {}), "X-OpenRouter-Cache": "false"}
-            return self._with_aux_hooks(run, client, kwargs, lambda: client.chat.completions.create(**kwargs))
+            return self._with_aux_hooks(
+                run, client, kwargs, lambda: send_chat_replay(client, kwargs, WARM_REQUEST_TIMEOUT_S),
+            )
         from agent.anthropic_adapter import create_anthropic_message
 
         kwargs["max_tokens"] = 1
@@ -908,7 +924,10 @@ class PromptCacheWarmer:
             with self._lock:
                 if getattr(agent, "_session_reset_epoch", 0) == b["reset_epoch"]:
                     self._add_to_session_totals(canonical, amount)
-            clock = self._fold_clock(run, canonical, sent_at, message)
+            # A replay shorter than the measured cached prefix cannot have renewed it. The
+            # in-flight estimate is too rough for this comparison. Still book the entire bill.
+            short = run.openrouter_claude and not run.awaiting_reply and canonical.prompt_tokens < run.cached_tokens
+            clock = {} if short else self._fold_clock(run, canonical, sent_at, message)
             if getattr(agent, "_session_db", None) is not None and b["session_id"]:
                 from agent.turn_usage import queue_usage
                 queue_usage(
@@ -932,6 +951,8 @@ class PromptCacheWarmer:
         except Exception:  # health: allow BLE001 -- unaccounted means stop warming; logged
             logger.debug("prompt cache warm accounting failed", exc_info=True)
             return "cache refresh usage unreadable"
+        if short:
+            return f"cache refresh shorter than cached prefix ({canonical.prompt_tokens} < {run.cached_tokens})"
         # A hit reads the prefix; an OpenAI-spec hit also writes the few tail tokens past the last cached
         # block, so only a reply that wrote more than it read (or read nothing) is a miss.
         if canonical.cache_read_tokens <= 0 or canonical.cache_write_tokens > canonical.cache_read_tokens:

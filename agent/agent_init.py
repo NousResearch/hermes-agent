@@ -564,17 +564,17 @@ def _init_prompt_cache_config(agent):
         agent._anthropic_prompt_cache_policy()
     )
     agent._cache_disabled = False
-    # cache_ttl: "auto" (default) picks 1h when a person paces the session and 5m when a machine does;
-    # "5m"/"1h" pin a tier (1h writes cost 2x vs 1.25x and only pay off across >5-minute pauses, #14971);
-    # unknown values keep "5m". A falsy/off value disables caching entirely (OAuth plans billing cache
-    # writes against "extra usage", proxies injecting their own cache_control, #13477); the disable
-    # survives /model switches and fallback re-derivation. An unreadable config falls back to "auto".
+    # Warming is independent of cache markers and tier selection. An off TTL disables both
+    # across /model switches and fallback re-derivation (#13477).
+    agent._cache_warming_enabled = True
     from agent.agent_runtime_helpers import cache_ttl_means_disabled
     from agent.prompt_caching import AUTO_CACHE_TTL, auto_start_cache_ttl
     ttl = AUTO_CACHE_TTL
     try:
         from hermes_cli.config import load_config_readonly as _load_pc_cfg
-        ttl = (_load_pc_cfg().get("prompt_caching", {}) or {}).get("cache_ttl", AUTO_CACHE_TTL)
+        config = _cfg_dict(_load_pc_cfg(), "prompt_caching")
+        ttl = config.get("cache_ttl", AUTO_CACHE_TTL)
+        agent._cache_warming_enabled = _cfg_flag(config, "warming_enabled", True)
     except Exception as exc:  # health: allow BLE001 -- init must survive any config failure; the class is logged
         # Config values and traceback frames may contain credentials.
         logger.warning(

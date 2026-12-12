@@ -4,7 +4,7 @@ export const zhNotifications = {
   intro: '原生桌面通知，区别于应用内提示。设置按设备保存，每台电脑各自独立。',
   enableAll: '启用通知',
   enableAllDesc: '关闭后静音下方所有通知。',
-  focusedHint: '完成提醒仅在 Hermes 处于后台时触发。',
+  focusedHint: '当前聊天的完成提醒仅在 Hermes 处于后台时触发。',
   kinds: {
     approval: {
       label: '需要批准',
@@ -16,7 +16,7 @@ export const zhNotifications = {
     },
     turnDone: {
       label: '回复就绪',
-      description: 'Hermes 在后台时完成了一轮对话。'
+      description: '你在其他聊天或其他应用中时，一条回复已完成。'
     },
     turnError: {
       label: '本轮失败',

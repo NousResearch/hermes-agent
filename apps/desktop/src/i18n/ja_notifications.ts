@@ -4,7 +4,7 @@ export const jaNotifications = {
   intro: 'アプリ内トーストとは別の、ネイティブのデスクトップ通知です。設定は端末ごとに保存されます。',
   enableAll: '通知を有効にする',
   enableAllDesc: 'オフで以下の通知をすべて無効にします。',
-  focusedHint: '完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
+  focusedHint: '表示中のチャットの完了通知は Hermes がバックグラウンドにあるときのみ表示されます。',
   kinds: {
     approval: {
       label: '承認が必要',
@@ -16,7 +16,7 @@ export const jaNotifications = {
     },
     turnDone: {
       label: '応答完了',
-      description: 'Hermes がバックグラウンドのときにターンが完了しました。'
+      description: '別のチャットや別のアプリを見ている間に応答が完了しました。'
     },
     turnError: {
       label: 'ターン失敗',

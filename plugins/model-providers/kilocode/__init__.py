@@ -3,8 +3,8 @@
 from providers import register_provider
 from providers.base import ProviderProfile
 
-from .oauth import GATEWAY, auth_handler, disconnect_account, refresh_credential
-from .setup import model_setup
+from .oauth import GATEWAY, auth_handler, disconnect_account, refresh_credential  # ty: ignore[import-not-found]
+from .setup import model_setup  # ty: ignore[import-not-found]
 
 kilocode = ProviderProfile(
     name="kilocode", aliases=("kilo-code", "kilo", "kilo-gateway"), env_vars=("KILOCODE_API_KEY",),

@@ -1,6 +1,10 @@
 """Kilo's model setup offers OAuth without changing the existing API-key flow."""
 
-from .oauth import GATEWAY, PROVIDER, _client, _json, sign_in
+from . import oauth  # ty: ignore[import-not-found]
+
+
+GATEWAY = oauth.GATEWAY
+PROVIDER = oauth.PROVIDER
 
 
 def model_setup(config, current_model, args):
@@ -19,7 +23,7 @@ def model_setup(config, current_model, args):
         return
     try:
         if choice == "2":
-            entry = sign_in(args)
+            entry = oauth.sign_in(args)
             if entry is None:
                 return
         elif choice == "1":
@@ -40,10 +44,10 @@ def model_setup(config, current_model, args):
         else:
             _model_flow_api_key_provider(config, PROVIDER, current_model, auth_mode="api_key")
             return
-        with _client() as client:
+        with oauth._client() as client:
             response = client.get(f"{GATEWAY}/models", headers={"Authorization": f"Bearer {entry.access_token}"})
             response.raise_for_status()
-            rows = _json(response).get("data")
+            rows = oauth._json(response).get("data")
         models = [row["id"] for row in rows if isinstance(row, dict) and isinstance(row.get("id"), str)
                   and row["id"].strip()] if isinstance(rows, list) else []
         if not models:

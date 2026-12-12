@@ -765,6 +765,19 @@ def auth_refresh_command(args) -> None:
             f"{provider} credential #{index} ({matched.label}) is stored under the alias pool {provider!r}, "
             f"which only the {canonical} pool can refresh. Sign in again with "
             f"`hermes auth add {canonical} --type oauth`.")
+    from agent.credential_pool_plugin import refresh_fence_state, strict_refresh_enabled
+
+    def stop_if_fenced(entry: PooledCredential) -> None:
+        if entry.auth_type != AUTH_TYPE_OAUTH or not strict_refresh_enabled(provider):
+            return
+        state, _, deadline = refresh_fence_state(entry)
+        if state == "reconnect_required":
+            raise SystemExit(f"Sign in again with `hermes auth add {provider} --type oauth`.")
+        remaining = deadline - time.time()
+        if state == "cooldown_until" and remaining > 0:
+            raise SystemExit(f"Refresh temporarily unavailable. Try again in {int(remaining) + 1}s.")
+
+    stop_if_fenced(matched)
     if (not is_refreshable_oauth_provider(provider) or matched.auth_type != AUTH_TYPE_OAUTH
             or not matched.refresh_token):
         raise SystemExit(
@@ -779,6 +792,8 @@ def auth_refresh_command(args) -> None:
     refreshed = pool.try_refresh_matching(credential_id=matched.id)
     if refreshed is None:
         after = next((e for e in pool.entries() if e.id == matched.id), None)
+        if after is not None:
+            stop_if_fenced(after)
         label = PROVIDER_REGISTRY[provider].name if provider in PROVIDER_REGISTRY else provider
         state = ("it was removed from the pool" if after is None
                  else "the saved session is no longer valid")

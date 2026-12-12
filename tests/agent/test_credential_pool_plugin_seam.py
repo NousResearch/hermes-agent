@@ -141,3 +141,27 @@ def test_plugin_refresh_adopts_peer_rotation_without_spending_token(plugin_profi
     adopted = second._refresh_entry(second.entries()[0], force=True)
     assert (adopted.access_token, adopted.refresh_token) == ("tok-2", "rt-2")
     assert calls == ["rt-1"]
+
+
+def test_strict_plugin_never_reposts_a_fenced_or_removed_generation(monkeypatch):
+    from agent.credential_pool import load_pool
+    from hermes_cli.auth import write_credential_pool
+
+    provider = "strict-example"
+    monkeypatch.setitem(providers._REGISTRY, provider, ProviderProfile(
+        name=provider, auth_type="oauth_external", single_use_refresh_token=True, strict_refresh_fence=True,
+        refresh_credential=lambda _: pytest.fail("spent or removed token was sent"),
+    ))
+    stored = replace(_entry(expires_at_ms=1), provider=provider)
+    write_credential_pool(provider, [stored.to_dict()])
+    stale = load_pool(provider)
+    write_credential_pool(provider, [{
+        **stored.to_dict(), "refresh_fence": {"state": "in_flight", "generation": 5},
+    }])
+    assert stale.try_refresh_matching(credential_id=stored.id) is None
+    blocked, = read_credential_pool(provider)
+    assert blocked["refresh_fence"] == {"state": "reconnect_required", "generation": 5}
+    assert not blocked["access_token"] and "refresh_token" not in blocked
+    write_credential_pool(provider, [], removed_ids=[stored.id])
+    assert stale.try_refresh_matching(credential_id=stored.id) is None
+    assert not read_credential_pool(provider)

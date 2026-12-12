@@ -938,8 +938,8 @@ def endpoint_oauth_mode(provider: str, model_cfg: Any, *, explicit_base_url: str
     profile = get_provider_profile(provider)
     if not profile or not profile.oauth_base_url:
         return ""
-    if explicit_base_url:
-        return AUTH_TYPE_OAUTH if not api_key and explicit_base_url.rstrip("/") == profile.oauth_base_url else "api_key"
+    if explicit_base_url and explicit_base_url.rstrip("/") != profile.oauth_base_url:
+        return "api_key"
     if _cfg_provider(model_cfg) == provider:
         mode = model_cfg.get("auth_mode")
         if mode in (AUTH_TYPE_OAUTH, "api_key"):
@@ -965,18 +965,14 @@ def _resolve_from_pool(provider: str, requested_provider: str, model_cfg: dict[s
         pool = None
     if base_url_host_matches(cfg_url, "azure.com"):
         pool = anthropic_foundry_pool(pool, cfg_url)
-    mode = ""
-    if pool is not None and endpoint_oauth_mode(provider, model_cfg):
-        if _cfg_provider(model_cfg) == provider and model_cfg.get("auth_mode") in ("api_key", AUTH_TYPE_OAUTH):
-            mode = model_cfg["auth_mode"]
-        elif explicit_base_url:
-            mode = endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url)
-        else:
-            api_pool = oauth_credential_pool(pool, "api_key")
-            mode = "api_key" if api_pool is not None and api_pool.choose() is not None else AUTH_TYPE_OAUTH
-        scoped = oauth_credential_pool(pool, mode)
-    else:
-        scoped = pool
+    mode = endpoint_oauth_mode(provider, model_cfg, explicit_base_url=explicit_base_url or "")
+    if mode == AUTH_TYPE_OAUTH and (
+        _cfg_provider(model_cfg) != provider or model_cfg.get("auth_mode") != AUTH_TYPE_OAUTH
+    ):
+        api_pool = oauth_credential_pool(pool, "api_key")
+        if api_pool is not None and api_pool.choose() is not None:
+            mode = "api_key"
+    scoped = oauth_credential_pool(pool, mode) if mode else pool
     picked = choose_pool_key(scoped, provider, model=target_model)
     if picked is None:
         if mode == AUTH_TYPE_OAUTH and (

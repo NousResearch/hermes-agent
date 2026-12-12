@@ -384,7 +384,7 @@ def _cancellable_sleep(seconds: float, cancelled: Optional[Callable[[], bool]]) 
 
 
 def _poll_device_token_generic(
-    post: Callable[[], httpx.Response], *, expires_in: int, poll_interval: int,
+    post: Callable[[], httpx.Response], *, expires_in: float, poll_interval: int,
     validate_success: Callable[[dict[str, Any]], None],
     on_non_json_error: Callable[[httpx.Response], Exception],
     on_error: Callable[[httpx.Response, dict[str, Any]], Exception],
@@ -401,7 +401,7 @@ def _poll_device_token_generic(
     factories so each caller keeps its exact error contract. *cancelled* is checked before every
     request and during every wait; once it fires the poll raises :class:`DeviceFlowCancelled`.
     """
-    deadline = time.monotonic() + max(1, expires_in)
+    deadline = time.monotonic() + (expires_in if strict_single_use else max(1, expires_in))
     current_interval = poll_interval
     if strict_single_use:
         while (remaining := deadline - time.monotonic()) > 0:

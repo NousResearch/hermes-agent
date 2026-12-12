@@ -277,7 +277,7 @@ def disconnect_account(*, mode: str = "disconnect", sub: str | None = None) -> d
                     revoked &= response.status_code == 200
                 except AuthError:
                     revoked = False
-        outcome = {"removed": len(matches), "revoked": revoked}
+        outcome = {"removed": len(matches), "removed_pool_entries": len(matches), "revoked": revoked}
         if not revoked:
             outcome["message"] = f"Local sign-in removed; remote revocation was not confirmed. Manage access at {APPS_URL}."
         return outcome

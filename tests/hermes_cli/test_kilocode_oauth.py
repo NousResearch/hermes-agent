@@ -7,6 +7,7 @@ import json
 import multiprocessing
 import threading
 import time
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlencode, urlsplit
@@ -17,7 +18,6 @@ import pytest
 
 from agent.credential_pool import load_pool
 from hermes_cli import auth, main
-from hermes_cli.auth_constants import AuthError
 from providers import get_provider_profile
 
 ISSUER = "https://uts.kiloapps.io"
@@ -106,11 +106,12 @@ def kilo(tmp_path, monkeypatch):
     monkeypatch.delenv("KILOCODE_API_KEY", raising=False)
     monkeypatch.delenv("KILOCODE_BASE_URL", raising=False)
     profile = get_provider_profile("kilocode")
+    assert profile is not None and profile.auth_handler is not None
     oauth = importlib.import_module(profile.auth_handler.__module__)
     backend = KiloHTTP()
 
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, *_):
+        def log_message(self, format, *args):
             pass
 
         def dispatch(self):
@@ -237,9 +238,11 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
                                           "default_headers": headers}, reason="test", shared=False)
     response = primary.chat.completions.create(model="kilo/test-model", messages=[], extra_headers=headers)
     assert response.choices[0].message.content == "fixture inference"
-    forbidden = SimpleNamespace(status_code=403)
-    assert aux._recover_provider_pool("kilocode", Exception("forbidden"), failed_api_key="inference-1",
-                                      verdict=forbidden, base_url=GATEWAY) is False
+    request = httpx.Request("POST", f"{GATEWAY}/chat/completions")
+    from openai import PermissionDeniedError
+
+    denied = PermissionDeniedError("forbidden", response=httpx.Response(403, request=request), body=None)
+    assert aux._recover_provider_pool("kilocode", denied, failed_api_key="inference-1", base_url=GATEWAY) is False
     assert backend.seq == 1
 
     ctx = multiprocessing.get_context("fork")
@@ -260,9 +263,13 @@ def test_kilo_cli_local_pkce_device_concurrent_refresh_and_gateway_e2e(kilo, mon
     assert sum(1 for path, _, form in backend.requests if path == "/token" and form.get("grant_type") == "refresh_token") == 1
     assert oauth_rows()[0]["refresh_token"] == "refresh-2"
     auxiliary, _ = aux.resolve_provider_client("kilocode", "kilo/test-model")
+    assert auxiliary is not None
     assert auxiliary.chat.completions.create(model="kilo/test-model", messages=[], extra_headers=headers).choices[0].message.content
-    with pytest.raises(httpx.HTTPError):
+    from openai import APIConnectionError
+
+    with pytest.raises(APIConnectionError) as blocked:
         primary.with_options(base_url="https://proxy.invalid/v1").chat.completions.create(model="kilo/test-model", messages=[])
+    assert "outside its gateway" in str(blocked.value.__cause__)
 
     # Active-Kilo logout uses the exact same revoker and leaves the API key intact.
     cli("logout")
@@ -331,3 +338,36 @@ def test_ambiguous_refresh_generation_cannot_reopen_after_reset(kilo, monkeypatc
     cli("auth", "reset", "kilocode")
     assert _force_refresh(row["id"]) is None
     assert len([r for r in backend.requests if r[0] == "/token"]) == 2
+
+
+def test_logout_racing_refresh_revokes_current_generation_and_not_borrowed_rows(kilo, tmp_path, monkeypatch):
+    backend, oauth, _ = kilo
+    cli("auth", "add", "kilocode", "--type", "oauth", "--no-browser")
+    cli("auth", "add", "kilocode", "--api-key", "fake-api-key")
+    row, = oauth_rows()
+    root = auth._auth_file_path()
+    with monkeypatch.context() as profile:
+        profile.setenv("HERMES_HOME", str(tmp_path / "named"))
+        profile.setattr(auth, "_global_auth_file_path", lambda: root)
+        assert oauth_rows()[0]["id"] == row["id"]
+        cli("logout", "--provider", "kilocode")
+        assert oauth_rows()[0]["id"] == row["id"]
+        assert not any(path == "/revoke" for path, _, _ in backend.requests)
+
+    current_lock = auth._auth_store_lock
+
+    @contextmanager
+    def rotate_just_before_logout_lock(*args, **kwargs):
+        monkeypatch.setattr(auth, "_auth_store_lock", current_lock)
+        assert _force_refresh(row["id"]) == "inference-2"
+        with current_lock(*args, **kwargs):
+            yield
+
+    with pytest.raises(SystemExit, match="nothing was changed"):
+        cli("auth", "logout", "kilocode", "--sub", "missing-account")
+    assert oauth_rows()[0]["refresh_token"] == "refresh-1"
+    monkeypatch.setattr(auth, "_auth_store_lock", rotate_just_before_logout_lock)
+    oauth.auth_handler("logout", SimpleNamespace(sub=row["id"]))
+    assert [form for path, _, form in backend.requests if path == "/revoke"] == [{"token": "refresh-2"}]
+    assert not oauth_rows()
+    assert auth.resolve_api_key_provider_credentials("kilocode")["api_key"] == "fake-api-key"

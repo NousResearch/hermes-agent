@@ -3483,6 +3483,8 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
             return False
         from hermes_cli.runtime_provider import oauth_credential_pool
         pool = oauth_credential_pool(pool, "oauth")
+        if pool is None:
+            return False
     gated = verdict.reason is FailoverReason.model_entitlement
 
     def _rotate(fallback_status: int) -> bool:

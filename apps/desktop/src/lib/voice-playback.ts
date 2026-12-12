@@ -33,7 +33,8 @@ let currentAudio: HTMLAudioElement | null = null
 const liveStops = new Set<() => void>()
 let sequence = 0
 // Talk-over silence (voice-barge-in): the mic heard the user over the reply before the barge-in
-// confirmed. Every live output mutes at once; a cough lets the reply be heard again.
+// confirmed. Every live output mutes at once, and one that starts meanwhile (the next sentence)
+// starts muted; the monitor that set it clears it (a cough, the barge-in, its teardown).
 let silenced = false
 const outputs = new Map<AudioContext, GainNode>()
 let claimTurnKey: string | null = null
@@ -210,7 +211,6 @@ export function stopVoicePlayback() {
 
   liveStops.clear()
   endAudibleSpeech()
-  silenceVoicePlayback(false)
 
   if (currentAudio) {
     currentAudio.pause()

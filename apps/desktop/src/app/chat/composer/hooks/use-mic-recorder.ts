@@ -159,7 +159,7 @@ export async function openSharedMic(
     throw micError(error, copy)
   }
 
-  const mic = await createSharedMic(stream, { uncancelled: await openUncancelled(), voiceAudible })
+  const mic = await createSharedMic(stream, { uncancelled: openUncancelled(), voiceAudible })
 
   if (!isCurrent()) {
     mic.release()

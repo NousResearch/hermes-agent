@@ -306,3 +306,40 @@ it('records successive takes from one shared mic and lets only the conversation 
   expect(tracks[0].stop).toHaveBeenCalledOnce()
   expect(context.state).toBe('closed')
 })
+
+it('opens the conversation without waiting for the uncancelled twin, and closes a twin that opens after End', async () => {
+  const twin = Promise.withResolvers<MediaStream>()
+  const twinTrack = { getSettings: () => ({ echoCancellation: false }), stop: vi.fn() }
+  Object.defineProperty(navigator, 'mediaDevices', {
+    configurable: true,
+    value: {
+      getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+        if (audio.echoCancellation === false) {
+          return twin.promise
+        }
+
+        const track = { stop: vi.fn() }
+        tracks.push(track)
+
+        return { getTracks: () => [track] }
+      }
+    }
+  })
+  let opening!: ReturnType<typeof openSharedMic>
+  act(() => {
+    opening = openSharedMic(
+      en.notifications.voice,
+      () => true,
+      () => false
+    )
+  })
+  await flush()
+  CaptureContext.instances[0].loading.resolve()
+  const mic = await act(async () => opening)
+
+  mic.release()
+  twin.resolve({ getAudioTracks: () => [twinTrack], getTracks: () => [twinTrack] } as unknown as MediaStream)
+  await flush()
+  expect(tracks[0].stop).toHaveBeenCalledOnce()
+  expect(twinTrack.stop).toHaveBeenCalledOnce()
+})

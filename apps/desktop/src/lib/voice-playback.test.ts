@@ -272,7 +272,7 @@ describe('voice-playback teardown (#91991)', () => {
     await expect(playback).resolves.toBe(false)
   })
 
-  it('talk-over mutes a live reply without stopping it, and the barge-in that follows clears the mute', async () => {
+  it('talk-over mutes a live reply in place until the monitor lifts it', async () => {
     const session = await liveSession()
     const ws = FakeSocket.instances[0]
 
@@ -290,24 +290,27 @@ describe('voice-playback teardown (#91991)', () => {
     // A cough: the reply is heard again.
     silenceVoicePlayback(false)
     expect(output.gain.value).toBe(1)
-
-    silenceVoicePlayback(true)
     stopVoicePlayback()
-
-    expect(isVoicePlaybackSilenced()).toBe(false)
     await expect(session.done).resolves.toBe('done')
   })
 
-  it('talk-over mutes a data-url reply in place', async () => {
+  it('a sentence that starts while a talk-over is pending starts muted', async () => {
     gateway.setNextUrl(null)
-    const playback = playSpeechText('hello world', { messageId: 'm1', source: 'read-aloud' })
-
+    void playSpeechText('First sentence.', { messageId: 'm1', source: 'voice-conversation' })
     await vi.advanceTimersByTimeAsync(0)
     silenceVoicePlayback(true)
-
     expect(FakeAudio.instances[0]).toMatchObject({ muted: true, paused: false })
+
+    // The sentence fallback stops the previous clip before the next one plays.
+    const next = playSpeechText('Second sentence.', { messageId: 'm1', source: 'voice-conversation' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(isVoicePlaybackSilenced()).toBe(true)
+    expect(FakeAudio.instances[1]).toMatchObject({ muted: true })
+
+    silenceVoicePlayback(false)
+    expect(FakeAudio.instances[1]).toMatchObject({ muted: false })
     stopVoicePlayback()
-    await expect(playback).resolves.toBe(false)
+    await expect(next).resolves.toBe(false)
   })
 
   it('one stop drains BOTH of two overlapping streaming sessions (#91991)', async () => {

@@ -507,8 +507,10 @@ describe('monitorSpeechDuringPlayback — shared conversation mic', () => {
       expect(onSpeech).not.toHaveBeenCalled()
       talk(true)
       expect(onSpeech).toHaveBeenCalledWith(true)
+      // onSpeech stopped the muted reply; the answer to the barge-in is heard.
+      expect(silenced).toEqual([true, false, true, false])
       vi.advanceTimersByTime(2_000)
-      expect(silenced).toEqual([true, false, true])
+      expect(silenced).toEqual([true, false, true, false])
       stop()
     } finally {
       vi.useRealTimers()

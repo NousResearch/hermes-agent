@@ -409,6 +409,8 @@ export function monitorSpeechDuringPlayback(callbacks: BargeMonitorCallbacks): (
         }
 
         callbacks.onSpeech(duringPlayback)
+        // onSpeech stopped the reply: whatever plays next is heard.
+        callbacks.silencePlayback?.(false)
 
         if (disposed) {
           return

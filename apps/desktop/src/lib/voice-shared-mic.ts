@@ -47,8 +47,9 @@ const PRE_ROLL_MS = 1_000
 const TALK_FRAME_RATE = 16_000
 
 export interface SharedMicTalkOver {
-  /** The same device with echo cancellation off, or null when the browser cannot give one. */
-  uncancelled: MediaStream | null
+  /** The same device with echo cancellation off, or null when the browser cannot give one.
+   *  Attached when it opens: the conversation never waits for it. */
+  uncancelled: Promise<MediaStream | null>
   /** The reply is audible right now (the echo evidence is read only then). */
   voiceAudible: () => boolean
 }
@@ -85,6 +86,7 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
   let stopMeter: (() => void) | null = null
   let tap: ScriptProcessorNode | null = null
   let talkTap: ScriptProcessorNode | null = null
+  let twin: MediaStream | null = null
 
   const fail = () => {
     if (failed || released) {
@@ -116,7 +118,7 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
     closeMeterContext(context)
     context = null
     stream.getTracks().forEach(track => track.stop())
-    talkOver.uncancelled?.getTracks().forEach(track => track.stop())
+    twin?.getTracks().forEach(track => track.stop())
   }
 
   const audioWindow = window as Window & { webkitAudioContext?: BrowserAudioContext }
@@ -167,17 +169,29 @@ export async function createSharedMic(stream: MediaStream, talkOver: SharedMicTa
         source.connect(node)
         node.connect(audioContext.destination)
         tap = node
-
-        if (talkOver.uncancelled) {
-          const onFrame = (_frame: Float32Array, talk: TalkFrame) => talkListeners.forEach(listener => listener(talk))
-          const io = { onFrame, voicePlaying: talkOver.voiceAudible }
-          talkTap = cutMicFrames(audioContext, TALK_FRAME_RATE, [stream, talkOver.uncancelled], io, () => false)
-        }
       }
     } catch {
       fail()
     }
   }
+
+  // The twin opens (or fails) on its own time; one arriving after End is closed at once.
+  void talkOver.uncancelled.then(uncancelled => {
+    if (!uncancelled) {
+      return
+    }
+
+    if (released || !context || !tap) {
+      uncancelled.getTracks().forEach(track => track.stop())
+
+      return
+    }
+
+    twin = uncancelled
+    const onFrame = (_frame: Float32Array, talk: TalkFrame) => talkListeners.forEach(listener => listener(talk))
+    const io = { onFrame, voicePlaying: talkOver.voiceAudible }
+    talkTap = cutMicFrames(context, TALK_FRAME_RATE, [stream, uncancelled], io, () => false)
+  })
 
   const subscribe =
     <T>(set: Set<T>) =>

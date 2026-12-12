@@ -87,6 +87,14 @@ target release, which passes exist and which slots each has.
   own parser and rule for that target; never copy, log or report a value from it. This is distinct
   from the coarse `HERMES_MANAGED` write lock, which the release tests environment-first and then
   by the home's `.managed` marker: copy that predicate per target too.
+- FRAMEWORK (details in `docs/ROUTINES.md`): a pass over a component that is dated apart from
+  its file names it as evidence (`Binding(evidence_key=...)` or `Member(home, key,
+  evidence_key=...)`), so that a later level of the file does not veto it; a notice that
+  PASSES.md section 4 assigns to your pass is exported as `NOTICES = {id: NoticePredicate(...)}`
+  (a read-only predicate; the catalogue owns kind and text); `state.suppressed(error, source=...)`
+  ends the slot for this run where the release catches and carries on, and is reported only if
+  the slot's work is still undone at the end; `Binding(invocation=...)` keeps what the release
+  keeps through one invocation (one scan instant), `Binding(save=...)` saves after each round.
 - HOLDS PER TARGET: a pass module's `HOLDS` is a tuple (every target) or a dict
   `{target: (Hold, ...)}` when what the release cannot convert changes with its reader.
 - A HELD HOME IS BYTE-IDENTICAL: no diagnostic copy, no partial write, even where the release

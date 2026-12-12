@@ -256,8 +256,8 @@ Read each `Damaged input (ID)` line. Choose the documented scope:
   itself: only when such a slot is still pending at the end of the member's run (the release
   left that work undone too) the framework emits one `damaged` entry per member, giving the
   pass, slot names and exception classes only. A member that was stopped or held reports its
-  own entry instead. This is not a hold; publishers are not implicitly vetoed. If the release retries inside the same start, reproduce those retries
-  within the action. Never use a bare except or hide unrelated failures.
+  own entry instead. This is not a hold; publishers are not implicitly vetoed. If the release
+  retries inside the same start, reproduce those retries within the action. Never use a bare except or hide unrelated failures.
 - **Home**: export `HOLDS: tuple[Hold, ...] = (Hold("Q01", _unrecoverable),)` where the read-only
   predicate takes a `HomeView` and returns a reason or `None`. To vary by target, export
   `HOLDS = {target: (Hold("Q01", predicate), ...)}`; omitted targets have no guards. Only

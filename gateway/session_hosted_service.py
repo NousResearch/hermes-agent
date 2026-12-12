@@ -176,13 +176,10 @@ class CanonicalHostedRoomService(HostedControls, HostedRoomService):
             authority_gateway_id=local_authority_gateway_id(), owner=claim)
 
     def create_room(self, *, room_id, name, members, owner=None):
-        from gateway.hosted_room_discussion import validate_roster
+        from gateway.hosted_room_discussion import member_records, validate_roster
         normalized = validate_roster(members, local_profiles=self.local_profiles())
-        room = self.insert_room(room_id=room_id, name=name, owner=owner, members=[
-            {'member_id': member.member_id, 'profile': member.profile, 'handle': member.handle,
-             'target': dict(member.target or {}),
-             **({'display_name': member.display_name} if member.display_name else {})}
-            for member in normalized])
+        room = self.insert_room(room_id=room_id, name=name, owner=owner,
+                                members=member_records(normalized))
         self.runtime.wakeup()
         return room
 

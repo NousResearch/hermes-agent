@@ -111,6 +111,8 @@ def test_rescue_retention_uses_real_refs(tmp_path, monkeypatch, mode):
     ('import', "raise RuntimeError('restored local failure')\n", ('consumer',), 'restored local failure'),
     ('preexisting', 'VALUE = 2\n', ('first',), None),
     ('later', "raise RuntimeError('restored later failure')\n", ('first', 'consumer'), 'restored later failure'),
+    ('redirected-safe', 'VALUE = 2\n', ('first', 'consumer'), None),
+    ('redirected-broken', "raise RuntimeError('restored local failure')\n", ('first', 'consumer'), 'restored local failure'),
     ('exit', "raise SystemExit('restored exit')\n", ('first', 'consumer'), 'restored exit'),
     ('terminated', 'import os\nos._exit(7)\n', ('consumer',), 'exit code 7'),
     ('paths', 'VALUE = 2\n', (), 'restored Python source discovery'),
@@ -121,7 +123,8 @@ def test_restore_validates_real_stash_and_each_import(probe_root, monkeypatch, c
     tmp_path = probe_root
 
     git(tmp_path, 'init', '-q', '-b', 'main')
-    (tmp_path / 'first.py').write_text("raise RuntimeError('missing local config')\n", encoding='utf-8')
+    first = "import sys\nsys.stdout = sys.stderr\n" if fault.startswith('redirected-') else "raise RuntimeError('missing local config')\n"
+    (tmp_path / 'first.py').write_text(first, encoding='utf-8')
     source = tmp_path / 'consumer.py'
     source.write_text('VALUE = 1\n', encoding='utf-8')
     git(tmp_path, 'add', 'first.py', 'consumer.py', 'hermes_bootstrap.py')

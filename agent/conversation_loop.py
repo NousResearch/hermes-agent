@@ -1524,6 +1524,9 @@ class _LoopState:
     _pending_verification_response_previewed: bool = False
     # MoA guidance retained across a pre-API compression, rebased next iteration (no second fan-out).
     pending_moa_prepared_request: Any = None
+    # Active 413 inline-image shrink cap retained across compaction/tool-loop rebuilds this turn.
+    _payload_413_image_cap: Optional[tuple[int, int]] = None
+    _payload_413_image_step: int = 0
     # Per-iteration slots.
     request_logger: Any = None
     api_messages: Any = None
@@ -1766,6 +1769,11 @@ def _run_conversation_turn(
         _run_phase(prepare_iteration, agent, s)
         _run_phase(route_change_offload, agent, s)
         _run_phase(assemble_api_request, agent, s)
+        if s._payload_413_image_cap is not None:
+            _cap_bytes, _cap_dim = s._payload_413_image_cap
+            agent._try_shrink_image_parts_in_messages(
+                s.api_messages, max_dimension=_cap_dim, max_total_bytes=_cap_bytes, force_jpeg=True,
+            )
         _pg = _run_phase(run_preflight_gate, agent, s)
         if _pg.action == "return":
             return _pg.result
@@ -1776,10 +1784,18 @@ def _run_conversation_turn(
         _run_phase(announce_api_call, agent, s)
 
         s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
-        s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
+        s._retry = TurnRetryState(
+            payload_image_shrink_step=s._payload_413_image_step,
+            payload_image_shrink_applied=s._payload_413_image_cap is not None,
+            payload_image_shrink_cap=s._payload_413_image_cap,
+        )
+        s.finish_reason, s.response, s.api_kwargs = "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 
         early_result = _run_api_retry_loop(agent, s)
+        s._payload_413_image_step = s._retry.payload_image_shrink_step
+        if s._retry.payload_image_shrink_cap is not None:
+            s._payload_413_image_cap = s._retry.payload_image_shrink_cap
         if early_result is not None:
             return early_result
 

@@ -1,12 +1,21 @@
 from typing import Any
 from urllib.parse import urlparse
 
-from agent.reasoning_effort import KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES, thinking_toggle_extras
+from agent.reasoning_effort import (
+    KIMI_K3_EFFORTS,
+    KIMI_K3_OVERRIDES,
+    is_kimi_k3_slug,
+    requested_effort,
+    thinking_toggle_extras,
+)
 from hermes_cli.version_info import hermes_user_agent
 from providers import register_provider
 from providers.base import OMIT_TEMPERATURE, LazyHeaders, ProviderProfile
+from utils import base_url_host_matches
 
 KIMI_CODE_BASE_URL = "https://api.kimi.com/coding"
+# The pay-as-you-go Moonshot platform: its own off switch is the ``thinking`` toggle.
+_MOONSHOT_PLATFORMS = ("moonshot.ai", "moonshot.cn")
 
 _HEADERS = {
     "HTTP-Referer": "https://hermes-agent.nousresearch.com",
@@ -34,7 +43,7 @@ def _is_confirmed_kimi_coding_url(base_url: str) -> bool:
 
 
 class KimiProfile(ProviderProfile):
-    """Kimi/Moonshot — temperature omitted, thinking xor reasoning_effort."""
+    """Kimi/Moonshot — temperature omitted, thinking + reasoning_effort both accepted."""
 
     def runtime_base_url(self, *, api_key: str, default: str, env_url: str) -> str:
         if env_url:
@@ -58,12 +67,34 @@ class KimiProfile(ProviderProfile):
         return [model for model in models if model.strip().lower() != "k3"]
 
     def build_api_kwargs_extras(
-        self, *, reasoning_config: dict | None = None, model: str | None = None, **context
+        self, *, reasoning_config: dict | None = None, model: str | None = None,
+        base_url: str | None = None, **context
     ) -> tuple[dict[str, Any], dict[str, Any]]:
-        """Moonshot treats extra_body.thinking and reasoning_effort as mutually
-        exclusive (400 on both): send effort when requested, else the toggle. K2.x keeps
-        replayed prior-turn reasoning_content only with ``thinking.keep: "all"`` (default null
-        ignores it; platform.kimi.ai/docs/guide/use-thinking-models); K3 always keeps it."""
+        """The Kimi Code endpoints accept ``thinking`` and ``reasoning_effort`` together and
+        serve ``medium`` directly, so the effort is sent as requested (endpoint evidence
+        2026-10-21, #142365); K2.x keeps replayed prior-turn reasoning_content only with
+        ``thinking.keep: "all"`` (default null ignores it;
+        platform.kimi.ai/docs/guide/use-thinking-models); K3 always keeps it. An off request for a
+        K3 id off the Moonshot platform is the bare ``reasoning_effort: "none"``."""
+        # ``k3`` and ``k3.1-pro`` answer 200 without reasoning tokens for a bare ``none`` on the Kimi
+        # Code hosts (probes 2026-10-21 and 2026-12-06), while K3.1 Pro rejects the shared helper's
+        # ``thinking: {"type": "disabled"}`` with 400 (#142377). That was probed on the Code hosts
+        # only, so the Moonshot platform keeps the toggle it documents; with no URL in context the
+        # profile's own default is that platform.
+        config = reasoning_config if isinstance(reasoning_config, dict) else {}
+        on_platform = any(
+            base_url_host_matches(base_url or self.base_url or "", domain) for domain in _MOONSHOT_PLATFORMS
+        )
+        if (
+            is_kimi_k3_slug(model) and not on_platform
+            and (config.get("enabled") is False or requested_effort(config) == "none")
+        ):
+            return {}, {"reasoning_effort": "none"}
+        # On the platform, and for every other id, ``reasoning_effort="none"`` maps onto the explicit
+        # disabled toggle instead of letting the shared helper's none-fallback re-enable thinking
+        # (#142365).
+        if requested_effort(reasoning_config) == "none":
+            reasoning_config = {**(reasoning_config or {}), "enabled": False}
         extra_body, top_level = thinking_toggle_extras(reasoning_config, KIMI_K3_EFFORTS, KIMI_K3_OVERRIDES)
         thinking = extra_body.get("thinking")
         if isinstance(thinking, dict) and thinking.get("type") == "enabled" and "k2" in (model or "").lower():

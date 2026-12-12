@@ -180,6 +180,17 @@ export function isVoiceStatusQuestion(transcript: string): boolean {
   return STATUS_QUESTION.test(normalize(transcript))
 }
 
+/** `transcript` without its sentences that only ask how the task is going: "Actually swap Paris for
+ *  Rome. How's it going?" said in one breath is a change for Hermes and a status question for the
+ *  voice. */
+export function withoutStatusQuestions(transcript: string): string {
+  return transcript
+    .split(/(?<=[.?!])\s+/)
+    .filter(sentence => !isVoiceStatusQuestion(sentence))
+    .join(' ')
+    .trim()
+}
+
 /**
  * Typed-stop interception decision for the composer: a bare stop command
  * typed while the voice conversation is live ends the conversation instead of

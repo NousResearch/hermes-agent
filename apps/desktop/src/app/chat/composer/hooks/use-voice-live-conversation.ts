@@ -18,7 +18,7 @@ import { VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
-import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { isVoiceStatusQuestion, isVoiceStopCommand, withoutStatusQuestions } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 import type { VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
@@ -460,6 +460,12 @@ export function useVoiceLiveConversation({
     const asksStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
       action !== 'cancel' && taskInCallRef.current && isVoiceStatusQuestion(prompt)
 
+    /** A status question said in the same breath as a change ("…swap Paris for Rome. How's it
+     *  going?": one utterance, the pause between them is under the settle) is still the voice's to
+     *  answer: only the change reaches Hermes. A bare status question stays whole for asksStatus. */
+    const withoutTaskStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
+      (action !== 'cancel' && taskInCallRef.current && withoutStatusQuestions(prompt)) || prompt
+
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
@@ -551,15 +557,16 @@ export function useVoiceLiveConversation({
         const owned = delegatedThroughRef.current
         const heard = delegationPrompt(context, owned)
         // The chat shows what the user said, never the voice's rewrite of it (that reaches the model).
-        const { prompt: heardPrompt, restatement } = delegationTurn(
+        const { prompt: said, restatement } = delegationTurn(
           heard,
           options?.request,
           session.userWordsSettled?.() === true
         )
+        const heardPrompt = withoutTaskStatus(said, options?.action)
 
         const ignored =
           options?.action === 'aside'
-            ? !(await asideForTask(utterance, options.request ?? ''))
+            ? !(await asideForTask(utterance, withoutTaskStatus(options.request ?? '', 'aside')))
             : asksStatus(heardPrompt, options?.action)
 
         if (ignored) {

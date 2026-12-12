@@ -3,7 +3,7 @@ import path from 'node:path'
 import { expect, test, vi } from 'vitest'
 
 import { createBackendJsonFetcher } from './backend-json-fetch'
-import { createLocalGatewayDials, ensureLocalGateway, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
+import { createLocalGatewayDials, ensureLocalGateway, GATEWAY_RESTART_WAIT_BUDGET_MS, nativeGrantRoute, routedGatewayEndpoint, runGatewayEnsure } from './local-gateway'
 import { shortSocketTmpDir } from './local-gateway.test-helpers'
 
 test('the ensure client inherits the caller-scrubbed parent env, not the raw Desktop env', async () => {
@@ -210,7 +210,17 @@ test('ensure consumes structured readiness without acquiring a child owner', asy
   expect(connection.gatewayEndpoint).toEqual(endpoint)
   expect(connection).not.toHaveProperty('process')
   expect(connection.token).toBe('')
-  await expect(ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }))).rejects.toThrow('starting')
+  // A `starting` verdict is waited out (a gateway restart runs 50-65 s, worst 90 s) rather than
+  // reported as a boot failure on the spot; one that never reaches ready still fails, at the budget.
+  vi.useFakeTimers()
+  try {
+    const stuck = ensureLocalGateway(async () => ({ code: 5, stdout: JSON.stringify({ state: 'starting', reason_code: 'deadline' }) }))
+    const rejected = expect(stuck).rejects.toThrow('starting')
+    await vi.advanceTimersByTimeAsync(GATEWAY_RESTART_WAIT_BUDGET_MS + 5_000)
+    await rejected
+  } finally {
+    vi.useRealTimers()
+  }
 })
 
 test('a restart-wait owner is attached to answer a parked prompt; a plain drain stays refused (#139041)', async () => {

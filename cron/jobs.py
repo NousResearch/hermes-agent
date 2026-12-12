@@ -441,6 +441,28 @@ def _job_output_dir(job_id: str) -> Path:
     return _current_cron_store().output_dir / text
 
 
+def _reap_swept_output(job_id: str) -> None:
+    """Best-effort reclaim of ``cron/output/<job_id>`` once the record's removal is on disk.
+
+    ``remove_job`` reclaims the directory for exactly this reason: a record that is gone but whose
+    per-fire reports remain leaves a directory that reads, forever, as "output for a job that no
+    longer exists" to every hygiene sweep. A legacy unsafe id fails closed (no delete), and a failed
+    unlink is logged at debug — neither may undo the record removal that already succeeded.
+    """
+    try:
+        out = _job_output_dir(str(job_id))
+    except ValueError:
+        logger.debug("swept job %r has an unsafe output path; leaving it alone", job_id)
+        return
+    if not out.exists():
+        return
+    try:
+        shutil.rmtree(out)
+    except OSError:
+        logger.debug("could not reclaim %s for swept job %r", out, job_id, exc_info=True)
+
+
+
 def _normalize_skill_list(skill: Optional[str] = None, skills: Optional[Any] = None) -> list[str]:
     """Normalize legacy/single-skill and multi-skill inputs into a unique ordered list."""
     if skills is None:
@@ -3296,9 +3318,14 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
     run_claim_ttl = _oneshot_run_claim_ttl_seconds()
 
     # Retention sweep: completed one-shots are kept for inspection but must not accumulate forever.
+    removed_before_sweep = set(scan.removed)
     if _sweep_completed_oneshots(raw_jobs, scan.now, removed_ids=scan.removed):
         scan.needs_save = True
         jobs = [j for j in jobs if scan.find(j.get("id")) is not None]
+    # Only the sweep's own removals: a stale one-shot retired elsewhere in this scan leaves a
+    # diagnostic report in cron/output/<id>/ on purpose, and reaping that would delete the only
+    # operator-visible trace of the miss.
+    swept_ids = set(scan.removed) - removed_before_sweep
 
     due = []
     for job in jobs:
@@ -3326,6 +3353,11 @@ def _get_due_jobs_locked() -> list[dict[str, Any]]:
         except OSError as exc:  # repairs live in memory; the next tick retries the persist
             store_health.note_unwritable(exc, "due-scan repairs not persisted", "scan")
             return due
+        # Only now that the delete is durable: a failed save leaves the record on disk, and its
+        # reports must stay with it. Reaping before the save would orphan the directory of a record
+        # the next tick still finds.
+        for swept_id in swept_ids:
+            _reap_swept_output(swept_id)
     # Only now is a skipped one-shot claimed or durably due on disk: normal grace applies again.
     store_health.end_recovery_window(_current_cron_store().cron_dir)
     for emit in scan.on_saved:

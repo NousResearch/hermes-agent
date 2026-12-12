@@ -106,3 +106,74 @@ def test_disabled_retention_sweeps_nothing(monkeypatch):
     raw = [_record(kind="cron", repeat={"times": 1, "completed": 1})]
     assert jobs._sweep_completed_oneshots(raw, NOW) is False
     assert raw != []
+
+
+# --- the record's report directory --------------------------------------------------------------
+
+def _expired_finished_record(job_id: str) -> dict:
+    """A cron-kind record with a spent repeat budget, last run well past retention."""
+    old = (datetime.now(UTC) - timedelta(days=30)).isoformat()
+    return {
+        "id": job_id,
+        "name": f"record {job_id}",
+        "prompt": "report",
+        "deliver": "local",
+        "state": "completed",
+        "enabled": False,
+        "schedule": {"kind": "cron", "expr": "0 9 30 9 *", "display": "0 9 30 9 *"},
+        "repeat": {"times": 1, "completed": 1},
+        "last_run_at": old,
+        "next_run_at": None,
+    }
+
+
+def test_swept_record_takes_its_report_directory(tmp_path, monkeypatch):
+    """The record ages out and its cron/output/<id>/ goes with it — after the save, not before."""
+    from cron import jobs
+
+    monkeypatch.setattr(jobs, "_completed_oneshot_retention_days", lambda: 7.0)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    with jobs.use_cron_store(tmp_path / "cron"):
+        jobs.save_jobs([_expired_finished_record("swept-job")])
+        out = jobs._job_output_dir("swept-job")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "2026-12-01_09-00-00.md").write_text("report\n", encoding="utf-8")
+
+        jobs._get_due_jobs_locked()
+
+        assert [j["id"] for j in jobs.load_jobs()] == []
+        assert not out.exists(), "a swept record must not leave its report directory behind"
+
+
+def test_report_directory_survives_a_failed_save(tmp_path, monkeypatch):
+    """If the delete never lands, the record is still there next tick — so must its reports be."""
+    from cron import jobs
+
+    monkeypatch.setattr(jobs, "_completed_oneshot_retention_days", lambda: 7.0)
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    with jobs.use_cron_store(tmp_path / "cron"):
+        jobs.save_jobs([_expired_finished_record("kept-job")])
+        out = jobs._job_output_dir("kept-job")
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "2026-12-01_09-00-00.md").write_text("report\n", encoding="utf-8")
+
+        def _boom(*a, **k):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(jobs, "save_jobs", _boom)
+        jobs._get_due_jobs_locked()   # swallowed as store-unwritable, exactly like any other repair
+
+        assert out.exists(), "a record the store still holds must keep its report directory"
+
+
+def test_reap_refuses_an_unsafe_id(tmp_path, monkeypatch):
+    """A legacy id that would escape the output dir is left alone; the removal still stands."""
+    from cron import jobs
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "home"))
+    with jobs.use_cron_store(tmp_path / "cron"):
+        victim = tmp_path / "elsewhere"
+        victim.mkdir()
+        (victim / "keep.txt").write_text("x", encoding="utf-8")
+        jobs._reap_swept_output("../../elsewhere")
+        assert (victim / "keep.txt").exists()

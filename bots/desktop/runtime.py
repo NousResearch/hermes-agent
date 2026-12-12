@@ -321,13 +321,35 @@ _ALLOC_LOCK = Path(os.environ.get("XDG_RUNTIME_DIR") or Path.home() / ".cache") 
 
 @contextlib.contextmanager
 def _flocked(path: Path):
-    import fcntl  # windows-footgun: ok — Linux-only runtime (is_supported_host gates start)
-    with open(path, "a+", encoding="utf-8") as fh:  # windows-footgun: ok — Linux-only runtime
-        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
-        try:
-            yield fh
-        finally:
-            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+    """Exclusive lock on ``path``, portable across every gateway OS.
+
+    The screen can live INSIDE the terminal backend's sandbox (docker / ssh), and any
+    gateway OS may host that sandbox — a Windows gateway with a docker terminal runs
+    the screen on Linux while the gateway itself stays on Windows. So this lock cannot
+    assume POSIX ``fcntl``: ``is_supported_host()`` gates the ON-HOST screen, not this
+    path. Windows takes the equivalent ``msvcrt`` byte-range lock.
+    """
+    with open(path, "a+", encoding="utf-8") as fh:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0, os.SEEK_END)
+            if fh.tell() == 0:
+                fh.write("\0")  # a byte-range lock needs a byte to lock
+                fh.flush()
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield fh
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl  # windows-footgun: ok — POSIX branch only
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield fh
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _pick_display() -> int:

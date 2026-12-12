@@ -426,10 +426,7 @@ it('HADESK-625: registry aliases collapse when the roster carries no install id'
 it('HADESK-625: a roster source without an install id still matches its registry alias', () => {
   $fleetRoster.set({
     agents: [installed('studio', 'default')],
-    sources: [
-      source('studio'),
-      { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }
-    ]
+    sources: [source('studio'), { connectionId: 'lab', kind: 'remote', label: 'Lab box', reachable: false }]
   } as never)
   $connectionsRegistry.set({
     connections: [
@@ -774,9 +771,7 @@ it('HADESK-334: keeps all-hidden machines out of the Move up / Move down order',
 
   const up = await screen.findByRole('button', { name: en.sidebar.gatewayGroups.moveUp })
   expect(up.hasAttribute('disabled')).toBe(true)
-  expect(
-    screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')
-  ).toBe(false)
+  expect(screen.getByRole('button', { name: en.sidebar.gatewayGroups.moveDown }).hasAttribute('disabled')).toBe(false)
 })
 
 describe('Bot Mode roster sections', () => {

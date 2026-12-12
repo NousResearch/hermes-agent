@@ -2071,7 +2071,18 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 self._schedule_polling_recovery(probe_err, reason="heartbeat probe")
                 next_interval = HEARTBEAT_INTERVAL
             except Exception as probe_err:
-                # Non-connectivity errors (e.g. TelegramError 401) aren't CLOSE-WAIT symptoms.
+                # A revoked token stops PTB's polling loop. Unlike a transient network error,
+                # retrying the same updater cannot recover; the adapter must be rebuilt so the
+                # gateway re-reads the profile's current credential.
+                if self._looks_like_auth_error(probe_err):
+                    self._set_fatal_error(
+                        "telegram_auth_error",
+                        f"Telegram rejected the bot token during the polling heartbeat ({probe_err}); "
+                        "rebuilding the adapter to re-read the credential",
+                        retryable=True,
+                    )
+                    await self._handoff_polling_fatal_error()
+                    return
                 if self._looks_like_network_error(probe_err):
                     self._schedule_polling_recovery(probe_err, reason="heartbeat probe")
                 next_interval = HEARTBEAT_INTERVAL

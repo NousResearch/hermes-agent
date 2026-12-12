@@ -3,6 +3,7 @@ import { memo, type ReactNode, useCallback, useDeferredValue, useEffect, useMemo
 import { Link } from 'react-router'
 
 import { agentCapabilityHref } from '@/app/agent-settings/settings-routes'
+import { useDebounced } from '@/app/hooks/use-debounced'
 import { settingsOwnerElsewhere, useSettingsOwner } from '@/app/settings/profile-scope'
 import { PageLoader } from '@/components/page-loader'
 import { Button } from '@/components/ui/button'
@@ -1297,9 +1298,12 @@ export const CatalogBrowser = memo(function CatalogBrowser({
     Boolean(installedOnly)
   )
 
+  // Debounce first so a typing burst schedules one filter pass over the feed, not one per key.
+  // Clearing skips the wait: it only widens results, and a deep link clears it while selecting its target.
   const normalizedQuery = (query ?? '').trim().toLowerCase()
-  const deferredRawQuery = useDeferredValue(normalizedQuery)
-  const deferredQuery = normalizedQuery ? deferredRawQuery : ''
+  const settledQuery = useDebounced(normalizedQuery, 300)
+  const deferredSettledQuery = useDeferredValue(settledQuery)
+  const deferredQuery = normalizedQuery ? deferredSettledQuery : ''
   const [selectedId, setSelectedId] = useState<string | null>(selectedEntryId ?? null)
   const [detailOpen, setDetailOpen] = useState(false)
   const [limit, setLimit] = useState(PAGE_SIZE)

@@ -191,9 +191,9 @@ A failure of the tagged drift rebuild’s `BEGIN IMMEDIATE` or `COMMIT` is board
 
 ### projects-declared-schema
 
-Fresh branch (FRESH.md §3, Other store opens): Include the first TUI lookup of a nonblank cwd. Create the complete empty registry without project or discovery rows.
+Fresh branch: no offline seed. Session/cwd lookup, Projects requests and workspace inventory can choose the live opener (other-stores §3).
 
-- P / open of projects store; introduced before 0.20.0. Needed = eligible initial cwd or project open has no store, or a recognized existing DB lacks declared table/path index or one of four optional projects columns. Completion = all objects/columns; no post-floor marker.
+- P / existing admitted registry: class (c) fixed tables, path index and nullable columns only. No live journal/mode decision or selected row. Completion = all objects/columns; no post-floor marker.
 
 |First|Last|Behaviour|Source|
 |---|---|---|---|

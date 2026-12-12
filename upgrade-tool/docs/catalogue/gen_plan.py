@@ -59,10 +59,18 @@ def notices(text: str, targets: list[str], passes: set[str]) -> list[str]:
     section = text.split('\n## 4. Notices\n', 1)[1].split('\n## ', 1)[0]
     lines = ['NOTICES = {']
     seen = set()
+    result_triggers = []
     for line in section.splitlines():
         if not line.startswith('| `'):
             continue
-        id, audit, owner, span, _, message, kind = (cell.strip() for cell in line[1:-1].split('|'))
+        id, audit, owner, span, _, message, kind, *triggers = (
+            cell.strip() for cell in line[1:-1].split('|')
+        )
+        trigger = (triggers[0] if triggers else '') or 'predicate'
+        if len(triggers) > 1 or trigger not in ('predicate', 'save-result'):
+            raise ValueError(f'invalid notice trigger: {line}')
+        if trigger == 'save-result':
+            result_triggers.append(id.strip('`'))
         id, owner = id.strip('`'), owner.strip('`')
         first, _, last = span.partition('..')
         last = last or first
@@ -78,7 +86,8 @@ def notices(text: str, targets: list[str], passes: set[str]) -> list[str]:
         lines.append('    ),')
     if not seen:
         raise ValueError('no notices in PASSES.md section 4')
-    return [*lines, '}', '']
+    # Keep the six-field notice tuples stable for positional consumers.
+    return [*lines, '}', '', f'NOTICE_TRIGGERS = {dict.fromkeys(result_triggers, "save-result")!r}', '']
 
 
 def generate() -> str:

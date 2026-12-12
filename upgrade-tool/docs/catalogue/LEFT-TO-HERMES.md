@@ -322,6 +322,10 @@ Keep file absent and unmanaged, with original dotenv, until stamp_missing_config
 
 Evidence: `v1.0.2:hermes_cli/config_version_stamp.py:95` · `v1.0.2:hermes_cli/config_version_stamp.py:113` · `v1.0.2:hermes_cli/post_update.py:89` · `v1.0.2:hermes_cli/boot_bootstrap.py:271` · `v1.0.2:hermes_cli/config_migrations.py:1146` · `v1.0.2:hermes_cli/config_migrations.py:1113`.
 
+### C57 — Removed browser backend-off selector
+
+**NOTICE (a), save-result** · A committed #52 conversion removes the stored off selector without disabling the `browser` toolset. Report the actual result once; no preimage-only or rollback notice. See config §3 and PASSES §4. C52 remains once per home per invocation when a path hold leaves later rungs owed.
+
 ### C55 — Split-use proof #52/#55
 
 **BLOCKS** · `config.md:59–63,246,264,428; P1082,1100,1135` · 0.22.6+; Labs 0.23.6+ · gateway / first applicable home or store open. Needs: effective pre-split use.
@@ -1668,6 +1672,8 @@ Writable holder can attempt guarded repair, not guaranteed. At 0.23.6 update res
 
 Evidence: `v0.23.5:hermes_cli/update_cmd_maint.py:420` · `v0.23.6:hermes_cli/update_cmd_maint.py:620` · `v1.0.2:hermes_cli/update_cmd_maint.py:620` · `v1.0.2:persistence/sqlite/_holder.py:450`.
 
+The tagged Q01 pre-open gate covers nonempty all-NUL from 0.20.1, empty from 0.21.0, and other non-SQLite prefixes from 0.21.2 through 1.0.2; successful set-aside is reported by actual backup name, not a notice. Malformed SQLite catalogue remains separate. See state-schema §3.
+
 ### Q02 — Locks, pools and checkpoint
 
 **STILL-WORKS** · `state-schema.md:301` · F+ · gateway / first applicable home or store open. Needs: live connection.
@@ -1753,6 +1759,8 @@ Evidence: `v1.0.2:persistence/sqlite/admin/_maintenance.py:180` · `v1.0.2:persi
 Count triggered constructor retention with `responses-open` from 0.22.1, under the same gate as creation. Leave `put`-triggered retention and corrupt-body cleanup to live use; do not sweep dormant/profile-request stores.
 
 Evidence: `v1.0.2:gateway/platforms/api_server_response_store.py:127` · `v1.0.2:gateway/platforms/api_server_response_store.py:201` · `v1.0.2:gateway/platforms/api_server_response_store.py:128` · `v1.0.2:gateway/platforms/api_server_response_store.py:215`.
+
+Existing Projects and Discord declarations do not imply an absent-store seed: live cwd/Projects/inventory or transport readiness remains with Hermes. API idempotency first creation requires the proved pre-bind constructor with known true target `aiohttp`; live group RPC is separate. A reached metrics consent probe can declare the store without processing a receipt; live claim/emission/latch remain separate. See other-stores §3.
 
 ### O02 — Unsettled response identity
 

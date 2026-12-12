@@ -2,7 +2,7 @@
 
 ## 1. Summary
 
-The upgrade tool can do all the work in 12 cases and part in 11 more. Another 24 cases concern damaged, inaccessible or contradictory data. In 31 cases it can only explain what remains. Including unfinished parts, there are 42 possible warnings: 19 differences or possible differences from an ordinary update, and 23 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
+The upgrade tool can do all the work in 12 cases and part in 11 more. Another 24 cases concern damaged, inaccessible or contradictory data. In 31 cases it can only explain what remains. Including unfinished parts and one committed-save outcome, there are 43 possible warnings: 19 differences or possible differences from an ordinary update, and 24 that also apply to an ordinary update. These counts describe situations, not messages every installation sees. S22 warns about the narrowed scan of S10 damaged input; it is not a second damage category.
 
 A long jump is not equivalent to opening the oldest files with the newest program. Each intermediate version must apply its own rules before replacing a version number, ownership record or one-time flag. An upgrade from 0.22.0 still passes through 0.22.2 before 0.22.1. It cannot retroactively run earlier steps that had already disappeared.
 
@@ -10,7 +10,7 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 
 |Area|Full|Part|Input|Warning only|All warnings|Different|What you may notice|IDs|
 |---|---|---|---|---|---|---|---|---|
-|Configuration|4|3|1|0|3|3|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C01|
+|Configuration|4|3|1|0|4|3|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C57 C01|
 |Credentials|2|4|4|5|9|2|Profile inheritance and sign-in records use local proof; a missing account binding may need a fresh sign-in.|A01 A02 A03 A08 A09 A12 A19 A26 A28 A29 A30 D03 H12 H13 H30|
 |Plugins and skills|2|1|1|4|5|2|Stock skill history is available; cloud sync and old client drafts are not reconstructed.|H05 H06 H07 H09 H14 H15 H29 D06|
 |Scheduling|1|1|4|5|6|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17 J19 J20 J21|
@@ -20,7 +20,7 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Conversation store|0|0|7|4|4|2|Broken records stay isolated; contradictory version rows hold only their store, and ambiguous API image correspondence preserves inline bytes.|S04 S06 S07 S09 S10 S11 S21 S22 S23 Q01 Q06|
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
-|Total|12|11|24|31|42|19|||
+|Total|12|11|24|31|43|19|||
 
 **Updater snapshot creation / retention — PENDING DECISION.** See [WRITERS](WRITERS.md#updater-pre-update-snapshots--writer-inventory-ownership-pending). This is separate from known explicit/failure recovery and from `protected-model`’s attributable read; neither alternative is adopted or counted here.
 
@@ -48,6 +48,8 @@ S01 remains the existing warning (and scoped refusal guard); it is listed here f
 |G28|NOTICE (b)|A proved multiplex-served named profile can retain pending, attempting or failed replies in its own ledger. From 0.21.5 the gateway reads its process-home ledger. A real separate launch can still read the profile’s ledger; never move rows or spend attempts offline.|
 |K13|NOTICE (b)|The final live session poll still reclaims reachable marked descendants. A stored subscription reached only by the older preferred walk stays under its exact original ID. Only the ordinary explicit-slug poll’s available, local SQLite family supplies a witness; no owner election or cursor change.|
 |K14|INPUT-ERROR|Distinct named board entries on one device/inode are held as a group before preflight. Stock mutates that shared file in place, but staged replacement would split it. This is scoped damage, not a §4 notice.|
+
+Q01 now covers the versioned early pre-open gates in state-schema §3 (including later continuation); naming the quarantined store is a scoped damage diagnostic, not another warning. Projects and Discord absent stores are left to requests/live readiness; existing DDL remains class (c). API and metrics startup declarations remain capability/launch-gated; live receipt emission, lazy RPC reservation and service actions are not offline work.
 
 ### Decision register
 
@@ -1199,12 +1201,14 @@ Kind (b) means a difference from ordinary update. Most are conditional on the ol
 
 |J21|Still-queued old-format Bot Chat mail object with nonempty string id, home and content, a string profile (including empty), present sequence, and object job; no stored evidence of canonical-owner admission|An older queued Bot Chat result now waits for a live owner of its chat. The former local fallback sender is no longer available.|
 
+|C57|Save-result only: committed #52 conversion reported removal of the stored backend-off selector|Browser automation was off under the stored backend setting. That setting was removed. To keep browsing off, disable the `browser` toolset in `hermes tools`.|
+
 ### (b) Differences from a real update (conditional unless directly proved)
 
 |ID|Read-only condition|Final notice|Remedy or limitation|
 |---|---|---|---|
 |C45|Eligible explicit list with no static witness but an unresolved plugin key and no recorded decline|A plugin tool list could not be checked. Review Connections for that platform.|Set platform_toolsets for the affected platform to include connections if intended; see §2.|
-|C52|Undecided destination with relative profile or executable needing unknown cwd, or locally recorded unresolved reference to a launch-only value|Browser settings were not fully transferred. Check the browser profile and executable before use.|Set browser.user_data_dir and browser.executable_path to original absolute paths, and browser.engine when needed.|
+|C52|Undecided destination with relative profile or executable needing unknown cwd, or locally recorded unresolved reference to a launch-only value|Browser settings were not fully transferred. Check the browser profile and executable before use. Remaining config migrations were left for Hermes to run at startup.|Set browser.user_data_dir and browser.executable_path to original absolute paths, and browser.engine when needed.|
 |C55|Pre-split eligible row with unresolved referenced credential or overlay that can flip the use test after all vetoes|Use of a former built-in integration could not be verified. Check its plugin settings.|No automatic reconstruction; restore the corresponding browser.cloud_provider or platform settings and review the plugin.|
 |A09|Distinct candidate stores with matching forkable OAuth material for a provider whose single-use declaration cannot be established|A plugin sign-in could not be reconciled. Check both profiles before refreshing.|No guaranteed historical merge command. Load the original provider and verify both sign-ins before using either.|
 |H13|Anonymous state lacks claim key, qualifying conversation and compatible shared state exist but possible local launch selections disagree|Earlier guest eligibility could not be confirmed. Check the original Desktop account.|No 1.0.2 grandfather command. Retain the original account; do not edit the trial marker.|

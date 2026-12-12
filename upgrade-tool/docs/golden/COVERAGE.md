@@ -2,6 +2,8 @@
 
 One row per unique catalogue ID. YES means the stated input or opener was observed in the published predecessor, not that every variant, output or neighbour is verified. For creation checks absence is tested before, presence after. An opener need not mutate. A no-op control is not proof of repair. Stored TUI subscription keys and Telegram schema markers witness input only: they do not witness the live session poll or topic request/read, and neither pass writes offline. Unverified is not equivalent to impossible. Multiple seeded alternatives may already have been normalized by the source release.
 
+Projects and Discord existing-schema witnesses do not authorize seeding absent registries. A metrics v1 carry witness is not a process-start install-consent probe or receipt emission; an idempotency schema witness does not prove a target dependency, the pre-bind factory, or a live group RPC.
+
 Seed provenance: seed.py + seed3.py release writers for config baseline, named profile, session/message rows, kanban, rooms, pairing, credentials, routing, execution history, ledger, response, local metric and evidence. USER_OR_LEGACY records enumerate literal inputs: authored YAML, dotenv, SOUL, loose backup, user skill, old sync/checkpoint layouts, extension-only model move, achievements, MCP cache. Root/profile scopes have separate session IDs. Controls include fixture_neighbor, tirith_custom, non-migrating MCP client, adjacent route, manual credential with explicit base_url, unrelated plugin JSON, .last_prune, models/keep.txt and successful turns. A separately archived 0.21.5 duplicate-key source fails on 0.21.6 and is not mixed into positive lineage counts.
 
 |Routine|First TO|Input|Seed / stage : path, table, selector or reason|

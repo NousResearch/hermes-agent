@@ -564,7 +564,7 @@ NOTICES = {
     'config-browser-paths': (
         'C52', 'config-migration', '0.22.6', '1.0.2', '(b)',
         'Browser settings were not fully transferred. Check the browser profile and executable before '
-        'use.',
+        'use. Remaining config migrations were left for Hermes to run at startup.',
     ),
     'config-split-use': (
         'C55', 'config-migration', '0.22.6', '1.0.2', '(b)',
@@ -646,7 +646,14 @@ NOTICES = {
         'An older queued Bot Chat result now waits for a live owner of its chat. The former local '
         'fallback sender is no longer available.',
     ),
+    'config-browser-backend-off': (
+        'C57', 'config-migration', '0.22.6', '1.0.2', '(a)',
+        'Browser automation was off under the stored backend setting. That setting was removed. To keep '
+        'browsing off, disable the `browser` toolset in `hermes tools`.',
+    ),
 }
+
+NOTICE_TRIGGERS = {'config-browser-backend-off': 'save-result'}
 
 _HOME_ENSURE_0_20_1 = (
     Slot('home-create-skeleton', None, '0.20.0'),

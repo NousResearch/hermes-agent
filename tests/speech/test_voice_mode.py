@@ -568,17 +568,25 @@ class TestPlayAudioFile:
         mock_sd_obj.play.assert_called_once()
         mock_sd_obj.stop.assert_called_once()
 
-    def test_aplay_supports_only_native_containers(self):
-        from tools.voice_mode import _aplay_supports_file
+    @pytest.mark.platforms("posix")
+    def test_a_cut_clip_is_never_handed_to_the_next_player(self, tmp_path, monkeypatch):
+        """stop_playback() mid-clip (record key, barge-in) ends the playback: the interrupted
+        player's non-zero exit must not send the same clip on to the next candidate player."""
+        import threading
+        from speech.voice import mode
 
-        for suffix in (".wav", ".WAVE", ".au", ".VOC"):
-            assert _aplay_supports_file(f"speech{suffix}") is True
-        for suffix in (".mp3", ".ogg", ".flac", ".aac"):
-            assert _aplay_supports_file(f"speech{suffix}") is False
+        clip, replayed = tmp_path / "reply.mp3", tmp_path / "replayed"
+        clip.write_bytes(b"ID3")
+        monkeypatch.setattr(mode, "_system_player_candidates", lambda path: [
+            ["sleep", "30"], ["touch", str(replayed)]])
+        threading.Timer(0.5, mode.stop_playback).start()
+
+        assert mode.play_audio_file(str(clip)) is True
+        assert not replayed.exists()
 
     @pytest.mark.platforms("linux")
     def test_system_player_candidates_never_send_compressed_audio_to_aplay(self):
-        from tools.voice_mode import _system_player_candidates
+        from speech.voice.mode import _system_player_candidates
 
         for suffix in (".mp3", ".ogg", ".flac", ".aac"):
             assert all(command[0] != "aplay" for command in _system_player_candidates(f"speech{suffix}"))

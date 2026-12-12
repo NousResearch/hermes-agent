@@ -248,8 +248,8 @@ separate gateway-housekeeping thread.
 The active provider is chosen by the `cron.provider` config key:
 
 - **empty (default)** → the built-in `InProcessCronScheduler`, which runs the
-  historical in-process loop calling `scheduler.tick()` every 60 seconds. This
-  is byte-identical to the pre-provider behavior.
+  in-process loop calling `scheduler.tick()` every 60 seconds and, in between,
+  at the earliest due instant the last pass found in the store.
 - **a named provider** (e.g. `chronos`, a managed-cron provider for
   scale-to-zero deployments) → discovered from `plugins/cron_providers/<name>/` or
   `$HERMES_HOME/plugins/<name>/`.

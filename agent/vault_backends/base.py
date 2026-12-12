@@ -54,6 +54,14 @@ class LoginBackend(ABC):
     def resolve_password(self, handle: str) -> str:
         """Server-side only; raises ``UnlockRequired`` when locked."""
 
+    def resolve_for_origin(self, handle: str, page_origin: str) -> str:
+        """Origin-aware hook; vault tool checks origin again at atomic browser fill."""
+        meta = self.get_meta(handle)
+        if meta is None or page_origin not in (meta.allowed_origins or (meta.origin,)):
+            raise RuntimeError("Vault fill origin mismatch")
+        return self.resolve_password(handle)
+
+
     def resolve_otp(self, handle: str) -> Optional[str]:
         """Current one-time code for a login that stores a TOTP seed, else None (the user is asked).
         Server-side only, like resolve_password."""
@@ -142,6 +150,12 @@ def enabled_backends() -> list[LoginBackend]:
 
     cfg = _cfg()
     out: list[LoginBackend] = [LocalLoginBackend()]
+    keychain=cfg.get("keychain") or {}
+    if isinstance(keychain,dict) and keychain.get("enabled") is True:
+        import sys
+        if sys.platform=="darwin":
+            from agent.vault_backends.keychain import KeychainLoginBackend
+            out.append(KeychainLoginBackend(keychain))
     for cls in external_backend_classes():
         if is_enabled(cls.name):
             section = cfg.get(cls.name) or {}

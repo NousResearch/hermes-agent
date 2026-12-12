@@ -1195,7 +1195,7 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     identifier_fill: list[dict[str, Any]] = []
     try:
         if meta.kind == "login":
-            secret = {"password": backend.resolve_password(handle)}
+            secret = {"password": backend.resolve_for_origin(handle, page_origin)}
             fills = select_password_fill(classified, secret["password"])
             if with_identifier:
                 identifier_fill = _identifier_fill(classified, raw_controls, fills, str(meta.identifier or ""),

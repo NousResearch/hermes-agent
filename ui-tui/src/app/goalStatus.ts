@@ -17,6 +17,9 @@ export function applyGoalSnapshot(sid: string | null, goal: GoalSnapshot | null 
   }
 }
 
+// Mirrors `hermes_cli/goals.py::GOAL_RESUME_HINT`.
+const GOAL_RESUME_HINT = '/goal resume to continue'
+
 export interface GoalLine {
   detail: string
   glyph: string
@@ -51,9 +54,10 @@ export function goalLine(goal: GoalSnapshot | null): GoalLine | null {
   }
 
   if (goal.status === 'paused') {
+    // No user turn restarts a paused goal: the way out leads, ahead of a long (truncated) judge reason.
     const reason = goal.paused_reason ? `${goal.paused_reason} · ` : ''
 
-    return { detail: `${reason}${turns}`, glyph: '⏸', label: 'goal paused', title: goal.title }
+    return { detail: `${GOAL_RESUME_HINT} · ${reason}${turns}`, glyph: '⏸', label: 'goal paused', title: goal.title }
   }
 
   return { detail: turns, glyph: '⊙', label: 'goal', title: goal.title }

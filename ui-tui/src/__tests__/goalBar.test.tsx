@@ -42,8 +42,10 @@ it('shows a standing goal (active, parked, paused) and hides it once done or cle
   expect(
     goalLine(goal({ wait_barrier: { reason: 'build running', target: 'proc_1', type: 'session' } }))
   ).toMatchObject({ detail: 'on session proc_1 · build running · 3/20 turns', glyph: '⏳', label: 'goal parked' })
+  // A paused goal holds until /goal resume (a user reply does not restart it): the bar says so
+  // before the reason, which can be a long judge sentence the row truncates.
   expect(goalLine(goal({ paused_reason: 'budget', status: 'paused' }))).toMatchObject({
-    detail: 'budget · 3/20 turns',
+    detail: '/goal resume to continue · budget · 3/20 turns',
     label: 'goal paused'
   })
   expect(

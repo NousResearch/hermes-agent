@@ -931,6 +931,27 @@ class TestBlockedVerdict:
         assert mgr.state.status == "paused"
         assert "unachievable" in (mgr.state.paused_reason or "").lower()
 
+    def test_judge_paused_goal_status_says_how_to_resume_before_the_reason(self, hermes_home):
+        """A judge pause holds until /goal resume (a later user message never re-judges a paused
+        goal), so the persistent status line must name the command — ahead of the judge's reason,
+        which runs long and is the part a width-truncated dock row cuts off."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="blocked-status-sid")
+        mgr.set("drive the three chat apps over VNC")
+        long_reason = "The agent can't continue until the user signs into ChatGPT over VNC. " * 4
+        with patch("hermes_cli.goals.judge_goal", return_value=("blocked", long_reason, False, None, False)):
+            mgr.evaluate_after_turn("I need you to sign in first.")
+        # The user's next turn does not resume or re-judge it.
+        with patch("hermes_cli.goals.judge_goal") as judge:
+            mgr.evaluate_after_turn("Signed in, all good now.")
+        judge.assert_not_called()
+        assert mgr.state is not None and mgr.state.status == "paused"
+
+        line = mgr.status_line()
+        assert "/goal resume" in line
+        assert line.index("/goal resume") < line.index(long_reason.strip()[:30])
+
 
 def test_goal_session_db_is_the_registry_shared_handle(hermes_home):
     """GoalManager must borrow the process-wide registry store for ``state.db`` rather than

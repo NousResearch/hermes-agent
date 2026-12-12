@@ -591,8 +591,8 @@ class LoopManager:
             if verdict == "done":
                 return self._stop("done", f"stop condition met: {reason}",
                                   f"✓ Loop finished after {ticks} — {reason}")
-            if verdict == "blocked":
-                # Unachievable stop condition: pause so the user can re-scope, don't spin.
+            if verdict in ("blocked", "needs_user"):
+                # Unachievable (or user-gated) stop condition: pause so the user can re-scope, don't spin.
                 why = f"stop condition judged unachievable: {reason}"
                 return self._stop("paused", why,
                                   f"⏸ Loop paused — {why}. /loop resume to keep going, /loop stop to end it.")

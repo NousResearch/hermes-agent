@@ -8,6 +8,7 @@ import threading
 import time
 
 from agent.i18n import t
+from agent.memory_provider import spawn_context_thread
 from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
 
@@ -721,6 +722,9 @@ class CLILoopsMixin:
                 return
             mgr = self._get_goal_manager()
             state = getattr(mgr, "state", None) if mgr is not None else None
+            if state is not None and mgr.blocker_check_due():
+                self._start_blocker_recheck(mgr)
+                return
             if state is None or state.status != "active":
                 return
             if not (state.waiting_on_pid is not None or state.waiting_on_session is not None or state.waiting_until):
@@ -734,6 +738,27 @@ class CLILoopsMixin:
                 self._pending_input.put(prompt)
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
+
+    def _start_blocker_recheck(self, mgr) -> None:
+        """A goal paused waiting on the user re-checks its blocker on its backoff without a reply: one
+        judge call, off the input loop; cleared queues the continuation like a reply would."""
+        if getattr(self, "_blocker_recheck_running", False):
+            return
+        self._blocker_recheck_running = True
+        last_response = self._last_assistant_response_text()
+        pending = getattr(self, "_pending_input", None)
+
+        def _run():
+            try:
+                decision = mgr.check_blocker(last_response)
+                _print_decision_message(decision)
+                if pending is not None and decision.get("should_continue") and decision.get("continuation_prompt"):
+                    pending.put(decision["continuation_prompt"])
+            except Exception:  # health: allow BLE001 -- idle background check: a failure must not kill the REPL
+                logging.debug("goal blocker recheck failed", exc_info=True)
+            finally:
+                self._blocker_recheck_running = False
+        spawn_context_thread(_run, name="goal-blocker-recheck").start()
 
     def _maybe_fire_loop_tick(self) -> None:
         """Idle hook run from process_loop: fire a due /loop wakeup.
@@ -843,7 +868,8 @@ class CLILoopsMixin:
         via ``/goal resume``. Empty-response skip mirrors ``gateway/run.py``."""
         from cli import _DIM, _RST, _cprint, _looks_like_slash_command
         mgr = self._get_goal_manager()
-        if mgr is None or not mgr.is_active():
+        # A goal paused waiting on the user is judged too: this reply may clear its blocker.
+        if mgr is None or not mgr.judges_after_turn():
             return
 
         # Slash commands don't count as "real user messages": they're dispatched via
@@ -865,6 +891,8 @@ class CLILoopsMixin:
         except Exception:
             pass
         if getattr(self, "_last_turn_interrupted", False):
+            if not mgr.is_active():
+                return  # already paused on the user: an interrupted reply is no blocker check
             try:
                 mgr.pause(reason="user-interrupted (Ctrl+C)")
             except Exception as exc:

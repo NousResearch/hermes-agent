@@ -3246,6 +3246,7 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     subagent: string
     goalActive: string
     goalBlocked: string
+    goalNeedsYou: string
     goalDone: string
     goalPaused: string
     goalWaiting: string

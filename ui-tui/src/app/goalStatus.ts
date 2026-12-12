@@ -17,8 +17,10 @@ export function applyGoalSnapshot(sid: string | null, goal: GoalSnapshot | null 
   }
 }
 
-// Mirrors `hermes_cli/goals.py::GOAL_RESUME_HINT`.
+// Mirror `hermes_cli/goals.py::GOAL_RESUME_HINT` / `NEEDS_USER_PAUSE_PREFIX` / `NEEDS_USER_HINT`.
 const GOAL_RESUME_HINT = '/goal resume to continue'
+const NEEDS_USER_PAUSE_PREFIX = 'waiting on you: '
+const NEEDS_USER_HINT = 'waiting on you — resumes when you reply that it is done, or /goal resume'
 
 export interface GoalLine {
   detail: string
@@ -54,8 +56,17 @@ export function goalLine(goal: GoalSnapshot | null): GoalLine | null {
   }
 
   if (goal.status === 'paused') {
-    // No user turn restarts a paused goal: the way out leads, ahead of a long (truncated) judge reason.
-    const reason = goal.paused_reason ? `${goal.paused_reason} · ` : ''
+    const pausedReason = goal.paused_reason ?? ''
+
+    // Waiting on the user: their reply is checked against the blocker and resumes the goal.
+    if (pausedReason.startsWith(NEEDS_USER_PAUSE_PREFIX)) {
+      const blocker = pausedReason.slice(NEEDS_USER_PAUSE_PREFIX.length)
+
+      return { detail: `${NEEDS_USER_HINT} · ${blocker} · ${turns}`, glyph: '⏸', label: 'goal waiting on you', title: goal.title }
+    }
+
+    // Nothing else restarts this pause: the way out leads, ahead of a long (truncated) judge reason.
+    const reason = pausedReason ? `${pausedReason} · ` : ''
 
     return { detail: `${GOAL_RESUME_HINT} · ${reason}${turns}`, glyph: '⏸', label: 'goal paused', title: goal.title }
   }

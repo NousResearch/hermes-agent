@@ -48,6 +48,11 @@ it('shows a standing goal (active, parked, paused) and hides it once done or cle
     detail: '/goal resume to continue · budget · 3/20 turns',
     label: 'goal paused'
   })
+  // Paused waiting on the user: the next reply is checked against the blocker, so the bar says so.
+  expect(goalLine(goal({ paused_reason: 'waiting on you: sign in over VNC', status: 'paused' }))).toMatchObject({
+    detail: 'waiting on you — resumes when you reply that it is done, or /goal resume · sign in over VNC · 3/20 turns',
+    label: 'goal waiting on you'
+  })
   expect(
     goalLine(
       goal({

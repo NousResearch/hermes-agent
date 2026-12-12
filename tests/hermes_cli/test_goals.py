@@ -931,6 +931,61 @@ class TestBlockedVerdict:
         assert mgr.state.status == "paused"
         assert "unachievable" in (mgr.state.paused_reason or "").lower()
 
+    def test_needs_user_pause_resumes_once_a_reply_clears_the_blocker(self, hermes_home):
+        """A goal paused because it needs the user re-checks its blocker on each reply and resumes by
+        itself (budget kept) once a check finds it cleared; an unachievable pause never re-checks."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="needs-user-sid")
+        mgr.set("drive the three chat apps over VNC")
+        with patch("hermes_cli.goals.judge_goal", return_value=("needs_user", "sign in over VNC first", False, None, False)):
+            mgr.evaluate_after_turn("I need you to sign in to ChatGPT over VNC first.")
+        assert mgr.state.status == "paused"
+        assert "waiting on you" in mgr.status_line()
+
+        replies = [("continue", "the user has not signed in yet"), ("done", "the user says they signed in")]
+        with patch("hermes_cli.goals.judge_goal", side_effect=[(v, r, False, None, False) for v, r in replies]):
+            first = GoalManager(session_id="needs-user-sid").evaluate_after_turn("Okay, waiting for you.")
+            mgr = GoalManager(session_id="needs-user-sid")   # a restart between replies keeps the count
+            second = mgr.evaluate_after_turn("Thanks, I'll continue now that you're signed in.")
+        assert first["should_continue"] is False and first["message"] == ""
+        assert second["should_continue"] is True and second["continuation_prompt"]
+        assert second["message"] == "▶ Blocker cleared, resuming the goal."
+        assert mgr.state.status == "active" and mgr.state.turns_used == 1
+
+        blocked = GoalManager(session_id="unachievable-sid")
+        blocked.set("delete a repository that does not exist")
+        with patch("hermes_cli.goals.judge_goal", return_value=("blocked", "the repo does not exist", False, None, False)):
+            blocked.evaluate_after_turn("The repo cannot be deleted: it does not exist.")
+        with patch("hermes_cli.goals.judge_goal") as judge:
+            decision = blocked.evaluate_after_turn("Please try again.")
+        judge.assert_not_called()
+        assert decision["should_continue"] is False and blocked.state.status == "paused"
+
+    def test_needs_user_pause_holds_after_three_failed_checks(self, hermes_home):
+        """Checks are bounded: replies and idle re-checks share three; after the third miss the goal
+        is a plain hold, no fourth judge call, and the status names /goal resume."""
+        from hermes_cli.goals import GoalManager
+
+        mgr = GoalManager(session_id="held-sid")
+        mgr.set("deploy the app")
+        with patch("hermes_cli.goals.judge_goal", return_value=("needs_user", "needs the production key", False, None, False)):
+            mgr.evaluate_after_turn("I need your production API key.")
+        assert mgr.state.next_blocker_check_at > 0
+
+        with patch("hermes_cli.goals.judge_goal", return_value=("continue", "no key yet", False, None, False)) as judge:
+            mgr.evaluate_after_turn("Still waiting on the key.")
+            mgr.check_blocker("Still waiting on the key.")      # an idle re-check
+            held = mgr.evaluate_after_turn("Still waiting on the key.")
+            assert judge.call_count == 3
+            assert not mgr.blocker_check_due()
+            mgr.evaluate_after_turn("Still waiting on the key.")
+            assert judge.call_count == 3
+        assert "holds until /goal resume" in held["message"]
+        assert mgr.state.status == "paused"
+        line = GoalManager(session_id="held-sid").status_line()
+        assert "/goal resume to continue" in line and "waiting on you" not in line
+
     def test_judge_paused_goal_status_says_how_to_resume_before_the_reason(self, hermes_home):
         """A judge pause holds until /goal resume (a later user message never re-judges a paused
         goal), so the persistent status line must name the command — ahead of the judge's reason,

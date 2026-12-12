@@ -229,6 +229,7 @@ export const zhHantChat = {
     subagent: '子代理',
     goalActive: '目標進行中',
     goalBlocked: '目標受阻',
+    goalNeedsYou: '目標等待你操作',
     goalDone: '目標已完成',
     goalPaused: '目標已暫停',
     goalWaiting: '目標等待中',

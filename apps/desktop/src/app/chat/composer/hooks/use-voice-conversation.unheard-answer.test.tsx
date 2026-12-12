@@ -19,13 +19,16 @@ const mocks = vi.hoisted(() => ({
   /** The playing clip's cut, if one plays. */
   cut: null as null | (() => void),
   /** Lines that played to their end, uncut. */
-  heard: [] as string[]
+  heard: [] as string[],
+  /** Lines that began playing. */
+  started: [] as string[]
 }))
 
 /** One speaker, like the real playback layer: a new line (or Stop) cuts the one playing. A reply
  *  plays for a while; the short acknowledgement lines are quick. */
 function playOnSpeaker(text: string): Promise<boolean> {
   mocks.cut?.()
+  mocks.started.push(text)
 
   return new Promise(resolve => {
     const timer = setTimeout(
@@ -162,6 +165,7 @@ beforeEach(() => {
   mocks.barge.length = 0
   mocks.cut = null
   mocks.heard.length = 0
+  mocks.started.length = 0
 })
 
 afterEach(() => {
@@ -195,6 +199,30 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     })
     expect(mocks.heard).toContain(ANSWER)
     expect(mocks.heard.indexOf(ANSWER)).toBeLessThan(mocks.heard.indexOf('One moment.'))
+  })
+
+  it('waits for the user to stop talking before it starts playing', async () => {
+    // Rig steer run: the answer started playing under "Actually, swap Paris for Rome."; echo
+    // cancellation muted the rest, the capture heard a pause and only "Actually, swap" went out.
+    const { chat, heard, setBusy } = await researchTurn()
+
+    heard.push('Actually, swap Paris for Rome.')
+    await act(async () => {
+      mocks.barge[0].onSpeech(false)
+    })
+    await act(async () => {
+      chat.replies.push({ id: 'assistant-stream-1', pending: false, text: ANSWER })
+      setBusy(false)
+    })
+    await act(async () => {
+      await new Promise(resolve => setTimeout(resolve, 300))
+    })
+    expect(mocks.started).not.toContain(ANSWER)
+
+    await act(async () => {
+      mocks.barge[0].onUtterance(new Blob(['a']))
+    })
+    await waitFor(() => expect(mocks.started).toContain(ANSWER), { timeout: 4_000 })
   })
 
   it('an aside the finishing turn ran as a follow-up turn gets its reply spoken after the answer', async () => {

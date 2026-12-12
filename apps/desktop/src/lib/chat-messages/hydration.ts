@@ -9,6 +9,7 @@ import {
 import { extractImageRefs } from '@/lib/embedded-images'
 import { parseErrorSurface } from '@/lib/error-surface'
 import { dedupeGeneratedImageEchoesInParts } from '@/lib/generated-images'
+import { splitFencedCode } from '@/lib/markdown-preprocess'
 import { isTodoToolName } from '@/lib/todos'
 import type { MessageReaction, SessionMessage } from '@/types/hermes'
 
@@ -56,23 +57,7 @@ function persistedImageRefs(text: string) {
 
 const MEDIA_LINE_RE = /^MEDIA:\s*(\S(?:.*\S)?)$/
 const FILE_REF_LINE_RE = /^@file:(\S.*)$/
-const FENCE_RE = /^\s*(?:```|~~~)/
 const ABSOLUTE_MEDIA_PATH_RE = /^(?:\/|~\/|[a-z]:[\\/]|\\\\|file:)/i
-
-/** Each line of `text` with whether it sits inside a code fence (a fence line counts as inside). */
-function linesWithFences(text: string) {
-  let fenced = false
-
-  return text.split('\n').map(line => {
-    const fence = FENCE_RE.test(line)
-
-    if (fence) {
-      fenced = !fenced
-    }
-
-    return { fenced: fenced || fence, line }
-  })
-}
 
 /**
  * A user turn from the mobile app carries its voice note as a `MEDIA:<absolute path>` line plus
@@ -80,37 +65,46 @@ function linesWithFences(text: string) {
  * leading ref, so the bubble painted the `MEDIA:` line as text and the relative ref's player
  * under the pinned bubble's clamp (#167008). Lift each whole-line absolute `MEDIA:` path into one
  * `@file:` attachment ref, the absolute path that plays on every host, and drop the relative
- * line naming the same file.
+ * line naming the same file. Fenced code (nested fences included) is left exactly as written.
  */
 function persistedMediaRefs(text: string) {
-  const lines = linesWithFences(text)
-  const media = lines.flatMap(({ fenced, line }) => {
-    const value = fenced ? null : MEDIA_LINE_RE.exec(line.trim())?.[1]
-    const path = value ? unquoteReferenceValue(value) : ''
+  const segments = splitFencedCode(text)
 
-    return path && ABSOLUTE_MEDIA_PATH_RE.test(path) ? [{ line, path }] : []
-  })
+  const media = segments.flatMap(segment =>
+    segment.code
+      ? []
+      : segment.text.split('\n').flatMap(line => {
+          const value = MEDIA_LINE_RE.exec(line.trim())?.[1]
+          const path = value ? unquoteReferenceValue(value) : ''
+
+          return path && ABSOLUTE_MEDIA_PATH_RE.test(path) ? [{ line, path }] : []
+        })
+  )
 
   if (!media.length) {
     return null
   }
 
-  const tails = media.map(({ path }) => path.replace(/\\/g, '/'))
+  const lifted = new Set(media.map(({ line }) => line))
+  const paths = media.map(({ path }) => path.replace(/\\/g, '/'))
 
   const namesLiftedFile = (line: string) => {
     const value = FILE_REF_LINE_RE.exec(line.trim())?.[1]
     const relative = value ? unwrapReferenceValue(value).replace(/\\/g, '/').replace(/^\.\//, '') : ''
 
-    return Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && tails.some(path => path.endsWith(`/${relative}`))
+    return Boolean(relative) && !ABSOLUTE_MEDIA_PATH_RE.test(relative) && paths.some(path => path.endsWith(`/${relative}`))
   }
 
-  const lifted = new Set(media.map(({ line }) => line))
-
-  const cleanedText = lines
-    .filter(({ fenced, line }) => fenced || !(lifted.has(line) || namesLiftedFile(line)))
-    .map(({ line }) => line)
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
+  const cleanedText = segments
+    .map(segment =>
+      segment.code
+        ? segment.text
+        : segment.text
+            .split('\n')
+            .filter(line => !lifted.has(line) && !namesLiftedFile(line))
+            .join('\n')
+    )
+    .join('')
     .trim()
 
   return { cleanedText, refs: media.map(({ path }) => `@file:${formatRefValue(path)}`) }

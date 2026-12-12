@@ -24,11 +24,15 @@ describe('toChatMessages with a mobile voice note', () => {
     expect(text).toBe('Listen to this voice message and respond to it.\n\nTranscript:\nBook the table for eight.')
   })
 
-  it('leaves a MEDIA line inside a code fence as text', () => {
-    const content = ['Why does this fail?', '```', `MEDIA:${ABS}`, '```'].join('\n')
-    const [message] = toChatMessages([{ content, role: 'user', timestamp: 100 }] as never)
+  it('leaves fenced code exactly as written, nested fences and blank lines included', () => {
+    const example = ['````md', '```', `MEDIA:${ABS}`, '```', '````'].join('\n')
+    const spaced = ['```txt', 'a', '', '', '', 'b', '```'].join('\n')
+    const content = ['Here is the note.', `MEDIA:${ABS}`, '', example, '', spaced].join('\n')
 
-    expect(message.attachmentRefs).toBeUndefined()
-    expect(message.parts.map(part => ('text' in part ? part.text : '')).join('')).toContain(`MEDIA:${ABS}`)
+    const [message] = toChatMessages([{ content, role: 'user', timestamp: 100 }] as never)
+    const text = message.parts.map(part => ('text' in part ? part.text : '')).join('')
+
+    expect(message.attachmentRefs).toEqual([`@file:${ABS}`])
+    expect(text).toBe(['Here is the note.', '', example, '', spaced].join('\n'))
   })
 })

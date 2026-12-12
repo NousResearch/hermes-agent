@@ -423,6 +423,14 @@ KANBAN_CREATE_SCHEMA = _schema(
                 "Optional namespace for multi-project isolation. "
                 "Defaults to HERMES_TENANT env if set."
         )),
+        "feature": _prop("string", (
+                "Short feature slug (e.g. 'changelog') naming the feature "
+                "this card builds, so a feature's cards and PRs group "
+                "together. Children inherit the parent's feature unless it "
+                "is set here; a card whose two parents carry different "
+                "features is rejected with both tags named. Lowercase "
+                "[a-z0-9._-], max 64 chars."
+        )),
         "priority": _prop("integer", (
                 "Dispatcher tiebreaker. Higher = picked sooner "
                 "when multiple ready tasks share an assignee."

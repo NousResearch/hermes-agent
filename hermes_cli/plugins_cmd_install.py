@@ -65,16 +65,23 @@ def shared_clones():
             _shared_clones.reset(token)
 
 
-def _clone_pinned(tmp_clone: Path, git_url: str, revision: Optional[str], subdir: Optional[str]) -> str:
+def _clone_pinned(tmp_clone: Path, git_url: str, revision: Optional[str], subdir: Optional[str],
+                  *, catalog_pin: bool = False) -> str:
     """``_clone_plugin_repo``, served from :func:`shared_clones` for a commit already cloned in its block.
     Only an exact commit is shared: a branch may move between two installs."""
     import shutil
 
+    def stage() -> str:
+        if catalog_pin and revision is not None:
+            from hermes_cli.plugin_catalog_transport import stage_catalog_pin
+            return stage_catalog_pin(tmp_clone, git_url, revision, subdir)
+        return _pc()._clone_plugin_repo(tmp_clone, git_url, revision, subdir)
+
     shared = _shared_clones.get()
     if shared is None or revision is None:
-        return _pc()._clone_plugin_repo(tmp_clone, git_url, revision, subdir)
+        return stage()
     root, clones = shared
-    key = (git_url, revision, subdir)
+    key = (git_url, revision, subdir, catalog_pin)
     if key in clones:
         copy, head = clones[key]
         try:
@@ -84,7 +91,7 @@ def _clone_pinned(tmp_clone: Path, git_url: str, revision: Optional[str], subdir
             logger.debug("shared plugin clone of %s unusable; cloning again", git_url, exc_info=True)
             shutil.rmtree(tmp_clone, ignore_errors=True)
             del clones[key]
-    head = _pc()._clone_plugin_repo(tmp_clone, git_url, revision, subdir)
+    head = stage()
     copy = None
     try:
         copy = Path(tempfile.mkdtemp(dir=root)) / "plugin"
@@ -451,15 +458,15 @@ def _clone_at_reviewed_commit(tmp_clone: Path, git_url: str, requested_revision:
     (possibly an annotated tag), which a re-pin since the dialog opened moves: the commit actually checked
     out is what must equal the reviewed one."""
     if not inspected_sha:
-        return _clone_pinned(tmp_clone, git_url, requested_revision, subdir)
+        return _clone_pinned(tmp_clone, git_url, requested_revision, subdir, catalog_pin=catalog_pin)
     sha = _pc()._normalize_exact_revision(inspected_sha)
     if not catalog_pin and requested_revision is not None and requested_revision != sha:
         raise _pc().PluginOperationError(
             f"This plugin is pinned to commit {requested_revision[:12]}, not the commit {sha[:12]} you reviewed. "
             "Reinstall it with that pin, or re-open the install dialog.", failure_class="already_installed")
-    head = _clone_pinned(tmp_clone, git_url, requested_revision, subdir)
+    head = _clone_pinned(tmp_clone, git_url, requested_revision, subdir, catalog_pin=catalog_pin)
     git_exe = _pc()._resolve_git_executable()
-    if git_exe:
+    if git_exe and (tmp_clone / ".git").is_dir():
         sha = _pc()._git_resolve_commit(tmp_clone, git_exe, sha)
     if head != sha:
         raise _pc().PluginSourceMoved(
@@ -530,7 +537,7 @@ def _install_plugin_core(
         tmp_clone = Path(tmp) / "plugin"
         installed_revision = _clone_at_reviewed_commit(tmp_clone, git_url, requested_revision, inspected_sha, subdir,
                                                        catalog_pin=bool(catalog))
-        git_exe = _pc()._resolve_git_executable()
+        git_exe = _pc()._resolve_git_executable() if (tmp_clone / ".git").is_dir() else None
         at_reviewed_pin = bool(reviewed_pin) and installed_revision == (
             _pc()._git_resolve_commit(tmp_clone, git_exe, reviewed_pin) if git_exe and reviewed_pin else reviewed_pin)
         tmp_target = _pc()._resolve_subdir_within(tmp_clone, subdir) if subdir else tmp_clone

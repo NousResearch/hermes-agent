@@ -3,6 +3,7 @@ xAI's realtime socket: what goes on the wire, in what order, and how refusals en
 
 from __future__ import annotations
 
+import base64
 import json
 import threading
 import time
@@ -31,8 +32,10 @@ class _Mic:
 
 
 class _Sink:
+    written: list[bytes] = []
+
     def write(self, chunk):
-        pass
+        _Sink.written.append(chunk)
 
     def close(self):
         pass
@@ -322,3 +325,47 @@ def test_audio_held_through_a_reconnect_is_dropped_when_the_call_is_paused(stand
         assert [e for e in standin.received if e["_conn"] == 2 and e["type"] == "input_audio_buffer.append"] == []
     finally:
         session.stop()
+
+
+def _audio(item_id, seconds):
+    pcm = b"\x00\x00" * int(24_000 * seconds)
+    return {"type": "response.output_audio.delta", "item_id": item_id, "content_index": 0,
+            "delta": base64.b64encode(pcm).decode("ascii")}
+
+
+def test_a_barge_in_cuts_each_reply_item_at_what_was_heard_through_an_underrun(standin):
+    _Sink.written = []
+    session = _connected(standin)
+    try:
+        standin.push({"type": "response.created", "response": {"id": "r1"}})
+        standin.push(_audio("a1", 0.2))
+        wait_until(lambda: len(_Sink.written) == 1, what="the first chunk to play")
+        time.sleep(1.5)  # health: allow HX013 -- the network stalls: an underrun the user hears as silence
+        standin.push(_audio("a1", 1.0))
+        standin.push(_audio("a2", 0.5))  # queued behind a1, never heard
+        wait_until(lambda: len(_Sink.written) == 3, what="the rest to reach the speaker")
+        standin.push({"type": "input_audio_buffer.speech_started", "item_id": "u1"})
+        standin.wait_for(lambda e: e.get("type") == "conversation.item.truncate" and e.get("item_id") == "a2")
+        cuts = {e["item_id"]: e for e in standin.received if e.get("type") == "conversation.item.truncate"}
+        # 0.2 s before the stall plus part of the 1 s after it; the 1.5 s of silence was not speech.
+        assert 200 <= cuts["a1"]["audio_end_ms"] < 1200
+        assert cuts["a1"]["content_index"] == 0
+        assert cuts["a2"]["audio_end_ms"] == 0
+    finally:
+        session.stop()
+
+
+def test_heard_time_skips_the_gap_of_an_underrun():
+    from speech.voice.grok_live_client import _HeardLedger
+
+    ledger = _HeardLedger()
+    ledger.queued("a1", 0, now=0.0)
+    ledger.played("a1", 0.2, now=0.0)
+    ledger.queued("a1", 0, now=1.7)  # the stall: a1's first chunk ended at 0.2
+    ledger.played("a1", 1.0, now=1.7)
+    ledger.queued("a2", 0, now=1.7)
+    ledger.played("a2", 0.5, now=1.7)
+    ledger.queued("a3", 0, now=1.7)  # still in the queue
+    cut = {item.item_id: item.heard_ms(2.0) for item in ledger.cut(now=2.0)}
+    assert cut == {"a1": 500, "a2": 0, "a3": 0}
+    assert ledger.cut(now=2.0) == []

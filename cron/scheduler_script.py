@@ -205,8 +205,12 @@ def _windows_cron_python_invocation(python_exe: str) -> tuple[str, dict[str, str
         # and site-packages (a bare store Python would die on its first import).
         environment = committed_venv(repo)
         if environment is not None:
+            # Lazy installs off for the script's process tree, as on POSIX: otherwise every
+            # `hermes` call the script makes runs the launcher dependency sync and can finish a
+            # pending source update from inside a cron job.
             return str(managed_python), {"PYTHONPATH": os.pathsep.join(
-                [str(repo), str(dependency_site(environment))])}
+                [str(repo), str(dependency_site(environment))]),
+                "HERMES_DISABLE_LAZY_INSTALLS": "1"}
 
     cfg = _read_windows_pyvenv_cfg(venv_dir)
     home = cfg.get("home", "")

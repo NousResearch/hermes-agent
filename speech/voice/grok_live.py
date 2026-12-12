@@ -29,11 +29,9 @@ from typing import Any, Optional
 
 from hermes_cli.auth_constants import DEFAULT_XAI_API_BASE_URL
 from hermes_cli.urllib_security import open_credentialed_url
-from agent.voice_turn_route import voice_instructions
 from speech.voice import live_auth
 from speech.voice.live_auth import LiveCredential
-from speech.voice.live_policy import (
-    LIVE_PERSONA, MissingLiveCredential, history_brief, openai_function_tools, tool_guidance, voice_section)
+from speech.voice.live_policy import MissingLiveCredential, openai_function_tools, realtime_instructions
 
 logger = logging.getLogger(__name__)
 
@@ -124,15 +122,7 @@ def grok_live_status(voice: dict[str, Any]) -> dict[str, Any]:
 
 
 def grok_instructions(section: dict[str, Any], history: Optional[list[Any]] = None) -> str:
-    parts = [LIVE_PERSONA, tool_guidance(_RESULT_DELIVERY)]
-    # voice.instructions covers every voice conversation; voice.grok_live.instructions this engine only.
-    for extra in (voice_instructions(voice_section()), str(section.get("instructions") or "").strip()):
-        if extra:
-            parts.append(extra)
-    prior = history_brief(history)
-    if prior:
-        parts.append(prior)
-    return "\n\n".join(parts)
+    return realtime_instructions(section, _RESULT_DELIVERY, history)
 
 
 def build_session_update(section: dict[str, Any], history: Optional[list[Any]] = None) -> dict[str, Any]:

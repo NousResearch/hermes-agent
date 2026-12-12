@@ -19,6 +19,7 @@ from hermes_cli.plugins_cmd_toggle import _discover_context_engines
 from plugins.context_engine import configured_engine, is_turned_off
 from hermes_cli.web_server_memory import _normalize_memory_provider_name
 from speech.transcription.settings import STT_MODEL_CATALOG
+from speech.voice.elevenlabs_live import ELEVENLABS_LIVE_MODELS
 from speech.voice.live_engines import VOICE_CHAT_MODES
 from speech.voice.live_auth import AUTH_MODES
 from speech.wake_word.listener import _PROVIDER_PREFERENCE
@@ -190,6 +191,15 @@ _SCHEMA_OVERRIDES: dict[str, dict[str, Any]] = {
     "voice.gemini_live.google_search": {
         "type": "boolean",
         "description": "Allow Gemini Live built-in Google Search grounding",
+    },
+    "voice.elevenlabs_live.model": _select("ElevenLabs Realtime voice model", *ELEVENLABS_LIVE_MODELS),
+    "voice.elevenlabs_live.voice": {
+        "type": "string",
+        "description": "ElevenLabs Realtime voice name",
+    },
+    "voice.elevenlabs_live.instructions": {
+        "type": "string",
+        "description": "Extra persona instructions appended for ElevenLabs Realtime",
     },
     "voice.gemini_live.turn_detection": _select(
         "Gemini Live end-of-speech turn detection sensitivity",

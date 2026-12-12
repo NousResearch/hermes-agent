@@ -17,6 +17,7 @@ import logging
 import re
 from typing import Any
 
+from agent.voice_turn_route import voice_instructions
 from utils.env import is_truthy_value
 
 logger = logging.getLogger(__name__)
@@ -134,6 +135,20 @@ def tool_guidance(result_delivery: str) -> str:
         "the tool. "
         f"{result_delivery}"
     )
+
+
+def realtime_instructions(engine_section: dict[str, Any], result_delivery: str, history: Any = None) -> str:
+    """The session instructions for an OpenAI-Realtime-shaped engine (Grok Voice, ElevenLabs):
+    persona, hand-off guidance, ``voice.instructions`` (every voice conversation), the engine's own
+    ``instructions`` and the prior chat as data."""
+    parts = [LIVE_PERSONA, tool_guidance(result_delivery)]
+    for extra in (voice_instructions(voice_section()), str(engine_section.get("instructions") or "").strip()):
+        if extra:
+            parts.append(extra)
+    prior = history_brief(history)
+    if prior:
+        parts.append(prior)
+    return "\n\n".join(parts)
 
 
 def gemini_function_declarations() -> list[dict[str, Any]]:

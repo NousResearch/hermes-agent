@@ -56,7 +56,10 @@ def _topic_binding_from_row(row) -> TopicBinding:
     return TopicBinding(**{key: value for key, value in dict(row).items() if key in known})
 
 
-class SQLiteRoutingRepository:
+from .group_topics import TelegramGroupTopicRepositoryMixin
+
+
+class SQLiteRoutingRepository(TelegramGroupTopicRepositoryMixin):
     """Routing index, routing peers and Telegram DM topic state of the bound profile's ``state.db``."""
 
     def __init__(self, store: SQLiteStore) -> None:

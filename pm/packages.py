@@ -15,6 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Literal, Optional
 
+from pm.bundled_npm import drop_bundled_npm
 from pm.elf import ElfError, runpath, set_runpath
 from pm.filesystem import long_root, native, remove_tree, retry_held
 from pm.package import (
@@ -1045,6 +1046,11 @@ class Nodejs(_BionicDebArm, BinaryPackage, DebPackage):
         # lockfile is written rather than selecting glibc bytes on musl.
         return node_latest_versions()
 
+    def stage(self, store: Store, staged: Path, version: str, target: str) -> None:
+        """Drop node's bundled npm: npm is its own pinned package."""
+        super().stage(store, staged, version, target)
+        drop_bundled_npm(staged, target, self.prefix_rel)
+
     def repair_staged_verification(self, entry: Path, target: str, reason: str) -> tuple[str, str]:
         """Repair the host library needed by official Linux Node, then re-probe.
 
@@ -1142,14 +1148,12 @@ class Npm(BinaryPackage):
     url = "https://registry.npmjs.org/npm/-/npm-{version}.tgz"
 
     def unpack(self, archive: Path, staged: Path, target: str) -> None:
-        """npm installs itself using the node it extends: a plain unpack
-        resolves the cli from dirname(process.execPath) and finds node's
-        bundled npm instead. --offline pins the bytes to the verified
-        tarball; --ignore-scripts + a sanitized env keep user npm/node
-        config out of the staging."""
-        if target == "linux-arm64-bionic":
-            from pm.store import extract
+        """npm installs itself: the cli from the verified tarball runs under the node it extends.
+        --offline pins the bytes to that tarball; --ignore-scripts + a sanitized env keep user
+        npm/node config out of the staging."""
+        from pm.store import extract
 
+        if target == "linux-arm64-bionic":
             unpacked = staged / ".unpacked"
             extract(archive, unpacked)
             package = unpacked / "package"
@@ -1183,14 +1187,6 @@ class Npm(BinaryPackage):
         node_bin = node.binary(store.entry(node_fact["entry"]), target)
         if node_bin is None or not node_bin.is_file():
             raise InstallError(self.name, "node's entry is missing its binary")
-        win = target.startswith("win32")
-        bundled_cli = (
-            node_bin.parent / "node_modules" / "npm" / "bin" / "npm-cli.js"
-            if win
-            else node_bin.parent.parent / "lib" / "node_modules" / "npm" / "bin" / "npm-cli.js"
-        )
-        if not bundled_cli.is_file():
-            raise InstallError(self.name, "node's entry is missing its bundled npm-cli.js")
 
         staged.mkdir(parents=True, exist_ok=True)
         npm_global_root(staged, target).mkdir(parents=True, exist_ok=True)
@@ -1198,18 +1194,23 @@ class Npm(BinaryPackage):
         # store's download entry, which must hold only the archive: a cache
         # there turns its removal into a tree delete that fails on Windows
         # while Defender still holds the fresh copy (WinError 145). Cleanup
-        # of this throwaway cache must never fail the install.
-        with tempfile.TemporaryDirectory(prefix="hermes-npm-cache-", ignore_cleanup_errors=True) as cache:
+        # of these throwaway dirs must never fail the install.
+        with tempfile.TemporaryDirectory(prefix="hermes-npm-", ignore_cleanup_errors=True) as tmp:
+            scratch = long_root(Path(tmp))
+            extract(archive, scratch / "source")
+            cli = scratch / "source" / "package" / "bin" / "npm-cli.js"
+            if not cli.is_file():
+                raise InstallError(self.name, "the npm tarball has no bin/npm-cli.js")
             proc = subprocess.run(
                 [
-                    native(node_bin), native(bundled_cli), "install", "--global",
+                    native(node_bin), native(cli), "install", "--global",
                     "--prefix", native(staged), "--offline", "--ignore-scripts",
                     "--no-audit", "--no-fund", native(archive),
                 ],
                 capture_output=True,
                 text=True,
                 timeout=900,
-                env=npm_env(Path(cache)),
+                env=npm_env(Path(tmp) / "cache"),
                 check=False,
             )
         if proc.returncode != 0:

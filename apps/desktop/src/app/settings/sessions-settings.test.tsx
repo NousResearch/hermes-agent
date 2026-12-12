@@ -143,6 +143,29 @@ describe('SessionsSettings unarchive', () => {
   })
 })
 
+describe('SessionsSettings archive load', () => {
+  it('reads the archive only when View archive opens it, and keeps the page up meanwhile', async () => {
+    let resolveRows: (rows: SessionInfo[]) => void = () => undefined
+    listEveryArchivedSession.mockReset().mockReturnValue(new Promise(resolve => (resolveRows = resolve)))
+    const copy = settingsPagesCopy('en').archiveChats
+
+    render(<SessionsSettings />)
+    const view = await screen.findByRole('button', { name: copy.view })
+
+    expect(listEveryArchivedSession).not.toHaveBeenCalled()
+
+    fireEvent.click(view)
+
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: copy.hide })).toBeTruthy()
+
+    await act(async () => resolveRows([archivedMatrixSession]))
+
+    expect(await screen.findByText('archived room')).toBeTruthy()
+    expect(listEveryArchivedSession).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('SessionsSettings archive deep link', () => {
   it('opens the archive once for a link to a chat it does not list, then lets Hide close it', async () => {
     render(

@@ -290,23 +290,39 @@ def _file_metadata(resolved: str) -> tuple | None:
         return None
 
 
+_VERSION_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
+# Fields an open handle must share with the path snapshot. ``st_ctime_ns`` is left out:
+# on Windows with Python 3.12+ ``os.stat`` (path) and ``os.fstat`` (handle) can report
+# different change times for the same unchanged file, so comparing them across sources
+# made every existing file look unstable and refused every write_file overwrite (#126622).
+_HANDLE_BIND_FIELDS = ("st_dev", "st_ino", "st_size", "st_mtime_ns")
+
+
 def _file_version(resolved: str) -> tuple | None:
-    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host."""
+    """Byte snapshot tuple ``(dev, ino, size, mtime_ns, ctime_ns, sha256_bytes)`` on the host.
+
+    Metadata comes from path ``os.stat`` before and after hashing, the same source as
+    ``_file_metadata``, so ``snapshot[:-1] == _file_metadata(path)`` holds for an
+    unchanged file on every platform. The open handle is bound to that snapshot on
+    every field except ctime, so a file swapped in between is still caught.
+    """
     if not _on_host(resolved):
         return None
     try:
-        if not stat.S_ISREG(os.stat(resolved).st_mode):
+        before = os.stat(resolved)
+        if not stat.S_ISREG(before.st_mode):
             return None
         fd = os.open(resolved, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
         with os.fdopen(fd, "rb") as stream:
-            before = os.fstat(stream.fileno())
-            if not stat.S_ISREG(before.st_mode):
+            handle = os.fstat(stream.fileno())
+            if not stat.S_ISREG(handle.st_mode):
+                return None
+            if any(getattr(handle, name) != getattr(before, name) for name in _HANDLE_BIND_FIELDS):
                 return None
             digest = hashlib.file_digest(stream, "sha256").digest()
-            after = os.stat(resolved)
-        fields = ("st_dev", "st_ino", "st_size", "st_mtime_ns", "st_ctime_ns")
-        version = tuple(getattr(before, name) for name in fields)
-        if version == tuple(getattr(after, name) for name in fields):
+        after = os.stat(resolved)
+        version = tuple(getattr(before, name) for name in _VERSION_FIELDS)
+        if version == tuple(getattr(after, name) for name in _VERSION_FIELDS):
             return (*version, digest)
         return None
     except OSError:

@@ -216,6 +216,55 @@ _SERVER_SIDE_TOOL_CALL_TYPES = {
 }
 
 
+# ChatGPT web-search citation tokens: U+E200 "cite" U+E202 <ids> U+E201 (and an encoded REF form). Only
+# chatgpt.com renders them; everywhere else they show as boxes around "turn0search1", and replayed they teach
+# the model to write more (#168151). Dropped with the whitespace before them unless they start the line.
+_CITATION_TOKEN = r"(?:\ue200cite\ue202[^\ue201\r\n]*\ue201|\ue002REF[A-Za-z0-9_+/=-]+\ue003)"
+_CITATION_RE = re.compile(rf"(?<=\S)[ \t]*{_CITATION_TOKEN}|{_CITATION_TOKEN}|[\ue200-\ue202]")
+_CITATION_OPENERS = (("\ue200", "\ue201"), ("\ue002", "\ue003"))
+
+
+def strip_citation_markers(text: str) -> str:
+    """``text`` without ChatGPT's private-use citation tokens (unchanged when it has none)."""
+    if not text or not any(ch in text for ch in "\ue200\ue201\ue202\ue002"):
+        return text
+    return _CITATION_RE.sub("", text)
+
+
+class CitationStreamScrubber:
+    """``strip_citation_markers`` over streamed deltas: holds back trailing whitespace and an unterminated
+    token (bounded, single line) until the next delta shows what it was; ``flush()`` at end of stream."""
+
+    _MAX_TOKEN_CHARS = 256
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._pending, self._prev = "", ""
+
+    def _release(self, chunk: str) -> str:
+        cleaned = strip_citation_markers(self._prev + chunk)
+        out = cleaned[len(self._prev):] if cleaned.startswith(self._prev) else strip_citation_markers(chunk)
+        self._prev = out[-1:] or self._prev
+        return out
+
+    def feed(self, text: str) -> str:
+        buf = self._pending + (text or "")
+        cut = len(buf.rstrip(" \t"))
+        for opener, closer in _CITATION_OPENERS:
+            start = buf.rfind(opener)
+            tail = buf[start:] if start != -1 else ""
+            if tail and closer not in tail and "\n" not in tail and len(tail) <= self._MAX_TOKEN_CHARS:
+                cut = min(cut, len(buf[:start].rstrip(" \t")))
+        self._pending = buf[cut:]
+        return self._release(buf[:cut]) if cut else ""
+
+    def flush(self) -> str:
+        tail, self._pending = self._pending, ""
+        return self._release(tail) if tail else ""
+
+
 def _nonblank(value: Any) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
@@ -583,7 +632,7 @@ def _replay_message_items(
         if not (isinstance(raw_item, dict) and raw_item.get("type") == "message" and raw_item.get("role") == "assistant"):
             continue
         content = [
-            {"type": "output_text", "text": _str_or_empty(part.get("text", ""))}
+            {"type": "output_text", "text": strip_citation_markers(_str_or_empty(part.get("text", "")))}
             for part in _as_list(raw_item.get("content"))
             if isinstance(part, dict) and str(part.get("type") or "").strip() in _OUTPUT_TEXT_TYPES
         ]
@@ -742,6 +791,8 @@ def _chat_messages_to_responses_input(
             "".join(p["text"] for p in content_parts if p["type"] == text_type)
             if isinstance(content, list) else _str_or_empty(content)
         )
+        if role == "assistant":  # history stored before the adapter stripped citation tokens
+            content_text = strip_citation_markers(content_text)
         def wire_content(value: Any) -> Any:
             return [{"type": text_type, "text": value}] if typed_text_only and isinstance(value, str) else value
         if role == "user":
@@ -1231,7 +1282,7 @@ def _responses_message_parts(item: Any) -> list[dict[str, str]]:
         ptype = _field(part, "type")
         text = _field(part, "refusal") if ptype == "refusal" else (_field(part, "text") if ptype in _OUTPUT_TEXT_TYPES else None)
         if isinstance(text, str):
-            parts.append({"type": "output_text", "text": text})
+            parts.append({"type": "output_text", "text": strip_citation_markers(text)})
     return parts
 
 
@@ -1404,7 +1455,7 @@ def _normalize_codex_response(
     final_text = "\n".join(scan.content_parts).strip()
     if not final_text and (scan.saw_final_answer_phase or not scan.saw_commentary_phase):
         out_text = getattr(response, "output_text", "")
-        final_text = out_text.strip() if isinstance(out_text, str) else final_text
+        final_text = strip_citation_markers(out_text).strip() if isinstance(out_text, str) else final_text
     # Tool-call leak recovery: gpt-5.x sometimes emits the intended ``function_call`` as plain Harmony text
     # (``to=functions.foo {json}``) or Codex-CLI shell JSON (``{"cmd": ...}``). Treat as incomplete so the
     # continuation re-elicits a real call; clear the garbage.

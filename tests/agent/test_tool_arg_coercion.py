@@ -165,14 +165,23 @@ class TestCoerceToolArgs:
         schema = self._mock_schema({
             "code": {"type": "string"},
             "xml": {"type": "string"},
+            "mismatched": {"type": "string"},
+            "duplicate": {"type": "string"},
         })
         with patch("tools.arg_coercion.registry.get_schema", return_value=schema):
             args = {
                 "code": 'print("</parameter>")',
                 "xml": "<parameter>value</parameter>",
+                "mismatched": "<arg_value>value</arg_value></parameter>",
+                "duplicate": "<parameter>value</parameter></parameter>",
             }
             result = coerce_tool_args("test_tool", args)
-            assert result == args
+            assert result == {
+                "code": 'print("</parameter>")',
+                "xml": "<parameter>value</parameter>",
+                "mismatched": "<arg_value>value</arg_value>",
+                "duplicate": "<parameter>value</parameter>",
+            }
 
     def test_real_read_file_schema(self):
         """Test against the actual read_file schema from the registry."""

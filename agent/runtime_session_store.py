@@ -19,13 +19,20 @@ import threading
 import time
 from hermes_dir_acl import make_user_dir
 
+from agent.deadline import resolve_timeout
+
 logger = logging.getLogger(__name__)
 
 # How long, from its first attempt, a journal entry may keep being resent while the owner stays
 # silent. Same value as ``OWNER_WAIT_S`` in ``hermes_cli.kanban_worker_client`` (the submitter's
 # silence threshold), repeated because that module is a bootstrap entry point the agent
-# package must not import; the two clocks start at different moments.
-RECEIPT_RECOVERY_S = 180.0
+# package must not import; the two clocks start at different moments. Resolved once at import
+# (the window is counted from the first attempt and must not shift once the loop has started):
+# config ``timeouts.kanban.receipt_recovery_s`` wins, then env ``HERMES_RECEIPT_RECOVERY_S``,
+# else 180 seconds.
+RECEIPT_RECOVERY_S = resolve_timeout(
+    "kanban.receipt_recovery_s", default=180.0, env_var="HERMES_RECEIPT_RECOVERY_S"
+)
 _RECOVERY_REDIAL_PAUSE_S = 1.0
 
 _worker_process = False

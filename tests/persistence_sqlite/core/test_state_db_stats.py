@@ -251,3 +251,81 @@ def test_render_handles_all_none_stats():
     empty["fts_tables"] = None
     lines = _render_state_db_stats(empty, holders=None)
     assert isinstance(lines, list)  # must not raise
+
+
+# ── oversized-DB advice vs the effective prune setting (#83933) ──────────
+
+
+def _large_db_row(lines):
+    rows = [line for line in lines if "is large" in line[1]]
+    assert len(rows) == 1, rows
+    return rows[0]
+
+
+def test_render_large_db_with_auto_prune_on_and_nothing_eligible_is_not_actionable():
+    # Regression for #83933: with sessions.auto_prune already on, doctor re-suggested enabling it.
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+    from hermes_cli.prune_advisor import Policy
+
+    kind, text, detail = _large_db_row(_render_state_db_stats(
+        _base_stats(logical_size_bytes=STATE_DB_SIZE_WARN_BYTES + 1), holders=None,
+        prune_policy=Policy(enabled=True, retention_days=90, prunable_sessions=0)))
+    assert kind == "info"                      # nothing for the operator to do
+    assert "consider enabling" not in detail   # the stale remediation
+    assert "retention 90 d" in detail and "cutoff" in detail
+    assert text.startswith("state.db is large")
+
+
+def test_render_large_db_with_auto_prune_on_and_rows_past_the_window_reports_them():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+    from hermes_cli.prune_advisor import Policy
+
+    kind, _text, detail = _large_db_row(_render_state_db_stats(
+        _base_stats(logical_size_bytes=STATE_DB_SIZE_WARN_BYTES + 1), holders=None,
+        prune_policy=Policy(enabled=True, retention_days=30, prunable_sessions=12)))
+    assert kind == "info"
+    assert "12" in detail and "retention 30 d" in detail
+    assert "consider enabling" not in detail
+
+
+def test_render_large_db_with_auto_prune_off_still_suggests_enabling():
+    from hermes_cli.doctor_state import STATE_DB_SIZE_WARN_BYTES, _render_state_db_stats
+    from hermes_cli.prune_advisor import Policy
+
+    kind, _text, detail = _large_db_row(_render_state_db_stats(
+        _base_stats(logical_size_bytes=STATE_DB_SIZE_WARN_BYTES + 1), holders=None,
+        prune_policy=Policy(enabled=False, retention_days=90)))
+    assert kind == "warn"
+    assert "consider enabling sessions.auto_prune" in detail
+
+
+def _home_with_store(tmp_path, sessions_yaml: str):
+    """A temp HERMES_HOME holding one closed state.db and the given ``sessions:`` config block."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "config.yaml").write_text(sessions_yaml, encoding="utf-8")
+    store = StoreHolder(home / "state.db")
+    create_session(store, "sess-old", "cli")
+    store.close()
+    return home
+
+
+def test_state_db_issue_list_omits_enable_advice_when_pruning_already_runs(tmp_path, monkeypatch):
+    from hermes_cli import doctor_state
+
+    home = _home_with_store(tmp_path, "sessions:\n  auto_prune: true\n  retention_days: 90\n")
+    monkeypatch.setattr(doctor_state, "STATE_DB_SIZE_WARN_BYTES", 1024)  # any real store is "large"
+    issues: list[str] = []
+    doctor_state._state_db_stats(issues, home / "state.db")
+    assert not any("auto_prune" in issue for issue in issues)
+
+
+def test_state_db_issue_list_keeps_enable_advice_when_pruning_is_off(tmp_path, monkeypatch):
+    from hermes_cli import doctor_state
+
+    home = _home_with_store(tmp_path, "sessions:\n  auto_prune: false\n")
+    monkeypatch.setattr(doctor_state, "STATE_DB_SIZE_WARN_BYTES", 1024)
+    issues: list[str] = []
+    doctor_state._state_db_stats(issues, home / "state.db")
+    assert any("enable sessions.auto_prune" in issue for issue in issues)
+

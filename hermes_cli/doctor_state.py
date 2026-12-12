@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import os
 import subprocess
+import time
+from dataclasses import dataclass, replace
 from pathlib import Path
 from hermes_cli.doctor_report import (
     Finding, _fail_and_issue, _section, check_bool, check_info, check_ok, check_warn, doctor_check, ensure_dir,
@@ -12,7 +14,7 @@ from hermes_cli.doctor_report import (
 )
 from hermes_cli.sizefmt import format_bytes as _human_bytes
 from hermes_platform.resolver.git import resolve_usable_git
-from persistence_assembly import open_store_admin
+from persistence_assembly import open_persistence_reader, open_store_admin
 
 
 def _doctor_memory_config(hermes_home: Path | None = None) -> dict:
@@ -34,6 +36,84 @@ def _doctor_memory_config(hermes_home: Path | None = None) -> dict:
 STATE_DB_SIZE_WARN_BYTES = 1 * 1024 * 1024 * 1024   # 1 GiB logical size
 
 
+@dataclass(frozen=True)
+class _LargeDbAdvice:
+    """What the oversized-state.db line says, and the ONE remedy (if any) that is still open.
+
+    ``issue`` is doctor's summary line: None means nothing is actionable, so the size line must not
+    set the exit code (a standing warning about work already done trains the operator to ignore it).
+    """
+
+    detail: str
+    level: str = "warn"
+    issue: str | None = None
+
+
+def _prune_policy(state_db_path: Path, stats: dict):
+    """The effective ``sessions.auto_prune`` answer for this store's home, plus — only when the store
+    is over the size threshold, the one case the advice has to describe — what the next prune takes.
+
+    None when the home's config cannot be read: the advice then keeps suggesting the setting, since
+    doctor must not claim a decision it could not see."""
+    from hermes_cli.prune_advisor import policy
+
+    decision = policy(state_db_path.parent)
+    if decision is None or not decision.enabled:
+        return decision
+    if (stats.get("logical_size_bytes") or 0) <= STATE_DB_SIZE_WARN_BYTES:
+        return decision
+    try:
+        with open_persistence_reader(state_db_path) as store:
+            prunable = store.maintenance.prune_reclaim_estimate(
+                decision.retention_days, whole_lineages=True, measure_total_bytes=False).prunable
+    except Exception:  # health: allow BLE001 -- a busy or damaged store must not fail doctor
+        return decision
+    return replace(decision, prunable_sessions=int(prunable))
+
+
+def _large_db_advice(stats: dict, prune) -> _LargeDbAdvice:
+    """The oversized-DB detail, branched on the effective prune setting instead of assuming it is off.
+
+    Pure formatting plus one cutoff date: the caller measured ``prune.prunable_sessions`` already."""
+    optimize = bool(stats.get("fts_rebuild_pending") or stats.get("fts_teardown_pending")
+                    or stats.get("fts_storage_upgrade_needed"))
+    optimize_hint = ("; run 'hermes sessions optimize-storage' offline (with the host gateway stopped) "
+                     "to compact FTS storage")
+    if prune is None or not prune.enabled:
+        # Off (or unreadable): enabling it is a real remedy, so the line stays actionable.
+        detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
+        issue = "state.db is large — enable sessions.auto_prune in config.yaml"
+        if optimize:
+            detail += optimize_hint
+            issue += " and run 'hermes sessions optimize-storage' offline (gateway stopped)"
+        return _LargeDbAdvice(detail, "warn", issue)
+    retention = prune.retention_days
+    if optimize:
+        return _LargeDbAdvice(
+            f"sessions.auto_prune is on (retention {retention} d); the reclaim left is the offline compaction"
+            + optimize_hint, "warn",
+            "state.db is large — run 'hermes sessions optimize-storage' offline (gateway stopped) to compact FTS storage")
+    if prune.prunable_sessions:
+        return _LargeDbAdvice(
+            f"sessions.auto_prune is on (retention {retention} d); {prune.prunable_sessions:,} ended "
+            "session(s) are past the cutoff and the next prune run deletes them", "info")
+    if prune.prunable_sessions == 0:
+        # Rows younger than retention_days are exactly what the setting keeps: a store this size is
+        # retained history, and nothing runs until the oldest session ages past the cutoff.
+        return _LargeDbAdvice(
+            f"sessions.auto_prune is on (retention {retention} d) and no ended session is older than "
+            f"its cutoff yet ({_retention_cutoff(retention)}); the size is retained history, not "
+            "runaway growth — lower sessions.retention_days to keep less", "info")
+    return _LargeDbAdvice(
+        f"sessions.auto_prune is on (retention {retention} d); lower sessions.retention_days to keep less",
+        "info")
+
+
+def _retention_cutoff(retention_days: int) -> str:
+    """``YYYY-MM-DD`` of the instant a session must be older than to fall inside the retention window."""
+    return time.strftime("%Y-%m-%d", time.localtime(time.time() - retention_days * 86400))
+
+
 def _bits(*pairs) -> list:
     """``[fmt() for value, fmt in pairs if value is not None]`` — present-only stat fragments."""
     return [fmt() for value, fmt in pairs if value is not None]
@@ -52,11 +132,13 @@ def host_gateway_note() -> str:
     return f" ({topology.describe()})" if topology is not None else ""
 
 
-def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> list:
+def _render_state_db_stats(stats: dict, holders=None, host_note: str = "", prune_policy=None) -> list:
     """Turn a collect_state_db_stats() dict into ``(kind, text, detail)`` rows, kind 'info' / 'warn'.
 
     Pure formatting — no I/O — so it is unit-testable without the doctor CLI. Tolerates None in every field.
     ``host_note`` names the shared host gateway among the holders (see :func:`host_gateway_note`).
+    ``prune_policy`` is the home's effective ``sessions.auto_prune`` (see :func:`_prune_policy`); None
+    means it could not be read, and the oversized-DB advice then keeps suggesting the setting.
     """
     lines: list = []
     stats = stats or {}
@@ -94,15 +176,11 @@ def _render_state_db_stats(stats: dict, holders=None, host_note: str = "") -> li
                           f"by PID(s) {pids}",
                           "(stop the listed processes; the host gateway's own retry then rebuilds, or run "
                           "'hermes sessions optimize-storage' with every holder stopped)"))
-    # Oversized DB: suggest auto_prune, plus the offline optimize-storage pass when the FTS rebuild is
-    # pending, an earlier run stopped before tearing down the old index, or the stored FTS layout is an
-    # older release's (not just a lagging marker).
+    # Oversized DB: the remedy depends on whether pruning already runs — the unconditional "enable
+    # auto_prune" text nagged installs that had already enabled it (issue #83933).
     if logical is not None and logical > STATE_DB_SIZE_WARN_BYTES:
-        detail = "consider enabling sessions.auto_prune in config.yaml to bound growth"
-        structural_fts_upgrade = bool(stats.get("fts_storage_upgrade_needed"))
-        if stats.get("fts_rebuild_pending") or stats.get("fts_teardown_pending") or structural_fts_upgrade:
-            detail += "; run 'hermes sessions optimize-storage' offline (with the host gateway stopped) to compact FTS storage"
-        lines.append(("warn", f"state.db is large ({_human_bytes(logical)})", f"({detail})"))
+        advice = _large_db_advice(stats, prune_policy)
+        lines.append((advice.level, f"state.db is large ({_human_bytes(logical)})", f"({advice.detail})"))
     # WAL runaway is deliberately NOT warned here: _state_db_wal already warns above 50 MB and offers --fix.
     return lines
 
@@ -394,15 +472,21 @@ def _state_db_stats(issues: list, state_db_path: Path) -> None:
     the gateway; any failure degrades to one info line rather than failing doctor."""
     with warn_on_error("state.db stats unavailable ({e})", "", report=lambda t, _d: check_info(t)):
         admin = open_store_admin(state_db_path)
-        rows = _render_state_db_stats(admin.stats(), holders=admin.holder_count(), host_note=host_gateway_note())
+        stats = admin.stats()
+        prune_policy = _prune_policy(state_db_path, stats)
+        rows = _render_state_db_stats(stats, holders=admin.holder_count(), host_note=host_gateway_note(),
+                                      prune_policy=prune_policy)
         for _kind, _text, _detail in rows:
             if _kind != "warn":
                 check_info(_text + (f" {_detail}" if _detail else ""))
                 continue
             check_warn(_text, _detail)
-            if "auto_prune" in _detail:
-                issues.append("state.db is large — enable sessions.auto_prune in config.yaml"
-                              + (" and run 'hermes sessions optimize-storage' offline (gateway stopped)" if "optimize-storage" in _detail else ""))
+        # The issue comes from the same advice the rendered line used, never from matching the text:
+        # when pruning already runs there is nothing to enable, so nothing belongs in the summary.
+        if (stats.get("logical_size_bytes") or 0) > STATE_DB_SIZE_WARN_BYTES:
+            issue = _large_db_advice(stats, prune_policy).issue
+            if issue:
+                issues.append(issue)
 
 
 def _state_db_wal(f: Finding, should_fix: bool, state_db_path: Path) -> None:

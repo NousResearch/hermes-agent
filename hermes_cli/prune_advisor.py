@@ -127,6 +127,30 @@ def undecided(home: Optional[Path] = None) -> bool:
     return sessions is not None and "auto_prune" not in sessions
 
 
+@dataclass(frozen=True)
+class Policy:
+    """The home's own ``sessions.auto_prune`` decision: whether the prune runs and the window it keeps.
+
+    Read-only, for surfaces that report the state rather than ask for it (``hermes doctor``): an
+    absent key is OFF, matching ``config_defaults.DEFAULT_CONFIG`` — pruning history is opt-in.
+    ``prunable_sessions`` is filled only by a caller that measured the store; None means unmeasured."""
+
+    enabled: bool
+    retention_days: int
+    prunable_sessions: Optional[int] = None
+
+
+def policy(home: Optional[Path] = None) -> Optional[Policy]:
+    """*home*'s auto-prune decision as maintenance sees it, or None when the config cannot be read.
+
+    Only the home's own files (user config plus a managed overlay) answer it — never the caller's
+    defaults — so a multiplexed gateway reports each served profile's real setting."""
+    sessions = _effective_sessions(home)
+    if sessions is None:
+        return None
+    return Policy(bool(sessions.get("auto_prune", False)), _retention_days(sessions))
+
+
 def _snooze_path(home: Optional[Path]) -> Path:
     return _home(home) / _SNOOZE_FILE
 

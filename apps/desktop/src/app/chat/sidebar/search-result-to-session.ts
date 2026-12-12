@@ -20,7 +20,7 @@ export function searchResultToSession(result: SessionSearchResult): SessionInfo 
 
   return {
     archived: result.archived ?? false,
-    cwd: null,
+    cwd: result.cwd ?? null,
     ended_at: null,
     id: result.session_id,
     _lineage_root_id: result.lineage_root ?? null,

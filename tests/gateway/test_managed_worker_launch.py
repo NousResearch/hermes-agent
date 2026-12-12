@@ -124,7 +124,16 @@ def test_ordinary_owner_launches_tool_worker_and_detach_does_not_cancel(tmp_path
     if worker_action == 'mcp':
         # A configured stdio MCP server the owner discovered must reach the worker's model too (F25).
         (home / 'peer.py').write_text(MCP_PEER)
-        config['mcp_servers'] = {'owned': {'command': sys.executable, 'args': [str(home / 'peer.py')]}}
+        # connect_timeout is a per-server config knob; the production default (60 s) is meant for
+        # patient user homes, not a cold worker interpreter that must import the MCP SDK and spawn
+        # this venv's python on a loaded shared box. A connect that outlives it soft-fails by design
+        # (warning logged, zero tools registered), and the F25 assert below then goes red with no
+        # toolset bug anywhere -- an environment stumble wearing a code failure's clothes (t_bbbc8b32).
+        # 90 s is the honest ceiling: boot discovery runs BEFORE the daemon's 'ready' state (proven
+        # -- a 110 s timeout pushes 'ready' past this fixture's 120 s deadline), and a warm connect
+        # here takes ~2.5 s, so 90 s is already a 36x margin on the machine's worst day.
+        config['mcp_servers'] = {'owned': {'command': sys.executable, 'args': [str(home / 'peer.py')],
+                                           'connect_timeout': 90}}
         config['platform_toolsets']['cli'] = ['terminal', 'owned']
     (home / 'config.yaml').write_text(json.dumps(config))
     env = hermes_child_env(('PATH', 'LANG', 'TZ', 'TIRITH_ENABLED'))
@@ -258,7 +267,23 @@ def test_ordinary_owner_launches_tool_worker_and_detach_does_not_cancel(tmp_path
         assert query('SELECT status FROM worker_executions WHERE session_id=?', (sid,)) == [('terminal',)]
         assert query('SELECT COUNT(*) FROM session_turn_leases') == [(0,)]
         if worker_action == 'mcp':
-            assert all(_model_saw_tool(r, 'mcp__owned__echo') for r in peer.requests), [r.get('tools') for r in peer.requests]
+            # When the tool is missing, the reason is a log line the worker wrote, not a tool def:
+            # a cancelled connect ('Failed to connect to MCP server 'owned'') or a skipped SDK
+            # import lives only in the profile's logs. Paste them into the failure so the next
+            # review can tell an environment stumble from a toolset bug in one read (t_bbbc8b32).
+            def _mcp_evidence():
+                parts = []
+                for log in ('agent.log', 'mcp-stderr.log'):
+                    path = home / 'logs' / log
+                    if path.exists():
+                        lines = [l for l in path.read_text(errors='replace').splitlines()
+                                 if 'owned' in l or 'MCP' in l]
+                        parts.append(f'--- logs/{log} ({len(lines)} MCP line(s)) ---\n'
+                                     + '\n'.join(lines)[-4000:])
+                return '\n'.join(parts) or 'no profile MCP logs'
+            assert all(_model_saw_tool(r, 'mcp__owned__echo') for r in peer.requests), json.dumps({
+                'tools': [r.get('tools') for r in peer.requests],
+                'mcp_evidence': _mcp_evidence()}, indent=1)
         assert len(peer.requests) == (3 if peer.control_mode else 2), json.dumps([
             {'model': r.get('model'), 'roles': [m['role'] for m in r['messages']],
              'user': [str(m.get('content'))[:120] for m in r['messages'] if m['role'] == 'user']} for r in peer.requests])

@@ -1,0 +1,26 @@
+name: new-chat-profile
+title: New Chat Profile
+repo: https://github.com/DedSecer/hermes-new-chat-profile
+sha: a8b83ec6f436075d723305b6e8d0b4be24a598fc
+description: >-
+  Centered profile switcher for new chats and empty sessions in Hermes Desktop.
+  Shows the active profile outside the composer (in chat.empty and composer.underside)
+  and opens a fresh draft in the profile you pick. Desktop-only (desktop/plugin.js
+  inside the plugin SDK surface); no agent tools, hooks, middleware, env vars,
+  network calls, or stored credentials.
+maintainer: DedSecer
+tier: community
+category: desktop
+version: "0.1.0"
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/DedSecer/hermes-new-chat-profile#readme
+image: https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/a8b83ec6f436075d723305b6e8d0b4be24a598fc/docs/preview.png
+screenshots:
+  - https://raw.githubusercontent.com/DedSecer/hermes-new-chat-profile/a8b83ec6f436075d723305b6e8d0b4be24a598fc/docs/preview.png
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

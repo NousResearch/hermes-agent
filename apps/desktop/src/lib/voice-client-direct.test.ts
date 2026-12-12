@@ -519,5 +519,6 @@ describe('transcriptFromOpenAiMultipartBody', () => {
     })
     const body = JSON.stringify({ text: inner, extra_fields: { request_type: 'transcription' } })
     expect(transcriptFromOpenAiMultipartBody(body)).toBe('So I just tried Neufonic, and I\'m genuinely impressed.')
+    expect(transcriptFromOpenAiMultipartBody(JSON.stringify({ text: JSON.stringify({ text: ' ' }) }))).toBe('')
   })
 })

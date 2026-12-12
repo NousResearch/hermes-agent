@@ -245,11 +245,11 @@ function unwrapNestedTranscript(text: string): string {
 
     const inner = parsed && typeof parsed === 'object' ? (parsed as { text?: unknown }).text : undefined
 
-    if (typeof inner !== 'string' || !inner.trim()) {
+    if (typeof inner !== 'string') {
       break
     }
 
-    transcript = inner.trim()
+    transcript = inner.trim() // an empty inner layer is silence, not JSON
   }
 
   return transcript

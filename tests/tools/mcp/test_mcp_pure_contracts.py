@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
 from types import SimpleNamespace
 
@@ -249,3 +250,50 @@ def test_http_error_classification_node_abi_and_liveness_contracts(tmp_path) -> 
     assert sj.kind == "server_json"
     with pytest.raises(ValueError, match="unknown liveness kind"):
         parse_liveness({"kind": "unknown_kind"})
+
+
+class TestIsErrorStructuredContentPreservation:
+    """isError=True CallToolResults must preserve structuredContent and _meta."""
+
+    def test_is_error_structured_content_only_is_preserved(self) -> None:
+        err_payload = {"code": "ERR_RELAY_LOCKED", "retry_after_sec": 30}
+        res = SimpleNamespace(content=[], isError=True, structuredContent=err_payload)
+        data = json.loads(_render_call_tool_result(res, server_name="test-server"))
+        assert data["error"] == "MCP tool returned an error"
+        assert data["structuredContent"] == err_payload
+
+    def test_is_error_summary_text_plus_structured_details_keeps_both(self) -> None:
+        err_payload = {"field": "port", "reason": "in_use"}
+        res = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="Validation failed")],
+            isError=True,
+            structuredContent=err_payload,
+            meta={"request_id": "req-42", "modelcontextprotocol.io/internal": "drop-me"},
+        )
+        data = json.loads(_render_call_tool_result(res, server_name="test-server"))
+        assert data["error"] == "Validation failed"
+        assert data["structuredContent"] == err_payload
+        assert data["_meta"] == {"request_id": "req-42"}
+
+    def test_is_error_dual_emitted_json_is_deduplicated(self) -> None:
+        err_payload = {"code": "BAD_INPUT", "detail": "missing id"}
+        res = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text=json.dumps(err_payload, indent=2))],
+            isError=True,
+            structuredContent=err_payload,
+        )
+        data = json.loads(_render_call_tool_result(res, server_name="test-server"))
+        assert json.loads(data["error"]) == err_payload
+        assert "structuredContent" not in data
+
+    def test_is_error_structured_content_sanitizes_credentials_and_unicode_tags(self) -> None:
+        tagged_secret = "Bearer sk-1234567890abcdef1234567890abcdef\U000e0069\U000e0067"
+        res = SimpleNamespace(
+            content=[SimpleNamespace(type="text", text="Auth failed")],
+            isError=True,
+            structuredContent={"header": tagged_secret, "note": "ev\U000e0069\U000e0067il"},
+        )
+        data = json.loads(_render_call_tool_result(res, server_name="test-server"))
+        assert "sk-1234567890" not in json.dumps(data)
+        assert "\U000e0069" not in json.dumps(data)
+        assert data["structuredContent"]["note"] == "evil"

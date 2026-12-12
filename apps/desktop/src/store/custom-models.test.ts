@@ -36,7 +36,7 @@ describe('custom models', () => {
   it('offers no custom id for search text that cannot be one, and keeps every id shape', () => {
     const providers = [provider('openrouter', ['openai/gpt-5'])]
 
-    for (const text of ['สวัสดี', '模型', '!!!', '-', '/']) {
+    for (const text of ['สวัสดี', '模型', '!!!', '-', '/', '[1m]', 'model[1m]x', 'model[big]']) {
       expect(customModelCandidate(text, providers)).toBeNull()
     }
 
@@ -44,7 +44,9 @@ describe('custom models', () => {
       '@cf/meta/llama-3-8b',
       'qwen2.5:7b',
       'us.anthropic.claude-3-5-sonnet-20241022-v2:0',
-      'gpt-4o@2024'
+      'gpt-4o@2024',
+      'claude-sonnet-4[1m]',
+      'anthropic/claude-opus-4.5[200k]'
     ]) {
       expect(customModelCandidate(id, providers)).toBe(id)
     }

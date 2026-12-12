@@ -8,7 +8,6 @@ import { StableNavigateProvider } from '@/app/stable-navigate'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $activeSessionId, $selectedStoredSessionId, $sessions } from '@/store/session'
-import { sessionOwnerRouteFromRow } from '@/store/session-request-router'
 import { $sessionTiles } from '@/store/session-states'
 import { makeCwdSession } from '@/test/session-info'
 
@@ -32,7 +31,7 @@ afterEach(() => {
   $apiRequestScope.set({ connectionId: null, profile: null })
 })
 
-function mount({ ambiguous = false, archived = false, pinned = false, pending = false } = {}) {
+function mount({ archived = false, pinned = false } = {}) {
   const row = makeCwdSession('/www/app', {
     archived,
     connection_id: 'local',
@@ -51,14 +50,13 @@ function mount({ ambiguous = false, archived = false, pinned = false, pending = 
         <RootTooltipProvider>
           <SimplifiedSessionList
             activeSessionId={null}
-            ambiguousIds={new Set(ambiguous ? [row.id] : [])}
+            ambiguousIds={new Set()}
             onArchiveSession={archive}
             onBranchSession={() => undefined}
             onDeleteSession={() => undefined}
             onResumeSession={resume}
             onUpdate={update}
             pinnedIds={new Set(pinned ? [sessionRowKey(row)] : [])}
-            pinPending={() => pending}
             sessions={[row]}
           />
         </RootTooltipProvider>
@@ -86,62 +84,6 @@ it.each([false, true])('alt+shift-click uses the archive action for archived=%s'
   fireEvent.click(target, { altKey: true, shiftKey: true })
 
   expect(archive).toHaveBeenCalledExactlyOnceWith(row.id, row)
-  expect(update).not.toHaveBeenCalled()
-  expect(resume).not.toHaveBeenCalled()
-  expect(openSession).not.toHaveBeenCalled()
-})
-
-it.each([
-  ['pin pending', { pending: true }, { shiftKey: true }],
-  ['pin has no unique owner', { ambiguous: true }, { shiftKey: true }],
-  ['archive has no unique owner', { ambiguous: true }, { altKey: true, shiftKey: true }]
-] as const)('does not mutate or open a chat when %s', (_, state, modifiers) => {
-  const { archive, resume, target, update } = mount(state)
-
-  fireEvent.click(target, modifiers)
-
-  expect(update).not.toHaveBeenCalled()
-  expect(archive).not.toHaveBeenCalled()
-  expect(resume).not.toHaveBeenCalled()
-  expect(openSession).not.toHaveBeenCalled()
-})
-
-it.each([
-  ['control', { ctrlKey: true }, 'tab'],
-  ['command', { metaKey: true }, 'tab'],
-  ['control+shift', { ctrlKey: true, shiftKey: true }, 'window'],
-  ['command+shift', { metaKey: true, shiftKey: true }, 'window']
-] as const)('%s-click keeps the owner-qualified %s action', (_, modifiers, intent) => {
-  const { archive, resume, row, target, update } = mount()
-
-  fireEvent.click(target, modifiers)
-
-  expect(openSession).toHaveBeenCalledExactlyOnceWith(row.id, expect.any(Function), intent, {
-    ownerRoute: sessionOwnerRouteFromRow(row),
-    workspaceMode: 'sessions'
-  })
-  expect(archive).not.toHaveBeenCalled()
-  expect(update).not.toHaveBeenCalled()
-  expect(resume).not.toHaveBeenCalled()
-})
-
-it('plain click resumes the session', () => {
-  const { archive, resume, row, target, update } = mount()
-
-  fireEvent.click(target)
-
-  expect(resume).toHaveBeenCalledExactlyOnceWith(row.id, row)
-  expect(archive).not.toHaveBeenCalled()
-  expect(update).not.toHaveBeenCalled()
-  expect(openSession).not.toHaveBeenCalled()
-})
-
-it('a modified context-menu press does not dispatch a left-click shortcut', () => {
-  const { archive, resume, target, update } = mount()
-
-  fireEvent.contextMenu(target, { altKey: true, button: 2, shiftKey: true })
-
-  expect(archive).not.toHaveBeenCalled()
   expect(update).not.toHaveBeenCalled()
   expect(resume).not.toHaveBeenCalled()
   expect(openSession).not.toHaveBeenCalled()

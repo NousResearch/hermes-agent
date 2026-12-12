@@ -35,16 +35,69 @@ const ARCHIVED_FETCH_MAX_PAGES = 200
  * and id on the way in. Termination: `page.total` counts only archived rows, so stop
  * after that many distinct archived rows have arrived. Older backends can
  * let a live pin displace an archived row from a page; cursor >= total would
- * leave that final row unread. An empty page also stops the loop, and so does
- * a page with no new archived row: past the end only live pins ride along, and
- * before it a page that repeats what came in means the backend is not
- * advancing (a row archived or reordered mid-load can also leave the distinct
- * count short for good). ARCHIVED_FETCH_MAX_PAGES bounds the rest.
+ * leave that final row unread. An empty page also stops the loop. Live pins
+ * can ride along even past the end, so once the cursor has covered `total`,
+ * a page with no new archived row stops it too: a row archived or reordered
+ * mid-load can leave the distinct count short for good. Before the end a page
+ * may hold only pins an earlier page back-filled, so it keeps paging; but a
+ * page whose unpinned rows all came in already means the backend is not
+ * advancing its window, and that stops it. ARCHIVED_FETCH_MAX_PAGES bounds the
+ * rest.
  */
 interface ArchivedSessionsPageResult {
   excludedConnections: string[]
   excludedProfiles: string[]
   sessions: SessionInfo[]
+}
+
+type ArchivedPage = Awaited<ReturnType<typeof listAllProfileSessions>>
+
+interface PageTally {
+  newArchived: number
+  newUnpinned: number
+  unpinned: number
+}
+
+/** Adds the page's unseen rows to `sessions`, keyed by owner and id. */
+function ingestPage(rows: readonly SessionInfo[], seen: Set<string>, sessions: SessionInfo[]): PageTally {
+  const tally: PageTally = { newArchived: 0, newUnpinned: 0, unpinned: 0 }
+
+  for (const session of rows) {
+    const identity = `${session.connection_id || ''}\0${session.profile || 'default'}\0${session.id}`
+    const fresh = !seen.has(identity)
+
+    tally.unpinned += session.pinned ? 0 : 1
+
+    if (fresh) {
+      seen.add(identity)
+      sessions.push(session)
+      tally.newArchived += session.archived ? 1 : 0
+      tally.newUnpinned += session.pinned ? 0 : 1
+    }
+  }
+
+  return tally
+}
+
+function noteCoverage(page: ArchivedPage, connections: Set<string>, profiles: Set<string>): void {
+  for (const connId of page.uncovered_connections ?? []) {
+    if (connId) {
+      connections.add(connId)
+    }
+  }
+
+  for (const err of page.errors ?? []) {
+    if (err?.profile) {
+      profiles.add(err.profile)
+    }
+  }
+}
+
+function pagingDone(page: ArchivedPage, archivedCount: number, tally: PageTally, offset: number, pageIndex: number) {
+  const stalled =
+    tally.newArchived === 0 && (offset >= page.total || (tally.unpinned > 0 && tally.newUnpinned === 0))
+
+  return page.sessions.length === 0 || archivedCount >= page.total || stalled || pageIndex >= ARCHIVED_FETCH_MAX_PAGES
 }
 
 async function fetchArchivedSessionsWithCoverage(): Promise<ArchivedSessionsPageResult> {
@@ -53,46 +106,17 @@ async function fetchArchivedSessionsWithCoverage(): Promise<ArchivedSessionsPage
   const excludedConnections = new Set<string>()
   const excludedProfiles = new Set<string>()
   let archivedCount = 0
-
   let offset = 0
 
   for (let pageIndex = 1; ; pageIndex += 1) {
     const page = await listAllProfileSessions(ARCHIVED_FETCH_PAGE_SIZE, 0, 'only', 'recent', 'all', {}, offset)
-    const archivedBefore = archivedCount
 
-    for (const connId of page.uncovered_connections ?? []) {
-      if (connId) {
-        excludedConnections.add(connId)
-      }
-    }
-
-    for (const err of page.errors ?? []) {
-      if (err?.profile) {
-        excludedProfiles.add(err.profile)
-      }
-    }
-
-    for (const session of page.sessions) {
-      const identity = `${session.connection_id || ''}\0${session.profile || 'default'}\0${session.id}`
-
-      if (!seen.has(identity)) {
-        seen.add(identity)
-        sessions.push(session)
-
-        if (session.archived) {
-          archivedCount += 1
-        }
-      }
-    }
-
+    noteCoverage(page, excludedConnections, excludedProfiles)
+    const tally = ingestPage(page.sessions, seen, sessions)
+    archivedCount += tally.newArchived
     offset += ARCHIVED_FETCH_PAGE_SIZE
 
-    if (
-      page.sessions.length === 0 ||
-      archivedCount >= page.total ||
-      archivedCount === archivedBefore ||
-      pageIndex >= ARCHIVED_FETCH_MAX_PAGES
-    ) {
+    if (pagingDone(page, archivedCount, tally, offset, pageIndex)) {
       return {
         excludedConnections: [...excludedConnections],
         excludedProfiles: [...excludedProfiles],
@@ -185,8 +209,12 @@ export function refreshArchivedSessionsSoon(): void {
         return
       }
 
+      // A load running now, or one that started since this was scheduled, takes this slot.
       if ($archivedSessionsLoading.get()) {
         lastArchiveLoadAt = Date.now()
+      }
+
+      if (lastArchiveLoadAt + ARCHIVE_REFRESH_GAP_MS > Date.now()) {
         refreshArchivedSessionsSoon()
 
         return

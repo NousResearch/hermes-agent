@@ -743,10 +743,10 @@ def _next_timeout_cooldown(compressor: Any, counter: str = "_consecutive_timeout
     return _TIMEOUT_COOLDOWN_LADDER[min(n, len(_TIMEOUT_COOLDOWN_LADDER)) - 1]
 
 
-_MIN_SUMMARY_TOKENS = 2000
-_SUMMARY_RATIO = 0.20
-# Summaries above ~10K tokens are themselves a context-pressure source.
-_SUMMARY_TOKENS_CEILING = 10_000
+_MIN_SUMMARY_TOKENS = 1500
+_SUMMARY_RATIO = 0.12
+# Summaries above ~4K tokens add 50-100s of generation latency on verbose reasoning models.
+_SUMMARY_TOKENS_CEILING = 4_000
 
 # After this many failures at one cursor, skip the exchange to avoid busy-looping.
 _MICRO_COMPACT_MAX_CONSECUTIVE_FAILURES = 3
@@ -946,7 +946,7 @@ def _build_recovery_footer(session_id: str, region_len: int) -> str:
 # from the LLM-free anchor index below.
 _LEAN_SESSION_LOG_HEADING = "## Detailed Session Log (oldest first)"
 # Extra output-token guidance for the session-log section (single response).
-_LEAN_SESSION_LOG_BUDGET_TOKENS = 4_000
+_LEAN_SESSION_LOG_BUDGET_TOKENS = 2_000
 # Lean-mode prompt section appended to the summary template (byte-pinned prompt text).
 _LEAN_SESSION_LOG_SECTION = f"""
 
@@ -3467,10 +3467,10 @@ Summary generation was unavailable, so this is a best-effort deterministic fallb
         }
         # Pinned route (stall fallback) replaces task routing so the retry leaves the stalled backend.
         self._apply_summary_route(call_kwargs, _pinned_summary_call_kwargs())
+        from agent.auxiliary_task_config import _get_auxiliary_task_config
+        if not (_get_auxiliary_task_config("compression").get("reasoning_effort") or "").strip():
+            call_kwargs["reasoning_config"] = {"enabled": True, "effort": "low"}
         # Compression is atomic: protect the in-flight summary call from a mid-turn gateway interrupt.
-        # Without this, an incoming user message aborts the summary and compression falls back to a degraded
-        # static marker, losing the real handoff (#23975). Re-entrant: a main-model retry (_generate_summary
-        # recursion) re-enters harmlessly.
         _aux_call_start = time.monotonic()
         _latency_info: dict[str, int] = {"prompt_build_ms": max(0, int((_aux_call_start - prompt_started_at) * 1000))}
         call_kwargs["latency_info"] = _latency_info
@@ -3759,7 +3759,7 @@ repeat each one verbatim here — copy the exact text, do NOT paraphrase, summar
 or describe them. These markers tell the agent which skills must be reloaded before
 use. If none appear, omit this section entirely.]
 
-Target ~{summary_budget + (_LEAN_SESSION_LOG_BUDGET_TOKENS if _session_log_section else 0)} tokens. Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
+Keep the summary concise (target at most ~{summary_budget + (_LEAN_SESSION_LOG_BUDGET_TOKENS if _session_log_section else 0)} tokens; do not copy file contents, diffs, or logs verbatim). Be CONCRETE — include file paths, command outputs, error messages, line numbers, and specific values. Avoid vague descriptions like "made some changes" — say exactly what changed.
 {_temporal_anchoring_rule}
 Write only the summary body. Do not include any preamble or prefix."""
 

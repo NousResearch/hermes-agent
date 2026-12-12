@@ -148,6 +148,16 @@ def strict_refresh_availability(entry: PooledCredential, strict: bool, now: floa
     return rotate or bool(entry.access_token and (entry.expires_at_ms or 0) > now * 1000), rotate
 
 
+def strict_lease_candidate(
+    pool: CredentialPool, candidate: PooledCredential, rows: dict[str, PooledCredential] | None, now: float, refresh: bool,
+) -> tuple[PooledCredential, bool] | None:
+    entry = strict_lease_row(pool, candidate, rows, adopt=refresh)
+    if entry is None or (entry.auth_type == "api_key" and not entry.runtime_api_key):
+        return None
+    lease, rotate = strict_refresh_availability(entry, rows is not None, now, refresh)
+    return (entry, rotate) if lease else None
+
+
 def refresh_for_lease(pool: CredentialPool, entry: PooledCredential, now: float, strict: bool) -> PooledCredential | None:
     rotated = pool._refresh_entry(entry, force=False)
     if rotated is not None or not strict or entry.auth_type != "oauth":

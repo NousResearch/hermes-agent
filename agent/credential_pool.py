@@ -29,7 +29,7 @@ from hermes_cli.auth_plugin_providers import plugin_refresh_hook
 from hermes_cli.auth_codex import _record_codex_quota_exhausted
 from agent.credential_pool_plugin import (
     apply_plugin_refresh_result, owns_oauth_store, plugin_row_is_expiring, recover_failed_plugin_refresh, refresh_fenced_row,
-    refresh_for_lease, strict_lease_row, strict_lease_rows, strict_refresh_availability, strict_refresh_enabled,
+    refresh_for_lease, strict_lease_candidate, strict_lease_row, strict_lease_rows, strict_refresh_availability, strict_refresh_enabled,
 )
 from agent.credential_persistence import (
     fingerprint_secret_value,
@@ -1942,12 +1942,10 @@ class CredentialPool(CredentialPoolSelectionMixin, CredentialPoolAdminMixin, Cre
         pending_refresh: list[PooledCredential] = []
         sole_credential, strict_rows = self._is_sole_credential(), strict_lease_rows(self)
         for candidate in self._entries:
-            entry = strict_lease_row(self, candidate, strict_rows, adopt=refresh)
-            if entry is None or (entry.auth_type == AUTH_TYPE_API_KEY and not entry.runtime_api_key):
+            pair = strict_lease_candidate(self, candidate, strict_rows, now, refresh)
+            if pair is None:
                 continue
-            lease, rotate = strict_refresh_availability(entry, strict_rows is not None, now, refresh)
-            if not lease:
-                continue
+            entry, rotate = pair
             if (synced := self._resync_stale_entry(entry)) is not entry:
                 entry, cleared_any = synced, True
             if entry.last_status == STATUS_DEAD:

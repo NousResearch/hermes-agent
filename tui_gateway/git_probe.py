@@ -12,9 +12,10 @@ import time
 from collections.abc import Iterable
 from concurrent.futures import ThreadPoolExecutor
 
-from hermes_cli._subprocess_compat import bounded_git_probe
+from hermes_cli._subprocess_compat import bounded_git_probe, bounded_git_run
 
 _GIT_TIMEOUT = 1.5
+_HEADS = "refs/heads/"
 _WARM_WORKERS = 8
 _NEG_TTL = 30.0  # "not a git repo" TTL: a fresh `git init` shows within seconds
 
@@ -35,7 +36,24 @@ def run_git(cwd: str, *args: str) -> str:
 
 
 def branch(cwd: str) -> str:
-    return run_git(cwd, "branch", "--show-current") or run_git(cwd, "rev-parse", "--short", "HEAD")
+    """Current branch (an unborn one included), the short HEAD when detached, else ``""``.
+
+    ``symbolic-ref -q HEAD`` tells the cases apart by exit status: 0 names the branch, 1 is a
+    detached HEAD, anything else (128 outside a work tree, an unsafe owner) is a failure the
+    short-HEAD probe would only repeat. Outside a repository that is one git spawn, not two.
+    The full ref is stripped by hand: ``--short`` turns a branch that shares a tag's name into
+    ``heads/<name>``.
+    """
+    if not cwd or not os.path.isdir(cwd):
+        return ""
+    head = bounded_git_run(["git", "-C", cwd, "symbolic-ref", "-q", "HEAD"], timeout=_GIT_TIMEOUT)
+    if head is not None and head.returncode == 0:
+        ref = (head.stdout or "").strip()
+        if ref.startswith(_HEADS):
+            return ref[len(_HEADS):]
+    elif head is not None and head.returncode != 1:
+        return ""
+    return run_git(cwd, "rev-parse", "--short", "HEAD")
 
 
 class _RootCache:

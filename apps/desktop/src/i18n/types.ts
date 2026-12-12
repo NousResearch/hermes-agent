@@ -510,6 +510,12 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       couldNotStartSession: string
       /** Auto's engine refused to start; the call moved to `next`. */
       autoFallback: (engine: string, vendor: string, next: string) => string
+      /** A live call moved off the subscription onto the API key. */
+      authFallbackQuota: (engine: string, account: string, vendor: string) => string
+      authFallbackRefused: (engine: string, account: string, vendor: string) => string
+      /** A chosen engine's subscription call was refused and nothing took over. */
+      subscriptionRefused: (engine: string, account: string, vendor: string, hasKey: boolean) => string
+      useApiKey: (vendor: string) => string
       microphoneAccessDenied: string
       microphoneConstraintsUnsupported: string
       microphoneFailed: string
@@ -3151,6 +3157,22 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineGeminiLiveNeedsKey: string
     /** Under the missing-key rows: live engines are the vendor's, not a Nous subscription's. */
     voiceEngineNotInNous: string
+    /** Live voice accounts panel (Settings → Voice): subscription sign-in vs API key per engine. */
+    voiceAccessDescription: string
+    voiceAccessUse: (engine: string) => string
+    voiceAccessAuto: string
+    voiceAccessSubscriptionOnly: string
+    voiceAccessApiKeyOnly: (vendor: string) => string
+    voiceAccessSignedIn: (account: string) => string
+    voiceAccessNotSignedIn: (account: string) => string
+    voiceAccessNoSubscription: string
+    voiceAccessKeyAdded: (vendor: string) => string
+    voiceAccessKeyMissing: (vendor: string) => string
+    voiceAccessAddKey: string
+    /** `fallsBack`: an API key will take over when the plan refuses or runs out. */
+    voiceAccessNextSubscription: (account: string, fallsBack: boolean) => string
+    voiceAccessNextApiKey: (vendor: string) => string
+    voiceAccessNextNone: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string

@@ -6,6 +6,8 @@ import {
   fetchVoiceLiveStatus,
   isLiveEngineMode,
   LIVE_ENGINE_MODES,
+  LIVE_ENGINE_SIGN_IN,
+  type LiveAuthMode,
   type LiveEngineMode,
   type LiveEngineStatus,
   type LiveHistoryMessage,
@@ -124,10 +126,21 @@ export function prewarmVoiceLive(owner: null | OwnerScope, history: () => LiveHi
  * profile served only by a remote gateway.
  */
 export async function setVoiceChatMode(mode: VoiceChatMode): Promise<null | VoiceLiveStatus> {
+  return writeVoiceConfig('voice.voice_chat_mode', mode)
+}
+
+/** Persist `voice.<engine>.auth` (subscription / API key) the same way; the next call uses it. */
+export async function setLiveEngineAuth(mode: LiveEngineMode, auth: LiveAuthMode): Promise<null | VoiceLiveStatus> {
+  const key = LIVE_ENGINE_SIGN_IN[mode]?.authKey
+
+  return key ? writeVoiceConfig(key, auth) : $voiceLiveStatus.get()
+}
+
+async function writeVoiceConfig(key: string, value: string): Promise<null | VoiceLiveStatus> {
   // The profile rides in the params too: on a backend shared by several
   // profiles an unscoped write edits its launch profile.
   const profile = activeGatewayProfileKey()
-  await requestGatewayForActiveRoute(profile, 'config.set', { key: 'voice.voice_chat_mode', profile, value: mode })
+  await requestGatewayForActiveRoute(profile, 'config.set', { key, profile, value })
 
   writeEpoch += 1
   // A prewarmed grant carries the old engine's persona/voice.

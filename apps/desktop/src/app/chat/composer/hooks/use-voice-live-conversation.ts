@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useI18n } from '@/i18n'
 import { sanitizeTextForSpeech } from '@/lib/speech-text'
 import {
+  type LiveAuthFallback,
   type LiveEngineMode,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
@@ -62,8 +63,11 @@ interface VoiceLiveConversationOptions {
   onSteer?: (text: string) => Promise<boolean> | boolean
   onFatalError?: () => void
   /** The session for `mode` would not start (not a microphone error). Return true when the caller
-   *  moved the conversation to another engine: the hook then reports nothing itself. */
+   *  moved the conversation to another engine (or reported the failure itself): the hook then
+   *  reports nothing. */
   onStartFailed?: (error: unknown, mode: LiveEngineMode) => boolean
+  /** The call started on the API key because the subscription refused it or ran out. */
+  onAuthFallback?: (fallback: LiveAuthFallback, mode: LiveEngineMode) => void
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
@@ -177,6 +181,7 @@ export function useVoiceLiveConversation({
   busy,
   enabled,
   mode = 'gpt-live',
+  onAuthFallback,
   onFatalError,
   onInterrupt,
   onStartFailed,
@@ -342,6 +347,7 @@ export function useVoiceLiveConversation({
     voicePrompts,
     beforeMicOpen,
     onFatalError,
+    onAuthFallback,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -358,6 +364,7 @@ export function useVoiceLiveConversation({
     voicePrompts,
     beforeMicOpen,
     onFatalError,
+    onAuthFallback,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -492,6 +499,7 @@ export function useVoiceLiveConversation({
     floorRef.current = floor
 
     const handlers: VoiceLiveHandlers = {
+      onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
       // The voice model answers a bare "stop" itself (it just goes quiet) and
       // never delegates it, so the spoken stop phrase is judged on the user
       // transcript once the utterance settles.

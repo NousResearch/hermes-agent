@@ -47,7 +47,7 @@ afterEach(() => {
   vi.mocked(notifyError).mockClear()
 })
 
-const ready = { available: true, model: '', reason: null, voice: '' }
+const ready = { available: true, model: '', reason: null, source: null, voice: '' }
 
 const STATUS: VoiceLiveStatus = {
   ...ready,

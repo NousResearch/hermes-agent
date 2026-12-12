@@ -5,6 +5,7 @@ import {
   chunkForCommentary,
   type LiveHistoryMessage,
   type LiveTranscriptFragment,
+  parseAuthFallback,
   progressInstruction,
   transcriptWindow,
   type VoiceLiveDelegationOptions,
@@ -31,6 +32,7 @@ import { takeLiveGrant } from './voice-live-grant'
  */
 
 interface GrokGrant extends Record<string, unknown> {
+  auth_fallback?: unknown
   greeting?: string
   session_update?: Record<string, unknown>
   token?: string
@@ -168,6 +170,12 @@ export class GrokLiveSession implements VoiceLiveTransport {
 
       this.greeting = typeof minted.greeting === 'string' ? minted.greeting.trim() : ''
       this.sessionId = `grok_${this.startedAt}`
+      const fallback = parseAuthFallback(minted.auth_fallback)
+
+      if (fallback) {
+        this.handlers.onAuthFallback?.(fallback)
+      }
+
       await this.openSocket(minted.url, minted.token, minted.session_update)
     } catch (error) {
       this.teardown()

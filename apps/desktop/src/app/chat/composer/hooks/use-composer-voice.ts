@@ -322,7 +322,10 @@ export function useComposerVoice({
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
     // to finish releasing the capture device (see wakePauseBarrierRef).
-    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
+    beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
+    // Stamp each spoken clip with THIS composer's session so a tile's pill and
+    // message buttons only light up for the chat actually speaking.
+    sessionId
   })
 
   /** Auto promised the best voice that works, not the first one with a credential: when that

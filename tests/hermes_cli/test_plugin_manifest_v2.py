@@ -546,6 +546,30 @@ class TestBundledKeyShadowing:
                     delattr(sys, attr)
 
 
+class TestSameNameCollisionWarning:
+    def test_later_user_manifest_wins_and_the_shadowed_copy_warns(self, caplog):
+        """A same-name copy under ``plugins/`` that sorts after the live one still wins, but no
+        longer silently: #165073 showed a stale ``*.bak-*`` directory serving under the live
+        plugin's name. One WARNING names both paths and sources."""
+        from hermes_cli.plugins_discovery import resolve_manifest_winners
+        live = PluginManifest(name="curated-thoughts", version="0.13.0", source="user",
+                              path="/home/op/.hermes/plugins/curated-thoughts")
+        stale = PluginManifest(name="curated-thoughts", version="0.2.2", source="user",
+                               path="/home/op/.hermes/plugins/curated-thoughts.bak-20261005")
+        with caplog.at_level(logging.WARNING, logger="hermes_cli.plugins"):
+            winners = resolve_manifest_winners([live, stale])
+        # Later-scanned copy still wins, even though it declares the older version: no version rule.
+        assert winners["curated-thoughts"] is stale
+        warnings = [r for r in caplog.records
+                    if r.name == "hermes_cli.plugins" and r.levelno == logging.WARNING]
+        assert len(warnings) == 1
+        message = warnings[0].getMessage()
+        assert "curated-thoughts" in message
+        assert live.path in message and stale.path in message
+        assert message.count("user") == 2
+        assert "ignored" in message
+
+
 class TestManifestParsingRobustness:
     def test_list_manifest_is_rejected_with_a_clear_reason_and_hooks_alias(self, hermes_home, caplog):
         """A list-typed plugin.yaml (#14066) names the actual problem instead of an AttributeError; the

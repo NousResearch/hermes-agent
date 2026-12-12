@@ -1,7 +1,9 @@
 """Tests for speech.voice.mode -- all mocked, no real microphone or API calls."""
 
 import os
+import shutil
 import struct
+import subprocess
 import time
 import wave
 from pathlib import Path
@@ -623,6 +625,73 @@ class TestPlayAudioFile:
         for suffix in (".wav", ".wave", ".au", ".voc"):
             assert any(command[0] == "aplay" for command in _system_player_candidates(f"speech{suffix}"))
 
+    @pytest.mark.platforms("linux")
+    def test_mp3_reply_plays_on_the_configured_output_device(self, monkeypatch, tmp_path):
+        """System players cannot target voice.output_device, so an MP3 reply is decoded and
+        played through sounddevice on that device instead of the system default."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("ffmpeg not installed")
+        mp3 = tmp_path / "reply.mp3"
+        subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3",
+                        str(mp3)], check=True, stdin=subprocess.DEVNULL)
+        import speech.voice.mode as vm
+
+        played = []
+
+        def _sd_play(path):
+            with wave.open(path, "rb") as wf:
+                played.append((wf.getsampwidth(), wf.getnchannels(), vm._output_device()))
+            return True
+
+        home = tmp_path / "hermes-home"  # the saved setting, read by the real loader
+        home.mkdir()
+        (home / "config.yaml").write_text("voice:\n  output_device: USB Speaker\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        monkeypatch.setattr(vm, "_play_wav_via_sounddevice", _sd_play)
+        monkeypatch.setattr(vm, "_run_system_player",
+                            lambda cmd: pytest.fail(f"system player {cmd[0]} ignores the chosen device"))
+
+        assert vm.play_audio_file(str(mp3)) is True
+        assert played == [(2, 1, "USB Speaker")]
+        assert not (tmp_path / "reply.mp3.device.wav").exists()
+
+    @pytest.mark.platforms("linux")
+    def test_stop_during_the_output_device_decode_cuts_the_reply(self, monkeypatch, tmp_path):
+        """stop_playback() while the reply is still being decoded for voice.output_device ends
+        it: the clip must not go on to sounddevice or the system players afterwards."""
+        import threading
+        import types
+        import speech.voice.mode as vm
+
+        mp3 = tmp_path / "reply.mp3"
+        mp3.write_bytes(b"ID3")
+        slow_ffmpeg = tmp_path / "ffmpeg"
+        started = tmp_path / "decoding"
+        slow_ffmpeg.write_text(f"#!/bin/sh\ntouch '{started}'\nexec sleep 3\n")
+        slow_ffmpeg.chmod(0o755)
+        monkeypatch.setattr(vm, "locate_command", lambda name: types.SimpleNamespace(command=[str(slow_ffmpeg)]))
+        monkeypatch.setattr(vm, "_sounddevice_output_allowed", lambda: True)
+        monkeypatch.setattr(vm, "_voice_config", lambda: {"output_device": "USB Speaker"})
+        played = []
+        monkeypatch.setattr(vm, "_play_wav_via_sounddevice", lambda path: played.append(path) or True)
+        monkeypatch.setattr(vm, "_run_system_player", lambda cmd: played.append(cmd[0]) or True)
+        monkeypatch.setattr(vm.shutil, "which", lambda name: f"/usr/bin/{name}")
+        result = []
+        worker = threading.Thread(target=lambda: result.append(vm.play_audio_file(str(mp3))), daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.exists(), "the decode never started"
+            vm.stop_playback()
+            worker.join(10)
+        finally:
+            vm.stop_playback()
+
+        assert not worker.is_alive() and result == [True]
+        assert played == []
 
 # ============================================================================
 # macOS output policy (no sounddevice for OUTPUT -> avoids TCC prompt)
@@ -1237,7 +1306,11 @@ class TestListenForSpeechCapture:
         written = {}
         monkeypatch.setattr(
             "speech.voice.mode.AudioRecorder._write_wav",
-            staticmethod(lambda audio: written.update(audio=audio) or "/tmp/barge.wav"),
+            staticmethod(
+                lambda audio, sample_rate=None: written.update(
+                    audio=audio, sample_rate=sample_rate
+                ) or "/tmp/barge.wav"
+            ),
         )
         from speech.voice.mode import listen_for_speech
         stops = iter([False] * 200 + [True] * 10_000)
@@ -1287,7 +1360,11 @@ class TestFullDuplexListen:
         written = {}
         monkeypatch.setattr(
             "speech.voice.mode.AudioRecorder._write_wav",
-            staticmethod(lambda audio: written.update(audio=audio) or "/tmp/fd.wav"),
+            staticmethod(
+                lambda audio, sample_rate=None: written.update(
+                    audio=audio, sample_rate=sample_rate
+                ) or "/tmp/fd.wav"
+            ),
         )
         from speech.voice.mode import full_duplex_listen
 
@@ -1441,6 +1518,39 @@ class TestDefaultInputSamplerate:
         assert wav_path is not None
         with wave.open(wav_path, "rb") as wf:
             assert wf.getframerate() == 48000
+
+    @pytest.mark.parametrize("path", ["recorder", "barge_in", "full_duplex"])
+    def test_every_capture_path_opens_configured_device_at_its_native_rate(self, mock_sd, monkeypatch,
+                                                                           temp_voice_dir, path):
+        """voice.input_device reaches each mic stream, opened (and its WAV written) at THAT
+        device's native rate, never the fixed 16 kHz constant (some devices reject it)."""
+        np = pytest.importorskip("numpy")
+        home = temp_voice_dir.parent / "hermes-home"  # the saved setting, read by the real loader
+        home.mkdir(exist_ok=True)
+        (home / "config.yaml").write_text("voice:\n  input_device: USB Mic\n")
+        monkeypatch.setenv("HERMES_HOME", str(home))
+        mock_sd.query_devices.side_effect = lambda dev=None, kind=None: {
+            "default_samplerate": 48000.0 if dev == "USB Mic" else 16000.0}
+        written = {}
+        monkeypatch.setattr("speech.voice.mode.AudioRecorder._write_wav", staticmethod(
+            lambda audio, sample_rate=None: written.update(sample_rate=sample_rate) or "barge.wav"))
+        import speech.voice.mode as vm
+
+        if path == "recorder":
+            mock_sd.InputStream.return_value = MagicMock()
+            vm.AudioRecorder().start()
+            written["sample_rate"] = 48000  # recorder WAV rate is covered by test_wav_written_at_capture_rate
+        else:
+            levels = [100] * 15 + [5000] * 30 + [0] * 500
+            mock_sd.InputStream.return_value = _FakeInputStream(np, levels)
+            stops = iter([False] * len(levels) + [True] * 10_000)
+            if path == "barge_in":
+                assert vm.listen_for_speech(lambda: next(stops), capture=True) == "barge.wav"
+            else:
+                assert vm.full_duplex_listen(lambda: next(stops), is_playing=lambda: False) == "barge.wav"
+
+        kwargs = mock_sd.InputStream.call_args.kwargs
+        assert (kwargs["device"], kwargs["samplerate"], written["sample_rate"]) == ("USB Mic", 48000, 48000)
 
 
 class TestWSL2PowerShellFallback:

@@ -2,8 +2,8 @@
 
 ``hermes profile create`` writes ``~/.local/bin/<alias>`` as the exact two-line script
 ``#!/bin/sh`` / ``exec <hermes> -p <profile> "$@"`` with ``<hermes>`` frozen to whatever
-``hermes`` resolved to at the time. On a source install that is a launcher inside the
-checkout, so after the switch the alias keeps running the retained source code.
+``hermes`` resolved to at the time. That can be a checkout launcher or the stable shim
+itself. If the switch removed that shim, restore the link without rewriting its aliases.
 
 Only a wrapper that has a valid alias filename, is byte-for-byte what Hermes generates, is a
 regular file (never a symlink), names an existing profile, and execs the inspected checkout's
@@ -64,8 +64,10 @@ def _inside(path: Path, root: Path) -> bool:
     return any(key == root_key or key.startswith(root_key.rstrip(os.sep) + os.sep) for key, root_key in pairs)
 
 
-def _owned_wrapper(path: Path, source_root: Path, profiles: set[str]) -> tuple[str, str] | None:
-    """``(text, profile)`` for a wrapper this migration may repoint, else ``None``."""
+def _owned_wrapper(
+    path: Path, source_root: Path, profiles: set[str], target: Path, target_removed: bool
+) -> tuple[str, str] | None:
+    """``(text, profile)`` for an alias whose launcher this switch needs to repair."""
     try:
         st = os.lstat(path)
         if not stat.S_ISREG(st.st_mode) or st.st_size > _READ_LIMIT:
@@ -80,6 +82,9 @@ def _owned_wrapper(path: Path, source_root: Path, profiles: set[str]) -> tuple[s
     exe_path = Path(exe)
     if profile not in profiles or not exe_path.is_absolute() or exe_path.name != "hermes":
         return None
+    # Check the shim before resolving symlinks: an unremoved shim can still point into source.
+    if exe_path == target:
+        return (text, profile) if target_removed else None
     if not _is_source_launcher(exe_path, source_root):
         return None
     return text, profile
@@ -194,6 +199,7 @@ def repoint_source_profile_wrappers(
     warnings: list[str],
     wrapper_dir: Path | None = None,
     stable_command: Path | None = None,
+    removed_shims: list[str] | None = None,
 ) -> list[str]:
     """Rewrite owned profile wrappers to exec the stable CLI; return the paths rewritten.
 
@@ -210,9 +216,11 @@ def repoint_source_profile_wrappers(
         entries = sorted(bin_dir.iterdir(), key=lambda p: p.name)
     except OSError:
         return []
+    target_removed = str(target) in (removed_shims or ())
     candidates = [
         (entry, owned) for entry in entries
-        if PROFILE_ID_RE.match(entry.name) and (owned := _owned_wrapper(entry, source_root, profiles))
+        if PROFILE_ID_RE.match(entry.name)
+        and (owned := _owned_wrapper(entry, source_root, profiles, target, target_removed))
     ]
     if not candidates:
         return []
@@ -220,7 +228,7 @@ def repoint_source_profile_wrappers(
         warnings.append(
             "Kept profile wrapper(s) "
             + ", ".join(str(e) for e, _ in candidates)
-            + " on the source checkout: no bundled hermes command is available to point them at."
+            + " unchanged: no bundled hermes command is available to point them at."
         )
         return []
     problem = _usable_stable_command(target, bundled_cli, source_root)
@@ -228,12 +236,15 @@ def repoint_source_profile_wrappers(
         warnings.append(
             "Kept profile wrapper(s) "
             + ", ".join(str(e) for e, _ in candidates)
-            + f" on the source checkout: {problem}."
+            + f" unchanged: {problem}."
         )
         return []
     rewritten: list[str] = []
     for entry, (text, profile) in candidates:
-        error = _replace_atomically(entry, text, _render(str(target), profile))
+        replacement = _render(str(target), profile)
+        if text == replacement:
+            continue
+        error = _replace_atomically(entry, text, replacement)
         if error:
             warnings.append(error)
         else:

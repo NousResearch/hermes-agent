@@ -751,6 +751,7 @@ def _migrate_from_source_locked(
         repointed_wrappers = repoint_source_profile_wrappers(
             source_root=target_root,
             hermes_home=home,
+            removed_shims=removed_shims,
             bundled_cli=bundled_cli_fn() if bundled_cli_fn is not None else bundled_hermes_command(),
             warnings=warnings,
         )

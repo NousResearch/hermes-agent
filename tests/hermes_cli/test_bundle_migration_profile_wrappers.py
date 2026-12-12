@@ -172,14 +172,17 @@ def test_stable_cli_still_resolving_into_source_keeps_wrappers(tmp_path: Path, m
     _, hermes_home, source_root, source_exe, bin_dir = _setup(tmp_path, monkeypatch)
     text = _generated(source_exe, "qa100-work")
     wrapper = _wrapper(bin_dir, "qa100-work", text)
-    (bin_dir / "hermes").symlink_to(source_exe)
+    stable = bin_dir / "hermes"
+    stable.symlink_to(source_exe)
+    via_shim = _wrapper(bin_dir, "via-shim", _generated(stable, "qa100-work"))
     warnings: list[str] = []
 
     assert repoint_source_profile_wrappers(
         source_root=source_root, hermes_home=hermes_home, bundled_cli=_bundled_cli(tmp_path), warnings=warnings
     ) == []
     assert wrapper.read_text(encoding="utf-8") == text
-    assert warnings
+    assert any(str(wrapper) in warning for warning in warnings)
+    assert all(str(via_shim) not in warning for warning in warnings)
 
 
 def test_refused_migration_leaves_wrappers_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -218,6 +221,7 @@ def test_custom_or_foreign_stable_command_keeps_wrappers(tmp_path: Path, monkeyp
     bundled = _bundled_cli(tmp_path)
     text = _generated(source_exe, "qa100-work")
     stable = bin_dir / "hermes"
+    via_shim = _wrapper(bin_dir, "via-shim", _generated(stable, "qa100-work"))
     other = tmp_path / "other" / ".hermes" / "bin" / "hermes"
     other.parent.mkdir(parents=True)
     other.write_text("#!/bin/sh\necho other\n", encoding="utf-8")
@@ -232,11 +236,14 @@ def test_custom_or_foreign_stable_command_keeps_wrappers(tmp_path: Path, monkeyp
         warnings: list[str] = []
 
         assert repoint_source_profile_wrappers(
-            source_root=source_root, hermes_home=hermes_home, bundled_cli=bundled, warnings=warnings
+            source_root=source_root, hermes_home=hermes_home, bundled_cli=bundled, warnings=warnings,
+            removed_shims=[str(bin_dir / "hermes-agent")],
         ) == []
         assert wrapper.read_text(encoding="utf-8") == text
         assert (os.readlink(stable) if stable.is_symlink() else stable.read_text(encoding="utf-8")) == before
         assert any("does not launch the bundled hermes" in w for w in warnings)
+        assert all(str(via_shim) not in warning for warning in warnings)
+        assert via_shim.read_text(encoding="utf-8") == _generated(stable, "qa100-work")
         stable.unlink()
 
 
@@ -284,16 +291,27 @@ def test_venv_launchers_of_the_source_root_are_owned(tmp_path: Path, monkeypatch
     )) == sorted([str(a), str(b)])
 
 
-def test_cli_only_migration_leaves_working_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("via_shim", [False, True])
+def test_cli_only_migration_leaves_working_aliases(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, via_shim: bool
+) -> None:
     # Source shim ~/.local/bin/hermes -> checkout launcher is removed by the switch; the aliases
     # must still run (via a fresh bundled link) without Desktop provisioning anything.
     import subprocess
+
+    from hermes_cli.profiles import create_wrapper_script
 
     _, hermes_home, _source_root, source_exe, bin_dir = _setup(tmp_path, monkeypatch)
     stable = bin_dir / "hermes"
     stable.symlink_to(source_exe)
     bundled = _bundled_cli(tmp_path)
-    wrapper = _wrapper(bin_dir, "qa100-work", _generated(source_exe, "qa100-work"))
+    with monkeypatch.context() as env:
+        env.setenv("PATH", str(bin_dir if via_shim else source_exe.parent))
+        wrapper = create_wrapper_script("qa100-work")
+    assert wrapper is not None
+    assert wrapper.read_text(encoding="utf-8") == _generated(stable if via_shim else source_exe, "qa100-work")
+    before = wrapper.stat()
+    assert subprocess.run([str(wrapper)], timeout=10, check=False).returncode == 0
     monkeypatch.setattr(
         "hermes_cli.bundle_migration.launchers._candidate_shim_paths", lambda *a, **k: [stable]
     )
@@ -306,9 +324,13 @@ def test_cli_only_migration_leaves_working_aliases(tmp_path: Path, monkeypatch: 
         bundled_cli_fn=lambda: bundled,
     )
 
-    assert result.ok is True
+    assert result.ok is True and result.status == "switched_only"
     assert str(stable) in result.removed_shims
-    assert os.readlink(stable) == str(bundled)
-    assert result.repointed_profile_wrappers == (str(wrapper),)
     run = subprocess.run([str(wrapper)], capture_output=True, text=True, timeout=10, check=False)
-    assert run.returncode == 0 and run.stdout.strip() == "bundle"
+    assert run.returncode == 0, run.stderr
+    assert run.stdout.strip() == "bundle"
+    assert os.readlink(stable) == str(bundled)
+    assert wrapper.read_text(encoding="utf-8") == _generated(stable, "qa100-work")
+    assert result.repointed_profile_wrappers == (() if via_shim else (str(wrapper),))
+    if via_shim:
+        assert wrapper.stat().st_ino == before.st_ino

@@ -127,11 +127,24 @@ export function createServerRequestHandler(ctx: ServerRequestHandlerContext): (r
 
         return true
 
-      case 'secret':
-        patchOverlayState({ secret: { envVar: str(p.env_var), prompt: str(p.prompt), requestId: request.id } })
+      case 'secret': {
+        const delivery =
+          p.delivery === 'portal_intake' ? 'portal_intake' : p.delivery === 'local_env' ? 'local_env' : undefined
+        const targetLabel = str(p.target_label).trim()
+
+        patchOverlayState({
+          secret: {
+            envVar: str(p.env_var),
+            prompt: str(p.prompt),
+            requestId: request.id,
+            ...(delivery ? { delivery } : {}),
+            ...(targetLabel ? { targetLabel } : {})
+          }
+        })
         open(request, t('session.status.secretInputNeeded'))
 
         return true
+      }
 
       case 'vault.unlock_prompt':
         patchOverlayState({

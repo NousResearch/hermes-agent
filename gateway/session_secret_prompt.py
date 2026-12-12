@@ -8,6 +8,11 @@ On the session authority the skill runs in the gateway, where a gateway surface 
 server→client request (``tui_gateway/contracts/server_requests.py``: ``SecretRequestParams`` →
 ``ValueResult``) to the attached viewers, saves a non-empty answer in this profile's ``.env`` here,
 and returns main's callback result. The value travels only in the viewer's response frame.
+
+The same masked request with ``delivery="portal_intake"`` is a local viewer's Portal secret intake
+surface (``gateway/session_portal_secret_intake.py``): the answer is posted straight to Portal's
+write-only intake for the team's Secrets Plane, nothing is written to the local ``.env``, and only
+``stored`` plus the stored version come back.
 """
 from __future__ import annotations
 
@@ -24,6 +29,16 @@ def _skipped(var_name, reason, message):
             "skipped": True, "message": message}
 
 
+def _ask_secret(authority, session_id, agent, params, timeout) -> str:
+    """The viewer's masked answer, or "" (skipped, interrupted, timed out, session gone)."""
+    from gateway.session_server_requests import ask_viewer
+    live = authority.sessions.get(session_id)
+    if live is None:
+        return ""
+    return ask_viewer(live.event_stream, session_id, "secret", params, timeout=timeout,
+                      cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
+
+
 @contextlib.contextmanager
 def secret_prompt_scope(turn, agent):
     """Bind this turn's secret-capture callback (a ContextVar, so parallel tool workers inherit it)."""
@@ -35,13 +50,8 @@ def secret_prompt_scope(turn, agent):
     authority, session_id, _generation = turn._approval_owner
 
     def callback(var_name, prompt, metadata=None):
-        from gateway.session_server_requests import ask_viewer
-        live = authority.sessions.get(session_id)
-        if live is None:
-            return _skipped(var_name, "cancelled", "Secret setup was skipped.")
         params = {"env_var": var_name, "prompt": prompt, **({"metadata": metadata} if metadata else {})}
-        value = ask_viewer(live.event_stream, session_id, "secret", params, timeout=SECRET_TIMEOUT_S,
-                           cancelled=lambda: bool(getattr(agent, "_interrupt_requested", False)))
+        value = _ask_secret(authority, session_id, agent, params, SECRET_TIMEOUT_S)
         if not value:
             return _skipped(var_name, "cancelled", "Secret setup was skipped.")
         from hermes_cli.config import save_env_value_secure
@@ -50,3 +60,27 @@ def secret_prompt_scope(turn, agent):
 
     with bind_turn_secret_capture(callback):
         yield
+
+
+def portal_intake_surface(turn, agent):
+    """A local viewer's Portal intake surface: the masked ``secret`` request in ``portal_intake`` mode,
+    its answer posted to Portal (never to the local ``.env``)."""
+    from gateway.session_portal_secret_intake import INTAKE_TIMEOUT_S, IntakeSurface
+    authority, session_id, _generation = turn._approval_owner
+
+    def deliver(request) -> dict:
+        prompt = request.purpose or f"Enter {request.env_name or 'the secret'}"
+        if request.hint:
+            prompt = f"{prompt}\n{request.hint}"
+        params = {"env_var": request.env_name, "prompt": prompt, "delivery": "portal_intake",
+                  "target_label": f"Portal Secrets Plane ({request.portal_host})"}
+        value = _ask_secret(authority, session_id, agent, params, INTAKE_TIMEOUT_S)
+        if not value:
+            # "" is a skip, a timeout or an interrupt alike: the viewer entered nothing.
+            return {"status": "cancelled" if getattr(agent, "_interrupt_requested", False) else "skipped"}
+        try:
+            return request.submit(value)
+        finally:
+            value = ""
+
+    return IntakeSurface(name="local", portal_surface="browser", deliver=deliver)

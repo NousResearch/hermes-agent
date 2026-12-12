@@ -256,9 +256,16 @@ server_request("sudo", params=SudoRequestParams, result=ValueResult,
 
 
 class SecretRequestParams(ServerRequestParams):
+    """``delivery`` says where the answer goes: ``local_env`` (absent, the default) saves it in this
+    profile's ``.env``; ``portal_intake`` posts it straight to Portal's write-only secret intake for
+    the team's Secrets Plane and nothing is written locally. ``target_label`` names that destination
+    for the prompt (e.g. ``Portal Secrets Plane (portal.example.com)``)."""
+
     env_var: str
     prompt: str
     metadata: dict[str, JsonValue] | None = None
+    delivery: Literal["local_env", "portal_intake"] | None = None
+    target_label: str | None = None
 
 
 server_request("secret", params=SecretRequestParams, result=ValueResult,

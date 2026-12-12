@@ -235,10 +235,18 @@ export interface SudoRequest extends KeyedPrompt {
   description?: string
 }
 
+/** Where a `secret` answer goes (`SecretRequestParams.delivery`): `local_env` saves it in this
+ *  profile's `.env`; `portal_intake` posts it straight to Portal's write-only Secrets Plane. */
+export type SecretDelivery = 'local_env' | 'portal_intake'
+
 export interface SecretRequest extends KeyedPrompt {
   envVar: string
   prompt: string
   requestId: string
+  /** Absent means `local_env` (older gateways never send it). */
+  delivery?: SecretDelivery
+  /** The destination the gateway named (`target_label`), e.g. `Portal Secrets Plane (portal.nousresearch.com)`. */
+  targetLabel?: string
 }
 
 // External password-manager unlock (agent/vault_backends): `vault.unlock_prompt`

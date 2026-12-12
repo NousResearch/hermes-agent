@@ -211,6 +211,11 @@ export interface SecretReq {
   envVar: string
   prompt: string
   requestId: string
+  /** `SecretRequestParams.delivery`: `portal_intake` posts the answer straight to Portal's write-only
+   *  Secrets Plane (nothing written to `.env`); absent means this profile's local `.env`. */
+  delivery?: 'local_env' | 'portal_intake'
+  /** The destination the gateway named (`target_label`), e.g. `Portal Secrets Plane (portal.nousresearch.com)`. */
+  targetLabel?: string
 }
 
 /** External password-manager unlock (1Password / Bitwarden) — masked master-password prompt. */

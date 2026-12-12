@@ -112,6 +112,7 @@ source "$ASSETS/source-update-command.sh"
 source "$(dirname "$0")/e2e-assets/installer-common.sh"
 # shellcheck source=e2e-assets/source-build-env.sh
 source "$ASSETS/source-build-env.sh"
+drop_job_toolchain_env
 log_group() {
   printf '::group::%s\n' "$1"
   cat "$2"
@@ -133,6 +134,20 @@ desktop_checkpoint() { # phase, expected commit, selected method
   source_build_env "$HERMES_E2E_NODE" "$ASSETS/source-desktop-smoke.mjs" \
     --root "$INSTALL_DIR" --home "$HERMES_HOME" --user-data "$HERMES_DESKTOP_USER_DATA_DIR" \
     --out "$LOG_DIR" --phase "$1" --expect-commit "$2" --desktop present --method "$3"
+}
+
+# HEAD's default-tool archives, fetched once per run (install-e2e.yml prepare-inputs), go into
+# the product's own PM store, <HERMES_HOME>/tools, as fetch-<sha256>/<file> entries: the
+# post-update default-tool install then skips only the download. Best effort; no dir = download.
+seed_pm_fetch_cache() {
+  local src="${HERMES_E2E_PM_FETCH_DIR:-}"
+  [ -n "$src" ] && compgen -G "$src/fetch-*" >/dev/null || return 0
+  mkdir -p "$HERMES_HOME/tools"
+  if cp -R "$src"/fetch-* "$HERMES_HOME/tools/"; then
+    ok "seeded $(ls -d "$src"/fetch-* | wc -l | tr -d ' ') PM fetch entries into $HERMES_HOME/tools"
+  else
+    echo "::warning::could not seed the PM fetch cache; HEAD downloads its default tools"
+  fi
 }
 
 phase_stage() {
@@ -171,6 +186,7 @@ phase_stage() {
   arm_redirect
   mkdir -p "$HERMES_HOME"
   touch "$HERMES_HOME/.skip_upstream_prompt"
+  seed_pm_fetch_cache
 
   printf 'OLD_SHA=%s\nOLD_REF=%s\nHEAD_SHA=%s\nTARGET_SHA=%s\nTARGET_LABEL=%s\n' \
     "$old_sha" "$old_ref" "$head_sha" "$target_sha" "$target_label" > "$STATE"
@@ -219,9 +235,15 @@ phase_install() {
     "$(git -C "$SERVE_REPO" rev-parse "$OLD_SHA:scripts/install.sh")" \
     > "$LOG_DIR/bootstrap-install-script.txt"
   ok "bootstrap script is unmodified scripts/install.sh from $OLD_REF ($OLD_SHA)"
+  # OLD's own `playwright install` hangs in extraction on this runner's Node and waits out its
+  # 600 s timeout; its browser is not what this leg tests (seed_playwright_browsers.py).
+  python3 -B "$ASSETS/seed_playwright_browsers.py" --repo "$SERVE_REPO" --commit "$OLD_SHA" 2>&1 | ts_prefix
 
   local dmg="$WORK_ROOT/Hermes-Setup.dmg"
-  [ -f "$dmg" ] || curl -fsSL -o "$dmg" "$DMG_URL"
+  # Bounded: a runner whose network went away fails this in minutes, not at the job timeout.
+  # The workflow passes a file:// URL to the dmg its prepare job fetched once for the run.
+  [ -f "$dmg" ] || curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 --connect-timeout 20 \
+    --max-time 300 -o "$dmg" "$DMG_URL"
   [ "$(stat -f%z "$dmg")" -gt 1000000 ] || fail "dmg download too small: $(stat -f%z "$dmg") bytes"
   # curl'd files carry no quarantine attr, but belt and braces on a runner.
   xattr -dr com.apple.quarantine "$dmg" 2>/dev/null || true

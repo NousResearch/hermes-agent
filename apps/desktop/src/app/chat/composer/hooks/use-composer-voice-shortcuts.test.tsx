@@ -61,13 +61,17 @@ vi.mock('@/lib/tts-lease', () => ({
   syncTtsLease: vi.fn(async () => undefined)
 }))
 vi.mock('@/lib/wake-indicator', () => ({ clearWakeIndicator: vi.fn(), syncWakeIndicatorWithVoice: vi.fn() }))
-vi.mock('@/lib/voice-live', () => ({ toLiveHistory: vi.fn(() => []) }))
+vi.mock('@/lib/voice-live', () => ({
+  isLiveEngineMode: (mode: string) => ['gpt-live', 'grok-live', 'gemini-live'].includes(mode)
+}))
+vi.mock('./use-voice-live-prewarm', () => ({ chatLiveHistory: vi.fn(() => []) }))
 vi.mock('@/store/notifications', () => ({ notify: vi.fn(), notifyError: vi.fn() }))
 vi.mock('@/store/voice-live', async () => {
   const { atom } = await import('nanostores')
 
   return {
     $voiceLiveStatus: atom(null),
+    engineStatusFor: () => null,
     refreshVoiceLiveStatus: vi.fn(async () => undefined),
     selectedVoiceChatMode: vi.fn(() => 'chained')
   }
@@ -88,7 +92,10 @@ vi.mock('@/store/gateway', async () => {
   return { $gateway: atom(null) }
 })
 vi.mock('@/store/composer-input-history', () => ({ resetBrowseState: vi.fn() }))
-vi.mock('@/store/wake-word', () => ({ resumeWakeAfterVoice: vi.fn(async () => undefined) }))
+vi.mock('@/store/wake-word', () => ({
+  pauseWakeWord: vi.fn(async () => undefined),
+  resumeWakeAfterVoice: vi.fn(async () => undefined)
+}))
 vi.mock('../floating-target', () => ({ pinFloatingComposerCapture: vi.fn(() => undefined) }))
 
 function Composer({ disabled, target }: { disabled: boolean; target: string }) {

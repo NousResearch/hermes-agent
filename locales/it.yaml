@@ -621,6 +621,8 @@ gateway:
     channel_deps_missing: "Mancano le dipendenze vocali (PyNaCl / davey). Esegui: `{hint}`"
     channel_join_permissions: "Impossibile entrare nel canale vocale. Controlla i permessi del bot (Connetti + Parla)."
     channel_joined: "Sono entrato nel canale vocale **{name}**.\nPronuncerò le mie risposte e ti ascolterò. Usa /voice leave per disconnetterti."
+    channel_pipeline_supervisor: "Pipeline vocale: **supervisore in tempo reale (grok)** — risposte immediate, il lavoro vero è delegato a Hermes."
+    channel_pipeline_classic: "Pipeline vocale: **trascrizione classica** (registrazione → STT → agente → TTS)."
     channel_not_joined: "Non sono in un canale vocale."
     channel_left: "Ho lasciato il canale vocale."
     transcript_echo: "**[Voce]** <@{user}>: {text}"
@@ -1221,6 +1223,7 @@ platform:
       ack_4: "Dammi un secondo."
       ack_5: "Ci penso io."
       left_inactivity: "Uscito dal canale vocale (timeout per inattività)."
+      realtime_lost: "*Voce in tempo reale persa — si torna alla trascrizione classica.*"
     security:
       unauthorized_slash_alert: "⚠️ Tentativo di comando slash Discord non autorizzato\nUtente: {user_name} ({user_id})\nCanale: {chan_id} (guild {guild_id})\nComando: {command_text}\nMotivo: {reason}"
     thread:
@@ -2249,6 +2252,31 @@ cli:
     label_recording: "  Registrazione: {value}"
     label_record_key: "  Tasto di registrazione: {shortcut}"
     label_requirements: "Requisiti:"
+    realtime:
+      enabled_suffix: " — tempo reale (grok)"
+      auto_listen_hint: "L'ascolto parte automaticamente — parla e basta"
+      record_key_hint: "{shortcut} per mettere in pausa/riprendere l'ascolto"
+      start_failed: "Impossibile avviare la voce in tempo reale: {error}"
+      connecting: "Connessione della voce in tempo reale (grok)..."
+      input_unavailable: "Input vocale non disponibile: {error}"
+      paused: "Ascolto in tempo reale in pausa — {shortcut} per riprendere."
+      idle_paused: "Nessun parlato da un po' — ascolto in tempo reale in pausa ({shortcut} per riprendere)."
+      unsaid: "Non detto (la chat vocale è terminata durante la pausa): {text}"
+      ready: "🎙 Voce in tempo reale pronta — parla e basta."
+      ready_hint: "({shortcut} mette in pausa)"
+      reconnecting: "Riconnessione della voce in tempo reale…"
+      unavailable: "Voce in tempo reale non disponibile ({detail})."
+      configured_unavailable: "Voce in tempo reale configurata ma non disponibile: {detail}"
+      approval_spoken: "Hermes ha bisogno della tua approvazione nel terminale."
+      status_line: "  Tempo reale: {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "connesso"
+      state_connecting: "in connessione"
+      state_listening: "in ascolto"
+      state_paused: "in pausa"
+      state_failed: "non riuscito (fallback classico attivo)"
+      state_idle: "abilitato (non attivo)"
+      brain_supervisor: "supervisor (grok conversa, Hermes viene consultato)"
   render:
     response_transformed: "[Risposta trasformata dopo lo streaming]"
     banner_tagline: "{name} - Framework per agenti AI"
@@ -2304,6 +2332,7 @@ cli:
     process_goal_label: "processo in background"
     last_output: "ultimo: {detail}"
     starting: "avvio"
+    running: "in esecuzione"
     exit_code: "uscita {code}"
     verdict_killed: "terminato"
     verdict_lost: "perso"
@@ -3957,6 +3986,13 @@ tips:
     p11: "Digita / per sfogliare i comandi, o Ctrl+P per la palette comandi"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% usato ({remaining}% rimanente)"
+    reset: "Si ripristina {time}"
+    shares: "Quota di utilizzo per modello:"
+    unavailable: "Utilizzo temporaneamente non disponibile"
+
 plan_usage:
   level_free: "Gratis"
   basis_line: "1× = prezzo di {model}"

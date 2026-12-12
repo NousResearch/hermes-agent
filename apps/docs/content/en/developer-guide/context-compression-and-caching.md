@@ -304,10 +304,10 @@ compression:
   codex_gpt55_autoraise: true  # gpt-5.5 on Codex OAuth: raise trigger to 85% (default: true)
   codex_gpt55_autoraise_notice: true  # Show the one-time autoraise notice (default: true)
   codex_app_server_auto: native  # native|hermes|off for Codex app-server thread compaction
-  codex_responses_native: false  # Opt-in server compaction: gpt-5.6 on OpenAI/Codex; Astra on Codex OAuth
-  codex_responses_compact_threshold: null  # Server compaction trigger; only used when codex_responses_native: true
+  codex_responses_native: auto  # Official Codex subscriptions by default; false disables native compaction
+  codex_responses_compact_threshold: null  # Server trigger, used only when native compaction is active
   in_place: true             # Compact on the same session id, no rotation (default: true)
-  prepare_ahead: false       # Opt-in: prepare the next summary in the background (default: false)
+  prepare_ahead: true        # Prepare the next summary in the background (default: true)
 
 # Summarization model/provider configured under auxiliary:
 auxiliary:
@@ -333,10 +333,10 @@ auxiliary:
 | `codex_gpt55_autoraise` | `true` | bool | Raise the trigger to 85% for gpt-5.4/5.5/5.6 and gpt-6 Astra on the ChatGPT Codex OAuth route (see below). Set `false` to keep the global `threshold` |
 | `codex_gpt55_autoraise_notice` | `true` | bool | Show the one-time Codex gpt-5.5 autoraise notice. Set `false` to keep the 85% autoraise but suppress the banner |
 | `codex_app_server_auto` | `native` | `native`, `hermes`, `off` | Thread-compaction mode for Codex app-server sessions (see below) |
-| `codex_responses_native` | `false` | bool | Opt in to OpenAI's server-side compaction on the Responses API. Engages for gpt-5.6-family models on the direct OpenAI API or a ChatGPT Codex subscription, and `gpt-6-astra` (including its `-900k` picker alias) on official Codex OAuth (see below) |
-| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when `codex_responses_native: true`** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
+| `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
+| `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `in_place` | `true` | bool | Compact on the same session id instead of rotating to a new one (see below) |
-| `prepare_ahead` | `false` | bool | Opt-in: near the trigger, write the next summary in the background and splice it at the next automatic compaction when it still covers the same messages (see below) |
+| `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
 Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/context_compressor_window.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/prepared_compaction.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
 
@@ -496,10 +496,11 @@ mechanism instead:
   compaction entirely (codex may still compact natively).
 
 Hermes' local transcript is never rewritten on this runtime — state.db records
-the compaction boundary while the visible transcript stays intact. All other
-routes (including Codex OAuth chat sessions) keep Hermes' summary compressor.
+the compaction boundary while the visible transcript stays intact. Codex OAuth
+chat sessions use the separate Responses mechanism below, with Hermes summaries
+as a fallback.
 
-### Native Responses compaction (gpt-5.6 and Astra on supported routes)
+### Native Responses compaction
 
 OpenAI's Responses API supports server-side compaction: when a request includes
 `context_management: [{type: "compaction", compact_threshold: N}]` and the
@@ -510,33 +511,34 @@ turns, standing in for the pruned history — long-horizon recall without a
 client-side summary pass, and ZDR-friendly (`store: false`, no
 `previous_response_id`).
 
-Opt in with `compression.codex_responses_native: true`. The gate is deliberately
-narrow, re-checked on every request:
+`compression.codex_responses_native` defaults to `auto`. Hermes checks the active
+route on every request, including after a model switch or fallback:
 
-- **Models:** the gpt-5.6 family, plus `gpt-6-astra` (and its `-900k` picker
-  alias) on official Codex subscription OAuth. Astra on the direct API, other
-  Astra variants and other GPT-6 models are excluded. gpt-5.1/5.2 return HTTP 500 or stall the stream when the
-  field is present (no structured rejection to downgrade on, verified live Aug 2026).
-- **Routes:** `api.openai.com` (OpenAI API key) or the ChatGPT Codex backend
-  (Codex subscription OAuth) only. xAI, plugin providers, OpenRouter, relays, and
-  local servers never see the field.
+- **Codex subscription OAuth:** Hermes requests compaction for every model,
+  including new releases and `-900k` picker aliases. This requires both the
+  `openai-codex` provider and the official `https://chatgpt.com/backend-api/codex`
+  endpoint. A proxy cannot opt into this model-independent behavior.
+- **Direct OpenAI API:** Requires `true`. Only the gpt-5.6 family is eligible. On `api.openai.com`,
+  gpt-5.1 and gpt-5.2 have returned HTTP 500 or stalled instead of explicitly
+  rejecting `context_management`.
 
-For Astra, both the resolved `openai-codex` provider and an official HTTPS
-`chatgpt.com/backend-api/codex` endpoint are required. A trusted proxy override
-does not enable Astra compaction. This uses the existing automatic
-`context_management` path and does not add `configuration_update` history.
+Existing `true` and `false` values are preserved. Older installers wrote `false`
+even when you hadn't made a choice. On an eligible chat Hermes offers a one-time
+notice. To use the new default, run `hermes config set compression.codex_responses_native auto`
+in the active profile on the gateway host. To keep Hermes summaries, leave `false`
+in place. `compression.enabled: false` disables automatic compression entirely;
+`compression.checkpoint_required: true` keeps Hermes in control of compression.
 
-Everything else about compression is unchanged: the local compressor stays
-armed as the fallback owner (the native threshold is clamped ~8K tokens below
-the local trigger so the server compacts first), and a structured provider
-rejection of the field disables native compaction for the session and retries
-the request without it. Switching the session to a non-eligible model or route
-simply stops the field from being sent — captured checkpoints are dropped from
-replay by the existing cross-issuer guard when the endpoint changes.
+Requesting compaction does not guarantee a checkpoint. If the server returns
+none, Hermes can still compress locally at the local threshold. If the server
+explicitly rejects the compaction field, Hermes disables native compaction for
+that route and retries once without it. Timeouts and 5xx errors follow normal
+retry handling. Switching to an ineligible route stops both the request field
+and checkpoint replay. Switching Codex models does not make a checkpoint from
+a different model replayable.
 
 `compression.codex_responses_compact_threshold` is consulted only while
-`codex_responses_native: true` is in effect; with native compaction off (the
-default) it is ignored and local compression triggers on `threshold` /
+native compaction is active. Otherwise local compression triggers on `threshold` /
 `threshold_tokens` alone. By default, `codex_responses_compact_threshold: null`
 derives the native threshold from the resolved local trigger. For example, a local trigger
 of 765,000 selects 756,808. Set a positive integer to preserve an absolute
@@ -688,9 +690,9 @@ The `_previous_summary` field on the compressor instance stores the last summary
 text for this purpose. A deterministic fallback summary is stored there too, since
 it is the handoff the transcript now carries.
 
-### Prepared compaction (opt-in)
+### Prepared compaction
 
-With `compression.prepare_ahead: true` (read at agent construction, so it takes effect on the next
+With `compression.prepare_ahead` on (the default; read at agent construction, so it takes effect on the next
 session or gateway agent rebuild), `agent/prepared_compaction.py` writes the next summary before
 the trigger fires. When the last provider-reported prompt count is within 12% of the trigger
 (`threshold_tokens`) below it, the turn loop starts one background pass, before a tool batch runs or
@@ -700,7 +702,7 @@ the same `_generate_summary` on a copy of the compressor and of the window's mes
 transcript, the system prompt and the prompt cache are untouched until compaction. There is one pass
 per compaction: while a summary is held, no further pass starts, however much the prompt grows.
 
-At the next automatic threshold compaction `compress()` splices the completed summary when it still
+At the next automatic threshold compaction, or a plain manual `/compress`, `compress()` splices the completed summary when it still
 covers the same messages: same session, unchanged head boundary, and the same message structure up to that boundary (role, tool call ids and
 names, tool result ids), each message vouched for by its durable `message_uid`. The text of a
 persisted message, tool arguments and tool bodies are not compared: the no-LLM prune and plugins
@@ -725,16 +727,33 @@ stream, and time a llama.cpp server spends reading the pass's prompt pushes the 
 as it would inline. The wait ends at the host's deadline (the compression aux timeout when there is none), on
 cancellation, or when a session boundary discards the pass, and compaction then summarizes inline.
 
+A plain manual `/compress` (no focus topic, no `here [N]`) takes the summary through the same checks and
+the same bounded wait: it was prepared for exactly this compaction. The messaging gateway compacts on a
+throwaway agent, so `_run_manual_compression_outcome` (messaging `/compress`, cache-expiry and idle
+compaction) first hands it the cached live agent's prepared state (`prepared_compaction.hand_over`), as
+hygiene does.
+
 Everything else runs inline exactly as without the flag: no candidate, a candidate or running pass
-that no longer fits, manual `/compress`, focus compaction, provider-overflow recovery, and
+that no longer fits, `/compress <focus>` (`focus_topic`), `/compress here [N]` (`compress_context` passes
+`fresh_summary` when it has a verbatim tail), provider-overflow recovery, and
 compactions where a memory provider contributes summary context (the first such compaction also stops
 further passes for that agent, since each would be thrown away). A running pass overtaken by compaction or a session
 boundary (including a rebind to another session id on `/resume` or `/branch`) is cancelled: it
-cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown. State is per compressor and in memory only, so a gateway agent
-eviction or process restart simply means the next compaction runs inline; releasing the agent (cache
-eviction, a rewind, `close()`) also cancels a running pass. A held summary therefore helps only an
-agent that lives across turns (interactive CLI, TUI/Desktop and messaging sessions); a `-q --resume`
-chain builds a new agent per run and gets no head start. Pass log lines carry `session=<id>`, and
+cannot publish, and its summary stream is closed rather than billed to completion. A failed pass pauses further passes but never arms the live compressor's failure cooldown.
+
+A completed summary survives its chat closing. When the agent is released (gateway cache or idle
+eviction, a rewind, `close()` at CLI/TUI/Desktop exit or gateway shutdown), the session ends, the user
+switches to another chat (`/resume`, `/branch`), or the compressor is rebound to another session, the summary, its window and the message fingerprints the
+splice checks are saved on the session row (`model_config` key `_prepared_compaction_summary`,
+`prepared_compaction.SAVED_SUMMARY_KEY`) through the compressor's bound store, which is the owning
+profile's. The next agent of that session (a `--resume`, a gateway rebuild after eviction) loads it
+once, deleting the row, and its next automatic compaction splices it under the rules above; a
+transcript that no longer matches (rewound, branched, edited, shorter) refuses it, checked at the
+first tool batch or compaction. `/new` and `/reset` drop the summary and delete any saved copy for
+the session they leave. A running pass is still cancelled at close. A summary no smaller than the
+window it would replace (planned when the window was smaller) never splices: the commit would refuse
+it as growing the transcript and strike the anti-thrash breaker, so that compaction summarizes its
+fresh window inline instead. Pass log lines carry `session=<id>`, and
 opt-in shared metrics count adoption and every pass and splice outcome
 (`hermes.prepared_compaction.count`, see the shared-metrics guide). Plugin context engines,
 Codex app-server sessions, native Responses compaction and micro-compaction are not prepared.

@@ -2228,7 +2228,7 @@ def test_wake_toggle_persists_enabled_flag_only_on_explicit_gesture(monkeypatch)
     def fake_persist(enabled):
         persisted.append(enabled)
         config["enabled"] = enabled
-        return True
+        return ""  # no error
 
     monkeypatch.setattr(server, "_persist_wake_enabled", fake_persist)
     monkeypatch.setattr(wake_word, "load_wake_word_config", lambda: dict(config))

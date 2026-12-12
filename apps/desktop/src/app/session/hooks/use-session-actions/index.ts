@@ -2,7 +2,6 @@ import { mergeUsage, randomUuid } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useCallback, useEffect, useRef } from 'react'
 
-import { NO_PROJECT_ID } from '@/app/chat/sidebar/projects/workspace-groups'
 import {
   extendRefreshPageToOverlap,
   graftRefreshedTailOntoBackfill,
@@ -38,6 +37,7 @@ import { $clarifyRequests, clearClarifyRequest } from '@/store/clarify'
 import { announceGoneSessionDraft, migrateSessionDraft } from '@/store/composer'
 import { migrateQueuedPrompts } from '@/store/composer-queue'
 import { $connectionRequests } from '@/store/connection-request'
+import { noteDraftTabFolder, resolveFreshDraftCwd } from '@/store/fresh-draft-cwd'
 import { pendingSessionReplay, requestGatewayForAgent, retainGatewayForAgent } from '@/store/gateway'
 import { $gatewaySwitching } from '@/store/gateway-switch'
 import { $pinnedSessionIds } from '@/store/layout'
@@ -58,7 +58,6 @@ import {
   resolveActiveSourceOwnerRoute,
   resolveNewChatOwnerRoute
 } from '@/store/profile'
-import { $projectScope } from '@/store/project-scope'
 import { projectProfile, resolveNewSessionCwd } from '@/store/projects'
 import { clearAllPrompts } from '@/store/prompts'
 import { clearStoredTranscriptReadOnly, markStoredTranscriptReadOnly } from '@/store/read-only-transcript'
@@ -67,7 +66,6 @@ import {
   $connection,
   $currentCwd,
   $messages,
-  $newChatWorkspaceTarget,
   $sessions,
   $yoloActive,
   idsShareLineage,
@@ -131,7 +129,7 @@ import {
 } from '@/store/session-states'
 import { broadcastSessionsChanged } from '@/store/session-sync'
 import { forgetSessionUnread } from '@/store/session-unread'
-import { $archivedSessions } from '@/store/sidebar-archive'
+import { $archivedSessions, reloadOpenArchivedView } from '@/store/sidebar-archive'
 import { restoreSessionTodosFromSnapshot } from '@/store/todos'
 import { dropTranscriptTail, saveTranscriptTail } from '@/store/transcript-tail-cache'
 import { isWatchWindow } from '@/store/windows'
@@ -147,7 +145,7 @@ import {
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
-import { branchThroughRowId } from './branch-boundary'
+import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
@@ -166,7 +164,7 @@ import {
   settlePendingProjectAfterCreate
 } from './pending-project-create'
 import { reconcilePersistedLiveTurn } from './persisted-live-turn'
-import { provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
+import { paintEarlyRead, provisionalTranscriptPaint, transcriptRestScope } from './provisional-transcript'
 import { rememberedOwnerForResume } from './remembered-owner'
 import { restorePendingApproval } from './restore-pending-approval'
 import {
@@ -235,7 +233,6 @@ import {
   resolveSessionProfile,
   resolveStoredSession,
   restoreListedSession,
-  selectBranchMessages,
   sessionMatchesStoredId,
   sessionShouldHaveTranscript,
   toBranchMessages,
@@ -558,20 +555,9 @@ export function useSessionActions({
       creatingSessionRef.current = true
 
       try {
-        // An explicit one-shot workspace target (null → detached, string → that
-        // folder) wins; otherwise the live cwd, then the project-aware default
-        // (resolveNewSessionCwd — Home unless a default project dir is configured).
-        // Home is an explicit detached scope: do not let a stale live cwd from
-        // the previously selected project leak into this new session (#84220).
-        const workspaceTarget = $newChatWorkspaceTarget.get()
-        const homeScope = $projectScope.get() === NO_PROJECT_ID
-
-        const cwd =
-          workspaceTarget === null || (workspaceTarget === undefined && homeScope)
-            ? ''
-            : typeof workspaceTarget === 'string'
-              ? workspaceTarget.trim()
-              : $currentCwd.get().trim() || resolveNewSessionCwd()
+        // The draft's folder: a one-shot target wins, Home scope stays detached so a stale
+        // live cwd from the last project cannot leak in (#84220), else live cwd, else default.
+        const cwd = resolveFreshDraftCwd()
 
         // The EXACT owner for this create: an explicit agent route, else the
         // (registry source, profile) pair the draft was made on. Read ONCE at
@@ -1041,6 +1027,7 @@ export function useSessionActions({
         }
 
         markSessionCreatedThisRun(stored)
+        noteDraftTabFolder(created.session_id, cwd)
 
         // Seed the per-runtime cache so the tile renders immediately without a
         // redundant resume. Only add the row to the SIDEBAR when `listed` — an
@@ -1236,9 +1223,8 @@ export function useSessionActions({
       const hoistedColdPrefetch = startHoistedTranscriptPrefetch(storedSessionId, transcriptRestScope(ownerRoute, listedStored, ambientConnectionId), {
         authoritativeSnapshot: options?.authoritativeSnapshot, warmAtEntry: warmAtEntry !== null, watchWindow: isWatchWindow()
       })
-      if (ownerRoute || listedStored?.profile) {
-        provisional.paint(transcriptRestScope(ownerRoute, listedStored, ambientConnectionId))
-      }
+      // The click-time read paints when it lands, not when the gateway swap below settles.
+      const closeEarlyReadPaint = paintEarlyRead(provisional, ownerRoute || listedStored?.profile ? transcriptRestScope(ownerRoute, listedStored, ambientConnectionId) : undefined, hoistedColdPrefetch, listedStored?.id)
 
       // An unbound warm target whose transcript is already persisted-display
       // authority paints now, display-only, instead of waiting out the awaits
@@ -1275,7 +1261,7 @@ export function useSessionActions({
       const sessionRestScope = transcriptRestScope(ownerRoute, storedForProfile, ambientConnectionId)
       provisional.paint(sessionRestScope)
 
-      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile)
+      await openResumeGateway(resolvedConnectionId, ownerRoute, sessionProfile).finally(closeEarlyReadPaint)
 
       // Request-time routing guard for every session-scoped RPC below. The
       // await above REQUESTS the swap, but by dispatch time the active gateway
@@ -2754,6 +2740,7 @@ export function useSessionActions({
       busy,
       contextDrift,
       cwd,
+      historyRowId,
       messageId,
       messages,
       owner,
@@ -2777,6 +2764,7 @@ export function useSessionActions({
       // backend reads the durable display projection without materializing it in
       // the renderer.
       let authoritativeMessages: ChatMessage[] | null = null
+      let readError: unknown = null
 
       // The parent's exact owner. Same contract as branchStoredSession: the
       // transcript read and the branch RPC must both land on the backend that
@@ -2805,8 +2793,9 @@ export function useSessionActions({
           if (hydrated.length) {
             authoritativeMessages = hydrated
           }
-        } catch {
-          // The branch RPC has a backend-side display projection fallback.
+        } catch (error) {
+          // The branch RPC has a backend-side display projection fallback; a history page has none.
+          readError = error
         }
       }
 
@@ -2820,10 +2809,10 @@ export function useSessionActions({
         return false
       }
 
-      const branchMessages = messageId ? selectBranchMessages(messages, authoritativeMessages, messageId) : []
+      const branchMessages = selectMessageBranch(messages, authoritativeMessages, messageId, historyRowId)
 
       if (messageId && !branchMessages.length) {
-        notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNoText })
+        notify({ kind: 'warning', title: copy.nothingToBranch, message: noBranchText(copy, historyRowId, readError) })
 
         return false
       }
@@ -2849,13 +2838,14 @@ export function useSessionActions({
   // chat (often another profile); without it the fork copied the wrong history
   // into the wrong profile.
   const branchCurrentSession = useCallback(
-    (messageId?: string, target?: BranchTarget): Promise<boolean> => {
+    (messageId?: string, target?: BranchTarget, historyRowId?: null | number) => {
       if (target && target.runtimeId !== activeSessionIdRef.current) {
         const state = sessionStateByRuntimeIdRef.current.get(target.runtimeId)
 
         return branchLoadedSession({
           busy: state?.busy ?? false,
           cwd: state?.cwd,
+          historyRowId,
           messageId,
           messages: state?.messages ?? [],
           owner: target.owner,
@@ -2878,17 +2868,14 @@ export function useSessionActions({
             nowSelectedStoredId: selectedStoredSessionIdRef.current
           })
 
-          if (drift) {
-            return drift
-          }
-
-          if (activeSessionIdRef.current !== runtimeId) {
-            return 'runtime-changed'
+          if (drift || activeSessionIdRef.current !== runtimeId) {
+            return drift || 'runtime-changed'
           }
 
           return selectedStoredSessionIdRef.current === storedSessionId ? null : 'selection-changed'
         },
         cwd: $currentCwd.get(),
+        historyRowId,
         messageId,
         messages: $messages.get(),
         runtimeId,
@@ -3164,7 +3151,7 @@ export function useSessionActions({
 
       // Soft-hide: drop from every sidebar slice immediately, keep the data.
       dropListedSession(storedSessionId)
-      tombstoneSessions(archivedIds)
+      tombstoneSessions(archivedIds, archived ?? profile)
       beginSessionMutation(archivedIds)
       $pinnedSessionIds.set(previousPinned.filter(id => id !== storedSessionId && id !== archivedPinId))
 
@@ -3174,8 +3161,8 @@ export function useSessionActions({
 
       try {
         await setSessionArchived(storedSessionId, true, sessionOwnerRouteFromRow(archived) ?? profile)
-        // Archived rows never reach the sidebar, so their persisted unread can
-        // only rot. Dropped after the RPC so a failed archive keeps it.
+        reloadOpenArchivedView()
+        // Archived rows never reach the sidebar, so their unread only rots; dropped after the RPC.
         forgetSessionUnread(archivedIds, profile)
         // An archived session is hidden from the sidebar; its tile must go too.
         const tiledRuntimeId = runtimeIdByStoredSessionIdRef.current.get(storedSessionId)

@@ -211,7 +211,7 @@ class TestSurfaceSwitch:
 
         agent = self._restore(stored="desktop", current="tui")
         staged = agent._surface_switch_note
-        assert _merge_gateway_notes(agent, [{"role": "user", "content": "hi"}], 0, "") == staged
+        assert _merge_gateway_notes(agent, [{"role": "user", "content": "hi"}], 0, "", "") == staged
         assert consume_surface_switch_note(agent) == ""
 
 

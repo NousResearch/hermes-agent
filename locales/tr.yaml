@@ -621,6 +621,8 @@ gateway:
     channel_deps_missing: "Ses bağımlılıkları eksik (PyNaCl / davey). Çalıştırın: `{hint}`"
     channel_join_permissions: "Ses kanalına katılınamadı. Bot izinlerini kontrol edin (Connect + Speak)."
     channel_joined: "**{name}** ses kanalına katıldım.\nYanıtlarımı sesli söyleyip sizi dinleyeceğim. Bağlantıyı kesmek için /voice leave kullanın."
+    channel_pipeline_supervisor: "Ses hattı: **gerçek zamanlı yönetici (grok)** — anında yanıtlar, asıl iş Hermes'e devredilir."
+    channel_pipeline_classic: "Ses hattı: **klasik transkripsiyon** (kayıt → STT → ajan → TTS)."
     channel_not_joined: "Bir ses kanalında değilim."
     channel_left: "Ses kanalından ayrıldım."
     transcript_echo: "**[Ses]** <@{user}>: {text}"
@@ -1221,6 +1223,7 @@ platform:
       ack_4: "Bir saniye verin."
       ack_5: "Hallediyorum."
       left_inactivity: "Ses kanalından ayrıldı (hareketsizlik zaman aşımı)."
+      realtime_lost: "*Gerçek zamanlı ses bağlantısı koptu — klasik transkripsiyona dönülüyor.*"
     security:
       unauthorized_slash_alert: "⚠️ Yetkisiz Discord slash komutu denemesi\nKullanıcı: {user_name} ({user_id})\nKanal: {chan_id} (sunucu {guild_id})\nKomut: {command_text}\nNeden: {reason}"
     thread:
@@ -2249,6 +2252,31 @@ cli:
     label_recording: "  Kayıt:     {value}"
     label_record_key: "  Kayıt tuşu: {shortcut}"
     label_requirements: "Gereksinimler:"
+    realtime:
+      enabled_suffix: " — gerçek zamanlı (grok)"
+      auto_listen_hint: "Dinleme otomatik başlar — sadece konuşun"
+      record_key_hint: "Dinlemeyi duraklatmak/sürdürmek için {shortcut}"
+      start_failed: "Gerçek zamanlı ses başlatılamadı: {error}"
+      connecting: "Gerçek zamanlı ses (grok) bağlanıyor..."
+      input_unavailable: "Ses girişi kullanılamıyor: {error}"
+      paused: "Gerçek zamanlı dinleme duraklatıldı — sürdürmek için {shortcut}."
+      idle_paused: "Bir süredir konuşma yok — gerçek zamanlı dinleme duraklatıldı (sürdürmek için {shortcut})."
+      unsaid: "Söylenmedi (sesli sohbet duraklatılmışken sona erdi): {text}"
+      ready: "🎙 Gerçek zamanlı ses hazır — sadece konuşun."
+      ready_hint: "({shortcut} duraklatır)"
+      reconnecting: "Gerçek zamanlı ses yeniden bağlanıyor…"
+      unavailable: "Gerçek zamanlı ses kullanılamıyor ({detail})."
+      configured_unavailable: "Gerçek zamanlı ses yapılandırıldı ancak kullanılamıyor: {detail}"
+      approval_spoken: "Hermes'in terminalde onayınıza ihtiyacı var."
+      status_line: "  Gerçek zamanlı: {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "bağlı"
+      state_connecting: "bağlanıyor"
+      state_listening: "dinliyor"
+      state_paused: "duraklatıldı"
+      state_failed: "başarısız (klasik yedek etkin)"
+      state_idle: "etkin (aktif değil)"
+      brain_supervisor: "supervisor (grok sohbet eder, Hermes'e danışılır)"
   render:
     response_transformed: "[Yanıt akıştan sonra dönüştürüldü]"
     banner_tagline: "{name} - Yapay Zekâ Ajan Çerçevesi"
@@ -2304,6 +2332,7 @@ cli:
     process_goal_label: "arka plan süreci"
     last_output: "son: {detail}"
     starting: "başlatılıyor"
+    running: "çalışıyor"
     exit_code: "çıkış {code}"
     verdict_killed: "sonlandırıldı"
     verdict_lost: "kayboldu"
@@ -3957,6 +3986,13 @@ tips:
     p11: "Komutlara göz atmak için / yazın, palet için Ctrl+P"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: %{used} kullanıldı (%{remaining} kaldı)"
+    reset: "{time} sıfırlanır"
+    shares: "Modele göre kullanım payı:"
+    unavailable: "Kullanım geçici olarak kullanılamıyor"
+
 plan_usage:
   level_free: "Ücretsiz"
   basis_line: "1× = {model} fiyatı"

@@ -49,11 +49,12 @@ vi.mock('@/lib/thinking-sound', () => ({
 
 const micHandle = {
   cancel: vi.fn(),
-  start: vi.fn(async () => undefined),
+  start: vi.fn(async (_options?: unknown) => undefined),
   stop: vi.fn<() => Promise<MicRecording | null>>(async () => null)
 }
 
-vi.mock('./use-mic-recorder', () => ({
+vi.mock('./use-mic-recorder', async () => ({
+  openSharedMic: (await import('@/test/fake-shared-mic')).openFakeSharedMic,
   useMicRecorder: () => ({
     handle: micHandle,
     levelStore: { get: () => 0, listen: () => () => {}, set: () => {} },
@@ -92,6 +93,8 @@ function renderConversation(
     onInterrupt?: () => void
     pendingResponse?: () => { id: string; pending: boolean; text: string } | null
     transcript?: string
+    /** Transcripts after the kickoff turn, in order (overrides `transcript`). */
+    transcripts?: string[]
   } = {}
 ) {
   const onInterrupt = overrides.onInterrupt ?? vi.fn()
@@ -109,9 +112,15 @@ function renderConversation(
   // ones are barge captures (the overridable transcript).
   let transcriptions = 0
 
-  const onTranscribeAudio = vi.fn(async () =>
-    transcriptions++ === 0 ? 'kick off the task' : (overrides.transcript ?? 'and another thing')
-  )
+  const onTranscribeAudio = vi.fn(async () => {
+    const index = transcriptions++
+
+    if (index === 0) {
+      return 'kick off the task'
+    }
+
+    return overrides.transcripts?.[index - 1] ?? overrides.transcript ?? 'and another thing'
+  })
 
   const pendingResponse = overrides.pendingResponse ?? (() => null)
   const reply = { id: 'reply-1', pending: false, text: 'Here is the answer.' }
@@ -200,7 +209,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     }
   })
 
-  it('interrupts the in-flight turn when speech trips mid-generation', async () => {
+  it('a mid-generation trip cuts playback, and the words decide the turn: no aside seam means interrupt', async () => {
     const { hook, onInterrupt } = renderConversation()
 
     await act(async () => {
@@ -213,9 +222,15 @@ describe('useVoiceConversation full-duplex barge-in', () => {
       monitorCalls.at(-1)?.onSpeech(false)
     })
 
-    expect(onInterrupt).toHaveBeenCalledTimes(1)
+    // A side question must not cost the running task: nothing is interrupted before the words are known.
+    expect(onInterrupt).not.toHaveBeenCalled()
     expect(markVoicePlaybackInterrupted).toHaveBeenCalled()
     expect(stopVoicePlayback).toHaveBeenCalled()
+
+    await act(async () => {
+      monitorCalls.at(-1)?.onUtterance?.(new Blob(['x'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onInterrupt).toHaveBeenCalledTimes(1))
   })
 
   it('submits the captured interruption once the interrupt settles (busy clears)', async () => {
@@ -263,9 +278,8 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     expect(stopVoicePlayback).toHaveBeenCalled()
   })
 
-  it('a spoken stop command in the barge capture ends the conversation instead of submitting', async () => {
-    const { hook, onStopWord, onSubmit } = renderConversation({ transcript: 'stop' })
-
+  /** Barge in with a captured utterance, then let the loop re-listen. */
+  async function bargeWith(hook: ReturnType<typeof renderConversation>['hook']) {
     await act(async () => {
       await hook.result.current.start()
     })
@@ -273,6 +287,7 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
 
     const monitor = monitorCalls.at(-1)
+    const listens = micHandle.start.mock.calls.length
 
     act(() => {
       monitor?.onSpeech(false)
@@ -283,10 +298,91 @@ describe('useVoiceConversation full-duplex barge-in', () => {
       monitor?.onUtterance?.(new Blob(['s'], { type: 'audio/webm' }))
     })
 
+    return listens
+  }
+
+  /** End the follow-up listening take with whatever the mic `heard`. */
+  async function endFollowUpTake(listens: number, heardSpeech: boolean) {
+    await waitFor(() => expect(micHandle.start.mock.calls.length).toBeGreaterThan(listens))
+    const options = micHandle.start.mock.calls.at(-1)?.[0] as { onSilence?: () => void } | undefined
+
+    micHandle.stop.mockResolvedValueOnce({
+      audio: new Blob(['f'], { type: 'audio/webm' }),
+      durationMs: 1_500,
+      heardSpeech
+    })
+    await act(async () => {
+      options?.onSilence?.()
+    })
+  }
+
+  it('a spoken stop command in the barge capture ends the conversation when nothing follows', async () => {
+    const { hook, onStopWord, onSubmit } = renderConversation({ transcript: 'stop' })
+    const listens = await bargeWith(hook)
+
+    expect(onStopWord).not.toHaveBeenCalled()
+    await endFollowUpTake(listens, false)
+
     await waitFor(() => expect(onStopWord).toHaveBeenCalledTimes(1))
     // Only the kickoff turn was submitted — the "stop" capture never was.
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit).not.toHaveBeenCalledWith('stop')
+  })
+
+  it('"Stop." then more words interrupts and handles the new request instead of ending the chat', async () => {
+    const request = 'Actually, just tell me what time it is in Tokyo.'
+    const { hook, onStopWord, onSubmit } = renderConversation({ transcripts: ['Stop.', request] })
+    const listens = await bargeWith(hook)
+
+    await endFollowUpTake(listens, true)
+
+    await waitFor(() => expect(onSubmit).toHaveBeenLastCalledWith(request))
+    expect(onStopWord).not.toHaveBeenCalled()
+    expect(onSubmit).not.toHaveBeenCalledWith('Stop.')
+  })
+
+  it('muting mid-turn stops the barge monitor, so a muted user cannot interrupt', async () => {
+    const { hook } = renderConversation()
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
+    stopMonitor.mockClear()
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+
+    expect(stopMonitor).toHaveBeenCalled()
+  })
+
+  it('unmuting while the task still runs reopens the mic, so the user can interrupt by voice again', async () => {
+    const { hook, onInterrupt } = renderConversation()
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    const armed = monitorCalls.length
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+
+    await waitFor(() => expect(hook.result.current.status).toBe('thinking'))
+    await waitFor(() => expect(monitorCalls.length).toBe(armed + 1))
+    // It taps the conversation's reopened mic, not a second capture stream.
+    expect(monitorCalls.at(-1)?.mic).toBeTruthy()
+
+    act(() => {
+      monitorCalls.at(-1)?.onSpeech(false)
+    })
+    await act(async () => {
+      monitorCalls.at(-1)?.onUtterance?.(new Blob(['x'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onInterrupt).toHaveBeenCalledTimes(1))
   })
 
   it('re-arms a single monitor per turn (idempotent ensure)', async () => {

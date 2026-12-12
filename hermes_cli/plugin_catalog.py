@@ -22,7 +22,11 @@ import logging
 import re
 import threading
 import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
+from functools import cache
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -697,11 +701,34 @@ def load_catalog_cached(max_age: float = LIVE_CATALOG_TTL_SECONDS) -> Optional[l
     return entries_from_live_payload(data)
 
 
+# One snapshot for the kill list, pin checks and re-pins in a manual operation.
+# Resolve lazily: a check without catalog installs needs no network request.
+_update_catalog: ContextVar[Callable[[], Optional[dict[str, Any]]] | None] = ContextVar(
+    "plugin_update_catalog", default=None)
+
+
+@contextmanager
+def refresh_catalog_once() -> Iterator[None]:
+    """Nested updates share the batch's first fetch, including its offline fallback."""
+    if _update_catalog.get() is not None:
+        yield
+        return
+    token = _update_catalog.set(cache(lambda: fetch_live_catalog(force=True)))
+    try:
+        yield
+    finally:
+        _update_catalog.reset(token)
+
+
+def _catalog_payload() -> Optional[dict[str, Any]]:
+    return (_update_catalog.get() or fetch_live_catalog)()
+
+
 def load_catalog_live() -> list[PluginCatalogEntry]:
     """Entries from the live (or cached) catalog, else the in-tree catalog. When both name an entry at
     different pins the NEWER source supplies it — right after ``hermes update`` bumps an in-tree pin,
     a cache fetched before the bump must not re-install the old one (see :func:`_prefer_in_tree_entry`)."""
-    merged = entries_from_live_payload(fetch_live_catalog())
+    merged = entries_from_live_payload(_catalog_payload())
     return merged if merged is not None else load_catalog()
 
 
@@ -720,7 +747,7 @@ def _with_curated_fields(live: PluginCatalogEntry, tree: Optional[PluginCatalogE
 
 
 def live_removed_list() -> list[RemovedEntry]:
-    data = fetch_live_catalog()
+    data = _catalog_payload()
     return _removed_from_list(data.get("removed")) if data else []
 
 

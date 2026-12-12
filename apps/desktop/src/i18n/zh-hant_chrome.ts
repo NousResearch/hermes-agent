@@ -147,6 +147,7 @@ export const zhHantChrome = {
       noColor: '無顏色',
       menuAddFolder: '新增資料夾',
       menuSetActive: '設為使用中',
+      menuClearActive: '取消使用中',
       menuDelete: '刪除',
       reveal: '在資料夾中顯示',
       copyPath: '複製路徑',
@@ -305,6 +306,10 @@ export const zhHantChrome = {
           : `${provider} 已達到用量上限；現在就可以先選好重設後要用的模型。`,
       modelResets: (time: string) => `${time} 恢復`,
       modelLimitedTip: (time: string) => `此模型已達到自身上限，將於 ${time} 恢復。這裡的其他模型仍可使用。`,
+      allowanceUsed: (percent: string) => `${percent}% 已用`,
+      allowanceRemaining: (percent: string) => `${percent}% 剩餘`,
+      modelShares: '各模型用量占比',
+      usageUnavailable: '暫時無法取得用量',
       usageLeft: (percent: number, time: null | string) =>
         time ? `剩餘 ${percent}% · ${time} 重設` : `剩餘 ${percent}%`,
       poolAccounts: (count: number) => `${count} 個帳戶`,
@@ -382,10 +387,13 @@ export const zhHantChrome = {
       smart: '智慧',
       smartDescription: '自動評估操作，並在需要時詢問',
       off: '關閉',
-      offDescription: '不顯示核准提示，直接執行'
+      offDescription: '不顯示核准提示，直接執行',
+      unread: '未知',
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
     },
     statusbar: {
       unknown: '未知',
+      moreProjects: '更多專案',
       restart: '重新啟動',
       update: '更新',
       updateInProgress: '更新中',

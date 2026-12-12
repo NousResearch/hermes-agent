@@ -82,8 +82,10 @@
   }
 
   /* Secondary / watch windows omit the global nav rail (`SimplifiedNavigationSurface`), so keep
-     top clearance for inset macOS traffic lights when widened past the compact breakpoint. */
-  :root[data-shell='portal'] [data-contrib-shell]:not(:has([data-slot='global-nav'])) [data-slot='layout-cover'] {
+     top clearance for inset macOS traffic lights when widened past the compact breakpoint.
+     Keyed off a static attribute on `[data-contrib-shell]` rather than `:has(...)` — a descendant
+     `:has()` on the root shell invalidates style on every chat DOM mutation across open tabs. */
+  :root[data-shell='portal'] [data-contrib-shell][data-auxiliary-window] [data-slot='layout-cover'] {
     margin-block-start: max(var(--portal-workspace-inset-top), var(--window-native-top, 0px));
   }
 
@@ -186,6 +188,20 @@
     border-start-end-radius: inherit;
     box-shadow: var(--portal-shadow-workspace-highlight);
     pointer-events: none;
+  }
+}
+
+/* Compact frameless windows on Linux/Windows/WSLg (e.g. narrow tiled windows on Hyprland/Omarchy)
+   keep the 6px end inset on both route overlays and workspace panes so scrollbars never sit
+   inside Electron's 5px inside-resize band. */
+@media (max-width: 639.98px) {
+  :root[data-shell='portal'][data-window-controls-end]
+    [data-overlay-surface][data-page-surface]:not([data-in-tile]) {
+    padding-inline-end: var(--portal-workspace-inset-end);
+  }
+
+  :root[data-shell='portal'][data-window-controls-end] [data-slot='layout-cover'] {
+    margin-inline-end: var(--portal-workspace-inset-end);
   }
 }
 

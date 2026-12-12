@@ -621,6 +621,8 @@ gateway:
     channel_deps_missing: "Отсутствуют голосовые зависимости (PyNaCl / davey). Выполните: `{hint}`"
     channel_join_permissions: "Не удалось подключиться к голосовому каналу. Проверьте права бота (Connect + Speak)."
     channel_joined: "Подключился к голосовому каналу **{name}**.\nБуду озвучивать свои ответы и слушать вас. Используйте /voice leave, чтобы отключиться."
+    channel_pipeline_supervisor: "Голосовой конвейер: **супервизор в реальном времени (grok)** — мгновенные ответы, реальная работа поручается Hermes."
+    channel_pipeline_classic: "Голосовой конвейер: **классическая расшифровка** (запись → STT → агент → TTS)."
     channel_not_joined: "Не в голосовом канале."
     channel_left: "Покинул голосовой канал."
     transcript_echo: "**[Голос]** <@{user}>: {text}"
@@ -1221,6 +1223,7 @@ platform:
       ack_4: "Секунду."
       ack_5: "Занимаюсь."
       left_inactivity: "Покинул голосовой канал (тайм-аут бездействия)."
+      realtime_lost: "*Голос в реальном времени потерян — возвращаюсь к классической расшифровке.*"
     security:
       unauthorized_slash_alert: "⚠️ Попытка вызова слеш-команды Discord без доступа\nПользователь: {user_name} ({user_id})\nКанал: {chan_id} (сервер {guild_id})\nКоманда: {command_text}\nПричина: {reason}"
     thread:
@@ -2249,6 +2252,31 @@ cli:
     label_recording: "  Запись:    {value}"
     label_record_key: "  Клавиша записи: {shortcut}"
     label_requirements: "Требования:"
+    realtime:
+      enabled_suffix: " — в реальном времени (grok)"
+      auto_listen_hint: "Прослушивание начинается автоматически — просто говорите"
+      record_key_hint: "{shortcut} — пауза/возобновление прослушивания"
+      start_failed: "Не удалось запустить голос в реальном времени: {error}"
+      connecting: "Подключение голоса в реальном времени (grok)..."
+      input_unavailable: "Голосовой ввод недоступен: {error}"
+      paused: "Прослушивание в реальном времени приостановлено — {shortcut}, чтобы продолжить."
+      idle_paused: "Давно нет речи — прослушивание в реальном времени приостановлено ({shortcut}, чтобы продолжить)."
+      unsaid: "Не произнесено (голосовой чат завершился во время паузы): {text}"
+      ready: "🎙 Голос в реальном времени готов — просто говорите."
+      ready_hint: "({shortcut} — пауза)"
+      reconnecting: "Переподключение голоса в реальном времени…"
+      unavailable: "Голос в реальном времени недоступен ({detail})."
+      configured_unavailable: "Голос в реальном времени настроен, но недоступен: {detail}"
+      approval_spoken: "Hermes ждёт вашего подтверждения в терминале."
+      status_line: "  Реальное время: {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "подключено"
+      state_connecting: "подключение"
+      state_listening: "слушает"
+      state_paused: "на паузе"
+      state_failed: "сбой (активен классический режим)"
+      state_idle: "включено (не активно)"
+      brain_supervisor: "supervisor (общается grok, задачи выполняет Hermes)"
   render:
     response_transformed: "[Ответ преобразован после потоковой передачи]"
     banner_tagline: "{name} — фреймворк ИИ-агентов"
@@ -2304,6 +2332,7 @@ cli:
     process_goal_label: "фоновый процесс"
     last_output: "последнее: {detail}"
     starting: "запускается"
+    running: "выполняется"
     exit_code: "код выхода {code}"
     verdict_killed: "убит"
     verdict_lost: "потерян"
@@ -3957,6 +3986,13 @@ tips:
     p11: "Введите / для просмотра команд или Ctrl+P для палитры"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: использовано {used}% (осталось {remaining}%)"
+    reset: "Сброс {time}"
+    shares: "Доля использования по моделям:"
+    unavailable: "Данные об использовании временно недоступны"
+
 plan_usage:
   level_free: "Бесплатно"
   basis_line: "1× = цена {model}"

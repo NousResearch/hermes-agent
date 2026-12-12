@@ -166,4 +166,20 @@ describe('ProjectMenu', () => {
     fireEvent.click(reveal)
     expect(revealPath).not.toHaveBeenCalled()
   }, 15000)
+
+  // A Webapp tab names the gateway serving it `local`; its folders are there, not here.
+  it("keeps Reveal disabled for a Webapp tab's own `local` project", async () => {
+    window.document.documentElement.dataset.hermesDesktopHost = 'browser'
+
+    try {
+      render(<ProjectMenu isActive={false} project={{ ...autoProject, connectionId: 'local' } as SidebarProjectTree} />)
+      openTriggerMenu(screen.getByRole('button', { name: 'Actions' }))
+
+      const reveal = await screen.findByRole('menuitem', { name: 'Reveal in file manager' })
+
+      expect(reveal.getAttribute('aria-disabled')).toBe('true')
+    } finally {
+      delete window.document.documentElement.dataset.hermesDesktopHost
+    }
+  }, 15000)
 })

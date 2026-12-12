@@ -930,6 +930,21 @@ def _disable_suspicious_mcp_servers(config: dict[str, Any], results: dict[str, A
         config["mcp_servers"] = raw_mcp_servers
 
 
+def _migrate_to_58(config: dict[str, Any], results: dict[str, Any], quiet: bool) -> None:
+    # 57 → 58: voice.voice_chat_mode now defaults to "auto" (a live speech-to-speech engine when
+    # an OpenAI / xAI / Gemini key resolves). An existing home that never picked an engine had
+    # chained voice; pin that so an upgrade never starts billing a live voice model unasked.
+    existing = config.get("voice")
+    voice: dict[str, Any] = existing if isinstance(existing, dict) else {}
+    if str(voice.get("voice_chat_mode") or "").strip():
+        return
+    voice["voice_chat_mode"] = "chained"
+    config["voice"] = voice
+    _record(results, quiet, "voice.voice_chat_mode=chained (kept; new configs default to auto)",
+            "  ✓ Kept chained voice chat (voice.voice_chat_mode: chained). New installs pick a live "
+            "voice engine automatically; set voice.voice_chat_mode: auto to opt in.")
+
+
 MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], None]], ...] = (
     (12, _migrate_to_12),
     (13, _migrate_to_13),
@@ -1088,6 +1103,8 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
             "  ✓ Subagents now have no iteration cap by default (delegation.max_iterations was the old "
             "default 250, which cut long delegated tasks off mid-work). Set delegation.max_iterations "
             "to a number to restore a cap."))),
+    # 57 → 58: voice.voice_chat_mode defaults to "auto"; existing homes keep chained (see _migrate_to_58).
+    (58, _migrate_to_58),
 )
 
 #: Steps triggered by a legacy key or identifier (a renamed or retired key, a removed plugin or
@@ -1099,8 +1116,9 @@ MIGRATIONS: tuple[tuple[int, Callable[[dict[str, Any], dict[str, Any], bool], No
 #: out: it clears OPENAI_MODEL from .env, a generic name Hermes never reads but the user's tools may.
 #: v41 is left out too: it rewrites profile SOUL.md on a heading match, an artifact whose
 #: provenance the config stamp says nothing about. v56 is in: a retired model id is dead whoever
-#: wrote it.
-LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56})
+#: wrote it. v58 is in: an unset voice_chat_mode in an existing file was chained voice, and keeping
+#: it is the side that never starts billing a live engine (fresh installs are stamped 58 already).
+LEGACY_KEY_STEPS = frozenset({12, 14, 16, 17, 29, 33, 38, 39, 42, 43, 46, 50, 51, 52, 56, 58})
 
 #: Legacy-key steps that run on every migration pass whatever the stamp says, because a stamp at
 #: or past their version does not prove they ran: unreleased builds of the gateway-runtime branch

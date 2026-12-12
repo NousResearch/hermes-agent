@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { computed } from 'nanostores'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
+import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
 import { chatMessageText, collectUnspokenTurnSpeech, lastTextPartText } from '@/lib/chat-messages'
 import { triggerHaptic } from '@/lib/haptics'
@@ -12,17 +13,38 @@ import {
   resolveSpokenReply
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
-import { toLiveHistory } from '@/lib/voice-live'
+import { spokenAside, type VoiceAside } from '@/lib/voice-aside'
+import {
+  engineKeyRoute,
+  isLiveEngineMode,
+  LIVE_ENGINE_SIGN_IN,
+  LIVE_ENGINE_VENDOR,
+  type LiveAuthFallback,
+  type LiveEngineMode
+} from '@/lib/voice-live'
+import { engineShortName } from '@/lib/voice-live-copy'
+import { type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
 import { resetBrowseState } from '@/store/composer-input-history'
 import { recordFeatureUse } from '@/store/desktop-metrics'
-import { $gateway } from '@/store/gateway'
 import { notify, notifyError } from '@/store/notifications'
-import { $voiceLiveStatus, refreshVoiceLiveStatus, selectedVoiceChatMode } from '@/store/voice-live'
+import { requestRoute } from '@/store/recovery-requests'
+import { $todosBySession } from '@/store/todos'
+import {
+  $voiceLiveStatus,
+  autoFallbackMode,
+  configuredVoiceChatMode,
+  engineStatusFor,
+  refreshVoiceLiveStatus,
+  selectedVoiceChatMode,
+  setLiveEngineAuth,
+  signInForLiveEngine
+} from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
+import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
-import { resumeWakeAfterVoice } from '@/store/wake-word'
+import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
 import { pinFloatingComposerCapture } from '../floating-target'
 import type { ComposerTarget } from '../focus'
@@ -33,7 +55,9 @@ import type { ChatBarProps } from '../types'
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
+import { chatLiveHistory } from './use-voice-live-prewarm'
 import { useVoiceRecorder } from './use-voice-recorder'
+import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
 interface UseComposerVoiceArgs {
   busy: boolean
@@ -45,6 +69,10 @@ interface UseComposerVoiceArgs {
   /** Interrupt the in-flight agent turn (Stop-button seam) — fired when the
    *  user speaks over the model while it is still generating. */
   onInterrupt?: () => Promise<void> | void
+  /** Redirect the running turn (`session.redirect`): a live voice's steer_hermes. */
+  onSteer?: ChatBarProps['onSteer']
+  /** A note to the running turn with no user bubble (`session.steer`): chained Voice Chat's mid-task words. */
+  onSteerHidden?: ChatBarProps['onSteerHidden']
   onSubmit: ChatBarProps['onSubmit']
   onTranscribeAudio: ChatBarProps['onTranscribeAudio']
   /** Dictation that goes straight out as a turn (`↑` in the strip). */
@@ -74,6 +102,8 @@ export function useComposerVoice({
   insertText,
   maxRecordingSeconds,
   onInterrupt,
+  onSteer,
+  onSteerHidden,
   onSubmit,
   onTranscribeAudio,
   onTranscriptAndSend,
@@ -85,6 +115,9 @@ export function useComposerVoice({
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages } = useComposerScope()
+  // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
+  // become a message, a submit or model input.
+  const { beginSpokenLine, submitFromVoice } = useVoiceSpokenLineBinding(useSessionView().$transcriptStoredId)
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -106,12 +139,20 @@ export function useComposerVoice({
   useEffect(() => (voiceConversationActive ? retainVoiceStreamPaint() : undefined), [voiceConversationActive])
   // Engine selection is latched at conversation START (a Settings change
   // applies to the next conversation, never mid-call).
-  const [liveEngineActive, setLiveEngineActive] = useState(false)
+  const [activeLiveMode, setActiveLiveMode] = useState<null | LiveEngineMode>(null)
+  const liveEngineActive = activeLiveMode !== null
+  // Engines Auto tried this conversation that would not start (reset at each start).
+  const autoRefusedRef = useRef<LiveEngineMode[]>([])
   // Barge-in can retain a submit callback from a render where the interrupted
   // turn was still busy. Read the current gate when its transcript arrives so
   // that stale closure does not silently drop the next voice turn.
   const busyRef = useRef(busy)
   busyRef.current = busy
+  // A live call's end notice keeps the "Call again" callback from the render that call ended in:
+  // read the current gate when it is clicked, so an old notice cannot restart (and re-pick the
+  // engine of) a call already running, nor start one on a composer that is disabled now.
+  const callAgainBlockedRef = useRef(false)
+  callAgainBlockedRef.current = disabled || voiceConversationActive
   const ownsWakeIndicatorRef = useRef(false)
   const previousSessionIdRef = useRef(sessionId)
   const voiceStartRequest = useStore($voiceConversationStartRequest)
@@ -122,7 +163,13 @@ export function useComposerVoice({
     previousSessionIdRef.current = sessionId
   }, [sessionId])
 
-  const { cancel: cancelDictation, dictate, stopAndSend, voiceActivityState, voiceStatus } = useVoiceRecorder({
+  const {
+    cancel: cancelDictation,
+    dictate,
+    stopAndSend,
+    voiceActivityState,
+    voiceStatus
+  } = useVoiceRecorder({
     focusInput,
     maxRecordingSeconds,
     onTranscript: insertText,
@@ -167,12 +214,19 @@ export function useComposerVoice({
   /**
    * Voice-conversation selector: every unspoken assistant bubble of the turn,
    * in order — narration interims AND the final answer, not just whichever
-   * bubble happens to be last. See `collectUnspokenTurnSpeech`.
+   * bubble happens to be last. See `collectUnspokenTurnSpeech`. An aside the
+   * turn could not take any more (it was already finishing) runs as its own
+   * follow-up turn; the backend flags that row (`voiceAside`): it continues the turn.
    */
   const pendingTurnResponse = () => {
     const messages = $messages.get()
 
-    return collectUnspokenTurnSpeech(messages, resolveSpokenReply(sessionId, messages)?.id ?? null)
+    return collectUnspokenTurnSpeech(
+      messages,
+      resolveSpokenReply(sessionId, messages)?.id ?? null,
+      message => message.voiceAside === true,
+      { turnRunning: busyRef.current }
+    )
   }
 
   const consumePendingResponse = () => {
@@ -184,7 +238,7 @@ export function useComposerVoice({
     }
   }
 
-  const submitVoiceTurn = async (text: string) => {
+  const submitVoiceTurn = async (text: string, voiceAside?: VoiceAside) => {
     if (busyRef.current) {
       return
     }
@@ -192,7 +246,7 @@ export function useComposerVoice({
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
-    await onSubmit(text, { voiceTurn: true })
+    await submitFromVoice(() => onSubmit(text, { voiceTurn: true, ...(voiceAside && { voiceAside }) }))
   }
 
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
@@ -201,24 +255,59 @@ export function useComposerVoice({
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
-    await onSubmit(text, { surface: 'voice-live', voiceContext })
+    await submitFromVoice(() => onSubmit(text, { surface: 'voice-live', voiceContext }))
   }
 
-  /** Recent text turns of this chat, as GPT-Live startup history. */
-  const seedLiveHistory = () =>
-    toLiveHistory(
-      $messages
-        .get()
-        .filter(m => !m.hidden && (m.role === 'user' || m.role === 'assistant'))
-        .map(m => ({ role: m.role as 'assistant' | 'user', text: chatMessageText(m) }))
-    )
+  /** Recent text turns of this chat, as the live voice model's startup history. */
+  const seedLiveHistory = () => chatLiveHistory($messages.get())
 
   /** The tool Hermes is running right now, for quiet progress in the voice. */
-  const activeToolLabel = () => {
+  const activeTool = (): null | VoiceToolActivity => {
     const last = $messages.get().findLast(m => m.role === 'assistant' && !m.hidden)
     const running = last?.parts.findLast(part => part.type === 'tool-call' && part.result === undefined)
 
-    return running && running.type === 'tool-call' ? running.toolName : null
+    return running && running.type === 'tool-call'
+      ? { args: running.args as Record<string, unknown> | undefined, name: running.toolName }
+      : null
+  }
+
+  const activeToolLabel = () => activeTool()?.name ?? null
+
+  /** Clarify questions and approvals this chat's turn blocks on, asked and answered by voice. */
+  const voicePrompts: VoicePrompts = {
+    answer: answerVoicePrompt,
+    pending: () => pendingVoicePrompt(sessionId),
+    speech: prompt =>
+      voicePromptSpeech(prompt, {
+        approval: t.notifications.voice.promptApproval,
+        choices: t.notifications.voice.promptChoices
+      })
+  }
+
+  /** How far the running turn has got, for the live voice's status notes. */
+  const turnProgress = (): VoiceTurnProgress => {
+    const messages = $messages.get()
+    const turn = messages.slice(messages.findLastIndex(m => m.role === 'user') + 1)
+    const assistant = turn.filter(m => m.role === 'assistant' && !m.hidden)
+    const stepsDone = assistant
+      .flatMap(m => m.parts)
+      .filter(p => p.type === 'tool-call' && p.result !== undefined).length
+    const lastText = assistant.length ? chatMessageText(assistant[assistant.length - 1]).trim() : ''
+    const todos =
+      (sessionId ? $todosBySession.get()[sessionId] : undefined)?.filter(t => t.status !== 'cancelled') ?? []
+
+    return {
+      commentary: lastText.split(/(?<=[.!?])\s+/).at(-1) || undefined,
+      stepsDone,
+      todo: todos.length
+        ? {
+            current: todos.find(t => t.status === 'in_progress')?.content,
+            done: todos.filter(t => t.status === 'completed').length,
+            total: todos.length
+          }
+        : undefined,
+      tool: activeTool()
+    }
   }
 
   const wakePausedRef = useRef(false)
@@ -229,7 +318,54 @@ export function useComposerVoice({
   // fail and the conversation never starts listening.
   const wakePauseBarrierRef = useRef<Promise<void> | null>(null)
 
+  /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
+   *  decided in the same state batch so the other engine never sees a frame of
+   *  `enabled`. A live mode selected without its API key configured on the
+   *  gateway falls back to chained with a notice rather than a dead button.
+   *  Every start reads the CURRENT setting: "Call again" after a live call
+   *  ends goes through here too, so an engine picked in between is the one
+   *  that connects (and bills), never the call that just ended. */
+  const activateConversation = useCallback(() => {
+    const status = $voiceLiveStatus.get()
+    const mode = selectedVoiceChatMode(status)
+    let liveMode: null | LiveEngineMode = null
+
+    if (isLiveEngineMode(mode)) {
+      const provider = engineStatusFor(status, mode)
+      const signIn = LIVE_ENGINE_SIGN_IN[mode]
+
+      if (provider?.available) {
+        liveMode = mode
+      } else {
+        notify({
+          id: 'voice-live-unavailable',
+          kind: 'warning',
+          message: t.notifications.voice.liveUnavailable(provider?.reason ?? status?.reason ?? 'not configured'),
+          ...(signIn && {
+            action: {
+              label: t.composer.voiceEngineSignIn(signIn.account),
+              onClick: () => signInForLiveEngine(signIn.provider)
+            }
+          })
+        })
+      }
+    }
+
+    autoRefusedRef.current = []
+    setActiveLiveMode(liveMode)
+    setVoiceConversationActive(true)
+    recordFeatureUse('voice_conversation')
+  }, [t])
+
+  const callAgain = useCallback(() => {
+    if (!callAgainBlockedRef.current) {
+      activateConversation()
+    }
+  }, [activateConversation])
+
   const chainedConversation = useVoiceConversation({
+    activeToolLabel,
+    asideRows: () => $messages.get().filter(message => message.voiceAside === true).length,
     busy,
     consumePendingResponse,
     enabled: voiceConversationActive && !liveEngineActive,
@@ -238,12 +374,20 @@ export function useComposerVoice({
     // the same seam as the Stop button — so the interjection becomes the next
     // turn instead of waiting behind a reply the user already rejected.
     onInterrupt,
+    // Words said while the turn runs join it as the user's own words, marked spoken: the backend frames
+    // them for the model (it answers them briefly and keeps working).
+    onAside: onSteerHidden ? text => onSteerHidden(text, spokenAside('chained')) : undefined,
+    voicePrompts,
     // A spoken stop command ("stop", "never mind", "goodbye", …) ends the
     // hands-free conversation. Flipping the flag is the authoritative off
     // switch — the enabled=false prop + effect below drive conversation.end()
     // teardown (mic close, wake re-arm).
     onStopWord: () => setVoiceConversationActive(false),
-    onSubmit: submitVoiceTurn,
+    beginSpokenLine,
+    // Said as the turn finished, its answer unheard: sent as an aside's follow-up (the user's words,
+    // marked spoken; the backend's chained note tells that turn to give the unheard answer again).
+    onSubmit: (text, followsUnheardAnswer) =>
+      submitVoiceTurn(text, followsUnheardAnswer ? spokenAside('chained') : undefined),
     onTranscribeAudio,
     pendingResponse: pendingTurnResponse,
     // Before the conversation opens the mic, wait for any in-flight wake.pause
@@ -251,46 +395,123 @@ export function useComposerVoice({
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined
   })
 
+  /** Auto promised the best voice that works, not the first one with a credential: when that
+   *  engine's session is refused (rejected key, vendor 4xx/5xx), move this call to the next engine
+   *  with a credential, else chained, and say once which one and why. A chosen engine keeps
+   *  failing loudly instead (the hook's own error toast). */
+  const fallBackFromRefusedEngine = (error: unknown, refused: LiveEngineMode): boolean => {
+    const status = $voiceLiveStatus.get()
+
+    if (configuredVoiceChatMode(status) !== 'auto') {
+      return reportRefusedSubscription(error, refused)
+    }
+
+    autoRefusedRef.current = [...autoRefusedRef.current, refused]
+    const next = autoFallbackMode(status, autoRefusedRef.current)
+    notify({
+      action: { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      detail: error instanceof Error ? error.message : undefined,
+      id: 'voice-auto-fallback',
+      kind: 'warning',
+      message: t.notifications.voice.autoFallback(
+        engineShortName(t.composer, refused),
+        LIVE_ENGINE_VENDOR[refused],
+        engineShortName(t.composer, next)
+      )
+    })
+    setActiveLiveMode(isLiveEngineMode(next) ? next : null)
+
+    return true
+  }
+
+  /** A chosen engine whose call went to the subscription and was refused (allowance used up, or
+   *  voice not in the plan): say so in the user's words and offer the API key, switching this
+   *  engine to it in one click when a key exists. Anything else keeps the hook's own toast. */
+  const reportRefusedSubscription = (error: unknown, refused: LiveEngineMode): boolean => {
+    const engine = engineStatusFor($voiceLiveStatus.get(), refused)
+    const signIn = LIVE_ENGINE_SIGN_IN[refused]
+
+    // auto with a key: the key was tried after the plan, so the failure is the key's (the hook's
+    // own toast carries the vendor detail); only a call that ended on the plan is the plan's.
+    const endedOnPlan =
+      engine?.credentials?.subscription &&
+      (engine.auth === 'subscription' || (engine.auth === 'auto' && !engine.credentials.apiKey))
+
+    if (!signIn || !endedOnPlan) {
+      return false
+    }
+
+    const hasKey = engine?.credentials?.apiKey === true
+    notify({
+      action: hasKey
+        ? {
+            label: t.notifications.voice.useApiKey(LIVE_ENGINE_VENDOR[refused]),
+            onClick: () =>
+              void setLiveEngineAuth(refused, 'api_key').catch(err =>
+                notifyError(err, t.composer.voiceEngineChangeFailed)
+              )
+          }
+        : { label: t.notifications.actions.openKeys, onClick: () => requestRoute(engineKeyRoute(refused)) },
+      detail: error instanceof Error ? error.message : undefined,
+      id: 'voice-subscription-refused',
+      kind: 'warning',
+      message: t.notifications.voice.subscriptionRefused(
+        engineShortName(t.composer, refused),
+        signIn.plan,
+        LIVE_ENGINE_VENDOR[refused],
+        hasKey
+      )
+    })
+    setVoiceConversationActive(false)
+
+    return true
+  }
+
+  /** The call is up, but on the API key: the plan refused it or its allowance ran out. Say so once. */
+  const noteAuthFallback = (fallback: LiveAuthFallback, mode: LiveEngineMode) => {
+    const signIn = LIVE_ENGINE_SIGN_IN[mode]
+
+    if (!signIn) {
+      return
+    }
+
+    const copy =
+      fallback.reason === 'quota' ? t.notifications.voice.authFallbackQuota : t.notifications.voice.authFallbackRefused
+    notify({
+      detail: fallback.detail || undefined,
+      id: 'voice-auth-fallback',
+      kind: 'warning',
+      message: copy(engineShortName(t.composer, mode), signIn.plan, LIVE_ENGINE_VENDOR[mode])
+    })
+  }
+
   const liveConversation = useVoiceLiveConversation({
-    activeToolLabel,
+    turnProgress,
+    voicePrompts,
     beforeMicOpen: () => wakePauseBarrierRef.current ?? undefined,
     busy,
     consumePendingResponse,
-    enabled: voiceConversationActive && liveEngineActive,
+    enabled: voiceConversationActive && activeLiveMode !== null,
+    mode: activeLiveMode ?? 'gpt-live',
+    // The user's own words, marked said to a live voice: the backend frames them for the model
+    // (voice_turn_route.VOICE_LIVE_ASIDE_NOTE: the voice already replied).
+    onAside: onSteerHidden ? text => onSteerHidden(text.replace(/\s+/g, ' ').trim(), spokenAside('live')) : undefined,
+    onAuthFallback: noteAuthFallback,
     onFatalError: () => setVoiceConversationActive(false),
+    onReconnect: callAgain,
     onInterrupt,
+    onStartFailed: fallBackFromRefusedEngine,
     onStopWord: () => setVoiceConversationActive(false),
+    // A live voice's steer_hermes, marked spoken: its correction row continues the voice turn (and is
+    // where the redirected answer starts: live-voice-corrections.ts).
+    onSteer: onSteer ? text => onSteer(text, 'interrupt', spokenAside('live')) : undefined,
+    beginSpokenLine,
     onSubmit: submitLiveDelegation,
     pendingResponse: pendingTurnResponse,
     seedHistory: seedLiveHistory
   })
 
   const conversation = liveEngineActive ? liveConversation : chainedConversation
-
-  /** Turn the conversation on with the engine `voice.voice_chat_mode` selects,
-   *  decided in the same state batch so the other engine never sees a frame of
-   *  `enabled`. gpt-live selected but not startable (no OpenAI key on the
-   *  gateway) falls back to chained with a notice rather than a dead button. */
-  const activateConversation = useCallback(() => {
-    const status = $voiceLiveStatus.get()
-    let live = false
-
-    if (selectedVoiceChatMode(status) === 'gpt-live') {
-      if (status?.available) {
-        live = true
-      } else {
-        notify({
-          id: 'voice-live-unavailable',
-          kind: 'warning',
-          message: t.notifications.voice.liveUnavailable(status?.reason ?? 'not configured')
-        })
-      }
-    }
-
-    setLiveEngineActive(live)
-    setVoiceConversationActive(true)
-    recordFeatureUse('voice_conversation')
-  }, [t])
 
   useEffect(() => {
     if (!voiceConversationActive) {
@@ -376,7 +597,7 @@ export function useComposerVoice({
 
     const barrier = (async () => {
       try {
-        await $gateway.get()?.request('wake.pause', {})
+        await pauseWakeWord()
       } catch {
         // No wake listener / older backend — nothing held the mic.
       }

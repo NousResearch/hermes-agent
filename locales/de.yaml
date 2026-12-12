@@ -621,6 +621,8 @@ gateway:
     channel_deps_missing: "Sprach-Abhängigkeiten fehlen (PyNaCl / davey). Führen Sie aus: `{hint}`"
     channel_join_permissions: "Beitritt zum Sprachkanal fehlgeschlagen. Prüfen Sie die Bot-Berechtigungen (Verbinden + Sprechen)."
     channel_joined: "Sprachkanal **{name}** beigetreten.\nIch spreche meine Antworten und höre Ihnen zu. Verwenden Sie /voice leave zum Trennen."
+    channel_pipeline_supervisor: "Sprach-Pipeline: **Echtzeit-Supervisor (grok)** — sofortige Antworten, die eigentliche Arbeit übernimmt Hermes."
+    channel_pipeline_classic: "Sprach-Pipeline: **klassische Transkription** (Aufnahme → STT → Agent → TTS)."
     channel_not_joined: "Nicht in einem Sprachkanal."
     channel_left: "Sprachkanal verlassen."
     transcript_echo: "**[Sprache]** <@{user}>: {text}"
@@ -1221,6 +1223,7 @@ platform:
       ack_4: "Eine Sekunde bitte."
       ack_5: "Bin dran."
       left_inactivity: "Sprachkanal verlassen (Zeitüberschreitung wegen Inaktivität)."
+      realtime_lost: "*Echtzeit-Sprachverbindung verloren — zurück zur klassischen Transkription.*"
     security:
       unauthorized_slash_alert: "⚠️ Nicht autorisierter Discord-Slash-Versuch\nBenutzer: {user_name} ({user_id})\nKanal: {chan_id} (Guild {guild_id})\nBefehl: {command_text}\nGrund: {reason}"
     thread:
@@ -2249,6 +2252,31 @@ cli:
     label_recording: "  Aufnahme:  {value}"
     label_record_key: "  Aufnahmetaste: {shortcut}"
     label_requirements: "Voraussetzungen:"
+    realtime:
+      enabled_suffix: " — Echtzeit (grok)"
+      auto_listen_hint: "Zuhören startet automatisch — sprechen Sie einfach"
+      record_key_hint: "{shortcut} zum Pausieren/Fortsetzen des Zuhörens"
+      start_failed: "Echtzeit-Sprache konnte nicht gestartet werden: {error}"
+      connecting: "Echtzeit-Sprache (grok) wird verbunden..."
+      input_unavailable: "Spracheingabe nicht verfügbar: {error}"
+      paused: "Echtzeit-Zuhören pausiert — {shortcut} zum Fortsetzen."
+      idle_paused: "Eine Weile keine Sprache — Echtzeit-Zuhören pausiert ({shortcut} zum Fortsetzen)."
+      unsaid: "Nicht gesprochen (der Sprachchat endete während der Pause): {text}"
+      ready: "🎙 Echtzeit-Sprache bereit — sprechen Sie einfach."
+      ready_hint: "({shortcut} pausiert)"
+      reconnecting: "Echtzeit-Sprache wird neu verbunden…"
+      unavailable: "Echtzeit-Sprache nicht verfügbar ({detail})."
+      configured_unavailable: "Echtzeit-Sprache konfiguriert, aber nicht verfügbar: {detail}"
+      approval_spoken: "Hermes benötigt Ihre Freigabe im Terminal."
+      status_line: "  Echtzeit:  {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "verbunden"
+      state_connecting: "verbindet"
+      state_listening: "hört zu"
+      state_paused: "pausiert"
+      state_failed: "fehlgeschlagen (klassischer Fallback aktiv)"
+      state_idle: "aktiviert (nicht aktiv)"
+      brain_supervisor: "supervisor (grok spricht, Hermes wird befragt)"
   render:
     response_transformed: "[Antwort nach dem Streaming umgewandelt]"
     banner_tagline: "{name} - KI-Agenten-Framework"
@@ -2304,6 +2332,7 @@ cli:
     process_goal_label: "Hintergrundprozess"
     last_output: "zuletzt: {detail}"
     starting: "startet"
+    running: "läuft"
     exit_code: "Exit {code}"
     verdict_killed: "beendet (kill)"
     verdict_lost: "verloren"
@@ -3957,6 +3986,13 @@ tips:
     p11: "Geben Sie / ein, um Befehle zu durchsuchen, oder Ctrl+P für die Palette"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% genutzt ({remaining}% verbleibend)"
+    reset: "Zurückgesetzt {time}"
+    shares: "Nutzungsanteil nach Modell:"
+    unavailable: "Nutzung vorübergehend nicht verfügbar"
+
 plan_usage:
   level_free: "Kostenlos"
   basis_line: "1× = Preis von {model}"

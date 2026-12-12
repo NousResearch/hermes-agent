@@ -16,13 +16,15 @@ import weakref
 from contextlib import suppress
 from difflib import SequenceMatcher
 from types import SimpleNamespace
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from agent.i18n import t
 from gateway.config import Platform
 from gateway.platforms.base import build_auto_tts_output_path
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource
+from gateway.voice_realtime.calls import GrokVoiceCalls
+from gateway.voice_realtime.mixin import GatewayVoiceRealtimeMixin, _voice_controller_key
 
 logger = logging.getLogger("gateway.run")  # log-record parity with the origin module
 
@@ -61,7 +63,7 @@ def _owner_voice_config(owner_profile: Optional[str]) -> dict:
         return load_config().get("voice") or {}
 
 
-class GatewayVoiceMixin:
+class GatewayVoiceMixin(GatewayVoiceRealtimeMixin):
     def _voice_key(self, platform: Platform, chat_id: str, profile: Optional[str] = None) -> str:
         """``<profile>:<platform>:<chat_id>`` under multiplexing (else two bots in one channel
         share a key and one ``/voice`` flips the other's); default keeps ``<platform>:<chat>``.
@@ -85,6 +87,12 @@ class GatewayVoiceMixin:
         if hasattr(adapter, "_voice_input_callback"):
             adapter._voice_input_callback = functools.partial(
                 self._handle_voice_channel_input, adapter=adapter)
+        # Grok Voice calls: the adapter offers its side (audio, roster, text channel) as a
+        # transport; the session owner lives here in core. Bound once, so a re-bind keeps the calls.
+        transport = getattr(adapter, "voice_call_transport", None)
+        if transport is not None and getattr(adapter, "_voice_live_calls", None) is None:
+            adapter._voice_live_calls = GrokVoiceCalls(transport, functools.partial(
+                self._handle_voice_channel_function_call, adapter=adapter))
 
     def _load_voice_modes(self) -> dict[str, str]:
         try:
@@ -278,7 +286,13 @@ class GatewayVoiceMixin:
             adapter._voice_sources[guild_id] = event.source.to_dict()
         self._apply_voice_mode(adapter, self._voice_key_for_source(event.source),
                                event.source.chat_id, "all")
-        return t("gateway.voice.channel_joined", name=voice_channel.name)
+        # Say which voice pipeline actually engaged: Grok Voice falls back to classic silently
+        # (deps, credential, config); otherwise the only evidence is a log line.
+        session_for = getattr(adapter, "voice_realtime_session", None)
+        live = callable(session_for) and session_for(guild_id) is not None
+        pipeline = t("gateway.voice.channel_pipeline_supervisor" if live else "gateway.voice.channel_pipeline_classic")
+        joined, _, usage = t("gateway.voice.channel_joined", name=voice_channel.name).partition("\n")
+        return "\n".join(part for part in (joined, pipeline, usage) if part)
 
     async def _handle_voice_channel_leave(self, event: MessageEvent) -> str:
         adapter = self._delivery_adapter_for(event.source)
@@ -292,6 +306,7 @@ class GatewayVoiceMixin:
         except Exception as e:
             logger.warning("Error leaving voice channel: %s", e)
         # Always clean up state even if leave raised an exception
+        self._voice_realtime_controller_map().pop(_voice_controller_key(adapter, guild_id), None)
         self._apply_voice_mode(adapter, self._voice_key_for_source(event.source),
                                event.source.chat_id, "off")
         if hasattr(adapter, "_voice_input_callback"):
@@ -304,12 +319,17 @@ class GatewayVoiceMixin:
         (#139345): reading ``self.adapters`` would miss its call or borrow the primary bot's."""
         if source.platform != Platform.DISCORD:
             return None
-        adapter = self._delivery_adapter_for(source)
-        bound = getattr(adapter, "_voice_text_channels", None)
-        if not (isinstance(bound, dict) and hasattr(adapter, "voice_mixer_active")):
+        # Voice turns and supervisor consults share the bound text channel's session, so one
+        # lookup covers typed and spoken turns. A live supervisor controller counts like an
+        # installed mixer: consult progress is narrated by the voice model, not TTS-acked.
+        binding = self._voice_realtime_binding_for_chat(source)
+        if binding is None:
             return None
-        return next((gid for gid, channel in bound.items()
-                     if str(channel) == str(source.chat_id) and adapter.voice_mixer_active(gid)), None)
+        adapter, guild_id = binding
+        mixer_on = hasattr(adapter, "voice_mixer_active") and adapter.voice_mixer_active(guild_id)
+        if mixer_on or self._voice_realtime_controller(adapter, guild_id) is not None:
+            return guild_id
+        return None
 
     def _handle_voice_timeout_cleanup(self, chat_id: str, *, adapter=None) -> None:
         """Adapter callback on voice-channel timeout: clear runner-side voice_mode state.
@@ -319,6 +339,18 @@ class GatewayVoiceMixin:
         key = self._voice_key(Platform.DISCORD, chat_id,
                               profile=getattr(adapter, "_owner_profile", None))
         self._apply_voice_mode(adapter, key, chat_id, "off")
+        # Sweep supervisor controllers whose realtime session went away with the voice
+        # connection (the timeout only reports the text chat id).
+        controllers = self._voice_realtime_controller_map()
+        if controllers and adapter is not None:
+            session_for = getattr(adapter, "voice_realtime_session", None)
+            owner = getattr(adapter, "_owner_profile", None)
+            for ctrl_key in list(controllers):
+                profile, gid = ctrl_key
+                if profile != owner:
+                    continue  # another profile's bot; its own timeout sweeps it
+                if session_for is None or session_for(gid) is None:
+                    controllers.pop(ctrl_key, None)
 
     def _is_duplicate_voice_transcript(self, binding: tuple, user_id: int, transcript: str) -> bool:
         """Suppress repeated STT outputs for one recent utterance (voice capture can emit it twice a
@@ -392,11 +424,29 @@ class GatewayVoiceMixin:
         source._transport_adapter_ref = weakref.ref(adapter)
         return source
 
+    def _voice_channel_source(self, adapter, guild_id: int, user_id: int) -> Optional[SessionSource]:
+        """The SessionSource a voice-channel utterance runs under: the bound text channel's own
+        source (voice shares the text conversation's session), else a synthetic one on that
+        channel id; None when the guild has no bound text channel. Used by the realtime
+        supervisor's TurnRunner so it resolves the same session key as the transcript path."""
+        text_ch_id = adapter._voice_text_channels.get(guild_id) if adapter else None
+        if not text_ch_id:
+            return None
+        source = self._voice_input_source(adapter, guild_id, user_id, text_ch_id)
+        from gateway.session_identity import clear_identity
+        clear_identity(source)
+        self._canonicalize(source, transport_profile=getattr(adapter, "_owner_profile", None))  # ty: ignore[missing-attribute]
+        return source
+
     async def _handle_voice_channel_input(
-        self, guild_id: int, user_id: int, transcript: str, *, adapter=None
+        self, guild_id: int, user_id: int, transcript: str, *, consult: bool = False, adapter=None
     ):
-        """Handle transcribed voice from a voice channel. ``adapter`` captured the audio; under
-        multiplexing each profile's bot dispatches through its own adapter, never the default's."""
+        """Handle transcribed voice (or a supervisor consult) from a voice channel. ``adapter``
+        captured the audio; under multiplexing each profile's bot dispatches through its own
+        adapter, never the default's. Both run in the bound text channel's session. Consults
+        (the voice model's restatement, not the user's words) skip STT dedup and the transcript
+        echo, and run as ``MessageType.TEXT`` so classic streaming-TTS never treats them as a
+        voice utterance."""
         if adapter is None:
             adapter = self.adapters.get(Platform.DISCORD)
         text_ch_id = adapter._voice_text_channels.get(guild_id) if adapter else None
@@ -430,19 +480,20 @@ class GatewayVoiceMixin:
             logger.debug("Unauthorized voice input from user %d, ignoring", user_id)
             return
         binding = (getattr(adapter, "_owner_profile", None), guild_id, text_ch_id)
-        if self._is_duplicate_voice_transcript(binding, user_id, transcript):
+        if not consult and self._is_duplicate_voice_transcript(binding, user_id, transcript):
             logger.info("Suppressing duplicate voice transcript for guild=%s user=%s (%d chars)",
                         guild_id, user_id, len(transcript))
             return
         # Echo the transcript into the text channel (after auth, with mention sanitization).
-        with suppress(Exception):
-            channel = adapter._client.get_channel(text_ch_id)
-            if channel:
-                safe_text = transcript[:2000].replace("@everyone", "@\u200beveryone")
-                safe_text = safe_text.replace("@here", "@\u200bhere")
-                await channel.send(t("gateway.voice.transcript_echo", user=user_id, text=safe_text))
-        # Bound text channel's channel_prompt and skills: voice input gets the same per-channel
-        # context, and a first spoken turn opens the session, the only point skills load.
+        if not consult:
+            with suppress(Exception):
+                channel = adapter._client.get_channel(text_ch_id)
+                if channel:
+                    safe_text = transcript[:2000].replace("@everyone", "@\u200beveryone")
+                    safe_text = safe_text.replace("@here", "@\u200bhere")
+                    await channel.send(t("gateway.voice.transcript_echo", user=user_id, text=safe_text))
+        # Bound text channel's channel_prompt and skills: voice input (consults included) gets the
+        # same per-channel context, and a first spoken turn opens the session, the only point skills load.
         # A thread inherits its parent's bindings, as its typed messages do.
         channel_prompt = auto_skill = None
         parent_id = source.parent_chat_id or None
@@ -455,35 +506,77 @@ class GatewayVoiceMixin:
             auto_skill = bound if isinstance(bound, list) else None
         # Synthetic MessageEvent for the normal pipeline; the SimpleNamespace raw_message lets
         # _get_guild_id() extract guild_id so _send_voice_reply() plays audio in the voice channel.
+        # Stamped up front so the typing indicator and the final text send agree: a consult
+        # is voice-only unless voice.grok_live.discord_text_mirror opts its reply into the channel.
+        text_mirror = False
+        if consult:
+            controller = self._voice_realtime_controller(adapter, guild_id)
+            text_mirror = self._voice_discord_text_mirror(controller)
         event = MessageEvent(
-            source=source, text=transcript, message_type=MessageType.VOICE,
+            source=source, text=transcript,
+            message_type=MessageType.TEXT if consult else MessageType.VOICE,
             raw_message=SimpleNamespace(guild_id=guild_id, guild=None),
-            channel_prompt=channel_prompt, auto_skill=auto_skill)
+            channel_prompt=channel_prompt, auto_skill=auto_skill,
+            voice_consult=consult, voice_text_mirror=text_mirror)
         await adapter.handle_message(event)
 
-    def _should_send_voice_reply(
-        self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
-    ) -> bool:
-        """False when voice_mode is off for this chat, the response is empty/an error, the agent
-        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
-        — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
-        if not response or response.startswith("Error:"):
-            return False
+    def _run_agent_start_streaming_tts(
+        self, source: SessionSource, message_type: Optional[str],
+        _status_thread_metadata: Optional[dict[str, Any]], streaming_tts_consumer_holder: list,
+    ) -> None:
+        """Start the streaming-TTS consumer for a voice-input turn on an auto-TTS chat.
+
+        Created on the gateway loop thread (not run_sync's executor); an inactive consumer leaves
+        the holder None so the whole-file fallback path runs."""
+        # Skip when streaming TTS already delivered audio for this turn (#60671).
+        # This avoids a cross-scope NameError: the outer interrupt / finalisation paths reference the
+        # consumer via ``streaming_tts_consumer_holder[0]``. Gates: voice input, auto-TTS enabled for this
+        # chat, adapter supports streaming, and a usable streaming TTS provider configured. See #60671.
+        _stts_adapter = self._delivery_adapter_for(source)
+        _is_voice_input = (
+            message_type is not None
+            and str(getattr(message_type, "value", message_type)).lower() == "voice"
+        )
+        if _stts_adapter is None or not _is_voice_input or not _stts_adapter._should_auto_tts_for_chat(source.chat_id):
+            return
+        try:
+            from gateway.streaming_tts_consumer import StreamingTTSConsumer
+            from tools.tts_tool import _load_tts_config
+            _stts_consumer = StreamingTTSConsumer(
+                adapter=_stts_adapter, chat_id=source.chat_id, tts_config=_load_tts_config(),
+                loop=self._gateway_loop or asyncio.get_event_loop(),
+                metadata=_status_thread_metadata,
+            )
+            if _stts_consumer.active:
+                streaming_tts_consumer_holder[0] = _stts_consumer
+                _stts_consumer.start()
+        except Exception as _stts_err:
+            logger.debug("Could not set up streaming TTS consumer: %s", _stts_err)
+
+    def _reply_will_be_spoken(self, source: SessionSource, message_type: object) -> bool:
+        """Whether this chat's reply goes out as audio (mode gate of ``_should_send_voice_reply``;
+        also read at turn start so the model is told its reply will be heard)."""
         # A2A is agent-to-agent text. The adapter has no native send_voice, so
         # global voice.auto_tts (Desktop "Read replies aloud") would synthesize
         # an MP3 and then fail delivery with "Couldn't deliver the audio
         # attachment." — the peer sees the failure instead of the text reply the
         # agent already produced (#90103). Keep /voice scoped to human platforms.
-        if getattr(event.source.platform, "value", None) == "a2a":
+        if getattr(source.platform, "value", None) == "a2a":
             return False
         # A local session's speech plays in its own client: LocalSessionAdapter has no audio delivery,
         # so an owner-side synthesis would be a paid provider call nobody hears.
-        if event.source.platform == Platform.LOCAL:
+        if source.platform == Platform.LOCAL:
             return False
-        chat_id = event.source.chat_id
-        voice_mode = self._voice_mode.get(self._voice_key_for_source(event.source))
-        is_voice_input = event.message_type == MessageType.VOICE
-        adapter = self._delivery_adapter_for(event.source)
+        # A live supervisor session owns the speaker for its bound chat — every classic
+        # voice reply (typed messages included) stays silent.
+        if self._voice_supervisor_owns_chat(source):
+            return False
+        chat_id = source.chat_id
+        # Also read at every messaging turn's start: a runner built without __init__ has no saved modes.
+        voice_mode = (getattr(self, "_voice_mode", None) or {}).get(self._voice_key_for_source(source))
+        is_voice_input = str(getattr(message_type, "value", message_type) or "").lower() == "voice"
+        # The runner's authz mixin provides it (every GatewayRunner composes both mixins).
+        adapter = self._delivery_adapter_for(source)  # ty: ignore[missing-attribute]
         adapter_auto_tts = False
         adapter_auto_tts_mode = "all"
         with suppress(Exception):  # adapters without the probe read as False
@@ -496,8 +589,21 @@ class GatewayVoiceMixin:
                     and (adapter_auto_tts_mode == "all" or is_voice_input))):
             logger.debug(
                 "Auto voice reply skipped: mode=%s adapter_auto_tts=%s chat=%s platform=%s",
-                voice_mode, adapter_auto_tts, chat_id, event.source.platform.value)
+                voice_mode, adapter_auto_tts, chat_id, source.platform.value)
             return False
+        return True
+
+    def _should_send_voice_reply(
+        self, event: MessageEvent, response: str, agent_messages: list, already_sent: bool = False
+    ) -> bool:
+        """False when voice_mode is off for this chat, the response is empty/an error, the agent
+        already called text_to_speech this turn, or voice input + base adapter auto-TTS handled it
+        — UNLESS streaming consumed the response (already_sent): then the runner must do it."""
+        if not response or response.startswith("Error:"):
+            return False
+        if not self._reply_will_be_spoken(event.source, event.message_type):
+            return False
+        is_voice_input = event.message_type == MessageType.VOICE
         # Dedup: agent already called the TTS tool in THIS turn (from the last user message on).
         start = next((i for i, m in reversed(list(enumerate(agent_messages)))
                       if m.get("role") == "user"), 0)

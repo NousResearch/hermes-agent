@@ -9,6 +9,7 @@ import { Codicon } from '@/components/ui/codicon'
 import { Tip } from '@/components/ui/tooltip'
 import type { SessionInfo } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { hostHas } from '@/lib/host-capabilities'
 import { ChevronRight, MoreVertical, Pencil, Plus, Trash2 } from '@/lib/icons'
 import { isSubmitEnter } from '@/lib/ime'
 import { useStoreSelector } from '@/lib/use-session-slice'
@@ -164,10 +165,13 @@ function PortalProjectMenuItems({
       <kit.Separator />
       {project.path ? (
         <>
-          <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
-            <Codicon aria-hidden name="folder-opened" size="0.875rem" />
-            {p.reveal}
-          </kit.Item>
+          {/* A browser tab has no file manager: its folders are on the gateway serving it. */}
+          {hostHas('nativeHostFiles') && (
+            <kit.Item onSelect={() => void revealPath(project.path ?? null)}>
+              <Codicon aria-hidden name="folder-opened" size="0.875rem" />
+              {p.reveal}
+            </kit.Item>
+          )}
           <kit.Item onSelect={() => void onCopyPath()}>
             <Codicon aria-hidden name="copy" size="0.875rem" />
             {p.copyPath}
@@ -199,10 +203,17 @@ function PortalProjectMenuItems({
         {p.menuRename}
       </kit.Item>
       {project.backend ? (
-        <kit.Item disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
-          <Codicon aria-hidden name="target" size="0.875rem" />
-          {p.menuSetActive}
-        </kit.Item>
+        activeProjectId === project.id ? (
+          <kit.Item onSelect={() => void setActiveProject(null)}>
+            <Codicon aria-hidden name="circle-slash" size="0.875rem" />
+            {p.menuClearActive}
+          </kit.Item>
+        ) : (
+          <kit.Item onSelect={() => void setActiveProject(project.id)}>
+            <Codicon aria-hidden name="target" size="0.875rem" />
+            {p.menuSetActive}
+          </kit.Item>
+        )
       ) : null}
       {onMove && (
         <>
@@ -439,9 +450,13 @@ function ProjectChats({
     return null
   }
 
+  // The armed draft's own row already renders here once its folder files it into
+  // this project; the placeholder only stands in until then.
+  const showDraftPlaceholder = hasDraftHere && !sessions.some(session => session.provisional)
+
   return (
     <div className="portal-project-chats">
-      {hasDraftHere && (
+      {showDraftPlaceholder && (
         <div className="portal-session-item">
           <div
             aria-current="page"

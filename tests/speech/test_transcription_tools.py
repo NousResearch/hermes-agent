@@ -165,7 +165,7 @@ class TestExplicitProviderRespected:
         with patch("speech.transcription.transcriber._HAS_FASTER_WHISPER", False), \
              patch("speech.transcription.transcriber._has_local_command", return_value=False), \
              patch("speech.transcription.transcriber._try_lazy_install_stt", return_value=False), \
-             patch("tools.tool_backend_helpers.read_selection", return_value=None), \
+             patch("speech.transcription.transcriber.read_selection", return_value=None), \
              patch("speech.transcription.transcriber._HAS_OPENAI", True):
             from speech.transcription.transcriber import _get_provider
             assert _get_provider({"provider": "local"}) == "groq"
@@ -1272,6 +1272,61 @@ class TestStructuredTranscriptionErrors:
         assert result["success"] is False
         assert result["transcript"] == ""
         assert result["error"] == "Transcription failed"
+
+    def test_groq_key_refusal_names_groq_not_the_sdk(self, monkeypatch, sample_wav):
+        """The SDK's own 401 text names no provider, so a refused Groq key read as an OpenAI one."""
+        import httpx
+        from openai import AuthenticationError
+
+        monkeypatch.setenv("GROQ_API_KEY", "gsk-test")
+        refusal = AuthenticationError(
+            "Error code: 401 - {'error': {'message': 'Invalid API Key', 'code': 'invalid_api_key'}}",
+            response=httpx.Response(401, request=httpx.Request("POST", "https://api.groq.com/openai/v1")),
+            body={"error": {"message": "Invalid API Key", "type": "invalid_request_error", "code": "invalid_api_key"}},
+        )
+        mock_client = MagicMock()
+        mock_client.audio.transcriptions.create.side_effect = refusal
+
+        with patch("speech.transcription.transcriber._HAS_OPENAI", True), \
+             patch("openai.OpenAI", return_value=mock_client):
+            from speech.transcription.transcriber import _transcribe_groq
+            result = _transcribe_groq(sample_wav, "whisper-large-v3-turbo")
+
+        assert result["success"] is False
+        assert result["error"] == "Groq STT error (HTTP 401): Invalid API Key"
+
+    def test_mistral_http_refusal_names_mistral_and_its_reason(self, monkeypatch, sample_ogg, mock_mistral_module):
+        """The SDK's HTTP error used to reach the user as its bare type name ("SDKError")."""
+        class SDKError(Exception):
+            status_code = 401
+            body = '{"object": "error", "message": "Unauthorized", "type": "invalid_request_error"}'
+
+        monkeypatch.setenv("MISTRAL_API_KEY", "test-key")
+        mock_mistral_module.audio.transcriptions.complete.side_effect = SDKError("API error occurred")
+
+        from speech.transcription.transcriber import _transcribe_mistral
+        result = _transcribe_mistral(sample_ogg, "voxtral-mini-latest")
+
+        assert result["error"] == "Mistral Voxtral STT error (HTTP 401): Unauthorized"
+
+    def test_openai_compatible_refusal_names_the_provider_by_its_label(self, monkeypatch, sample_wav):
+        """DeepInfra rides the OpenAI path; its refusal used to read as the raw id ("deepinfra STT error")."""
+        import httpx
+        from openai import AuthenticationError
+
+        refusal = AuthenticationError(
+            "Error code: 401", response=httpx.Response(401, request=httpx.Request("POST", "https://api.deepinfra.com")),
+            body={"error": {"message": "Invalid token"}})
+        mock_client = MagicMock()
+        mock_client.audio.transcriptions.create.side_effect = refusal
+
+        with patch("speech.transcription.transcriber._HAS_OPENAI", True), \
+             patch("openai.OpenAI", return_value=mock_client):
+            from speech.transcription.cloud import _transcribe_openai
+            result = _transcribe_openai(sample_wav, "whisper-1", api_key="di-key",
+                                        base_url="https://api.deepinfra.com/v1/openai", provider_label="deepinfra")
+
+        assert result["error"] == "DeepInfra STT error (HTTP 401): Invalid token"
 
     def test_mistral_error_object_returns_failure_envelope(
         self, monkeypatch, sample_ogg, mock_mistral_module

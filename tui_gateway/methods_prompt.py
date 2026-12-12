@@ -907,8 +907,11 @@ def _(rid, params: dict) -> dict:
     # user row stays the words the user said); anything else clears it.
     voice_context = params.get("voice_context")
     session["voice_live_context"] = (
-        voice_context[:6000] if session["client_surface"] == "voice-live" and isinstance(voice_context, str) else "")
+        voice_context[-6000:] if session["client_surface"] == "voice-live" and isinstance(voice_context, str) else "")
     session["voice_turn"] = params.get("voice_turn") is True
+    # Words said aloud to a voice chat that become this turn (agent/voice_turn_route.py).
+    from agent.voice_turn_route import voice_aside_mode  # bodies run on server.py's globals
+    session["voice_aside"] = voice_aside_mode(params.get("voice_aside"))
     has_truncation = any(params.get(k) is not None for k in _TRUNCATION_PARAMS)
     if has_truncation and isinstance(text, str):
         # A rewind replays what the transcript shows: re-expand a skill invocation or

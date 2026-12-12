@@ -264,7 +264,7 @@ async def withdraw_process_ticks(runner, event):
             authority_persistence(authority).admissions.list, session_id=_route_owner(authority, entry))
         for row in pending:
             if any(_queued_tick(row, process, entry.session_key) for process in finished):
-                await _withdraw(authority, row)
+                await withdraw_queued(authority, row)
     except Exception:
         logger.warning("Could not withdraw the waiting heartbeats of finished process %s",
                        event.get('session_id'), exc_info=True)
@@ -321,8 +321,9 @@ def _queued_tick(row, process, route):
                for identity in _identities([row.request_id]))
 
 
-async def _withdraw(authority, row):
-    """Cancel the gateway's own queued automation *row*; False when it was claimed or settled first."""
+async def withdraw_queued(authority, row):
+    """Cancel a queued *row* the gateway admitted on its own behalf (an automation tick, a Grok Voice
+    hand-off the voice cancelled); False when it was claimed or settled first."""
     from gateway.session_contract import SessionActor
     # The row's own principal, with the operator access a LOCAL route requires of anyone but its viewer.
     actor = SessionActor(row.principal_id, authority.profile_id,

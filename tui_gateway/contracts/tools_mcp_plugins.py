@@ -780,6 +780,8 @@ class PluginLiveSkill(Result):
 class PluginLiveNow(Result):
     mcp_servers: list[PluginLiveServer] = Field(default_factory=list)
     skills: list[PluginLiveSkill] = Field(default_factory=list)
+    # Plugins whose dashboard API routes (``/api/plugins/<name>/``) were remounted from updated code.
+    dashboard_apis: list[str] = Field(default_factory=list)
 
 
 class PluginRestartTarget(WireEnum):
@@ -799,7 +801,8 @@ class PluginActivation(Result):
     running process cannot import (installed after it booted, or never); ``missing_in`` names which
     processes (``gateway``, ``backend`` = the Desktop / dashboard process) — only restarting them loads them.
     ``activated_now.provider``: a model-provider plugin whose current tree serves new sessions. ``load_error``: a
-    model-provider plugin's updated tree failed to import (the previous version keeps serving)."""
+    model-provider plugin's updated tree failed to import (the previous version keeps serving).
+    ``dashboard_api_failed``: plugins whose updated dashboard API did not load (the previous one keeps serving)."""
 
     name: str
     key: str
@@ -809,6 +812,7 @@ class PluginActivation(Result):
     missing_dependencies: list[str] = Field(default_factory=list)
     missing_in: list[PluginRestartTarget] = Field(default_factory=list)
     load_error: str | None = None
+    dashboard_api_failed: list[str] = Field(default_factory=list)
 
 
 class OnboardingCatalogPlugin(Result):
@@ -903,6 +907,8 @@ class PluginsManageResult(Result):
     unchanged: bool | None = None
     restart_required: bool | None = None
     gateway_reloaded: bool | None = None
+    # Platforms whose adapter the running gateway rebuilt from the plugin's updated code.
+    platforms_restarted: list[str] | None = None
     activation: PluginActivation | None = None
     cleared_memory_provider: bool | None = None
     name: str | None = None

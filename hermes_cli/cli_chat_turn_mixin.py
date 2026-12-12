@@ -278,7 +278,7 @@ class CLIChatTurnMixin:
 
         from agent.notification_presentation import notification_config_snapshot, notification_policy_snapshot
         with notification_policy_snapshot(agent, "cli", notification_config_snapshot()):
-            turn = _ChatTurn()
+            turn = _ChatTurn(message=message)
             from gateway.warning_notifications import diagnostic_turn_muted
             turn.mute_notification_reply = diagnostic_turn_muted(
                 agent._pending_cli_user_message.get("display_metadata"), "cli", agent._notification_config)
@@ -415,7 +415,9 @@ class CLIChatTurnMixin:
         # macOS — sounddevice is deliberately never imported for output on Darwin, see
         # tts_tool_speaker._device_usable), so probing it here disabled streaming TTS on
         # macOS via the bare except below (#84046).
-        if self._voice_tts:
+        # Supervisor brain owns the speaker: grok-voice speaks its own replies and the
+        # consult summaries, so classic TTS stays silent.
+        if self._voice_tts and not self._voice_realtime_supervisor_active():  # ty: ignore[missing-attribute]
             try:
                 from tools.tts_tool import check_tts_requirements
                 from speech.synthesis.speaker import stream_tts_to_speaker
@@ -460,10 +462,8 @@ class CLIChatTurnMixin:
                 self._voice_last_tts_text = (self._voice_last_tts_text or "") + delta
             turn.stream_callback = stream_callback
 
-        # API-call-local only — run_conversation persists the original clean user message.
-        if voice_input and isinstance(message, str):
-            turn.voice_prefix = ("[Voice input — respond concisely and conversationally, "
-                                 "2-3 sentences max. No code blocks or markdown.] ")
+        # A spoken turn: auxiliary.voice_chat route + the brief-reply note (agent/voice_turn_route.py).
+        turn.voice_input = bool(voice_input and isinstance(message, str))
 
     def _chat_run_agent(self, turn, message):
         """Agent-thread body: bind per-thread callbacks/approval key, prepend one-shot notes, run the turn."""
@@ -487,8 +487,10 @@ class CLIChatTurnMixin:
         except Exception:
             reset_current_session_key = None  # type: ignore[assignment]
             _approval_session_token = None
-        agent_message = turn.voice_prefix + message if turn.voice_prefix else message
-        self.agent._voice_turn_pending = bool(turn.voice_prefix)  # auxiliary.voice_chat route
+        agent_message = message
+        self.agent._voice_turn_pending = turn.voice_input
+        self.agent._client_surface_pending = (self._voice_realtime_turn_surface(message)  # ty: ignore[missing-attribute]
+                                              if getattr(self, "_voice_rt_ctrl", None) is not None else None)
         # One-shot /model and /reload skills notes; _prepend_note_to_message also handles
         # multimodal content-part lists (string concat raised TypeError with an image).
         _taken_notes = {}
@@ -504,9 +506,9 @@ class CLIChatTurnMixin:
             agent_message = _prepend_note_to_message(agent_message, SPEECH_INTERRUPTED_NOTE)
         _moa_cfg = getattr(self, "_pending_moa_config", None)
         self._pending_moa_config = None
-        # Notes and voice prefix are API-local: the staged input stays the durable transcript
+        # Notes are API-local: the staged input stays the durable transcript
         # value so a close-path marker follows the same dict instead of a second user row.
-        _persist_clean_user_message = message if (turn.voice_prefix or agent_message != message) else None
+        _persist_clean_user_message = message if agent_message != message else None
         _one_turn_model_restore = getattr(self, "_pending_one_turn_model_restore", None)
         self._pending_one_turn_model_restore = None
         # Set only by a dispatcher-spawned `-q` run; a human turn keeps today's call shape.
@@ -774,8 +776,11 @@ class CLIChatTurnMixin:
                     ),
                     platform="cli", user_config=getattr(self.agent, "_notification_config", None))
 
-        # Batch TTS unless streaming TTS already spoke the response.
-        if self._voice_tts and response and not turn.use_streaming_tts:
+        # Batch TTS unless streaming TTS already spoke the response or Grok Voice owns the speaker.
+        # No controller (no live call, or a host without the realtime mixin): nothing to take.
+        _voice_owns_reply = (getattr(self, "_voice_rt_ctrl", None) is not None
+                             and self._voice_realtime_take_reply(turn, response))  # ty: ignore[missing-attribute]
+        if self._voice_tts and response and not turn.use_streaming_tts and not _voice_owns_reply:
             self._voice_speak_response_async(response)
 
         # Re-queue the interrupt message (plus any that arrived meanwhile) as the next

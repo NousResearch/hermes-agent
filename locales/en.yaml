@@ -625,6 +625,8 @@ gateway:
     channel_deps_missing: "Voice dependencies are missing (PyNaCl / davey). Run: `{hint}`"
     channel_join_permissions: "Failed to join voice channel. Check bot permissions (Connect + Speak)."
     channel_joined: "Joined voice channel **{name}**.\nI'll speak my replies and listen to you. Use /voice leave to disconnect."
+    channel_pipeline_supervisor: "Voice pipeline: **realtime supervisor (grok)** — instant replies, real work delegated to Hermes."
+    channel_pipeline_classic: "Voice pipeline: **classic transcription** (record → STT → agent → TTS)."
     channel_not_joined: "Not in a voice channel."
     channel_left: "Left voice channel."
     transcript_echo: "**[Voice]** <@{user}>: {text}"
@@ -1271,6 +1273,7 @@ platform:
       ack_4: "Give me a sec."
       ack_5: "On it."
       left_inactivity: "Left voice channel (inactivity timeout)."
+      realtime_lost: "*Realtime voice lost — falling back to classic transcription.*"
     security:
       unauthorized_slash_alert: "⚠️ Unauthorized Discord slash attempt\nUser: {user_name} ({user_id})\nChannel: {chan_id} (guild {guild_id})\nCommand: {command_text}\nReason: {reason}"
     thread:
@@ -2342,6 +2345,31 @@ cli:
     label_recording: "  Recording: {value}"
     label_record_key: "  Record key: {shortcut}"
     label_requirements: "Requirements:"
+    realtime:
+      enabled_suffix: " — realtime (grok)"
+      auto_listen_hint: "Listening starts automatically — just talk"
+      record_key_hint: "{shortcut} to pause/resume listening"
+      start_failed: "Realtime voice failed to start: {error}"
+      connecting: "Connecting realtime voice (grok)..."
+      input_unavailable: "Voice input unavailable: {error}"
+      paused: "Realtime listening paused — {shortcut} to resume."
+      idle_paused: "No speech for a while — realtime listening paused ({shortcut} to resume)."
+      unsaid: "Not spoken (the voice chat ended while paused): {text}"
+      ready: "🎙 Realtime voice ready — just talk."
+      ready_hint: "({shortcut} pauses)"
+      reconnecting: "Realtime voice reconnecting…"
+      unavailable: "Realtime voice unavailable ({detail})."
+      configured_unavailable: "Realtime voice configured but unavailable: {detail}"
+      approval_spoken: "Hermes needs your approval in the terminal."
+      status_line: "  Realtime:  {state} — xAI grok S2S, brain: {brain}"
+      state_live: "{connection}, {listening}"
+      state_connected: "connected"
+      state_connecting: "connecting"
+      state_listening: "listening"
+      state_paused: "paused"
+      state_failed: "failed (classic fallback active)"
+      state_idle: "enabled (not active)"
+      brain_supervisor: "supervisor (grok chats, Hermes consults)"
 
   render:
     response_transformed: "[Response transformed after streaming]"
@@ -2400,6 +2428,7 @@ cli:
     process_goal_label: "background process"
     last_output: "last: {detail}"
     starting: "starting"
+    running: "running"
     exit_code: "exit {code}"
     verdict_killed: "killed"
     verdict_lost: "lost"
@@ -4066,6 +4095,14 @@ tips:
     p09: "Explain this error and how to fix it"
     p10: "Set a reminder or schedule a recurring task"
     p11: "Type / to browse commands, or Ctrl+P for the palette"
+
+# A provider's persistent pooled allowance (account_usage_policy display_mode: persistent) in /usage and /status.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% used ({remaining}% remaining)"
+    reset: "Resets {time}"
+    shares: "Share of usage by model:"
+    unavailable: "Usage temporarily unavailable"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:

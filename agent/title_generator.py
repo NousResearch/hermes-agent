@@ -32,8 +32,11 @@ _UPGRADE_THREADS: weakref.WeakSet[threading.Thread] = weakref.WeakSet()
 
 def wait_for_title_upgrades(timeout: float = 10.0) -> None:
     """Bounded join of the auto-title threads still running; never raises."""
+    threads = list(_UPGRADE_THREADS)
+    if not threads:
+        return
     deadline = time.monotonic() + timeout
-    for thread in list(_UPGRADE_THREADS):
+    for thread in threads:
         thread.join(max(0.0, deadline - time.monotonic()))
 
 # (task_name, exception) -> None; surfaces auxiliary failures so silent drops don't pile up as NULL titles.

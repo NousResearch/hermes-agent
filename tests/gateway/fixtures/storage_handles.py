@@ -11,7 +11,13 @@ _HANDLES = []
 def close_storage_handles():
     yield
     while _HANDLES:
-        _HANDLES.pop().close()
+        item = _HANDLES.pop()
+        item() if callable(item) else item.close()
+
+
+def register_storage_closer(closer):
+    """Register a zero-arg closer to run during ``close_storage_handles`` teardown."""
+    _HANDLES.append(closer)
 
 
 def storage_handle(home):

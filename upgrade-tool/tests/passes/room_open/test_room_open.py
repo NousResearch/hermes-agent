@@ -1,0 +1,201 @@
+import shutil
+import sqlite3
+from contextlib import closing
+from dataclasses import replace
+from unittest.mock import Mock
+
+import pytest
+
+from hermes_upgrade import RELEASES
+from hermes_upgrade.detect import detect
+from hermes_upgrade.engine.api import Migration, Reporter
+from hermes_upgrade.engine.home import discover
+from hermes_upgrade.engine.runner import run
+from hermes_upgrade.passes import plan, registry
+from hermes_upgrade.passes.api import Registry
+from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.room_open import BINDING, VARIANTS
+
+
+def execute(root, target, machine=None):
+    previous = RELEASES[RELEASES.index(target) - 1]
+    installation = discover(root)
+    if machine is None:
+        steps = tuple(step for step in registry.steps(target) if step.id == "room-open")
+    else:
+        steps = Registry(
+            plan.PLANS, plan.PASSES, {"room-open": replace(BINDING, machine=machine)}, VARIANTS,
+        ).steps(target)
+    assert len(steps) == 1, "room-open is not registered at this target"
+    reporter = Mock(spec=Reporter)
+    result = run(installation, [Migration(previous, target, steps)], reporter=reporter,
+                 evidence=detect(installation))
+    return reporter, result
+
+
+def create(path, sql):
+    with closing(sqlite3.connect(path)) as db:
+        db.executescript(sql)
+
+
+def query(path, sql):
+    with closing(sqlite3.connect(path)) as db:
+        return db.execute(sql).fetchall()
+
+
+@pytest.mark.parametrize("target", [t for t, passes in plan.PLANS.items() if "room-open" in passes])
+def test_first_standalone_read_installs_schema(tmp_path, target):
+    (tmp_path / "config.yaml").write_text("dashboard:\n  sessions: legacy\n", encoding="utf-8")
+    create(tmp_path / "state.db", "CREATE TABLE unrelated(note); INSERT INTO unrelated VALUES('keep');")
+    reporter, result = execute(tmp_path, target)
+    assert not result.owed
+    assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [False]
+    path = tmp_path / ("state.db" if target in ("0.21.0", "0.21.1") else "shared-state.db")
+    assert query(path, "SELECT room_id, event_bytes FROM hosted_rooms") == []
+    assert query(tmp_path / "state.db", "SELECT * FROM unrelated") == [("keep",)]
+    before = path.read_bytes(), path.stat().st_mtime_ns
+    reporter, result = execute(tmp_path, target)
+    assert not result.owed
+    assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [True]
+    assert before == (path.read_bytes(), path.stat().st_mtime_ns)
+
+
+def test_bad_legacy_child_rolls_back_copy_but_keeps_schema(tmp_path):
+    create(tmp_path / "state.db", """
+        CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT,
+          created_at REAL, updated_at REAL);
+        INSERT INTO hosted_rooms VALUES('a','source','[]',1,1);
+        CREATE TABLE hosted_room_events(room_id TEXT, seq INT, event_id TEXT, kind TEXT,
+          payload_json TEXT, created_at REAL);
+        INSERT INTO hosted_room_events VALUES('missing-parent',1,'i','room.created','{}',1);
+    """)
+    _, result = execute(tmp_path, "0.21.4")
+    path = tmp_path / "shared-state.db"
+    assert query(path, "SELECT room_id FROM hosted_rooms") == []
+    assert query(path, "SELECT name FROM sqlite_master WHERE name='hosted_room_legacy_imports'") == []
+    assert any("G11" in item.message for item in result.owed)
+
+
+def test_import_keeps_destination_first_and_copies_children_not_leases(tmp_path):
+    execute(tmp_path, "0.21.3")
+    path = tmp_path / "shared-state.db"
+    create(path, """
+        INSERT INTO hosted_rooms(room_id,name,members_json,authority_gateway_id,created_at,updated_at)
+            VALUES('b','target','[]','legacy',0,0);
+    """)
+    create(tmp_path / "state.db", """
+        CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT,
+          created_at REAL, updated_at REAL);
+        INSERT INTO hosted_rooms VALUES('a','source','[]',1,1),('b','wrong','[]',1,1);
+        CREATE TABLE hosted_room_events(room_id TEXT, seq INT, event_id TEXT, kind TEXT,
+          payload_json TEXT, created_at REAL);
+        INSERT INTO hosted_room_events VALUES('a',1,'x','k','é',1),('b',1,'y','k','{}',1);
+        CREATE TABLE hosted_room_driver_leases(room_id TEXT PRIMARY KEY);
+        INSERT INTO hosted_room_driver_leases VALUES('a');
+    """)
+    execute(tmp_path, "0.21.4")
+    actor = '{"id":"legacy","kind":"system"}'
+    assert query(path, "SELECT room_id,name,event_bytes FROM hosted_rooms ORDER BY room_id") == [
+        ("a", "source", len(("xk" + actor + "é").encode())), ("b", "target", 0),
+    ]
+    assert query(path, "SELECT room_id,actor_json FROM hosted_room_events") == [("a", actor)]
+    assert query(path, "SELECT source,rooms FROM hosted_room_legacy_imports") == [("state.db", 1)]
+    assert query(path, "SELECT name FROM sqlite_master WHERE name='hosted_room_driver_leases'") == []
+
+
+@pytest.mark.parametrize("bad_source", ["directory", "corrupt", "orphan-wal"])
+def test_only_truly_absent_source_gets_zero_receipt(tmp_path, bad_source):
+    source = tmp_path / "state.db"
+    if bad_source == "directory":
+        source.mkdir()
+    elif bad_source == "corrupt":
+        source.write_bytes(b"not a SQLite store")
+    else:
+        (tmp_path / "state.db-wal").write_bytes(b"unreadable family without the main file")
+    _, result = execute(tmp_path, "0.21.4")
+    assert any("G11" in item.message for item in result.owed)
+    path = tmp_path / "shared-state.db"
+    assert query(path, "SELECT name FROM sqlite_master WHERE name='hosted_room_legacy_imports'") == []
+
+
+def test_absent_source_gets_zero_receipt(tmp_path):
+    _, result = execute(tmp_path, "0.21.4")
+    assert not result.owed
+    assert query(tmp_path / "shared-state.db", "SELECT source,rooms FROM hosted_room_legacy_imports") == [
+        ("state.db", 0),
+    ]
+    assert not (tmp_path / "state.db").exists()
+
+
+def test_default_relay_leaves_absent_shared_store_absent(tmp_path):
+    execute(tmp_path, "1.0.2")
+    assert not (tmp_path / "shared-state.db").exists()
+    assert query(tmp_path / "state.db", "SELECT room_id FROM hosted_rooms") == []
+
+
+def test_later_shared_member_does_not_veto_canonical_siblings(tmp_path):
+    execute(tmp_path, "0.23.1")
+    shared = tmp_path / "shared-state.db"
+    create(shared, "DROP INDEX idx_hosted_room_events_cursor;")
+    profile = tmp_path / "profiles" / "named"
+    profile.mkdir(parents=True)
+    create(profile / "state.db", "CREATE TABLE unrelated(note);")
+    before = shared.read_bytes(), shared.stat().st_mtime_ns
+    installation = discover(tmp_path)
+    assert detect(installation).later_than("root", "shared-state.db", "0.22.1")
+    _, result = execute(tmp_path, "0.22.1")
+    assert not result.owed
+    assert (shared.read_bytes(), shared.stat().st_mtime_ns) == before
+    assert query(profile / "state.db", "SELECT room_id FROM hosted_rooms") == []
+
+
+def test_forward_import_reads_uncheckpointed_legacy_wal(tmp_path):
+    # Copy a cold image plus a committed WAL, not a live SQLite connection at the migration root.
+    legacy = tmp_path / "legacy.db"
+    root = tmp_path / "home"
+    root.mkdir()
+    create(legacy, """
+      PRAGMA journal_mode=WAL;
+      CREATE TABLE hosted_rooms(room_id TEXT PRIMARY KEY, name TEXT, members_json TEXT,
+                                created_at REAL, updated_at REAL);
+    """)
+    with closing(sqlite3.connect(legacy, autocommit=True)) as db:
+        db.execute("INSERT INTO hosted_rooms VALUES('a','wal','[]',1,1)")
+        shutil.copyfile(legacy, root / "state.db")
+        shutil.copyfile(tmp_path / "legacy.db-wal", root / "state.db-wal")
+    source = (root / "state.db", root / "state.db-wal")
+    before = [(path.read_bytes(), path.stat().st_mtime_ns) for path in source]
+    _, result = execute(root, "0.21.4")
+    assert not result.owed
+    assert query(root / "shared-state.db", "SELECT name FROM hosted_rooms") == [("wal",)]
+    assert [(path.read_bytes(), path.stat().st_mtime_ns) for path in source] == before
+    assert not (root / "state.db-shm").exists()
+
+
+@pytest.mark.parametrize(("target", "mount", "version", "setting", "mode"), [
+    ("0.21.2", "virtiofs", (3, 54, 1), "", "wal"),
+    ("0.21.3", "virtiofs", (3, 54, 1), "", "delete"),
+    ("0.23.1", "nfs", (3, 54, 1), "", "wal"),
+    ("0.23.2", "nfs", (3, 54, 1), "", "delete"),
+    ("0.23.2", "nfs", (3, 54, 1), "wal", "wal"),
+    ("0.23.2", "xfs", (3, 50, 4), "wal", "delete"),
+    ("0.23.2", "xfs", (3, 50, 7), "wal", "wal"),
+    ("0.23.2", "xfs", (3, 54, 1), "delete", "delete"),
+])
+def test_shared_journal_mode_uses_target_gates(tmp_path, target, mount, version, setting, mode):
+    if setting:
+        (tmp_path / "config.yaml").write_text(f"database:\n  journal_mode: {setting}\n", encoding="utf-8")
+    machine = replace(Machine.current(), sqlite_version=version, family="linux", mount_type=lambda _: mount)
+    _, result = execute(tmp_path, target, machine)
+    assert not result.owed
+    assert query(tmp_path / "shared-state.db", "PRAGMA journal_mode") == [(mode,)]
+
+
+def test_unreadable_raw_journal_setting_keeps_historical_network_default(tmp_path):
+    (tmp_path / "config.yaml").write_text("database: [", encoding="utf-8")
+    machine = replace(
+        Machine.current(), sqlite_version=(3, 54, 1), family="linux", mount_type=lambda _: "nfs"
+    )
+    _, result = execute(tmp_path, "0.23.2", machine)
+    assert not result.owed
+    assert query(tmp_path / "shared-state.db", "PRAGMA journal_mode") == [("wal",)]

@@ -1,0 +1,18 @@
+from sqlite3 import Connection
+
+from hermes_upgrade.passes.room_open_memory import State, prepare, schema_current
+
+ROUTINE = "rooms-reconcile-authority"
+SINCE = "0.21.2"
+
+
+# Original: probe the bound room opener without writes.
+def pending(db: Connection, state: State) -> bool:
+    return state.extra.unreadable or state.extra.import_pending or not schema_current(
+        db, kind_index=False, owed_revokes=False
+    )
+
+
+# Original: select the shared implementation for this membership cell.
+def run(db: Connection, state: State) -> None:
+    prepare(db, state)

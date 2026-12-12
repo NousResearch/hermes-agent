@@ -201,18 +201,6 @@
   line-height: inherit;
 }
 
-/* On the dark solid-blue selected agent card, brand ink drops below AA: switch roll-up ink & glyph to white. */
-:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-indicator-glyph,
-:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-type-seg[data-tone='brand'],
-:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-type-seg[data-tone='muted'] {
-  color: var(--portal-sidebar-row-selected-ink);
-}
-
-:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-indicator-dot--attention,
-:root.dark [data-slot='agent-heading'][data-active-agent] .portal-collapsed-rollup .portal-type-seg[data-tone='attention'] {
-  color: var(--portal-sidebar-amber);
-}
-
 /* ── Hover / focus subagent popover (Figma A, WCAG 1.4.13) ──────────────────────────────────── */
 
 .portal-subagent-popover {

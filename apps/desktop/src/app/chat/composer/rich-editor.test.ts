@@ -477,6 +477,56 @@ describe('deleteSelectionInEditor', () => {
   })
 })
 
+describe('placeCaretEnd selection writes', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    document.body.replaceChildren()
+  })
+
+  const mountedEditor = (text: string) => {
+    const editor = document.createElement('div')
+    editor.dataset.slot = RICH_INPUT_SLOT
+    editor.textContent = text
+    document.body.append(editor)
+
+    return editor
+  }
+
+  it('moves the caret to the end with one selection write', () => {
+    const editor = mountedEditor('carried draft')
+    const selection = window.getSelection()!
+    const removeAllRanges = vi.spyOn(selection, 'removeAllRanges')
+    const addRange = vi.spyOn(selection, 'addRange')
+    const collapse = vi.spyOn(selection, 'collapse')
+
+    placeCaretEnd(editor)
+
+    // Each selection mutation makes Chromium flush style synchronously; a
+    // clear-then-add pair doubled that cost on every session switch.
+    expect(collapse).toHaveBeenCalledTimes(1)
+    expect(removeAllRanges).not.toHaveBeenCalled()
+    expect(addRange).not.toHaveBeenCalled()
+    expect(selection.isCollapsed).toBe(true)
+    expect(selection.anchorNode).toBe(editor)
+    expect(selection.anchorOffset).toBe(editor.childNodes.length)
+  })
+
+  it('does not touch the selection when the caret is already at the end', () => {
+    const editor = mountedEditor('carried draft')
+    const selection = window.getSelection()!
+
+    placeCaretEnd(editor)
+
+    const collapse = vi.spyOn(selection, 'collapse')
+
+    placeCaretEnd(editor)
+
+    expect(collapse).not.toHaveBeenCalled()
+    expect(selection.anchorNode).toBe(editor)
+    expect(selection.anchorOffset).toBe(editor.childNodes.length)
+  })
+})
+
 describe('caret placement on a detached editor', () => {
   it('leaves the document selection alone instead of selecting into a detached node', () => {
     const attached = document.createElement('div')

@@ -649,13 +649,26 @@ export function placeCaretEnd(element: HTMLElement) {
     return
   }
 
-  const range = document.createRange()
   const selection = window.getSelection()
+  const endOffset = element.childNodes.length
 
-  range.selectNodeContents(element)
-  range.collapse(false)
-  selection?.removeAllRanges()
-  selection?.addRange(range)
+  // One selection write, and none when the caret is already there. Each
+  // selection mutation makes Chromium flush style synchronously, and on a
+  // session switch the whole freshly-mounted transcript is dirty: the old
+  // removeAllRanges() + addRange() pair measured three full-document style
+  // recalcs (~350ms each) per chat switch.
+  if (selection) {
+    const alreadyAtEnd =
+      selection.rangeCount === 1 &&
+      selection.isCollapsed &&
+      selection.anchorNode === element &&
+      selection.anchorOffset === endOffset
+
+    if (!alreadyAtEnd) {
+      selection.collapse(element, endOffset)
+    }
+  }
+
   revealCaret(element)
 }
 

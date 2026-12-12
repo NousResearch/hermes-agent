@@ -641,3 +641,33 @@ class TestGatewayWsUrl:
         sc_cred = sc.split("internal=")[1].split("&")[0]
         assert gw_cred == sc_cred
 
+
+
+def test_sidecar_refusal_logs_its_reason(loopback_app, monkeypatch, caplog):
+    """A sidecar socket (``/api/ws``, ``/api/pub``, ``/api/events``) refused by the Host/Origin/peer
+    gate leaves a log line naming the reason. A dev renderer's Origin refused by a gateway it did not
+    spawn used to close 4403 with nothing in the gateway log."""
+    import asyncio
+    import logging
+
+    from hermes_cli.web_routers import chat_ws
+    from hermes_cli.web_session_sockets import GATEWAY_SOCKET
+
+    monkeypatch.delenv("HERMES_DESKTOP_DEV_SERVER", raising=False)
+    monkeypatch.setattr(web_server, "_DASHBOARD_EMBEDDED_CHAT_ENABLED", True)
+    monkeypatch.setattr(chat_ws, "_ws_auth_ok", lambda ws, **_: True)
+    closed: list[int] = []
+
+    async def close(code: int) -> None:
+        closed.append(code)
+
+    ws = _fake_ws(query={}, path="/api/ws")
+    ws.headers = {"host": "127.0.0.1:8080", "origin": "http://127.0.0.1:5174"}
+    ws.close = close
+    with caplog.at_level(logging.WARNING, logger="hermes_cli.web_server"):
+        allowed = asyncio.run(chat_ws._close_unless_sidecar_allowed(ws, allow_internal=True, socket=GATEWAY_SOCKET))
+
+    assert allowed is False
+    assert closed == [4403]
+    assert any("refused: origin_mismatch origin=http://127.0.0.1:5174" in r.getMessage()
+               and "peer=127.0.0.1" in r.getMessage() for r in caplog.records), caplog.text

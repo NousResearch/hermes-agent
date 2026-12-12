@@ -29,6 +29,8 @@ class VoiceReceiver:
     CHANNELS = 2               # Discord sends stereo
     REKEY_FAILURE_STREAK = 25  # consecutive NaCl failures → re-resolve creds
     DAVE_MAGIC_MARKER = b"\xfa\xfa"  # last 2 bytes of every DAVE protocol frame
+    # davey decrypt-failure reasons that mean the frame is plain Opus, not ciphertext.
+    DAVE_PLAIN_OPUS_REASONS = ("NoDecryptorForUser", "UnencryptedWhenPassthroughDisabled")
 
     def __init__(self, voice_client, allowed_user_ids: set | None = None):
         self._vc = voice_client
@@ -428,21 +430,27 @@ class VoiceReceiver:
         """The transport (NaCl-decrypted) payload to decode after a failed DAVE decrypt, or None to
         drop the frame.
 
-        Passthrough mode and senders whose decryptor is not negotiated yet (davey raises
-        NoDecryptorForUser) deliver plain Opus, which falls through. A DAVE protocol frame ends with
-        the 0xFAFA magic marker (dave-protocol protocol.md, "Magic Marker") and is still
-        ciphertext: Opus cannot reject it and decodes it as full-scale noise, so it is dropped.
+        davey raises ValueError("Failed to decrypt: <reason>"). Two reasons mean the sender sent
+        plain Opus: NoDecryptorForUser (its decryptor is not negotiated yet) and
+        UnencryptedWhenPassthroughDisabled (plaintext outside a passthrough window); those fall
+        through. Any other failure is dropped, as is a DAVE protocol frame whatever the reason: it
+        ends with the 0xFAFA magic marker (dave-protocol protocol.md, "Magic Marker") and is still
+        ciphertext, which Opus cannot reject and decodes as full-scale noise.
         """
         if not payload:
             return None
-        protocol_frame = payload[-2:] == self.DAVE_MAGIC_MARKER
-        if protocol_frame or "Unencrypted" not in str(error):
-            self._dave_fail_count += 1
-            n = self._dave_fail_count
-            if n <= 5 or n % 200 == 0:
-                action = "dropping protocol frame" if protocol_frame else "using transport payload"
-                logger.warning("DAVE decrypt failed for ssrc=%d (n=%d); %s: %s", ssrc, n, action, error)
-        return None if protocol_frame else payload
+        plain_opus = isinstance(error, ValueError) and any(
+            reason in str(error) for reason in self.DAVE_PLAIN_OPUS_REASONS
+        )
+        use_payload = plain_opus and payload[-2:] != self.DAVE_MAGIC_MARKER
+        if use_payload and "Unencrypted" in str(error):
+            return payload
+        self._dave_fail_count += 1
+        n = self._dave_fail_count
+        if n <= 5 or n % 200 == 0:
+            action = "using transport payload" if use_payload else "dropping frame"
+            logger.warning("DAVE decrypt failed for ssrc=%d (n=%d); %s: %r", ssrc, n, action, error)
+        return payload if use_payload else None
 
     # --- Silence detection ---
 

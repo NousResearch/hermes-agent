@@ -13,7 +13,7 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Configuration|4|3|1|0|3|3|Settings and installed plugins are recognized locally; some browser and tool choices can depend on the old launch.|C12 C21 C34 C45 C49 C52 C55 C01|
 |Credentials|2|4|4|5|9|2|Profile inheritance and sign-in records use local proof; a missing account binding may need a fresh sign-in.|A01 A02 A03 A08 A09 A12 A19 A26 A28 A29 A30 D03 H12 H13 H30|
 |Plugins and skills|2|1|1|4|5|2|Stock skill history is available; cloud sync and old client drafts are not reconstructed.|H05 H06 H07 H09 H14 H15 H29 D06|
-|Scheduling|1|1|4|4|5|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J12 J14 J16 J17 J19|
+|Scheduling|1|1|4|4|5|1|The current clock fixes schedule entries, not missed sends or earlier alerts.|J06 J07 J09 J10 J11 J14 J16 J17 J19 J20|
 |Messaging gateway|0|2|0|0|2|2|Known routes move; uncertain plugin routes keep their old ownership.|G04 G09|
 |Rooms|2|0|3|0|0|0|The same computer can move its rooms but cannot prove a lost former identity.|G11 G12 G13 G15 H22|
 |Kanban|1|0|1|2|2|2|Previously parked tasks can regain timers; unresolved worker conversations and externally pinned boards get warnings but no offline rewrite.|K01 K06 K10 S01|
@@ -21,6 +21,19 @@ The columns count complete fixes, partial fixes, input problems, warning-only ca
 |Search index|0|0|2|1|1|0|The retired tokenizer is not needed for final search; damaged indexes may need repair.|F04 F05 F06|
 |Memory providers and other stores|0|0|0|8|8|3|Provider files stay local; old cloud transfers will not run automatically.|O09 O10 O11 O12 O13 O14 O15 O16|
 |Total|12|11|23|26|37|15|||
+
+## Silent no-write slots: long jumps
+
+|ID|What remains on the final release|
+|---|---|
+|J12|`jobs-desktop` is no-write. 1.0.2 still sends the owner-scoped pause from the mounted Routines pane, not from scheduler startup. From 1.0.0 normalized terminal rows are refused (except recoverable recurring errors); an enabled due row with padded `completed` may still fire because due/claim uses raw state. No notice for this damaged shape. See [cron §3](cron.md#jobs-pause-legacy-bot-routines).|
+|G08|`slack-adoption` is no-write. At 1.0.2 the old DM can still be claimed by the first eligible scoped lookup, including a boot watcher processing a pending handoff (possible from 0.21.4). A channel needs matching workspace proof. Keep the old key: a live transport/thread chooses the claimant. See [gateway §3](gateway.md#routing-adopt-slack-peer).|
+|G22|`telegram-open` is no-write. In 1.0.2 a real enable/bind/preparation or missing-`profile_name` feature read still rebuilds stock v1/v2 tables; an already profiled table with a non-canonical or missing FK is not rebuilt. Missing tables read empty. No notice. See [gateway §3](gateway.md#telegram-topics-v2).|
+|K08|`tui-reclaim` is no-write. At 1.0.2 the actual session’s poll still rekeys eligible marked lineages, with destination winning. From 0.23.6 a subscription relying solely on an excluded unmarked worker-created compression child of an ordinary chat stays at its original key; exact-ID poll or retention can still act. Future notice proposal only; no row this round. See [kanban §3](kanban.md#kanban-tui-subscription-reclaim).|
+|S01|`worker-retag` is no-write. After 0.22.2 in DATA order the helper has no production caller, through 1.0.2. Untouched `cli` rows can still appear among chats; use S01 for unresolved recognizable candidates, including extinct named boards under the tagged prefix match. See [state-backfills §3](state-backfills.md#sessions-kanban-worker-source).|
+|S05|`project-roots` is no-write. At 1.0.2 an owning writable Projects refresh with usable live Git may fill NULL/empty roots on exact-cwd rows (including archived siblings, with a nonarchived seed); an archived-only cwd or a foreign read-only browse cannot do so. No peer inference, no notice. See [state-backfills §3](state-backfills.md#sessions-project-root).|
+
+S01 remains the existing warning (and scoped refusal guard); it is listed here for the no-write slot, not counted again. J12 is not an offline damage diagnostic.
 
 ### Decision register
 
@@ -64,7 +77,7 @@ I = installation data, including Hermes-owned marker files. R = constants and ru
 |J09|LOST|NOTICE|I claimed mail; U delivery acknowledgement|Retry could duplicate an actual send.|
 |J10|STILL-WORKS-IF|PULL-IN|I jobs and occurrence rows; R schedule semantics; M clock and zone|The due scan uses conversion time, not the original creation zone.|
 |J11|LOST|PARTIAL|I raw timestamps and pins; R older guards; M now; U past clock or override|Apply the historical guard now; do not simulate elapsed ticks.|
-|J12|STILL-WORKS-IF|INPUT-ERROR|I Desktop job projection and malformed candidate; R first-hit resolver|An exact ID resolves to the first row; a malformed candidate’s backend error does not stop other candidates.|
+|J20|—|INPUT-ERROR|I non-object item in bare or enveloped suggestions array; R request lookup order|Different live requests can fail or save the whole array with the junk retained. Preserve bytes, report scoped damage, no notice.|
 |J19|—|INPUT-ERROR|I executions SQL and actual status CHECK; R exact first replacement|If an unchanged declaration actually rejects `missed` or `cancelled`, report J19 without rebuilding. No status restriction or both accepted: no damage.|
 |J14|BLOCKS|INPUT-ERROR|I jobs bytes; R tolerant parser|Some malformed containers have an explicit automatic repair.|
 |J16|LOST|NOTICE|I terminal mail, ledger and latest job; U lost outcome|The old transition is not rerun by boot.|
@@ -465,11 +478,11 @@ Only an actual identity demand is in scope. Log salt creation on a later log eve
 
 Readers and boundaries: `v1.0.2:hermes_cli/install_identity.py:55` · `v1.0.2:gateway/platforms/helpers.py:502` · `v2026.9.7:hermes_cli/install_identity.py:66` · `v1.0.2:hermes_cli/install_identity.py:61`. `v2026.8.31:gateway/hosted_rooms.py:282` · `v2026.8.31:hermes_cli/install_identity.py:74-126` · `v2026.9.7:hermes_cli/install_identity.py:66-108` · `v2026.9.14:hermes_cli/install_identity.py:50-84` · `v2026.9.21:hermes_cli/install_identity.py:50-85` · `v0.21.6:hermes_cli/install_identity.py:50-86` · `v1.0.2:hermes_cli/install_identity.py:13-84` · `v1.0.2:gateway/hosted_rooms.py:158-164` · `v1.0.2:gateway/platforms/helpers.py:502-536`.
 
-### K01 — Board damage or foreign rebuild
+### K01 — Board damage
 
 **INPUT-ERROR** · `kanban.md:234,135` · F+. I board file, WAL, schema; R rebuild list. Administrative salvage is not unconditional startup.
 
-Connect can check header, recover WAL or offer salvage. No general conversion of a corrupt sibling. kanban-declared-schema and kanban-rebuild-drifted-ids can fail or discard nonstock columns, indexes or triggers.
+Connect can check header, recover WAL or offer salvage. No general conversion of a corrupt sibling. Undeclared objects removed by a stock rebuild are not damage and are not reported. K11 and K12 are declared deviations, not extra input problems.
 
 Readers and boundaries: `v1.0.2:hermes_cli/kanban_db_connect.py:121` · `v1.0.2:hermes_cli/kanban_db_connect.py:510` · `v1.0.2:hermes_cli/kanban_db_connect.py:1094`. `v1.0.2:hermes_cli/kanban_db_connect.py:461` · `v1.0.2:hermes_cli/kanban_db_connect.py:572` · `v1.0.2:hermes_cli/kanban_db_connect.py:654-686` · `v1.0.2:hermes_cli/kanban_db_connect.py:737` · `v1.0.2:hermes_cli/kanban_db_connect.py:1175`.
 
@@ -1115,14 +1128,14 @@ References are keyed to §2. Use the actual target loader, not a blanket final-v
 |A30|Duplicate Anthropic IDs, nonconvergent normalization|Last index for ID receives the priority rewrite, potentially overwriting another row or making no stable progress.|Report and preserve the provider slice unchanged.|Affected provider slice|
 |A12|Address normalizes to empty|Reader strips trailing slashes; cannot establish a valid binding.|Use same normalized view, retain unbindable row without borrowing another endpoint; no repeated dirty write.|One pool entry|
 |H14|Eligible hermes-setup directory, no setup role, unreadable or nonmapping metadata|0.21.5 loader returns None; writer starts from an empty map, sets role and saves.|Preserve original in rollback image. At that target only, reproduce role: setup even for parse failure; keep other keys on valid maps. If save fails do not invent role.|Profile only on write failure|
-|J12|Malformed Desktop pause candidate|Exact ID first hit; a backend error fails only that candidate.|Use the tagged resolver, report the failed candidate, continue other candidates.|Failed candidate only|
+|J20|Mixed suggestion array|A live exact-ID mutation that reaches its match first can save the array; encountering junk first raises.|Leave file unchanged, no invented request, scoped damage diagnostic.|Suggestions file only|
 |J19|Unchanged tagged CHECK substitution and a CHECK proven to reject `missed` or `cancelled`|Rebuild repeats without widening the declaration.|Report the ledger, no rebuild or invented CHECK. No report if no status CHECK or both statuses pass.|Status rebuild only|
 |J14|Malformed jobs.json|Final load retries strict=False, flattens jobs maps (id or key), wraps bare lists, replaces invalid nested jobs with [], drops nondicts, clamps invalid repeat.completed to nonnegative int or zero. Invalid top scalar, unreadable or failed retry raises.|Use target loader only, save repaired objects under jobs writer with replace only for unmergeable and failed peek. Keep preimage. Never save after hard failure, including nested settlement.|Jobs document on failure|
 |J17|Malformed record or incomparable sequence values|Unreadable records skipped; mixed sort keys can abort the drain.|Skip as reader does, never invent a sequence. On sort failure hold all ordered dispositions, including suppression write-back; independent job work may proceed.|One pending directory|
 |G11|Source access or copy failure|Real absent source may get zero receipt; failed copy rolls back source savepoint, handoff retries.|Reproduce zero only on established absence. Retain prior successful sources, no failure receipt, no dependent fence or projection of supposed copy.|Source and dependent rooms|
 |G13|Lost or invalid identity with preexisting local authority or fence|Mints on missing or malformed, not read failure; selects only exact matches.|Run identity routine if demanded; keep unmatched rooms and fences, no rebinding by resemblance. Restore matching original identity from trusted backup for those rooms.|Unmatched rooms only|
 |G15|Ahead-of-log cursor or nonadvancing page|Raises projection error for cursor at or beyond next_seq or empty/stuck page below tip.|Retain committed prefix, apply complete pages transactionally, do not synthesize missing events or claim completion. Do not invent a contiguous-sequence check beyond the tagged reader.|Affected room projection|
-|K01|Damaged board or foreign objects lost by stock rebuild|At first open validate header and run integrity_check on nonempty DB. Back up first, REINDEX only recognized index-only failures, recheck; otherwise raise, not recreate. Busy is not corruption. `v1.0.2:hermes_cli/kanban_db_connect.py:510-554`, `v1.0.2:hermes_cli/kanban_db_connect.py:784-807`. Stock rebuild can discard foreign objects.|Use ordinary SQLite recovery on the staged family, mirror content-addressed backup including sidecars and automatic REINDEX with clean recheck, then target startup checks and rebuild only recognized schema. Keep preimage and refuse destructive unknown drift; no unsolicited explicit repair.|Board and cross-board uniqueness proofs|
+|K01|Damaged board|Tagged repair checks, backs up, REINDEXes recognized index-only errors and rechecks.|Use K11/K12, discard failed repair only on the affected board; stock object loss on declared rebuild is silent.|Affected board only|
 |S07|Bad UID progress with no done key|Integer conversion can raise; done-key presence bypasses it. Later rowid scan fixes text MAX, not invalid cursor.|Honor genuine done, resume valid chunks; never zero a bad cursor. Stop dependent layout and version advance.|State store ladder|
 |S09|Duplicate or coercion-colliding IDs|Display update addresses ID, refusal logic converts IDs; no uniqueness repair here.|Reject ambiguous writes, preserve queue and counts. Permit read projection, hold completion when skipped work cannot be represented.|Affected IDs and queue|
 |S10|Unfilled display slots at nonpositive IDs|Increasing page scan begins at zero; legacy projection can still read.|Finish reachable pages, preserve unreachable rows; bound loop and do not fabricate positive IDs or full coverage.|Unreachable display rows|

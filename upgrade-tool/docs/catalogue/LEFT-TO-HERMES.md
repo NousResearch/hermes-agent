@@ -116,7 +116,8 @@
 | G05 | Unavailable platform and origin | actual registry | STILL-WORKS-IF | Retain DB and mirror raw entries including held rows, even on earlier full replacements; do not mark retired on parse failure. |
 | G06 | Named main namespace | actual profile | STILL-WORKS-IF | Keep old agent:main: key and receipt. |
 | G07 | Captured owner and ended peer | real routed owner | STILL-WORKS-IF | Retain candidate route, parent markers and competing rows. |
-| G08 | Slack peer claim | first workspace request | STILL-WORKS-IF | Keep old DM key and matching session, do not manufacture a scoped competitor. |
+| G08 | Slack peer claim | scoped route request or pending handoff | STILL-WORKS-IF | Preserve old key for the real claimant. |
+| G22 | Telegram topic migration | actual topic request or qualifying active read | STILL-WORKS-IF | Stock v1/v2 heal at 1.0.2; profiled non-canonical FK does not. No notice. |
 | G09 | Unresolved handoff lane | actual platform registration | BLOCKS | Boot release precedes Bot title displacement. |
 | G10 | Superseded Bot title alone | actual owner route | STILL-WORKS-IF | Keep exact canonical title, root and tip when route unproved. |
 | G11 | Failed room import | readable legacy store | BLOCKS | Standalone opener checks source receipt, including explicit zero. |
@@ -135,7 +136,7 @@
 | G24 | Router claims | router call | STILL-WORKS | First use creates claims by room and discussion. |
 | G25 | Routing preferences | platform selection | STILL-WORKS | Alias, voice and remembered thread readers use original artifacts. |
 | G26 | Dead targets, pending flush and restart history | actual restart | STILL-WORKS | Boot/flush readers retain interrupted work and restart evidence; actual mark/clear changes negative cache. |
-| K01 | Board damage or foreign rebuild | intact board | BLOCKS | Connect can check header, recover WAL or offer salvage. |
+| K01 | Board damage | intact board | BLOCKS | Connect can check header, recover WAL or offer salvage. |
 | K02 | Dispatch, reaping and worker cleanup | PID, host and actual admission | STILL-WORKS | Legacy NULL fingerprint stays representable; terminal sweep skips unverifiable identity. |
 | K03 | Notification delivery and cursors | consumer | STILL-WORKS | Poll after reclaim uses integer cursors, routing metadata and retention. |
 | K04 | Board management and workspace retention | operator | STILL-WORKS | Active and archived trees remain distinct. |
@@ -1085,7 +1086,7 @@ Evidence: `v0.22.6:cron/jobs.py:3009` · `v1.0.2:cron/jobs.py:3012` · `v1.0.2:c
 
 **STILL-WORKS-IF** · `cron.md:318–319,411; P1153` · 0.20.3+ · Desktop / original client. Needs: authoritative Desktop listing.
 
-Keep original tag, delegated prompt prefix and enabled bit. Applicable listing attempts backend pause; terminal or unresolved identity is not success. No subsequent migration requires pause. Ticker can run before Desktop: resolve before enabling service.
+`jobs-desktop` is no-write. 1.0.2 still sends the owner-scoped pause from the mounted Routines pane, not from scheduler startup. From 1.0.0 normalized terminal rows are refused (except recoverable recurring errors); an enabled due row with padded `completed` may still fire because due/claim uses raw state. No notice for this damaged shape. See [cron §3](cron.md#jobs-pause-legacy-bot-routines).
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
@@ -1207,11 +1208,17 @@ Evidence: `v1.0.2:gateway/session_recovery.py:38` · `v1.0.2:gateway/session_rec
 
 **STILL-WORKS-IF** · `gateway.md:204–207,551; P1097` · F+ · CLI, TUI or first feature use. Needs: first workspace request.
 
-Keep old DM key and matching session, do not manufacture a scoped competitor. First matching lookup moves and rewrites peer; channels need workspace proof. No later conversion assumes this claimant.
+`slack-adoption` is no-write. At 1.0.2 the old DM can still be claimed by the first eligible scoped lookup, including a boot watcher processing a pending handoff (possible from 0.21.4). A channel needs matching workspace proof. Keep the old key: a live transport/thread chooses the claimant. See [gateway §3](gateway.md#routing-adopt-slack-peer).
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
 Evidence: `v1.0.2:gateway/session_recovery.py:160` · `v1.0.2:gateway/session_recovery.py:423`.
+
+### G22 — Telegram topic migration
+
+**STILL-WORKS-IF** · live feature request/read; no offline write.
+
+`telegram-open` is no-write. In 1.0.2 a real enable/bind/preparation or missing-`profile_name` feature read still rebuilds stock v1/v2 tables; an already profiled table with a non-canonical or missing FK is not rebuilt. Missing tables read empty. No notice. See [gateway §3](gateway.md#telegram-topics-v2).
 
 ### G09 — Unresolved handoff lane
 
@@ -1371,11 +1378,11 @@ Boot/flush readers retain interrupted work and restart evidence; actual mark/cle
 
 Evidence: `v1.0.2:gateway/dead_targets.py:51` · `v1.0.2:gateway/shutdown_flush.py:415` · `v1.0.2:gateway/restart_loop_guard.py:129` · `v1.0.2:gateway/lifecycle_ledger.py:42` · `v2026.8.3:gateway/dead_targets.py:56`.
 
-### K01 — Board damage or foreign rebuild
+### K01 — Board damage
 
 **BLOCKS** · `kanban.md:234,135` · F+ · gateway / first applicable home or store open. Needs: intact board.
 
-Connect can check header, recover WAL or offer salvage. No general conversion of a corrupt sibling. kanban-declared-schema and kanban-rebuild-drifted-ids can fail or discard nonstock columns, indexes or triggers. See the K01 hold in §4.
+Connect can check header, recover WAL or offer salvage. No general conversion of a corrupt sibling. Tag-declared rebuild drops undeclared columns, indexes, constraints and triggers silently; their presence alone is not K01 damage. K11/K12 govern staged REINDEX failure and backup provenance. See the K01 hold in §4.
 
 Evidence: `v1.0.2:hermes_cli/kanban_db_connect.py:121` · `v1.0.2:hermes_cli/kanban_db_connect.py:510` · `v1.0.2:hermes_cli/kanban_db_connect.py:1094`.
 
@@ -1435,7 +1442,7 @@ Evidence: `v1.0.2:hermes_cli/kanban_db_notify.py:67` · `v1.0.2:hermes_cli/kanba
 
 **STILL-WORKS-IF** · `kanban.md:178–183,243; P1103,1156` · 0.23.1+ · CLI, TUI or first feature use. Needs: actual resumed session.
 
-Keep stray subscription and all candidate histories; no fabricated active owner. Poll reclaims before claim, existing destination PK wins. Only still-recognized paths qualify; S06 isolates lost edges. No later conversion requires successful delivery.
+`tui-reclaim` is no-write. At 1.0.2 the actual session’s poll still rekeys eligible marked lineages, with destination winning. From 0.23.6 a subscription relying solely on an excluded unmarked worker-created compression child of an ordinary chat stays at its original key; exact-ID poll or retention can still act. Future notice proposal only; no row this round. See [kanban §3](kanban.md#kanban-tui-subscription-reclaim).
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
@@ -1453,7 +1460,7 @@ Evidence: `v1.0.2:tui_gateway/methods_projects.py:276` · `v1.0.2:hermes_cli/pro
 
 **BLOCKS** · [state-backfills §3](state-backfills.md#sessions-kanban-worker-source) · through 0.22.2 in DATA order · live default worker-spawn preparation. Needs: reached default callback, original prefix and dispatcher store.
 
-Last call 0.22.2; 0.22.1 and Z only retain the helper. CLI source remains readable but `messages-refusal-tail` since 0.23.1 excludes kanban, not cli. Preserve source, receipts and refusal progress for scoped unresolved candidates; do not hold unrelated chats or report a bare missing receipt. Neither board history nor a pin is proof of a default spawn or its dispatcher.
+`worker-retag` is no-write. After 0.22.2 in DATA order the helper has no production caller, through 1.0.2. Untouched `cli` rows can still appear among chats; use S01 for unresolved recognizable candidates, including extinct named boards under the tagged prefix match. See [state-backfills §3](state-backfills.md#sessions-kanban-worker-source).
 
 Evidence: `v0.22.2:hermes_cli/kanban_db_dispatch.py:2923` · `v0.22.1:hermes_cli/kanban_db_dispatch.py:2720` · `v1.0.2:hermes_cli/kanban_db_dispatch.py:2445` · `v1.0.2:persistence/sqlite/conversation/_store/legacy_refusal.py:39` · `v1.0.2:persistence/sqlite/conversation/_store/legacy_refusal.py:54` · `v1.0.2:persistence/sqlite/conversation/_store/compression.py:126`.
 
@@ -1491,7 +1498,7 @@ Evidence: `v0.22.3:hermes_state_portability.py:681` · `v1.0.1:persistence/sqlit
 
 **STILL-WORKS-IF** · `state-backfills.md:185–193,298; kanban:242–243; P1107,1155` · F+ · CLI, TUI or first feature use. Needs: original checkout.
 
-Keep cwd, blank root and eligible nonarchived seed. Only the owning writable Projects refresh resolves Git top-level/common dir and fills matching blanks including archived siblings. Another stored root is not the Git result even for identical cwd. Foreign browse skips from 0.21.3; archived-only cwd is not a seed. No notice or offline root write.
+`project-roots` is no-write. At 1.0.2 an owning writable Projects refresh with usable live Git may fill NULL/empty roots on exact-cwd rows (including archived siblings, with a nonarchived seed); an archived-only cwd or a foreign read-only browse cannot do so. No peer inference, no notice. See [state-backfills §3](state-backfills.md#sessions-project-root).
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
@@ -2042,7 +2049,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | O07 | Matrix path | Use: Resolver selects populated old directory even alongside new. |
 | O09 | Pre-SQLite Matrix pickle | Manual: Back up the original Matrix crypto store before opening E2EE; legacy pickle contents are not imported. |
 | O08 | Matrix SQLite crypto and repickle | Retry: mautrix and device key. Keep original DB, account and device. |
-| K01 | Board damage or foreign rebuild | Hold: intact board. See §4. |
+| K01 | Board damage | Hold: intact board. See §4. |
 | K06 | Naive parked deadline | Manual: Review scheduled parks and set deadlines explicitly in the intended timezone; some tasks will not wake automatically. |
 | K05 | Due scheduled wake | Use: Tick rechecks parent gates and wakes scheduled_until at or before now; NULL is manual. |
 | K02 | Dispatch, reaping and worker cleanup | Use: Legacy NULL fingerprint stays representable; terminal sweep skips unverifiable identity. |
@@ -2097,7 +2104,7 @@ No blanket scan of every identity, endpoint or plugin. The actual owner, request
 | H18 | Skill usage | Use: get_record enriches old map in memory. |
 | H20 | User memory and artifacts | Use: Builtin section text remains readable. |
 | H29 | Meet active pointer | Manual: Start a new meeting through the installed integration; no old process was resumed. |
-| G08 | Slack peer claim | Retry: first workspace request. Keep old DM key and matching session, do not manufacture a scoped competitor. |
+| G08 | Slack peer claim | Retry: eligible scoped lookup or live pending handoff. Keep old DM key and matching session, do not manufacture a scoped competitor. |
 | G16 | Legacy room authority | Retry: matching creation request. Keep legacy gateway and roster, no synthetic event. |
 | G17 | Native legacy session | Retry: authenticated owner and endpoint. Preserve unrouted eligible history without invented receipt. |
 | G19 | Transcript rescue and exports | Use: Canonical replay reads state.db and repairs alternation in memory. |
@@ -2264,7 +2271,7 @@ Observe container intent and bootstrap eligibility first. Open authoritative sta
 | O07 | Matrix path | Use: Resolver selects populated old directory even alongside new. |
 | O09 | Pre-SQLite Matrix pickle | Manual: Back up the original Matrix crypto store before opening E2EE; legacy pickle contents are not imported. |
 | O08 | Matrix SQLite crypto and repickle | Retry: mautrix and device key. Keep original DB, account and device. |
-| K01 | Board damage or foreign rebuild | Hold: intact board. See §4. |
+| K01 | Board damage | Hold: intact board. See §4. |
 | K06 | Naive parked deadline | Manual: Review scheduled parks and set deadlines explicitly in the intended timezone; some tasks will not wake automatically. |
 | K05 | Due scheduled wake | Use: Tick rechecks parent gates and wakes scheduled_until at or before now; NULL is manual. |
 | K02 | Dispatch, reaping and worker cleanup | Use: Legacy NULL fingerprint stays representable; terminal sweep skips unverifiable identity. |
@@ -2319,7 +2326,7 @@ No blanket scan of every identity, endpoint or plugin. The actual owner, request
 | H18 | Skill usage | Use: get_record enriches old map in memory. |
 | H20 | User memory and artifacts | Use: Builtin section text remains readable. |
 | H29 | Meet active pointer | Manual: Start a new meeting through the installed integration; no old process was resumed. |
-| G08 | Slack peer claim | Retry: first workspace request. Keep old DM key and matching session, do not manufacture a scoped competitor. |
+| G08 | Slack peer claim | Retry: eligible scoped lookup or live pending handoff. Keep old DM key and matching session, do not manufacture a scoped competitor. |
 | G16 | Legacy room authority | Retry: matching creation request. Keep legacy gateway and roster, no synthetic event. |
 | G17 | Native legacy session | Retry: authenticated owner and endpoint. Preserve unrouted eligible history without invented receipt. |
 | G19 | Transcript rescue and exports | Use: Canonical replay reads state.db and repairs alternation in memory. |

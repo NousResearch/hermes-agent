@@ -267,7 +267,7 @@ Datum: fixed state.db
 ### Pass `board-open`
 Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
 **root** · sqlite connection · FAMILY existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
-**Trigger:** Kanban owner/dashboard board open. Capture exactly which columns were added on this connection before filling them. Never fill merely because destination is NULL. Include startup opens in FRESH.md §§2–3 even on an empty home. Do not require a pre-existing store or row.
+**Trigger:** Class (a), reached startup board opener, not a fabricated Dashboard request. Apply the launch/effective-config, ESTOP, metadata, notifier, and resolver gates in kanban §1 and FRESH §3; capture which columns are first added. An admitted dispatcher can create an empty store; offline do not enumerate all homes or treat a notifier flag as an empty opener.
 
 **Operations / exact per-variant input, side effects and termination:** [kanban-declared-schema](kanban.md#kanban-declared-schema), [kanban-copy-failure-count](kanban.md#kanban-copy-failure-count), [kanban-copy-failure-error](kanban.md#kanban-copy-failure-error), [kanban-scheduled-deadlines](kanban.md#kanban-scheduled-deadlines), [kanban-notify-delivery-mode](kanban.md#kanban-notify-delivery-mode), [kanban-synthesize-running-run](kanban.md#kanban-synthesize-running-run), [kanban-event-kind-rename](kanban.md#kanban-event-kind-rename), [kanban-rebuild-drifted-ids](kanban.md#kanban-rebuild-drifted-ids), [kanban-non-heartbeat-index](kanban.md#kanban-non-heartbeat-index).
 
@@ -447,11 +447,11 @@ Datum: fixed state.db
 ### Pass `slack-adoption`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** proven Slack route access. 
+**Trigger:** Class (b), no offline write. A live Slack route lookup or (from 0.21.4) a scoped pending-handoff watcher can reach adoption. Live transport, thread and scope choose the claimant.
 
 **Operations / exact per-variant input, side effects and termination:** [routing-adopt-slack-peer](gateway.md#routing-adopt-slack-peer).
 
-**Anchor witnesses:** `v2026.8.3:gateway/session.py:1734` (`SessionStore._legacy_slack_session_key`); `v0.22.0:gateway/session_recovery.py:237` (`SessionRecoveryMixin._recover_session_from_db`); `v1.0.2:gateway/session_recovery.py:298` (`SessionRecoveryMixin._recover_session_from_db`).
+**Anchor witnesses:** `v2026.9.21:gateway/run_startup.py:1421–1438,1534–1536,1613–1644,1684–1694`; `v1.0.2:gateway/run_startup.py:1612–1632,1790–1861,1930–1937`, `gateway/run_adapters.py:552–635`, `gateway/run_topics.py:287–300`, `gateway/session.py:1033–1042`.
 
 ### Pass `native-adoption`
 Datum: fixed state.db
@@ -465,11 +465,11 @@ Datum: fixed state.db
 ### Pass `telegram-open`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** Telegram topic binding access. An idle start alone does not create this family.
+**Trigger:** Class (b), no offline write at any target. Live enable/bind/preparation or qualifying active-feature read only; table existence or idle start proves neither.
 
 **Operations / exact per-variant input, side effects and termination:** [telegram-topics-v2](gateway.md#telegram-topics-v2), [telegram-topics-v3](gateway.md#telegram-topics-v3).
 
-**Anchor witnesses:** `v2026.8.3:hermes_state.py:8468` (`SessionDB.apply_telegram_topic_migration`); `v0.22.0:hermes_state_telegram.py:92` (`SessionTelegramTopicsMixin`); `v1.0.2:persistence/sqlite/gateway/_routes.py:364` (`apply_telegram_topic_migration`).
+**Anchor witnesses:** `v2026.8.13:hermes_state.py:10717–10728,10830,11075`; `v0.21.7:hermes_state_telegram.py:97–135,175,311`; `v1.0.2:persistence/sqlite/gateway/routing.py:68–85,306–316,390–397`, `_routes.py:364–402`.
 
 ### Pass `delivery-ledger`
 Datum: fixed state.db
@@ -592,20 +592,20 @@ Datum: fixed cron/jobs.json
 ### Pass `jobs-desktop`
 Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
-**Trigger:** Desktop jobs list. 
+**Trigger:** Class (b), no offline write. Only a mounted Desktop Routines pane requests the owner-scoped list and sends qualifying pause requests. Scheduler startup never sends them; no persisted data proves a request or its owner.
 
 **Operations / exact per-variant input, side effects and termination:** [jobs-pause-legacy-bot-routines](cron.md#jobs-pause-legacy-bot-routines).
 
-**Anchor witnesses:** `v2026.8.3:cron/jobs.py:1608` (`pause_job`); `v0.22.0:cron/jobs.py:2153` (`pause_job`); `v1.0.2:cron/jobs.py:2148` (`pause_job`).
+**Anchor witnesses:** `v2026.8.16.2:apps/desktop/src/plugins/hermes-bots/plugin.js:5248–5291,5843`; `v0.22.0:apps/desktop/src/plugins/hermes-bots/cron.tsx:105–151,174–191,1218`; `v1.0.2:apps/desktop/src/plugins/hermes-bots/cron.tsx:105–151,174–191,1203–1218`, `routing.ts:244–281`.
 
 ### Pass `jobs-redact`
 Datum: fixed cron/jobs.json
 **each-home** · json document · cron/jobs.json  
-**Trigger:** progressive jobs save. 
+**Trigger:** Progressive run-outcome save; not any jobs save.
 
 **Operations / exact per-variant input, side effects and termination:** [jobs-scrub-retained-errors](cron.md#jobs-scrub-retained-errors).
 
-**Anchor witnesses:** `v2026.8.3:agent/redact.py:659` (`redact_sensitive_text`); `v0.22.0`: not carried; `v1.0.2:cron/jobs.py:2523` (`mark_job_run.apply`).
+**Anchor witnesses:** `v0.23.2:cron/jobs.py:2522–2525`; `v0.23.6:cron/jobs.py:2523–2525`; `v1.0.2:cron/jobs.py:2557–2560` (retained-error scrub loop).
 
 ### Pass `suggestions-save`
 Datum: fixed cron/suggestions.json
@@ -628,16 +628,16 @@ Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-sl
 ### Pass `tui-reclaim`
 Datum: family existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
 **root** · sqlite connection · FAMILY existing or startup-selected kanban.db or kanban/boards/<actual-slug>/kanban.db (create only in board-open); key = relative database path, not untrusted CLI overrides.
-**Trigger:** TUI notification initialization. 
+**Trigger:** Class (b), no offline discovery or write. The actual live session poll supplies its session ID and owned lineage; never elect an owner offline.
 
 **Operations / exact per-variant input, side effects and termination:** [kanban-tui-subscription-reclaim](kanban.md#kanban-tui-subscription-reclaim).
 
-**Anchor witnesses:** `v2026.8.3`: no verified floor entry (not evidence it existed); `v0.22.0`: not carried; `v1.0.2:tui_gateway/session_notifications.py:475` (`_kb_board_key`).
+**Anchor witnesses:** `v0.23.1:tui_gateway/session_notifications.py:462–525`; `v1.0.2:tui_gateway/session_notifications.py:485–548,566–595`.
 
 ### Pass `worker-retag`
 Datum: fixed state.db
 **each-home** · sqlite connection · state.db  
-**Trigger:** Class (b), a selected default worker spawn reaches a pre-subprocess, dispatcher-scoped sweep through 0.22.2. No offline write or synthetic receipt; evaluate the notice independently.
+**Trigger:** Class (b), a selected default worker spawn reaches a pre-subprocess, dispatcher-scoped sweep through 0.22.2. No offline write or synthetic receipt; evaluate S01 independently, including extinct named-board directories under tagged prefix matching. All later targets lack a production caller and may list untouched `cli` workers among chats.
 
 **Operations / exact per-variant input, side effects and termination:** [sessions-kanban-worker-source](state-backfills.md#sessions-kanban-worker-source).
 
@@ -789,8 +789,8 @@ The default for a slot is **no outside write**; a read-only selector does not ac
 | `room-open`, `room-handoff` | Root `shared-state.db` forward import reads sibling `state.db` **read only**, captures existing target room IDs, receipting even legitimate zero; handoff is a different direction and writes the source fence and receipt **and** destination claimed-event/ownership. Need `install_id` and actual destination service readiness. Use H22 on demand and the current OS subject for G12. Never fabricate a match to a former identity. `v1.0.2:persistence/sqlite/gateway/_hosted_rooms_schema.py:249–263`; `v1.0.2:gateway/hosted_rooms_gateway_import.py:53–144`. |
 | `room-driver`, `room-replica`, `room-policy`, `room-replay`, `room-attachments`, `room-work`, `room-adopt` | Use the actual DB placement. Child DDL follows its own opener even without rooms. Row work needs real identity, events, projection cursor or a matching actor request. No attachment-file write, remote claims/leases or synthetic events. For work/replay do not carry a cursor across rooms. Gateway §3, particularly `rooms-policy-replay` and `rooms-work-pending-schema`. |
 | `route-load`, `owner-boot`, `slack-adoption`, `native-adoption`, `reset-reopen` | Use scoped original persisted routes/held map, message origins, ownership receipts, retired fences and target profile identity. Apply the per-parent marker writer only inside the tagged startup reopen that clears that parent. No other home’s directory is proof of ownership. Actual routing reads can themselves hydrate; where pre/post views differ see §6. |
-| `board-open`, `notify-identity`, `tui-reclaim`, `worker-retag` | Root board discovery: default first, sorted normalized validated slugs, skip `_archived`, duplicate normalized IDs and unsupported/unused paths under TO’s opener gate. Never adopt JSON `db_path` or a caller’s ambient cwd. `tui-reclaim` reads lineage from **all** existing home stores before a board update; `notify-identity` needs bound originating identity; worker retag is no-write; the read-only residual and refusal guard do not depend on pass execution. Kanban §1/§4. |
-| `jobs-load`, `jobs-scan`, `jobs-desktop`, `jobs-redact`, `mail-drain` | Carry stable raw-id→row correspondence, target-local timezone/clock, interval anchor and actual control context. Use the current clock and configured or local zone. Unknown live route, warning policy, prior overrides, managed redaction or desktop state is not a fallback to runner values. From 1.0.0, after each proved suppression, apply J15 with current parked siblings and nested jobs-load effects in the same staged set. With both IDs the status lookup reaches the queue opener even on a miss; an idle drain does not. The loader also ensures directories; other jobs passes write only jobs.json; no drift or catch-up journal from a fabricated fire. Cron §3/§6. |
+| `board-open`, `notify-identity`, `tui-reclaim`, `worker-retag` | Only `board-open` discovers startup-selected boards (kanban §1): bind the proved launch, effective config and target env, check ESTOP at the tagged scope, read default metadata, apply era-specific member/pin rules, deduplicate physical stores. Apply K11/K12 to staged repair. `notify-identity` and `tui-reclaim` do not discover or write; `worker-retag` only has an independent read-only S01 residual and refusal guard. |
+| `jobs-load`, `jobs-scan`, `jobs-desktop`, `jobs-redact`, `mail-drain` | Carry stable raw-id→row correspondence, target-local timezone/clock, interval anchor and actual control context where consumed. `jobs-desktop` has no offline control context and writes nothing; J12 is live behaviour only. |
 | `project-roots`, `acp-cwd`, `display-read`, `api-compaction`, `responses-open` | ACP writes cwd only when proven. Project roots are no-write; only the real Projects refresh uses a live Git cwd→root map. Display retains the actual per-session page boundary; no read-only renderer write. API compaction leaves retained media files and digests untouched; response settlement reads same-home session admissions / tombstones and writes only the response store. |
 | `setup-adopt`, `returning-user`, `welcome-guest`, `desktop-lift`, `model-files` | Use actual root/profile roster, role/identity and known original Desktop or enabled runtime; only guest reads history from H/R and writes shared auth. Only the primary `.machine` may be written by H30 or H12. No Electron keychain, generated preset or downloaded model. Root movers enumerate recorded local children; collisions and source retention follow their separate §3 variants. |
 | `metrics-open`, `metrics-compact`, `metrics-latch`, `holographic-open`, `retain-open`, `verification-open` | Read proven selector/usage and bound in-home `db_path` or effective config when applicable. Telemetry counter migration reads the entry metadata version; compaction must not manufacture an exported package file; latch cleanup uses only legitimate day context. No token exchange, telemetry send, memory upload, or verification run. Other-stores §3. |
@@ -1262,7 +1262,7 @@ Step-major order across homes: finish all selected homes for A before B. Root-sc
 - **left-core** — left-core-preserve-scope, left-core-record-existing-install: config; credentials (.env/auth/platform secrets); cron provider selection on relevant rows | After original split-use evidence; evaluate both from same pre-write view before recording installed. Preserve profile-local cron and OAuth evidence. `v0.22.6:hermes_cli/left_core_migration.py:456–519,880–926`; `v1.0.2:hermes_cli/left_core_migration/migrate.py:211–326`. ([home-layout §4](home-layout.md)).
 - **plugin-defaults** — plugins-record-settled-defaults: config lists + home-layout plugin migration/placement state | After known candidate inventory; don't convert catalog outage to positive install. Read both installer lists at targets that check both. `v0.23.5:hermes_cli/default_plugins.py:103–138,169–186`. ([home-layout §4](home-layout.md)).
 - **relay-exporters** — relay-convert-exporters: credentials dotenv | After dotenv preparation; only comment old bindings after successful compatible TOML validation. `v2026.9.21:hermes_cli/relay_plugin_migrate.py:160–210`. ([home-layout §4](home-layout.md)).
-- **tui-reclaim** — kanban-tui-subscription-reclaim: state-backfills/schema, all homes' sessions | Board initialization plus applicable state-rung-33/34/35 and sessions-compression-source; resolve all possible owners before touching any board. `v0.23.1:tui_gateway/session_notifications.py:452–505`; `v0.23.6:persistence/sqlite/conversation/_store/compression.py:28–61`. ([kanban §4](kanban.md)).
+- **tui-reclaim** — no offline write or discovery; the live poll uses its own lineage and wins only its tagged destination, not any all-homes owner election.
 - **verification-open** — verification-schema: config: `agent.verify_on_stop` and env override | After effective home config/env are determined where the gate applies; an absent store does not prove enabled. `v2026.9.11:agent/verification_evidence.py:110–129`; `v2026.9.11:agent/verification_stop.py:50–70`. ([other-stores §4](other-stores.md)).
 - **responses-open** — response-admission-settlement: same-home S authority: session_admissions and state_meta tombstones | base, then response-schema and response-replay-settlement; no traversal to root shared-state.db. No terminal proof → leave unsettled. `v1.0.2:gateway/platforms/api_server_response_store.py:157–199`; `v1.0.2:persistence/sqlite/authority/_admission_owner.py:341–354`. ([other-stores §4](other-stores.md)).
 - **resume-import** — sessions-stranded-lineage: kanban: destination projects.db (from 1.0.0); gateway retirement fences | projects-declared-schema and destination base before import; re-evaluate affected destination consumers after import, not done-key resets. `v1.0.0:persistence/sqlite/housekeeping/_portability.py:345–404`; `v0.22.3:hermes_state_portability.py:681–759`. ([state-backfills §4](state-backfills.md)).
@@ -1282,7 +1282,7 @@ Step-major order across homes: finish all selected homes for A before B. Root-sc
 - `seed-profile-env < config-migration` because the former copies the root original, not a sanitized result (`v2026.8.3:hermes_cli/update_cmd.py:4423`; `v1.0.2:hermes_cli/config.py:1160–1177`).
 - `left-core < config-migration < protected-model < plugin-defaults < multiplex-summary < relay-exporters` where carried: use original plugin-use proof before writing installation state, restore scoped snapshots after the sibling sweep, then default decisions and update notices (`v1.0.2:hermes_cli/source_build.py:296–310`; `v1.0.2:hermes_cli/update_cmd_maint.py:1290–1319`).
 - `state-open < owner-boot < route-load`: read settled session identity/lineage. `reset-reopen < route-load` is an inert retained order edge; apply the reset routine *inside* the `route-load` startup reopen, if selected. Use read-only original routed identity where authority scope needs it. See gateway §3.
-- `state-open < tui-reclaim` and `owner-boot < tui-reclaim` for **every** home before **any** board: ambiguous cross-home claims cannot be made unique by processing profiles one at a time (`v0.23.1:tui_gateway/session_notifications.py:452–505`).
+- `state-open < tui-reclaim` and `owner-boot < tui-reclaim` remain inert offline order edges. Only an actual live poll consumes the applicable lineage; no cross-home election.
 - `room-open < room-handoff < room-replay`: make both used placements ready, import original rows before fencing/handoff; replay from actual recipient events. `v0.22.6:gateway/hosted_rooms_gateway_import.py:49–97`; gateway §3.
 - `executions-open` and applicable `deliveries-open` precede `mail-drain < jobs-load < jobs-scan`: prepare outcome column, drain proven local dispositions, scan jobs without firing (`v1.0.2:cron/scheduler_tick.py:83–97,133–140`).
 - `acp-cwd < project-roots` is retained but has no observable offline effect; the next owning Projects refresh can use the promoted cwd (`v1.0.2:tui_gateway/methods_projects.py:303–339`).
@@ -1507,16 +1507,13 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.21.1..1.0.0** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session_persistence.py:SessionPersistenceMixin._ensure_loaded(self)`; not authorization to call the enclosing service. `v2026.9.7:gateway/session_persistence.py:207`; `v1.0.2:gateway/session_persistence.py:392`
 
 ### slack-adoption
-- **0.20.1..0.21.0** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session.py:SessionStore._legacy_slack_session_key(self, source: SessionSource)`; not authorization to call the enclosing service. `v2026.8.13:gateway/session.py:1831`; `v2026.8.31:gateway/session.py:2019`
-- **0.21.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session_recovery.py:SessionRecoveryMixin._recover_session_from_db(self, *, session_key: str, source: SessionSource, now: datetime, raise_on_lookup_error: bool=False)`; not authorization to call the enclosing service. `v2026.9.7:gateway/session_recovery.py:181`; `v1.0.2:gateway/session_recovery.py:298`
+- **0.20.1..1.0.2** — No offline recipe; see §1 and gateway §3 for ordinary lookup and the scoped handoff path from 0.21.4.
 
 ### native-adoption
 - **0.22.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `gateway/session_local_migration.py:adopt_legacy_session(authority, actor, row)`; not authorization to call the enclosing service. `v0.22.1:gateway/session_local_migration.py:64`; `v1.0.2:gateway/session_local_migration.py:286`
 
 ### telegram-open
-- **0.20.1..0.21.0** — UNKNOWN exact isolated recipe. Narrow source witness `hermes_state.py:SessionDB.apply_telegram_topic_migration(self)`; not authorization to call the enclosing service. `v2026.8.13:hermes_state.py:10717`; `v2026.8.31:hermes_state.py:14915`
-- **0.21.1..0.23.2** — UNKNOWN exact isolated recipe. Narrow source witness `hermes_state_telegram.py:SessionTelegramTopicsMixin()`; not authorization to call the enclosing service. `v2026.9.7:hermes_state_telegram.py:98`; `v0.23.2:hermes_state_telegram.py:92`
-- **0.23.3..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `persistence/sqlite/gateway/_routes.py:apply_telegram_topic_migration(holder)`; not authorization to call the enclosing service. `v0.23.3:persistence/sqlite/gateway/_routes.py:318`; `v1.0.2:persistence/sqlite/gateway/_routes.py:364`
+- **0.20.1..1.0.2** — No offline recipe; preserve absence and stored topic schema. See gateway §3 for live migration and read-heal spans.
 
 ### delivery-ledger
 - **0.20.1..0.20.5** — Exercise `gateway.delivery_ledger._initialize_schema(conn)` on the fixture state connection, not a delivery. See `v2026.8.3:gateway/delivery_ledger.py:97,259,339`.
@@ -1574,11 +1571,10 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.20.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `cron/jobs.py:_get_due_jobs_locked()`; not authorization to call the enclosing service. `v2026.8.13:cron/jobs.py:2638`; `v1.0.2:cron/jobs.py:3272`
 
 ### jobs-desktop
-- **0.20.3..0.23.6** — UNKNOWN exact isolated recipe. Narrow source witness `cron/jobs.py:pause_job(job_id: str, reason: Optional[str]=None)`; not authorization to call the enclosing service. `v2026.8.16.2:cron/jobs.py:2196`; `v0.23.6:cron/jobs.py:2141`
-- **1.0.0..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `cron/jobs.py:pause_job(job_id: str, reason: Optional[str]=None, *, skip_missed: bool=False)`; not authorization to call the enclosing service. `v1.0.0:cron/jobs.py:2148`; `v1.0.2:cron/jobs.py:2148`
+- **0.20.3..1.0.2** — No offline recipe; the mounted Desktop pane is the caller. See cron §3 for the exact release request and closure limits.
 
 ### jobs-redact
-- **0.23.2..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `cron/jobs.py:mark_job_run.apply(jobs, _i, job)`; not authorization to call the enclosing service. `v0.23.2:cron/jobs.py:2487`; `v1.0.2:cron/jobs.py:2523`
+- **0.23.2..1.0.2** — The run-outcome anchor is the retained-error scrub loop, not the function entry: `v0.23.2:cron/jobs.py:2522–2525`; `v0.23.6:cron/jobs.py:2523–2525`; `v1.0.2:cron/jobs.py:2557–2560`.
 
 ### suggestions-save
 - **0.20.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `cron/suggestions.py:_load_raw()`; not authorization to call the enclosing service. `v2026.8.13:cron/suggestions.py:76`; `v1.0.2:cron/suggestions.py:55`
@@ -1588,7 +1584,7 @@ Fresh throwaway process **at TO**, isolated HOME and HERMES_HOME, profile explic
 - **0.21.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `hermes_cli/kanban_db_notify.py:add_notify_sub(conn: sqlite3.Connection, *, task_id: str, platform: str, chat_id: str, thread_id: Optional[str]=None, user_id: Optional[str]=None, user_id_alt: Optional[str]=None, chat_type: Optional[str]=None, notifier_profile: Optional[str]=None, delivery_mode: Optional[str]=None, delivery_metadata: Optional[Mapping[str, Any]]=None)`; not authorization to call the enclosing service. `v2026.9.7:hermes_cli/kanban_db_notify.py:67`; `v1.0.2:hermes_cli/kanban_db_notify.py:67`
 
 ### tui-reclaim
-- **0.23.1..1.0.2** — UNKNOWN exact isolated recipe. Narrow source witness `tui_gateway/session_notifications.py:_kb_board_key(_kb, board_meta)`; not authorization to call the enclosing service. `v0.23.1:tui_gateway/session_notifications.py:452`; `v1.0.2:tui_gateway/session_notifications.py:475`
+- **0.23.1..1.0.2** — No offline recipe; use kanban §3 for live poll evidence and its 0.23.6 narrowing.
 
 ### worker-retag
 - **0.20.1..0.21.0** — UNKNOWN exact isolated recipe. Narrow source witness `hermes_state.py:SessionDB.retag_kanban_worker_sessions(self, workspaces_root: str)`; not authorization to call the enclosing service. `v2026.8.13:hermes_state.py:10682`; `v2026.8.31:hermes_state.py:14862`
@@ -1667,7 +1663,7 @@ The following are input errors, not additional user-facing notices. Apply the ow
 - A30 (credentials §3): Nonconvergent Anthropic priority normalization; preserve the affected provider slice.
 - A12 (credentials §3): One pool entry.
 - H14 (home-layout §3): Profile only on write failure.
-- J12 (cron §3): Malformed Desktop pause candidate; continue with other candidates.
+- J20 (cron §3): Mixed suggestion array; keep the document byte-untouched. J12 is a live request/error boundary, not an offline diagnostic.
 - J14 (cron §3): Jobs document on failure.
 - J19 (cron §3): Non-progressing execution status rebuild with a CHECK proven to reject a target status; keep declaration and rows. No damage when both statuses are admitted.
 - J17 (cron §3): One pending directory.
@@ -1686,6 +1682,11 @@ The following are input errors, not additional user-facing notices. Apply the ow
 - Q06 (state-schema §3): Disagreeing typed version rows; leave that store family untouched with a diagnostic naming it, not a §4 notice.
 
 **Declared deviations, not input errors or notices:** F07 (state-fts §3) omits duplicate T chunks after a proved same-invocation rung 30, keeps the rest of the worker and verifies touched families against source. Q05 (state-schema §3) reserves the entire quarantine destination family without overwriting existing recovery data.
+
+|Audit ID|Owning routine|Declared deviation|
+|---|---|---|
+|K11|`kanban-declared-schema`|Keep original board on unsuccessful partial REINDEX; discard staged repair but retain diagnostic backup.|
+|K12|`kanban-declared-schema`|Hash and copy the post-probe image from a private recovered family, never probe the original read/write.|
 
 ### CATALOGUE ISSUES
 

@@ -4,6 +4,7 @@ checks its launch path depends on. Config/policy helpers are looked up lazily th
 from __future__ import annotations
 
 import contextlib
+import functools
 import logging
 import os
 import shutil
@@ -23,8 +24,10 @@ from hermes_cli.process_identity import release_process_group_once_empty, spawn_
 logger = logging.getLogger("tools.computer_use.cua_backend")
 
 # The only bundle identity the private daemon may launch through, and the teams that sign official
-# releases. Exact matches only: a suffixed identifier or other team is an impostor.
-_CUA_DRIVER_TEAM_IDS = ("4YEC26S9KF", "YCK386LBJ7")
+# releases: Cua's own teams plus Nous Research, which re-signs the CuaDriver.app it bundles inside
+# Hermes Agent.app. Exact matches only: a suffixed identifier or other team is an impostor.
+_CUA_DRIVER_TEAM_IDS = ("4YEC26S9KF", "YCK386LBJ7", "763K57MW7Z")
+_UNSIGNED_TEAMS = ("", "not set")
 _QUIET_ERRORS = (OSError, subprocess.SubprocessError)
 
 def _cb():
@@ -40,32 +43,66 @@ def _resolve_cua_driver_app_path(driver_cmd: str) -> Optional[str]:
     executable = os.path.join(head + ".app", "Contents", "MacOS", "cua-driver")
     return head + ".app" if marker and os.path.isfile(executable) and os.access(executable, os.X_OK) else None
 
+def _codesign_fields(codesign: str, path: str) -> dict[str, str]:
+    """``codesign -dv`` output (reported on stderr) as a dict; the first occurrence of a key wins. Raises
+    RuntimeError when codesign exits non-zero (e.g. the path is not signed)."""
+    proc = _cb()._run_quiet([codesign, "-dv", path], timeout=15)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or "").strip())
+    parts = [line.partition("=") for line in (proc.stderr or "").splitlines()]
+    return {k.strip(): v.strip() for k, sep, v in reversed(parts) if sep}
+
+@functools.cache
+def _host_app_team_id(codesign: str) -> Optional[str]:
+    """TeamIdentifier of the signed .app bundle that carries this Hermes install (e.g. Hermes Agent.app), or None
+    when Hermes is not running from a signed bundle. The packaged desktop app re-signs the CuaDriver.app it ships
+    with its own team, so a driver signed by that same team is as trusted as the code doing the check."""
+    for start in (os.path.realpath(__file__), os.path.realpath(sys.executable)):
+        head, marker, _ = start.partition(".app/Contents/")
+        if not marker:
+            continue
+        try:
+            team = _codesign_fields(codesign, head + ".app").get("TeamIdentifier", "")
+        except (RuntimeError, *_QUIET_ERRORS):
+            continue
+        if team not in _UNSIGNED_TEAMS:
+            return team
+    return None
+
 def _validate_cua_driver_app_signature(app_path: str) -> None:
     """Fail closed unless *app_path* is the genuinely-signed CuaDriver.app. ``/usr/bin/open`` hands LaunchServices
     whatever bundle sits at the path, so ``codesign -dv`` must report EXACTLY ``Identifier=com.trycua.driver`` and
-    an expected TeamIdentifier. ``TeamIdentifier=not set`` (ad-hoc dev builds) is allowed only with
-    ``computer_use.allow_unsigned_driver: true``. Raises RuntimeError on any mismatch or when codesign is
-    unavailable/fails."""
+    an accepted TeamIdentifier: one of ``_CUA_DRIVER_TEAM_IDS``, or the team that signed the Hermes .app bundle
+    running this code (the packaged app re-signs the driver it ships). ``computer_use.allow_unsigned_driver: true``
+    accepts any team, including ``not set`` (ad-hoc dev builds) and locally re-signed drivers; the identifier
+    check still applies. Raises RuntimeError on any mismatch or when codesign is unavailable/fails."""
     codesign = shutil.which("codesign")
     if not codesign:
         raise RuntimeError("codesign is required to verify CuaDriver.app before launching it.")
     try:
-        proc = _cb()._run_quiet([codesign, "-dv", app_path], timeout=15)
+        fields = _codesign_fields(codesign, app_path)
+    except RuntimeError as exc:
+        raise RuntimeError(f"CuaDriver.app at {app_path} is not code-signed; refusing to launch it ({exc})") from exc
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise RuntimeError(f"could not verify CuaDriver.app signature: {exc}") from exc
-    if proc.returncode != 0:
-        raise RuntimeError(f"CuaDriver.app at {app_path} is not code-signed; refusing to launch it ({(proc.stderr or '').strip()})")
-    parts = [line.partition("=") for line in (proc.stderr or "").splitlines()]  # codesign -dv reports on stderr
-    fields = {k.strip(): v.strip() for k, sep, v in reversed(parts) if sep}  # first occurrence of a key wins
     identifier, team = fields.get("Identifier", ""), fields.get("TeamIdentifier", "")
     if identifier != CUA_DRIVER_BUNDLE_ID:
         raise RuntimeError(f"CuaDriver.app at {app_path} has identifier {identifier!r}, expected {CUA_DRIVER_BUNDLE_ID!r}; "
                            "refusing to launch it.")
-    if team in _CUA_DRIVER_TEAM_IDS or (team in ("", "not set") and _cb()._computer_use_cfg().get("allow_unsigned_driver") is True):
+    if team in _CUA_DRIVER_TEAM_IDS:
         return
-    raise RuntimeError(f"CuaDriver.app at {app_path} is signed by team {team!r}, expected one of {_CUA_DRIVER_TEAM_IDS!r}; "
+    host_team = _host_app_team_id(codesign)
+    if host_team and team == host_team:
+        return
+    if _cb()._computer_use_cfg().get("allow_unsigned_driver") is True:
+        if team not in _UNSIGNED_TEAMS:
+            logger.warning("Launching CuaDriver.app at %s signed by unrecognised team %r because "
+                           "computer_use.allow_unsigned_driver is true.", app_path, team)
+        return
+    expected = _CUA_DRIVER_TEAM_IDS + ((host_team,) if host_team and host_team not in _CUA_DRIVER_TEAM_IDS else ())
+    raise RuntimeError(f"CuaDriver.app at {app_path} is signed by team {team!r}, expected one of {expected!r}; "
                        "refusing to launch it. (Set computer_use.allow_unsigned_driver: true in config.yaml only for "
-                       "local unsigned driver builds.)")
+                       "local unsigned or re-signed driver builds.)")
 
 def _embedded_daemon_spawn_command(driver_cmd: str, serve_args: list[str], *, platform: str,
                                    app_path: Optional[str] = None) -> list[str]:

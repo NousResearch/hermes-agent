@@ -34,10 +34,17 @@ _RESPAWN_BLOCKER_RE = re.compile(
 )
 
 # Within this window a completed run counts as "recent proof"; don't re-spawn.
-_RESPAWN_GUARD_SUCCESS_WINDOW = 3600  # 1 hour
+# Overridable from ``kanban.respawn_guard_success_window_seconds``; the module
+# constant is the default the config read falls back to (see
+# :func:`hermes_cli.kanban_db_dispatch.resolve_respawn_guard_windows`).
+RESPAWN_GUARD_SUCCESS_WINDOW_DEFAULT = 3600  # 1 hour
+_RESPAWN_GUARD_SUCCESS_WINDOW = RESPAWN_GUARD_SUCCESS_WINDOW_DEFAULT
 
-# Within this window a GitHub PR URL in a comment blocks re-spawn.
-_RESPAWN_GUARD_PR_WINDOW = 86400  # 24 hours
+# Within this window a GitHub PR URL in a comment blocks re-spawn. Overridable
+# from ``kanban.respawn_guard_pr_window_seconds`` (same fallback shape as the
+# success window above).
+RESPAWN_GUARD_PR_WINDOW_DEFAULT = 86400  # 24 hours
+_RESPAWN_GUARD_PR_WINDOW = RESPAWN_GUARD_PR_WINDOW_DEFAULT
 
 _RESPAWN_GUARD_PR_URL_RE = re.compile(
     r"https?://github\.com/[^/\s]+/[^/\s]+/pull/\d+",
@@ -46,7 +53,12 @@ _RESPAWN_GUARD_PR_URL_RE = re.compile(
 
 
 def check_respawn_guard(
-    conn: sqlite3.Connection, task_id: str, *, lane: str = "ready",
+    conn: sqlite3.Connection,
+    task_id: str,
+    *,
+    lane: str = "ready",
+    success_window: Optional[int] = None,
+    pr_window: Optional[int] = None,
 ) -> Optional[str]:
     """Return a guard reason if ``task_id`` should NOT be re-spawned, else None.
 
@@ -68,6 +80,11 @@ def check_respawn_guard(
     PR). The review lane skips the last two: they are the *inputs* to a review
     handoff. Stale / dead claim locks are NOT a guard reason — the reclaim
     passes own those.
+
+    ``success_window`` / ``pr_window`` come from the dispatch boundary
+    (:func:`hermes_cli.kanban_db_dispatch.resolve_respawn_guard_windows`);
+    ``None`` means "not threaded through" and falls back to the module
+    defaults, so a direct call keeps today's behavior.
     """
     row = conn.execute(
         "SELECT last_failure_error FROM tasks WHERE id = ?",
@@ -137,7 +154,9 @@ def check_respawn_guard(
     #    a deliberate "run it again" — otherwise a manual done→ready would sit
     #    silently held until the window elapses.
     success = max((t for t, _ in _rows_since(
-        conn, "task_runs", task_id, now - _RESPAWN_GUARD_SUCCESS_WINDOW, "AND outcome = 'completed'")), default=None)
+        conn, "task_runs", task_id,
+        now - (success_window if success_window is not None else _RESPAWN_GUARD_SUCCESS_WINDOW),
+        "AND outcome = 'completed'")), default=None)
     if success is not None and not any(_rows_since(
             conn, "task_events", task_id, success, "AND kind IN ('status', 'promoted', 'unblocked', 'reclaimed')")):
         return "recent_success"
@@ -148,7 +167,8 @@ def check_respawn_guard(
     #    now work on THAT PR — a closer or the implementer finishing it, not a
     #    duplicate implementation (#111910). A crash/reclaim is not a handoff,
     #    so the worker that opened the PR is still not re-spawned against it.
-    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id, now - _RESPAWN_GUARD_PR_WINDOW,
+    pr_times = [t for t, c in _rows_since(conn, "task_comments", task_id,
+                                          now - (pr_window if pr_window is not None else _RESPAWN_GUARD_PR_WINDOW),
                                           cols=", body", unreadable=now)  # duplicate-PR risk: fail closed
                 if _RESPAWN_GUARD_PR_URL_RE.search(_kb._lossy_text(c["body"]) or "")]
     if pr_times:

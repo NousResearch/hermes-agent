@@ -645,6 +645,7 @@ class _Defaults(dict):
 
 # Terminal status label per non-retryable reason (default names the HTTP status).
 _NONRETRYABLE_LABELS = {
+    FailoverReason.rate_limit: "Usage limit reached",
     FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
     FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
     FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",

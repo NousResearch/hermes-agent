@@ -952,10 +952,11 @@ def _profile_verdict(c: _Ctx) -> Optional[Verdict]:
     if not isinstance(reason, FailoverReason):
         return None
     hints = {k: bool(result[k]) for k in _HINT_FLAGS if k in result}
-    # turn_api_error walks the fallback chain only for non-retryable verdicts outside
-    # RETRYABLE_CLIENT_REASONS; the built-in terminal verdicts (billing, auth, model_not_found …) pin
-    # retryable=False, the rate-limit family stays retryable and reaches fallback after backoff. Give
-    # a hook that asks for fallback the built-in default for its reason, so it cascades like one.
+    # turn_api_error walks the immediate fallback/abort path for non-retryable verdicts; the built-in
+    # terminal verdicts (billing, auth, model_not_found …) pin retryable=False while transient
+    # rate-limit verdicts stay retryable and cascade after backoff (an explicit retryable=False on a
+    # rate_limit — e.g. a monthly/daily allowance wall — is preserved verbatim). Give a hook that asks
+    # for fallback without naming retryable the built-in default for its reason.
     if hints.get("should_fallback") and "retryable" not in hints and reason not in RETRYABLE_CLIENT_REASONS:
         hints["retryable"] = False
     verdict = _v(reason, **hints)
@@ -1274,6 +1275,12 @@ def _shape_context(c: _Ctx, verdict: Verdict, *, hooked: bool) -> dict[str, Any]
     if hooked:
         if verdict.get("should_rotate_credential") is False:
             extra["hook_declines_rotation"] = True
+        if (
+            reason is _R.rate_limit
+            and verdict.get("retryable") is False
+            and "quota_exhausted" not in (verdict.get("error_context") or {})
+        ):
+            extra["quota_exhausted"] = True
         return {**extra, "hook_declines_fallback": True} if verdict.get("should_fallback") is False else extra
     # An upstream's quota behind a healthy aggregator key (OpenRouter's wrapper), or quota wording in a
     # policy refusal, benches nothing.

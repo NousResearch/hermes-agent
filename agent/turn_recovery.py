@@ -1820,6 +1820,22 @@ def _is_genuine_nous_rate_limit(agent: Any, api_error: Exception, error_context:
     return _genuine
 
 
+def fallback_reset_at(error_context: Any, classified: Any) -> Any:
+    """Resolve the rate-limit ``reset_at`` timestamp for fallback cooldowns.
+
+    Prefers the exception-extracted *error_context*, falling back to
+    ``classified.error_context["reset_at"]`` so provider profile hooks and
+    classifier-parsed resets (including cached cooldown errors with no HTTP
+    response) arm reset-aware primary cooldowns identically.
+    """
+    if isinstance(error_context, dict) and error_context.get("reset_at") is not None:
+        return error_context.get("reset_at")
+    cls_ctx = getattr(classified, "error_context", None)
+    if isinstance(cls_ctx, dict):
+        return cls_ctx.get("reset_at")
+    return None
+
+
 def route_classified_error(
     agent: Any, api_error: Exception, classified: Any, _retry: TurnRetryState, *, error_msg: str,
     error_context: Any, recovered_with_pool: bool, base_url: Any, model: Any,
@@ -1955,11 +1971,13 @@ def route_classified_error(
         # Fixes #11314.
         _is_upstream = classified.reason == FailoverReason.upstream_rate_limit
         pool_may_recover = (
-            False if _is_upstream else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
+            False
+            if (_is_upstream or _err_ctx.get("hook_declines_rotation"))
+            else _ra()._pool_may_recover_from_rate_limit(agent._credential_pool)
         )
         if not pool_may_recover:
             agent._buffer_diagnostic_status(_eager_fallback_status(classified, _is_upstream, _is_transport_failure))
-            reset_at = error_context.get("reset_at") if isinstance(error_context, dict) else None
+            reset_at = fallback_reset_at(error_context, classified)
             if agent._try_activate_fallback(reason=classified.reason, reset_at=reset_at):
                 return _fallback_break()
 

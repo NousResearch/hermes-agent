@@ -156,7 +156,7 @@ def _last_activity(path: str) -> float:
     nearest surviving parent directory was stamped by the unlink. The index is not a signal:
     the classifier's own ``git status`` may rewrite it. ``GIT_OPTIONAL_LOCKS=0`` keeps this probe from refreshing (and re-stamping) the index.
     """
-    from hermes_cli._subprocess_compat import workspace_git
+    from hermes_cli.worktree_archive import compat_workspace_git as workspace_git
     newest = 0.0
     wt = Path(path)
     guarded = workspace_git(path)
@@ -370,7 +370,7 @@ def archive_then_remove(repo_root: str, path: str, *, reason: str, max_untracked
     from hermes_cli.worktree_archive import snapshot_worktree
     from hermes_cli.worktree_ops import _git, _git_quiet, release_lsp_clients
     from hermes_cli.worktree_retention import removal_blocker
-    from hermes_cli._subprocess_compat import workspace_git
+    from hermes_cli.worktree_archive import compat_workspace_git as workspace_git
     started = time.time()
     arc = snapshot_worktree(repo_root, path, reason=reason, max_untracked_mb=max_untracked_mb)
     blocked = removal_blocker(path, skipped=arc.meta.get("skipped_untracked"), gitlinks=True)

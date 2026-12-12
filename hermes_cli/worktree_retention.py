@@ -25,9 +25,10 @@ import os
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
-from hermes_cli._subprocess_compat import WorkspaceGit
+if TYPE_CHECKING:
+    from hermes_cli._subprocess_compat import WorkspaceGit
 
 # Dependency stores and caches: never descended, not even to look for an embedded repository.
 _OPAQUE_DIRS = frozenset({

@@ -23,8 +23,8 @@ from hermes_cli._subprocess_compat import (
     supports_no_lazy_fetch,
     _git_argv0_unusable,
     noninteractive_git_env,
-    workspace_git,
 )
+from hermes_cli.worktree_archive import compat_workspace_git as workspace_git
 from hermes_cli.git_commit_graph import (
     claim_commit_graph_refresh,
     claim_maintenance_slot,

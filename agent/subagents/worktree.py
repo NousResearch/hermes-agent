@@ -87,7 +87,7 @@ def create_subagent_worktree(parent_cwd: Optional[str], subagent_id: Optional[st
         base = _run_git(["rev-parse", "HEAD"], cwd=repo_root)
         base_commit = base.stdout.strip() if base.returncode == 0 else ""
         # The checkout runs the repo-named smudge filter; skip isolation when it cannot be neutralized.
-        from hermes_cli._subprocess_compat import workspace_git
+        from hermes_cli.worktree_archive import compat_workspace_git as workspace_git
         add = workspace_git(repo_root, worktree_add=True)
         if add is None:
             logger.warning("subagent worktree: filter discovery failed; not creating a worktree")
@@ -157,7 +157,7 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
         return mark_worktree_payload_unproven(
             payload, "no base_commit recorded — commit count unmeasurable", unmeasured="commits")
     # The status probe re-hashes files the child touched, which runs repo-named clean filters.
-    from hermes_cli._subprocess_compat import workspace_git
+    from hermes_cli.worktree_archive import compat_workspace_git as workspace_git
     probe = workspace_git(path)
     if probe is None:
         return mark_worktree_payload_unproven(payload, "filter discovery failed", unmeasured="dirty")
@@ -201,7 +201,7 @@ def finalize_subagent_worktree(info: dict[str, str], *, prune: bool = True) -> d
             release_lsp_clients(path)  # the child ran in-process: its language servers are ours
             removed = _run_git(["worktree", "remove", "--force", path], cwd=cwd)
             if removed.returncode == 0:
-                from hermes_cli._subprocess_compat import workspace_git
+                from hermes_cli.worktree_archive import compat_workspace_git as workspace_git
                 if (guarded := workspace_git(cwd)) is not None:  # `branch -D` runs configured hooks
                     _run_git(["branch", "-D", branch], cwd=cwd, env=guarded[1], git=guarded[0])
                 payload["pruned"] = True

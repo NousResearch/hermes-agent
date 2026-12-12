@@ -19,6 +19,7 @@ tree; an embedded repository inside an ignored directory keeps it (``worktree_re
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import os
@@ -29,9 +30,17 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, NamedTuple, Optional, cast
 
-from hermes_cli._subprocess_compat import WorkspaceGit
+from hermes_cli import _subprocess_compat
+
+if TYPE_CHECKING:
+    from hermes_cli._subprocess_compat import WorkspaceGit
+
+
+class _FallbackWorkspaceGit(NamedTuple):
+    git: str
+    env: dict[str, str]
 
 logger = logging.getLogger(__name__)
 
@@ -59,11 +68,41 @@ class Archive:
     staged: str = ""  # staged_state() of exactly the index this archive captured
 
 
+def compat_workspace_git(cwd, *, worktree_add: bool = False) -> Optional[WorkspaceGit]:
+    """Resolve ``workspace_git`` tolerating a pre-v1.0.2 ``_subprocess_compat`` cached in memory.
+
+    Busy gateways left running across ``hermes update`` keep the boot-time
+    ``hermes_cli._subprocess_compat`` module in ``sys.modules`` (before ``workspace_git``
+    and ``WorkspaceGit`` existed; cf. ``gateway/slash_commands.py``).
+    """
+    ws_git_cls = getattr(_subprocess_compat, "WorkspaceGit", _FallbackWorkspaceGit)
+    workspace_git_fn = getattr(_subprocess_compat, "workspace_git", None)
+    if workspace_git_fn is not None:
+        guarded = workspace_git_fn(cwd, worktree_add=True) if worktree_add else workspace_git_fn(cwd)
+        if guarded is None:
+            return None
+        return cast("WorkspaceGit", guarded if isinstance(guarded, ws_git_cls) else ws_git_cls(guarded[0], guarded[1]))
+    legacy_env_fn = getattr(_subprocess_compat, "noninteractive_repo_git_env", None)
+    if legacy_env_fn is None:
+        return None
+    if worktree_add and "worktree_add" in inspect.signature(legacy_env_fn).parameters:
+        base_env = legacy_env_fn(cwd, worktree_add=True)
+    else:
+        base_env = legacy_env_fn(cwd)
+    git_exe = shutil.which("git")
+    if base_env is None or not git_exe:
+        return None
+    return cast("WorkspaceGit", ws_git_cls(git_exe, base_env))
+
+
 def _env(cwd, index: Optional[str] = None) -> WorkspaceGit:
-    from hermes_cli._subprocess_compat import workspace_git
-    guarded = workspace_git(cwd)
+    guarded = compat_workspace_git(cwd)
     if guarded is None:
-        raise ArchiveError("git filter discovery failed")
+        if not shutil.which("git"):
+            raise ArchiveError("git executable not found on PATH; install git before archiving worktrees")
+        raise ArchiveError(
+            "git filter discovery failed; restart Hermes if an update ran while the gateway was busy"
+        )
     env = dict(guarded.env)
     env.update(_IDENTITY)
     start = int(env["GIT_CONFIG_COUNT"])
@@ -73,7 +112,7 @@ def _env(cwd, index: Optional[str] = None) -> WorkspaceGit:
     env["GIT_CONFIG_COUNT"] = str(start + len(_RAW_CONFIG))
     if index:
         env["GIT_INDEX_FILE"] = index
-    return WorkspaceGit(guarded.git, env)
+    return guarded._replace(env=env)
 
 
 def with_env(guarded: WorkspaceGit, **values: str) -> WorkspaceGit:

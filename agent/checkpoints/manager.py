@@ -55,6 +55,7 @@ import logging
 import os
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import time
@@ -164,6 +165,7 @@ _GIT_TIMEOUT: int = max(10, min(60, env_int("HERMES_CHECKPOINT_TIMEOUT", 30)))
 
 # Max files to snapshot — skip huge directories to avoid slowdowns.
 _MAX_FILES = 50_000
+_MAX_TOTAL_BYTES = 512 * 1024 * 1024
 
 # Valid git commit hash pattern: 4–40 hex chars (short or full SHA-1/SHA-256).
 _COMMIT_HASH_RE = re.compile(r'^[0-9a-fA-F]{4,64}$')
@@ -814,11 +816,17 @@ def _pre_v2_shadow_repos(base: Path) -> list[dict]:
 
 def _dir_file_count(path: str) -> int:
     """Count checkpoint candidates, pruning the default excludes."""
+    return _dir_candidate_totals(path, max_file_bytes=None)[0]
+
+
+def _dir_candidate_totals(path: str, max_file_bytes: Optional[int]) -> tuple[int, int]:
+    """Stop at either cap. None counts only; zero includes files of any size."""
+    total = 0
     count = 0
     try:
         root = _normalize_path(path)
         if not root.is_dir():
-            return 0
+            return 0, 0
 
         directory_patterns = tuple(
             pattern[:-1] for pattern in DEFAULT_EXCLUDES if pattern.endswith("/")
@@ -842,7 +850,7 @@ def _dir_file_count(path: str) -> int:
                 ):
                     retained_directories.append(name)
                 if count > _MAX_FILES:
-                    return count
+                    return count, total
             directory_names[:] = retained_directories
 
             for name in file_names:
@@ -850,10 +858,23 @@ def _dir_file_count(path: str) -> int:
                     continue
                 count += 1
                 if count > _MAX_FILES:
-                    return count
+                    return count, total
+                if max_file_bytes is None:
+                    continue
+                try:
+                    info = os.lstat(os.path.join(current_dir, name))
+                except OSError:
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    continue
+                if max_file_bytes and info.st_size > max_file_bytes:
+                    continue
+                total += info.st_size
+                if total > _MAX_TOTAL_BYTES:
+                    return count, total
     except OSError:
         pass
-    return count
+    return count, total
 
 
 def _too_broad(abs_dir: str) -> bool:
@@ -1561,8 +1582,12 @@ class CheckpointManager:
         _touch_project(store, working_dir)
 
         # Quick size guard — don't try to snapshot enormous directories
-        if _dir_file_count(working_dir) > _MAX_FILES:
+        count, total = _dir_candidate_totals(working_dir, self.max_file_size_mb * 1024 * 1024)
+        if count > _MAX_FILES:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
+            return False
+        if total > _MAX_TOTAL_BYTES:
+            logger.debug("Checkpoint skipped: >%d candidate bytes in %s", _MAX_TOTAL_BYTES, working_dir)
             return False
 
         dir_hash = _project_hash(working_dir)

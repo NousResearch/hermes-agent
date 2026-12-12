@@ -7,14 +7,14 @@
 
 name: eventmem
 repo: https://github.com/wackyju2-beep/eventmem
-sha: f605bf12ef57bc07e0d4e473e6332165117343e4
+sha: 009bfc1c5dfca6f38f0965dd4873fda327bb12f0
 subdir: adapters/hermes-catalog/eventmem
 description: "Event-shaped local memory in SQLite with FTS5 recall and optional local ONNX or HTTP embeddings. Records decisions, attempts, results, changes and lessons, and recalls them with stored relations to later corrections. Local writes and recall need no daemon, but the provider may start and keep alive a separately installed local daemon; the daemon, relation worker and graph console are not included. A configured HTTP embedding service receives event and query text, which may be unredacted. Turn-end extraction sends redacted excerpts to Hermes' configured auxiliary model, which may be remote."
 maintainer: wackyju2-beep
 tier: community
 category: memory
 requires_hermes: ">=0.23.1"
-version: "0.6.3"
+version: "0.6.4"
 docs_url: https://github.com/wackyju2-beep/eventmem/blob/f605bf12ef57bc07e0d4e473e6332165117343e4/adapters/hermes-catalog/eventmem/README.md
 readme: true
 platforms: []

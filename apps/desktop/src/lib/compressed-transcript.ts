@@ -22,12 +22,20 @@ function toolCallIds(message: ChatMessage): string[] {
 // A reply streamed live carries the client's clock; its stored copy, the server's.
 const SAME_ROW_CLOCK_SKEW_S = 5
 
-function closeInTime(a: ChatMessage, b: ChatMessage): boolean {
-  return (
-    a.timestamp !== undefined &&
-    b.timestamp !== undefined &&
-    Math.abs(a.timestamp - b.timestamp) <= SAME_ROW_CLOCK_SKEW_S
+/** When a row started and when its parts finished: a live reply is stamped when it starts streaming, its
+ *  stored copy when it was written, after the stream ended, so a long reply is only close at its end. */
+function rowTimes(message: ChatMessage): number[] {
+  const ends = message.parts.flatMap(part =>
+    'completedAt' in part && typeof part.completedAt === 'number' ? [part.completedAt] : []
   )
+
+  return message.timestamp === undefined ? ends : [message.timestamp, ...ends]
+}
+
+function closeInTime(a: ChatMessage, b: ChatMessage): boolean {
+  const bTimes = rowTimes(b)
+
+  return rowTimes(a).some(at => bTimes.some(bt => Math.abs(at - bt) <= SAME_ROW_CLOCK_SKEW_S))
 }
 
 /** Same row on both sides: a durable or display id, one stored text row, or a shared tool call. */

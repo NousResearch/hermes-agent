@@ -172,8 +172,10 @@ export function chatReactionsEquivalent(a: ChatMessage['reactions'], b: ChatMess
 // flipping it must repaint (e.g. a previewed final settling onto a sealed
 // interim bubble restores the bar); `queuedTurnStarted` must reach the view's
 // copy because resume seeds session state from it; `continued` is set once, at
-// the continuation's start, so a resume waiting meanwhile must keep it.
-const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued'] as const
+// the continuation's start, so a resume waiting meanwhile must keep it;
+// `voiceAside` can reach a row only on a later refresh, and voice speech reads
+// it to keep the unheard answer before that row.
+const FLAG_FIELDS = ['interim', 'queuedTurnStarted', 'continued', 'voiceAside'] as const
 
 const flagsDiffer = (a: ChatMessage, b: ChatMessage) =>
   a.pluginCard?.cardId !== b.pluginCard?.cardId ||

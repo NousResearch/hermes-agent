@@ -434,6 +434,20 @@ describe('GPT-Live results handed over while it is reading', () => {
     ])
   })
 
+  it('a replaced request drops what is still queued for the voice', async () => {
+    vi.useFakeTimers()
+    const { sent, session, voiceSays } = await connected()
+
+    session.speak('d1', 'First.')
+    await vi.advanceTimersByTimeAsync(300)
+    voiceSays('First.')
+    session.speak('d1', 'Second.')
+    session.dropQueuedSpeech()
+    await vi.advanceTimersByTimeAsync(3_000)
+
+    expect(sent.filter(frame => frame.type === 'session.commentary.append').map(frame => frame.content)).toEqual(['First.'])
+  })
+
   it('nothing queued goes out after the call is closed', async () => {
     vi.useFakeTimers()
     const { sent, session, voiceSays } = await connected()

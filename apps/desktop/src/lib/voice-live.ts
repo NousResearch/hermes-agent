@@ -179,6 +179,8 @@ export interface VoiceLiveTransport {
   instruct(content: string): void
   setMuted(muted: boolean): void
   close(): void
+  /** The request was replaced: drop whatever of its reply is still waiting to be said. */
+  dropQueuedSpeech?(): void
   /** The recent transcript window, newest last (re-read after a bare stop phrase settles). */
   contextWindow(): LiveTranscriptFragment[]
   /** Every word the user said is already in `contextWindow()` when a delegation arrives: the
@@ -831,6 +833,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
    *  result policy asks for it as given): what it says next is that result. */
   speak(delegationId: null | string, content: string): void {
     this.commentary.say(delegationId, content)
+  }
+
+  dropQueuedSpeech(): void {
+    this.commentary.clear()
   }
 
   private noteCallClock(endMs: number | undefined): void {

@@ -104,6 +104,8 @@ def demote_stale_tail_tools(
         if len(content) < _LEAN_TAIL_DEMOTE_MIN_CHARS or SKILL_PRUNED_MARKER_PREFIX in content or _is_summary_stub(content):
             continue
         stub = _lean_recovery_stub(msg.get("tool_name") or "", len(content), session_id)
+        if msg.get("tool_name") == "terminal" and (code := re.search(r'"exit_code"\s*:\s*(-?\d+)', content)):
+            stub += f" -> exit {code.group(1)}"  # the commands ledger reads it when this row is compacted later
         skills = skill_view_names_by_call_id(messages) if skills is None else skills
         if (skill := skills.get(str(msg.get("tool_call_id") or ""))) and not _result_failure_suffix(content):
             stub += " " + _skill_pruned_marker(skill)

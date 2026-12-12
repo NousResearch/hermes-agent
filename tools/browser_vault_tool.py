@@ -384,6 +384,11 @@ _TAB_PROBES = {
 # which addresses the stamped control itself; the focus check refuses a frame that appears later. A
 # hidden frame counts too: refusing the keystroke there costs nothing.
 _FRAME_PROBE = _deep_probe("iframe, frame, object, embed", rendered=False)
+# A Flutter web app draws into a canvas: the only DOM inputs are the accessibility mirrors inside
+# ``flt-semantics-host``. A JS value write on a mirror never reaches the framework's state (the app
+# keeps rendering its own, empty, value), so on such a page every value — the password included —
+# has to be typed as trusted input. Detected instead of assumed: the probe is false on a normal page.
+_FLUTTER_SEMANTICS_PROBE = ("(() => !!document.querySelector('flt-semantics-host input, flt-semantics-host textarea'))()")
 
 
 def _focus_bound_origin(task_id: str, origins: str | tuple[str, ...], kind: str) -> Optional[_CheckedPage]:
@@ -736,8 +741,9 @@ def browser_vault_fill(handle: str, task_id: Optional[str] = None, *, with_ident
     The identifier is typed as trusted browser input: a normal input tool writes the value into
     the DOM without React/Vue/MUI accepting it, and the page then re-renders the field empty. The
     password goes by the guarded JS write on its stamped control (never a keystroke, which lands
-    wherever focus is). Both are read back. A card or address item goes by the same JS write:
-    the login identifier is the only value ever typed.
+    wherever focus is) — except on a Flutter web canvas app, whose DOM inputs are accessibility
+    mirrors that a JS write never reaches: there the password is typed too. Both are read back. A
+    card or address item goes by the same JS write: the login identifier is the only value ever typed.
     Pass ``with_identifier=False`` to write the password only.
     The password is resolved server-side and never enters a result; the result reports only
     counts and metadata.
@@ -849,7 +855,7 @@ def _single_unclassified_box(raw_controls: list[dict[str, Any]], form: Optional[
 
 def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[str, Any]],
                          js_fills: list[dict[str, Any]], page_origin: str, nonce: str,
-                         secret: dict[str, Any]) -> dict[str, Any]:
+                         secret: dict[str, Any], allow_frames: bool = False) -> dict[str, Any]:
     """Fill a login's identifier with CDP TRUSTED typing (``Input.insertText``).
 
     A framework-controlled input (React/Vue/MUI) accepts a trusted input event and rejects a
@@ -861,8 +867,9 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
     (``build_fill_verify_js``). A focus that drifted, or a value the page reverted, aborts the
     whole fill: nothing further is typed (the caller removes this fill's inspection stamps).
 
-    ``js_fills`` (the password, ``select`` / checkbox / radio controls) go by the guarded JS write
-    (``build_fill_js``) on their stamped controls, never by keystroke.
+    ``js_fills`` (``select`` / checkbox / radio controls) go by the guarded JS write
+    (``build_fill_js``) on their stamped controls, never by keystroke. The password is typed only
+    when the caller says ``allow_frames`` (a Flutter web canvas app, where a JS write is ignored).
 
     Returns ``{"ok": True, "filled": n, "landed": n, "reverted": n}`` or
     ``{"ok": False, "success": False, "error_type": ..., "error": ...}``.
@@ -963,7 +970,8 @@ def _trusted_typing_fill(supervisor: Any, task_id: str, type_fills: list[dict[st
             return _assert_focus(refocus=refocus) or _insert(text, last["document"])
 
         def _assert_focus(*, refocus: bool = True) -> Optional[dict[str, Any]]:
-            focus = _script(build_focus_js([f], nonce, expected_origin=page_origin, refocus=refocus))
+            focus = _script(build_focus_js([f], nonce, expected_origin=page_origin, refocus=refocus,
+                                           allow_frames=allow_frames))
             if isinstance(focus, dict) and focus.get("focused") == f["index"]:
                 return None
             if isinstance(focus, dict) and focus.get("refused") == "frame_on_page":
@@ -1225,23 +1233,28 @@ def _fill_bound_page(backend: Any, handle: str, meta: Any, page_origin: str, eff
     # asserted immediately before every single keystroke (build_focus_js) and the value is read
     # back after it. A page backend (plugin browser) has no CDP channel: that path stays on JS.
     supervisor, insert_text, page_backend = _typing_channel(effective_task_id)
+    # A Flutter web canvas app (its DOM inputs are accessibility mirrors) ignores a JS value write:
+    # the framework keeps drawing its own value. There every fill is typed, the password included;
+    # the frame refusal is waived because such a page keeps invisible reCAPTCHA/analytics frames.
+    flutter = _eval_js(effective_task_id, _FLUTTER_SEMANTICS_PROBE).get("result") is True
     # The trusted path types into the SUPERVISOR's page: only use it when that page is the page the
     # inspection stamped (no plugin page backend in front of it).
     trusted = (bool(callable(insert_text)) and page_backend is None
-               and _eval_js(effective_task_id, _FRAME_PROBE).get("result") is not True)
-    # Only a login's identifier is typed: Input.insertText lands wherever focus is when the browser
+               and (flutter or _eval_js(effective_task_id, _FRAME_PROBE).get("result") is not True))
+    # Only a login's identifier is typed on a normal page: Input.insertText lands wherever focus is when the browser
     # processes it, and a frame inside a closed shadow root (which no page script can see) can take
     # focus after the check. The password, card and address values go by the guarded JS write,
     # which addresses the stamped control itself; an address is bound to its site like a card.
     type_fills = [f for f in fills
                   if f["index"] in type_by_index
                   and type_by_index[f["index"]] not in ("select", "checkbox", "radio")
-                  and meta.kind == "login" and f.get("token") != "current-password"]
+                  and meta.kind == "login"
+                  and (f.get("token") != "current-password" or flutter)]
     js_fills = [f for f in fills if f not in type_fills]
 
     if trusted and type_fills:
         typed = _trusted_typing_fill(supervisor, effective_task_id, type_fills, js_fills,
-                                     page_origin, nonce, secret)
+                                     page_origin, nonce, secret, allow_frames=flutter)
         if not typed.get("ok"):
             return json.dumps({k: v for k, v in typed.items() if k != "ok"})
     else:

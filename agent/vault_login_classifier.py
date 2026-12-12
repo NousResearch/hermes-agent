@@ -436,7 +436,7 @@ def build_fill_verify_js(fills: list[dict[str, Any]], nonce: str = "", *, expect
 
 
 def build_focus_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_origin: str,
-                   refocus: bool = True) -> str:
+                   refocus: bool = True, allow_frames: bool = False) -> str:
     """Build a JS expression that focuses ONE stamped field and asserts it really holds focus.
 
     ``Input.insertText`` types into whatever element currently has focus, so the caller MUST
@@ -457,12 +457,17 @@ def build_focus_js(fills: list[dict[str, Any]], nonce: str = "", *, expected_ori
     ``{"refused": "focus_lost", "tag": <tag>, "found": <active tag or null>}`` /
     ``{"refused": "not_found"}`` / ``{"refused": "origin_changed"}`` /
     ``{"refused": "frame_on_page"}`` (a frame can take focus before the keystroke lands).
+    ``allow_frames`` waives that last refusal: a Flutter web canvas app (``flt-semantics-host``)
+    keeps invisible reCAPTCHA/analytics frames on the page for its whole lifetime, so the refusal
+    would make trusted typing impossible there; the caller asserts focus immediately before every
+    insert instead, and the invisible frames are not focusable.
     """
     payload = json.dumps(
         [{"index": f["index"], "token": f.get("token", "current-password")} for f in fills]
     )
     return (_guarded(_FOCUS_JS_TEMPLATE, expected_origin).replace("__FILLS__", payload).replace("__NONCE__", json.dumps(nonce))
-            .replace("__REFOCUS__", "true" if refocus else "false"))
+            .replace("__REFOCUS__", "true" if refocus else "false")
+            .replace("__ALLOW_FRAMES__", "true" if allow_frames else "false"))
 
 
 _FOCUS_JS_TEMPLATE = """(() => {
@@ -488,7 +493,7 @@ __ORIGIN_GUARD__
   // A frame runs in its own process and can take focus between this check and the keystroke, which
   // Input.insertText then types into the frame's document: another origin.
   const frameTags = ["IFRAME", "FRAME", "OBJECT", "EMBED"];
-  if (find("*").some((e) => frameTags.includes(e.tagName))) return { __proto__: null, refused: "frame_on_page" };
+  if (!__ALLOW_FRAMES__ && find("*").some((e) => frameTags.includes(e.tagName))) return { __proto__: null, refused: "frame_on_page" };
   return { __proto__: null, focused: f.index };
 })()"""
 

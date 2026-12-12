@@ -1539,6 +1539,7 @@ describe('tombstone pruning', () => {
     const { $portalProjectSessions, portalProjectCacheKey } = await import('./portal-projects')
     const key = portalProjectCacheKey({ connectionId: null, profile: 'default' }, 'p_atlas')
     const twinKey = portalProjectCacheKey({ connectionId: 'lab', profile: 'default' }, 'p_lab')
+    const workKey = portalProjectCacheKey({ connectionId: null, profile: 'work' }, 'p_work')
     const row = (id: string, connection_id?: string) =>
       ({ connection_id, id, profile: 'default', started_at: 1, title: id }) as SessionInfo
     const page = (rows: SessionInfo[]) => ({
@@ -1553,11 +1554,14 @@ describe('tombstone pruning', () => {
     // holds a different chat under the same id.
     $portalProjectSessions.set({
       [key]: page([row('sess-1'), row('sess-2')]),
+      [workKey]: page([{ ...row('sess-3'), profile: 'work' }]),
       [twinKey]: page([row('sess-1', 'lab')])
     })
     tombstoneSessions(['sess-1'], row('sess-1'))
-    beginSessionMutation(['sess-1'])
-    endSessionMutation(['sess-1'])
+    // A tab archives a chat by bare id: the owner is the profile the archive was routed to.
+    tombstoneSessions(['sess-3'], 'work')
+    beginSessionMutation(['sess-1', 'sess-3'])
+    endSessionMutation(['sess-1', 'sess-3'])
 
     // The backend already dropped it: this refresh prunes the tombstone that was hiding the cached copy.
     openGatewayReturning([])
@@ -1566,9 +1570,11 @@ describe('tombstone pruning', () => {
     const cache = $portalProjectSessions.get()
 
     expect($removedSessionIds.get().has('sess-1')).toBe(false)
+    expect($removedSessionIds.get().has('sess-3')).toBe(false)
     expect(cache[key]?.sessions?.map(session => session.id)).toEqual(['sess-2'])
     expect(cache[key]?.sessionIds).toEqual(['sess-2'])
     expect(cache[twinKey]?.sessions?.map(session => session.id)).toEqual(['sess-1'])
+    expect(cache[workKey]?.sessions).toEqual([])
     $portalProjectSessions.set({})
   })
 

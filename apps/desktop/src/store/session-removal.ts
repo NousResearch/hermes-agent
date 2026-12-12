@@ -1,5 +1,7 @@
 import { atom } from 'nanostores'
 
+import type { SessionOwnerScope } from '@/store/session-request-router'
+
 // Client-side cache eviction (Apollo-style optimistic layer): ids the user just
 // deleted/archived. The backend tree is a snapshot that still lists them until
 // its next refresh, so the render-time overlay strips these so the tree matches
@@ -132,21 +134,31 @@ export interface SessionRemovalOwner {
   profile: string
 }
 
+/** Who a removal belongs to: the removed row's owner tags, or (a tab acting on a bare id) the owner
+ *  scope the removal was routed to. */
+export type SessionRemovalOwnerSource = SessionOwnerScope | { connection_id?: null | string; profile?: null | string }
+
 // Tombstones are keyed by id alone, but another agent can hold a chat with the same id. When the
 // projects.tree prune drops a settled tombstone, only the REMOVING agent's cached copies may go.
 let removalOwners: ReadonlyMap<string, SessionRemovalOwner> = new Map()
 
-/** Hide removed chats until the backend catches up. `row` names the agent they belonged to, so the
- *  prune can later evict that agent's cached copies (and nobody else's). */
-export function tombstoneSessions(
-  ids: Array<null | string | undefined>,
-  row?: { connection_id?: null | string; profile?: null | string }
-): void {
+function removalOwner(source: SessionRemovalOwnerSource): SessionRemovalOwner | null {
+  if (!source) {
+    return null
+  }
+
+  const tags = typeof source === 'string' ? { profile: source } : source
+  const connectionId = 'connectionId' in tags ? tags.connectionId : 'connection_id' in tags ? tags.connection_id : null
+
+  return { connectionId: connectionId?.trim() || null, profile: tags.profile?.trim() || 'default' }
+}
+
+/** Hide removed chats until the backend catches up. `source` names the agent they belonged to, so
+ *  the prune can later evict that agent's cached copies (and nobody else's). */
+export function tombstoneSessions(ids: Array<null | string | undefined>, source?: SessionRemovalOwnerSource): void {
   const next = new Set($removedSessionIds.get())
   const owners = new Map(removalOwners)
-  const owner = row
-    ? { connectionId: row.connection_id?.trim() || null, profile: row.profile?.trim() || 'default' }
-    : null
+  const owner = removalOwner(source)
 
   for (const id of ids) {
     const trimmed = id?.trim()

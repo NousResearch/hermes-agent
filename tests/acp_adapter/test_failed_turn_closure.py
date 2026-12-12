@@ -364,7 +364,9 @@ def test_failed_turn_boundary_is_idempotent_on_the_durable_tail_and_skips_contex
     _close_durable_failed_turn(agent, failed)
     _close_durable_failed_turn(agent, failed)  # redelivery: tail is already assistant
     assert len(written) == 1
-    assert (messages[-1]["role"], messages[-1]["content"]) == ("assistant", PARTIAL_FAILED_TURN_NOTICE)  # a tool ran: hedge
+    assert messages[-1]["role"] == "assistant"
+    assert messages[-1]["content"].startswith(PARTIAL_FAILED_TURN_NOTICE)  # a tool ran: hedge
+    assert "Why:" in messages[-1]["content"]
     assert db.messages.latest_conversation_role(sid) == "assistant"
     db.close()
 
@@ -470,7 +472,9 @@ def test_failed_turn_after_a_tool_row_is_closed_with_its_error_card(tmp_path, mo
     stored = transcript_rows(db, sid)
     assert [row["role"] for row in stored] == ["user", "assistant", "tool", "assistant"]
     boundary = stored[-1]
-    assert (boundary["content"], boundary["display_kind"]) == (PARTIAL_FAILED_TURN_NOTICE, FAILED_TURN_DISPLAY_KIND)
+    assert boundary["content"].startswith(PARTIAL_FAILED_TURN_NOTICE)
+    assert "Why:" in boundary["content"]
+    assert boundary["display_kind"] == FAILED_TURN_DISPLAY_KIND
     metadata = boundary["display_metadata"]
     assert (metadata if isinstance(metadata, dict) else json.loads(metadata))["error_surface"]["code"] == "rate_limit"
     db.close()

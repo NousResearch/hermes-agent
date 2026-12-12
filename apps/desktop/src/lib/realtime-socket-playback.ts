@@ -108,9 +108,11 @@ export class RealtimePlayback {
     }
 
     // Items already heard in full need no truncation, except the one this chunk continues after an
-    // underrun: its heard prefix still counts toward where a barge-in cuts it.
+    // underrun: its heard prefix still counts toward where a barge-in cuts it. Silenced early, the
+    // user heard only up to that moment, so an item unfinished then still needs its cut.
     const tail = this.scheduled.at(-1)
-    this.scheduled = this.scheduled.filter(item => itemEnd(item) > now || (item === tail && item.id === itemId))
+    const heardUpTo = this.silencedAt ?? now
+    this.scheduled = this.scheduled.filter(item => itemEnd(item) > heardUpTo || (item === tail && item.id === itemId))
     const last = this.scheduled.at(-1)
 
     if (last?.id === itemId) {
@@ -151,7 +153,8 @@ export class RealtimePlayback {
     // The server streams a reply faster than it plays: chunks of a cut item can still be on the way.
     items.forEach(item => this.cut.add(item.id))
 
-    if (!context || this.playing.size === 0) {
+    // Silenced early, the tail the user never heard may have finished playing (into silence) since.
+    if (!context || (this.playing.size === 0 && this.silencedAt === null)) {
       return []
     }
 

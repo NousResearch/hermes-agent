@@ -112,6 +112,7 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
   const streams = [cancelled]
   let context: AudioContext | null = null
   let node: ScriptProcessorNode | null = null
+  let muted = false
 
   const mic: RealtimeMic = {
     close: () => {
@@ -123,10 +124,12 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
       void context?.close().catch(() => undefined)
       streams.forEach(stream => stream.getTracks().forEach(track => track.stop()))
     },
-    setMuted: muted => {
+    setMuted: next => {
+      muted = next
+
       for (const stream of streams) {
         for (const track of stream.getAudioTracks()) {
-          track.enabled = !muted
+          track.enabled = !next
         }
       }
     }
@@ -142,13 +145,31 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
     streams.push(uncancelled)
   }
 
-  const audio = new AudioContext({ sampleRate: rate })
-  context = audio
+  try {
+    context = new AudioContext({ sampleRate: rate })
+    node = cutFrames(context, rate, streams, io, () => muted)
+  } catch (error) {
+    // `mic` never reaches the caller (a device gone mid-setup, an unsupported rate): release it here.
+    mic.close()
+
+    throw error
+  }
+
+  return mic
+}
+
+/** Wire `streams` into one processor, one channel each, that cuts ~100 ms frames for `io`. */
+function cutFrames(
+  audio: AudioContext,
+  rate: number,
+  streams: MediaStream[],
+  io: RealtimeMicIO,
+  muted: () => boolean
+): ScriptProcessorNode {
   const channels = streams.length
   const merger = audio.createChannelMerger(channels)
   streams.forEach((stream, channel) => audio.createMediaStreamSource(stream).connect(merger, 0, channel))
   const processor = audio.createScriptProcessor(4096, channels, 1)
-  node = processor
   const frameSamples = (rate * MIC_FRAME_MS) / 1_000
   const route = new EchoRoute()
   let carry = streams.map(() => new Float32Array(0))
@@ -167,7 +188,16 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
     let offset = 0
 
     while (merged[0].length - offset >= frameSamples) {
-      const [cancelledFrame, uncancelledFrame] = merged.map(samples => samples.subarray(offset, offset + frameSamples))
+      offset += frameSamples
+
+      // A disabled track is silence on both captures: it would teach the route there is no echo.
+      if (muted()) {
+        loudRun = 0
+
+        continue
+      }
+
+      const [cancelledFrame, uncancelledFrame] = merged.map(samples => samples.subarray(offset - frameSamples, offset))
       const playing = io.voicePlaying()
       const uncancelledRms = uncancelledFrame === undefined ? 0 : rms(uncancelledFrame)
       const sendUncancelled = uncancelledFrame !== undefined && route.pick(rms(cancelledFrame), uncancelledRms, playing)
@@ -178,7 +208,6 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
       }
 
       io.onFrame(sendUncancelled ? uncancelledFrame : cancelledFrame)
-      offset += frameSamples
     }
 
     carry = merged.map(samples => samples.slice(offset))
@@ -191,5 +220,5 @@ export async function openRealtimeMic(rate: number, io: RealtimeMicIO): Promise<
   processor.connect(sink)
   sink.connect(audio.destination)
 
-  return mic
+  return processor
 }

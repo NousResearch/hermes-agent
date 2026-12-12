@@ -282,6 +282,16 @@ describe('GPT-Live delegation → Hermes turn', () => {
     expect(prompt).toBe('Yes, first prep the A2P call then build the dashboard and refresh UAT.')
   })
 
+  it('a short answer is a real reply, not a backchannel: the next request stands alone', () => {
+    const { prompt } = delegationPrompt([
+      { endMs: 1000, speaker: 'user', startMs: 0, text: 'What time is it?' },
+      { endMs: 1500, speaker: 'assistant', startMs: 1000, text: 'Nine PM.' },
+      { endMs: 2500, speaker: 'user', startMs: 1500, text: 'Find dinner nearby' }
+    ])
+
+    expect(prompt).toBe('Find dinner nearby')
+  })
+
   it('splits a long reply into vendor-sized commentary appends on sentence boundaries', () => {
     const sentence = 'This is a sentence about the result. '
     const chunks = chunkForCommentary(sentence.repeat(80), 400)
@@ -503,6 +513,28 @@ describe('Grok Voice delegation → Hermes turn', () => {
     })
 
     expect(next.onSubmit).toHaveBeenCalledWith('What time is it in Tokyo?', `User: ${said}`)
+  })
+
+  it('a new request never repeats the words an earlier delegation already took', async () => {
+    const { handlers, onSubmit } = await openGrok()
+    const first = { endMs: 1_000, speaker: 'user' as const, startMs: 0, text: 'Book a table for two at eight ' }
+    const ack = { endMs: 1_200, speaker: 'assistant' as const, startMs: 1_000, text: 'Got it.' }
+    const second = { endMs: 2_000, speaker: 'user' as const, startMs: 1_200, text: 'Also find parking near it ' }
+
+    act(() => {
+      handlers.onDelegation('call_1', [first], { action: 'ask', request: 'Book a table for two at 8 PM' })
+    })
+    act(() => {
+      handlers.onDelegation('call_2', [first, ack, second], {
+        action: 'ask',
+        request: 'Find parking near the restaurant'
+      })
+    })
+
+    expect(onSubmit.mock.calls.map(call => call[0])).toEqual([
+      'Book a table for two at eight',
+      'Also find parking near it'
+    ])
   })
 })
 

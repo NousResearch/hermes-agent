@@ -2,6 +2,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { RealtimeSocketLiveSession } from './realtime-socket-live'
+import { openRealtimeMic } from './realtime-socket-mic'
+import { RealtimePlayback } from './realtime-socket-playback'
 import type { RealtimeSocketEngine } from './realtime-socket-vendors'
 import type { VoiceLiveHandlers } from './voice-live'
 import { clearLiveGrants } from './voice-live-grant'
@@ -120,6 +122,8 @@ function playbackClock() {
   const clock = {
     install: () => vi.stubGlobal('AudioContext', FakeAudioContext),
     now: 0,
+    /** Every chunk's source node. */
+    sources: [] as Array<{ onended: (() => void) | null }>,
     /** Audio chunks started on the speaker. */
     started: 0
   }
@@ -134,15 +138,18 @@ function playbackClock() {
       return { duration: length / rate, getChannelData: () => new Float32Array(length) }
     }
     createBufferSource() {
-      return {
+      const source = {
         buffer: null,
         connect: () => undefined,
-        onended: null,
+        onended: null as (() => void) | null,
         start: () => {
           clock.started += 1
         },
         stop: () => undefined
       }
+      clock.sources.push(source)
+
+      return source
     }
     createGain() {
       return { connect: () => undefined, gain: { value: 1 } }
@@ -161,6 +168,7 @@ function playbackClock() {
 function micRig() {
   interface Capture {
     cancelled: boolean
+    track: { enabled: boolean }
   }
 
   const channelOf = new Map<Capture, number>()
@@ -172,7 +180,7 @@ function micRig() {
     const cancelled = audio.echoCancellation !== false
     const track = { enabled: true, getSettings: () => ({ echoCancellation: cancelled }), stop: () => undefined }
 
-    return { cancelled, getAudioTracks: () => [track], getTracks: () => [track] }
+    return { cancelled, getAudioTracks: () => [track], getTracks: () => [track], track }
   }
 
   class FakeAudioContext {
@@ -219,6 +227,11 @@ function micRig() {
   const hear = (cancelled: number, uncancelled: number) => {
     const level = (channel: number) => {
       const capture = [...channelOf].find(([, wired]) => wired === channel)?.[0]
+
+      // A disabled (muted) track delivers silence.
+      if (capture && !capture.track.enabled) {
+        return 0
+      }
 
       return capture?.cancelled === false ? uncancelled : cancelled
     }
@@ -682,6 +695,98 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('muting while the voice plays over speakers never switches the call to the uncancelled capture', async () => {
+    vi.useFakeTimers()
+    const rig = micRig()
+    vi.stubGlobal('AudioContext', rig.FakeAudioContext)
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: { getUserMedia: rig.getUserMedia }
+    })
+
+    try {
+      installApi('')
+      const { session, socket } = await connect()
+      socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+      // Muted for a while as the voice plays: both captures hear silence, which is not "no echo".
+      session.setMuted(true)
+
+      for (let block = 0; block < 15; block += 1) {
+        rig.hear(0, 0.1)
+      }
+
+      session.setMuted(false)
+      const from = socket.sent.length
+
+      for (let block = 0; block < 6; block += 1) {
+        rig.hear(0, 0.1)
+      }
+
+      // The speakers' echo on the uncancelled capture never reaches the server, nor silences the voice.
+      expect(sentPeaks(socket, from).length).toBeGreaterThan(0)
+      expect(Math.max(...sentPeaks(socket, from))).toBe(0)
+      expect(rig.voiceAudible()).toBe(true)
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a mic whose audio setup fails releases both captures', async () => {
+    const tracks: Array<{ stopped: boolean }> = []
+    Object.defineProperty(window.navigator, 'mediaDevices', {
+      configurable: true,
+      value: {
+        getUserMedia: async ({ audio }: { audio: MediaTrackConstraints }) => {
+          const track = {
+            enabled: true,
+            getSettings: () => ({ echoCancellation: audio.echoCancellation }),
+            stop: () => {
+              track.stopped = true
+            },
+            stopped: false
+          }
+          tracks.push(track)
+
+          return { getAudioTracks: () => [track], getTracks: () => [track] }
+        }
+      }
+    })
+    vi.stubGlobal(
+      'AudioContext',
+      class {
+        constructor() {
+          throw new DOMException('The sample rate is not supported', 'NotSupportedError')
+        }
+      }
+    )
+
+    const io = { onFrame: () => undefined, onTalkOver: () => undefined, voicePlaying: () => false }
+    await expect(openRealtimeMic(24_000, io)).rejects.toThrow('sample rate')
+    expect(tracks).toHaveLength(2)
+    expect(tracks.every(track => track.stopped)).toBe(true)
+  })
+
+  it('silenced early, a barge-in still cuts the tail the user never heard after it finished playing', () => {
+    const clock = playbackClock()
+    clock.install()
+    const playback = new RealtimePlayback(() => undefined)
+    // item_1 plays 0.02 s to 1.02 s.
+    playback.play(ONE_SECOND, 'item_1', 0)
+    clock.now = 0.62
+    expect(playback.silence()).toBe(true)
+    // Its sources end into silence before the server's speech_started; the next reply's audio lands.
+    clock.now = 1.3
+    clock.sources.forEach(source => source.onended?.())
+    playback.play(ONE_SECOND, 'item_2', 0)
+
+    expect(playback.cutAtHeard()).toEqual([
+      { audio_end_ms: 600, content_index: 0, item_id: 'item_1' },
+      { audio_end_ms: 0, content_index: 0, item_id: 'item_2' }
+    ])
   })
 
   it('a cut-off reply ending after the user stopped talking does not start work before their answer', async () => {

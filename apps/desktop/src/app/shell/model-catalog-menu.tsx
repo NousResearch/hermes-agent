@@ -949,9 +949,9 @@ export function ModelCatalogMenu({
               }}
               {...kbRowProps(`custom:${provider.slug}`)}
             >
-              <span className="min-w-0 flex-1 truncate">
-                {customSlug}
-                <span className="text-(--ui-text-tertiary)"> {providerDisplayName(provider.name)}</span>
+              {/* Wraps rather than truncates: the provider at the end is what tells the rows apart. */}
+              <span className="min-w-0 flex-1 whitespace-normal [overflow-wrap:anywhere]">
+                {copyPicker.customModelUse(customSlug, providerDisplayName(provider.name))}
               </span>
             </DropdownMenuItem>
           ))}

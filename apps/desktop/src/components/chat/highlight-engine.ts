@@ -27,11 +27,30 @@ function themeNamed(name: string, fallback: string) {
   return THEMES[name] ?? THEMES[fallback]
 }
 
-/** A language the lexer has no grammar for renders as plain text. */
+/**
+ * Languages the app names (fences, `shikiLanguageForFilename`) that the lexer
+ * has no grammar for, mapped to the closest grammar it has: env files and fish
+ * read as shell (`KEY=value`, `#` comments, quotes, `$VAR`), ini as TOML
+ * (`[section]`, `key = value`). `.conf` stays plain: nginx, systemd and ssh
+ * configs share the extension and are not ini.
+ */
+const LEXER_FALLBACK: Record<string, Lang> = {
+  cfg: 'toml',
+  dotenv: 'bash',
+  env: 'bash',
+  fish: 'bash',
+  ini: 'toml'
+}
+
+/** A language with neither a grammar nor a fallback renders as plain text. */
 function lexerLanguage(language: string): Lang {
   const lang = language.toLowerCase()
 
-  return isSupportedLanguage(lang) ? lang : 'text'
+  if (isSupportedLanguage(lang)) {
+    return lang
+  }
+
+  return LEXER_FALLBACK[lang] ?? 'text'
 }
 
 /** Tokens per line in one theme (`theme` is a theme name such as SHIKI_THEME.dark). */

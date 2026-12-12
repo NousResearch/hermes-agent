@@ -169,6 +169,15 @@ def test_a_read_on_a_store_without_the_table_creates_it_outside_any_write_then_r
     assert "delivery_obligations" in dump(store_for(scope_a), TABLES)
 
 
+def test_pending_obligation_sessions_probe_creates_no_table_and_keeps_handle_wait(backend, scope_a, monkeypatch):
+    seed_rows(store_for(scope_a), [], table=False)
+    coord = backend.open(scope_a).coordination
+    writes, reads = _record_patience(monkeypatch)
+    assert coord.list_pending_obligation_sessions() == frozenset()
+    assert (writes, reads) == ([], [])
+    assert "delivery_obligations" not in dump(store_for(scope_a), TABLES)
+
+
 def test_the_table_step_runs_once_per_writer_connection_outside_any_transaction(backend, scope_a, monkeypatch):
     """As main's gateway/delivery_ledger.py ran ``_initialize_schema`` on connect, before any transaction."""
     seed_rows(store_for(scope_a), [], table=False)

@@ -111,12 +111,12 @@ class TestRestorePrimaryRuntime:
         assert verdict() == tripped
 
     def test_rejection_verdicts_stay_with_the_route_that_earned_them(self):
-        """A reasoning or stream_options rejection learned on one route must not shape the fallback
+        """A rejection learned on one route must not shape the fallback
         route's requests, and the primary gets its own verdicts back (not the fallback's) on restore."""
         from agent.route_verdicts import ROUTE_REJECTION_FIELDS
 
         agent = _make_agent(fallback_model={"provider": "openrouter", "model": "anthropic/claude-sonnet-4"})
-        primary = dict(zip(ROUTE_REJECTION_FIELDS, (True, False, True, False)))
+        primary = {name: i % 2 == 0 for i, name in enumerate(ROUTE_REJECTION_FIELDS)}
         for name, value in primary.items():
             setattr(agent, name, value)
 

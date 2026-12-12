@@ -41,8 +41,10 @@ const REQUEST_RE = /^(?:please\s+)?(?:let me know|tell me|confirm|choose|pick|se
 const CHOICE_RE = /\b(?:which|choose|pick|prefer|select)\b/i
 const MARKUP_RE = /\*\*|__|`|^[ \t]*(?:[-*•]|\d+[.)]|#+)[ \t]+/gm
 const LINK_RE = /\[([^\]]+)\]\([^)]*\)/g
-// Full-width and Arabic terminators too: a cut CJK or Arabic answer keeps its closing question.
-const SENTENCE_RE = /[^.!?…。！？؟]+(?:[.!?…。！？؟]+|$)/g
+/** Characters that end a sentence, as a regex class body. Full-width and Arabic terminators too:
+ *  a cut CJK or Arabic answer keeps its closing question, and a live reply keeps its paragraphs. */
+export const SENTENCE_END_CHARS = '.!?…。！？؟'
+const SENTENCE_RE = new RegExp(`[^${SENTENCE_END_CHARS}]+(?:[${SENTENCE_END_CHARS}]+|$)`, 'g')
 const QUESTION_END_RE = /[?？؟]$/
 const TABLE_ROW_RE = /^[ \t]*\|/
 const TABLE_RULE_RE = /^[ \t]*\|?[ \t:|-]+$/

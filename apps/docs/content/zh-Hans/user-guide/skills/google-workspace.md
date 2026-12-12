@@ -9,7 +9,7 @@ description: "通过 OAuth2 认证的 Google API，发送邮件、管理日历�
 
 Gmail、Calendar、Drive、Contacts、Sheets 和 Docs 与 Hermes 的集成。使用 OAuth2 并支持自动刷新 token（令牌）。优先使用 [Google Workspace CLI（`gws`）](https://github.com/nicholasgasior/gws)（如已安装）以获得更广泛的覆盖，否则回退到 Google 的 Python 客户端库。
 
-**Skill 路径：** `skills/productivity/google-workspace/`
+**Skill 路径：** `optional-skills/productivity/google-workspace/`（可选，使用 `hermes skills install official/productivity/google-workspace` 安装）
 
 ## 配置
 

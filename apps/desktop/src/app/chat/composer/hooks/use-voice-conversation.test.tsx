@@ -355,6 +355,36 @@ describe('useVoiceConversation full-duplex barge-in', () => {
     expect(stopMonitor).toHaveBeenCalled()
   })
 
+  it('unmuting while the task still runs reopens the mic, so the user can interrupt by voice again', async () => {
+    const { hook, onInterrupt } = renderConversation()
+
+    await enterThinking(hook)
+    await waitFor(() => expect(monitorCalls.length).toBeGreaterThan(0))
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+    await waitFor(() => expect(hook.result.current.status).toBe('idle'))
+    const armed = monitorCalls.length
+
+    act(() => {
+      hook.result.current.toggleMute()
+    })
+
+    await waitFor(() => expect(hook.result.current.status).toBe('thinking'))
+    await waitFor(() => expect(monitorCalls.length).toBe(armed + 1))
+    // It taps the conversation's reopened mic, not a second capture stream.
+    expect(monitorCalls.at(-1)?.mic).toBeTruthy()
+
+    act(() => {
+      monitorCalls.at(-1)?.onSpeech(false)
+    })
+    await act(async () => {
+      monitorCalls.at(-1)?.onUtterance?.(new Blob(['x'], { type: 'audio/webm' }))
+    })
+    await waitFor(() => expect(onInterrupt).toHaveBeenCalledTimes(1))
+  })
+
   it('re-arms a single monitor per turn (idempotent ensure)', async () => {
     const { hook } = renderConversation()
 

@@ -146,6 +146,10 @@
      transparent 3px border so the visual pill stays 8px while staying easy to grab on Wayland. */
   --portal-scrollbar-size: 0.5rem;
   --portal-page-scrollbar-size: 0.875rem;
+  /* What `scrollbar-gutter: stable` really reserves beside a page scroller: the size above where the
+     browser draws the styled scrollbar, 0 under overlay scrollbars. Measured at boot onto <html>
+     (page-scrollbar-gutter.ts); a page stage gives this back, never the size (portal-pages.css). */
+  --portal-page-scrollbar-gutter: var(--portal-page-scrollbar-size);
   --portal-page-end-space: 2rem;
   /* The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so
      its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a

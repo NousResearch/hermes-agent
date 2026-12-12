@@ -41,7 +41,7 @@ import {
   type SessionControlGoal
 } from '@/store/session-control'
 
-import { GOAL_STATE_ICON_CLASS, goalDisplayState } from './goal-display-state'
+import { GOAL_STATE_ICON_CLASS, GOAL_STATE_LABEL_KEY, goalActionState, goalDisplayState } from './goal-display-state'
 import type { ConfirmState } from './session-control-utils'
 
 interface GoalSectionProps {
@@ -148,17 +148,9 @@ export const SessionControlGoalSection = memo(function SessionControlGoalSection
   )
 
   const displayState = goalDisplayState(goal)
-  // A blocked goal is a paused one for the actions it offers (resume, clear).
-  const visibleState = displayState === 'blocked' ? 'paused' : displayState
+  const visibleState = goalActionState(displayState)
   const iconClass = GOAL_STATE_ICON_CLASS[displayState]
-
-  const stateLabel = {
-    active: s.goalActive,
-    blocked: s.goalBlocked,
-    done: s.goalDone,
-    paused: s.goalPaused,
-    waiting: s.goalWaiting
-  }[displayState]
+  const stateLabel = s[GOAL_STATE_LABEL_KEY[displayState]]
 
   const headerLabel =
     visibleState === 'done'

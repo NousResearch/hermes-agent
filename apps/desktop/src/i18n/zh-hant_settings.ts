@@ -1838,6 +1838,7 @@ export const zhHantSettings = {
     customModel: '自訂模型',
     addCustomModelAction: '新增自訂模型…',
     customModelPlaceholder: '輸入模型 ID，例如 openai/gpt-5',
+    customModelUse: (model, provider) => `將「${model}」用作 ${provider} 上的自訂模型`,
     today: '今日',
     week: '本週',
     month: '本月',

@@ -488,4 +488,31 @@ describe('sidebar snapshot write deduplication', () => {
       unsubscribe()
     }
   })
+
+  it('retries saving identical rows after a failed localStorage write', () => {
+    const originalSetItem = window.localStorage.setItem
+    let failOnce = true
+
+    window.localStorage.setItem = function mockedSetItem(key: string, value: string) {
+      if (failOnce && key === localScope) {
+        failOnce = false
+        throw new DOMException('Quota exceeded', 'QuotaExceededError')
+      }
+
+      return originalSetItem.call(this, key, value)
+    }
+
+    try {
+      const rows = [row('a', { last_active: 2_000, title: 'Alpha' })]
+
+      saveSidebarSnapshot(localScope, rows)
+      expect(readKey(localScope)).toBeNull()
+
+      // Next refresh with identical rows must retry and succeed once storage is writable again.
+      saveSidebarSnapshot(localScope, rows)
+      expect(readSidebarSnapshot(localScope)?.map(session => session.id)).toEqual(['a'])
+    } finally {
+      window.localStorage.setItem = originalSetItem
+    }
+  })
 })

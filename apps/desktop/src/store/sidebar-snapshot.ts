@@ -473,9 +473,10 @@ export function saveSidebarSnapshot(scopeKey: string, rows: readonly SessionInfo
   const encoded = `{"v":${SIDEBAR_SNAPSHOT_VERSION},"savedAt":${savedAt},"rows":${rowsJson}}`
 
   try {
-    writeKey(scopeKey, encoded)
-    touchIndex(scopeKey, savedAt)
-    lastSavedRowsByScope.set(scopeKey, rowsJson)
+    if (writeKey(scopeKey, encoded)) {
+      touchIndex(scopeKey, savedAt)
+      lastSavedRowsByScope.set(scopeKey, rowsJson)
+    }
   } catch {
     // writeKey already swallows quota/permission errors. This guards a future
     // change to that contract: the sidebar must keep working without a cache.

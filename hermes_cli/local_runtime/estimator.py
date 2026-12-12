@@ -6,6 +6,7 @@ ground truth after it. Unknown shapes round UP (never underestimate memory).
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field, replace
 from enum import Enum
 
@@ -13,6 +14,8 @@ from hermes_cli.local_runtime.gguf import GGUFHeader
 
 # q8_0: 34-byte blocks of 32 f16-equivalent elements (exact).
 _Q8_BYTES_PER_ELEM = 34 / 32
+# q4_0: 18-byte blocks of 32 f16-equivalent elements (2B scale + 16B data, exact).
+_Q4_BYTES_PER_ELEM = 18 / 32
 _F16_BYTES_PER_ELEM = 2.0
 
 # Architectures with a known SWA layer pattern: arch -> fraction of layers that are
@@ -196,18 +199,79 @@ def profile_from_gguf(header: GGUFHeader) -> ModelProfile:
         recurrent_state_bytes=header.recurrent_state_bytes, kv_q8_ok=kv_q8_ok)
 
 
-def kv_dtype_factor(flash_attention: bool, kv_q8_ok: bool = True) -> float:
-    """q8_0 with FA when the architecture's head dims allow it (every backend we ship); f16 on
-    exotic non-FA fallbacks and on head dims q8_0 blocks cannot divide — the 64K guarantee
-    stands either way, the physics check just prices the doubled KV."""
-    return (_Q8_BYTES_PER_ELEM / _F16_BYTES_PER_ELEM) if (flash_attention and kv_q8_ok) else 1.0
+_KNOWN_KV_DTYPES = ("q8_0", "q4_0", "f16")
+_KV_BYTES_PER_ELEM = {
+    "q8_0": _Q8_BYTES_PER_ELEM,
+    "q4_0": _Q4_BYTES_PER_ELEM,
+    "f16": _F16_BYTES_PER_ELEM,
+}
+# path -> (mtime, size, dtype): probe loops re-price windows hundreds of times per plan, so the
+# knob file is stat-memoized; a changed (or deleted) file re-reads / fails open on the next call.
+_KV_DTYPE_CACHE: dict[str, tuple[float, int, str | None]] = {}
+
+
+def kv_dtype_path():
+    """The optional user knob, a sibling of window_overrides.json: {"kv_dtype": "q4_0"}."""
+    from hermes_cli.local_runtime.binaries import runtimes_root
+
+    return runtimes_root() / "kv_dtype.json"
+
+
+def kv_dtype_override() -> str | None:
+    """The configured KV cache dtype (lower-cased, validated), or None for the default. Any read
+    problem fails open: the knob may never brick a launch."""
+    try:
+        path = kv_dtype_path()
+        stat = path.stat()
+    except OSError:
+        return None
+    key = str(path)
+    hit = _KV_DTYPE_CACHE.get(key)
+    if hit is not None and hit[0] == stat.st_mtime and hit[1] == stat.st_size:
+        return hit[2]
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        raw = {}
+    dtype = str(raw.get("kv_dtype", "")).strip().lower()
+    dtype = dtype if dtype in _KNOWN_KV_DTYPES else None
+    _KV_DTYPE_CACHE[key] = (stat.st_mtime, stat.st_size, dtype)
+    return dtype
+
+
+def resolve_kv_dtype(kv_q8_ok: bool, *, flash_attention: bool = True,
+                     configured: str | None = None) -> str:
+    """The KV cache dtype to launch with — the single source of truth that both ``launch_args``
+    (what gets passed) and ``kv_dtype_factor`` (what gets priced) read, so the estimator can never
+    price a dtype the launch does not use.
+
+    Quantized block caches (q8_0, q4_0) are 32-element blocks: they need flash attention and head
+    dims that 32 divides (``kv_q8_ok``); everything else is f16. ``configured`` (the kv_dtype.json
+    knob) selects between the quantized caches or forces f16; unknown values fall back to the
+    q8_0 default."""
+    if not flash_attention or not kv_q8_ok:
+        return "f16"
+    if configured == "f16":
+        return "f16"
+    if configured in ("q8_0", "q4_0"):
+        return configured
+    return "q8_0"
+
+
+def kv_dtype_factor(flash_attention: bool, kv_q8_ok: bool = True, kv_dtype: str | None = None) -> float:
+    """Bytes per element of the KV cache the launch will actually use, relative to f16. q8_0 prices
+    34/32 per element with FA on a divisible architecture; the q4_0 knob halves the data half
+    (18/32); exotic non-FA fallbacks and head dims blocks cannot divide price f16 — the 64K
+    guarantee stands either way, the physics check just prices the larger KV."""
+    dtype = resolve_kv_dtype(kv_q8_ok, flash_attention=flash_attention, configured=kv_dtype)
+    return _KV_BYTES_PER_ELEM[dtype] / _F16_BYTES_PER_ELEM
 
 
 def ctx_bytes(profile: ModelProfile, window: int, *, flash_attention: bool = True) -> int:
     """Memory that grows with the window: full layers linear in T, SWA layers capped at the sliding
     window, recurrent layers constant, KV scaled by profile.kv_scale (MTP draft context), plus the
     posture's window-scaled compute buffers."""
-    factor = kv_dtype_factor(flash_attention, profile.kv_q8_ok)
+    factor = kv_dtype_factor(flash_attention, profile.kv_q8_ok, kv_dtype_override())
     total = 0.0
     for kind, per_token_f16 in profile.layers:
         if kind == LayerKind.RECURRENT:

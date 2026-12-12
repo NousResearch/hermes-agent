@@ -20,7 +20,8 @@ import {
   type CloudTokenRoute,
   createCloudTokenRouter,
   createGatewayCloudMachines,
-  type LocalGatewayRequest
+  type LocalGatewayRequest,
+  ROUTE_MISSING_RETRY_MS
 } from './cloud-gateway-machines'
 import { normalizeRemoteBaseUrl } from './connection-config'
 import { createNativeAccessTokenCoordinator } from './native-access-token'
@@ -482,6 +483,47 @@ test('a local gateway without the listing route is asked once, and again only on
 
   await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
   await expect(h.machines.confirmedMachineId(URL_A)).resolves.toBe('m1')
+  expect(h.listings()).toBe(2)
+})
+
+test('a 404 answered while the gateway was replaced does not block the replacement', async () => {
+  const replaced = { onListing: () => {} }
+  let routeMissing = true
+  const h = harness({
+    listingError: () => {
+      replaced.onListing()
+      return routeMissing ? httpStatusError(404, '{"detail":"Not Found"}') : null
+    }
+  })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  // The old gateway's 404 is still in flight when an updated one replaces it.
+  replaced.onListing = () => {
+    h.gatewayInstance.value = 'gateway-2'
+    replaced.onListing = () => {}
+  }
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(true)
+
+  routeMissing = false
+  h.clock.ms += 61_000
+
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
+  expect(h.listings()).toBe(2)
+})
+
+test('a 404 is asked again after ten minutes when the gateway restarted unseen', async () => {
+  let routeMissing = true
+  const h = harness({ listingError: () => (routeMissing ? httpStatusError(404, '{"detail":"Not Found"}') : null) })
+  const row = { cloudAccountId: ROW_A.accountId, cloudMachineId: 'm1' }
+
+  await pollFiveMinutes(h, row)
+  expect(h.listings()).toBe(1)
+
+  // Updated and restarted outside Desktop: the cached descriptor still names the old instance.
+  routeMissing = false
+  h.clock.ms += ROUTE_MISSING_RETRY_MS
+
+  await expect(h.machines.shouldDeferRoster(row)).resolves.toBe(false)
   expect(h.listings()).toBe(2)
 })
 

@@ -290,6 +290,8 @@ function installListeners(): void {
     }
   })
 
+  // Electron can tear the renderer down before a pagehide write lands (see the draft store).
+  window.addEventListener('beforeunload', flushPersists)
   window.addEventListener('pagehide', flushPersists)
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'hidden') {

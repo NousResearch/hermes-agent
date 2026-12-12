@@ -96,6 +96,10 @@ export const arBoot = {
     mcpReloadUnavailable: servers => `تعذّر الاتصال: ${servers}`,
     compactedTurnUnavailable: 'تم تلخيص هذه الرسالة عند ضغط المحادثة، لذا لم يعد بالإمكان استعادتها أو تحريرها.',
     staleTurnUnavailable: 'لم تعد هذه الرسالة موجودة في سجل هذه المحادثة.',
+    reviewTrashed: count =>
+      count === 1
+        ? 'تم نقل ملف جديد واحد إلى سلة المهملات. يمكنك استعادته من هناك.'
+        : `تم نقل ${count} ملفات جديدة إلى سلة المهملات. يمكنك استعادتها من هناك.`,
     sessionCommands: arSessionCommands,
     desktopCommands: arDesktopCommands
   },

@@ -28,6 +28,7 @@ export const jaNotices = {
     mcpReloadUnavailable: servers => `接続できませんでした: ${servers}`,
     compactedTurnUnavailable: 'このメッセージはチャットの圧縮時に要約されたため、復元や編集はできなくなりました。',
     staleTurnUnavailable: 'このメッセージはこのチャットの履歴にはもうありません。',
+    reviewTrashed: count => `新しいファイル ${count} 件をゴミ箱に移動しました。ゴミ箱から元に戻せます。`,
     sessionCommands: jaSessionCommands,
     desktopCommands: jaDesktopCommands
   },

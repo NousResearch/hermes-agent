@@ -29,6 +29,10 @@ export const deNotices = {
     compactedTurnUnavailable:
       'Diese Nachricht wurde beim Komprimieren des Chats zusammengefasst und kann nicht mehr wiederhergestellt oder bearbeitet werden.',
     staleTurnUnavailable: 'Diese Nachricht ist nicht mehr im Verlauf dieses Chats.',
+    reviewTrashed: count =>
+      count === 1
+        ? 'Eine neue Datei wurde in den Papierkorb verschoben und lässt sich dort wiederherstellen.'
+        : `${count} neue Dateien wurden in den Papierkorb verschoben und lassen sich dort wiederherstellen.`,
     sessionCommands: deSessionCommands,
     desktopCommands: deDesktopCommands
   },

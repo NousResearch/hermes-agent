@@ -577,11 +577,69 @@ async function reviewUnstage(repoPath, filePath, gitBin) {
   return { ok: true }
 }
 
+// `git clean -n` prints `Would remove <path>` per entry; a path with a quote,
+// backslash or control character comes back C-quoted even with quotePath off.
+function unquoteGitPath(raw: string): string {
+  if (!raw.startsWith('"') || !raw.endsWith('"')) {
+    return raw
+  }
+
+  const escapes: Record<string, number> = { a: 7, b: 8, f: 12, n: 10, r: 13, t: 9, v: 11, '"': 34, '\\': 92 }
+  const bytes: number[] = []
+  const body = raw.slice(1, -1)
+
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+
+    if (ch !== '\\') {
+      bytes.push(...Buffer.from(ch, 'utf8'))
+    } else if (/[0-7]{3}/.test(body.slice(i + 1, i + 4))) {
+      bytes.push(parseInt(body.slice(i + 1, i + 4), 8))
+      i += 3
+    } else {
+      bytes.push(escapes[body[i + 1]] ?? body.charCodeAt(i + 1))
+      i += 1
+    }
+  }
+
+  return Buffer.from(bytes).toString('utf8')
+}
+
+// Move what `git clean -fd` would delete to the OS Trash first, so a Discard
+// of new files can be undone from Finder/Explorer/Files. Inspired by Claude
+// Cowork (desktop v18.57950.1, 2026-12-08: "Changed Discard ... to move new
+// files to the Trash instead of deleting them"). An entry the Trash refuses
+// (no trash on this volume, permissions) is left for the clean that follows,
+// which is the old behaviour; nested repositories are never listed by -n.
+async function trashUntracked(git, cwd: string, cleanTarget: string[], trashItem): Promise<string[]> {
+  const listing = await git.raw(['-c', 'core.quotePath=false', 'clean', '-nd', ...cleanTarget]).catch(() => '')
+  const trashed: string[] = []
+
+  for (const line of String(listing).split('\n')) {
+    if (!line.startsWith('Would remove ')) {
+      continue
+    }
+
+    const rel = unquoteGitPath(line.slice('Would remove '.length).trimEnd()).replace(/\/$/, '')
+
+    try {
+      await trashItem(path.join(cwd, rel))
+      trashed.push(rel)
+    } catch {
+      // Left in place: the permanent clean below removes it as before.
+    }
+  }
+
+  return trashed
+}
+
 // Discard changes back to the committed state. Destructive — the renderer
-// confirms first. Restores tracked files and removes untracked ones.
-async function reviewRevert(repoPath, filePath, gitBin) {
+// confirms first. Restores tracked files; untracked ones go to the Trash when
+// the caller passes one (Electron's shell.trashItem), else are deleted.
+async function reviewRevert(repoPath, filePath, gitBin, deps: { trashItem?: (target: string) => Promise<void> } = {}) {
   const cwd = resolveRequestedPathForIpc(repoPath, { purpose: 'Review revert' })
   const git = gitFor(cwd, requireGit(gitBin))
+  const trashed = deps.trashItem ? await trashUntracked(git, cwd, filePath ? ['--', filePath] : [], deps.trashItem) : []
 
   if (filePath) {
     await git.raw(['checkout', 'HEAD', '--', filePath]).catch(() => undefined)
@@ -591,7 +649,7 @@ async function reviewRevert(repoPath, filePath, gitBin) {
     await git.raw(['clean', '-fd']).catch(() => undefined)
   }
 
-  return { ok: true }
+  return { ok: true, trashed }
 }
 
 // Resolve a ref to a commit sha (captures the turn baseline for "Last turn").

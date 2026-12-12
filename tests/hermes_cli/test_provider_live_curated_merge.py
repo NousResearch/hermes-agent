@@ -1,18 +1,24 @@
 """Tests for live+curated merge in the generic profile-based provider path.
 
-Guards two contracts:
+Guards the provider-specific catalog contracts:
 
 * #46850 — when a provider's live /v1/models endpoint returns a stale or
   incomplete list, the static curated models from ``_PROVIDER_MODELS`` must
   still appear in the merged result (nothing is dropped).
-* #46309 / #49129 — merge *order* is per-provider. Single providers
+* #46309 / #49129 — merge policy is per-provider. Single providers
   (kimi, zai) stay **curated-first** so a deliberately surfaced newest model
-  leads even when the live API lags. ``_LIVE_FIRST_PICKER_PROVIDERS``
-  (OpenCode Zen / Go) flip to **live-first** because their live API is the
-  authoritative catalog and stale curated entries must not lead the picker.
+  leads even when the live API lags. OpenCode Zen/Go use their authenticated
+  account catalog alone so disabled models cannot reappear (#163426).
 """
 
 from unittest.mock import MagicMock, patch
+
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Thread
+from types import SimpleNamespace
+
+import pytest
 
 from hermes_cli.models import (
     _LIVE_FIRST_PICKER_PROVIDERS,
@@ -57,8 +63,8 @@ class TestGenericProviderLiveCuratedMerge:
         # No duplicates for models present in both.
         assert result.count("glm-5") == 1
 
-    def test_no_models_dropped_either_direction(self):
-        """Every live AND curated model survives the merge for both modes."""
+    def test_single_provider_keeps_live_and_curated_models(self):
+        """Single providers retain the curated floor even when the live API lags."""
         live = ["a", "b"]
         # zai = curated-first
         with (
@@ -71,18 +77,6 @@ class TestGenericProviderLiveCuratedMerge:
         ):
             zai_result = set(provider_model_ids("zai"))
         assert {"a", "b", "c"} <= zai_result
-
-        # opencode-zen = live-first
-        with (
-            patch("providers.get_provider_profile", return_value=self._make_profile(live)),
-            patch(
-                "hermes_cli.auth.resolve_api_key_provider_credentials",
-                return_value={"api_key": "k", "base_url": ""},
-            ),
-            patch.dict("hermes_cli.models._PROVIDER_MODELS", {"opencode-zen": ["c", "b"]}),
-        ):
-            zen_result = set(provider_model_ids("opencode-zen"))
-        assert {"a", "b", "c"} <= zen_result
 
     def test_opencode_go_merge_does_not_resurrect_delisted_model(self):
         """#95914 bug class, end-to-end through provider_model_ids with the REAL curated floor:
@@ -140,3 +134,65 @@ class TestGenericProviderLiveCuratedMerge:
 
         assert "x-preview-f-free" not in result
         assert "kimi-k3" in result
+
+
+@pytest.mark.parametrize("provider", ["opencode-zen", "opencode-go"])
+def test_opencode_account_catalog_excludes_disabled_models(monkeypatch, provider):
+    """#163426: setup and the picker must honor the authenticated account's model access."""
+    import providers
+    from providers.base import ProviderProfile
+    from hermes_cli import model_setup_flows as flows, models
+
+    requests = []
+    allowed = ["account-model-b", "account-model-a"]
+
+    class CatalogHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            requests.append((self.path, self.headers.get("Authorization")))
+            payload = json.dumps({"data": [{"id": model} for model in allowed]}).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+
+        def log_message(self, *_args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), CatalogHandler)
+    worker = Thread(target=server.serve_forever, daemon=True)
+    worker.start()
+    base = f"http://127.0.0.1:{server.server_port}/v1"
+    profile = ProviderProfile(name=provider, auth_type="api_key", base_url=base)
+    monkeypatch.setitem(providers._REGISTRY, provider, profile)
+    monkeypatch.setattr(models, "_api_key_credentials", lambda *_: ("synthetic-key", base))
+    monkeypatch.setattr(models, "_get_model_config_dict", dict)
+    curated = ["disabled-model", "account-model-a"]
+    monkeypatch.setattr(models, "static_catalog", lambda *_: curated)
+    monkeypatch.setattr(flows, "_models_dev_merged", lambda *_: curated)
+    try:
+        picker_rows = models.provider_model_ids(provider)
+        setup_rows = flows._api_key_provider_model_list(
+            provider, SimpleNamespace(name=provider), "synthetic-key", "", base)
+    finally:
+        server.shutdown()
+        server.server_close()
+        worker.join(timeout=5)
+
+    assert picker_rows == allowed
+    assert setup_rows == allowed
+    assert requests == [("/v1/models", "Bearer synthetic-key")] * 2
+
+
+@pytest.mark.parametrize("provider", ["opencode-zen", "opencode-go"])
+@pytest.mark.parametrize("live", [None, []])
+def test_opencode_unavailable_catalog_preserves_fallback(monkeypatch, provider, live):
+    from providers.base import ProviderProfile
+    from hermes_cli import models
+
+    profile = ProviderProfile(name=provider, fallback_models=("offline-model",))
+    monkeypatch.setattr(profile, "fetch_models", lambda **_kwargs: live)
+
+    rows = models.probe_profile_catalog(provider, profile, "synthetic-key", profile.base_url)
+
+    assert rows == ["offline-model"]
+    assert isinstance(rows, models.CuratedFallbackModels)

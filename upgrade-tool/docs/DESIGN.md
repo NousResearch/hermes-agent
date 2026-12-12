@@ -182,6 +182,13 @@ database and corrupt it. Before verification a staged store is checkpointed
 (`wal_checkpoint(TRUNCATE)`) and closed, so it is a single file in the journal mode the target
 release leaves it in.
 
+A step may discard one independently staged file or store before commit (`home.discard(rel)`): its
+staged connections are closed and the overlay shows the original again, sidecars included. Other
+changes stay staged, such as a diagnostic copy made before the attempt. A discarded stage is not
+verified or published and adds no journal record: `COMMIT_INTENT` omits it, and ordinary workspace
+cleanup removes it after completion or recovery. A stage that later structural changes depend on
+cannot be discarded. This is how a pass reproduces a release that gives up on one store and goes on.
+
 Read-only access to an original store (`store_reader`, used by detection, `needed` and markers) must
 not write to the store or its sidecars either: when neither a non-empty `-wal` nor a non-empty
 `-journal` exists the engine opens the main file with `immutable=1`; otherwise it reads from a
@@ -331,6 +338,7 @@ still reports them when it is recovered; messages never contain secrets or data 
 | `home.create(rel) -> Path` | staged path for a file that does not exist yet |
 | `home.write_bytes(rel, data)`, `home.write_text(rel, text)` | replace or create |
 | `home.remove(rel)`, `home.move(src, dst)` | recorded, applied at commit |
+| `home.discard(rel)` | abandon the staged file or store at `rel`; the original shows again (section 4.2) |
 | `home.copy(src, dst)` | verbatim copy of a file to a new path; exempt from the parse check below |
 | `home.copy_text(src, dst, encoding=, newline=)` | copy as text the way a release does (decode, drop the byte-order mark, chosen line ends); exempt from the parse check, verified as exactly that transformation |
 | `home.mkdir(rel, mode=, exist_ok=)` | create an empty directory at commit; never changes an existing one |

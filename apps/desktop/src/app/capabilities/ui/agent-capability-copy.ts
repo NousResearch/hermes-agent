@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 /** Agent › Settings › Tools / Skills / Connectors & MCP / Plugins (Figma 895:13886, 895:14967,
@@ -495,7 +494,9 @@ const COPY: Record<BundledLocale, AgentCapabilityCopy> = {
   }
 }
 
-export const agentCapabilityCopy = redesignCopy('agentCapability', COPY)
+export function agentCapabilityCopy(locale: string): AgentCapabilityCopy {
+  return COPY[isBundledLocale(locale) ? locale : 'en']
+}
 
 export function useAgentCapabilityCopy(): AgentCapabilityCopy {
   return agentCapabilityCopy(useI18n().locale)

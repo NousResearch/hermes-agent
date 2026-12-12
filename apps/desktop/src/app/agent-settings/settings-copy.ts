@@ -1,6 +1,4 @@
-import { useI18n } from '@/i18n'
-import { BUNDLED_LOCALES } from '@/i18n/catalog'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 import type { AgentSettingsSection } from './settings-routes'
@@ -664,19 +662,11 @@ const general = {
   }
 } satisfies Record<BundledLocale, GeneralCopy>
 
-const editorCopy = (locale: BundledLocale) => ({
-  ...copy[locale],
-  duplicate: duplicate[locale],
-  generalPage: general[locale]
-})
+export const agentSettingsEditorCopy = (locale: string) => {
+  const bundled = isBundledLocale(locale) ? locale : 'en'
 
-export const agentSettingsEditorCopy = redesignCopy(
-  'agentSettingsEditor',
-  Object.fromEntries(BUNDLED_LOCALES.map(locale => [locale, editorCopy(locale)])) as Record<
-    BundledLocale,
-    ReturnType<typeof editorCopy>
-  >
-)
+  return { ...copy[bundled], duplicate: duplicate[bundled], generalPage: general[bundled] }
+}
 
 export function useAgentSettingsEditorCopy() {
   const { locale } = useI18n()

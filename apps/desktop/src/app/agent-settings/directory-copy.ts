@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 interface AgentDirectoryCopy {
@@ -122,7 +121,7 @@ const COPY: Record<BundledLocale, AgentDirectoryCopy> = {
   }
 }
 
-export const agentDirectoryCopy = redesignCopy('agentDirectory', COPY)
+export const agentDirectoryCopy = (locale: string) => (isBundledLocale(locale) ? COPY[locale] : COPY.en)
 
 export function useAgentDirectoryCopy() {
   const { locale } = useI18n()

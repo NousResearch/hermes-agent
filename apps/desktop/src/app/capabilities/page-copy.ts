@@ -1,5 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
 
 /** The redesigned Capabilities heading's description (Figma 919:9095). */
 // What the page is, then the hand-off to one agent's switches: the sentence is split around the
@@ -56,11 +55,9 @@ export interface CapabilitiesPageCopy {
   afterAgentSettings?: string
 }
 
-export const capabilitiesPageDescription = redesignCopy('capabilitiesPage', DESCRIPTION)
-
 export function useCapabilitiesPageCopy(managedHere = false): CapabilitiesPageCopy {
   const { locale } = useI18n()
-  const [what, before, after] = capabilitiesPageDescription(locale)
+  const [what, before, after] = DESCRIPTION[isBundledLocale(locale) ? locale : 'en']
 
   return managedHere ? { what } : { what, beforeAgentSettings: before, afterAgentSettings: after }
 }

@@ -1,5 +1,4 @@
-import type { BundledLocale } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocale, isBundledLocale } from '@/i18n'
 import type { PortalSidebarStyle } from '@/store/portal-sidebar-style'
 
 type Row = readonly [title: string, description: string]
@@ -106,4 +105,6 @@ const COPY: Record<BundledLocale, AppearanceThemeCopy> = {
   }
 }
 
-export const appearanceThemeCopy = redesignCopy('appearanceTheme', COPY)
+export function appearanceThemeCopy(locale: string): AppearanceThemeCopy {
+  return COPY[isBundledLocale(locale) ? locale : 'en']
+}

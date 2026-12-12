@@ -3,10 +3,9 @@
 //
 // `hermes plugins validate` checks a pack's `<lang>.desktop.yaml` keys against
 // `locales/_keys.desktop.json` (repo root, committed). This script derives that
-// file from `src/i18n/en.ts` plus the redesigned shell's copy modules (under
-// `redesign.<namespace>.*`, from `src/i18n/redesign-copy-keys.ts`) — every
-// leaf's dotted path, sorted; function-valued entries are keys too (a pack
-// overrides them with a positional `{0}`/`{1}` string). Run via `pnpm run i18n:keys` and commit the result (`--check` verifies);
+// file from `src/i18n/en.ts` — every leaf's dotted path, sorted; function-
+// valued entries are keys too (a pack overrides them with a positional
+// `{0}`/`{1}` string). Run via `pnpm run i18n:keys` and commit the result (`--check` verifies);
 // the build never writes it — a dirty checkout would break `hermes update`.
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
@@ -33,31 +32,25 @@ export function renderKeysFile(keys) {
   return `${JSON.stringify({ surface: SURFACE, keys }, null, 2)}\n`
 }
 
-/** Bundle one i18n entry (it imports app modules through the `@/` alias) into
- *  one ESM file the emitter can import in plain Node. */
-async function loadI18nModule(source, entry) {
+/** Bundle en.ts (it imports app modules through the `@/` alias) into one ESM
+ *  file the emitter can import in plain Node. */
+async function loadEnglishCatalog(source) {
   const app = join(source, 'apps/desktop')
   const { build } = await import(pathToFileURL(workspaceTool(source, 'apps/desktop', 'esbuild')).href)
   const outdir = join(app, 'build/i18n-keys')
   mkdirSync(outdir, { recursive: true })
-  const outfile = join(outdir, `${entry.replace(/\.ts$/, '')}-${process.pid}.mjs`)
-  const shared = join(source, 'apps/shared')
-  const { exports: sharedExports } = JSON.parse(readFileSync(join(shared, 'package.json'), 'utf8'))
+  const outfile = join(outdir, `en-${process.pid}.mjs`)
   const alias = {
-    // Every `@hermes/shared/<x>` subpath the package exports: the redesign's copy modules reach
-    // deeper into the app than en.ts does.
-    ...Object.fromEntries(
-      Object.entries(sharedExports)
-        .filter(([subpath]) => subpath !== '.')
-        .map(([subpath, file]) => [`@hermes/shared/${subpath.slice(2)}`, join(shared, file)])
-    ),
-    '@hermes/shared/translucency': join(shared, 'src/translucency.ts'),
-    '@hermes/shared': join(shared, 'src/index.ts'),
+    '@hermes/shared/ansi': join(source, 'apps/shared/src/ansi.ts'),
+    '@hermes/shared/billing': join(source, 'apps/shared/src/billing-types.ts'),
+    '@hermes/shared/color': join(source, 'apps/shared/src/color.ts'),
+    '@hermes/shared/i18n': join(source, 'apps/shared/src/i18n.ts'),
+    '@hermes/shared/translucency': join(source, 'apps/shared/src/translucency.ts'),
+    '@hermes/shared': join(source, 'apps/shared/src/index.ts'),
     '@': join(app, 'src')
   }
-
   await build({
-    entryPoints: [join(app, 'src/i18n', entry)],
+    entryPoints: [join(app, 'src/i18n/en.ts')],
     bundle: true,
     format: 'esm',
     platform: 'node',
@@ -71,7 +64,8 @@ async function loadI18nModule(source, entry) {
     outfile
   })
   try {
-    return await import(pathToFileURL(outfile).href)
+    const mod = await import(pathToFileURL(outfile).href)
+    return mod.en
   } finally {
     rmSync(outfile, { force: true })
   }
@@ -80,9 +74,8 @@ async function loadI18nModule(source, entry) {
 export async function emitDesktopKeys({ source = repoRoot, out, check = false } = {}) {
   source = resolve(source)
   out = resolve(out ?? join(source, 'locales', `_keys.${SURFACE}.json`))
-  const { en } = await loadI18nModule(source, 'en.ts')
-  const { redesignCopyEnglish } = await loadI18nModule(source, 'redesign-copy-keys.ts')
-  const rendered = renderKeysFile(flattenKeys({ ...en, redesign: redesignCopyEnglish() }))
+  const en = await loadEnglishCatalog(source)
+  const rendered = renderKeysFile(flattenKeys(en))
   if (check) {
     let current = ''
     try {
@@ -91,7 +84,7 @@ export async function emitDesktopKeys({ source = repoRoot, out, check = false } 
       // A missing file is drift too.
     }
     if (current !== rendered) {
-      throw new Error(`${out} is out of date with src/i18n/en.ts or the redesign copy modules — run \`pnpm run i18n:keys\` in apps/desktop and commit it`)
+      throw new Error(`${out} is out of date with src/i18n/en.ts — run \`pnpm run i18n:keys\` in apps/desktop and commit it`)
     }
     return out
   }

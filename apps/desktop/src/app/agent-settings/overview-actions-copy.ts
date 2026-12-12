@@ -1,5 +1,4 @@
-import { useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { isBundledLocale, useI18n } from '@/i18n'
 import type { BundledLocale } from '@/i18n/types'
 
 const copy = {
@@ -88,10 +87,8 @@ const copy = {
   }
 } satisfies Record<BundledLocale, Record<string, string>>
 
-export const overviewActionsCopy = redesignCopy('overviewActions', copy)
-
 export function useOverviewActionsCopy() {
   const { locale } = useI18n()
 
-  return overviewActionsCopy(locale)
+  return isBundledLocale(locale) ? copy[locale] : copy.en
 }

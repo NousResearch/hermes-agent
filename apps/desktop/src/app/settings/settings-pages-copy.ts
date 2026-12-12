@@ -1,5 +1,4 @@
-import { type BundledLocale, useI18n } from '@/i18n'
-import { redesignCopy } from '@/i18n/redesign-copy'
+import { type BundledLocale, isBundledLocale, useI18n } from '@/i18n'
 import { RU_PLURAL } from '@/i18n/ru_plural'
 import { hostHas } from '@/lib/host-capabilities'
 
@@ -853,7 +852,9 @@ const COPY: Record<BundledLocale, SettingsPagesCopy> = {
   }
 }
 
-export const settingsPagesCopy = redesignCopy('settingsPages', COPY)
+export function settingsPagesCopy(locale: string): SettingsPagesCopy {
+  return COPY[isBundledLocale(locale) ? locale : 'en']
+}
 
 export function useSettingsPagesCopy(): SettingsPagesCopy {
   return settingsPagesCopy(useI18n().locale)

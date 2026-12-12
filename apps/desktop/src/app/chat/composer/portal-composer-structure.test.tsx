@@ -327,6 +327,33 @@ describe('portal composer placeholder while a composition is active (HADESK-431)
     expect(editor!.textContent).toBe('こんにちは')
   })
 
+  it('never re-mounts the headline in the frame after a committing compositionend (#168319)', async () => {
+    const { container } = renderPortal('rt-ime-commit-frame')
+    const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")
+    const placeholder = () => container.querySelector("[data-slot='portal-composer-placeholder']")
+
+    fireEvent.compositionStart(editor!)
+    editor!.textContent = '你好'
+    await waitFor(() => expect(placeholder()).toBeNull())
+
+    let mounts = 0
+    const observer = new MutationObserver(() => {
+      if (placeholder()) {
+        mounts += 1
+      }
+    })
+    observer.observe(container, { childList: true, subtree: true })
+
+    fireEvent.compositionEnd(editor!)
+    // Right after the commit, before the composer store catches up with the flushed text.
+    expect(placeholder()).toBeNull()
+    await new Promise(resolve => setTimeout(resolve, 50))
+    observer.disconnect()
+
+    expect(mounts).toBe(0)
+    expect(placeholder()).toBeNull()
+  })
+
   it('heals the reactive flag when a keydown proves the composition already ended', async () => {
     const { container } = renderPortal('rt-ime-heal')
     const editor = container.querySelector<HTMLElement>("[data-slot='composer-rich-input']")

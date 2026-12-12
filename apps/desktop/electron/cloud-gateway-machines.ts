@@ -235,14 +235,19 @@ export function createGatewayCloudMachines(deps: GatewayCloudMachinesDeps) {
       return flight ?? listing
     }
 
-    if (routeMissing) {
-      const fresh = now() - routeMissing.at < ROUTE_MISSING_RETRY_MS
+    // Held in a local: overlapping checks await the identity, and another may clear the record meanwhile.
+    const missing = routeMissing
 
-      if (fresh && ((await deps.localGatewayInstance?.()) ?? null) === routeMissing.on) {
+    if (missing) {
+      const fresh = now() - missing.at < ROUTE_MISSING_RETRY_MS
+
+      if (fresh && ((await deps.localGatewayInstance?.()) ?? null) === missing.on) {
         return listing
       }
 
-      routeMissing = null
+      if (routeMissing === missing) {
+        routeMissing = null
+      }
     }
 
     return relist(call)

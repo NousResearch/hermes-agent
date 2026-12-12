@@ -1359,15 +1359,29 @@ def _pytest_owns_live_checkout(root: Path) -> bool:
 
 
 def _missing_environment(root: Path) -> bool:
-    """True when PM recorded an environment whose site-packages is gone."""
-    from pm.environments import runtime_facts_path, selected_venv, site_packages
+    """True when this launch has no dependency environment it could boot from.
 
-    if not runtime_facts_path(root).is_file():
+    Two shapes: PM recorded an environment whose site-packages is gone, and the
+    never-installed shape — nothing is recorded and this interpreter (PM's store Python)
+    owns no packages, so activation would refuse to start. The never-installed shape was
+    invisible here until t_6e458d8a: no repair was ever attempted and every launch died
+    with 'no dependency environment is committed' — for kanban worktrees, forever.
+    A foreign interpreter (venv, developer, system Python) owns its packages: nothing
+    is missing for it. The no-lazy-installs fence keeps a fenced launch (the test
+    harnesses' store-shaped children) on today's wall-and-exit shape instead of
+    starting minutes-long builds.
+    """
+    from pm.environments import (committed_venv, owns_no_dependencies, runtime_facts_path,
+                                 selected_venv, site_packages)
+
+    if runtime_facts_path(root).is_file():
+        try:
+            return not site_packages(selected_venv(root)).is_dir()
+        except RuntimeError:
+            return True  # PM validates the recorded state before rebuilding.
+    if os.environ.get("HERMES_DISABLE_LAZY_INSTALLS", "").lower() in ("1", "true", "yes"):
         return False
-    try:
-        return not site_packages(selected_venv(root)).is_dir()
-    except RuntimeError:
-        return True  # PM validates the recorded state before rebuilding.
+    return committed_venv(root) is None and owns_no_dependencies(root)
 
 
 def _count_failed_attempt(marker: Path) -> None:
@@ -1429,9 +1443,15 @@ def recover_if_needed(project_root: Path | None = None, argv: list[str] | None =
         if not explicit and any(_read_marker_attempts(marker) >= _EARLY_CORE_INSTALL_MAX_ATTEMPTS for marker in markers):
             print("hermes: automatic dependency repair retry limit reached; run `hermes pm repair`", file=sys.stderr)
             return False
+        from pm.environments import runtime_facts_path
         from pm.recovery import repair_dependencies
 
-        print("hermes: repairing the recorded dependency environment...", file=sys.stderr)
+        if runtime_facts_path(root).is_file():
+            print("hermes: repairing the recorded dependency environment...", file=sys.stderr)
+        else:
+            # Nothing was ever committed (t_6e458d8a): this launch installs, and says so.
+            print("hermes: installing the dependency environment (nothing is committed for "
+                  "this install)...", file=sys.stderr, flush=True)
         repair_dependencies(root)
         for marker in markers:
             marker.unlink(missing_ok=True)

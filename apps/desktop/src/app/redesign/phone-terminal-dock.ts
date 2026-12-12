@@ -4,15 +4,20 @@ import { $widthClass } from '@/app/redesign/breakpoints'
 import {
   allPaneIds,
   findGroupOfPane,
+  type GroupNode,
   type LayoutNode,
   normalize,
   type SplitNode
 } from '@/components/pane-shell/tree/model'
-import { $hiddenTreePanes, $layoutTree } from '@/components/pane-shell/tree/store'
+import { $hiddenTreePanes, $layoutTree, displayedPaneInGroup } from '@/components/pane-shell/tree/store'
+import { $routeCollapsedPanes } from '@/components/pane-shell/tree/store-route-collapse'
+import { $viewSplitWeights } from '@/components/pane-shell/tree/store-view-splits'
 import { $portalShell } from '@/store/shell-variant'
 
 const TERMINAL = 'terminal'
 const CHAT = 'workspace'
+// Classic's bottom terminal: about a fifth of the height under the chat.
+const STACK_WEIGHTS = [4, 1]
 
 /** The innermost split holding both panes, or null when they share a group or one is missing. */
 function splitJoining(node: LayoutNode, a: string, b: string): null | SplitNode {
@@ -49,10 +54,16 @@ function replaceGroup(node: LayoutNode, id: string, next: LayoutNode | null): La
  * classic's bottom terminal is. Beside it, its column kept its width and crushed the chat to a sliver
  * (HADESK-665). The terminal's zone keeps its own group, so every zone action still lands on the
  * saved tree. Anything else is drawn as saved: a terminal above or below the chat already, in a
- * preset's own band (Terminal deck, Quad), stacked with the chat, hidden, behind another tab of its
- * zone, or minimized.
+ * preset's own band (Terminal deck, Quad), stacked with the chat, hidden, minimized, or behind
+ * another tab its zone paints (`displayed` is the tab a zone paints, as its strip resolves it: a
+ * narrow window drops a collapsible tab such as Overview, and the terminal behind it shows).
  */
-export function phoneTerminalView(tree: LayoutNode, hidden: ReadonlySet<string>): LayoutNode {
+export function phoneTerminalView(
+  tree: LayoutNode,
+  hidden: ReadonlySet<string>,
+  displayed: (group: GroupNode) => string = group => group.active ?? '',
+  weights: ReadonlyMap<string, number[]> = new Map()
+): LayoutNode {
   const chat = findGroupOfPane(tree, CHAT)
   const terminal = findGroupOfPane(tree, TERMINAL)
 
@@ -60,7 +71,7 @@ export function phoneTerminalView(tree: LayoutNode, hidden: ReadonlySet<string>)
     !chat ||
     !terminal ||
     hidden.has(TERMINAL) ||
-    terminal.active !== TERMINAL ||
+    displayed(terminal) !== TERMINAL ||
     terminal.minimized ||
     splitJoining(tree, CHAT, TERMINAL)?.orientation !== 'row'
   ) {
@@ -73,13 +84,15 @@ export function phoneTerminalView(tree: LayoutNode, hidden: ReadonlySet<string>)
     return tree
   }
 
+  const id = `${chat.id}:phone-terminal`
+
+  // Its divider resizes into `weights` ($viewSplitWeights), not the saved tree.
   return replaceGroup(withoutTerminal, chat.id, {
     children: [chat, terminal],
-    id: `${chat.id}:phone-terminal`,
+    id,
     orientation: 'column',
     type: 'split',
-    // Classic's bottom terminal: about a fifth of the height under the chat.
-    weights: [4, 1]
+    weights: weights.get(id) ?? STACK_WEIGHTS
   })
 }
 
@@ -90,6 +103,7 @@ export function phoneTerminalView(tree: LayoutNode, hidden: ReadonlySet<string>)
  * wider window or a reload draws their own layout. A medium (half-screen) window draws it as saved.
  */
 export const $workspaceLayoutView = computed(
-  [$layoutTree, $hiddenTreePanes, $widthClass, $portalShell],
-  (tree, hidden, width, portal) => (tree && portal && width === 'compact' ? phoneTerminalView(tree, hidden) : tree)
+  [$layoutTree, $hiddenTreePanes, $routeCollapsedPanes, $viewSplitWeights, $widthClass, $portalShell],
+  (tree, hidden, _routeCollapsed, weights, width, portal) =>
+    tree && portal && width === 'compact' ? phoneTerminalView(tree, hidden, displayedPaneInGroup, weights) : tree
 )

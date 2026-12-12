@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from 'react-router'
 import { type CommandCenterSection } from '@/app/command-center'
 import {
   AGENTS_ROUTE,
+  type AppView,
   appViewForPath,
   COMMAND_CENTER_ROUTE,
   isOverlayView,
@@ -29,18 +30,26 @@ export function useOverlayRouting() {
   const profilesOpen = currentView === 'profiles'
   const webhooksOpen = currentView === 'webhooks'
   const chatOpen = currentView === 'chat'
-  const overlayOpen = isOverlayView(currentView)
 
-  // Overlay routes (settings/command-center/agents) stash the underlying path
-  // so closing them returns there instead of bouncing to /.
-  const returnPathRef = useRef(NEW_CHAT_ROUTE)
+  // Each overlay route (settings/command-center/agents/…) stashes the route it was opened from, so
+  // closing it returns there instead of bouncing to /: a chat, or another overlay page such as
+  // Agents (HADESK-717). A close itself records nothing, so the page it lands on keeps its own way
+  // back; a deep link with nothing before it falls back to a new chat.
+  const returnPathsRef = useRef(new Map<AppView, string>())
+  const lastRouteRef = useRef<null | { path: string; view: AppView }>(null)
+  const closingRef = useRef(false)
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
-    if (!overlayOpen) {
-      returnPathRef.current = `${location.pathname}${location.search}${location.hash}`
+    const last = lastRouteRef.current
+
+    if (last && last.view !== currentView && isOverlayView(currentView) && !closingRef.current) {
+      returnPathsRef.current.set(currentView, last.path)
     }
-  }, [location.hash, location.pathname, location.search, overlayOpen])
+
+    closingRef.current = false
+    lastRouteRef.current = { path: `${location.pathname}${location.search}${location.hash}`, view: currentView }
+  }, [currentView, location.hash, location.pathname, location.search])
 
   const commandCenterInitialSection = useMemo<CommandCenterSection | undefined>(
     () => SECTIONS.find(value => value === new URLSearchParams(location.search).get('section')),
@@ -62,13 +71,14 @@ export function useOverlayRouting() {
   )
 
   const resetOverlayReturnRoute = useCallback(() => {
-    returnPathRef.current = NEW_CHAT_ROUTE
+    returnPathsRef.current.clear()
   }, [])
 
-  const closeOverlayToPreviousRoute = useCallback(
-    () => navigate(returnPathRef.current || NEW_CHAT_ROUTE, { replace: true }),
-    [navigate]
-  )
+  const closeOverlayToPreviousRoute = useCallback(() => {
+    closingRef.current = true
+
+    return navigate(returnPathsRef.current.get(currentView) || NEW_CHAT_ROUTE, { replace: true })
+  }, [currentView, navigate])
 
   const toggleCommandCenter = useCallback(() => {
     if (commandCenterOpen) {

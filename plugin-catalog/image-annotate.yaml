@@ -1,0 +1,35 @@
+name: image-annotate
+repo: https://github.com/autugit/hermes-image-annotate
+sha: a613c7940900687812f7f8989b677356ed5d7dc9
+description: >-
+  Annotate images in Hermes Desktop: click a picture in any chat, draw numbered
+  regions with a mouse, trackpad, touch or pen, tag each one (edit / remove /
+  keep / ask / other), and send the composited PNG plus a numbered legend that
+  gives the model every region box in original-image pixels. The editor also
+  opens on its own from the status-bar chip or the command palette and accepts
+  a drop, a paste or a file picker; a trackpad pinch zooms about the pointer.
+  Disclosure — the plugin reads only the image you click or choose; when that
+  image is an http(s) URL it asks the active gateway's /api/media/proxy for the
+  bytes (the same proxy core uses), otherwise nothing leaves the machine.
+  Pressing "Insert into composer" writes one PNG
+  (annotated-YYYYMMDD-HHMMSS.png) into the app's local image store and keeps it
+  as a pending attachment for 30 minutes; it is uploaded only when you send the
+  message. One capture-phase click listener on document intercepts images
+  inside the documented [data-chat-surface] container that are at least
+  120x80 px (Option-click bypasses it) and opens the plugin's own modal; it does
+  not modify or restyle the chat. The media proxy and the image store are
+  reached through raw window.hermesDesktop calls that the plugin SDK does not
+  expose today; no telemetry, no third-party services, no credentials, no
+  environment variables.
+maintainer: autugit
+tier: community
+category: desktop
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/autugit/hermes-image-annotate#readme
+version: "0.2.0"
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

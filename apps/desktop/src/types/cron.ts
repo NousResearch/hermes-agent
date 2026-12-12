@@ -79,6 +79,8 @@ export interface CronJobSchedule {
   minutes?: number
   /** `once` schedules: the ISO instant, in the scheduler's zone. */
   run_at?: string
+  /** `return` schedules: minutes away before coming back fires the routine. */
+  away_minutes?: number
 }
 
 export interface CronJobUpdates {

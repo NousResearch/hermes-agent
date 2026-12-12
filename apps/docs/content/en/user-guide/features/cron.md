@@ -1390,6 +1390,18 @@ Times accept `9am`, `9:30pm`, `14:00`, bare 24-hour hours (`at 7`), `noon`, and 
 2026-03-15T09:00:00    → One-time at March 15, 2026 9:00 AM
 ```
 
+### When you come back (recurring)
+
+```text
+on return                        → Each time you come back after 30 minutes or more away
+on return after 2h               → Each time you come back after 2 hours or more away
+when I come back after 45m away  → Same thing in other words
+```
+
+A return routine never runs on the clock. It runs when you come back to Hermes Desktop or the Webapp after at least that long without touching it (5 minutes at the least), for example "When I'm back after 8 hours, brief me on what came in overnight". The run's prompt says how long you were away and when you were last active. In Desktop, pick **When I come back** under Frequency.
+
+Presence comes from the Desktop and Webapp windows: on macOS and Windows the computer's own idle clock (working in another app still counts as being there), on Linux and in a browser only input inside the Hermes window. A message sent from a script or the CLI does not count as you coming back. The gateway keeps the time of your last input in `cron/presence.json`, so a gateway restarted while you were away still sees the gap. The away time is measured on the gateway's 60-second tick, so it can read up to a minute long.
+
 ## Repeat behavior
 
 | Schedule type | Default repeat | Behavior |

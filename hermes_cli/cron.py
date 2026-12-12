@@ -139,6 +139,8 @@ def _next_run_row(job: dict[str, Any]) -> tuple[str, str]:
     user-visible trace of a dead scheduler; never present it as an upcoming run (#114309).
     """
     stamp = job.get("next_run_at", "?")
+    if stamp is None and (job.get("schedule") or {}).get("kind") == "return" and job.get("state") != "completed":
+        return ("Next run", "when you come back")
     overdue_s = _next_run_overdue_seconds(stamp)
     if (overdue_s is None or overdue_s <= _OVERDUE_GRACE_SECONDS
             or not job.get("enabled", True) or job.get("state") in {"paused", "completed"}):
@@ -857,7 +859,7 @@ def cron_create(args):
     if not result.get("job", {}).get("enabled", True):
         print("  Created PAUSED — resume to schedule, or explicitly run now.")
     else:
-        print(f"  Next run: {result['next_run_at']}")
+        print(f"  Next run: {result['next_run_at'] or 'when you come back'}")
     _warn_if_gateway_not_running()
     return 0
 

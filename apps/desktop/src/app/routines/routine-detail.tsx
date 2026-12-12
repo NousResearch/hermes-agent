@@ -159,7 +159,9 @@ function RoutineSummary({ job }: { job: CronJob }) {
     ? copy.status.paused
     : job.next_run_at
       ? capitalized(formatMoment(job.next_run_at, locale), locale)
-      : copy.notScheduled
+      : job.schedule?.kind === 'return' && job.state !== 'completed'
+        ? copy.nextOnReturn
+        : copy.notScheduled
 
   const facts: [string, string][] = [
     [copy.frequency, describeSchedule(job.schedule, words, job.next_run_at)],

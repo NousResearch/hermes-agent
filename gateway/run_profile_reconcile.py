@@ -777,6 +777,18 @@ def profile_scoped_chore(runner, chore):
     return lambda: _for_each_served_profile(runner, lambda _label: chore())
 
 
+def return_routines_chore(runner):
+    """One presence sample per housekeeping tick; queues "on return" routines in every home the cron
+    ticker serves, with its stand-down gate (``cron/return_trigger.py``)."""
+    from cron.return_trigger import housekeeping_chore
+    from gateway.run import _cron_profile_gate, _cron_tick_profile_homes
+
+    def homes():
+        return [home for name, home in _cron_tick_profile_homes(getattr(runner, "config", None))
+                if _cron_profile_gate(name, home)]
+    return housekeeping_chore(runner, homes)
+
+
 def _identity_verb_error(exc: Exception) -> str:
     """``<class>: <message>`` for a failed identity verb, naming the class the store raised underneath: a
     collision is a ``ValueError``, a store failure the SQLite error the contract error chains."""

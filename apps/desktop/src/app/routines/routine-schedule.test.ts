@@ -80,6 +80,18 @@ describe('When to run: the picker composes what the scheduler accepts', () => {
     })
     expect(pickForSchedule({ kind: 'interval', minutes: 90 }, '', NOW).custom).toBe('every 90m')
   })
+
+  it('reopens a When I come back routine in its own preset, said in words, never as Custom', () => {
+    const stored = { away_minutes: 120, display: 'on return after 2h', kind: 'return' }
+    const reopened = pickForSchedule(stored, stored.display, NOW)
+
+    expect(reopened).toMatchObject({ away: '120', frequency: 'return' })
+    expect(composeSchedule(reopened)).toBe('on return after 120m')
+    expect(describeSchedule(stored, words)).toBe('When you come back after 2 hours away')
+    expect(describePick(pick({ away: '30', frequency: 'return' }), words)).toBe(
+      'When you come back after 30 minutes away'
+    )
+  })
 })
 
 describe('the plain-words read-back', () => {

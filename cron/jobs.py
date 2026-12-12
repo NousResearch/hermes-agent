@@ -40,7 +40,7 @@ from cron.jobs_model_pin import _main_model_pin
 from cron.jobs_normalize import (
     _normalize_base_url, _normalize_context_from, _normalize_failure_deliver, _normalize_job_optional_text,
 )
-from cron import jobs_time
+from cron import jobs_time, return_trigger
 from cron.scheduler_ownership import _claim_owner_is_dead
 from cron import extra_fire, jobs_error_text, store_health
 from typing import Optional, Dict, List, Any, Callable, Set, Tuple, Union, Collection
@@ -786,10 +786,12 @@ def _interval_schedule(minutes: int) -> dict[str, Any]:
 
 
 def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
-    """Parse a schedule string into ``{"kind": "once"|"interval"|"cron", ...}`` with ``run_at`` /
-    ``minutes`` / ``expr``. "30m" and "every 30m" are recurring intervals; "every monday 9am" and
-    "0 9 * * *" are cron; an ISO timestamp is once — offset-less, it is the wall clock of the job's
+    """Parse a schedule string into ``{"kind": "once"|"interval"|"cron"|"return", ...}``. "30m" and "every
+    30m" are recurring intervals; "every monday 9am" and "0 9 * * *" are cron; "on return after 30m" is
+    ``cron/return_trigger.py``'s; an ISO timestamp is once — offset-less, it is the wall clock of the job's
     pinned *timezone* (record or zone name, as for ``compute_next_run``), else the profile's."""
+    if (on_return := return_trigger.parse_return_schedule(schedule)) is not None:
+        return on_return
     schedule = schedule.strip()
     original = schedule
     schedule_lower = schedule.lower()
@@ -858,7 +860,7 @@ def parse_schedule(schedule: str, *, timezone: Any = None) -> dict[str, Any]:
         f"  - One-shot delay: 'in 30m', 'in 2h' (fires once)\n"
         f"  - Weekly/daily: 'every monday 9am', 'weekdays at 9am' (recurring)\n"
         f"  - Cron: '0 9 * * *' (cron expression)\n"
-        f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)"
+        f"  - Timestamp: '2026-02-03T14:00:00' (one-shot at time)\n  - Return: 'on return after 30m' (you come back)"
     )
 
 
@@ -2463,7 +2465,7 @@ def _advance_after_run(job: dict[str, Any], now: str, *, ladder_rung: bool = Fal
 
     job["next_run_at"] = compute_next_run(
         job["schedule"], now, timezone=job.get("timezone"))
-    if job["next_run_at"] is not None:
+    if job["next_run_at"] is not None or kind == return_trigger.KIND:  # a return job waits for the next one
         if job.get("state") != "paused":
             job["state"] = "scheduled"
     elif kind in {"cron", "interval"}:

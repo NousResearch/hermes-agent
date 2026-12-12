@@ -43,15 +43,6 @@ export function replySentences(text: string, { final, sealed }: ReplyState): str
   })
 }
 
-/** The unfinished sentence a streaming reply stops on ([] when it stops on a sentence end). A steer
- *  cuts the answer there, and the redirected one follows after a paragraph break, so this fragment
- *  would otherwise read as a whole paragraph. */
-export function unfinishedTail(text: string): string[] {
-  const whole = replySentences(text, { final: true, sealed: true })
-
-  return whole.slice(replySentences(text, { final: true, sealed: false }).length)
-}
-
 const UNHEARD_MAX_CHARS = 1_500
 
 /** The line a superseding request carries when the previous task's finished answer was never

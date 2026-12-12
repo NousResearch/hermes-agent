@@ -4,10 +4,7 @@ import {
   chatMessageText,
   normalizeWs as normalizedText
 } from '@/lib/chat-messages'
-import {
-  withoutCoveredAssistantPrefix,
-  withoutPageTruncatedCoveredPrefix
-} from '@/lib/chat-messages/coverage'
+import { withoutCoveredAssistantPrefix, withoutPageTruncatedCoveredPrefix } from '@/lib/chat-messages/coverage'
 import { isLiveTailReplyId } from '@/lib/spoken-reply'
 import { scheduleStreamWork } from '@/lib/stream-work-clock'
 
@@ -46,10 +43,15 @@ const MAX_METADATA_CHARS = 2 * 1024
 const MAX_USER_ATTACHMENT_REFS = 256
 const MAX_USER_ATTACHMENT_REF_CHARS = 64 * 1024
 /** Streaming commits arrive every ~40ms; localStorage writes are synchronous.
- *  Coalesce writes for 400ms, with incoming commits draining overdue timers.
- *  A native fallback keeps quiet tails independent of hidden paint/timer throttling;
- *  blocked event loops and OS sleep still prevent a hard crash-loss bound. */
+ *  Coalesce writes for 400ms (scaling up to 2000ms under multi-session
+ *  concurrency and staggering bursts across a single shared timer), with
+ *  incoming commits draining overdue checkpoints. A native fallback keeps quiet
+ *  tails independent of hidden paint/timer throttling; blocked event loops and
+ *  OS sleep still prevent a hard crash-loss bound. */
 const PERSIST_THROTTLE_MS = 400
+const MAX_PERSIST_THROTTLE_MS = 2_000
+const MAX_PERSIST_WRITES_PER_TICK = 2
+const PERSIST_STAGGER_MS = 100
 
 // A renderer can accumulate one entry per session over its lifetime. Sweep the
 // bounded v2 namespace once on first journal access; never scan it on the
@@ -260,8 +262,7 @@ function isValidSnapshotPart(part: unknown): boolean {
 
   if (candidate.type === 'text' || candidate.type === 'reasoning') {
     return (
-      typeof candidate.text === 'string' &&
-      (candidate.parentId === undefined || typeof candidate.parentId === 'string')
+      typeof candidate.text === 'string' && (candidate.parentId === undefined || typeof candidate.parentId === 'string')
     )
   }
 
@@ -439,9 +440,7 @@ function boundedPart(part: ChatMessagePart): ChatMessagePart | null {
 
   if (part.type === 'tool-call') {
     const completedAt =
-      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt)
-        ? { completedAt: part.completedAt }
-        : {}
+      typeof part.completedAt === 'number' && Number.isFinite(part.completedAt) ? { completedAt: part.completedAt } : {}
 
     // Tool payloads can contain multi-megabyte command output. Recovery only
     // needs invocation identity, timing, and failure state; args/results are
@@ -944,11 +943,7 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
 
   const projectionIndex = baseMessages.findLastIndex(
     (message, index) =>
-      index >= start &&
-      index < end &&
-      message.role === 'assistant' &&
-      !message.interim &&
-      isLiveProjectionRow(message)
+      index >= start && index < end && message.role === 'assistant' && !message.interim && isLiveProjectionRow(message)
   )
 
   if (projectionIndex < 0) {
@@ -959,11 +954,7 @@ function mergeTailIntoSlice(input: TailSliceMergeInput): InFlightRecoveryResult 
     return {
       applied: true,
       caughtUp: false,
-      messages: [
-        ...baseMessages.slice(0, end),
-        ...withoutBaseIds(remainder, baseMessages),
-        ...baseMessages.slice(end)
-      ],
+      messages: [...baseMessages.slice(0, end), ...withoutBaseIds(remainder, baseMessages), ...baseMessages.slice(end)],
       // Only a running turn keeps a stream target; recovered metadata retains
       // the journal independently until durable completion is observed.
       streamId: keepPending ? (lastJournalRow?.id ?? null) : null,
@@ -1093,7 +1084,12 @@ function isNewerUncoveredTool(
   const ownTime = partOwnTimestamp(part) ?? messageTime
   const alreadyCommitted = Boolean(part.toolCallId && committedToolCallIds.has(part.toolCallId))
 
-  return !alreadyCommitted && newestCommittedTimestamp !== undefined && ownTime !== undefined && ownTime >= newestCommittedTimestamp
+  return (
+    !alreadyCommitted &&
+    newestCommittedTimestamp !== undefined &&
+    ownTime !== undefined &&
+    ownTime >= newestCommittedTimestamp
+  )
 }
 
 function isPartStale(
@@ -1279,7 +1275,9 @@ function mergePageTruncatedTurn(
   const turnAssistants =
     lastPromptIndex < 0
       ? committedAssistants
-      : baseMessages.slice(lastPromptIndex + 1).filter(message => message.role === 'assistant' && isCommittedRow(message))
+      : baseMessages
+          .slice(lastPromptIndex + 1)
+          .filter(message => message.role === 'assistant' && isCommittedRow(message))
 
   if (hasCompletedCommittedReply(turnAssistants)) {
     return { ...noop, caughtUp: true }
@@ -1334,7 +1332,12 @@ function mergeUnmatchedTail(
 export function mergeInFlightMessages(
   baseMessages: ChatMessage[],
   tailMessages: ChatMessage[],
-  options: { keepPending?: boolean; promptPredatesPage?: boolean; sameActiveTurn?: boolean; turnStartedAt?: null | number } = {}
+  options: {
+    keepPending?: boolean
+    promptPredatesPage?: boolean
+    sameActiveTurn?: boolean
+    turnStartedAt?: null | number
+  } = {}
 ): InFlightRecoveryResult {
   const noop: InFlightRecoveryResult = {
     applied: false,
@@ -1413,17 +1416,90 @@ export function mergeInFlightMessages(
   })
 }
 
-const persistTimers = new Map<string, { cancel: () => void; dueAt: number }>()
+const persistDueAt = new Map<string, number>()
 const persistLatest = new Map<string, JournalableSessionState>()
+const recentJournalActivity = new Map<string, number>()
+let persistSchedule: { cancel: () => void; dueAt: number } | null = null
+
+function effectivePersistThrottleMs(now: number): number {
+  for (const [id, lastSeen] of recentJournalActivity) {
+    if (now - lastSeen > MAX_PERSIST_THROTTLE_MS && !persistDueAt.has(id)) {
+      recentJournalActivity.delete(id)
+    }
+  }
+
+  const active = Math.max(persistDueAt.size, recentJournalActivity.size)
+
+  // Keep 1–2 concurrent sessions at the 400ms baseline; scale linearly up to
+  // 2000ms under heavier multi-session concurrency so parallel turns do not
+  // saturate the main thread with synchronous localStorage writes.
+  return Math.min(MAX_PERSIST_THROTTLE_MS, PERSIST_THROTTLE_MS * Math.max(1, active - 1))
+}
+
+function syncPersistSchedule(now: number): void {
+  if (persistDueAt.size === 0) {
+    persistSchedule?.cancel()
+    persistSchedule = null
+
+    return
+  }
+
+  let earliestDueAt = Infinity
+
+  for (const dueAt of persistDueAt.values()) {
+    earliestDueAt = Math.min(earliestDueAt, dueAt)
+  }
+
+  if (persistSchedule && persistSchedule.dueAt === earliestDueAt) {
+    return
+  }
+
+  persistSchedule?.cancel()
+  const scheduledDueAt = earliestDueAt
+  const delayMs = Math.max(0, scheduledDueAt - now)
+
+  persistSchedule = {
+    dueAt: scheduledDueAt,
+    cancel: scheduleStreamWork(() => {
+      persistSchedule = null
+      const tickNow = Math.max(performance.now(), scheduledDueAt)
+      const dueEntries = [...persistDueAt.entries()]
+        .filter(([, dueAt]) => dueAt <= tickNow)
+        .sort((left, right) => left[1] - right[1])
+
+      const batch = dueEntries.slice(0, MAX_PERSIST_WRITES_PER_TICK)
+
+      for (const [sessionId] of batch) {
+        persistDueAt.delete(sessionId)
+        const latest = persistLatest.get(sessionId)
+
+        persistLatest.delete(sessionId)
+
+        if (latest) {
+          writeSnapshot(sessionId, latest)
+        }
+      }
+
+      if (dueEntries.length > MAX_PERSIST_WRITES_PER_TICK) {
+        for (const [sessionId] of dueEntries.slice(MAX_PERSIST_WRITES_PER_TICK)) {
+          if (persistDueAt.has(sessionId)) {
+            persistDueAt.set(sessionId, tickNow + PERSIST_STAGGER_MS)
+          }
+        }
+      }
+
+      syncPersistSchedule(tickNow)
+    }, delayMs)
+  }
+}
 
 /** @internal Test-only reset for module-scoped throttles and sweep state. */
 export function resetInFlightTurnJournalStateForTests(): void {
-  for (const timer of persistTimers.values()) {
-    timer.cancel()
-  }
-
-  persistTimers.clear()
+  persistSchedule?.cancel()
+  persistSchedule = null
+  persistDueAt.clear()
   persistLatest.clear()
+  recentJournalActivity.clear()
   sessionStoreSwept = false
 }
 
@@ -1519,34 +1595,25 @@ export function persistInFlightTurnState(state: JournalableSessionState): void {
     return
   }
 
+  const now = performance.now()
+  recentJournalActivity.set(storedSessionId, now)
   persistLatest.set(storedSessionId, state)
 
-  const pending = persistTimers.get(storedSessionId)
+  const dueAt = persistDueAt.get(storedSessionId)
 
-  if (pending) {
-    if (performance.now() >= pending.dueAt) {
-      pending.cancel()
-      persistTimers.delete(storedSessionId)
+  if (dueAt !== undefined) {
+    if (now >= dueAt) {
+      persistDueAt.delete(storedSessionId)
       persistLatest.delete(storedSessionId)
+      syncPersistSchedule(now)
       writeSnapshot(storedSessionId, state)
     }
 
     return
   }
 
-  persistTimers.set(storedSessionId, {
-    dueAt: performance.now() + PERSIST_THROTTLE_MS,
-    cancel: scheduleStreamWork(() => {
-      persistTimers.delete(storedSessionId)
-      const latest = persistLatest.get(storedSessionId)
-
-      persistLatest.delete(storedSessionId)
-
-      if (latest) {
-        writeSnapshot(storedSessionId, latest)
-      }
-    }, PERSIST_THROTTLE_MS)
-  })
+  persistDueAt.set(storedSessionId, now + effectivePersistThrottleMs(now))
+  syncPersistSchedule(now)
 }
 
 export function readInFlightTurnJournal(storedSessionId: null | string): InFlightTurnSnapshot | null {
@@ -1598,7 +1665,10 @@ export function journalFallbackAnchors(
   const tailAssistants = tail.slice(tailUserIndex + 1)
   const committedAssistants = baseMessages.filter(message => message.role === 'assistant' && isCommittedRow(message))
 
-  if (!hasCommittedPromptRow(baseMessages) && withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null) {
+  if (
+    !hasCommittedPromptRow(baseMessages) &&
+    withoutPageTruncatedCoveredPrefix(committedAssistants, tailAssistants) !== null
+  ) {
     return empty
   }
 
@@ -1703,14 +1773,10 @@ export function clearInFlightTurnJournal(storedSessionId: null | string): void {
     return
   }
 
-  const timer = persistTimers.get(storedSessionId)
-
-  if (timer) {
-    timer.cancel()
-    persistTimers.delete(storedSessionId)
-  }
-
+  persistDueAt.delete(storedSessionId)
   persistLatest.delete(storedSessionId)
+  recentJournalActivity.delete(storedSessionId)
+  syncPersistSchedule(performance.now())
 
   removeSnapshot(storedSessionId)
 }

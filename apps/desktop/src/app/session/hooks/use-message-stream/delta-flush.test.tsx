@@ -4,6 +4,8 @@ import { type MutableRefObject, useEffect, useRef } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ClientSessionState } from '@/app/types'
+import { group } from '@/components/pane-shell/tree/model'
+import { $layoutTree } from '@/components/pane-shell/tree/store'
 import type { ChatMessage } from '@/lib/chat-messages'
 import { createClientSessionState } from '@/lib/chat-runtime'
 import {
@@ -11,10 +13,13 @@ import {
   recoverInFlightTurnJournal,
   resetInFlightTurnJournalStateForTests
 } from '@/lib/inflight-turn-journal'
+import { $sessionTiles } from '@/store/session-states'
+import { flushStreamDeltas } from '@/store/stream-delta-flush'
 
 import { useSessionStateCache } from '../use-session-state-cache'
 
 import { type MessageStreamHarness, renderMessageStream } from './test-harness'
+import { BACKGROUND_SESSION_FLUSH_MS, STREAM_DELTA_FLUSH_MS } from './utils'
 
 import { useMessageStream } from './index'
 
@@ -54,6 +59,8 @@ describe('useMessageStream delta flush scheduling', () => {
 
   afterEach(() => {
     cleanup()
+    $sessionTiles.set([])
+    $layoutTree.set(null)
     vi.useRealTimers()
     vi.restoreAllMocks()
   })
@@ -126,6 +133,98 @@ describe('useMessageStream delta flush scheduling', () => {
 
     expect(updateSessionState).toHaveBeenCalledTimes(updatesAfterUnmount)
     expect(window.requestAnimationFrame).not.toHaveBeenCalled()
+  })
+
+  it('coalesces background sessions at BACKGROUND_SESSION_FLUSH_MS while keeping foreground responsive', async () => {
+    let now = 100
+    vi.mocked(performance.now).mockImplementation(() => now)
+    mountStream()
+
+    act(() => {
+      stream.appendDelta(SID, 'fg-1 ')
+      stream.appendDelta('bg-1', 'bg1-a ')
+      stream.appendDelta('bg-2', 'bg2-a ')
+    })
+
+    // Foreground flushes promptly; background sessions stay buffered.
+    now = 140
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_DELTA_FLUSH_MS)
+    })
+
+    expect(stream.text(SID)).toBe('fg-1 ')
+    expect(stream.text('bg-1')).toBe('')
+    expect(stream.text('bg-2')).toBe('')
+
+    // Further background deltas coalesce without triggering store writes.
+    now = 500
+    act(() => {
+      stream.appendDelta('bg-1', 'bg1-b')
+      stream.appendDelta('bg-2', 'bg2-b')
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+
+    expect(stream.text('bg-1')).toBe('')
+    expect(stream.text('bg-2')).toBe('')
+
+    // Once the background cadence elapses, both background sessions land in one coalesced write each.
+    now = 100 + BACKGROUND_SESSION_FLUSH_MS
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(BACKGROUND_SESSION_FLUSH_MS - 540)
+    })
+
+    expect(stream.text('bg-1')).toBe('bg1-a bg1-b')
+    expect(stream.text('bg-2')).toBe('bg2-a bg2-b')
+  })
+
+  it('drains a background session immediately on flushStreamDeltas (e.g. tab reveal)', async () => {
+    mountStream()
+
+    act(() => stream.appendDelta('bg-reveal', 'caught up immediately'))
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_DELTA_FLUSH_MS * 2)
+    })
+    expect(stream.text('bg-reveal')).toBe('')
+
+    act(() => flushStreamDeltas('bg-reveal'))
+    expect(stream.text('bg-reveal')).toBe('caught up immediately')
+  })
+
+  it('keeps visible split-pane tiles on the foreground cadence and throttles hidden tiles', async () => {
+    const visibleTile = { runtimeId: 'tile-visible', storedSessionId: 'stored-visible' }
+    const hiddenTile = { runtimeId: 'tile-hidden', storedSessionId: 'stored-hidden' }
+
+    $sessionTiles.set([visibleTile, hiddenTile])
+    $layoutTree.set(
+      group([`session-tile:${visibleTile.storedSessionId}`, `session-tile:${hiddenTile.storedSessionId}`], {
+        active: `session-tile:${visibleTile.storedSessionId}`,
+        id: 'split-zone'
+      })
+    )
+
+    mountStream()
+
+    act(() => {
+      stream.appendDelta(visibleTile.runtimeId, 'visible tile text')
+      stream.appendDelta(hiddenTile.runtimeId, 'hidden tile text')
+    })
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(STREAM_DELTA_FLUSH_MS)
+    })
+
+    expect(stream.text(visibleTile.runtimeId)).toBe('visible tile text')
+    expect(stream.text(hiddenTile.runtimeId)).toBe('')
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(BACKGROUND_SESSION_FLUSH_MS)
+    })
+
+    expect(stream.text(hiddenTile.runtimeId)).toBe('hidden tile text')
   })
 })
 

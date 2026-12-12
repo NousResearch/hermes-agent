@@ -56,6 +56,12 @@ describe('needs attention', () => {
   it('never calls a paused routine overdue', () => {
     expect(routineIssue(job({ next_run_at: '2026-11-01T00:00:00Z', state: 'paused' }), NOW)).toBeNull()
   })
+
+  it('never keeps a paused routine stuck in attention over a past delivery or run error', () => {
+    expect(routineIssue(job({ last_delivery_error: 'rate limited', state: 'paused' }), NOW)).toBeNull()
+    expect(routineIssue(job({ last_status: 'error', state: 'paused' }), NOW)).toBeNull()
+    expect(routineGroup(job({ last_delivery_error: 'rate limited', state: 'paused' }), NOW)).toBe('paused')
+  })
 })
 
 describe('grouping by status', () => {
@@ -78,8 +84,8 @@ describe('grouping by status', () => {
     expect(Object.values(groups).flat()).toHaveLength(jobs.length)
   })
 
-  it('files a failing paused routine under Needs attention, not Paused', () => {
-    expect(routineGroup(job({ latest_execution: failedRun, state: 'paused' }), NOW)).toBe('attention')
+  it('files a paused routine under Paused even when its last run failed', () => {
+    expect(routineGroup(job({ latest_execution: failedRun, state: 'paused' }), NOW)).toBe('paused')
   })
 
   it('searches every word in name, instruction or agent', () => {

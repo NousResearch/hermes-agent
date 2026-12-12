@@ -1,0 +1,81 @@
+name: memagent
+version: 1.0.0
+description: "Memory sub-agent for long project work. /memagent wakes a small, separately configured model that folds the running conversation into a task thought graph, a per-project memory book and a shared book, then feeds a short relevant packet back into each turn — so a new conversation in the same directory resumes with context instead of starting cold."
+author: "Hermes contributors"
+provides_hooks:
+  - pre_llm_call
+  - post_llm_call
+  - on_session_open
+config_schema:
+  budget_chars:
+    type: int
+    default: 1200
+    description: "Characters the memory packet may add to one user message."
+  project_char_limit:
+    type: int
+    default: 6000
+    description: "Maximum stored size of one project's memory book."
+  global_char_limit:
+    type: int
+    default: 3000
+    description: "Maximum stored size of the shared memory book."
+  max_thoughts:
+    type: int
+    default: 40
+    description: "Thoughts kept per conversation before the least useful are pruned."
+  max_project_entries:
+    type: int
+    default: 60
+    description: "Entries kept in a project book."
+  max_global_entries:
+    type: int
+    default: 40
+    description: "Entries kept in the shared book."
+  max_entry_chars:
+    type: int
+    default: 320
+    description: "Hard length limit for one stored fact or thought."
+  curate_every_turns:
+    type: int
+    default: 1
+    description: "Run the memory sub-agent every N turns (1 = every turn)."
+  min_turn_chars:
+    type: int
+    default: 120
+    description: "Skip curation for turns shorter than this."
+  max_turn_chars:
+    type: int
+    default: 6000
+    description: "Characters of a turn sent to the memory sub-agent."
+  max_promotions_per_turn:
+    type: int
+    default: 3
+    description: "Project entries promoted to the shared book per distillation pass."
+  distill_every:
+    type: int
+    default: 5
+    description: "Turns between automatic project-to-shared promotions."
+  carry_over_hours:
+    type: int
+    default: 72
+    description: "How long a fresh conversation inherits the previous conversation's thoughts."
+  auto_enable_projects:
+    type: bool
+    default: false
+    description: "Activate automatically in every project instead of waiting for /memagent."
+  include_global:
+    type: bool
+    default: true
+    description: "Include the shared book in the memory packet."
+  redact_secrets:
+    type: bool
+    default: true
+    description: "Strip credentials before anything is stored."
+  llm_temperature:
+    type: float
+    default: 0.1
+    description: "Sampling temperature for the memory sub-agent."
+  llm_max_tokens:
+    type: int
+    default: 900
+    description: "Response budget for one curation call."

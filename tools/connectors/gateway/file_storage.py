@@ -17,7 +17,12 @@ from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.file_paths import check_tree_paths
 
-_STORAGE_HOSTS = frozenset({"storage.composio.dev", "storage.nousresearch.com", "artifacts.nousresearch.com"})
+_STORAGE_HOSTS = frozenset({
+    "storage.composio.dev",
+    "storage.nousresearch.com",
+    "artifacts.nousresearch.com",
+    "temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com",
+})
 
 
 def require_storage(url: str, *, legacy: bool = False) -> None:

@@ -14,8 +14,8 @@ from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.merge import partition_calls
 
 GATEWAY = "https://tool-gateway.test"
-UPLOAD_URL = "https://storage.composio.dev/put?X-Amz-Signature=abc"
-DOWNLOAD_URL = "https://storage.composio.dev/get?X-Amz-Signature=def"
+UPLOAD_URL = "https://temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com/put?X-Amz-Signature=abc"
+DOWNLOAD_URL = "https://temp.4d4f16c61d89ec64e760039c4ec50717.r2.cloudflarestorage.com/get?X-Amz-Signature=def"
 STAGED_KEY = "project/gmail/GMAIL_SEND_EMAIL/request/key1"
 
 # The vendor's real shape for a mail attachment: one file, or an array of files, behind a $ref.

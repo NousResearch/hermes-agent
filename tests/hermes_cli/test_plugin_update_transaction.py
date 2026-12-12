@@ -256,3 +256,33 @@ def test_successful_update_publishes_matching_code_and_durable_workspace(install
                      if row.name == "transactional")
         assert check.klass == "catalog" and check.update_available is True
         assert check.current == record["revision"] and check.latest == state["sha"]
+
+
+@pytest.mark.parametrize("installed", ["catalog", "custom"], indirect=True)
+def test_an_installed_tree_this_process_cannot_read_is_refused_before_anything_moves(installed, monkeypatch):
+    """Regression for #168540: a directory the update cannot list (an elevated run had left it
+    Administrators-owned) surfaced as "Could not preserve user files" from the carry, after discovery
+    had already dropped the plugin. The dashboard update now names the entry and its repair, stages
+    nothing and writes no backup."""
+    from hermes_cli import plugins_cmd
+
+    _root, _home, repo, target, state = installed
+    state["sha"] = _version(repo, "2.0.0")
+    locked = (target / "data" / "locked")
+    locked.mkdir(parents=True)
+    real = os.scandir
+
+    def scandir(entry=".", *args, **kwargs):
+        if isinstance(entry, (str, os.PathLike)) and Path(os.fspath(entry)) == locked.resolve():
+            raise PermissionError(13, "Permission denied", str(locked))
+        return real(entry, *args, **kwargs)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+
+    result = plugins_cmd.dashboard_update_user_plugin("transactional")
+
+    assert result["ok"] is False, result
+    assert "'data/locked' in it cannot be read" in result["error"]
+    assert not (target.parent / "plugins-backup").exists()
+    assert not [p for p in target.parent.iterdir()
+                if p.is_dir() and p.name.startswith((".update-", ".repin-preview-", ".install-"))]

@@ -14,7 +14,7 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -25,7 +25,7 @@ from hermes_cli.plugin_catalog import (
     resolved_removed_entries,
     _NAME_RE, _normalize_repo,
 )
-from pm.filesystem import is_junction
+from pm.filesystem import is_junction, staging_dir
 
 logger = logging.getLogger(__name__)
 
@@ -452,6 +452,33 @@ def _stash_local_files(target: Path, rels: list[str], stash: Path) -> None:
             shutil.copy2(src, dst)
 
 
+def _user_tree_dirs(old: Path, local: Optional[list[str]], onerror) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """``os.walk`` over an installed tree, pruned to what ``_carry_user_files`` may enter.
+
+    The guard's excluded dirs (.venv, node_modules, tool caches) are reproducible install artefacts,
+    not user state: never walk or carry them, so the fresh tree rebuilds them whole (a partial copy
+    has no bin/python or .bin shims and suppresses `npm ci`). Without git, top-level revision-owned
+    dirs are never carried either. Yields ``(dir, filenames, linked_dirs)`` with the walk already pruned
+    to the directories descended into; *onerror* receives the ``OSError`` of any directory that cannot
+    be listed, so ``_carry_user_files`` and the pre-update readability check
+    (``plugins_transaction._require_readable_plugin_dir``, #168540) meet the same entries."""
+    from hermes_cli.plugins_install_scan import EXCLUDED_DIRS
+
+    for dirpath, dirnames, filenames in os.walk(old, onerror=onerror):
+        here = Path(dirpath)
+        walk, links = [], []
+        for name in dirnames:
+            if (_skip_preserve(name) or name in EXCLUDED_DIRS
+                    or (local is None and here == old and name in _NO_GIT_REVISION_DIRS)):
+                continue
+            if (here / name).is_symlink() or is_junction(here / name):
+                links.append(name)
+                continue
+            walk.append(name)
+        dirnames[:] = walk
+        yield here, filenames, links
+
+
 def _carry_user_files(old: Path, new: Path, local: Optional[list[str]]) -> list[str]:
     """Carry user-owned files into a staged replacement without reviving old plugin code.
 
@@ -466,7 +493,6 @@ def _carry_user_files(old: Path, new: Path, local: Optional[list[str]]) -> list[
     Returns the carried paths (POSIX, relative to the tree) so a later scan block can name them.
     """
     from hermes_cli.plugins_cmd import PluginOperationError
-    from hermes_cli.plugins_install_scan import EXCLUDED_DIRS
 
     keep = {Path(rel) for rel in local or ()}
     linked: list[str] = []
@@ -486,22 +512,9 @@ def _carry_user_files(old: Path, new: Path, local: Optional[list[str]]) -> list[
             f"Cannot preserve user file '{rel}': {reason}. The installed plugin was left unchanged."
         )
 
-    for dirpath, dirnames, filenames in os.walk(old, onerror=_walk_error):
-        here = Path(dirpath)
-        walk = []
-        for name in dirnames:
-            # The guard's excluded dirs (.venv, node_modules, tool caches) are reproducible install
-            # artefacts, not user state: never walk or carry them, so the fresh tree rebuilds them whole
-            # (a partial copy has no bin/python or .bin shims and suppresses `npm ci`). Without git,
-            # top-level revision-owned dirs are never carried either.
-            if (_skip_preserve(name) or name in EXCLUDED_DIRS
-                    or (local is None and here == old and name in _NO_GIT_REVISION_DIRS)):
-                continue
-            if (here / name).is_symlink() or is_junction(here / name):
-                _user_link((here / name).relative_to(old))
-                continue
-            walk.append(name)
-        dirnames[:] = walk
+    for here, filenames, links in _user_tree_dirs(old, local, _walk_error):
+        for name in links:
+            _user_link((here / name).relative_to(old))
         for name in filenames:
             # Skipped directories are pruned above, so only the file name itself needs checking.
             if _skip_preserve(name):
@@ -685,6 +698,10 @@ def repin_catalog_plugin(
     refuse_if_installed_removed(catalog_name, target)
     if at_catalog_pin(sidecar, entry.sha):
         return RepinResult(entry.sha, False, target.name, [])
+    # Before any clone, backup or git status: an installed tree this process cannot read is named
+    # here, not much later as "Could not preserve user files" (#168540).
+    from hermes_cli.plugins_transaction import _require_readable_plugin_dir
+    _require_readable_plugin_dir(target)
     held = catalog_hermes_error(entry)
     if held:
         # The pin moved past what this Hermes can run: keep the installed tree, name the way forward.
@@ -706,8 +723,8 @@ def repin_catalog_plugin(
     # The catalog pin is immutable. Preview it before PM begins publication so a widened surface can
     # be declined without touching the live tree or writing a backup; update_plugin clones the same pin
     # again and owns validation, dependency preparation, metadata and code publication as one handoff.
-    with tempfile.TemporaryDirectory(prefix=".repin-preview-", dir=_plugins_dir()) as preview_tmp:
-        preview_root = Path(preview_tmp) / "plugin"
+    with staging_dir(_plugins_dir(), ".repin-preview-") as preview_tmp:
+        preview_root = preview_tmp / "plugin"
         git_url, subdir = _resolve_git_url(entry.install_identifier)
         _clone_plugin_repo(preview_root, git_url, entry.sha)
         preview_target = _resolve_subdir_within(preview_root, subdir) if subdir else preview_root

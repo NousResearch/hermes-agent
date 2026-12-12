@@ -136,6 +136,21 @@ def _review_input_budget_exhausted(agent: Any) -> bool:
     return isinstance(used, int) and not isinstance(used, bool) and used >= budget
 
 
+def _note_review_budget_exhausted(agent: Any) -> None:
+    """Loud line when the aggregate input budget stops a review loop.
+
+    A capped fork that quietly reviews only part of a thread is the same silent-failure shape as a
+    closed gate that logs nothing. The status print in turn_iteration_prep never reaches the log
+    for an unattended fork, so log it here.
+    """
+    logger.warning(
+        "Background review input budget exhausted: %s input tokens used against a %s cap; "
+        "the review loop stopped before its next provider call and saw only what it had read",
+        getattr(agent, "session_input_tokens", 0),
+        getattr(agent, "_review_input_token_budget", None),
+    )
+
+
 def _maybe_inject_run_budget_wrapup(agent: Any, messages: list[dict[str, Any]]) -> bool:
     """Inject the one-time wall-clock wrap-up notice when past 80% of budget.
 

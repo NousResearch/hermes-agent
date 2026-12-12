@@ -359,7 +359,8 @@ def begin_iteration(
     dedup, then the interrupt / review-budget / iteration-budget exits. ``api_call_count`` is
     incremented here (the grace call consumes its flag instead of the budget)."""
     from agent.conversation_loop import (
-        _apply_active_turn_redirect, _review_input_budget_exhausted
+        _apply_active_turn_redirect, _review_input_budget_exhausted,
+        _note_review_budget_exhausted,
     )
 
     def _verdict(action: str) -> IterationStart:
@@ -396,6 +397,7 @@ def begin_iteration(
     # each request; checked between iterations so the crossing request's writes landed.
     if _review_input_budget_exhausted(agent):
         _turn_exit_reason = "review_input_budget_exhausted"
+        _note_review_budget_exhausted(agent)
         if not agent.quiet_mode:
             agent._safe_print(
                 f"\n⏹️  Review input budget exhausted "

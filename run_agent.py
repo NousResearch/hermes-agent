@@ -810,6 +810,17 @@ class AIAgent(
             from agent.background_review import load_background_review_settings
             enabled, task_cfg = load_background_review_settings()
             if not enabled:
+                # A disabled review loop must be visible in the log: a switched-off
+                # loop otherwise reads exactly like a broken one. This gate is
+                # evaluated after every turn, so log once per agent instance
+                # (one session) rather than on every evaluation.
+                if not getattr(self, "_bg_review_disabled_notice_logged", False):
+                    self._bg_review_disabled_notice_logged = True
+                    logger.warning(
+                        "Background review disabled "
+                        "(auxiliary.background_review.enabled=false); "
+                        "automatic review forks will not run for this session"
+                    )
                 return
 
         # Structural clone at the single chokepoint: the fork sanitizes in place, and a shallow copy would

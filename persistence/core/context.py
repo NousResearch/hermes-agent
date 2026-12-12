@@ -15,10 +15,26 @@ __all__ = ["ProfileScope", "canonical_home_key"]
 #: How long a resolved profile home is reused. ``Path.resolve`` walks and stats every path
 #: component: a warm build of one scope measured 0.118 ms here, and the change watcher builds a
 #: scope per signature per 0.5 s tick, so the same folder was resolved hundreds of times a tick.
-#: A minute keeps a symlink repoint visible without paying that walk on every tick (#168783).
+#: The entry is reused only while the path's own ``lstat`` signature still matches, so a repointed
+#: symlink is seen at once; the TTL is a bound on the entry, not a delay on the answer (#168783).
 _RESOLVE_TTL_S = 60.0
 _RESOLVE_CACHE_MAX = 1024
-_resolve_cache: dict[str, tuple[float, Path]] = {}
+#: key -> (expiry, resolved, lstat signature of the path as given)
+_resolve_cache: dict[str, tuple[float, Path, tuple | None]] = {}
+
+
+def _lstat_signature(path: Path) -> tuple | None:
+    """Identity and change stamp of ``path`` itself, without following a symlink.
+
+    A repointed symlink keeps its target's signature but always changes its own mtime, so this
+    is enough to notice the case ``ProfileScope`` is contracted to honour: a scope built through
+    the link after the repoint names the new target.
+    """
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
 
 
 def _canonical_dir(path: Path) -> Path:
@@ -28,8 +44,9 @@ def _canonical_dir(path: Path) -> Path:
     # twice. Neither changes the value: ``resolve`` owns the answer.
     key = os.path.normcase(os.path.abspath(expanded))
     now = time.monotonic()
+    signature = _lstat_signature(expanded)
     hit = _resolve_cache.get(key)
-    if hit is not None and hit[0] > now:
+    if hit is not None and hit[0] > now and hit[2] == signature:
         return hit[1]
     try:
         resolved = expanded.resolve(strict=True)
@@ -37,7 +54,7 @@ def _canonical_dir(path: Path) -> Path:
         resolved = expanded.resolve(strict=False)
     if len(_resolve_cache) >= _RESOLVE_CACHE_MAX:
         _resolve_cache.clear()
-    _resolve_cache[key] = (now + _RESOLVE_TTL_S, resolved)
+    _resolve_cache[key] = (now + _RESOLVE_TTL_S, resolved, signature)
     return resolved
 
 

@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 
 from hermes_constants import is_termux as _is_termux_environment
 from hermes_platform.host.runtime import is_wsl
+from hermes_platform.resolver import locate_command
 from speech.voice_mode_transcript import _voice_config, is_voice_stop_phrase, is_whisper_hallucination
 
 # ── Recording parameters ──
@@ -1114,9 +1115,10 @@ def _play_wav_via_sounddevice(file_path: str) -> bool:
 def _play_decoded_on_output_device(file_path: str) -> bool:
     """Play an MP3/OGG reply on ``voice.output_device``: system players cannot target a device,
     so decode it to a mono 16-bit WAV (ffmpeg) and play that through sounddevice."""
-    ffmpeg = shutil.which("ffmpeg")
-    if not ffmpeg:
+    found = locate_command("ffmpeg").command
+    if not found:
         return False
+    ffmpeg = found[0]
     wav_path = f"{file_path}.device.wav"
     try:
         subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", file_path, "-ac", "1",

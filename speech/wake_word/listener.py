@@ -202,9 +202,13 @@ def _import_audio():
 
 
 def _audio_available() -> bool:
-    with suppress(ImportError, OSError):
+    try:
         return bool(_import_audio())
-    return False
+    except Exception:
+        # sounddevice may raise PortAudioError during import when the host has
+        # no audio server/device (common on headless remote backends). Treat
+        # that as unavailable local capture so client capture can still work.
+        return False
 
 
 def _describe_input_device(selector: int | str | None, sd=None) -> dict[str, Any]:

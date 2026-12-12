@@ -14,7 +14,6 @@ import os
 import shutil
 import stat
 import sys
-import tempfile
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional
 
@@ -659,18 +658,14 @@ def repin_catalog_plugin(
 
     A pin that widens the plugin (new tools, hooks, Python deps, host capabilities or a Desktop half)
     is a new grant. ``consent_cb(delta) -> bool`` decides before publication; absent or declined raises
-    :class:`RepinConsentRequired` with the installed tree untouched. The immutable catalog pin is
-    previewed separately because the PM update transaction owns and publishes its own staged clone.
+    :class:`RepinConsentRequired` with the installed tree untouched. Check the actual staged tree
+    inside the PM transaction rather than downloading the same catalog pin twice.
     """
     from hermes_cli.plugins_cmd import (
         PluginOperationError,
-        _clone_plugin_repo,
         _plugins_dir,
         _read_install_metadata,
         _read_manifest,
-        _read_manifest_for_install,
-        _resolve_git_url,
-        _resolve_subdir_within,
     )
 
     catalog_name = str(sidecar["catalog_name"])
@@ -700,19 +695,10 @@ def repin_catalog_plugin(
         if delta and not (consent_cb is not None and consent_cb(delta)):
             raise RepinConsentRequired(catalog_name, entry.sha, delta)
 
-    # The catalog pin is immutable. Preview it before PM begins publication so a widened surface can
-    # be declined without touching the live tree or writing a backup; update_plugin clones the same pin
-    # again and owns validation, dependency preparation, metadata and code publication as one handoff.
-    with tempfile.TemporaryDirectory(prefix=".repin-preview-", dir=_plugins_dir()) as preview_tmp:
-        preview_root = Path(preview_tmp) / "plugin"
-        git_url, subdir = _resolve_git_url(entry.install_identifier)
-        _clone_plugin_repo(preview_root, git_url, entry.sha)
-        preview_target = _resolve_subdir_within(preview_root, subdir) if subdir else preview_root
-        _consent_gate(_read_manifest_for_install(preview_target), preview_target)
+        _stash_local_files(target, modified, backup)
 
     # Outside the plugins dir: the discovery scanners recurse into every subdirectory there.
     backup = _plugins_dir().parent / "plugins-backup" / f"{target.name}-{old_sha8}"
-    _stash_local_files(target, modified, backup)
     from hermes_cli.plugins_transaction import update_plugin
 
     scan_notes: list[str] = []
@@ -721,6 +707,7 @@ def repin_catalog_plugin(
         catalog_entry=entry,
         interactive=interactive,
         carry_user_files=lambda staged: _carry_user_files(target, staged, local),
+        surface_gate=_consent_gate,
         scan_notes=scan_notes,
     )
     matches = []

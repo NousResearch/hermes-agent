@@ -128,6 +128,46 @@ def test_catalog_name_installs_pinned_sha_with_sidecar_then_update_repins(world,
     assert _head(world["plugins_dir"] / "cat-plugin") == world["sha2"]
 
 
+def test_repin_fallback_keeps_the_installed_tree_until_consent(world, monkeypatch):
+    from hermes_cli import plugin_catalog_transport as transport
+
+    monkeypatch.setenv("HERMES_PLUGIN_TRANSPORT", "auto")
+    entry = pc_cat.get_live_catalog_entry("cat-plugin")
+    target, _, _ = cat.install_catalog_entry(entry, force=False)
+    entry.repo = "https://github.com/example/demo"
+    entry.sha = world["sha2"]
+    monkeypatch.setattr(cat, "get_live_catalog_entry", lambda name: entry)
+    before = pc._read_install_metadata()
+    sidecar = cat.catalog_install_record(target)
+    (target / "user.txt").write_text("keep")
+    attempts = []
+
+    def timeout(*args):
+        attempts.append("git")
+        raise pc.PluginOperationError("timeout", failure_class="clone_failed") from sp.TimeoutExpired("git", 300)
+
+    def snapshot(staged, repo, sha, subdir):
+        attempts.append("archive")
+        staged.mkdir()
+        (staged / "plugin.yaml").write_text("name: cat-plugin\nversion: 2.0.0\ndescription: d\nprovides_tools: [new_tool]\n")
+        shutil.copyfile(world["repo"] / "__init__.py", staged / "__init__.py")
+        return sha
+
+    monkeypatch.setattr(pc, "_clone_plugin_repo", timeout)
+    monkeypatch.setattr(transport, "_archive", snapshot)
+    with pytest.raises(cat.RepinConsentRequired):
+        cat.repin_catalog_plugin(target, sidecar)
+    assert _head(target) == world["sha1"]
+    assert pc._read_install_metadata() == before
+    assert attempts == ["git", "archive"]
+    cat.repin_catalog_plugin(target, sidecar, consent_cb=lambda delta: True)
+    assert attempts == ["git", "archive"] * 2
+    assert (target / "user.txt").read_text() == "keep"
+    assert not (target / ".git").exists()
+    assert cat.catalog_install_record(target)["sha"] == world["sha2"]
+    assert not cat.repin_catalog_plugin(target, cat.catalog_install_record(target)).changed
+
+
 def test_catalog_repin_does_not_start_git_auto_maintenance(world, tmp_path, monkeypatch):
     entry = pc_cat.get_live_catalog_entry("cat-plugin")
     assert entry is not None

@@ -267,6 +267,11 @@ class SessionStats(Result):
     plan_gauge: PlanGauge | None = None
     # ``agent/prompt_cache_clock.py::prompt_cache_warm_until``: epoch seconds; absent = unknown.
     prompt_cache_warm_until: float | None = None
+    # Session wall-clock and transcript size, from the stored row (`gateway/session_usage.py::stats`):
+    # the live agent counters carry neither, so a viewer's `/usage` can be about the session and not
+    # about the process serving it.
+    session_started_at: float | None = None
+    message_count: int | None = None
 
 
 canonical_method("session.stats", params=SessionStatsParams, result=SessionStats,

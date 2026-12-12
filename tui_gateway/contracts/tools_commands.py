@@ -337,19 +337,153 @@ method("slash.exec", params=SlashExecParams, result=SlashExecResult,
 # ── insights.get / config.show ────────────────────────────────────────────────────────────────
 
 
+class InsightsOverview(_Open):
+    """``agent/insights.py::InsightsEngine._compute_overview``. Every key defaults: the report is
+    owned by that module, and a key it stops emitting must degrade one row, never the whole verb."""
+
+    total_sessions: int = 0
+    total_messages: int = 0
+    total_tool_calls: int = 0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+    total_cache_read_tokens: int = 0
+    total_cache_write_tokens: int = 0
+    total_tokens: int = 0
+    estimated_cost: float = 0.0
+    actual_cost: float = 0.0
+    total_hours: float = 0.0
+    avg_session_duration: float = 0.0
+    avg_messages_per_session: float = 0.0
+    avg_tokens_per_session: float = 0.0
+    user_messages: int = 0
+    assistant_messages: int = 0
+    tool_messages: int = 0
+    date_range_start: float | None = None
+    date_range_end: float | None = None
+    models_with_pricing: list[str] = Field(default_factory=list)
+    models_without_pricing: list[str] = Field(default_factory=list)
+    unknown_cost_sessions: int = 0
+    included_cost_sessions: int = 0
+
+
+class InsightsModelRow(_Open):
+    model: str = "unknown"
+    sessions: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    reasoning_tokens: int = 0
+    total_tokens: int = 0
+    api_calls: int = 0
+    tool_calls: int = 0
+    cost: float = 0.0
+    actual_cost: float = 0.0
+    cost_status: str = "unknown"
+    has_pricing: bool = False
+
+
+class InsightsPlatformRow(_Open):
+    platform: str = "unknown"
+    sessions: int = 0
+    messages: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_tokens: int = 0
+    cache_write_tokens: int = 0
+    total_tokens: int = 0
+    tool_calls: int = 0
+
+
+class InsightsToolRow(_Open):
+    tool: str = ""
+    count: int = 0
+    percentage: float = 0.0
+
+
+class InsightsSkillRow(_Open):
+    skill: str = ""
+    view_count: int = 0
+    manage_count: int = 0
+    total_count: int = 0
+    percentage: float = 0.0
+    last_used_at: float | None = None
+
+
+class InsightsSkillSummary(_Open):
+    total_skill_loads: int = 0
+    total_skill_edits: int = 0
+    total_skill_actions: int = 0
+    distinct_skills_used: int = 0
+
+
+class InsightsSkills(_Open):
+    summary: InsightsSkillSummary = Field(default_factory=InsightsSkillSummary)
+    top_skills: list[InsightsSkillRow] = Field(default_factory=list)
+
+
+class InsightsDayRow(_Open):
+    day: str = ""
+    count: int = 0
+
+
+class InsightsHourRow(_Open):
+    hour: int = 0
+    count: int = 0
+
+
+class InsightsActivity(_Open):
+    by_day: list[InsightsDayRow] = Field(default_factory=list)
+    by_hour: list[InsightsHourRow] = Field(default_factory=list)
+    busiest_day: InsightsDayRow | None = None
+    busiest_hour: InsightsHourRow | None = None
+    active_days: int = 0
+    max_streak: int = 0
+
+
+class InsightsTopSession(_Open):
+    label: str = ""
+    session_id: str = ""
+    value: str = ""
+    date: str = ""
+
+
+class InsightsReport(_Open):
+    """The engine's ``generate()`` dict. Its empty branch ships ``overview: {}`` / ``activity: {}``,
+    which the strict gate has no keys to validate, so the handler normalises that branch to
+    ``empty: true`` with the scalars."""
+
+    days: int = 30
+    source_filter: str | None = None
+    empty: bool = False
+    generated_at: float | None = None
+    overview: InsightsOverview | None = None
+    models: list[InsightsModelRow] = Field(default_factory=list)
+    platforms: list[InsightsPlatformRow] = Field(default_factory=list)
+    tools: list[InsightsToolRow] = Field(default_factory=list)
+    skills: InsightsSkills | None = None
+    activity: InsightsActivity | None = None
+    top_sessions: list[InsightsTopSession] = Field(default_factory=list)
+
+
 class InsightsGetParams(Params):
     days: int | None = None
     profile: str | None = None
+    source: str | None = None
 
 
 class InsightsGetResult(Result):
     days: int
     sessions: int
     messages: int
+    report: InsightsReport | None = None
 
 
 method("insights.get", params=InsightsGetParams, result=InsightsGetResult,
-       doc="Session/message counts over the last ``days`` for the (optionally scoped) profile store.")
+       doc="Session/message counts over the last ``days`` days for the (optionally scoped) profile "
+           "store, plus ``report``: the full ``agent/insights.py`` report (overview, cost buckets, "
+           "model/platform/tool/skill breakdowns, activity patterns, notable sessions) that main's "
+           "``/insights`` prints.")
 
 
 class ConfigShowParams(Params):

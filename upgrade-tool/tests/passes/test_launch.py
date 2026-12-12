@@ -6,11 +6,13 @@ import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
+from datetime import UTC, datetime
 from stat import S_IMODE
 
 import pytest
 
 from hermes_upgrade.engine.home import View, discover, readonly_views
+from hermes_upgrade.lib.writers import POSIX
 from hermes_upgrade.passes.launch import (
     LaunchFacts,
     gateway_launch_home,
@@ -18,6 +20,7 @@ from hermes_upgrade.passes.launch import (
     scheduler_launch_home,
     scheduler_start_established,
 )
+from hermes_upgrade.passes.machine import Machine
 
 TARGETS = ['0.20.1', '0.22.1', '1.0.2']
 ROUTING = 'CREATE TABLE gateway_routing (scope TEXT, session_key TEXT, entry_json TEXT, updated_at REAL);'
@@ -119,13 +122,18 @@ def test_mirror_bom_cutover(tmp_path, check, target, expected):
 def test_state_bom_cutover(tmp_path, check, target, expected):
     _sql(tmp_path, OBLIGATIONS)
     _status(tmp_path, {'desired_state': 'stopped'}, bom=True)
-    _expect_gateway(check, target, expected, None)
+
+    def call(homes):
+        assert gateway_start_established(homes[0], target, homes=homes, facts=S6) is expected
+        assert gateway_launch_home(homes[0], target, homes=homes, facts=S6) is None
+
+    check(call)
 
 
 @pytest.mark.parametrize('target', TARGETS)
 @pytest.mark.parametrize(('status', 'ledger', 'expected'), [
     (b'{"desired_state":"running"}', False, None),
-    (b'{"desired_state":"stopped","gateway_state":"running"}', True, False),
+    (b'{"desired_state":"stopped","gateway_state":"running"}', True, None),
     (b'{"gateway_state":"stopped"}', True, True),
     (b'{', True, None), (b'[]', True, None),
 ])
@@ -179,6 +187,23 @@ def test_allowlist_retires_at_0213(tmp_path, check, target):
     _expect_gateway(check, target, False if admitted else None, 0 if admitted else None)
 
 
+@pytest.mark.parametrize(('target', 'uses_allowlist'), [
+    ('0.20.1', True), ('0.21.2', True), ('0.21.3', False),
+])
+@pytest.mark.parametrize(('name', 'value', 'included'), [
+    ('worker', 'worker', False), ('worker', '{}', False), ('worker', 'null', True),
+    ('worker', '[9, " WORKER ", "a/b"]', True), ('cron', '[cron]', False),
+])
+def test_early_allowlist_coerces_outer_value_and_validates_names(
+    tmp_path, check, target, uses_allowlist, name, value, included,
+):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path / 'profiles' / name, 'SOUL.md', b'identity')
+    _file(tmp_path, 'config.yaml', f'multiplex_profiles: true\nmultiplex_profile_allowlist: {value}'.encode())
+    served = not uses_allowlist or included
+    _expect_gateway(check, target, False if served else None, 0 if served else None)
+
+
 @pytest.mark.parametrize('target', ['0.21.5', '0.22.1', '1.0.2'])
 @pytest.mark.parametrize('standalone', [False, True])
 def test_parked_or_standalone_profile_is_not_served_by_root(tmp_path, check, target, standalone):
@@ -228,6 +253,30 @@ def test_named_supervised_standalone_needs_eligible_slot_and_surface(tmp_path, c
     check(call)
 
 
+@pytest.mark.parametrize('target', [
+    '0.20.1', '0.21.0', '0.21.1', '0.21.2', '0.21.3', '0.21.4', '0.21.6', '1.0.2',
+])
+@pytest.mark.parametrize('parent_mux', [True, False, None])
+def test_early_s6_parent_override_wins_over_stored_mux(tmp_path, check, target, parent_mux):
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: false')
+    named = tmp_path / 'profiles/worker'
+    _file(named, 'SOUL.md', b'identity')
+    _file(named, 'config.yaml', b'gateway: {standalone: true}')
+    _status(named, {'desired_state': 'running'})
+    _sql(named, OBLIGATIONS)
+    facts = replace(S6, supervisor_multiplex=parent_mux)
+
+    def call(homes):
+        expected = not parent_mux if parent_mux is not None else None
+        if target == '0.21.4':
+            expected = False
+        elif target in ('0.21.6', '1.0.2'):
+            expected = True
+        assert gateway_start_established(homes[-1], target, homes=homes, facts=facts) is expected
+
+    check(call)
+
+
 @pytest.mark.parametrize('target', ['0.22.1', '0.23.4', '1.0.2'])
 @pytest.mark.parametrize('explicit', [False, True])
 def test_named_guard_distinguishes_raw_explicit_flag_from_legacy(tmp_path, check, target, explicit):
@@ -255,30 +304,64 @@ def test_run_elsewhere_marker_vetoes_gateway_at_0234(tmp_path, check, target, ex
 
 
 @pytest.mark.parametrize('target', TARGETS)
-@pytest.mark.parametrize(('sql', 'expected'), [
-    (EXECUTIONS, True), ('CREATE TABLE unrelated (id TEXT)', None),
+@pytest.mark.parametrize(('sql', 'marker', 'expected'), [
+    (EXECUTIONS, None, None),
+    (EXECUTIONS, ('ticker_heartbeat', b'1700000000.25'), True),
+    (EXECUTIONS, ('ticker_last_success', b'1700000000.25'), True),
+    (EXECUTIONS, ('ticker_last_error', b'1700000000.25\nOSError: failed\n'), True),
+    (EXECUTIONS, ('ticker_heartbeat', b'nan'), None),
+    (EXECUTIONS + "; INSERT INTO executions VALUES ('builtin')", None, None),
+    ('CREATE TABLE unrelated (id TEXT)', ('ticker_heartbeat', b'1700000000.25'), None),
 ])
-def test_scheduler_needs_execution_ledger(tmp_path, check, target, sql, expected):
+def test_scheduler_needs_execution_ledger(tmp_path, check, target, sql, marker, expected):
     _sql(tmp_path, sql, 'cron/executions.db')
+    _file(tmp_path, 'cron/jobs.json', b'{"jobs":[]}')
+    if marker:
+        _file(tmp_path, f'cron/{marker[0]}', marker[1])
 
     def call(homes):
         home = homes[0]
-        assert scheduler_start_established(home, target) is expected
-        assert scheduler_launch_home(home, target) is None  # ledger cannot identify the process
+        assert scheduler_start_established(home, target, homes=homes) is expected
+        assert scheduler_launch_home(home, target, homes=homes) is None  # ledger cannot identify the process
         off = LaunchFacts(gateway_ticker=False, desktop_home=False)
-        assert scheduler_start_established(home, target, facts=off) is (None if expected is None else False)
+        assert scheduler_start_established(home, target, homes=homes, facts=off) is (
+            None if expected is None else False
+        )
 
     check(call)
 
 
-@pytest.mark.parametrize(('target', 'expected'), [
-    ('0.20.5', None), ('0.20.6', True), ('0.22.1', True), ('1.0.2', True),
-])
-def test_incident_only_ledger_has_release_boundary(tmp_path, check, target, expected):
+@pytest.mark.parametrize('target', ['0.20.5', '0.20.6', '0.22.1', '1.0.2'])
+@pytest.mark.parametrize('ticker', [False, True])
+def test_incident_only_ledger_has_release_boundary(tmp_path, check, target, ticker):
     _sql(tmp_path, 'CREATE TABLE cron_incidents (id TEXT PRIMARY KEY)', 'cron/executions.db')
+    if ticker:
+        _file(tmp_path, 'cron/ticker_heartbeat', b'1700000000')
+    expected = True if ticker and target != '0.20.5' else None
 
     def call(homes):
-        assert scheduler_start_established(homes[0], target) is expected
+        assert scheduler_start_established(homes[0], target, homes=homes) is expected
+
+    check(call)
+
+
+@pytest.mark.parametrize(('marker', 'before', 'after'), [
+    ('tombstone', '0.20.6', '0.21.0'), ('ghost', '0.21.3', '0.21.4'),
+])
+def test_scheduler_excludes_non_live_named_home(tmp_path, check, marker, before, after):
+    named = tmp_path / 'profiles/worker'
+    _sql(named, EXECUTIONS, 'cron/executions.db')
+    _file(named, 'cron/ticker_heartbeat', b'1700000000')
+    if marker == 'tombstone':
+        _file(named, 'SOUL.md', b'identity')
+        _file(tmp_path, 'profiles/.deleted/worker', b'')
+
+    def call(homes):
+        home = homes[-1]
+        assert scheduler_start_established(home, before, homes=homes) is True
+        for target in (after, '1.0.2'):
+            assert scheduler_start_established(home, target, homes=homes) is False
+            assert scheduler_launch_home(home, target, homes=homes) is None
 
     check(call)
 
@@ -293,9 +376,9 @@ def test_jobs_and_gateway_are_not_scheduler_proof(tmp_path, check, target, file)
 
     def call(homes):
         home = homes[0]
-        assert gateway_start_established(home, target) is True
-        assert scheduler_start_established(home, target) is None
-        assert scheduler_launch_home(home, target) is None
+        assert gateway_start_established(home, target, homes=homes) is True
+        assert scheduler_start_established(home, target, homes=homes) is None
+        assert scheduler_launch_home(home, target, homes=homes) is None
 
     check(call)
 
@@ -306,6 +389,7 @@ def test_scheduler_process_home_is_not_the_profile_data_home(tmp_path, check, ta
     named = tmp_path / 'profiles/worker'
     _file(named, 'SOUL.md', b'identity')
     _sql(named, EXECUTIONS, 'cron/executions.db')
+    _file(named, 'cron/ticker_heartbeat', b'1700000000')
     facts = LaunchFacts(gateway_ticker=embedded, desktop_home=False if embedded else 'root')
     if embedded:
         _sql(tmp_path, OBLIGATIONS)
@@ -368,6 +452,15 @@ def test_retired_mux_false_needs_proved_clear_implicit_blockers(tmp_path, check,
     check(call)
 
 
+@pytest.mark.parametrize(('target', 'served'), [('0.20.6', True), ('0.21.0', False), ('1.0.2', False)])
+def test_gateway_roster_excludes_tombstone_at_0210(tmp_path, check, target, served):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'multiplex_profiles: true')
+    _file(tmp_path, 'profiles/worker/SOUL.md', b'identity')
+    _file(tmp_path, 'profiles/.deleted/worker', b'')
+    _expect_gateway(check, target, False if served else None, 0 if served else None)
+
+
 @pytest.mark.parametrize('target', TARGETS)
 def test_wal_probe_preserves_all_files_and_reads_committed_rows(tmp_path, check, target):
     with closing(sqlite3.connect(tmp_path / 'state.db', autocommit=True)) as db:
@@ -378,20 +471,96 @@ def test_wal_probe_preserves_all_files_and_reads_committed_rows(tmp_path, check,
 
 
 @pytest.mark.parametrize('target', TARGETS)
-def test_installation_input_access_denied_is_unknown_not_eio(tmp_path, target, monkeypatch):
+def test_installation_input_access_denied_is_unknown_not_eio(tmp_path, target):
     _sql(tmp_path, OBLIGATIONS)
     _status(tmp_path, {'desired_state': 'running'})
-    original = View.read_bytes
+    (tmp_path / 'gateway_state.json').chmod(0)
+    with readonly_views(discover(tmp_path)) as homes:
+        home = homes[0]
+        info = home.info('gateway_state.json')
+        assert info is not None
+        if info.mode is None:
+            pytest.skip('requires POSIX modes')
+        assert gateway_start_established(home, target, homes=homes) is None
+        assert gateway_launch_home(home, target, homes=homes) is None
+
+
+@pytest.mark.parametrize('target', TARGETS)
+@pytest.mark.parametrize('suffix', ['-wal', '-shm', '-journal'])
+def test_unreadable_sqlite_companion_is_unknown_before_probe(tmp_path, target, suffix):
+    _sql(tmp_path, OBLIGATIONS)
+    rel = 'state.db' + suffix
+    _file(tmp_path, rel, b'not readable')
+    (tmp_path / rel).chmod(0)
+    with readonly_views(discover(tmp_path)) as homes:
+        info = homes[0].info(rel)
+        assert info is not None
+        if info.mode is None:
+            pytest.skip('requires POSIX modes')
+        assert gateway_start_established(homes[0], target, homes=homes) is None
+        assert gateway_launch_home(homes[0], target, homes=homes) is None
+
+
+def test_view_permission_error_is_fatal_with_readable_input(tmp_path, monkeypatch):
+    _sql(tmp_path, OBLIGATIONS)
+    failure = PermissionError(errno.EACCES, 'probe directory denied')
 
     def denied(self, name):
-        if name == 'gateway_state.json':
-            raise PermissionError(errno.EACCES, 'stored datum unreadable')
-        return original(self, name)
+        raise failure
 
-    monkeypatch.setattr(View, 'read_bytes', denied)
-    with readonly_views(discover(tmp_path)) as (home,):
-        assert gateway_start_established(home, target) is None
-        assert gateway_launch_home(home, target) is None
+    monkeypatch.setattr(View, 'store_reader', denied)
+    with readonly_views(discover(tmp_path)) as homes, pytest.raises(PermissionError) as caught:
+        gateway_start_established(homes[0], '1.0.2', homes=homes)
+    assert caught.value is failure
+
+
+@pytest.mark.xfail(
+    strict=True, raises=RecursionError, reason='effective_config.build_environment walks cycles',
+)
+def test_recursive_config_shared_environment_reader(tmp_path, check):
+    _sql(tmp_path, OBLIGATIONS)
+    _file(tmp_path, 'config.yaml', b'a: &x [*x]')
+    machine = Machine('linux', POSIX, lambda: datetime.now(UTC), UTC, lambda: '0' * 32,
+                      1000, 'test', lambda _: 'ext4', (3, 53), True, True)
+
+    def call(homes):
+        assert gateway_start_established(homes[0], '1.0.2', homes=homes, machine=machine) is None
+
+    check(call)
+
+
+@pytest.mark.parametrize('target', ['0.21.4', '1.0.2'])
+def test_resolver_rejects_missing_installation_members(tmp_path, check, target):
+    _sql(tmp_path, OBLIGATIONS)
+    _status(tmp_path, {'desired_state': 'stopped'})
+    _file(tmp_path, 'profiles/worker/SOUL.md', b'identity')
+    _status(tmp_path / 'profiles/worker', {'desired_state': 'running'})
+
+    def call(homes):
+        root, named = homes
+        questions = (
+            gateway_start_established, gateway_launch_home,
+            scheduler_start_established, scheduler_launch_home,
+        )
+        for fn in questions:
+            for home, subset in ((root, ()), (root, (root,)), (named, (root,)), (named, (named,))):
+                with pytest.raises(ValueError, match='complete installation'):
+                    fn(home, target, homes=subset, facts=S6)
+        assert gateway_start_established(root, target, homes=homes, facts=S6) is True
+
+    check(call)
+
+
+@pytest.mark.parametrize('target', TARGETS)
+def test_only_s6_selector_can_veto_from_desired_stop(tmp_path, check, target):
+    _sql(tmp_path, OBLIGATIONS)
+    _status(tmp_path, {'desired_state': 'stopped'})
+
+    def call(homes):
+        for facts, expected in ((LaunchFacts(), None), (LaunchFacts(supervised=False), None), (S6, False)):
+            assert gateway_start_established(homes[0], target, homes=homes, facts=facts) is expected
+
+    check(call)
 
 
 @pytest.mark.parametrize('target', TARGETS)
@@ -405,9 +574,10 @@ def test_view_io_failure_propagates(tmp_path, target, method, monkeypatch):
         raise OSError(errno.EIO, 'injected engine I/O failure')
 
     monkeypatch.setattr(View, method, broken)
-    with readonly_views(discover(tmp_path)) as (home,):
+    with readonly_views(discover(tmp_path)) as homes:
+        home = homes[0]
         with pytest.raises(OSError, match='injected engine I/O failure'):
-            gateway_start_established(home, target)
+            gateway_start_established(home, target, homes=homes)
         if method != 'read_bytes':
             with pytest.raises(OSError, match='injected engine I/O failure'):
-                scheduler_start_established(home, target)
+                scheduler_start_established(home, target, homes=homes)

@@ -32,11 +32,11 @@ UTF-8 BOM permitted from 0.21.6 |
          : hermes_cli/container_boot.py:247
     Final: v1.0.2:gateway/session_persistence.py:827-833
          : hermes_cli/container_boot.py:305-321
-Only explicit desired stop vetoes ordinary represented launch; running is not evidence |
+Only the supervised reconciler reads desired stop for selection; running is not evidence |
     First: v2026.8.13:hermes_cli/container_boot.py:157-165,394-410
     Middle: v0.22.1:hermes_cli/container_boot.py:120-144,243-254
-    Final: v1.0.2:gateway/status.py:384-402
-         : hermes_cli/container_boot.py:305-321
+    Final: v1.0.2:hermes_cli/container_boot.py:113-158,305-321
+         : hermes_cli/gateway_multiplex_s6.py:34-45
 Supervised early named gate |
     First: v2026.8.13:hermes_cli/container_boot.py:139-161,169-206
     Middle: v2026.9.7:hermes_cli/container_boot.py:80-118 (typed reader from 0.21.1)
@@ -59,8 +59,8 @@ Mux config bridge / roster |
     Final: v1.0.2:gateway/config.py:864-873,901
          : gateway/config_loader.py:44-52,101,509-542,614-621
          : hermes_cli/profiles.py:1099-1125
-Roster: tombstones from 0.21.1; identity from 0.21.4; parked/standalone from 0.21.5 |
-    First: v2026.9.7:hermes_cli/profiles.py:262-273
+Roster: tombstones from 0.21.0; identity from 0.21.4; parked/standalone from 0.21.5 |
+    First: v2026.8.31:hermes_cli/profiles.py:1150-1163
          : v2026.9.21:hermes_cli/profiles.py:333-350
          : v2026.9.24:hermes_cli/profiles.py:979-1080
     Middle: v0.22.1:hermes_cli/profiles.py:476-493,1065-1162
@@ -91,12 +91,17 @@ Delivery path local to process from 0.21.5; private earlier scoped request is no
          : v2026.9.24:same:171-185
     Middle: v0.22.1:gateway/delivery_ledger.py:171-185
     Final: v1.0.2:gateway/delivery_ledger.py:168-180
-Execution ledger, even empty executions table |
-    First: v2026.8.13:cron/executions.py:20-62,199-208
-    Middle: v0.22.1:cron/executions.py:51-64,426
-         : cron/scheduler_provider.py:471,576
-    Final: v1.0.2:cron/executions.py:63-112,503
-         : cron/scheduler_provider.py:578,696-703
+Execution ledger necessary, never sufficient (listing and one-shot run also write) |
+    First: v2026.8.13:cron/executions.py:27-83,265-271; hermes_cli/cron.py:103,206,209-213
+    Middle: v0.22.1:cron/scheduler.py:2822,3291,4298; hermes_cli/cron.py:180,323,340
+    Final: v1.0.2:cron/executions.py:56-66,144-148,728-760; hermes_cli/cron.py:190,325-335,370
+Ticker-exclusive markers: heartbeat, last success, last error |
+    First: v2026.8.13:cron/jobs.py:886-944,990-1047; cron/scheduler_provider.py:234,264,268,321,357,364
+    Middle: v0.22.1:cron/jobs.py:1238-1264,1314-1329; cron/scheduler_provider.py:478-521,582-663
+    Final: v1.0.2:cron/jobs.py:1272-1298,1348-1363; cron/scheduler_provider.py:578-630,709-785
+Heartbeat gains PID at 0.21.6 (older epoch-only remains historical evidence) |
+    Before: v2026.9.24:cron/jobs.py:1248; at: v0.21.6:cron/jobs.py:1266-1268
+    Middle: v0.22.1:cron/jobs.py:1262-1264; final: v1.0.2:cron/jobs.py:1296-1298
 Incident-only ledger shares file from 0.20.6 |
     First: v2026.8.27:cron/incidents.py:70-111
     Middle: v0.22.1:cron/incidents.py:60-100
@@ -120,6 +125,50 @@ Desktop scheduler independent of gateway, fleet from 0.20.6 |
     Final: v1.0.2:hermes_cli/web_server_app.py:108-137
          : hermes_cli/web_server.py:100-162
          : hermes_cli/process_identity.py:388-404
+
+Cutover in data order | Before | At
+--- | --- | ---
+0.20.2: scoped executions path |
+    Before: v2026.8.13:cron/executions.py:20-29; at: v2026.8.16:cron/executions.py:23-33
+0.20.6: incident ledger and early Desktop fleet |
+    Before: v2026.8.19:no cron/incidents.py; hermes_cli/web_server.py:265-286
+    At: v2026.8.27:cron/incidents.py:70-111; hermes_cli/web_server.py:290-313
+0.21.0: tombstones |
+    Before: v2026.8.27:hermes_cli/profiles.py:1056-1120
+    At: v2026.8.31:hermes_cli/profiles.py:1150-1163; hermes_constants.py:146-169
+0.21.1: supervisor typed mux reader |
+    Before: v2026.8.31:hermes_cli/container_boot.py:139-146
+    At: v2026.9.7:hermes_cli/container_boot.py:80-89; gateway/config.py:76-92,711
+0.21.3: allowlist gone and single-home Desktop fleet threshold |
+    Before: v2026.9.11:gateway/run.py:1645; hermes_cli/web_server.py:102-108
+    At: v2026.9.14:hermes_cli/profiles.py:722; hermes_cli/web_server.py:104-112
+0.21.4: default mux guard / string fallback; s6 fold and profile identity |
+    Before: v2026.9.14:gateway/config.py:715; hermes_cli/profiles.py:275-286
+          : hermes_cli/container_boot.py:80-120 (named slot, no fold)
+    At: v2026.9.21:gateway/config.py:781; hermes_cli/profiles.py:333-350
+      : hermes_cli/container_boot.py:111-139; hermes_cli/gateway_multiplex_mode.py:111-157
+0.21.5: parked/standalone roster, gateway YAML expansion and process delivery home |
+    Before: v2026.9.21:hermes_cli/profiles.py:935; gateway/config_loader.py:379-399
+          : gateway/delivery_ledger.py:171-172
+    At: v2026.9.24:hermes_cli/profiles.py:1072-1074; gateway/config_loader.py:398-409
+      : gateway/delivery_ledger.py:171-176
+0.21.6: BOM, heartbeat PID and s6 standalone slot |
+    Before: v2026.9.24:gateway/session_persistence.py:293; hermes_cli/container_boot.py:111-139,241
+          : cron/jobs.py:1248
+    At: v0.21.6:gateway/session_persistence.py:293; hermes_cli/container_boot.py:111-144,247
+      : cron/jobs.py:1266-1268
+0.22.1: named mux guard |
+    Before: v0.22.2:no gateway/run_bootstrap.py and no guard in gateway/run.py
+    At: v0.22.1:gateway/run_bootstrap.py:471-504,672-677
+0.23.2: foreground s6 slot owner |
+    Before: v0.23.1:hermes_cli/container_boot.py:111-151 (no foreground)
+    At: v0.23.2:hermes_cli/container_boot.py:127-148,267
+0.23.4: run elsewhere veto |
+    Before: v0.23.3:no hermes_cli/profiles_run_elsewhere.py or check in gateway/run_bootstrap.py
+    At: v0.23.4:gateway/run_bootstrap.py:606-618,798; hermes_cli/profiles_run_elsewhere.py:176-205
+1.0.1: private API listener port startup veto |
+    Before: v1.0.0:no exit_on_invalid_api_port in gateway/run_bootstrap.py
+    At: v1.0.1:gateway/run_bootstrap.py:975; gateway/run_runtime_listener.py:52-88
 """
 
 import json
@@ -129,10 +178,11 @@ from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime
 from enum import Enum, auto
+from math import isfinite
 from typing import Literal
 
 from hermes_upgrade import RELEASES
-from hermes_upgrade.engine.api import HomeView
+from hermes_upgrade.engine.api import EntryInfo, HomeView
 from hermes_upgrade.lib import effective_config, envfile
 from hermes_upgrade.lib.writers import config as yaml_config
 from hermes_upgrade.passes.machine import Machine
@@ -153,6 +203,12 @@ _PROFILE = re.compile(r'[a-z0-9][a-z0-9_-]{0,63}')
 _IDENTITY = ('config.yaml', '.env', 'SOUL.md', 'profile.yaml', 'auth.json', 'state.db')
 _MUX = 'multiplex_profiles'
 _ALLOW = 'multiplex_profile_allowlist'
+# v2026.8.13 through v2026.9.11: hermes_cli/profiles.py, validate_profile_name.
+_ALLOW_RESERVED = frozenset({
+    'hermes', 'default', 'test', 'tmp', 'root', 'sudo', 'chat', 'model', 'gateway', 'setup', 'whatsapp',
+    'login', 'logout', 'status', 'cron', 'doctor', 'dump', 'config', 'pairing', 'skills', 'tools', 'mcp',
+    'sessions', 'insights', 'version', 'update', 'uninstall', 'profile', 'plugins', 'honcho', 'acp',
+})
 _ENV = 'GATEWAY_MULTIPLEX_PROFILES'
 
 
@@ -185,17 +241,34 @@ def _since(target: str, first: str) -> bool:
     return RELEASES.index(target) >= RELEASES.index(first)
 
 
-def _bytes(home: HomeView, rel: str, *, prefix: int | None = None):
-    try:
-        info = home.info(rel)
-        if info is None:
-            return _ABSENT
-        if info.kind != 'file':
-            return _UNKNOWN
-        return home.read_bytes(rel) if prefix is None else home.read_prefix(rel, prefix)
-    except (PermissionError, IsADirectoryError, NotADirectoryError, FileNotFoundError):
-        # Only the direct input read has this catch; never catch a view's scratch/probe failure.
+def _forbidden(info: EntryInfo, owner_bit: int, any_bit: int) -> bool:
+    if info.mode is None:
+        return False
+    return not info.mode & (owner_bit if info.owned_by_effective_user else any_bit)
+
+
+def _entry(home: HomeView, rel: str):
+    # Only a stored denial becomes unknown; failure to inspect accessible input propagates.
+    root = home.info()
+    if root is not None and _forbidden(root, 0o100, 0o111):
         return _UNKNOWN
+    parts = rel.split('/')
+    for i in range(1, len(parts)):
+        parent = home.info('/'.join(parts[:i]))
+        if parent is None:
+            return None
+        if parent.kind != 'dir' or _forbidden(parent, 0o100, 0o111):
+            return _UNKNOWN
+    return home.info(rel)
+
+
+def _bytes(home: HomeView, rel: str, *, prefix: int | None = None):
+    info = _entry(home, rel)
+    if info is None:
+        return _ABSENT
+    if info is _UNKNOWN or info.kind != 'file' or _forbidden(info, 0o400, 0o444):
+        return _UNKNOWN
+    return home.read_bytes(rel) if prefix is None else home.read_prefix(rel, prefix)
 
 
 def _json(home: HomeView, rel: str, target: str):
@@ -217,6 +290,12 @@ def _tables(home: HomeView, rel: str, *, routing: bool = False):
         return frozenset(), False
     if header != b'SQLite format 3\0':
         return _UNKNOWN
+    for suffix in ('-wal', '-shm', '-journal'):
+        sidecar = _entry(home, rel + suffix)
+        if sidecar is _UNKNOWN or (
+            sidecar is not None and (sidecar.kind != 'file' or _forbidden(sidecar, 0o400, 0o444))
+        ):
+            return _UNKNOWN
     try:
         db = home.store_reader(rel)
         tables = frozenset(r[1] for r in db.execute('PRAGMA main.table_list') if r[2] == 'table')
@@ -396,22 +475,25 @@ def _named_eligible(home: HomeView, root: HomeView, target: str) -> bool | None:
     name = home.profile
     if not name or name == 'default' or not _PROFILE.fullmatch(name):
         return False
-    try:
-        if _since(target, '0.21.1') and root.info(f'profiles/.deleted/{name}') is not None:
-            return False
-        return not _since(target, '0.21.4') or any(
-            (info := home.info(rel, follow_symlinks=False)) is not None and info.kind in ('file', 'symlink')
-            for rel in _IDENTITY
-        )
-    except PermissionError:
+    marker = _entry(root, f'profiles/.deleted/{name}') if _since(target, '0.21.0') else None
+    if marker is _UNKNOWN:
         return None
+    if marker is not None:
+        return False
+    if not _since(target, '0.21.4'):
+        return True
+    directory = home.info()
+    if directory is not None and _forbidden(directory, 0o100, 0o111):
+        return None
+    return any(
+        (info := home.info(rel, follow_symlinks=False)) is not None and info.kind in ('file', 'symlink')
+        for rel in _IDENTITY
+    )
 
 
 def _profile_flag(home: HomeView, rel: str) -> bool | None:
-    try:
-        return home.info(rel) is not None
-    except PermissionError:
-        return None
+    info = _entry(home, rel)
+    return None if info is _UNKNOWN else info is not None
 
 
 def _elsewhere(home: HomeView, root: HomeView | None, target: str) -> bool | None:
@@ -420,24 +502,21 @@ def _elsewhere(home: HomeView, root: HomeView | None, target: str) -> bool | Non
     root = home if home.is_root else root
     if root is None:
         return None
-    try:
-        folder = root.info('profiles_run_elsewhere')
-        if folder is None:
-            return False
-        if folder.kind != 'dir':
-            return None
-        name = home.profile or 'default'
-        for item in root.iterdir('profiles_run_elsewhere'):
-            marker = item.removeprefix('profiles_run_elsewhere/').removesuffix('.json')
-            if not item.endswith('.json') or not _PROFILE.fullmatch(marker):
-                continue
-            if marker == name:
-                return True
-            if marker != 'default' and root.location(f'profiles/{marker}') == home.location():
-                return True
+    folder = _entry(root, 'profiles_run_elsewhere')
+    if folder is None:
         return False
-    except PermissionError:
+    if folder is _UNKNOWN or folder.kind != 'dir' or _forbidden(folder, 0o500, 0o555):
         return None
+    name = home.profile or 'default'
+    for item in root.iterdir('profiles_run_elsewhere'):
+        marker = item.removeprefix('profiles_run_elsewhere/').removesuffix('.json')
+        if not item.endswith('.json') or not _PROFILE.fullmatch(marker):
+            continue
+        if marker == name:
+            return True
+        if marker != 'default' and root.location(f'profiles/{marker}') == home.location():
+            return True
+    return False
 
 
 def _roster_member(home: HomeView, root: HomeView, target: str, *, count: bool = False) -> bool | None:
@@ -486,8 +565,10 @@ def _served_by_root(home, target, root, homes, machine, facts):
         _, allow = settings
         if isinstance(allow, envfile.EnvUnknown):
             return None
-        if isinstance(allow, list):
-            names = {s.strip().lower() for s in allow if isinstance(s, str)}
+        if allow is not None:
+            # Non-list values serve default only. Invalid or reserved entries are dropped.
+            entries = allow if isinstance(allow, list) else ()
+            names = {s.strip().lower() for s in entries if isinstance(s, str)} - _ALLOW_RESERVED
             if home.profile not in names:
                 return False
     return _mux_enabled(settings, target, root, homes, facts)
@@ -532,9 +613,10 @@ def _slot_selected(home, target, homes, machine, facts, intent):
     else:
         root = next((h for h in homes if h.is_root), None)
         parent_mux = facts.supervisor_multiplex
-        if _since(target, '0.21.1') and root is not None:
+        if parent_mux is None and _since(target, '0.21.1') and root is not None:
             settings = _mux_settings(root, target, machine)
-            parent_mux = None if settings is _UNKNOWN else settings[0] is True
+            if settings is not _UNKNOWN and settings[0] is True:
+                return False  # stored typed mux says the slot is down; do not infer a start from absence
         if parent_mux is not False:
             return _not(parent_mux)
     return None if intent is _UNKNOWN else intent == 'running'
@@ -613,8 +695,25 @@ def _listener_ok(home: HomeView, target: str, machine: Machine | None) -> bool |
     return isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 65535
 
 
+def _profile_roster_hidden(root: HomeView) -> bool:
+    info = _entry(root, 'profiles')
+    return info is _UNKNOWN or (info is not None and info.kind == 'dir' and _forbidden(info, 0o500, 0o555))
+
+
 def _installation(home: HomeView, homes: Sequence[HomeView]) -> tuple[HomeView, ...]:
-    return (home, *(h for h in homes if h.id != home.id))
+    views = tuple(homes)
+    roots = [h for h in views if h.is_root]
+    if len(roots) != 1 or not any(h is home for h in views) or len({h.id for h in views}) != len(views):
+        raise ValueError('launch scope requires the complete installation, including the requested view')
+    root = roots[0]
+    if _profile_roster_hidden(root):
+        return views  # not safe to compare a roster the stored mode forbids enumerating
+    expected = {p.removeprefix('profiles/') for p in root.iterdir('profiles') if root.is_dir(p)} if (
+        root.is_dir('profiles')
+    ) else set()
+    if expected != {h.profile for h in views if not h.is_root}:
+        raise ValueError('launch scope requires the complete installation profile roster')
+    return views
 
 
 def _gateway_local(home, target, homes, root, machine, facts):
@@ -627,14 +726,13 @@ def _gateway_local(home, target, homes, root, machine, facts):
     if intent is _UNKNOWN:
         return None
     if facts.supervised is True:
+        if home.is_root and _profile_roster_hidden(home):
+            return None
         selected = _slot_selected(home, target, homes, machine, facts, intent)
         if selected is not True:
             return selected
     elif desired == 'stopped' and facts.foreground_home != home.id:
-        if (facts.supervised is None and home.is_root and _since(target, '0.21.4')
-                and _root_slot(target, homes, intent) is not False):
-            return None  # a represented s6 fold could override this stop
-        return False
+        return None  # only container_boot reads desired state to select a launch
     elif not home.is_root and home.id not in facts.independent_homes and facts.foreground_home != home.id:
         return None
     if not home.is_root:
@@ -655,7 +753,11 @@ def _gateway_resolution(home, target, homes, machine, facts) -> tuple[bool | Non
     local = _gateway_local(home, target, homes, root, machine, facts)
     if home.is_root:
         return local, home if local is True else None
-    if root is None or _gateway_local(root, target, homes, root, machine, facts) is not True:
+    if root is None:
+        return local, home if local is True else None
+    if _profile_roster_hidden(root):
+        return (False if local is False else None), None
+    if _gateway_local(root, target, homes, root, machine, facts) is not True:
         return local, home if local is True else None
     served = _served_by_root(home, target, root, homes, machine, facts)
     if served is True:
@@ -667,7 +769,7 @@ def _gateway_resolution(home, target, homes, machine, facts) -> tuple[bool | Non
 
 
 def gateway_start_established(
-    home: HomeView, target: str, *, homes: Sequence[HomeView] = (), machine: Machine | None = None,
+    home: HomeView, target: str, *, homes: Sequence[HomeView], machine: Machine | None = None,
     facts: LaunchFacts = _DEFAULT,
 ) -> bool | None:
     """True for a represented gateway process over home; False for a proved veto or mux-only home.
@@ -679,7 +781,7 @@ def gateway_start_established(
 
 
 def gateway_launch_home(
-    home: HomeView, target: str, *, homes: Sequence[HomeView] = (), machine: Machine | None = None,
+    home: HomeView, target: str, *, homes: Sequence[HomeView], machine: Machine | None = None,
     facts: LaunchFacts = _DEFAULT,
 ) -> HomeView | None:
     """Return the selected process's view for home (possibly root), or None if none is proved."""
@@ -694,18 +796,58 @@ def _execution_ledger(home: HomeView, target: str) -> bool:
     return 'executions' in tables or (_since(target, '0.20.6') and 'cron_incidents' in tables)
 
 
+def _ticker_marker(home: HomeView, name: str, target: str) -> bool:
+    raw = _bytes(home, f'cron/{name}')
+    if not isinstance(raw, bytes):
+        return False
+    try:
+        text = raw.decode('utf-8').strip()
+        if name == 'ticker_last_error':
+            stamp, _, message = text.partition('\n')
+            if not message.strip():
+                return False
+        else:
+            fields = text.split()
+            if len(fields) == 2 and name == 'ticker_heartbeat' and _since(target, '0.21.6'):
+                if re.fullmatch(r'[1-9][0-9]*', fields[1]) is None:
+                    return False
+            elif len(fields) != 1:
+                return False
+            stamp = fields[0]
+        epoch = float(stamp)
+    except ValueError:
+        return False
+    return isfinite(epoch) and epoch > 0
+
+
+def _scheduler_proof(home: HomeView, target: str, homes: Sequence[HomeView]) -> bool | None:
+    if not home.is_root:
+        root = next((h for h in homes if h.is_root), None)
+        if root is None:
+            return None
+        live = _named_eligible(home, root, target)
+        if live is not True:
+            return live
+    if _execution_ledger(home, target) and any(
+        _ticker_marker(home, name, target)
+        for name in ('ticker_heartbeat', 'ticker_last_success', 'ticker_last_error')
+    ):
+        return True
+    return None
+
+
 def scheduler_start_established(
-    home: HomeView, target: str, *, homes: Sequence[HomeView] = (), machine: Machine | None = None,
+    home: HomeView, target: str, *, homes: Sequence[HomeView], machine: Machine | None = None,
     facts: LaunchFacts = _DEFAULT,
 ) -> bool | None:
-    """True for a represented scheduler-owning boot reaching this home, not just a job list.
+    """True for a represented scheduler-owning boot reaching this home's existing ledger.
 
-    Its execution ledger is necessary and can establish a represented recovery even when the
-    identity of its owning process is unavailable. It never authorizes a different home's ledger.
-    If callers know both provider paths, also apply their tagged home-selection gates.
+    Listing and manual runs can create a ledger; require a marker written by a ticker owner.
+    Even the marker does not identify the process home or prove a successful tick.
     """
-    if not _execution_ledger(home, target):
-        return None
+    proof = _scheduler_proof(home, target, _installation(home, homes))
+    if proof is not True:
+        return proof
     if facts.gateway_ticker is None or facts.desktop_home is None:
         return True
     candidates, uncertain = _scheduler_candidates(home, target, homes, machine, facts)
@@ -715,7 +857,7 @@ def scheduler_start_established(
 def _desktop_serves(home, desktop, root, target, homes):
     if not _since(target, '0.20.6'):
         return home.id == desktop.id
-    if root is None:
+    if root is None or _profile_roster_hidden(root):
         return None
     roster = [_roster_member(h, root, target) for h in homes]
     minimum = 1 if _since(target, '0.21.3') else 2
@@ -749,7 +891,7 @@ def _scheduler_candidates(home, target, homes, machine, facts) -> tuple[dict[str
 
 
 def scheduler_launch_home(
-    home: HomeView, target: str, *, homes: Sequence[HomeView] = (), machine: Machine | None = None,
+    home: HomeView, target: str, *, homes: Sequence[HomeView], machine: Machine | None = None,
     facts: LaunchFacts = _DEFAULT,
 ) -> HomeView | None:
     """Return the uniquely established scheduler process's launch view, not its ledger destination.
@@ -758,7 +900,7 @@ def scheduler_launch_home(
     tagged ticker selection facts when known; they are not implied by gateway startup or by jobs.
     If both processes live over the same physical home the placement, not the process, is settled.
     """
-    if not _execution_ledger(home, target):
+    if _scheduler_proof(home, target, _installation(home, homes)) is not True:
         return None
     candidates, uncertain = _scheduler_candidates(home, target, homes, machine, facts)
     return next(iter(candidates.values())) if not uncertain and len(candidates) == 1 else None

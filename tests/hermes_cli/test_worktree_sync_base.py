@@ -113,6 +113,21 @@ class TestResolveWorktreeBase:
         assert base_ref == "HEAD"
         assert "HEAD" in label
 
+    def test_unreachable_remote_without_origin_head_uses_cached_main(self, remote_and_clone, tmp_path):
+        """A repo pushed from `git init` never records origin/HEAD; offline, a new worktree must still
+        start from the cached origin/main, not from the unrelated branch the user has checked out."""
+        clone, _, stale_local_head = remote_and_clone
+        _run(["git", "remote", "set-head", "origin", "-d"], clone)
+        _run(["git", "checkout", "-q", "-b", "half-done"], clone)  # no upstream: step 1 has nothing
+        _commit(clone, "wip.txt", "WIP")
+        remote = Path(_run(["git", "remote", "get-url", "origin"], clone).stdout.strip())
+        remote.rename(tmp_path / "remote.offline")
+
+        base_ref, label = worktree_ops._resolve_worktree_base(str(clone))
+
+        assert (base_ref, label) == ("origin/main", "origin/main (cached — fetch failed)")
+        assert _run(["git", "rev-parse", base_ref], clone).stdout.strip() == stale_local_head
+
 
 class TestResolveWorktreeBaseStartupCost:
     """The fetch on the -w startup path must be cheap and stall-proof.

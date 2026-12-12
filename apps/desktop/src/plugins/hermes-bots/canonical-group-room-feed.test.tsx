@@ -498,6 +498,109 @@ it('takes the active-composer key when its transcript is clicked, so Escape stop
   }
 })
 
+// Escape beside a busy chat: the chat's real Escape-to-stop hook next to a running room.
+async function runningRoomBesideBusyChat() {
+  const { useComposerEscCancel } = await import('@/app/chat/composer/hooks/use-composer-esc-cancel')
+  const focus = await import('@/app/chat/composer/focus')
+  const { $floatingComposerOwner } = await import('@/app/chat/composer/floating-state')
+  serveRoom({ log: [message(1)], changeEvents: true })
+  const serve = request.getMockImplementation()!
+  const stops: unknown[] = []
+  request.mockImplementation(async (...args: Parameters<typeof serve>) => {
+    if (args[1] === 'groups.state') {
+      return { ...(await serve(...args)) as object, driver_status: { working: true, member_activity: [] } }
+    }
+
+    if (args[1] === 'groups.stop') {
+      stops.push(args[2])
+
+      return { cancelled: 1 }
+    }
+
+    return serve(...args)
+  })
+  const chatCancel = vi.fn()
+  const focusedTargets: string[] = []
+  const offFocus = focus.onComposerFocusRequest(detail => focusedTargets.push(detail.target))
+
+  function BusyChat() {
+    useComposerEscCancel({ awaitingInput: false, busy: true, onCancel: chatCancel, target: 'main' })
+
+    return null
+  }
+
+  function Split({ room = true, hidden = false }: { hidden?: boolean; room?: boolean }) {
+    return <><BusyChat />{room && <div data-pane-hidden={hidden ? '' : undefined}><CanonicalGroupWorkspace binding={binding} /></div>}</>
+  }
+
+  focus.markActiveComposer('main')
+  $floatingComposerOwner.set({ groupId: 'chat-group', id: 'chat-surface', target: 'main' })
+  const view = render(<Split />)
+  await screen.findByText('m1')
+  await screen.findByRole('button', { name: 'Stop the group' })
+
+  return {
+    Split,
+    chatCancel,
+    focus,
+    focusedTargets,
+    restore: () => {
+      offFocus()
+      $floatingComposerOwner.set(null)
+    },
+    stops,
+    view
+  }
+}
+
+it('keeps the active-composer key in the room while a dialog opens and closes over it', async () => {
+  const { chatCancel, restore, stops } = await runningRoomBesideBusyChat()
+
+  try {
+    fireEvent.pointerDown(screen.getByRole('log'))
+
+    // A portaled dialog (the palette, a menu, a confirm) opens over the room, takes focus, closes.
+    const dialog = window.document.createElement('div')
+    dialog.setAttribute('role', 'dialog')
+    const button = window.document.createElement('button')
+    dialog.append(button)
+    window.document.body.append(dialog)
+    fireEvent.pointerDown(button)
+    act(() => button.focus())
+    act(() => dialog.remove())
+
+    fireEvent.keyDown(window.document.body, { key: 'Escape' })
+    await waitFor(() => expect(stops).toHaveLength(1))
+    expect(chatCancel).not.toHaveBeenCalled()
+  } finally {
+    restore()
+  }
+})
+
+it('gives Escape and focus back to the chat once the room that claimed them is unmounted or hidden', async () => {
+  const { Split, chatCancel, focus, focusedTargets, restore, stops, view } = await runningRoomBesideBusyChat()
+
+  try {
+    for (const gone of [{ room: false }, { hidden: true }]) {
+      view.rerender(<Split />)
+      await screen.findByRole('log')
+      fireEvent.pointerDown(screen.getByRole('log'))
+      view.rerender(<Split {...gone} />)
+      focusedTargets.length = 0
+
+      fireEvent.keyDown(window.document.body, { key: 'Escape' })
+      act(() => focus.requestComposerFocus('active', { typeChar: 'x' }))
+
+      expect(focusedTargets).toEqual(['main'])
+    }
+
+    expect(chatCancel).toHaveBeenCalledTimes(2)
+    expect(stops).toHaveLength(0)
+  } finally {
+    restore()
+  }
+})
+
 // A running room beside a busy normal chat that holds the key and owns the floating composer.
 async function splitWithBusyChat() {
   const focus = await import('@/app/chat/composer/focus')

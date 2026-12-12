@@ -1457,6 +1457,8 @@ export {
 /** The main composer's surface pieces, so a plugin composer (Bot Mode rooms) reads as the
  *  same input: the ring, the fill layer behind the editor, and the ghost / primary icon buttons. */
 export { GHOST_ICON_BTN, PRIMARY_ICON_BTN } from '@/app/chat/composer/control-classes'
+/** The features a claim can cover, and how an insert places its text (`block`, `inline`, `prefix`). */
+export type { ComposerFeature, ComposerInsertMode } from '@/app/chat/composer/focus'
 /** The app's active-composer routing key, for a plugin surface that is not a
  *  chat but takes typing (a group room). `useActiveComposerClaim(ref, claim)`
  *  holds the key while the user clicks or focuses inside `ref`; requests aimed

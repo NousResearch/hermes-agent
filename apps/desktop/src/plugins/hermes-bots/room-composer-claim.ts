@@ -1,13 +1,11 @@
-import { type ActiveComposerClaim, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
+import { type ComposerFeature, type ComposerInsertMode, useActiveComposerClaim, useSurfaceDictation } from '@hermes/plugin-sdk'
 import { type Dispatch, type RefObject, type SetStateAction, useEffect, useRef } from 'react'
 
 import { focusComposerEnd } from './group-chat-parts'
 
-type InsertMode = Parameters<NonNullable<ActiveComposerClaim['insert']>>[1]
-
 /** Text into the room's plain-text draft the way the chat composer places it: a block on its
  *  own line, inline after a space, a prefix in front. */
-export function insertIntoRoomDraft(draft: string, text: string, mode: InsertMode): string {
+export function insertIntoRoomDraft(draft: string, text: string, mode: ComposerInsertMode): string {
   if (!draft) {
     return text
   }
@@ -38,7 +36,7 @@ interface RoomComposerClaim {
 }
 
 // While the composer is locked these go on to the chat beside the room instead of nowhere.
-const NEEDS_UNLOCKED = new Set(['attachImages', 'dictation', 'insert'])
+const NEEDS_UNLOCKED = new Set<ComposerFeature>(['attachImages', 'dictation', 'insert'])
 
 /**
  * The group room holds the app's active-composer key while the user works in it (a click or focus
@@ -62,7 +60,7 @@ export function useRoomComposerClaim(surface: RefObject<HTMLElement | null>, roo
     }
   }
 
-  const place = (text: string, mode: InsertMode) => {
+  const place = (text: string, mode: ComposerInsertMode) => {
     setDraft(value => insertIntoRoomDraft(value, text, mode))
     focusIfHeld()
   }

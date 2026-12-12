@@ -2077,7 +2077,7 @@ class TelegramAdapter(TelegramContactMixin, TelegramHeldInboundMixin, TelegramRe
                 if self._looks_like_auth_error(probe_err):
                     self._set_fatal_error(
                         "telegram_auth_error",
-                        f"Telegram rejected the bot token during the polling heartbeat ({probe_err}); "
+                        f"Telegram rejected the bot credentials during the polling heartbeat ({probe_err}); "
                         "rebuilding the adapter to re-read the credential",
                         retryable=True,
                     )

@@ -33,6 +33,7 @@ from tests.gateway.status_report.support import (
     stamped_url,
 )
 from tests.waiting import async_wait_until
+from tests.fixtures.child_env import hermes_child_env
 
 WATCHER = "status_report_watcher"
 
@@ -117,7 +118,7 @@ def test_a_gateway_started_for_a_named_profile_does_not_report(tmp_path, monkeyp
 def test_a_gateway_without_the_stamp_loads_no_status_report_code(tmp_path):
     """Off is off at import too: neither ``import gateway.run`` nor the watcher spawn loads any of
     the reporter when reports are off, and the report code never loads the dashboard's routers."""
-    env = {key: os.environ[key] for key in ("PATH", "SYSTEMROOT", "WINDIR") if key in os.environ}
+    env = hermes_child_env(("PATH", "SYSTEMROOT", "WINDIR"))
     env.update(HOME=str(tmp_path), HERMES_HOME=str(tmp_path / "home"), PYTHONDONTWRITEBYTECODE="1",
                PYTHONPATH=str(Path(__file__).resolve().parents[3]))
     code = ("import json, sys; import gateway.run as run; "
@@ -178,6 +179,36 @@ async def test_a_gateway_start_runs_the_watcher_to_its_first_beat_and_a_stop_end
         watcher.cancel()
         await settle()
 
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, False]
+    assert_matches_contract(receiver.requests[1].body, "beat", running=False)
+    assert _sender_locks() == []
+    await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_stops_with_nothing_to_finish_still_says_so(monkeypatch):
+    """Such a stop cancels its background tasks, the watcher among them, within the watcher's
+    one-second sleep, and does not wait for them."""
+    monkeypatch.setenv(STATUS_REPORT_URL_ENV, stamped_url(new_credential()))
+    runner, receiver = _bare_runner(monkeypatch), Receiver()
+
+    _start_the_status_watcher(monkeypatch, runner, receiver)
+    (watcher,) = runner._background_tasks
+    try:
+        await async_wait_until(lambda: receiver.kinds == ["beat"], timeout=5, what="the first beat")
+
+        runner._running = False  # the stop's first act, and then what it does to its background tasks
+        for task in list(runner._background_tasks):
+            task.cancel()
+        runner._background_tasks.clear()
+        await asyncio.wait({watcher}, timeout=4)
+        assert watcher.cancelled()
+    finally:
+        watcher.cancel()
+        await settle()
+
+    assert [seen.body["status"]["gateway_running"] for seen in receiver.requests] == [True, False]
+    assert receiver.requests[1].body["boot_id"] == runner._status_reporter.boot_id
     assert _sender_locks() == []
     await async_wait_until(lambda: not _reporter_threads(), timeout=5, what="the reporter's threads to end")
 
@@ -259,6 +290,31 @@ async def test_a_goodbye_goes_out_before_either_suspend_lever_is_done(monkeypatc
 
     assert pulled == ["goodbye first"]
     assert receiver.kinds == ["beat", "goodbye"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("lever", ["in-guest", "brokered"])
+@pytest.mark.parametrize(("accepted", "then"), [(False, ["beat"]), (None, ["beat"]), (True, [])],
+                         ids=["refused", "any falsy answer", "accepted"])
+async def test_only_a_suspend_that_was_not_accepted_is_followed_by_a_beat_at_once(monkeypatch, lever, accepted, then):
+    """A gateway whose suspend was refused stays awake and says so on its next poll; one whose
+    suspend was accepted keeps the quiet minute."""
+    runner, _relay, pulled = _suspendable(monkeypatch, lever)
+    receiver = Receiver()
+    reporter = runner._status_reporter = await _sender(receiver)
+
+    def pull(*args, **kwargs):
+        pulled.append(receiver.goodbye_arrived.wait(timeout=5))  # the lever answers with the goodbye already out
+        return accepted
+
+    _levers(monkeypatch, pull)
+
+    await runner._scale_to_zero_self_suspend()
+    await settle()
+    await reporter.poll()
+
+    assert pulled == [True]
+    assert receiver.kinds == ["beat", "goodbye", *then]
 
 
 @pytest.mark.asyncio

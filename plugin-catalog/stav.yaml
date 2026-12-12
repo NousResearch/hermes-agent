@@ -1,0 +1,28 @@
+name: stav
+repo: https://github.com/stavhq/hermes-provider-stav
+sha: "7053cecf057a0d14c9dd0a729887873be194798a"
+subdir: stav
+title: Stav
+description: >-
+  Stav, an EU AI gateway from Norway, as a Hermes model provider (`--provider stav`, or Stav in
+  `hermes model`). A workspace policy decides where requests may run (the EU, the EEA or one
+  country) and Stav routes each request to an inference provider inside it. The picker lists the
+  tool-capable chat models the key may use, with `auto` (Stav's router) first. `/reasoning` maps
+  onto `reasoning_effort` (`ultra` sent as `max`, off as `none`) for models Stav marks as
+  reasoning-capable; context windows come from the same listing. Disclosure — chat requests go to
+  https://api.stav.ai/v1 (or STAV_BASE_URL) through Hermes' own client with STAV_API_KEY, which
+  Hermes reads; the plugin itself fetches GET /v1/models with that key (read through
+  agent.secret_scope), once per process, sometimes on a short-lived background thread, with the
+  User-Agent hermes-provider-stav/<version>. No other headers, telemetry, file access or processes.
+maintainer: stavhq
+tier: community
+category: models
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/stavhq/hermes-provider-stav#readme
+version: "0.1.1"
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - STAV_API_KEY

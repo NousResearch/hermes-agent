@@ -12,7 +12,7 @@ from telegram.request import HTTPXRequest
 from gateway.config import PlatformConfig
 from plugins.platforms.telegram.adapter import TelegramAdapter
 from plugins.platforms.telegram.telegram_clarify_binding import ClarifyPrompt
-from tools import clarify_gateway as cm
+from approval import clarify_gateway as cm
 
 
 class _RefusedTransport(httpx.AsyncBaseTransport):

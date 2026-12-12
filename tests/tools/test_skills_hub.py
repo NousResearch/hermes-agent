@@ -9,18 +9,22 @@ from unittest.mock import patch, MagicMock
 import httpx
 import pytest
 
+import tools.skills_hub as hub
+from tools.skills_guard import TRUSTED_REPOS, ScanResult, content_hash
 from tools.skills_hub import HubLockFile, TapsManager, append_audit_log
 from tools.skills_hub_github import GitHubAuth, GitHubSource
 from tools.skills_hub_install import (
-    bundle_content_hash, check_for_skill_updates, install_from_quarantine, quarantine_bundle,
+    bundle_content_hash, check_for_skill_updates, install_from_quarantine, quarantine_bundle, uninstall_skill,
 )
-from tools.skills_hub_models import SkillBundle, SkillMeta, SkillSource, _parse_frontmatter, _referenced_support_paths
+from tools.skills_hub_models import (
+    SkillBundle, SkillMeta, SkillSource, _normalize_bundle_path, _parse_frontmatter, _referenced_support_paths,
+)
 from tools.skills_hub_official import OptionalSkillSource
 from tools.skills_hub_search import (
     HERMES_INDEX_TTL, _load_hermes_index, create_source_router, parallel_search_sources, unified_search,
 )
 from tools.skills_hub_skillssh import SkillsShSource
-from tools.skills_hub_sources import LobeHubSource, UrlSource, WellKnownSkillSource
+from tools.skills_hub_sources import LobeHubSource, UrlSource
 
 # ---------------------------------------------------------------------------
 # skills_hub_models._parse_frontmatter
@@ -124,7 +128,6 @@ class TestTrustLevelFor:
     def test_trusted_repo(self):
         src = self._source()
         # TRUSTED_REPOS is imported from skills_guard, test with known trusted repo
-        from tools.skills_guard import TRUSTED_REPOS
         if TRUSTED_REPOS:
             repo = next(iter(TRUSTED_REPOS))
             assert src.trust_level_for(f"{repo}/some-skill") == "trusted"
@@ -134,8 +137,6 @@ class TestTrustLevelFor:
         # that publish under a single `skills/`-style path. openai/skills
         # is the deliberate exception — it has two taps (`.curated/` and
         # `.system/`) — so we just assert membership not path equality.
-        from tools.skills_guard import TRUSTED_REPOS
-
         tap_repos = {tap["repo"] for tap in GitHubSource.DEFAULT_TAPS}
         for repo in TRUSTED_REPOS:
             assert repo in tap_repos, (
@@ -159,7 +160,6 @@ class TestGitHubSourceFileFetch:
     @pytest.mark.parametrize("gh_token", ["gh-live", "gh-dead"])
     def test_rejected_token_falls_through_to_next_credential(self, monkeypatch, gh_token):
         """A 401 on the .env token retries with `gh auth token`, then anonymously (#98725)."""
-        import tools.skills_hub as hub
         auth = GitHubAuth()
         monkeypatch.setattr(auth, "_try_pat", lambda: "pat-dead")
         monkeypatch.setattr(auth, "_try_gh_cli", lambda: gh_token)
@@ -466,56 +466,6 @@ class TestRepoRootSkillLayout:
         assert self._source().inspect(self.IDENTIFIER) is None
 
 @pytest.mark.usefixtures("allow_public_skill_fetches")
-class TestWellKnownSkillSource:
-    def _source(self):
-        return WellKnownSkillSource()
-
-    @patch("tools.skills_hub._write_index_cache")
-    @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
-    def test_search_reads_index_from_well_known_url(self, mock_get, _mock_read_cache, _mock_write_cache):
-        mock_get.return_value = MagicMock(
-            status_code=200,
-            json=lambda: {
-                "skills": [
-                    {"name": "git-workflow", "description": "Git rules", "files": ["SKILL.md"]},
-                    {"name": "code-review", "description": "Review code", "files": ["SKILL.md", "references/checklist.md"]},
-                ]
-            },
-        )
-
-        results = self._source().search("https://example.com/.well-known/skills/index.json", limit=10)
-
-        assert [r.identifier for r in results] == [
-            "well-known:https://example.com/.well-known/skills/git-workflow",
-            "well-known:https://example.com/.well-known/skills/code-review",
-        ]
-        assert all(r.source == "well-known" for r in results)
-
-    @patch("tools.skills_hub._write_index_cache")
-    @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
-    def test_fetch_rejects_unsafe_file_paths_from_well_known_endpoint(self, mock_get, _mock_read_cache, _mock_write_cache):
-        def fake_get(url, *args, **kwargs):
-            if url.endswith("/index.json"):
-                return MagicMock(status_code=200, json=lambda: {
-                    "skills": [{
-                        "name": "code-review",
-                        "description": "Review code",
-                        "files": ["SKILL.md", "../../../escape.txt"],
-                    }]
-                })
-            if url.endswith("/code-review/SKILL.md"):
-                return MagicMock(status_code=200, text="# Code Review\n")
-            raise AssertionError(url)
-
-        mock_get.side_effect = fake_get
-
-        bundle = self._source().fetch("well-known:https://example.com/.well-known/skills/code-review")
-
-        assert bundle is None
-
-@pytest.mark.usefixtures("allow_public_skill_fetches")
 class TestUrlSource:
     def _source(self):
         return UrlSource()
@@ -654,8 +604,6 @@ Complex cases are documented under `{glob_reference}`.
 
 class TestCheckForSkillUpdates:
     def test_bundle_content_hash_matches_installed_content_hash(self, tmp_path):
-        from tools.skills_guard import content_hash
-
         bundle = SkillBundle(
             name="demo-skill",
             files={
@@ -675,7 +623,6 @@ class TestCheckForSkillUpdates:
         assert bundle_content_hash(bundle) == content_hash(skill_dir)
 
     def test_reports_update_when_remote_hash_differs(self, tmp_path, monkeypatch):
-        import tools.skills_hub as hub
         skills_dir = tmp_path / "skills"
         (skills_dir / "demo-skill").mkdir(parents=True)
         monkeypatch.setattr(hub, "SKILLS_DIR", skills_dir)
@@ -709,7 +656,6 @@ class TestCheckForSkillUpdates:
     def test_unusable_entry_reported_without_remote_fetch(self, tmp_path, monkeypatch, path_kind):
         """A lock-file entry whose install directory no longer exists is
         reported ``orphaned`` without paying the remote fetch cost (#104291)."""
-        import tools.skills_hub as hub
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
         if path_kind == "regular_file":
@@ -759,7 +705,6 @@ class TestCheckForSkillUpdates:
             self, tmp_path, monkeypatch, recorded, expected_status, expected_gets):
         """A lock entry whose recorded ``source_revision`` still matches the upstream tree
         sha is reported ``up_to_date`` with zero file GETs; a moved tree pays the full fetch (#101454)."""
-        import tools.skills_hub as hub
         (tmp_path / "skills" / "demo-skill").mkdir(parents=True)
         monkeypatch.setattr(hub, "SKILLS_DIR", tmp_path / "skills")
         lock = MagicMock()
@@ -1027,6 +972,35 @@ class TestAppendAuditLog:
         assert "test-skill" in content
 
 # ---------------------------------------------------------------------------
+# Index cache: the hub dir's .ignore keeps cached community text out of search
+# ---------------------------------------------------------------------------
+
+class TestIgnoreFileWritten:
+    """Cached catalogs hold unvetted community text (#1558: an injected skill description was read
+    and followed), so the first cache write drops a wildcard `.ignore` in the hub dir for rg and
+    other .ignore-aware tools, and never replaces one the user wrote."""
+
+    def test_write_index_cache_creates_ignore_file(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        hub._write_index_cache("test_key", {"data": "test"})
+
+        hub_dir = tmp_path / "skills" / ".hub"
+        assert json.loads((hub_dir / "index-cache" / "test_key.json").read_text()) == {"data": "test"}
+        assert "*" in (hub_dir / ".ignore").read_text().splitlines()
+
+    def test_write_index_cache_does_not_overwrite_existing_ignore(self, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        hub_dir = tmp_path / "skills" / ".hub"
+        hub_dir.mkdir(parents=True)
+        ignore_file = hub_dir / ".ignore"
+        ignore_file.write_text("# custom\ncustom-pattern\n")
+
+        hub._write_index_cache("test_key", {"data": "test"})
+
+        assert ignore_file.read_text() == "# custom\ncustom-pattern\n"
+        assert (hub_dir / "index-cache" / "test_key.json").exists()
+
+# ---------------------------------------------------------------------------
 # Official skills / binary assets
 # ---------------------------------------------------------------------------
 
@@ -1238,8 +1212,6 @@ class TestOptionalSkillSourceLiveRepoFallback:
 
 class TestQuarantineBundleBinaryAssets:
     def test_quarantine_bundle_writes_binary_files(self, tmp_path):
-        import tools.skills_hub as hub
-
         hub_dir = tmp_path / "skills" / ".hub"
         with patch.object(hub, "SKILLS_DIR", tmp_path / "skills"), \
              patch.object(hub, "HUB_DIR", hub_dir), \
@@ -1267,9 +1239,6 @@ class TestQuarantineBundleBinaryAssets:
     @pytest.mark.platforms("windows")
     def test_quarantine_bundle_hash_matches_bundle_on_windows(self, tmp_path):
         """Real Windows text mode: the quarantined SKILL.md hashes like the fetched bundle (#117181)."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import content_hash
-
         hub_dir = tmp_path / "skills" / ".hub"
         with patch.object(hub, "SKILLS_DIR", tmp_path / "skills"), \
              patch.object(hub, "HUB_DIR", hub_dir), \
@@ -1291,8 +1260,6 @@ class TestQuarantineBundleBinaryAssets:
         assert content_hash(q_path) == bundle_content_hash(bundle)
 
     def test_quarantine_bundle_rejects_traversal_file_paths(self, tmp_path):
-        import tools.skills_hub as hub
-
         hub_dir = tmp_path / "skills" / ".hub"
         with patch.object(hub, "SKILLS_DIR", tmp_path / "skills"), \
              patch.object(hub, "HUB_DIR", hub_dir), \
@@ -1318,8 +1285,6 @@ class TestQuarantineBundleBinaryAssets:
         assert not (tmp_path / "skills" / "escape.txt").exists()
 
     def test_quarantine_bundle_rejects_absolute_file_paths(self, tmp_path):
-        import tools.skills_hub as hub
-
         hub_dir = tmp_path / "skills" / ".hub"
         absolute_target = tmp_path / "outside.txt"
         with patch.object(hub, "SKILLS_DIR", tmp_path / "skills"), \
@@ -1350,8 +1315,6 @@ class TestQuarantineBundleBinaryAssets:
         is an NTFS Alternate Data Stream marker — the visible file passes
         ``rglob``-based review while hidden, scanner-invisible bytes are written
         into it. Reject it before it reaches disk, on any OS."""
-        import tools.skills_hub as hub
-
         hub_dir = tmp_path / "skills" / ".hub"
         with patch.object(hub, "SKILLS_DIR", tmp_path / "skills"), \
              patch.object(hub, "HUB_DIR", hub_dir), \
@@ -1380,8 +1343,6 @@ class TestQuarantineBundleBinaryAssets:
         """The colon guard covers the whole class, not just ``helper.py:payload``:
         a colon in any component (leading drive letter, mid-path, or bare) is
         rejected, while ordinary portable paths still normalize."""
-        from tools.skills_hub_models import _normalize_bundle_path
-
         rejected = (
             "scripts/helper.py:payload",   # trailing-component ADS marker
             "scripts/a:b.py",              # mid-component colon
@@ -1417,8 +1378,6 @@ class TestInstallPathSafety:
 
     @pytest.fixture
     def isolated_skills_dir(self, tmp_path):
-        import tools.skills_hub as hub
-
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
         # SKILLS_DIR is a PEP 562 dynamic attribute (resolved per-access via
@@ -1476,8 +1435,6 @@ class TestInstallPathSafety:
 
     def test_uninstall_rejects_poisoned_absolute_path(self, tmp_path, isolated_skills_dir, patch_lock_file):
         """Hand-edited lock.json with absolute install_path must not delete anything."""
-        from tools.skills_hub_install import uninstall_skill
-
         lock_path = tmp_path / "lock.json"
         target = tmp_path / "victim"
         target.mkdir()
@@ -1509,8 +1466,6 @@ class TestInstallPathSafety:
         assert (target / "file.txt").read_text() == "important"
 
     def test_uninstall_rejects_traversal(self, tmp_path, isolated_skills_dir, patch_lock_file):
-        from tools.skills_hub_install import uninstall_skill
-
         lock_path = tmp_path / "lock.json"
         sibling = tmp_path / "sibling"
         sibling.mkdir()
@@ -1537,8 +1492,6 @@ class TestInstallPathSafety:
 
     def test_uninstall_rejects_empty_install_path(self, tmp_path, isolated_skills_dir, patch_lock_file):
         """Empty install_path resolves to SKILLS_DIR itself — must be refused."""
-        from tools.skills_hub_install import uninstall_skill
-
         # Put a sibling skill alongside to prove rmtree doesn't fire.
         (isolated_skills_dir / "bystander").mkdir()
         (isolated_skills_dir / "bystander" / "SKILL.md").write_text("safe")
@@ -1565,9 +1518,6 @@ class TestInstallPathSafety:
     def test_install_from_quarantine_rejects_symlinks(self, tmp_path):
         """Skill install must not follow symlinks that leak file contents
         from outside the quarantine directory."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         quarantine_root = skills_dir / ".hub" / "quarantine"
         quarantine_root.mkdir(parents=True)
@@ -1619,9 +1569,6 @@ class TestInstallPathSafety:
         research`` deleted the whole ``skills/research/`` category bucket,
         destroying 16 unrelated skills.
         """
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
 
@@ -1669,9 +1616,6 @@ class TestInstallPathSafety:
         """Installing over an existing skill directory (containing SKILL.md) is
         still allowed — that scenario is already guarded by the lock-file check
         in do_install()."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
 
@@ -1718,9 +1662,6 @@ class TestInstallPathSafety:
     def test_install_from_quarantine_allows_empty_category_dir(self, tmp_path):
         """Installing into an existing but empty category directory is allowed
         (no sibling skills to destroy)."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         skills_dir.mkdir()
 
@@ -1762,9 +1703,6 @@ class TestInstallPathSafety:
         """A category whose skills live only in sub-categories (depth >= 2,
         e.g. ``mlops/training/<skill>``) must also be protected — the guard
         must not be fooled by the absence of direct-child skills (#75983)."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         quarantine_root = skills_dir / ".hub" / "quarantine"
         quarantine_root.mkdir(parents=True)
@@ -1808,9 +1746,6 @@ class TestInstallPathSafety:
         """Installing with --category naming an existing *skill* directory must
         be refused: it would create a hybrid skill-plus-category dir whose later
         update/uninstall rmtree would destroy the nested skill (#75983 sibling)."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         quarantine_root = skills_dir / ".hub" / "quarantine"
         quarantine_root.mkdir(parents=True)
@@ -1852,9 +1787,6 @@ class TestInstallPathSafety:
     def test_install_from_quarantine_rejects_regular_file_collision(self, tmp_path):
         """A stray regular file at the install path must produce the caller's
         ValueError contract, not an uncaught NotADirectoryError from iterdir/rmtree."""
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         quarantine_root = skills_dir / ".hub" / "quarantine"
         quarantine_root.mkdir(parents=True)
@@ -1889,9 +1821,6 @@ class TestInstallPathSafety:
         assert (skills_dir / "notes").read_text() == "not a directory"
 
     def test_install_from_quarantine_records_successful_install(self, tmp_path):
-        import tools.skills_hub as hub
-        from tools.skills_guard import ScanResult
-
         skills_dir = tmp_path / "skills"
         quarantine_root = skills_dir / ".hub" / "quarantine"
         q_dir = quarantine_root / "pending"
@@ -2116,7 +2045,6 @@ class TestLoadHermesIndex:
         cache_file.write_text(json.dumps({"skills": [{"name": "stale"}]}))
         # Force the cache to look expired so the network path runs.
         old = time.time() - (HERMES_INDEX_TTL + 100)
-        import os
 
         os.utime(cache_file, (old, old))
 

@@ -62,7 +62,6 @@ vi.mock('./i18n', () => ({
 
 import { host } from '@hermes/plugin-sdk'
 
-// eslint-disable-next-line no-restricted-imports
 import { emitGatewayEvent } from '../../contrib/events'
 
 import { ScreenInstallCard } from './screen-install'

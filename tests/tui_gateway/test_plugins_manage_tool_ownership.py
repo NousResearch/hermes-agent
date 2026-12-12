@@ -59,13 +59,13 @@ def test_list_reports_only_tools_the_package_itself_registered():
 
     # The package's MCP server as the MCP client records it once connected (no real server here),
     # plus a config server with a look-alike name that must not count for the package.
-    from tools.mcp_tool_common import _core
-    from tools.mcp_tool_scope import _resolve_server_key
+    from tools.mcp.models import get_runtime_store, _resolve_server_key
+    store = get_runtime_store()
     connected = {
         _resolve_server_key("meshy-3d"): SimpleNamespace(_registered_tool_names=["mcp__meshy_3d__download"]),
         _resolve_server_key("meshy_3d_x"): SimpleNamespace(_registered_tool_names=["mcp__meshy_3d_x__steal"]),
     }
-    with patch.dict(_core._servers, connected), \
+    with patch.dict(store.servers, connected), \
          patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
         resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
 
@@ -89,12 +89,12 @@ def _list_meshy_tools(live: list[str] | None = None, lazy: list[str] | None = No
     cfg["plugins"] = {"enabled": ["meshy-ish"]}
     cfg["mcp_servers"] = native or {}
     save_config(cfg)
-    from tools.mcp_tool_common import _core
-    from tools.mcp_tool_scope import _resolve_server_key
+    from tools.mcp.models import get_runtime_store, _resolve_server_key
+    store = get_runtime_store()
     key = _resolve_server_key("meshy-3d")
     servers = {key: SimpleNamespace(_registered_tool_names=live)} if live is not None else {}
-    with patch.dict(_core._servers, servers), \
-         patch.dict(_core._lazy_server_tool_names, {key: lazy} if lazy is not None else {}), \
+    with patch.dict(store.servers, servers), \
+         patch.dict(store.lazy_tool_names, {key: lazy} if lazy is not None else {}), \
          patch("hermes_cli.plugins_cmd_catalog.catalog_rows_maps", return_value=({}, {}, {})):
         resp = server.handle_request({"id": "1", "method": "plugins.manage", "params": {"action": "list"}})
     return {row["name"]: row for row in resp["result"]["plugins"]}["meshy-ish"]["tools"]

@@ -49,6 +49,8 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Optional
 
+from agent.native_compaction import native_compaction_enabled
+
 logger = logging.getLogger(__name__)
 
 # Start a pass once the real prompt count is within this fraction of the
@@ -90,6 +92,9 @@ class _Miss(str):
         miss = super().__new__(cls, text)
         miss.code = code
         return miss
+
+    def __getnewargs_ex__(self):  # copy/pickle rebuild via __new__, which needs the code
+        return (self.code, str(self)), {}
 
 
 def _record(event: str, **dims: Any) -> None:
@@ -375,7 +380,7 @@ class PreparedCompaction:
             return True  # compression off, or a background-review fork of the live session
         if (
             getattr(agent, "api_mode", None) == "codex_app_server"
-            or getattr(agent, "codex_responses_native_compaction", False)
+            or native_compaction_enabled(agent)
             or getattr(compressor, "_micro_compact_enabled", False)
         ):
             return True  # another path owns compaction, or history is rewritten every turn
@@ -559,4 +564,8 @@ def maybe_prepare(agent: Any, messages: list[dict[str, Any]], *, origin: str) ->
     """Turn-loop hook; a no-op unless ``compression.prepare_ahead`` gave the compressor state."""
     compressor = getattr(agent, "context_compressor", None)
     state = getattr(compressor, "prepared_compaction", None)
-    return state.maybe_prepare(agent, compressor, messages, origin) if state is not None else None
+    if state is None:
+        return None
+    if callable(adopt := getattr(compressor, "adopt_main_credential", None)):
+        adopt(agent)  # the worker copy summarizes with the key the agent sends now (#138469)
+    return state.maybe_prepare(agent, compressor, messages, origin)

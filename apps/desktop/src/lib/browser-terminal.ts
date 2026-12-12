@@ -14,12 +14,16 @@ interface SavedTerminal {
   connectionId?: string
 }
 
+/** Where one dial goes: a URL, or a URL and the subprotocols that carry its one-use ticket (native
+ *  Desktop's remote terminals keep the ticket out of the URL). */
+export type TerminalSocketTarget = string | { url: string; protocols: string[] }
+
 interface BrowserTerminalOptions {
   basePath: string
   currentProfile: () => string | null
   /** The gateway a new terminal starts on; the terminal keeps it for every later dial. */
   currentConnection: () => string
-  websocketUrl: (profile: string | null, connectionId: string) => Promise<string>
+  websocketUrl: (profile: string | null, connectionId: string) => Promise<TerminalSocketTarget>
   defaultCwd: (profile: string | null, connectionId: string) => Promise<string>
   /** The tab's sign-in ended (a 4401 close or a 401 ticket): show the sign-in view. */
   onSignedOut?: () => void
@@ -86,11 +90,21 @@ function sendResumeSize(socket: WebSocket, state: TerminalState, trimmed?: boole
   socket.send(`\u001b[RESIZE:${state.cols};${state.rows}]`)
 }
 
+async function socketTarget(
+  websocketUrl: BrowserTerminalOptions['websocketUrl'],
+  profile: string | null,
+  connectionId: string
+): Promise<{ url: URL; protocols?: string[] }> {
+  const target = await websocketUrl(profile, connectionId)
+
+  return typeof target === 'string' ? { url: new URL(target) } : { url: new URL(target.url), protocols: target.protocols }
+}
+
 async function closeSavedShell(saved: SavedTerminal, websocketUrl: BrowserTerminalOptions['websocketUrl']): Promise<boolean> {
-  const url = new URL(await websocketUrl(saved.profile, saved.connectionId ?? LOCAL_CONNECTION_ID))
+  const { url, protocols } = await socketTarget(websocketUrl, saved.profile, saved.connectionId ?? LOCAL_CONNECTION_ID)
   url.searchParams.set('attach', saved.terminalId)
   url.searchParams.set('action', 'close')
-  const socket = new WebSocket(url)
+  const socket = new WebSocket(url, protocols)
 
   return new Promise((resolve, reject) => {
     let acknowledged = false
@@ -142,7 +156,7 @@ async function dialTerminal(state: TerminalState, context: DialContext): Promise
   const { stopSocket, emitData, setStatus, forget, finish, reconnect } = context
   stopSocket(state)
   const generation = ++state.generation
-  const url = new URL(await context.websocketUrl(state.profile, state.connectionId))
+  const { url, protocols } = await socketTarget(context.websocketUrl, state.profile, state.connectionId)
 
   if (generation !== state.generation || context.isPaused() || state.stopped) {
     throw new TerminalConnectionError('Terminal attachment cancelled')
@@ -155,7 +169,7 @@ async function dialTerminal(state: TerminalState, context: DialContext): Promise
 
   if (state.terminalId) {url.searchParams.set('attach', state.terminalId)}
   const resuming = Boolean(state.terminalId)
-  const socket = state.socket = new WebSocket(url)
+  const socket = state.socket = new WebSocket(url, protocols)
   socket.binaryType = 'arraybuffer'
   const decoder = new TextDecoder()
 

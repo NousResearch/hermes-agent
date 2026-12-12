@@ -1,6 +1,6 @@
 import { render } from '@testing-library/react'
 import { createRef, type RefObject } from 'react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { placeCaretAtEnd } from '../test-utils'
 
@@ -165,6 +165,29 @@ describe('useComposerUndo', () => {
 
     expect(api.current!.undo()).toBe(false)
     expect(editor.textContent).toBe('session A edited')
+
+    view.unmount()
+    editor.remove()
+  })
+
+  it('reads the caret once for a burst of typing, not on every keystroke', () => {
+    const { editor, ref } = makeEditor('draft')
+    placeCaretAtEnd(editor)
+
+    const { api, view } = mountUndo(ref, () => editor.textContent || '')
+    const getSelection = vi.spyOn(window, 'getSelection')
+
+    for (const char of 'twenty typed keys!!!') {
+      api.current!.recordUndoPoint({ coalesce: true })
+      editor.append(char)
+    }
+
+    expect(getSelection).toHaveBeenCalledTimes(1)
+    getSelection.mockRestore()
+
+    // The one banked snapshot is still the state before the burst.
+    api.current!.undo()
+    expect(editor.textContent).toBe('draft')
 
     view.unmount()
     editor.remove()

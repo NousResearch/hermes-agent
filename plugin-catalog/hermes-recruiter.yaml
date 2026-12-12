@@ -1,0 +1,62 @@
+name: hermes-recruiter
+title: Recruiter for hh.ru
+repo: https://github.com/itpartypattaya/hermes-recruiter
+sha: "6d833a413786ca518163969c16f776ccb8cc6c23"
+version: "0.1.3"
+description: "Recruiter tools for hh.ru (employer side): read vacancies, responses and resumes; write to a candidate, move responses to another stage (one by one or up to 20 at once) and publish a vacancy draft only after a person approves that very call in Hermes. Compares two candidates side by side and summarises a candidate, without scores: Hermes's model writes, the plugin checks every quote against the resume; makes client versions of a resume (PDF/DOCX in the agency's brand, contacts removed). Signs in to hh through Hermes (hermes auth add hermes-recruiter:hh); the plugin never holds the token. Network: api.hh.ru through Hermes; the market tool reads the open vacancy data of «Работа России» (opendata.trudvsem.ru, no key) and, only with the user's APIFY_TOKEN, runs paid Apify scrapers for Avito, rabota.ru, LinkedIn and Indeed (each run capped in dollars); the optional register check sends a resume's employer names to DaData with the user's own key. Data stays in plugin-data/hermes-recruiter. Disclosure — resumes, responses and other candidate personal data from hh.ru are sent to your model provider (the chat model and the plugin's auxiliary assessment task) and stored in the profile's plugin-data/hermes-recruiter folder; messages to candidates, stage changes and vacancy saves are made on your hh employer account, and vacancy publication spends paid hh publications, each only after you approve that call in Hermes; with your APIFY_TOKEN the market tool runs paid Apify scrapers billed to your Apify account."
+maintainer: itpartypattaya
+tier: community
+category: tools
+requires_hermes: ">=0.23.6"
+docs_url: https://github.com/itpartypattaya/hermes-recruiter/blob/6d833a413786ca518163969c16f776ccb8cc6c23/README.md
+readme: true
+known_issues:
+  - "Hermes up to 0.23.6 refreshes a plugin's sign-in two minutes before it expires; hh refuses an early refresh and Hermes then drops the sign-in. If the agent calls hh in the last two minutes of the token's two-week life, sign in again with `hermes auth add hermes-recruiter:hh` (NousResearch/hermes-agent#164074 fixes it). recruiter_doctor warns."
+  - "Long previews (a batch of up to 20 recipients, a vacancy description) are posted as a message of their own and approved by a check code, which needs a messaging-gateway chat; in Hermes on the computer those writes are refused: use the hh account or the plugin's MCP server."
+  - "Writes are approved only in a direct chat with the bot or on the local machine. In a group the tools work only in the chats or forum topics listed in allowed_chats (or in every group with dm_only: false), and read only there. Cron jobs, kanban workers and `hermes -z` never get the tools."
+  - "hh refuses a redirect address other than the one registered in the user's hh app. A Hermes without the oauth field send_redirect_uri (NousResearch/hermes-agent#166810) sends the loopback address http://127.0.0.1:18765/callback, so the app must register exactly that; with the field any registered address works and the user pastes the address the browser lands on. recruiter_doctor says which applies."
+capabilities:
+  provides_tools:
+    - hh_vacancies
+    - hh_response_collections
+    - hh_responses
+    - hh_response
+    - hh_resume
+    - hh_resume_pdf
+    - hh_dictionaries
+    - hh_message_draft
+    - hh_message_confirm
+    - hh_stage_draft
+    - hh_stage_confirm
+    - hh_message_batch_draft
+    - hh_message_batch_confirm
+    - hh_stage_batch_draft
+    - hh_stage_batch_confirm
+    - hh_batch_check_draft
+    - hh_batch_check_confirm
+    - hh_vacancy_check
+    - hh_vacancy_publications
+    - hh_vacancy_save_draft
+    - hh_vacancy_save_confirm
+    - hh_vacancy_publish_draft
+    - hh_vacancy_publish_confirm
+    - hh_vacancy_publish_check_draft
+    - hh_vacancy_publish_check_confirm
+    - recruiter_doctor
+    - recruiter_setup_guide
+    - recruiter_compare
+    - recruiter_summary
+    - recruiter_client_cv
+    - recruiter_cv_clean
+    - recruiter_market
+    - recruiter_verify_companies
+    - recruiter_reference_consent
+    - recruiter_reference_request
+    - recruiter_reference_note
+    - recruiter_references
+    - recruiter_reference_delete
+  provides_hooks:
+    - pre_tool_call
+    - post_approval_response
+  provides_middleware: []
+  requires_env: []

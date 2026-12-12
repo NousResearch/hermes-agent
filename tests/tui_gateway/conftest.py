@@ -5,10 +5,19 @@ MagicMock(...)})`` window so the module binds a fixed home. The server's import 
 ``agent.process_bootstrap`` → ``hermes_bootstrap``, which is process boot: PM dependency activation reads
 the real install root through ``hermes_constants`` and exits the process when that is a MagicMock.
 Importing it once here, before any window opens, keeps boot out of the mocked import.
+
+The SQLite backend is loaded whole here for the same window: ``patch.dict`` restores ``sys.modules`` on exit,
+dropping every module first imported inside it. When the store's repository modules (``register_repository`` at
+import) and the registry in ``persistence.sqlite._backend`` land in different generations, the next import of a
+dropped repository module (``hosted_rooms`` imports ``hosted_room_attachments`` lazily) registers into a registry
+that still holds it: ``sqlite repository 'hosted_room_attachments' already registered`` in a later file of the
+same pooled worker.
 """
 
 import hermes_bootstrap
+import persistence.sqlite
 
+import sys
 import threading
 import time
 
@@ -16,8 +25,19 @@ import pytest
 
 from tests.waiting import DEFAULT_TIMEOUT
 
+# The package's first public-name read imports every repository module.
+_SQLITE_BACKEND = persistence.sqlite.SQLiteBackend
+
 
 _TURN_WORKER_PREFIXES = ("prompt-submit-", "prompt-turn-")
+
+
+@pytest.fixture(autouse=True)
+def _reopen_full_duplex_mic():
+    """A test that drives ``_shutdown_sessions`` closes the one-way full-duplex mic fence; lower it after."""
+    yield
+    if (srv := sys.modules.get("tui_gateway.server")) is not None:
+        srv._fd_closed = False
 
 
 @pytest.fixture(autouse=True)

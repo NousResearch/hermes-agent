@@ -51,8 +51,12 @@ beforeEach(() => {
   getGlobalModelOptions.mockResolvedValue({ providers: MOCK_PROVIDERS })
 })
 
-afterEach(() => {
+afterEach(async () => {
   cleanup()
+  // Radix restores focus on the next task, before the jsdom realm is disposed.
+  const { promise, resolve } = Promise.withResolvers<void>()
+  setTimeout(resolve, 0)
+  await promise
   vi.clearAllMocks()
 })
 
@@ -223,7 +227,7 @@ describe('ModelMenuPanel search', () => {
 
     // One row per configured provider (MoA excluded).
     await vi.waitFor(() => {
-      expect(content.getAllByText(/^zzz-no-such-model/)).toHaveLength(2)
+      expect(content.getAllByText(/^Use “zzz-no-such-model” as a custom model on /)).toHaveLength(2)
     })
 
     fireEvent.keyDown(input, { key: 'Enter' })

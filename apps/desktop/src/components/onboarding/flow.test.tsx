@@ -181,3 +181,30 @@ describe('external CLI sign-in step', () => {
     expect(screen.getByRole('button', { name: "I've signed in" })).toBeTruthy()
   })
 })
+
+describe('discontinued Qwen OAuth sign-in step', () => {
+  it('says the login was discontinued and to pick an API-key Qwen provider, not that it signs in itself', () => {
+    $desktopOnboarding.set({
+      ...confirmingModelState(),
+      flow: {
+        copied: false,
+        provider: {
+          cli_command: 'hermes model',
+          completion: 'saved_model',
+          docs_url: '',
+          flow: 'external',
+          id: 'qwen-oauth',
+          name: 'Qwen (legacy Qwen CLI login, discontinued)',
+          status: { logged_in: false }
+        },
+        status: 'external_pending'
+      }
+    })
+
+    render(<Harness />)
+
+    expect(screen.getByText(/Qwen OAuth sign-in was discontinued/)).toBeTruthy()
+    expect(screen.getByText(/pick an API-key Qwen provider/)).toBeTruthy()
+    expect(screen.queryByText(/signs in through its own CLI/)).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 import { type ThreadMessage } from '@assistant-ui/react'
 import type { GatewayEvent } from '@hermes/shared'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { renderMessageStream } from '@/app/session/hooks/use-message-stream/test-harness'
@@ -11,6 +11,7 @@ import { clearAllPrompts, setApprovalRequest } from '@/store/prompts'
 import { setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import { $activeSessionId } from '@/store/session'
 import { setShowToolActivityFromConfig } from '@/store/tool-activity'
+import { $toolDisclosureStates } from '@/store/tool-view'
 
 stubThreadEnvironment()
 stubThreadViewportSize()
@@ -71,9 +72,18 @@ function answerOnlyMessage(): ThreadMessage {
   } as unknown as ThreadMessage
 }
 
+const prompt = {
+  attachments: [],
+  content: [{ text: 'check the status component', type: 'text' }],
+  createdAt,
+  id: 'user-answer-only',
+  metadata: { custom: {} },
+  role: 'user'
+} as unknown as ThreadMessage
+
 function Harness() {
   return (
-    <ThreadRuntime messages={[answerOnlyMessage()]}>
+    <ThreadRuntime messages={[prompt, answerOnlyMessage()]}>
       <Thread />
     </ThreadRuntime>
   )
@@ -105,6 +115,7 @@ beforeEach(() => {
   $activeSessionId.set(SID)
   setShowReasoningFromConfig(true)
   setShowToolActivityFromConfig(undefined)
+  $toolDisclosureStates.set({})
 })
 
 afterEach(() => {
@@ -138,17 +149,17 @@ describe('tool feed visibility policy', () => {
     const { container } = render(<Harness />)
 
     expect(await screen.findByText('final answer only')).toBeTruthy()
+    // The finished turn's work log is the visible flow here, folded into one line.
+    fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
+    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
     expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).toBeNull()
-    expect(await screen.findByText(/Explored 2 files/)).toBeTruthy()
-    // The run scaffold is the visible flow here; the suppressed case above pins
-    // its absence via the same marker.
-    expect(container.querySelector('[data-tool-summary]')).not.toBeNull()
   })
 
   it('still shows tool chrome when reasoning blocks are on', async () => {
     const { container } = render(<Harness />)
 
-    expect(await screen.findByText(/Explored 2 files/)).toBeTruthy()
+    fireEvent.click(await screen.findByRole('button', { name: /^Worked/ }))
+    expect(container.querySelectorAll('[data-tool-row]')).toHaveLength(3)
     expect(container.querySelector('[data-slot="aui_thinking-disclosure"]')).not.toBeNull()
   })
 

@@ -1231,6 +1231,22 @@ test('a live Desktop-owned serve on a macOS remote is a per-row skip, not a batc
   assert.equal(row.error, undefined)
 })
 
+test('a connection attached to the remote host gateway is a per-row skip: Desktop never drains or restarts it', () => {
+  const blocker = managedSshDrainBlocker([
+    { profile: 'default', state: { gateway: {}, remotePlatform: 'Darwin' } },
+    { profile: 'work', state: { gateway: {}, remotePlatform: 'Linux' } },
+    { profile: 'other', state: null }
+  ])
+
+  assert.equal(blocker?.reason, 'remote-gateway-attached')
+  assert.match(blocker?.message || '', /gateway running on the remote \(default, work\)/)
+  assert.match(blocker?.message || '', /Run `hermes update` on the remote/)
+
+  const row: any = managedSshUpdateAllRow({ connectionId: 'box' }, refusedManagedSshUpdate('box', CORRELATION, blocker!.message, blocker!.reason))
+  assert.equal(row.skipped, true)
+  assert.equal(row.error, undefined)
+})
+
 test('macOS remotes with no live serve and Linux remotes still update', () => {
   assert.equal(managedSshDrainBlocker([{ profile: 'default', state: null }]), null)
   assert.equal(managedSshDrainBlocker([{ profile: 'default', state: { remotePlatform: 'Linux' } }]), null)
@@ -1298,4 +1314,28 @@ test('a local apply refuses, without spawning anything, while a managed operatio
     ),
     null
   )
+})
+
+test('a blocked gateway migration names its own fix, not a rerun of hermes update', async () => {
+  const reason = 'Two profiles share TELEGRAM_BOT_TOKEN. After fixing the above, run:  hermes gateway migrate --multiplex'
+
+  const result = await runManagedSshUpdate({
+    connectionId: 'home',
+    correlationId: CORRELATION,
+    scopes: [{ key: 'conn:home::default', profile: 'default' }],
+    preflightRemote: async () => {},
+    drainScope: async () => {},
+    updateRemote: async () => ({
+      exitCode: 0,
+      receipt: { correlationId: CORRELATION, outcome: 'success', followups: [{ step: 'gateway_migration', reason }] }
+    }),
+    awaitRestoreClearance: async () => {},
+    closeTransports: async () => {},
+    restoreScope: async () => {},
+    releaseGate: () => {}
+  })
+
+  assert.equal(result.ok, true)
+  assert.ok((result.message || '').includes(reason), result.message)
+  assert.doesNotMatch(result.message || '', /Re-run `hermes update`/)
 })

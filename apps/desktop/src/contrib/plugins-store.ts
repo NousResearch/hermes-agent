@@ -30,6 +30,8 @@ export interface PluginRecord {
   packageName?: string
   /** Where that package came from (catalog sidecar or git remote), when known. */
   packageOrigin?: PackageOrigin
+  /** That package's `plugin.yaml` version when the app copied this half (the package marker). */
+  packageVersion?: string
 }
 
 /** Where a disk plugin came from: a package half's marker origin, or the catalog entry a standalone plugin's

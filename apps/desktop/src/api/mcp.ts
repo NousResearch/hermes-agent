@@ -1,13 +1,20 @@
-import type { McpCatalogResponse, McpServerSummary } from '@/types/hermes'
+import type { McpServerSummary } from '@/types/hermes'
 
 import { capabilityScoped, hermesApi, type ProfileScope, profileScoped } from './client'
+
+export interface McpToolAnnotations {
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+  readOnlyHint?: boolean
+}
 
 export interface McpTestResult {
   ok: boolean
   error?: string
   /** `schema_chars` (converted registry-schema size, chars) is additive —
    *  older backends omit it and the cost overlay shows no token estimate. */
-  tools: { name: string; description: string; schema_chars?: number }[]
+  tools: { annotations?: McpToolAnnotations; description: string; name: string; schema_chars?: number }[]
   /** Capability counts (absent on older backends / failed probes). */
   prompts?: number
   resources?: number
@@ -22,14 +29,52 @@ export interface McpOAuthFlow {
   tools?: { name: string; description: string }[]
 }
 
-/** Connect to the server, list its tools, disconnect. Slow (spawns/handshakes
- *  for real) — well past the 15s default fetch timeout. */
-export function testMcpServer(name: string, profile?: ProfileScope): Promise<McpTestResult> {
+/** Return cached live tools when connected (unless `refresh: true`), else connect, list tools, disconnect. */
+export function testMcpServer(
+  name: string,
+  profile?: ProfileScope,
+  options?: { refresh?: boolean }
+): Promise<McpTestResult> {
+  const query = options?.refresh ? '?refresh=true' : ''
+
   return window.hermesDesktop.api<McpTestResult>({
     ...capabilityScoped(profile),
-    path: `/api/mcp/servers/${encodeURIComponent(name)}/test`,
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/test${query}`,
     method: 'POST',
     timeoutMs: 60_000
+  })
+}
+
+export interface McpServerToolsFilterPayload {
+  exclude?: string[]
+  include?: string[]
+}
+
+/** Persist enabled/disabled state for both config and plugin MCP servers. */
+export function saveMcpServerEnabled(
+  name: string,
+  enabled: boolean,
+  profile?: ProfileScope
+): Promise<{ enabled: boolean; name: string; ok: boolean }> {
+  return window.hermesDesktop.api<{ enabled: boolean; name: string; ok: boolean }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/enabled`,
+    method: 'PUT',
+    body: { enabled }
+  })
+}
+
+/** Persist per-server include/exclude tool filters for both config and plugin MCP servers. */
+export function saveMcpServerTools(
+  name: string,
+  filter: McpServerToolsFilterPayload,
+  profile?: ProfileScope
+): Promise<{ name: string; ok: boolean; tools: McpServerToolsFilterPayload | null }> {
+  return window.hermesDesktop.api<{ name: string; ok: boolean; tools: McpServerToolsFilterPayload | null }>({
+    ...capabilityScoped(profile),
+    path: `/api/mcp/servers/${encodeURIComponent(name)}/tools`,
+    method: 'PUT',
+    body: filter
   })
 }
 
@@ -80,26 +125,5 @@ export function setMcpServerEnabled(name: string, enabled: boolean): Promise<{ o
     path: `/api/mcp/servers/${encodeURIComponent(name)}/enabled`,
     method: 'PUT',
     body: { enabled }
-  })
-}
-
-export function getMcpCatalog(profile?: ProfileScope): Promise<McpCatalogResponse> {
-  return window.hermesDesktop.api<McpCatalogResponse>({
-    ...capabilityScoped(profile),
-    path: '/api/mcp/catalog'
-  })
-}
-
-export function installMcpCatalogEntry(
-  name: string,
-  env: Record<string, string> = {},
-  profile?: ProfileScope
-): Promise<{ ok: boolean; name?: string; pid?: number; action?: string; background?: boolean }> {
-  return window.hermesDesktop.api<{ ok: boolean; name?: string; pid?: number; action?: string; background?: boolean }>({
-    ...capabilityScoped(profile),
-    path: '/api/mcp/catalog/install',
-    method: 'POST',
-    body: { name, env, enable: true },
-    timeoutMs: 60_000
   })
 }

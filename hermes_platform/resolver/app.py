@@ -405,7 +405,7 @@ def _endpoint_observation(raw_url: str, fixed_path: str) -> Observation[str]:
         return Observation(CheckState.UNAVAILABLE, detail="malformed endpoint")
     if parts.scheme != "http" or username or password:
         return Observation(CheckState.UNAVAILABLE, detail="endpoint must be plain http without userinfo")
-    if not _is_plain_loopback_http(parts):
+    if hostname is None or not _is_plain_loopback_http(parts):
         return Observation(CheckState.UNAVAILABLE, detail="endpoint must be loopback")
     if port is None or not (1 <= port <= 65535):
         return Observation(CheckState.UNAVAILABLE, detail="endpoint needs a numeric port")

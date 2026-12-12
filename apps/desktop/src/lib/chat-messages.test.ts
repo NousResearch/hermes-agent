@@ -263,6 +263,15 @@ describe('toChatMessages', () => {
     expect(bare.attachmentRefs).toEqual([paste])
   })
 
+  it('lifts attached files that follow the image refs, so a reloaded video is not clamped inside the bubble', () => {
+    const [message] = toChatMessages([
+      { role: 'user', content: '@image:/tmp/shot.png\n\n@file:Media/clip.mp4\n@file:Media/report.pdf\n\nlook', timestamp: 1 }
+    ])
+
+    expect(chatMessageText(message)).toBe('look')
+    expect(message.attachmentRefs).toEqual(['@file:Media/clip.mp4', '@file:Media/report.pdf', '@image:/tmp/shot.png'])
+  })
+
   it('hides a persisted Discord triggering-message note but keeps the reply pointer (#114719)', () => {
     const note =
       '[Triggering message id: `1550380365858865156` — use as `message_id` for reply/react/pin via the discord tools.]'
@@ -589,6 +598,69 @@ describe('toChatMessages', () => {
 
     expect(messages.map(message => message.role)).toEqual(['user', 'system'])
     expect(chatMessageText(messages[1])).toBe('Your request was not processed.')
+  })
+
+  it('captures the failed prompt and its attachments for the notice retry', () => {
+    const messages = toChatMessages([
+      {
+        role: 'user',
+        content: '@file:/tmp/brief.pdf\n@image:/tmp/shot.png\n\nsummarize these',
+        timestamp: 1
+      },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 2
+      }
+    ])
+
+    expect(messages.map(message => message.role)).toEqual(['user', 'system'])
+    expect(messages[1].failedTurnRetry).toEqual({
+      prompt: 'summarize these',
+      attachmentRefs: ['@file:/tmp/brief.pdf', '@image:/tmp/shot.png']
+    })
+  })
+
+  it('leaves the failed notice plain when the prompt it closed was hidden', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'user', content: 'background wake', display_kind: 'hidden', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('does not retry a prompt whose turn already has a completed reply above the notice', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'first ask', timestamp: 1 },
+      { role: 'assistant', content: 'a normal reply', timestamp: 2 },
+      {
+        role: 'assistant',
+        content: 'Your request was not processed. Send it again if you still want me to carry it out.',
+        display_kind: 'failed_turn',
+        timestamp: 3
+      }
+    ])
+
+    expect(messages.at(-1)?.role).toBe('system')
+    expect(messages.at(-1)?.failedTurnRetry).toBeUndefined()
+  })
+
+  it('leaves a failed notice without the resend phrase as plain informational text', () => {
+    const messages = toChatMessages([
+      { role: 'user', content: 'do the thing', timestamp: 1 },
+      { role: 'assistant', content: 'Your request was not processed.', display_kind: 'failed_turn', timestamp: 2 }
+    ])
+
+    expect(messages[1].failedTurnRetry).toBeUndefined()
   })
 
   it('redraws the failed turn error card kept on the boundary row', () => {
@@ -1450,6 +1522,22 @@ describe('collectUnspokenTurnSpeech', () => {
     parts: [{ type: 'text', text }]
   })
 
+  it('never hands the runtime\'s "Operation interrupted" status line to speech', () => {
+    const messages = [
+      user('u1', 'find the top Hacker News stories'),
+      assistant('a1', 'Operation interrupted: waiting for model response (4s).'),
+      assistant('a2', 'Operation interrupted: waiting for model response (9s).\nThe top story is about Rust.')
+    ]
+
+    expect(collectUnspokenTurnSpeech(messages, null)).toEqual({
+      bubbles: [{ correction: 0, id: 'a2', text: 'The top story is about Rust.' }],
+      corrections: 0,
+      id: 'a2',
+      pending: false,
+      text: 'The top story is about Rust.'
+    })
+  })
+
   it('includes sealed interim narration AND the final answer of a tool-calling turn', () => {
     const messages = [
       user('u1', 'what time is it?'),
@@ -1463,6 +1551,36 @@ describe('collectUnspokenTurnSpeech', () => {
     expect(speech?.id).toBe('a1')
     expect(speech?.text).toBe('Let me check the clock.\n\nIt is 9 PM.')
     expect(speech?.pending).toBe(false)
+  })
+
+  it('asides a finishing voice turn ran as one follow-up turn do not hide the answer before it', () => {
+    // Rig e-bike run (state.db 825-827): two asides reached the turn as it was finishing; the gateway
+    // ran them joined (one per line) as one follow-up turn, its row flagged display_metadata.voice_aside.
+    const stored: SessionMessage[] = [
+      { content: 'Research commuter e-bikes under two thousand dollars and pick one.', role: 'user' },
+      { content: 'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.', role: 'assistant' },
+      {
+        content: 'How far along are you?\nAnd does it fold?',
+        // Not in the typed TimelineDisplayMetadata union: hydration reads it off the raw object.
+        display_metadata: { voice_aside: true } as unknown as SessionMessage['display_metadata'],
+        role: 'user'
+      },
+      { content: 'The research is complete: I picked the Aventon Level 4 REC. It does not fold.', role: 'assistant' }
+    ]
+
+    const messages = toChatMessages(stored)
+    const speech = collectUnspokenTurnSpeech(messages, null, message => message.voiceAside === true)
+
+    expect(speech?.text).toBe(
+      'I’d pick the Aventon Level 4 REC: up to 75 miles of range and a throttle.\n\n' +
+        'The research is complete: I picked the Aventon Level 4 REC. It does not fold.'
+    )
+    // An unflagged row with the same words is a new prompt and still bounds the turn.
+    const typed = toChatMessages(stored.map(({ display_metadata: _, ...row }) => row))
+
+    expect(collectUnspokenTurnSpeech(typed, null, message => message.voiceAside === true)?.text).toBe(
+      'The research is complete: I picked the Aventon Level 4 REC. It does not fold.'
+    )
   })
 
   it('keeps the binding id stable while later bubbles stream in', () => {

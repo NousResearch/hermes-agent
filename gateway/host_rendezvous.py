@@ -40,6 +40,7 @@ import logging
 import os
 import stat
 import sys
+import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone, UTC
 from pathlib import Path
@@ -479,8 +480,9 @@ def _write_private_text(path: Path, text: str) -> None:
 
         write_private_file(path, text.encode("utf-8"))
         return
-    tmp = path.with_name(path.name + ".tmp")
-    fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # A fresh, exclusively created temp (mkstemp: O_CREAT|O_EXCL, 0o600): an inode left at a
+    # predictable name cannot carry its own permissions into the token file.
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=path.name + ".", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(text)

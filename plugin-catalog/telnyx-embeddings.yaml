@@ -1,0 +1,17 @@
+name: telnyx-embeddings
+repo: https://github.com/team-telnyx/hermes-embeddings
+sha: 30c1d2a7590b7e848456315e38a3c7b51c24bf4a
+description: Telnyx text embeddings for Hermes. An embed/rank agent tool, a `hermes telnyx-embeddings` CLI, and one-command mem0 OSS memory wiring on a single TELNYX_API_KEY.
+maintainer: team-telnyx
+tier: community
+category: tools
+docs_url: https://github.com/team-telnyx/hermes-embeddings#readme
+version: "0.1.0"
+platforms: []
+capabilities:
+  provides_tools:
+  - telnyx_embeddings
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+  - TELNYX_API_KEY

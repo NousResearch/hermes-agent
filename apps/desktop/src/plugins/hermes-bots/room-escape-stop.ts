@@ -29,6 +29,11 @@ export function useRoomEscapeStop(
     let lastPointerInRoom = false
 
     const onPointerDown = (event: PointerEvent) => {
+      // A click in a dialog or menu opened over the room is not a click outside it.
+      if (event.target instanceof Element && event.target.closest(OVERLAY_SURFACE_SELECTOR)) {
+        return
+      }
+
       lastPointerInRoom = Boolean(surface.current?.contains(event.target as Node))
     }
 

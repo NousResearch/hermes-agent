@@ -1,5 +1,7 @@
 import { type RefObject, useEffect, useRef } from 'react'
 
+import { OVERLAY_SURFACE } from '@/lib/keybinds/combo'
+
 import {
   ackComposerInsert,
   claimActiveComposer,
@@ -31,6 +33,7 @@ export interface ActiveComposerClaim {
   attachImages?: (blobs: Blob[]) => void
   /** Start or stop dictation (the dictation key). */
   dictate?: () => void
+  /** Withdraw a feature for a moment (a locked input): it then goes on to the chat. */
   available?: (feature: ComposerFeature) => boolean
 }
 
@@ -47,9 +50,11 @@ const HANDLED: Partial<Record<ComposerFeature, (claim: ActiveComposerClaim) => b
 
 /**
  * Hold the app's active-composer key for a surface that is not a chat while the user works in it:
- * a click or focus inside claims it, one anywhere else hands it back. Requests routed to the key
- * reach the surface's handlers; every feature it does not answer resolves to the chat it took the
- * key from, so nothing aimed at "the active composer" lands nowhere.
+ * a click or focus inside claims it, one anywhere else hands it back (an overlay opened over it
+ * does not count as leaving). Requests routed to the key reach the surface's handlers; every
+ * feature it does not answer resolves to the chat it took the key from, so nothing aimed at "the
+ * active composer" lands nowhere. Caret and keyboard restores are always covered: while the claim
+ * holds, no chat moves its caret or raises its keyboard behind the surface.
  */
 export function useActiveComposerClaim(
   surface: RefObject<HTMLElement | null>,
@@ -66,6 +71,12 @@ export function useActiveComposerClaim(
       Boolean(HANDLED[feature]?.(current.current)) && (current.current.available?.(feature) ?? true)
 
     const follow = (event: Event) => {
+      // A dialog, menu, popover or the palette opened over the room is not the user leaving it:
+      // the key stays put, the same rule the floating composer's focus tracking applies.
+      if (event.target instanceof Element && event.target.closest(OVERLAY_SURFACE)) {
+        return
+      }
+
       const room = surface.current
       const inside = Boolean(room && event.target instanceof Node && room.contains(event.target))
 

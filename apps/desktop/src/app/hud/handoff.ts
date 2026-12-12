@@ -73,7 +73,9 @@ export function useHudHandoff({ navigate, resumeSession }: HudHandoffParams): vo
       // The user was typing in the HUD; they are now looking at the app. Put
       // the caret where they left it. Main re-keys the OS window, but a key
       // window with no focused element still eats the first keystrokes.
-      requestComposerFocus()
+      // To the chat the session goes back to, not a non-chat surface (a group room) holding the
+      // active-composer key: `hudTargetSessionId` names the same chat.
+      requestComposerFocus(getActiveComposer('hud'))
 
       const selected = $selectedStoredSessionId.get()
       const target = hudSessionId ?? selected

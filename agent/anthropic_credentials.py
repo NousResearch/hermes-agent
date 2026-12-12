@@ -27,6 +27,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from agent.memory_provider import spawn_context_thread
 from hermes_constants import get_hermes_home
 from utils import atomic_json_write, base_url_host_matches, base_url_hostname
 from agent.secret_scope import get_secret as _get_secret
@@ -375,6 +376,74 @@ def claude_code_credentials_path() -> Path:
     return root / ".credentials.json"
 
 
+@contextlib.contextmanager
+def claude_code_oauth_refresh_lock(timeout_seconds: float = 30.0):
+    """Serialize a Claude Code OAuth rotation with the CLI and Hermes processes.
+
+    Claude Code uses proper-lockfile directories at ``.oauth_refresh.lock``
+    and the legacy ``.claude.lock``. The nested flock also coordinates Hermes
+    credential pools and the subscription controller.
+    """
+    from hermes_cli.auth import _auth_store_lock
+
+    credentials_path = claude_code_credentials_path()
+    claude_dir = credentials_path.parent.resolve()
+    lock_dirs = (claude_dir / ".oauth_refresh.lock", Path(str(claude_dir) + ".lock"))
+    acquired: list[Path] = []
+    deadline = time.monotonic() + max(1.0, float(timeout_seconds))
+    heartbeat_stop = threading.Event()
+    heartbeat: Optional[threading.Thread] = None
+
+    def touch_acquired() -> None:
+        for lock_dir in tuple(acquired):
+            with contextlib.suppress(OSError):
+                os.utime(lock_dir, None)
+
+    def heartbeat_worker() -> None:
+        while not heartbeat_stop.wait(5.0):
+            touch_acquired()
+
+    try:
+        for lock_dir in lock_dirs:
+            lock_dir.parent.mkdir(parents=True, exist_ok=True)
+            while True:
+                try:
+                    lock_dir.mkdir(mode=0o700)
+                    acquired.append(lock_dir)
+                    break
+                except FileExistsError:
+                    # proper-lockfile considers a lock not heartbeated in 60s stale.
+                    try:
+                        stale = time.time() - lock_dir.stat().st_mtime > 60.0
+                    except FileNotFoundError:
+                        continue
+                    if stale:
+                        try:
+                            lock_dir.rmdir()
+                            continue
+                        except OSError:
+                            pass
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"Timed out waiting for Claude Code OAuth refresh lock: {lock_dir}")
+                    touch_acquired()
+                    time.sleep(0.05)
+
+        heartbeat = spawn_context_thread(
+            target=heartbeat_worker, name="claude-code-oauth-refresh-lock-heartbeat", daemon=True,
+        )
+        heartbeat.start()
+        remaining = max(1.0, deadline - time.monotonic())
+        with _auth_store_lock(timeout_seconds=remaining, target_path=credentials_path):
+            yield
+    finally:
+        heartbeat_stop.set()
+        if heartbeat is not None:
+            heartbeat.join(timeout=1.0)
+        for lock_dir in reversed(acquired):
+            with contextlib.suppress(OSError):
+                lock_dir.rmdir()
+
+
 def _read_claude_code_credentials_from_file() -> Optional[dict[str, Any]]:
     data = _load_json_if_exists(claude_code_credentials_path(), "~/.claude/.credentials.json")
     return _claude_oauth_record(data, "claude_code_credentials_file") if data is not None else None
@@ -536,11 +605,11 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
     token instead of racing it into ``invalid_grant``. Read, decision, POST and write-back share the pool's
     path-keyed cross-process lock (else two profiles can spend one refresh token)."""
     try:
-        from hermes_cli.auth import AUTH_LOCK_TIMEOUT_SECONDS, _auth_store_lock, env_float
+        from hermes_cli.auth import AUTH_LOCK_TIMEOUT_SECONDS, env_float
         refresh_timeout_seconds = env_float("HERMES_ANTHROPIC_REFRESH_TIMEOUT_SECONDS", 20)
         lock_timeout_seconds = max(float(AUTH_LOCK_TIMEOUT_SECONDS), float(refresh_timeout_seconds) + 5.0)
         cred_path = claude_code_credentials_path()
-        with _auth_store_lock(timeout_seconds=lock_timeout_seconds, target_path=cred_path):
+        with claude_code_oauth_refresh_lock(timeout_seconds=lock_timeout_seconds):
             # Adopt only a DIFFERENT token with a real future expiry (0/absent expiresAt = managed key/unknown).
             current = read_claude_code_credentials() or {}
             current_token = current.get("accessToken", "")
@@ -598,6 +667,14 @@ def _refresh_oauth_token(creds: dict[str, Any]) -> Optional[str]:
         # Lock/read failures keep the resolver's fail-soft contract.
         logger.debug("Failed to acquire Claude Code refresh lock: %s", e)
         return None
+
+
+def refresh_claude_code_oauth() -> Optional[str]:
+    """Refresh the canonical Claude Code login through the shared safe path."""
+    credentials = read_claude_code_credentials()
+    if not credentials:
+        return None
+    return _refresh_oauth_token(credentials)
 
 
 def _write_claude_code_credentials(

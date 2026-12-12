@@ -96,8 +96,8 @@ def test_openai_12h_deadline_is_fixed_at_write_and_a_read_only_extends_the_30m_f
 
 
 def test_openai_spec_routes_hold_30_minutes_renewed_by_a_read(monkeypatch):
-    """Two specs only: every route without cache_control markers (OpenAI of any generation, DeepSeek, Qwen,
-    GLM, Kimi, ...) is one automatic cache declared at 30 minutes, renewed by a read."""
+    """Unmarked non-Google-implicit routes (OpenAI of any generation, DeepSeek, Qwen,
+    GLM, Kimi, ...) are one automatic cache declared at 30 minutes, renewed by a read."""
     for provider, base_url, model, api_mode in (
             ("openai-api", "https://api.openai.com/v1", "gpt-5.6-luna", "codex_responses"),
             ("openai-api", "https://api.openai.com/v1", "gpt-4.1-mini", "chat_completions"),
@@ -284,3 +284,264 @@ def test_the_live_cold_indicator_ends_with_the_window_and_reads_cold_once_the_pr
     agent.context_compressor.compression_count = 0
     agent.base_url = "https://proxy.example/v1"  # another endpoint has never seen this prefix
     assert prompt_cache_warm_until(agent) == 0.0
+
+
+@pytest.mark.parametrize(("provider", "base_url", "model"), [
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-carbon"),
+    ("gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-neon"),
+    ("google-ai-ultra", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-neon"),
+    ("vertex", "https://aiplatform.googleapis.com/v1beta1/publishers/google", "gemini-4-hydrogen"),
+    ("custom", "https://generativelanguage.googleapis.com/v1beta/openai", "gemini-4-carbon"),
+])
+def test_native_google_gemini_implicit_cache_is_assumed_with_no_30m_cold_prune_or_warming(
+    provider, base_url, model, monkeypatch
+):
+    """Regression for #164198: native Google Gemini implicit caching is opportunistic with no
+    guaranteed TTL (Gemini 4 keeps evicted prefixes on SSD up to 12h / RAM up to 24h best-effort).
+    Hits must record confidence=assumed with guaranteed_until=None so keep-alives never fire,
+    prompt_cache_is_cold stays False past 30 minutes, and status bars show no fake 30m countdown,
+    while a real route switch or compaction still invalidates the window."""
+    from agent.prompt_cache_clock import prompt_cache_is_cold, prompt_cache_warm_until
+    from agent.prompt_cache_lifecycle.in_flight import in_flight_window
+    from agent.prompt_cache_lifecycle.warmer import guaranteed_window
+
+    agent = _agent(provider, base_url, model, api_mode="chat_completions", cache_ttl=None)
+    agent._use_prompt_caching = False
+    request = {"messages": [{"role": "user", "content": "hi"}]}
+    usage = {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 195_000}}
+
+    _turn(agent, request, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    window = cache_window(agent)
+    assert window is not None
+    assert (window.tier, window.confidence, window.guaranteed_until, window.estimated_until) == (
+        None, "assumed", None, None
+    )
+    assert not cache_certainly_warm(window, now=1_100.0)
+    assert not cache_certainly_cold(window, now=1_000.0 + 31 * 60)
+    assert not prompt_cache_is_cold(agent, now=1_000.0 + 31 * 60)
+    assert not prompt_cache_is_cold(agent, now=1_000.0 + 10 * 3600)
+    assert prompt_cache_warm_until(agent) is None
+    assert guaranteed_window(agent) is None
+    assert in_flight_window(agent, request) is None
+    line = render_prompt_cache_line(
+        {"guaranteed_until": window.guaranteed_until, "estimated_until": window.estimated_until,
+         "tier": window.tier, "confidence": window.confidence, "reason": window.reason},
+        now=1_100.0,
+    )
+    assert line is not None and "unknown" in line.lower()
+
+    # Real invalidations (compaction, route switch) still flip the indicator and cold-prune gate.
+    agent.context_compressor.compression_count = 1
+    assert prompt_cache_warm_until(agent) == 0.0
+    agent.context_compressor.compression_count = 0
+    agent.model = "gemini-4-hydrogen" if model != "gemini-4-hydrogen" else "gemini-4-neon"
+    switched = cache_window(agent)
+    assert switched is not None and switched.reason == "route_changed"
+    assert prompt_cache_is_cold(agent, now=1_100.0) is True
+    assert prompt_cache_warm_until(agent) == 0.0
+
+
+def test_vertex_marked_claude_and_unmarked_partner_models_keep_their_own_specs(monkeypatch):
+    """Only unmarked Gemini routes use google_implicit; marked Claude on Vertex stays anthropic_spec
+    and unmarked non-Gemini partner models on Vertex stay openai_spec."""
+    vertex_url = "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/endpoints/openapi"
+    claude = _agent("vertex", vertex_url, "claude-sonnet-4-6", api_mode="anthropic_messages")
+    _turn(claude, _marked_request("1h"),
+          {"input_tokens": 5, "output_tokens": 1, "cache_creation_input_tokens": 4096},
+          sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(claude) == ("1h", "declared", 4_600.0, 4_600.0)
+
+    partner = _agent("vertex", vertex_url, "meta/llama-4-maverick", api_mode="chat_completions", cache_ttl=None)
+    partner._use_prompt_caching = False
+    _turn(partner, {"messages": [{"role": "user", "content": "hi"}]},
+          {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}},
+          sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(partner) == ("30m", "declared", 2_800.0, 2_800.0)
+
+
+def test_openai_spec_and_google_implicit_honour_route_ttl_ceilings(tmp_path, monkeypatch):
+    """Regression for #164198: route_ttl_ceilings clamps openai_spec rules and read refreshes
+    (never letting a 5m-capped route jump back to 30m on a read), supports 12h ceilings, and gives
+    google_implicit an assumed estimate without adding a guarantee or authorizing cold prunes."""
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "prompt_caching:\n  route_ttl_ceilings:\n    deepseek: 5m\n    openai-api: 1h\n    gemini: 12h\n",
+        encoding="utf-8",
+    )
+
+    ds = _agent("deepseek", "https://api.deepseek.com/v1", "deepseek-v4", api_mode="chat_completions", cache_ttl=None)
+    ds._use_prompt_caching = False
+    ds_req = {"messages": [{"role": "user", "content": "hi"}]}
+    ds_usage = {"prompt_tokens": 4000, "completion_tokens": 2, "prompt_tokens_details": {"cached_tokens": 3000}}
+    _turn(ds, ds_req, ds_usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(ds) == ("5m", "declared", 1_300.0, 1_300.0)
+    ds_window = cache_window(ds)
+    assert ds_window is not None and ds_window.reason == "route_ceiling_5m"
+    # A subsequent read must stay bounded by the 5m ceiling, not extend to +30m.
+    _turn(ds, ds_req, ds_usage, sent_at=1_100.0, monkeypatch=monkeypatch)
+    assert _ends(ds) == ("5m", "declared", 1_400.0, 1_400.0)
+
+    oai = _agent("openai-api", "https://api.openai.com/v1", "gpt-5.6-luna", api_mode="codex_responses")
+    oai_write = {"input_tokens": 4000, "output_tokens": 2, "input_tokens_details": {
+        "cached_tokens": 0, "cache_write_tokens": 3640,
+        "cache_write_tokens_details": {"ttl_30m_tokens": 0, "ttl_12h_tokens": 3640}}}
+    _turn(oai, _openai_request("12h"), oai_write, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(oai) == ("1h", "declared", 4_600.0, 4_600.0)
+    oai_window = cache_window(oai)
+    assert oai_window is not None and oai_window.reason == "route_ceiling_1h"
+
+    gem = _agent("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-carbon", cache_ttl=None)
+    gem._use_prompt_caching = False
+    _turn(gem, {"messages": [{"role": "user", "content": "hi"}]},
+          {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 195_000}},
+          sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(gem) == ("12h", "assumed", None, 44_200.0)
+    assert not prompt_cache_is_cold(gem, now=50_000.0)
+
+
+def test_regional_vertex_gemini_custom_route_and_spoofed_hosts(tmp_path, monkeypatch):
+    """Regional Vertex AI hosts (``<region>-aiplatform.googleapis.com``) with ``provider="custom"``
+    classify Gemini models as ``google_implicit`` (agreeing with ``route_ttl_ceiling``'s inferred
+    ``vertex`` provider), while spoofed hosts and non-Gemini Vertex partner models stay ``openai_spec``."""
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    regional_url = "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/endpoints/openapi"
+    req = {"messages": [{"role": "user", "content": "hi"}]}
+    usage = {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 195_000}}
+
+    gem = _agent("custom", regional_url, "publishers/google/models/gemini-4-neon", cache_ttl=None)
+    gem._use_prompt_caching = False
+    ev = _turn(gem, req, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert ev.route_class == "google_implicit"
+    assert _ends(gem) == (None, "assumed", None, None)
+    assert not prompt_cache_is_cold(gem, now=1_000.0 + 31 * 60)
+
+    # With a ``vertex`` ceiling configured, regional custom URL and route_ttl_ceiling stay aligned.
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  route_ttl_ceilings:\n    vertex: 12h\n",
+                                          encoding="utf-8")
+    gem_capped = _agent("custom", regional_url, "publishers/google/models/gemini-4-neon", cache_ttl=None)
+    gem_capped._use_prompt_caching = False
+    ev_capped = _turn(gem_capped, req, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert ev_capped.route_class == "google_implicit"
+    assert _ends(gem_capped) == ("12h", "assumed", None, 44_200.0)
+    assert not prompt_cache_is_cold(gem_capped, now=50_000.0)
+
+    # Spoofed hosts and non-Gemini partner models on regional Vertex stay openai_spec.
+    for url, model in (
+        ("https://us-central1-aiplatform.googleapis.com.evil/v1", "publishers/google/models/gemini-4-neon"),
+        ("https://evil.example/us-central1-aiplatform.googleapis.com/v1", "publishers/google/models/gemini-4-neon"),
+        (regional_url, "meta/llama-4-maverick"),
+    ):
+        other = _agent("custom", url, model, cache_ttl=None)
+        other._use_prompt_caching = False
+        other_ev = _turn(other, req, usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+        assert other_ev.route_class == "openai_spec", (url, model)
+        assert _ends(other) == ("30m", "declared", 2_800.0, 2_800.0), (url, model)
+
+
+def test_google_implicit_multi_turn_reads_with_and_without_ceiling(tmp_path, monkeypatch):
+    """Multi-turn reads on ``google_implicit`` stay assumed with no guarantee: without a ceiling both
+    ends stay None across turns; with a 12h ceiling the assumed estimate refreshes on reads while
+    guaranteed_until stays None and cold pruning never activates."""
+    from agent.prompt_cache_clock import prompt_cache_is_cold
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    req = {"messages": [{"role": "user", "content": "hi"}]}
+    read_usage = {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 195_000}}
+
+    uncapped = _agent("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-neon", cache_ttl=None)
+    uncapped._use_prompt_caching = False
+    _turn(uncapped, req, read_usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(uncapped) == (None, "assumed", None, None)
+    _turn(uncapped, req, read_usage, sent_at=2_000.0, monkeypatch=monkeypatch)
+    assert _ends(uncapped) == (None, "assumed", None, None)
+    assert cache_window(uncapped).refreshed_at == 2_000.0
+    assert not prompt_cache_is_cold(uncapped, now=2_000.0 + 31 * 60)
+
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  route_ttl_ceilings:\n    gemini: 12h\n",
+                                          encoding="utf-8")
+    capped = _agent("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-neon", cache_ttl=None)
+    capped._use_prompt_caching = False
+    _turn(capped, req, read_usage, sent_at=1_000.0, monkeypatch=monkeypatch)
+    assert _ends(capped) == ("12h", "assumed", None, 44_200.0)
+    _turn(capped, req, read_usage, sent_at=2_000.0, monkeypatch=monkeypatch)
+    assert _ends(capped) == ("12h", "assumed", None, 45_200.0)
+    assert cache_window(capped).refreshed_at == 2_000.0
+    assert not prompt_cache_is_cold(capped, now=50_000.0)
+
+
+def test_restore_cache_clock_transcript_fallback_on_native_gemini(tmp_path, monkeypatch):
+    """Transcript fallback (pre-clock session) on native Gemini restores ``google_implicit`` as
+    ``assumed`` with ``guaranteed_until=None`` and no 30m cold prune."""
+    from agent.prompt_cache_clock import prompt_cache_is_cold, restore_cache_clock
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    store = SimpleNamespace(
+        get_prompt_cache_clock=lambda sid: {"clock": None, "last_assistant_at": 2_000.0, "generation": 0},
+        prompt_cache_generation=lambda sid: 0,
+    )
+    agent = _agent("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-neon", cache_ttl=None)
+    agent._use_prompt_caching = False
+    agent._session_db = store
+
+    restored = restore_cache_clock(agent)
+    assert restored is not None
+    assert restored.route_class == "google_implicit"
+    assert restored.reason == "restored_from_transcript:google_implicit"
+    assert _ends(agent) == (None, "assumed", None, None)
+    assert not prompt_cache_is_cold(agent, now=2_000.0 + 31 * 60)
+
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  route_ttl_ceilings:\n    gemini: 12h\n",
+                                          encoding="utf-8")
+    capped_agent = _agent("gemini", "https://generativelanguage.googleapis.com/v1beta", "gemini-4-neon", cache_ttl=None)
+    capped_agent._use_prompt_caching = False
+    capped_agent._session_db = store
+    restored_capped = restore_cache_clock(capped_agent)
+    assert restored_capped is not None
+    assert restored_capped.route_class == "google_implicit"
+    assert _ends(capped_agent) == ("12h", "assumed", None, 45_200.0)
+    assert not prompt_cache_is_cold(capped_agent, now=50_000.0)
+
+
+def test_google_implicit_24h_ceiling_route_learning_and_lifecycle_edges(tmp_path, monkeypatch):
+    """End-to-end downstream consequences for ``google_implicit`` (with 24h ceiling as well as
+    without): opportunistic misses never pollute ``prompt_cache_routes`` with ``short-lived`` or
+    ``no-cache``, ``cache_window_payload`` emits no bogus learned badge, and ``edge_decision`` /
+    ``claim_edge`` never trigger cache-edge compaction or clock-based offload."""
+    import agent.prompt_cache_routes as routes
+    from agent.prompt_cache_clock import cache_window_payload, prompt_cache_is_cold
+    from agent.prompt_cache_lifecycle.warmer import get_prompt_cache_warmer
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text("prompt_caching:\n  route_ttl_ceilings:\n    gemini: 24h\n",
+                                          encoding="utf-8")
+    base_url = "https://generativelanguage.googleapis.com/v1beta"
+    model = "gemini-4-neon"
+    req = {"messages": [{"role": "user", "content": "hi"}]}
+    hit = {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 195_000}}
+    miss = {"prompt_tokens": 200_000, "completion_tokens": 500, "prompt_tokens_details": {"cached_tokens": 0}}
+
+    # Two distinct sessions each get a hit then an opportunistic silent miss 2h later (< 24h ceiling).
+    for sid in ("s1", "s2"):
+        agent = _agent("gemini", base_url, model, cache_ttl=None, session_id=sid)
+        agent._use_prompt_caching = False
+        agent.compression_enabled = True
+        agent.platform = "cli"
+        agent.context_compressor.last_prompt_tokens = 200_000
+        agent.context_compressor.threshold_tokens = 250_000
+        _turn(agent, req, hit, sent_at=1_000.0, monkeypatch=monkeypatch)
+        assert _ends(agent) == ("24h", "assumed", None, 87_400.0)
+        _turn(agent, req, miss, sent_at=8_200.0, monkeypatch=monkeypatch)
+
+    assert routes.rule_for("gemini", base_url, model, False, tier_s=86_400, now=9_000.0) is None
+    payload = cache_window_payload(agent)
+    assert payload is not None and payload["learned"] is None
+    assert payload["tier"] == "24h" and payload["confidence"] == "assumed"
+    assert payload["guaranteed_until"] is None and payload["estimated_until"] == 87_400.0
+    assert not prompt_cache_is_cold(agent, now=100_000.0)
+    warmer = get_prompt_cache_warmer(agent)
+    assert warmer.edge_decision(now=100_000.0).action is None
+    assert warmer.claim_edge(releasing=True, now=100_000.0) is None

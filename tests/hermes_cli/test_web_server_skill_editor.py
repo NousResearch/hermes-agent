@@ -165,6 +165,32 @@ class TestSkillUpdate:
         assert resp.status_code == 400
 
 
+class TestSkillSupportingFiles:
+    def test_list_read_and_write_a_reference_file(self, client, isolated_profiles):
+        skill_dir = isolated_profiles["default"] / "skills" / "dashboard-skill"
+        (skill_dir / "references").mkdir()
+        (skill_dir / "references" / "api.md").write_text("old detail\n", encoding="utf-8")
+
+        listed = client.get("/api/skills/content", params={"name": "dashboard-skill"}).json()
+        assert listed["files"] == ["references/api.md"]
+        got = client.get("/api/skills/content", params={"name": "dashboard-skill", "file": "references/api.md"})
+        assert got.status_code == 200 and got.json()["content"] == "old detail\n"
+
+        resp = client.put("/api/skills/content", json={
+            "name": "dashboard-skill", "file_path": "references/api.md", "content": "new detail\n"})
+        assert resp.status_code == 200
+        assert (skill_dir / "references" / "api.md").read_text(encoding="utf-8") == "new detail\n"
+        assert "Do the thing." in (skill_dir / "SKILL.md").read_text(encoding="utf-8")  # SKILL.md untouched
+
+    def test_paths_outside_the_support_dirs_are_refused(self, client, isolated_profiles):
+        (isolated_profiles["default"] / "config.yaml").write_text("secret: 1\n", encoding="utf-8")
+        for bad in ("../../config.yaml", "notes.txt"):
+            assert client.get("/api/skills/content", params={"name": "dashboard-skill", "file": bad}).status_code == 400
+            resp = client.put("/api/skills/content", json={"name": "dashboard-skill", "file_path": bad, "content": "x"})
+            assert resp.status_code == 400
+        assert (isolated_profiles["default"] / "config.yaml").read_text(encoding="utf-8") == "secret: 1\n"
+
+
 class TestEditorEndpointsAuth:
     @pytest.mark.parametrize(
         "method,path,kwargs",

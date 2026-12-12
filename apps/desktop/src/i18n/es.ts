@@ -2651,6 +2651,7 @@ export const esOverrides = {
     lock: 'Bloquear',
     locked: 'Bloqueado',
     lockHint: 'El agente no puede cambiar este skill mientras esté bloqueado. Tú puedes seguir editándolo.',
+    files: 'Archivos',
     unlockedHint: 'Bloquéalo para que el agente no pueda cambiar este skill. Tú puedes seguir editándolo.',
     archive: 'Archivar',
     skillArchivedTitle: 'Skill archivado',

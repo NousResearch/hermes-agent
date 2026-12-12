@@ -1641,6 +1641,7 @@ export const jaOverrides = {
     lock: 'ロック',
     locked: 'ロック中',
     lockHint: 'ロック中はエージェントがこのスキルを変更できません。自分では引き続き編集できます。',
+    files: 'ファイル',
     unlockedHint: 'ロックすると、エージェントはこのスキルを変更できなくなります。自分では引き続き編集できます。',
     archive: 'アーカイブ',
     skillArchivedTitle: 'スキルをアーカイブしました',

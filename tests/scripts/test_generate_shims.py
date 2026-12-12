@@ -188,6 +188,14 @@ def test_check_fails_on_drift_and_strays_but_not_on_ignored_output(repo):
     assert "elsewhere.py: stray" in result.stdout and "oldpkg/notes.txt: stray" in result.stdout
 
 
+def test_check_passes_on_a_crlf_checkout_of_gitattributes(repo):
+    # Git for Windows checks .gitattributes out with CRLF under `* text=auto`.
+    attributes = repo / ".gitattributes"
+    attributes.write_bytes(attributes.read_bytes().replace(b"\n", b"\r\n"))
+    result = _generate(repo, "--check")
+    assert result.returncode == 0, result.stdout
+
+
 def test_startup_list_and_hand_files_fail_only_the_check(repo):
     (repo / "pyproject.toml").write_text('[tool.hermes]\nupdate-startup-files = ["oldpkg/gone.py"]\n')
     for args, code in ((["--check"], 1), ([], 0)):

@@ -33,12 +33,21 @@ hermes_sync() {
 # hermes_bootstrap_python REPO: print the interpreter that can run pm before
 # any dependency is importable. It only emits the environment; it installs nothing.
 hermes_bootstrap_python() {
-    local repo="$1" store candidate
+    local repo="$1" home="${HERMES_HOME:-}" store candidate
+    # No HERMES_HOME: the platform default (hermes_constants._platform_default_hermes_home), which
+    # is %LOCALAPPDATA%\hermes on Windows, where install.ps1 puts the tool store.
+    if [ -z "$home" ]; then
+        case "${OSTYPE:-}" in
+            msys*|cygwin*) home="${LOCALAPPDATA:-$HOME/AppData/Local}/hermes" ;;
+            *) home="$HOME/.hermes" ;;
+        esac
+    fi
     for candidate in "$repo/.venv/bin/python" "$repo/.venv/Scripts/python.exe" \
                      "$repo/venv/bin/python" "$repo/venv/Scripts/python.exe"; do
         [ -x "$candidate" ] && { printf '%s\n' "$candidate"; return 0; }
     done
-    for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "${HERMES_HOME:-$HOME/.hermes}/tools"; do
+    # Git Bash expands a Windows path (`C:\Users\...`) only with forward slashes.
+    for store in "${HERMES_RUNTIME_DIR:-}" "$repo/../tools" "${home//\\//}/tools"; do
         [ -n "$store" ] || continue
         for candidate in "$store"/python-*/bin/python3 "$store"/python-*/python.exe \
                          "$store"/python-*/bin/python "$store"/python-*/bin/python.exe; do

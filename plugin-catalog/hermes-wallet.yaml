@@ -1,9 +1,9 @@
 name: hermes-wallet
 title: Hermes Wallet by CoinFello
 repo: https://github.com/CoinFello/hermes-wallet
-sha: 064bbb66ce281aa950bf5c7922949b53dd537c1e
-version: "0.3.3"
-description: "All of DeFi. One conversation. Hermes Wallet by CoinFello makes your agent the only DeFi interface you need: swap, bridge, lend, LP, trade perps, farm yield and automate strategy from your own CoinFello wallet. Fello, CoinFello's DeFi agent, plans and stages each step, and nothing runs until you approve your agent's transaction summary in Hermes, inside a daily spending limit CoinFello enforces. The wallet pane covers portfolio, activity, swap, send, earn, strategies and settings. Built by jacobc.eth, former Lead Managing Director at MetaMask. Sign-in is the plugin's oauth: entry (hermes auth add coinfello:coinfello, OAuth 2.1 + PKCE against app.coinfello.com); Hermes stores and refreshes the grant and the plugin never holds a token. Disclosure — crypto wallet: the agent can move funds from your CoinFello automation wallet (keys held and signing done by CoinFello's server) within the daily limit you approve on CoinFello; coinfello_execute and every coinfello_chat message go through Hermes' approval prompt, and Fello can carry out on-chain actions from an approved chat message. Talks to app.coinfello.com (which records a daily activity event per session with your account id and wallet address), LI.FI's status API (li.quest), public chain RPCs (publicnode.com and others) for swap-venue lookup, static.cx.metamask.io for token icons and Google Fonts in cards; stores non-secret wallet/card state under the Hermes home and the plugin directory; the open Desktop pane polls status and balances."
+sha: dd387c79dfa95662899b2852927872ec953ab9f9
+version: "0.4.0"
+description: "All of DeFi. One conversation. Hermes Wallet by CoinFello makes your agent the only DeFi interface you need: swap, bridge, lend, LP, trade perps, farm yield and automate strategy from your own wallets. Pick the active wallet in the pane: the CoinFello Wallet via Privy, or a phone wallet connected over WalletConnect, which confirms every transaction on the phone. Each wallet has a Manual or Automation mode: in Manual Mode nothing moves without your approval for that transaction; turning Automation on needs your approval in the browser. Fello, CoinFello's DeFi agent, plans and stages each step, and nothing runs until you approve your agent's transaction summary in Hermes, inside a daily spending limit CoinFello enforces. The wallet pane covers accounts, portfolio, activity, swap, send, earn, strategies and settings. Built by jacobc.eth, former Lead Managing Director at MetaMask. Sign-in is the plugin's oauth: entry (hermes auth add coinfello:coinfello, OAuth 2.1 + PKCE against app.coinfello.com); Hermes stores and refreshes the grant and the plugin never holds a token. Disclosure: crypto wallet. The agent can move funds from your CoinFello Wallet (keys held by Privy, signatures requested by CoinFello's server) within the daily limit you approve on CoinFello; coinfello_execute and every coinfello_chat message go through Hermes' approval prompt, and Fello can carry out on-chain actions from an approved chat message. A phone wallet's key never leaves the phone. Talks to app.coinfello.com (which records a daily activity event per session with your account id and wallet address), the WalletConnect relay (relay.walletconnect.org) when a phone wallet is connected, LI.FI's status API (li.quest), public chain RPCs (publicnode.com and others) for swap-venue lookup and transaction receipts, static.cx.metamask.io for token icons and Google Fonts in cards; stores non-secret wallet/card state and the WalletConnect session (mode 0600) under the Hermes home and the plugin directory; the open Desktop pane polls status and balances."
 maintainer: CoinFello
 tier: community
 category: tools
@@ -11,11 +11,11 @@ docs_url: https://github.com/CoinFello/hermes-wallet#readme
 requires_hermes: ">=0.23.0"
 readme: true
 platforms: []
-image: https://raw.githubusercontent.com/CoinFello/hermes-wallet/064bbb66ce281aa950bf5c7922949b53dd537c1e/docs/banner.png
+image: https://raw.githubusercontent.com/CoinFello/hermes-wallet/dd387c79dfa95662899b2852927872ec953ab9f9/docs/banner.png
 screenshots:
-  - https://raw.githubusercontent.com/CoinFello/hermes-wallet/064bbb66ce281aa950bf5c7922949b53dd537c1e/docs/pane-home.png
-  - https://raw.githubusercontent.com/CoinFello/hermes-wallet/064bbb66ce281aa950bf5c7922949b53dd537c1e/docs/pane-activity.png
-  - https://raw.githubusercontent.com/CoinFello/hermes-wallet/064bbb66ce281aa950bf5c7922949b53dd537c1e/docs/pane-settings.png
+  - https://raw.githubusercontent.com/CoinFello/hermes-wallet/dd387c79dfa95662899b2852927872ec953ab9f9/docs/pane-home.png
+  - https://raw.githubusercontent.com/CoinFello/hermes-wallet/dd387c79dfa95662899b2852927872ec953ab9f9/docs/pane-activity.png
+  - https://raw.githubusercontent.com/CoinFello/hermes-wallet/dd387c79dfa95662899b2852927872ec953ab9f9/docs/pane-settings.png
 capabilities:
   provides_tools:
     - coinfello_status
@@ -38,7 +38,10 @@ capabilities:
     - coinfello_yields
     - coinfello_prices
     - coinfello_show_card
+    - coinfello_accounts
+    - coinfello_connect_wallet
   provides_hooks:
     - pre_tool_call
+    - pre_llm_call
   provides_middleware: []
   requires_env: []

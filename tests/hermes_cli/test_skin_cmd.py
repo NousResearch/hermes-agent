@@ -123,3 +123,25 @@ def test_set_preserves_a_symlinked_skin_file():
     data = yaml.safe_load(real.read_text(encoding="utf-8"))
     assert data["colors"]["ui_tool"] == "#00FFFF"
     assert data["colors"]["background"] == "#08201f"
+
+
+def test_set_keeps_a_hand_authored_skin_byte_for_byte_except_the_one_key():
+    original = (
+        "# Oasis: hand-authored\n"
+        "# Revert: hermes config set display.skin default\n"
+        "name: oasis\n"
+        "colors:\n"
+        '  background: "#08201f"\n'
+        "  # Tool marker\n"
+        '  ui_tool: "#5fa8b8"\n'
+        "banner_logo: |\n"
+        "  [bold #ffd9a0]███ ╗[/]\n"
+        "  [bold #ffb347]╚══╝ [/]\n"
+    )
+    path = _skins() / "oasis.yaml"
+    path.write_text(original, encoding="utf-8")
+    _activate("oasis")
+
+    assert skin_cmd._skin_set("ui_tool", "#00FFFF", None) == 0
+
+    assert path.read_text(encoding="utf-8") == original.replace('"#5fa8b8"', '"#00FFFF"')

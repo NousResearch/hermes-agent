@@ -16,8 +16,9 @@ from unittest.mock import patch
 
 import pytest
 
-from agent import auxiliary_client, conversation_compression, local_prompt_progress
-from agent.auxiliary_client import _ChatStreamAccumulator, _current_aux_stream_deadline
+from agent import auxiliary_client, auxiliary_stream_watchdog, conversation_compression, local_prompt_progress
+from agent.auxiliary_client import _current_aux_stream_deadline
+from agent.auxiliary_stream_watchdog import _ChatStreamAccumulator
 from agent.conversation_compression import CompressionCommitFence, _await_worker_within_budget
 from agent.conversation_compression_deadline import compression_deadline_scope, effective_ceiling
 from agent.local_prompt_progress import PromptReadingClock, prompt_reading_hook
@@ -28,7 +29,7 @@ def clock(monkeypatch):
     """One fake monotonic clock for the stream, the reading clock and the fence."""
     now = [1000.0]
     fake = SimpleNamespace(monotonic=lambda: now[0], time=time.time)
-    for module in (auxiliary_client, local_prompt_progress, conversation_compression):
+    for module in (auxiliary_client, auxiliary_stream_watchdog, local_prompt_progress, conversation_compression):
         monkeypatch.setattr(module, "time", fake)
     return now
 
@@ -73,7 +74,7 @@ def test_progress_without_new_tokens_gets_no_time(clock):
     fence = CompressionCommitFence(total_ceiling_seconds=60)
     with compression_deadline_scope(fence):
         acc = _ChatStreamAccumulator(total_ceiling=60, host_deadline=_current_aux_stream_deadline)
-        with patch.object(auxiliary_client, "_notify_aux_progress") as alive:
+        with patch.object(auxiliary_stream_watchdog, "_notify_aux_progress") as alive:
             clock[0] += 10
             acc.feed(_progress(5_000))
             for _ in range(2):  # a server stuck at the same count

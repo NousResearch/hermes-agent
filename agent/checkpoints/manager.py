@@ -510,6 +510,30 @@ def _run_git(
         return False, "", str(exc)
 
 
+def _reseed_index(store: Path, working_dir: str, index_file: Path, tree: str, *, keep_stat: bool) -> None:
+    """Reset ``index_file`` to ``tree``, keeping its stat cache only when ``keep_stat``.
+
+    A plain ``read-tree`` (the default) writes every entry with zeroed stat
+    data, so the next ``add -A`` re-reads and re-hashes every tracked file: a
+    checkpoint costs the project's total size, but it sees every content change.
+
+    Single-tree ``read-tree -m`` keeps the cached stat of entries whose content
+    matches ``tree``, so ``add -A`` only hashes files whose stat moved. That is
+    much faster on large trees, but a same-size rewrite that restores the old
+    mtime (``cp -p``, archive extraction, re-stamping build steps) within the
+    ctime granularity git compares -- or at any time on Windows, where the
+    indexed ctime is the creation time -- looks unchanged, so the next
+    checkpoint misses it. Hence opt-in (``checkpoints.trust_stat_cache``).
+    ``-m`` has to read the old index, so an unreadable one (truncated,
+    unmerged) falls back to the plain reset.
+    """
+    attempts = (["read-tree", "-m", tree], ["read-tree", tree]) if keep_stat else (["read-tree", tree],)
+    for args in attempts:
+        ok, _, _ = _run_git(args, store, working_dir, index_file=index_file, allowed_returncodes={128})
+        if ok:
+            return
+
+
 def _git_out(args: list[str], store: Path, working_dir: str, rc: Optional[set[int]] = None) -> str:
     """stdout of a successful git call, else ``""``."""
     ok, out, _ = _run_git(args, store, working_dir, allowed_returncodes=rc)
@@ -901,6 +925,10 @@ class CheckpointManager:
     max_file_size_mb : int
         Skip adding any single file larger than this to a checkpoint.
         (Implemented via pre-stage pathspec excludes + a post-stage size check.)
+    trust_stat_cache : bool
+        Keep git's index stat cache between checkpoints so staging only hashes
+        files whose size/mtime/ctime moved. Off by default: a same-size rewrite
+        that restores the old mtime can then be missed (see ``_reseed_index``).
     """
 
     def __init__(
@@ -909,11 +937,13 @@ class CheckpointManager:
         max_snapshots: int = 20,
         max_total_size_mb: int = 500,
         max_file_size_mb: int = 10,
+        trust_stat_cache: bool = False,
     ):
         self.enabled = enabled
         self.max_snapshots = max(1, int(max_snapshots))
         self.max_total_size_mb = max(0, int(max_total_size_mb))
         self.max_file_size_mb = max(0, int(max_file_size_mb))
+        self.trust_stat_cache = bool(trust_stat_cache)
         self._checkpointed_dirs: set[str] = set()
 
     # ------------------------------------------------------------------
@@ -1000,8 +1030,7 @@ class CheckpointManager:
             store, abs_dir, index_file=index_file,
         )
         # Reset the index back to the project ref so it doesn't drift.
-        _run_git(["read-tree", _ref_name(dir_hash)], store, abs_dir,
-                 index_file=index_file, allowed_returncodes={128})
+        _reseed_index(store, abs_dir, index_file, _ref_name(dir_hash), keep_stat=self.trust_stat_cache)
         if not ok:
             return {"success": False, "error": f"Could not compute changed files: {err}"}
 
@@ -1193,10 +1222,7 @@ class CheckpointManager:
 
         # Reset staged tree back to the project's last checkpoint so the
         # index doesn't drift out of sync with the ref.
-        ref = _ref_name(dir_hash)
-        _run_git(["read-tree", ref], store, abs_dir,
-                 index_file=index_file,
-                 allowed_returncodes={128})
+        _reseed_index(store, abs_dir, index_file, _ref_name(dir_hash), keep_stat=self.trust_stat_cache)
 
         if not ok_stat and not ok_diff:
             return {"success": False, "error": "Could not generate diff"}
@@ -1580,12 +1606,7 @@ class CheckpointManager:
                 allowed_returncodes={128},
             )
             if ok_ref and ref_commit:
-                _run_git(
-                    ["read-tree", ref_commit],
-                    store, working_dir,
-                    index_file=index_file,
-                    allowed_returncodes={128},
-                )
+                _reseed_index(store, working_dir, index_file, ref_commit, keep_stat=self.trust_stat_cache)
             else:
                 try:
                     index_file.unlink()

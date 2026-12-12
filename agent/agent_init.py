@@ -1038,7 +1038,8 @@ def _load_tools(agent, enabled_toolsets, disabled_toolsets):
 
 
 def _init_session_state(agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
-    checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb, persistence=None):
+    checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb, persistence=None,
+    checkpoint_trust_stat_cache=False):
     agent.session_start = datetime.now()
     agent.session_id = session_id or new_session_id(agent.session_start)
     _publish_session_id(agent.session_id)
@@ -1054,6 +1055,7 @@ def _init_session_state(agent, session_id, session_db, parent_session_id, reason
         enabled=checkpoints_enabled, max_snapshots=checkpoint_max_snapshots,
         max_total_size_mb=checkpoint_max_total_size_mb,
         max_file_size_mb=checkpoint_max_file_size_mb,
+        trust_stat_cache=checkpoint_trust_stat_cache,
     )
 
     agent._session_db, agent.persistence = session_db, persistence  # optional store and its storage interface
@@ -2031,7 +2033,7 @@ def init_agent(
     iteration_budget: IterationBudget = None, run_budget_seconds: Optional[float] = None,
     fallback_model: dict[str, Any] | None = None, credential_pool=None, checkpoints_enabled: bool = False,
     checkpoint_max_snapshots: int = 20, checkpoint_max_total_size_mb: int = 500,
-    checkpoint_max_file_size_mb: int = 10, pass_session_id: bool = False,
+    checkpoint_max_file_size_mb: int = 10, checkpoint_trust_stat_cache: bool = False, pass_session_id: bool = False,
     requested_provider: str | None = None, capabilities: Optional[dict[str, bool]] = None, cwd: Optional[str] = None,
     side_agent: bool = False, memory_manager=None, memory_agent_context: str | None = None,
     tool_result_metadata_callback: Optional[Callable[..., dict]] = None,
@@ -2116,7 +2118,7 @@ def init_agent(
     _init_session_state(
         agent, session_id, session_db, parent_session_id, reasoning_config, max_tokens,
         checkpoints_enabled, checkpoint_max_snapshots, checkpoint_max_total_size_mb, checkpoint_max_file_size_mb,
-        persistence=persistence)
+        persistence=persistence, checkpoint_trust_stat_cache=checkpoint_trust_stat_cache)
 
     # Load config once for memory, skills, and compression sections
     try:

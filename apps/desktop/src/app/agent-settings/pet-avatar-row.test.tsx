@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type * as ReactQuery from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
@@ -127,3 +127,38 @@ it('saves a chosen pet as the agent picture through the agent own backend', asyn
   expect(preview?.getAttribute('src')).toBe(PET_ICON)
   expect(container.querySelector('[data-slot="agent-pet-avatar-picker"]')).toBeNull()
 })
+
+// A pet thumbnail still loading when the user moves on to artwork must not land afterwards and
+// overwrite the newer choice (or close the artwork gallery under them).
+it('drops a pet pick whose thumbnail arrives after the gallery closed', async () => {
+  let deliver: (value: { dataUri: string; ok: boolean }) => void = () => undefined
+
+  request.mockImplementation(async (_connection: string, _profile: string, method: string) =>
+    method === 'pet.gallery'
+      ? { active: '', enabled: false, pets: [{ displayName: 'Axolotl', installed: true, slug: 'axolotl' }] }
+      : new Promise(resolve => {
+          deliver = resolve
+        })
+  )
+
+  const { container } = render(
+    <MemoryRouter initialEntries={['/settings?agentProfile=scout&panel=settings&tab=agent:general']}>
+      <AgentGeneralSettings
+        onProfileRenamed={vi.fn(async () => undefined)}
+        owner={{ connectionId: 'local', profile: 'scout' }}
+      />
+    </MemoryRouter>
+  )
+
+  fireEvent.click(screen.getByRole('button', { name: en.settings.appearance.pet.chooseTitle }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Axolotl' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Choose artwork' }))
+  expect(container.querySelector('[data-slot="agent-pet-avatar-picker"]')).toBeNull()
+
+  await act(async () => deliver({ dataUri: PET_ICON, ok: true }))
+
+  expect(persist).not.toHaveBeenCalled()
+  // The artwork gallery the user opened is still open.
+  expect(screen.getByRole('button', { name: 'Done' })).toBeTruthy()
+})
+

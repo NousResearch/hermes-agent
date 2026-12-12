@@ -444,8 +444,9 @@ def _publish_compression_child_on_conn(
         cwd=cwd, profile_name=profile_name)
     # Carried handoff tail rows arrive without a timestamp and would otherwise be stamped
     # `now`, breaking their _display_dedupe_key identity with the parent's durable originals
-    # and duplicating them in the lineage display read (#59661).
-    _carry_parent_timestamps(holder, conn, parent_session_id, messages)
+    # and duplicating them in the lineage display read (#59661). Exclude rows above watermark
+    # since those are unseen concurrent appends cloned separately below.
+    _carry_parent_timestamps(holder, conn, parent_session_id, messages, max_id=watermark)
     total_messages, total_tool_calls = _insert_message_rows(holder, conn, child_session_id, messages)
     if watermark is not None:
         # Clone the parent's concurrent tail into the child after the handoff;

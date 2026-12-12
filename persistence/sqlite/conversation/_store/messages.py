@@ -21,7 +21,8 @@ from persistence.sqlite._schema_ddl import (
 from persistence.sqlite.conversation._store.sql_common import _COMPRESSION_LOCK_ROW_SQL, _ENDED_ROW_SQL, _in_one_read, _placeholders
 from functools import partial
 from persistence.sqlite.conversation._store.compaction_display import (
-    display_copy_order_sql, later_tool_copy_ids, not_a_later_tool_copy_sql,
+    NonToolUidFolder, carry_parent_timestamps_on_conn, display_copy_filter_sql,
+    display_copy_order_sql, later_tool_copy_ids,
 )
 from persistence.sqlite.conversation._store.replayed_user import (
     _canonical_replayed_user_content, _exact_replayed_user_clone_key, _find_duplicate_replayed_user_message,
@@ -557,38 +558,12 @@ def get_message_role(holder: StoreHolder, session_id: str, row_id: int) -> Optio
     return row[0] if row else None
 
 
-def _carry_parent_timestamps(holder: StoreHolder, conn, parent_session_id: str, messages: list[dict[str, Any]]) -> None:
-    """Adopt the durable parent row's timestamp onto carried handoff rows so the re-inserted child row keeps
-    the original's display identity (see _display_dedupe_key). Idempotent; never overwrites a timestamp the
-    dict already carries; rows with no match keep their caller-supplied/now_ts value.
-
-    Content identity = _display_dedupe_key's content key minus the timestamp (role, encoded content,
-    tool_call_id, encoded tool_calls, tool_name). Donors are the parent's ACTIVE rows, consumed first-match-wins in id
-    order so two identical-content turns cannot both grab the same parent row. Best-effort: on any error
-    the insert falls back to today's behavior (publish-time stamp) and never breaks publish.
-    """
-    try:
-        candidates = [i for i, msg in enumerate(messages)
-            if isinstance(msg, dict) and coerce_epoch(msg.get("timestamp"), field="message timestamp") is None]
-        if not candidates:
-            return
-        donors: dict[tuple[Any, ...], list[Any]] = {}
-        for row in conn.execute(
-                "SELECT id, role, content, timestamp, tool_call_id, tool_calls, tool_name FROM messages "
-                "WHERE session_id = ? AND active = 1 ORDER BY id", (parent_session_id,)).fetchall():
-            donors.setdefault((row["role"], row["content"], row["tool_call_id"], row["tool_calls"],
-                row["tool_name"]), []).append(row["timestamp"])
-        for i in candidates:
-            msg = messages[i]
-            tool_calls = _parse_tool_calls(msg.get("tool_calls"))
-            key = (msg.get("role", "unknown"), _encode_content(msg.get("content")),
-                msg.get("tool_call_id"), json.dumps(tool_calls) if tool_calls else None,
-                _scrub_surrogates(msg.get("tool_name")))
-            queue = donors.get(key)
-            if queue:
-                msg["timestamp"] = queue.pop(0)
-    except Exception:  # health: allow BLE001 -- a failed carry keeps the publish-time stamps
-        return  # Best-effort: a failed carry falls back to the publish-time stamp, never breaks publish.
+def _carry_parent_timestamps(
+    holder: StoreHolder, conn, parent_session_id: str, messages: list[dict[str, Any]], *,
+    exclude_ids: Any = (), max_id: Optional[int] = None,
+) -> None:
+    """Adopt durable active parent timestamps onto carried handoff rows before archiving/inserting."""
+    carry_parent_timestamps_on_conn(conn, parent_session_id, messages, exclude_ids=exclude_ids, max_id=max_id)
 
 
 def _insert_message_rows(holder: StoreHolder, conn, session_id: str, messages: list[dict[str, Any]], *,
@@ -822,6 +797,9 @@ def _archive_named_rows(
     # A weak claim (a rewritten carry naming the row) is archived as compacted history, never rewound out of display.
     rewind_ids += [row_id for row_id in unseen if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
+    # Adopt active donor timestamps BEFORE deactivating/archiving active rows (#59661, #155151).
+    # Exclude unseen concurrent appends (clone_ids) so they never collide with bare handoff rows.
+    _carry_parent_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
         conn.execute(
@@ -829,10 +807,6 @@ def _archive_named_rows(
             f"WHERE session_id = ? AND id IN ({placeholders})",
             [session_id, *rewind_ids])
     conn.execute(_ARCHIVE_ACTIVE_SQL, (session_id,))
-    # Same identity carry as publish_compression_child (#59661): carried tail copies keep the
-    # durable row's timestamp so display dedupe still collapses generations. Donors are active-only;
-    # the rewound/archived originals above never donate, so this is a no-op for a clean compaction.
-    _carry_parent_timestamps(holder, conn, session_id, compacted_messages)
     inserted, tool_calls_total = _insert_message_rows(holder, conn, session_id, compacted_messages)
     if clone_ids:
         _ids, unseen_tool_calls = _tail_rows_after_watermark(holder,
@@ -964,6 +938,9 @@ def _archive_and_compact_on_conn(
     # A weak claim (a rewritten carry naming the row) is archived as compacted history, never rewound out of display.
     rewind_ids += [row_id for row_id in tail_ids if row_id not in weak_claims]
     rewind_ids = list(dict.fromkeys(rewind_ids))
+    # Adopt active donor timestamps BEFORE deactivating/archiving active rows (#59661, #155151).
+    # Exclude unseen concurrent appends (clone_ids) so they never collide with bare handoff rows.
+    _carry_parent_timestamps(holder, conn, session_id, compacted_messages, exclude_ids=clone_ids)
     if rewind_ids:
         placeholders = _placeholders(rewind_ids)
         conn.execute("UPDATE messages SET active = 0, compacted = 0 "
@@ -971,10 +948,6 @@ def _archive_and_compact_on_conn(
         conn.execute(f"{_ARCHIVE_ACTIVE_SQL} AND id NOT IN ({placeholders})", [session_id, *rewind_ids])
     else:
         conn.execute(_ARCHIVE_ACTIVE_SQL, (session_id,))
-    # Same identity carry as publish_compression_child (#59661): carried tail copies keep the
-    # durable row's timestamp so display dedupe still collapses generations. Donors are active-only;
-    # the rewound/archived originals above never donate, so this is a no-op for a clean compaction.
-    _carry_parent_timestamps(holder, conn, session_id, compacted_messages)
     inserted, tool_calls_total = _insert_message_rows(holder, conn, session_id, compacted_messages)
     if clone_ids:
         _clone_message_rows(holder, conn, clone_ids)
@@ -1155,6 +1128,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
     seen: dict[tuple[Any, ...], Any] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     uid_key: dict[Any, tuple[Any, ...]] = {}  # message_uid -> the display key of its first copy
+    non_tool_folder = NonToolUidFolder()
     removed: dict[Any, bool] = {}  # copy identity -> its newest copy is removed (rows come in id order)
     identities: dict[tuple[Any, ...], Optional[list[Any]]] = {}
     removed_ts: set[Any] = set()
@@ -1190,6 +1164,7 @@ def _dedupe_display_generations(holder: StoreHolder, rows, *, drop_removed: bool
         # Only the summary carrier folds by uid: other rewritten copies (a pruned tool stub) must keep
         # their archived original visible.
         key = _fold_summary_carrier(row, key, uid_key)
+        key = non_tool_folder.fold_row(row, key)
         if members is not None:
             members.setdefault(key, []).append(row["id"])
         cur = seen.get(key)
@@ -1224,6 +1199,7 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
     steer sidecar was keyed holds the prompt's identity, which the removed-row reads compare by."""
     first_id: dict[bytes, int] = {}
     uid_identity: dict[str, bytes] = {}  # message_uid -> its first copy's identity (the carrier rule)
+    non_tool_folder = NonToolUidFolder()
     last_id = 0
     while True:
         rows = conn.execute(
@@ -1245,6 +1221,7 @@ def _reconcile_display_orders(holder: StoreHolder, conn, session_id: str) -> Non
                 continue
             identity = _fold_summary_carrier(
                 row, _display_identity(_display_dedupe_key(holder, row)), uid_identity)
+            identity = non_tool_folder.fold_row(row, identity, holder=holder, session_id=session_id)
             # A row already holding this identity keeps its stored slot (an in-place prune changes a
             # row's content, not its place); otherwise the slot is the identity's first row.
             kept = row["display_order"] if row["display_identity"] == identity else None
@@ -1330,7 +1307,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
     return conn.execute(
         f"""WITH page AS (
                    SELECT display_order FROM messages
-                   WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("messages")}{keyset}
+                   WHERE session_id = ? AND (active = 1 OR compacted = 1){DISPLAY_VISIBLE_SQL}{display_copy_filter_sql("messages")}{keyset}
                    GROUP BY display_order ORDER BY display_order {direction}
                    LIMIT ? OFFSET ?
                )
@@ -1339,7 +1316,7 @@ def _display_rows_from_conn(conn, session_id: str, *, limit: Optional[int] = Non
                    SELECT candidate.id FROM messages AS candidate
                    WHERE candidate.session_id = ?
                      AND candidate.display_order = page.display_order
-                     AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql("candidate")}
+                     AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{display_copy_filter_sql("candidate")}
                    ORDER BY {display_copy_order_sql("candidate")} LIMIT 1
                )
                ORDER BY page.display_order ASC""",
@@ -1353,7 +1330,7 @@ def display_message_count(holder: StoreHolder, session_id: str) -> int:
     backfills them), so the count is zero exactly when the read paints nothing."""
     row = holder._read_one(
         "SELECT COUNT(*) FROM (SELECT DISTINCT display_order FROM messages WHERE session_id = ?"
-        f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('messages')})", (session_id,))
+        f"{_DISPLAY_ACTIVE_CLAUSE}{DISPLAY_VISIBLE_SQL}{display_copy_filter_sql('messages')})", (session_id,))
     return int(row[0]) if row is not None else 0
 
 

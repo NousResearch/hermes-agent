@@ -114,6 +114,225 @@ function retiredOptimisticUserIndices(existing: ChatMessage[], olderPage: ChatMe
   return retired
 }
 
+const roleUidKey = (role: ChatMessage['role'], uid: string): string => `${role}:${uid}`
+
+/** Unique non-empty backend `message_uid` values this message represents, in arrival order. */
+export function transcriptMessageUids(message: ChatMessage): string[] {
+  const uids: string[] = []
+
+  const add = (value: string | undefined) => {
+    const trimmed = typeof value === 'string' ? value.trim() : ''
+
+    if (trimmed && !uids.includes(trimmed)) {
+      uids.push(trimmed)
+    }
+  }
+
+  add(message.messageUid)
+
+  if (message.sourceMessageUids) {
+    for (const uid of message.sourceMessageUids) {
+      add(uid)
+    }
+  }
+
+  return uids
+}
+
+function isUidMergeEligible(message: ChatMessage): boolean {
+  return !message.pending && !message.interim && !message.error && message.persistedTurn?.complete !== false
+}
+
+/**
+ * Uids that must be covered before another message may supersede `message`.
+ * When hydration stamped `part.sourceMessageUid` on visible text/reasoning
+ * parts, those visible source rows are required (so a WS `/compress` projection
+ * that omits empty tool-call-only assistant rows still matches its REST-hydrated
+ * counterpart via shared reply/narration uids, while a partial fold missing a
+ * visible reply row is never dropped). Otherwise falls back to all uids on the
+ * message.
+ */
+function requiredMessageUids(message: ChatMessage): string[] {
+  const partUids: string[] = []
+
+  for (const part of message.parts) {
+    const trimmed = typeof part.sourceMessageUid === 'string' ? part.sourceMessageUid.trim() : ''
+
+    if (trimmed && !partUids.includes(trimmed)) {
+      partUids.push(trimmed)
+    }
+  }
+
+  if (partUids.length) {
+    const primary = typeof message.messageUid === 'string' ? message.messageUid.trim() : ''
+
+    if (primary && !partUids.includes(primary)) {
+      partUids.unshift(primary)
+    }
+
+    return partUids
+  }
+
+  return transcriptMessageUids(message)
+}
+
+/**
+ * Same-role `message_uid` coverage: true when `candidate` and `target` share
+ * `role`, both carry non-empty uids, and every required uid of `candidate` is
+ * present on `target` (never matching on prose equality alone, and never
+ * dropping a folded visible source row that `target` omits).
+ */
+export function sameRoleMessageUidMatch(candidate: ChatMessage, target: ChatMessage): boolean {
+  if (candidate.role !== target.role) {
+    return false
+  }
+
+  const candidateUids = requiredMessageUids(candidate)
+  const targetUids = transcriptMessageUids(target)
+
+  if (!candidateUids.length || !targetUids.length) {
+    return false
+  }
+
+  const targetSet = new Set(targetUids)
+
+  return candidateUids.every(uid => targetSet.has(uid))
+}
+
+function indexRoleUids(messages: ChatMessage[]): Set<string> {
+  const uids = new Set<string>()
+
+  for (const message of messages) {
+    for (const uid of transcriptMessageUids(message)) {
+      uids.add(roleUidKey(message.role, uid))
+    }
+  }
+
+  return uids
+}
+
+function coveredByRoleUids(message: ChatMessage, roleUids: Set<string>): boolean {
+  if (!isUidMergeEligible(message)) {
+    return false
+  }
+
+  const uids = requiredMessageUids(message)
+
+  return uids.length > 0 && uids.every(uid => roleUids.has(roleUidKey(message.role, uid)))
+}
+
+interface ExistingTranscriptIndex {
+  rowIndices: Map<number, number>
+  idIndices: Map<string, number>
+  partRowIndices: Map<number, number>
+  uidIndices: Map<string, number>
+}
+
+function buildExistingTranscriptIndex(existing: ChatMessage[]): ExistingTranscriptIndex {
+  const rowIndices = new Map<number, number>()
+  const idIndices = new Map<string, number>()
+  // Part-level durable identity. Hydration folds a turn's tool rows and its
+  // final reply into one bubble addressed by its FIRST source row
+  // (message.rowId), while the final reply rides inside as a text part with
+  // its own sourceRowId. Message-level matching alone misses that shared
+  // final row and appends the fold next to the settled live bubble, so the
+  // same reply renders twice (#123801).
+  const partRowIndices = new Map<number, number>()
+  // Compaction re-mints durable row ids while preserving backend message_uid.
+  // Indexing role-scoped uids keeps carried turns anchored across rewrites.
+  const uidIndices = new Map<string, number>()
+
+  existing.forEach((message, index) => {
+    if (message.rowId !== undefined) {
+      rowIndices.set(message.rowId, index)
+    }
+
+    for (const part of message.parts) {
+      if (part.sourceRowId !== undefined) {
+        partRowIndices.set(part.sourceRowId, index)
+      }
+    }
+
+    for (const uid of transcriptMessageUids(message)) {
+      const key = roleUidKey(message.role, uid)
+
+      if (!uidIndices.has(key)) {
+        uidIndices.set(key, index)
+      }
+    }
+
+    idIndices.set(message.id, index)
+  })
+
+  return { rowIndices, idIndices, partRowIndices, uidIndices }
+}
+
+// A fetched fold is only a duplicate when EVERY row (or message_uid) it
+// carries is already held; one unheld row (narration beside a tool call) means
+// dropping it would lose that content, so it is appended as before.
+function findOlderMessageAnchor(message: ChatMessage, index: ExistingTranscriptIndex): number | undefined {
+  const direct =
+    (message.rowId !== undefined ? index.rowIndices.get(message.rowId) : undefined) ?? index.idIndices.get(message.id)
+
+  if (direct !== undefined) {
+    return direct
+  }
+
+  const rowAnchors = transcriptRowIds(message).map(row => index.rowIndices.get(row) ?? index.partRowIndices.get(row))
+
+  if (rowAnchors.length && !rowAnchors.includes(undefined)) {
+    // With a rowId the fold is addressed by its FIRST source row, the same key
+    // hydration uses. Without one its part rows are the only identity, and the
+    // last of them is the turn's final reply — the row the settled live bubble
+    // holds (#123801) — so preceding pending rows land before that bubble.
+    return message.rowId !== undefined ? rowAnchors[0] : rowAnchors[rowAnchors.length - 1]
+  }
+
+  const uidAnchors = requiredMessageUids(message).map(uid => index.uidIndices.get(roleUidKey(message.role, uid)))
+
+  if (!uidAnchors.length || uidAnchors.includes(undefined)) {
+    return undefined
+  }
+
+  return message.messageUid !== undefined ? uidAnchors[0] : uidAnchors[uidAnchors.length - 1]
+}
+
+/**
+ * When `pending` holds strictly older pre-compaction rows whose durable row ids
+ * precede newer summary/rewritten rows in `existing[lastAnchor + 1 .. anchor - 1]`
+ * (for example `/compress` calling `mergeOlderTranscriptPage(postCompress, preCompress)`),
+ * insert `pending` before those newer rows so `[U1, A1, SUMMARY, U2', A2']` stays
+ * in chronological order instead of placing `U1, A1` after `SUMMARY`.
+ */
+function pendingInsertionIndex(
+  existing: ChatMessage[],
+  pending: ChatMessage[],
+  anchor: number,
+  lastAnchor: number
+): number {
+  const pendingRowIds = pending.flatMap(transcriptRowIds)
+
+  if (!pendingRowIds.length) {
+    return anchor
+  }
+
+  const maxPendingRowId = Math.max(...pendingRowIds)
+  const lowerBound = Math.max(0, lastAnchor + 1)
+  let position = anchor
+
+  while (position > lowerBound) {
+    const leadingRowIds = transcriptRowIds(existing[position - 1])
+
+    if (!leadingRowIds.length || Math.min(...leadingRowIds) <= maxPendingRowId) {
+      break
+    }
+
+    position -= 1
+  }
+
+  return position
+}
+
 export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: ChatMessage[]): ChatMessage[] {
   // Backfill only makes sense under an already-hydrated tail. An empty store
   // here means the session was swapped or wiped mid-fetch; prepending would
@@ -123,30 +342,7 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   }
 
   const retired = retiredOptimisticUserIndices(existing, olderPage)
-
-  const existingRowIndices = new Map<number, number>()
-  const existingIdIndices = new Map<string, number>()
-  // Part-level durable identity. Hydration folds a turn's tool rows and its
-  // final reply into one bubble addressed by its FIRST source row
-  // (message.rowId), while the final reply rides inside as a text part with
-  // its own sourceRowId. Message-level matching alone misses that shared
-  // final row and appends the fold next to the settled live bubble, so the
-  // same reply renders twice (#123801).
-  const existingPartRowIndices = new Map<number, number>()
-
-  existing.forEach((message, index) => {
-    if (message.rowId !== undefined) {
-      existingRowIndices.set(message.rowId, index)
-    }
-
-    for (const part of message.parts) {
-      if (part.sourceRowId !== undefined) {
-        existingPartRowIndices.set(part.sourceRowId, index)
-      }
-    }
-
-    existingIdIndices.set(message.id, index)
-  })
+  const index = buildExistingTranscriptIndex(existing)
 
   // The offset counts backwards from the newest durable row. While a long
   // turn persists, an "older" page can overlap the cached tail AND extend
@@ -156,30 +352,8 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
   let pending: ChatMessage[] = []
   let lastAnchor = -1
 
-  const heldRowAnchor = (row: number) => existingRowIndices.get(row) ?? existingPartRowIndices.get(row)
-
-  // A fetched fold is only a duplicate when EVERY row it carries is already
-  // held; one unheld row (narration beside a tool call) means dropping it
-  // would lose that content, so it is appended as before.
-  const partRowAnchor = (message: ChatMessage): number | undefined => {
-    const anchors = transcriptRowIds(message).map(heldRowAnchor)
-
-    if (!anchors.length || anchors.includes(undefined)) {
-      return undefined
-    }
-
-    // With a rowId the fold is addressed by its FIRST source row, the same key
-    // hydration uses. Without one its part rows are the only identity, and the
-    // last of them is the turn's final reply — the row the settled live bubble
-    // holds (#123801) — so preceding pending rows land before that bubble.
-    return message.rowId !== undefined ? anchors[0] : anchors[anchors.length - 1]
-  }
-
   for (const message of olderPage) {
-    const anchor =
-      (message.rowId !== undefined ? existingRowIndices.get(message.rowId) : undefined) ??
-      existingIdIndices.get(message.id) ??
-      partRowAnchor(message)
+    const anchor = findOlderMessageAnchor(message, index)
 
     if (anchor === undefined) {
       pending.push(message)
@@ -188,7 +362,8 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
     }
 
     if (pending.length) {
-      insertions.set(anchor, [...(insertions.get(anchor) ?? []), ...pending])
+      const insertAt = pendingInsertionIndex(existing, pending, anchor, lastAnchor)
+      insertions.set(insertAt, [...(insertions.get(insertAt) ?? []), ...pending])
       pending = []
     }
 
@@ -206,15 +381,15 @@ export function mergeOlderTranscriptPage(existing: ChatMessage[], olderPage: Cha
 
   const merged: ChatMessage[] = []
 
-  for (let index = 0; index <= existing.length; index++) {
-    const additions = insertions.get(index)
+  for (let i = 0; i <= existing.length; i++) {
+    const additions = insertions.get(i)
 
     if (additions) {
       merged.push(...additions)
     }
 
-    if (index < existing.length && !retired.has(index)) {
-      merged.push(existing[index])
+    if (i < existing.length && !retired.has(i)) {
+      merged.push(existing[i])
     }
   }
 
@@ -306,10 +481,32 @@ function joinBoundaryToolResults(existing: ChatMessage[], newerPage: ChatMessage
     : { existing, newerPage }
 }
 
+function isNewerMessageAlreadyHeld(
+  message: ChatMessage,
+  existingRowIds: Set<number>,
+  existingIds: Set<string>,
+  existingPartRowIds: Set<number>,
+  existingRoleUids: Set<string>
+): boolean {
+  if ((message.rowId !== undefined && existingRowIds.has(message.rowId)) || existingIds.has(message.id)) {
+    return true
+  }
+
+  const sourceRows = transcriptRowIds(message)
+
+  if (sourceRows.length > 0 && sourceRows.every(row => existingRowIds.has(row) || existingPartRowIds.has(row))) {
+    return true
+  }
+
+  const sourceUids = requiredMessageUids(message)
+
+  return sourceUids.length > 0 && sourceUids.every(uid => existingRoleUids.has(roleUidKey(message.role, uid)))
+}
+
 /**
  * Append a newer historical page to an open display window, skipping any
- * message already covered by durable row id, renderer id, or folded part rows.
- * Preserves reference identity when nothing new is appended.
+ * message already covered by durable row id, renderer id, folded part rows,
+ * or same-role message_uid. Preserves reference identity when nothing new is appended.
  */
 export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessage[]): ChatMessage[] {
   if (held.length === 0 || fetched.length === 0) {
@@ -320,6 +517,7 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
   const existingRowIds = new Set<number>()
   const existingIds = new Set<string>()
   const existingPartRowIds = new Set<number>()
+  const existingRoleUids = new Set<string>()
 
   for (const message of existing) {
     if (message.rowId !== undefined) {
@@ -332,28 +530,16 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
       }
     }
 
+    for (const uid of transcriptMessageUids(message)) {
+      existingRoleUids.add(roleUidKey(message.role, uid))
+    }
+
     existingIds.add(message.id)
   }
 
-  const additions: ChatMessage[] = []
-
-  for (const message of newerPage) {
-    if (message.rowId !== undefined && existingRowIds.has(message.rowId)) {
-      continue
-    }
-
-    if (existingIds.has(message.id)) {
-      continue
-    }
-
-    const sourceRows = transcriptRowIds(message)
-
-    if (sourceRows.length > 0 && sourceRows.every(row => existingRowIds.has(row) || existingPartRowIds.has(row))) {
-      continue
-    }
-
-    additions.push(message)
-  }
+  const additions = newerPage.filter(
+    message => !isNewerMessageAlreadyHeld(message, existingRowIds, existingIds, existingPartRowIds, existingRoleUids)
+  )
 
   return additions.length ? [...existing, ...additions] : existing
 }
@@ -373,9 +559,17 @@ export function mergeNewerTranscriptPage(held: ChatMessage[], fetched: ChatMessa
  * is the transcript now on screen — a compaction rewrite or a different
  * session — and replaces the window.
  */
-function pageCoversWindow(previous: ChatMessage[], refreshedIds: Set<string>, refreshedRowIds: Set<number>): boolean {
+function pageCoversWindow(
+  previous: ChatMessage[],
+  refreshedIds: Set<string>,
+  refreshedRowIds: Set<number>,
+  refreshedRoleUids: Set<string>
+): boolean {
   return previous.every(
-    message => (message.rowId !== undefined && refreshedRowIds.has(message.rowId)) || refreshedIds.has(message.id)
+    message =>
+      (message.rowId !== undefined && refreshedRowIds.has(message.rowId)) ||
+      refreshedIds.has(message.id) ||
+      coveredByRoleUids(message, refreshedRoleUids)
   )
 }
 
@@ -472,6 +666,92 @@ function withoutLiveTurnsThePageStores(trailing: ChatMessage[], page: ChatMessag
   return start < 0 ? trailing : trailing.slice(0, start)
 }
 
+function resolveCoveredPreviousRowId(
+  message: ChatMessage,
+  refreshedBySource: Map<number, ChatMessage>
+): number | undefined {
+  const sourceIds = transcriptRowIds(message)
+  const folded = sourceIds.length ? refreshedBySource.get(sourceIds[0]) : undefined
+
+  // A completed live reply is addressed by its final row; hydration can
+  // fold that row into an earlier tool bubble. Give both the fold's slot,
+  // so the fresh copy replaces the live one without losing its leading rows.
+  // Partial/live bubbles may still hold an uncommitted suffix.
+  const covered =
+    isUidMergeEligible(message) &&
+    message.durableComplete !== false &&
+    folded?.role === message.role &&
+    sourceIds.every(id => refreshedBySource.get(id) === folded)
+
+  return covered ? (folded?.rowId ?? message.rowId) : message.rowId
+}
+
+/**
+ * Find already-placed `previous` slot(s) in `byRowId` whose same-role
+ * `message_uid`s are all covered by a re-minted `freshMessage`. Replaces the
+ * earliest matching slot in place (preserving chronological position with zero
+ * duplication) and carries over any leading rows from merged slots.
+ */
+function claimPreviousUidSlot(
+  freshMessage: ChatMessage,
+  byRowId: Map<number, StoredRowSlot>,
+  previousSlots: Set<number>
+): { leading: ChatMessage[]; slot: number } | undefined {
+  const freshUids = transcriptMessageUids(freshMessage)
+
+  if (!freshUids.length) {
+    return undefined
+  }
+
+  const freshUidSet = new Set(freshUids)
+  const matchingSlots: number[] = []
+
+  for (const [slot, entry] of byRowId.entries()) {
+    if (!previousSlots.has(slot) || entry.message.role !== freshMessage.role || !isUidMergeEligible(entry.message)) {
+      continue
+    }
+
+    const prevUids = requiredMessageUids(entry.message)
+
+    if (prevUids.length > 0 && prevUids.every(uid => freshUidSet.has(uid))) {
+      matchingSlots.push(slot)
+    }
+  }
+
+  if (!matchingSlots.length) {
+    return undefined
+  }
+
+  matchingSlots.sort((a, b) => a - b)
+  const [primary, ...secondary] = matchingSlots
+  const leading = [...(byRowId.get(primary)?.leading ?? [])]
+
+  for (const extra of secondary) {
+    leading.push(...(byRowId.get(extra)?.leading ?? []))
+    byRowId.delete(extra)
+    previousSlots.delete(extra)
+  }
+
+  previousSlots.delete(primary)
+
+  return { leading, slot: primary }
+}
+
+function migrateAnchoredNotices(anchored: Map<number, ChatMessage[]>, fromSlot: number, toSlot: number): void {
+  if (fromSlot === toSlot) {
+    return
+  }
+
+  const moved = anchored.get(fromSlot)
+
+  if (!moved) {
+    return
+  }
+
+  anchored.set(toSlot, [...(anchored.get(toSlot) ?? []), ...moved])
+  anchored.delete(fromSlot)
+}
+
 /**
  * Stored-id merge for a page that overlaps the window but does not anchor in
  * front of it. A row with no stored id travels with the next stored row after
@@ -486,6 +766,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const refreshedIds = new Set(refreshedTail.map(message => message.id))
+  const refreshedRoleUids = indexRoleUids(refreshedTail)
   const refreshedBySource = new Map<number, ChatMessage>()
 
   for (const message of refreshedTail) {
@@ -495,6 +776,7 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   }
 
   const byRowId = new Map<number, StoredRowSlot>()
+  const previousSlots = new Set<number>()
   // A turn the page holds whole is the page's to draw, whatever stored ids
   // its live rows managed to bind (see transcript-receipt-turns).
   const receiptDrop = dropReceiptTurnsThePageHolds(previous, refreshedTail)
@@ -518,46 +800,43 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
     let pending: ChatMessage[] = []
 
     for (const message of messages) {
-      const sourceIds = transcriptRowIds(message)
-      const folded = sourceIds.length ? refreshedBySource.get(sourceIds[0]) : undefined
-
-      // A completed live reply is addressed by its final row; hydration can
-      // fold that row into an earlier tool bubble. Give both the fold's slot,
-      // so the fresh copy replaces the live one without losing its leading rows.
-      // Partial/live bubbles may still hold an uncommitted suffix.
-      const covered =
-        !fresh &&
-        !message.pending &&
-        !message.interim &&
-        !message.error &&
-        message.durableComplete !== false &&
-        message.persistedTurn?.complete !== false &&
-        folded?.role === message.role &&
-        sourceIds.every(id => refreshedBySource.get(id) === folded)
-
-      const rowId = covered ? (folded?.rowId ?? message.rowId) : message.rowId
+      const rowId = fresh ? message.rowId : resolveCoveredPreviousRowId(message, refreshedBySource)
 
       if (rowId === undefined) {
         // The fresh page's copy of an unstored row wins over the window's.
-        if (fresh || !refreshedIds.has(message.id)) {
+        if (fresh || (!refreshedIds.has(message.id) && !coveredByRoleUids(message, refreshedRoleUids))) {
           pending.push(message)
         }
 
         continue
       }
 
-      const existing = byRowId.get(rowId)
+      if (fresh) {
+        const claimed = byRowId.has(rowId) ? undefined : claimPreviousUidSlot(message, byRowId, previousSlots)
+        const targetSlot = claimed ? claimed.slot : rowId
+        const existing = byRowId.get(targetSlot)
+        const priorLeading = claimed ? claimed.leading : existing?.leading
+        const leading = pending.length === 0 && priorLeading ? priorLeading : pending
 
-      if (!fresh && existing) {
+        if (claimed) {
+          migrateAnchoredNotices(anchored, rowId, targetSlot)
+        }
+
+        byRowId.set(targetSlot, { message, leading })
+        previousSlots.delete(targetSlot)
         pending = []
 
         continue
       }
 
-      // The fresh page replaces the row; keep the window's leading rows when
-      // the page brought none of its own for it.
-      const leading = fresh && existing && pending.length === 0 ? existing.leading : pending
-      byRowId.set(rowId, { message, leading })
+      if (byRowId.has(rowId)) {
+        pending = []
+
+        continue
+      }
+
+      byRowId.set(rowId, { message, leading: pending })
+      previousSlots.add(rowId)
       pending = []
     }
 
@@ -587,32 +866,57 @@ function mergeOverlappingTail(previous: ChatMessage[], refreshedTail: ChatMessag
   return [...stored, ...refreshedTrailing, ...previousTrailing, ...unplaced]
 }
 
+function findFirstDurableAnchor(previous: ChatMessage[], firstDurable: ChatMessage | undefined): number {
+  if (firstDurable === undefined) {
+    return -1
+  }
+
+  const byRowId = previous.findIndex(message => message.rowId === firstDurable.rowId)
+
+  if (byRowId >= 0) {
+    return byRowId
+  }
+
+  return previous.findIndex(message => isUidMergeEligible(message) && sameRoleMessageUidMatch(message, firstDurable))
+}
+
 export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], previous: ChatMessage[]): ChatMessage[] {
   if (refreshedTail.length === 0 || previous.length === 0) {
     return refreshedTail
   }
 
   // The first rendered message can be a page-local tool fold whose id is not
-  // durable. Anchor on the first shared persisted row anywhere in the page.
+  // durable. Anchor on the first shared persisted row anywhere in the page,
+  // falling back to same-role message_uid when compaction re-minted row ids.
   const refreshedRowIds = durableRowIds(refreshedTail)
-
+  const refreshedRoleUids = indexRoleUids(refreshedTail)
   const firstDurable = refreshedTail.find(message => message.rowId !== undefined)
-
-  const anchor = firstDurable === undefined ? -1 : previous.findIndex(message => message.rowId === firstDurable.rowId)
-
-  const anchorRowId = firstDurable?.rowId
-
-  // A hit on the first row, or a hit after a prefix whose stored ids are all
-  // earlier, is the backfill anchor. A hit further down on a row that was
-  // glued on late is not: the prefix is newer than the match.
-  const prefixIsEarlier =
-    anchor > 0 &&
-    anchorRowId !== undefined &&
-    previous.slice(0, anchor).every(message => message.rowId === undefined || message.rowId < anchorRowId)
+  const anchor = findFirstDurableAnchor(previous, firstDurable)
 
   if (anchor === 0) {
     return retainCompletedTurnTools(refreshedTail, previous)
   }
+
+  const anchorRowId = anchor > 0 ? (previous[anchor].rowId ?? firstDurable?.rowId) : undefined
+
+  // A hit on the first row, or a hit after a prefix whose stored ids are all
+  // earlier (and not already covered by the refreshed tail), is the backfill
+  // anchor. A hit further down on a row that was glued on late is not: the
+  // prefix is newer than the match.
+  const prefixIsEarlier =
+    anchor > 0 &&
+    anchorRowId !== undefined &&
+    previous
+      .slice(0, anchor)
+      .every(
+        message =>
+          message.rowId === undefined ||
+          (message.rowId < anchorRowId &&
+            !refreshedRowIds.has(message.rowId) &&
+            !coveredByRoleUids(message, refreshedRoleUids))
+      )
+
+  const refreshedIds = new Set(refreshedTail.map(message => message.id))
 
   if (prefixIsEarlier) {
     // A page-local tool fold can sit in front of the anchor on BOTH sides: the
@@ -624,21 +928,21 @@ export function graftRefreshedTailOntoBackfill(refreshedTail: ChatMessage[], pre
     // prefix row keeps travelling in front of the refreshed tail, and so does
     // an unstored row the page has no copy of (it can only have come from an
     // older page).
-    const refreshedIds = new Set(refreshedTail.map(message => message.id))
-
     const prefix = previous
       .slice(0, anchor)
-      .filter(message => message.rowId !== undefined || !refreshedIds.has(message.id))
+      .filter(
+        message =>
+          message.rowId !== undefined ||
+          (!refreshedIds.has(message.id) && !coveredByRoleUids(message, refreshedRoleUids))
+      )
 
     return retainCompletedTurnTools(prefix.length ? [...prefix, ...refreshedTail] : refreshedTail, previous)
   }
 
-  const refreshedIds = new Set(refreshedTail.map(message => message.id))
-
   // The page already contains everything on screen, including a live row the
   // tail really did cover. Take the page. This is what keeps a finished reply
   // through a long tool turn.
-  if (pageCoversWindow(previous, refreshedIds, refreshedRowIds)) {
+  if (pageCoversWindow(previous, refreshedIds, refreshedRowIds, refreshedRoleUids)) {
     return retainCompletedTurnTools(refreshedTail, previous)
   }
 
@@ -699,8 +1003,14 @@ export async function extendRefreshPageToOverlap(
     return refreshedTail
   }
 
+  const previousRoleUids = indexRoleUids(previous)
+
   const sharesPrevious = (messages: ChatMessage[]) =>
-    messages.some(message => message.rowId !== undefined && previousRowIds.has(message.rowId))
+    messages.some(
+      message =>
+        (message.rowId !== undefined && previousRowIds.has(message.rowId)) ||
+        coveredByRoleUids(message, previousRoleUids)
+    )
 
   if (sharesPrevious(refreshedTail)) {
     return refreshedTail

@@ -39,7 +39,12 @@ def compress_in_transaction(holder, conn, session_id, payload, prepared):
     # obligations on this exact connection. No separate transaction runs.
     if prepared['in_place']:
         child = target
-        archive_on_connection(holder, conn, target, prepared['messages'])
+        carried_messages = prepared.get('carried_messages')
+        archive_on_connection(
+            holder, conn, target, prepared['messages'],
+            tail_count=int(prepared.get('tail_count', 0) or 0),
+            carried_messages=list(carried_messages) if carried_messages is not None else None,
+        )
         affected = {session_id, target}
     else:
         child = uuid.uuid4().hex

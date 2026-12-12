@@ -367,15 +367,157 @@ def _display_key(row: _StoredRow) -> tuple[Any, ...]:
     return (m.role, _hashable(content), m.timestamp, m.tool_call_id, _hashable(list(m.tool_calls)) if m.tool_calls else None, m.tool_name)
 
 
+def _allows_timestamp_carry(message: NewMessage) -> bool:
+    if message.compressed_summary:
+        return False
+    return not policy.restates_inflight_request({
+        "role": message.role,
+        "content": message.content,
+        "display_metadata": message.display_metadata,
+    })
+
+
+def _take_donor(queue: Optional[list[tuple[int, float]]], used: set[int]) -> Optional[float]:
+    while queue:
+        row_id, ts = queue.pop(0)
+        if row_id not in used:
+            used.add(row_id)
+            return ts
+    return None
+
+
+def carry_parent_timestamps(
+    parent: Optional[_Transcript],
+    handoff: Sequence[NewMessage],
+    *,
+    exclude_ids: Iterable[int] = (),
+    max_id: Optional[int] = None,
+) -> list[NewMessage]:
+    """Handoff rows without a timestamp take a matching active parent row's timestamp.
+
+    Matches active donors of ``parent`` by ``(role, message_uid)`` first (preferring a donor whose
+    content identity also matches; never for ``compressed_summary`` or restated in-flight user
+    requests, #121064), then by content identity ``(role, content, tool_call_id, tool_calls,
+    tool_name)``. Each donor row is consumed at most once in id order. Rows in ``exclude_ids`` or
+    above ``max_id`` never donate.
+    """
+    if parent is None:
+        return list(handoff)
+    candidates = [
+        i for i, message in enumerate(handoff)
+        if (policy.coerce_epoch(message.timestamp) if message.timestamp is not None else None) is None
+    ]
+    if not candidates:
+        return list(handoff)
+    excluded = {int(row_id) for row_id in exclude_ids}
+    by_uid_content: dict[tuple[Any, ...], list[tuple[int, float]]] = {}
+    by_uid: dict[tuple[str, str], list[tuple[int, float]]] = {}
+    by_content: dict[tuple[Any, ...], list[tuple[int, float]]] = {}
+    for row in parent.active():
+        if row.id in excluded or (max_id is not None and row.id > max_id):
+            continue
+        m = row.message
+        content_key = (m.role, _hashable(m.content), m.tool_call_id, _hashable(list(m.tool_calls)), m.tool_name)
+        donor = (row.id, row.epoch)
+        by_content.setdefault(content_key, []).append(donor)
+        if m.message_uid:
+            by_uid.setdefault((m.role, m.message_uid), []).append(donor)
+            by_uid_content.setdefault((m.message_uid, *content_key), []).append(donor)
+    carried = list(handoff)
+    used: set[int] = set()
+    remaining: list[tuple[int, tuple[Any, ...]]] = []
+    for i in candidates:
+        message = carried[i]
+        if not _allows_timestamp_carry(message):
+            continue
+        stored = _payload(message)
+        content_key = (stored.role, _hashable(stored.content), stored.tool_call_id, _hashable(list(stored.tool_calls)), stored.tool_name)
+        if message.message_uid:
+            ts = _take_donor(by_uid_content.get((message.message_uid, *content_key)), used)
+            if ts is None:
+                ts = _take_donor(by_uid.get((stored.role, message.message_uid)), used)
+            if ts is not None:
+                carried[i] = replace(message, timestamp=ts)
+                continue
+        remaining.append((i, content_key))
+    for i, content_key in remaining:
+        ts = _take_donor(by_content.get(content_key), used)
+        if ts is not None:
+            carried[i] = replace(carried[i], timestamp=ts)
+    return carried
+
+
+def _restated_uids(row: _StoredRow) -> tuple[str, ...]:
+    m = row.message
+    if m.compressed_summary:
+        carrier = {"role": m.role, "content": m.content, "_compressed_summary": True}
+        return tuple(m.absorbed_message_uids) if policy.restates_inflight_request(carrier) else ()
+    if m.role != "user" or not m.message_uid:
+        return ()
+    if policy.restates_inflight_request({"role": m.role, "content": m.content, "display_metadata": m.display_metadata}):
+        return (m.message_uid,)
+    return ()
+
+
 def _fold_summary_carrier(row: _StoredRow, key: tuple[Any, ...], first_by_uid: dict[str, tuple[Any, ...]]) -> tuple[Any, ...]:
     """A compaction carrier keeps its message's uid but not its content, so it shows as the first row with that uid (``SessionMessagesMixin._fold_summary_carrier``)."""
     uid = row.message.message_uid
     if not uid:
         return key
+    for restated in _restated_uids(row):
+        if restated in first_by_uid:
+            return first_by_uid[restated]
     if row.message.compressed_summary:
         return first_by_uid.get(uid, key)
     first_by_uid.setdefault(uid, key)
     return key
+
+
+class _NonToolUidFolder:
+    """Reference twin of ``compaction_display.NonToolUidFolder``."""
+
+    def __init__(self) -> None:
+        self._seen_keys: set[tuple[Any, ...]] = set()
+        self._archived: dict[tuple[str, str], tuple[Any, ...]] = {}
+        self._prior_segment: dict[tuple[str, str], tuple[tuple[Any, ...], str]] = {}
+        self._live_in_segment: dict[tuple[tuple[str, str], str], tuple[Any, ...]] = {}
+
+    def _resolve_target(
+        self, uid_role: tuple[str, str], seg_key: tuple[tuple[str, str], str], *,
+        active: bool, session_id: str, key: tuple[Any, ...],
+    ) -> tuple[Any, ...]:
+        prior = self._prior_segment.get(uid_role)
+        cross_seg = prior is not None and prior[1] != session_id
+        if active:
+            if seg_key in self._live_in_segment:
+                return key
+            if uid_role in self._archived:
+                return self._archived[uid_role]
+            return prior[0] if cross_seg else key
+        if uid_role in self._archived:
+            return self._archived[uid_role]
+        if seg_key in self._live_in_segment:
+            return self._live_in_segment[seg_key]
+        return prior[0] if cross_seg else key
+
+    def fold(self, sid: str, row: _StoredRow, key: tuple[Any, ...]) -> tuple[Any, ...]:
+        m = row.message
+        active = row.visibility is RowVisibility.ACTIVE
+        compacted = row.visibility is RowVisibility.COMPACTION_ARCHIVED
+        if m.role == "tool" or not m.message_uid or (not active and not compacted):
+            self._seen_keys.add(key)
+            return key
+        uid_role = (m.role, m.message_uid)
+        seg_key = (uid_role, sid)
+        if key not in self._seen_keys:
+            key = self._resolve_target(uid_role, seg_key, active=active, session_id=sid, key=key)
+        self._seen_keys.add(key)
+        if active:
+            self._live_in_segment.setdefault(seg_key, key)
+        else:
+            self._archived.setdefault(uid_role, key)
+        self._prior_segment.setdefault(uid_role, (key, sid))
+        return key
 
 
 def _model_only(row: _StoredRow) -> bool:
@@ -390,22 +532,24 @@ def _placed(pairs: Sequence[tuple[str, _StoredRow]]) -> list[tuple[int, str, _St
     """``(slot, sid, row)`` for each row a display read can show, in input order; the slot is the row's identity's first row id in its session, or the slot an in-place prune kept."""
     slots: dict[tuple[str, tuple[Any, ...]], int] = {}
     first_by_uid: dict[str, dict[str, tuple[Any, ...]]] = {}
+    folders: dict[str, _NonToolUidFolder] = {}
     placed = []
     for sid, row in pairs:
         if row.visibility is RowVisibility.REWOUND or _model_only(row):
             continue
         key = _fold_summary_carrier(row, _display_key(row), first_by_uid.setdefault(sid, {}))
+        key = folders.setdefault(sid, _NonToolUidFolder()).fold(sid, row, key)
         placed.append((slots.setdefault((sid, key), row.display_slot if row.display_slot is not None else row.id), sid, row))
     return placed
 
 
 def _later_tool_copies(placed: Sequence[tuple[int, str, _StoredRow]]) -> set[int]:
-    """Ids of the tool rows a display read skips so a compacted tool result paints once: a copy in a later slot than its archived original (a compaction-archived tool row of the same session, uid and timestamp)."""
-    def owner(sid: str, row: _StoredRow) -> Optional[tuple[str, str, float]]:
+    """Ids of the tool rows a display read skips so a compacted tool result paints once: a copy in a later slot than its archived original (a compaction-archived tool row of the same session, uid and tool_call_id)."""
+    def owner(sid: str, row: _StoredRow) -> Optional[tuple[str, str, Optional[str]]]:
         m = row.message
-        return (sid, m.message_uid, m.timestamp) if m.role == "tool" and m.message_uid and m.timestamp is not None else None
+        return (sid, m.message_uid, m.tool_call_id) if m.role == "tool" and m.message_uid else None
 
-    first: dict[tuple[str, str, float], int] = {}
+    first: dict[tuple[str, str, Optional[str]], int] = {}
     for slot, sid, row in placed:
         if (key := owner(sid, row)) and row.visibility is RowVisibility.COMPACTION_ARCHIVED:
             first[key] = min(first.get(key, slot), slot)
@@ -433,6 +577,7 @@ def dedupe_display(pairs: Sequence[tuple[str, _StoredRow]], *, drop_removed: boo
     seen: dict[tuple[Any, ...], tuple[str, _StoredRow]] = {}
     first_id: dict[tuple[Any, ...], int] = {}
     first_by_uid: dict[str, tuple[Any, ...]] = {}
+    non_tool_folder = _NonToolUidFolder()
     removed: dict[Any, bool] = {}
     removed_first: dict[Any, int] = {}
     identities: dict[tuple[Any, ...], tuple[Any, ...]] = {}
@@ -450,6 +595,7 @@ def dedupe_display(pairs: Sequence[tuple[str, _StoredRow]], *, drop_removed: boo
         if _model_only(row) or row.id in later:
             continue
         key = _fold_summary_carrier(row, _display_key(row), first_by_uid)
+        key = non_tool_folder.fold(sid, row, key)
         current = seen.get(key)
         if current is None or _rank(row) > _rank(current[1]):
             seen[key] = (sid, row)

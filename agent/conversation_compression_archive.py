@@ -134,6 +134,43 @@ def held_archive_coverage(
     return list(dict.fromkeys(covered)), unresolved
 
 
+def carried_tail_messages(candidates: Sequence[Any]) -> list[dict[str, Any]]:
+    """Verbatim post-summary carried rows safe to rewind to ``(active=0, compacted=0)``.
+
+    Only rows sitting AFTER every archived ``(0,1)`` row (tagged ``_compaction_tail``,
+    ``verbatim_tail``, post-summary reply anchors, or the unchanged suffix after a proactive
+    tool-result prune) belong here: rewinding a row that precedes an archived ``(0,1)`` row
+    causes its newly inserted copy to jump after that archived row in ``DISPLAY`` order.
+    Summary carriers and restated in-flight user turns (#121064) are excluded so their
+    originals stay archived/folded.
+    """
+    from session_rules.turns import is_compaction_summary_message, restates_inflight_request
+
+    selected: list[dict[str, Any]] = []
+    seen: set[int] = set()
+    for msg in candidates:
+        if not isinstance(msg, dict) or id(msg) in seen:
+            continue
+        if msg.get("_compressed_summary") or is_compaction_summary_message(msg) or restates_inflight_request(msg):
+            continue
+        seen.add(id(msg))
+        selected.append(msg)
+    return selected
+
+
+def collect_in_place_carried(
+    compressed: Sequence[Any],
+    tail_tagged_ids: set[int],
+    *,
+    verbatim_tail: Optional[Sequence[Any]] = None,
+    extra: Optional[Sequence[Any]] = None,
+) -> Optional[list[dict[str, Any]]]:
+    """Post-summary verbatim carried rows for in-place ``commit_compaction`` (None when empty)."""
+    tagged = [msg for msg in compressed if isinstance(msg, dict) and id(msg) in tail_tagged_ids]
+    carried = carried_tail_messages([*(extra or ()), *tagged, *(verbatim_tail or ())])
+    return carried or None
+
+
 def newest_exact_held_id(
     messages: Sequence[Any], verbatim_tail: Optional[Sequence[Any]] = None,
 ) -> Optional[int]:

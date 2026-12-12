@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 from collections import Counter
+from collections.abc import Collection
 from typing import Any, Optional
 from session_rules.turns import MESSAGE_UID, message_uid_or_none
 from persistence.sqlite.conversation._store.sql_common import _id_chunks, _placeholders
@@ -84,9 +85,10 @@ def _carried_tail_ids(
         # Every column: the claims compare replayed sidecars and the row's version digest (DB_ROW_SNAPSHOT).
         f"SELECT * FROM messages WHERE id IN ({_placeholders(tail_ids)}) ORDER BY id", tail_ids,
     ).fetchall()
+    active_named = _active_named_row_ids(conn, rows[0]["session_id"], by_row) if (by_row and rows) else set()
     carried: dict[int, int] = {}
     for row in rows:
-        index = _claim_stored_copy(holder, row, compacted_messages, by_row, by_uid, set(carried.values()))
+        index = _claim_stored_copy(holder, row, compacted_messages, by_row, by_uid, set(carried.values()), active_named)
         if index is not None:
             carried[int(row["id"])] = index
     named_uids = {*by_uid, *(named[2] for named in by_row.values() if named[2] is not None)}
@@ -97,54 +99,87 @@ def _carried_tail_ids(
         row_id, row_uid = int(row["id"]), row[MESSAGE_UID] or None
         if row_id in carried or row_uid is None or tail_uids[row_uid] != 1 or row_uid in held_elsewhere:
             continue
-        index = _rewritten_carry(holder, row, row_uid, compacted_messages, by_row, by_uid, set(carried.values()))
+        index = _rewritten_carry(
+            holder, row, row_uid, compacted_messages, by_row, by_uid, set(carried.values()), active_named)
         if index is not None:
             carried[row_id] = index
             weak.add(row_id)
     return carried, weak
 
 
+def _active_named_row_ids(conn, session_id: str, by_row: dict[int, Any]) -> set[int]:
+    """Row ids named by held dicts that are STILL active in *session_id*.
+
+    A held dict whose ``_row_id`` still names an active row owns that row and must not steal a
+    *different* active row via ``by_uid``; once its ``_row_id`` is gone (e.g. a concurrent
+    ``replace_messages(active_only=True)`` re-issued row ids), ``by_uid`` fallback applies.
+    """
+    named_ids = sorted(by_row)
+    if not named_ids:
+        return set()
+    return {
+        int(found["id"])
+        for chunk in _id_chunks(named_ids)
+        for found in conn.execute(
+            f"SELECT id FROM messages WHERE session_id = ? AND active = 1 AND id IN ({_placeholders(chunk)})",
+            (session_id, *chunk),
+        ).fetchall()
+    }
+
+
 def _index_held_dicts(holder: StoreHolder, compacted_messages: list[dict[str, Any]]) -> tuple[dict, dict]:
-    """Held dicts by the name they carry: ``_row_id`` -> (index, identity, uid); uid -> [(index, identity)].
+    """Held dicts by the name they carry: ``_row_id`` -> (index, identity, uid); uid -> [(index, identity, row_id)].
     A dict naming neither is never a claim: equal text is not the same occurrence."""
     by_row: dict[int, tuple[int, tuple[Any, ...], Optional[str]]] = {}
-    by_uid: dict[str, list[tuple[int, tuple[Any, ...]]]] = {}
+    by_uid: dict[str, list[tuple[int, tuple[Any, ...], Optional[int]]]] = {}
     for index, message in enumerate(compacted_messages):
         if not isinstance(message, dict):
             continue
         identity = _row_identity(
             message.get("role", "unknown"), message.get("content"), message.get("tool_call_id"),
             _parse_tool_calls(message.get("tool_calls")))
-        row_id = message.get("_row_id")
+        raw_row_id = message.get("_row_id")
+        row_id = raw_row_id if isinstance(raw_row_id, int) and not isinstance(raw_row_id, bool) and raw_row_id > 0 else None
         uid = message_uid_or_none(message)
-        if isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0:
+        if row_id is not None:
             # Authoritative only while the stored identity still matches (a stale stamp names another row).
             by_row.setdefault(row_id, (index, identity, uid))
-        elif uid is not None:
-            by_uid.setdefault(uid, []).append((index, identity))
+        if uid is not None:
+            by_uid.setdefault(uid, []).append((index, identity, row_id))
     return by_row, by_uid
 
 
-def _claim_stored_copy(holder: StoreHolder, row, compacted_messages, by_row, by_uid, claimed) -> Optional[int]:
+def _claim_stored_copy(
+    holder: StoreHolder, row, compacted_messages, by_row, by_uid, claimed, active_named: Collection[int] = frozenset(),
+) -> Optional[int]:
     """First pass: the unclaimed dict naming *row* (``_row_id``, else uid) that replays exactly as it does."""
     identity = _row_identity(
         row["role"], _decode_content(row["content"]), row["tool_call_id"], _parse_tool_calls(row["tool_calls"]))
     named = by_row.get(int(row["id"]))
     candidates = [named[0]] if named is not None and named[1] == identity else []
     row_uid = row[MESSAGE_UID] or None
-    candidates += [index for index, held in by_uid.get(row_uid, ()) if held == identity] if row_uid else []
+    if row_uid:
+        candidates += [
+            index for index, held, held_row_id in by_uid.get(row_uid, ())
+            if held == identity and (held_row_id is None or held_row_id not in active_named)
+        ]
     return next((index for index in candidates
                  if index not in claimed and _replays_as(holder, row, compacted_messages[index], True)), None)
 
 
-def _rewritten_carry(holder: StoreHolder, row, row_uid, compacted_messages, by_row, by_uid, claimed) -> Optional[int]:
+def _rewritten_carry(
+    holder: StoreHolder, row, row_uid, compacted_messages, by_row, by_uid, claimed, active_named: Collection[int] = frozenset(),
+) -> Optional[int]:
     """Second pass: the one unclaimed dict naming *row* (``_row_id`` with the row's uid, else its uid alone)
     whose different content the compressor's rewrite of that row explains; None means clone."""
     named = by_row.get(int(row["id"]))
     if named is not None and named[2] == row_uid:
         candidates = [named[0]]
     else:
-        candidates = [index for index, _identity in by_uid.get(row_uid, ())]
+        candidates = [
+            index for index, _identity, held_row_id in by_uid.get(row_uid, ())
+            if held_row_id is None or held_row_id not in active_named
+        ]
     candidates = [index for index in candidates if index not in claimed]
     if len(candidates) != 1:
         return None
@@ -243,13 +278,14 @@ def _resolve_carried_row_ids(
     """Resolve byte-identical carried-forward live dicts to their ACTIVE durable originals.
 
     _row_id is authoritative when the message carries it and the stored identity still matches.
-    Resume surfaces that intentionally omit row ids fall back to a UNIQUE
-    (role/content/tool identity, timestamp) match. Ambiguous or timestamp-less fallbacks are left
-    as compacted history rather than risking a false rewind classification.
+    Resume surfaces that omit or stale-stamp row ids fall back to a UNIQUE active
+    ``(message_uid, identity)`` match, then a UNIQUE ``(identity, timestamp)`` match. Mismatched
+    identities, ambiguous matches, or timestamp-less/uid-less fallbacks are left as compacted
+    history rather than risking a false rewind classification.
     """
     if not carried_messages:
         return []
-    carried: list[tuple[tuple[Any, ...], Any, Any]] = []
+    carried: list[tuple[tuple[Any, ...], Optional[int], Any, Optional[str]]] = []
     for message in carried_messages:
         if not isinstance(message, dict):
             continue
@@ -259,38 +295,47 @@ def _resolve_carried_row_ids(
         row_id = message.get("_row_id")
         if not (isinstance(row_id, int) and not isinstance(row_id, bool) and row_id > 0):
             row_id = None
-        carried.append((identity, row_id, message.get("timestamp")))
+        carried.append((identity, row_id, message.get("timestamp"), message_uid_or_none(message)))
 
     def _index(ids: Optional[list[int]]):
         by_id: dict[int, tuple[Any, ...]] = {}
+        by_uid_ident: dict[tuple[str, tuple[Any, ...]], list[int]] = {}
         by_key: dict[tuple[Any, ...], list[int]] = {}
         narrow = f" AND id IN ({_placeholders(ids)})" if ids else ""
         for row in conn.execute(
-            "SELECT id, role, content, tool_call_id, tool_calls, timestamp FROM messages "
+            "SELECT id, role, content, tool_call_id, tool_calls, timestamp, message_uid FROM messages "
             f"WHERE session_id = ? AND active = 1{narrow} ORDER BY id",
             (session_id, *(ids or ())),
         ).fetchall():
             rid = int(row["id"])
-            by_id[rid] = _row_identity(
+            ident = _row_identity(
                 row["role"], _decode_content(row["content"]), row["tool_call_id"],
                 _parse_tool_calls(row["tool_calls"]))
+            by_id[rid] = ident
+            if row["message_uid"]:
+                by_uid_ident.setdefault((row["message_uid"], ident), []).append(rid)
             ts = coerce_epoch(row["timestamp"], field="message timestamp")
             if ts is not None:
-                by_key.setdefault((*by_id[rid], ts), []).append(rid)
-        return by_id, by_key
+                by_key.setdefault((*ident, ts), []).append(rid)
+        return by_id, by_uid_ident, by_key
 
     # The common micro pass carries dicts that all hold a matching _row_id, so the identity
     # check only needs those rows; a full active-row scan is reserved for the fallbacks.
-    row_ids = [row_id for _, row_id, _ in carried if row_id is not None]
-    by_id, by_key = _index(row_ids if len(row_ids) == len(carried) else None)
-    if len(row_ids) == len(carried) and any(by_id.get(rid) != ident for ident, rid, _ in carried):
-        by_id, by_key = _index(None)
+    row_ids = [row_id for _, row_id, _, _ in carried if row_id is not None]
+    by_id, by_uid_ident, by_key = _index(row_ids if len(row_ids) == len(carried) else None)
+    if len(row_ids) == len(carried) and any(by_id.get(rid) != ident for ident, rid, _, _ in carried):
+        by_id, by_uid_ident, by_key = _index(None)
 
     resolved: list[int] = []
-    for identity, row_id, raw_timestamp in carried:
+    for identity, row_id, raw_timestamp, uid in carried:
         if row_id is not None and by_id.get(row_id) == identity:
             resolved.append(row_id)
             continue
+        if uid is not None:
+            uid_matches = by_uid_ident.get((uid, identity), [])
+            if len(uid_matches) == 1:
+                resolved.append(uid_matches[0])
+                continue
         timestamp = coerce_epoch(raw_timestamp, field="message timestamp")
         if timestamp is None:
             continue

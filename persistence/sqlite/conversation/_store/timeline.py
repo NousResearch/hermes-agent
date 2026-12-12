@@ -9,7 +9,9 @@ from session_rules.turns import (
     STEER_DISPLAY_KIND, flatten_message_text, project_compaction_message_for_display, steer_marker_text,
     user_originated_turn_view,
 )
-from persistence.sqlite.conversation._store.compaction_display import display_copy_order_sql, not_a_later_tool_copy_sql
+from persistence.sqlite.conversation._store.compaction_display import (
+    display_copy_filter_sql, display_copy_order_sql, not_a_superseded_archived_copy_sql,
+)
 from persistence.sqlite.conversation._store.messages import (
     _decode_content, _decode_display_metadata, _dedupe_display_generations, _display_set, _encode_content,
     _resume_lineage_ids, _row_to_message_dict,
@@ -97,20 +99,31 @@ def _display_rows_sql(conn, session_id, *, users_only=False):
             SELECT (SELECT candidate.id FROM messages candidate
                     WHERE candidate.session_id = :sid
                       AND candidate.display_order = m.display_order
-                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{not_a_later_tool_copy_sql('candidate')}{prompts.format('candidate.')}
+                      AND (candidate.active = 1 OR candidate.compacted = 1){DISPLAY_VISIBLE_SQL}{display_copy_filter_sql('candidate')}{prompts.format('candidate.')}
                     ORDER BY {display_copy_order_sql('candidate')} LIMIT 1) AS row_id,
                    m.display_order AS sort_id
-            FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{not_a_later_tool_copy_sql('m')}
+            FROM messages m WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{display_copy_filter_sql('m')}
             GROUP BY m.display_order
         )"""
+    has_uid = "message_uid" in {r[1] for r in conn.execute("PRAGMA table_info(messages)").fetchall()}
+    uid_col = "message_uid" if has_uid else "NULL"
+    non_tool_filter = not_a_superseded_archived_copy_sql("messages") if has_uid else ""
+    tool_filter = (
+        " AND NOT (r.role = 'tool' AND r.message_uid IS NOT NULL AND EXISTS ("
+        "SELECT 1 FROM ranked orig WHERE orig.role = 'tool' AND orig.message_uid = r.message_uid "
+        "AND orig.tool_call_id IS r.tool_call_id AND orig.active = 0 AND orig.compacted = 1 "
+        "AND orig.sort_id < r.sort_id))"
+        if (has_uid and not users_only) else ""
+    )
     return f"""WITH ranked AS (
-        SELECT id, MIN(id) OVER identity AS sort_id,
+        SELECT id, role, active, compacted, tool_call_id, {uid_col} AS message_uid,
+               MIN(id) OVER identity AS sort_id,
                ROW_NUMBER() OVER (identity ORDER BY active DESC, id DESC) AS preference
-        FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{prompts.format('')}
+        FROM messages WHERE session_id = :sid AND (active = 1 OR compacted = 1){filters}{non_tool_filter}{prompts.format('')}
         WINDOW identity AS (PARTITION BY role,
             CASE WHEN role = 'user' THEN timeline_identity_content(content, display_kind) ELSE content END,
             timestamp, tool_call_id, tool_calls, tool_name)
-    ), display_rows AS (SELECT id AS row_id, sort_id FROM ranked WHERE preference = 1)"""
+    ), display_rows AS (SELECT r.id AS row_id, r.sort_id FROM ranked r WHERE r.preference = 1{tool_filter})"""
 
 
 # What the shared display dedupe reads of a row: never reasoning or other payload columns. ``api_content`` only

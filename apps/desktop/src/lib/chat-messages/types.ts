@@ -29,6 +29,8 @@ export interface TimelinePartMetadata {
   storedResultToolName?: string
   /** Durable source occurrence, even when several backend rows share a bubble. */
   sourceRowId?: number
+  /** Stable backend `message_uid` of the source row that produced this visible part. */
+  sourceMessageUid?: string
   /** Durable `messages.id` of the stored tool-result row when hydrated as a truncated preview. */
   resultRowId?: number
   /** True when the backend truncated this tool result to a bounded preview (`tool_preview_chars`). */
@@ -110,6 +112,10 @@ export type ChatMessage = {
   attachmentRefs?: string[]
   /** Durable backend `messages.id`. Absent until the row is persisted. */
   rowId?: number
+  /** Stable backend `messages.message_uid`. Survives compaction row-id rewrites. */
+  messageUid?: string
+  /** Every folded backend row's `message_uid` covered by this bubble, in arrival order. */
+  sourceMessageUids?: string[]
   /** The send a stored prompt row holds (`display_metadata.submission_id`); its live copy's id is `user-<it>`. */
   submissionId?: string
   /** Backend transcript rows this message represents — the hydration fold

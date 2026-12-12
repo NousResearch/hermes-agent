@@ -24,7 +24,10 @@ from gateway.message_timestamps import strip_leading_message_timestamps
 from . import _turn_policy as policy
 from .._lease_fence import verify_lease, verify_turn_lease
 from .messages_base import MessageBase
-from .transcript_store import _payload, _row_snapshot, _StoredRow, _Transcript, clone_rows, insert_rows, mint_row_id, row_stamp
+from .transcript_store import (
+    _payload, _row_snapshot, _StoredRow, _Transcript, carry_parent_timestamps, clone_rows, insert_rows,
+    mint_row_id, row_stamp,
+)
 
 
 def row_identity(role: str, content: Any, tool_call_id: Optional[str], tool_calls: Sequence[Any]) -> tuple[Any, ...]:
@@ -45,7 +48,7 @@ def _held_identity(held: HeldMessage) -> tuple[Any, ...]:
 
 
 def _carried_ids(active: Sequence[_StoredRow], carried: Sequence[HeldMessage]) -> list[int]:
-    """Carried originals (``SessionCoverageMixin._resolve_carried_row_ids``): a ``row_id`` whose row still matches wins, else a unique identity-plus-timestamp match, else nothing."""
+    """Carried originals (``SessionCoverageMixin._resolve_carried_row_ids``): a ``row_id`` whose row still matches wins, else a unique uid-plus-identity match, else a unique identity-plus-timestamp match, else nothing."""
     by_id = {row.id: row for row in active}
     resolved: list[int] = []
     for held in carried:
@@ -54,6 +57,11 @@ def _carried_ids(active: Sequence[_StoredRow], carried: Sequence[HeldMessage]) -
         if direct is not None and _stored_identity(direct) == identity:
             resolved.append(direct.id)
             continue
+        if held.message_uid:
+            uid_matches = [row.id for row in active if row.message.message_uid == held.message_uid and _stored_identity(row) == identity]
+            if len(uid_matches) == 1:
+                resolved.append(uid_matches[0])
+                continue
         stamp = policy.coerce_epoch(held.timestamp) if held.timestamp is not None else None
         if stamp is None:
             continue
@@ -271,19 +279,24 @@ def _carried_tail(active: Sequence[_StoredRow], tail: Sequence[_StoredRow], repl
     if not tail or not replacement:
         return {}, set()
     by_row: dict[int, tuple[int, tuple[Any, ...], Optional[str]]] = {}
-    by_uid: dict[str, list[tuple[int, tuple[Any, ...]]]] = {}
+    by_uid: dict[str, list[tuple[int, tuple[Any, ...], Optional[int]]]] = {}
     for index, message in enumerate(replacement):
         identity = row_identity(message.role, message.content, message.tool_call_id, message.tool_calls)
-        if message.repair_target is not None and int(message.repair_target) > 0:
-            by_row.setdefault(int(message.repair_target), (index, identity, message.message_uid or None))
-        elif message.message_uid:
-            by_uid.setdefault(message.message_uid, []).append((index, identity))
+        target_id = int(message.repair_target) if message.repair_target is not None and int(message.repair_target) > 0 else None
+        if target_id is not None:
+            by_row.setdefault(target_id, (index, identity, message.message_uid or None))
+        if message.message_uid:
+            by_uid.setdefault(message.message_uid, []).append((index, identity, target_id))
+    active_ids = {row.id for row in active}
     carried: dict[int, int] = {}
     for row in tail:
         identity, uid = _stored_identity(row), row.message.message_uid or None
         named = by_row.get(row.id)
         candidates = [named[0]] if named is not None and named[1] == identity else []
-        candidates += [index for index, held in by_uid.get(uid, ()) if held == identity] if uid else []
+        candidates += [
+            index for index, held, held_row_id in by_uid.get(uid, ())
+            if held == identity and (held_row_id is None or held_row_id not in active_ids)
+        ] if uid else []
         claimed = set(carried.values())
         index = next((i for i in candidates if i not in claimed and _replays_as(row, replacement[i], True)), None)
         if index is not None:
@@ -299,7 +312,11 @@ def _carried_tail(active: Sequence[_StoredRow], tail: Sequence[_StoredRow], repl
         if row.id in carried or uid is None or tail_uids[uid] != 1 or uid in held_elsewhere:
             continue
         named = by_row.get(row.id)
-        candidates = [named[0]] if named is not None and named[2] == uid else [index for index, _identity in by_uid.get(uid, ())]
+        candidates = (
+            [named[0]] if named is not None and named[2] == uid
+            else [index for index, _identity, held_row_id in by_uid.get(uid, ())
+                  if held_row_id is None or held_row_id not in active_ids]
+        )
         claimed = set(carried.values())
         candidates = [index for index in candidates if index not in claimed]
         if len(candidates) == 1 and _rewrite_explains(row, replacement[candidates[0]]):
@@ -393,6 +410,7 @@ class MessageCompactMixin(MessageBase):
             active = transcript.active()
             floor = None if watermark is None else int(watermark.last_active or 0)
             superseded, tail = _superseded(active, replacement, carried_tail_count, _carried_ids(active, carried), _proved_ids(active, coverage, floor), watermark)
+            replacement = carry_parent_timestamps(transcript, replacement, exclude_ids={row.id for row in tail})
             for row in active:
                 row.visibility = RowVisibility.REWOUND if row.id in superseded else RowVisibility.COMPACTION_ARCHIVED
             inserted = insert_rows(self._ns(scope), transcript, replacement)

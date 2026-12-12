@@ -71,14 +71,24 @@ def _reply_count(db, sid, reply_text):
     return sum(1 for m in rows if m["role"] == "assistant" and m["content"] == reply_text)
 
 
+def _distinct_orders(db, sid, reply_text):
+    return db._read_all(
+        "SELECT DISTINCT display_order FROM messages WHERE session_id = ? "
+        "AND role = 'assistant' AND content = ? AND (active = 1 OR compacted = 1)",
+        (sid, _encode_content(reply_text)))
+
+
 class TestSplitDisplayGenerationProjectsOnce:
     def test_text_reply_projects_once(self, tmp_path):
         from pathlib import Path
         db = StoreHolder(Path(tmp_path) / "state.db")
         _carry_and_split(db, "chat", "same reply")
-        assert _reply_count(db, "chat", "same reply") == 2
+        # Two split display_order groups exist on disk, while read-side uid dedupe (#155151) already projects once.
+        assert len(_distinct_orders(db, "chat", "same reply")) == 2
+        assert _reply_count(db, "chat", "same reply") == 1
         _compact_again(db, "chat", "same reply")
 
+        assert len(_distinct_orders(db, "chat", "same reply")) == 1
         assert _reply_count(db, "chat", "same reply") == 1
         # The desktop pages this path (limit/offset/latest): paged reads fold too.
         for rows in (get_messages(db, "chat", include_compacted=True, latest=True, limit=10),
@@ -90,10 +100,24 @@ class TestSplitDisplayGenerationProjectsOnce:
         from pathlib import Path
         db = StoreHolder(Path(tmp_path) / "state.db")
         _carry_and_split(db, "chat", "")
-        assert _reply_count(db, "chat", "") == 2
+        assert len(_distinct_orders(db, "chat", "")) == 2
+        assert _reply_count(db, "chat", "") == 1
         _compact_again(db, "chat", "")
 
+        assert len(_distinct_orders(db, "chat", "")) == 1
         assert _reply_count(db, "chat", "") == 1
+
+    def test_legacy_uidless_split_heals_on_next_compaction(self, tmp_path):
+        """Pre-message_uid split rows still project twice before compaction and heal durably on the next compaction."""
+        from pathlib import Path
+        db = StoreHolder(Path(tmp_path) / "state.db")
+        _carry_and_split(db, "chat", "same reply")
+        db._execute_write(lambda conn: conn.execute("UPDATE messages SET message_uid = NULL WHERE session_id = 'chat'"))
+        assert _reply_count(db, "chat", "same reply") == 2
+        _compact_again(db, "chat", "same reply")
+
+        assert _reply_count(db, "chat", "same reply") == 1
+        assert len(_distinct_orders(db, "chat", "same reply")) == 1
 
     def test_heal_is_durable_not_per_read(self, tmp_path):
         """After the healing compaction, the rows share one group on disk."""
@@ -102,10 +126,4 @@ class TestSplitDisplayGenerationProjectsOnce:
         _carry_and_split(db, "chat", "same reply")
         _compact_again(db, "chat", "same reply")
         assert _reply_count(db, "chat", "same reply") == 1
-
-        orders = db._read_all(
-            "SELECT DISTINCT display_order FROM messages WHERE session_id = ? "
-            "AND role = 'assistant' AND content = ? AND (active = 1 OR compacted = 1)",
-            ("chat", _encode_content("same reply")))
-
-        assert len(orders) == 1
+        assert len(_distinct_orders(db, "chat", "same reply")) == 1

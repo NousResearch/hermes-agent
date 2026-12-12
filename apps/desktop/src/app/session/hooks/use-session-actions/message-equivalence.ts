@@ -12,6 +12,8 @@ import { persistedTurnsEquivalent } from './pending-turn-identity'
 // IGNORED:  fields that are intentionally not compared — display-only metadata
 //           or reference identity the runtime already guarantees.
 //   attachmentRefs — composer-side metadata; already reconciled in reconcileResumeMessages
+//   messageUid, sourceMessageUids — stable backend row identity across compaction rewrites;
+//                   read by transcript-backfill merges, never painted in the transcript
 //   serverRowSpan — backend rows the folded message covers; the older-page offset
 //                   accounting reads it, the transcript never paints it
 //   submissionId — a stored prompt's send id; hydration sets it with the compared rowId
@@ -61,7 +63,14 @@ const COMPARED_FIELDS = [
   'durationS'
 ] as const
 
-const IGNORED_FIELDS = ['attachmentRefs', 'parts', 'serverRowSpan', 'submissionId'] as const
+const IGNORED_FIELDS = [
+  'attachmentRefs',
+  'messageUid',
+  'parts',
+  'serverRowSpan',
+  'sourceMessageUids',
+  'submissionId'
+] as const
 
 // Compile-time check: every ChatMessagePart discriminant must be handled by
 // chatPartsEquivalent. If @assistant-ui adds a new part type, this fails tsc.

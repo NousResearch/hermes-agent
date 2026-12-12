@@ -112,3 +112,79 @@ def test_manual_compress_between_turns_rewinds_every_carried_original(session):
     assert carried
     display = [m["content"] for m in display_history if isinstance(m.get("content"), str)]
     assert [display.count(content) for content in carried] == [1] * len(carried)
+
+
+def test_in_place_compaction_aligns_carried_tail_around_dropped_blank_echo_and_keeps_head_first(session):
+    """Identity-resolved carried tail fixes positional tail_count under-count when a blank echo is
+    dropped inside the tail span, while leaving protected head rows un-rewound so head stays BEFORE
+    summarized middle in DISPLAY (regression for #155151)."""
+    from agent.conversation_compression import compress_context
+    from persistence.conversation.messages import TranscriptRead, TranscriptView
+    from tests.fixtures.storage_read import transcript_rows
+    from tests.fixtures.storage_seed import seed_messages, seed_session
+
+    db, agent = session
+    seed_session(db, "sid", "cli")
+    seed_messages(
+        db, "sid",
+        {"role": "user", "content": "head_u1", "timestamp": 100.0},
+        {"role": "assistant", "content": "head_a1", "timestamp": 101.0},
+        {"role": "user", "content": "head_u2", "timestamp": 102.0},
+        {"role": "assistant", "content": "mid_a2 " + ("detail " * 400), "timestamp": 103.0},
+        {"role": "user", "content": "mid_u3 " + ("detail " * 400), "timestamp": 104.0},
+        {"role": "assistant", "content": "mid_a3 " + ("detail " * 400), "timestamp": 105.0},
+        {"role": "user", "content": "tail_u4", "timestamp": 200.0},
+        {"role": "assistant", "content": "", "timestamp": 201.0},  # blank echo dropped by compress()
+        {"role": "assistant", "content": "tail_a4", "timestamp": 202.0},
+        {"role": "user", "content": "tail_u5", "timestamp": 203.0},
+        {"role": "assistant", "content": "tail_a5", "timestamp": 204.0},
+    )
+    agent.context_compressor.protect_first_n = 3
+    agent.context_compressor.protect_last_n = 4
+    agent.context_compressor.tail_mode = "legacy"
+    agent.context_compressor.tail_token_budget = None
+    agent.context_compressor.min_tail_user_messages = 2
+
+    held = conversation(db, "sid", ConversationRequest(include_row_ids=True))
+    compress_context(agent, held, system_message="", force=True)
+
+    # Protected head stays BEFORE summarized middle in DISPLAY; earliest tail row (tail_u4) is rewound to (0,0).
+    display = db.messages.read_transcript("sid", TranscriptRead(view=TranscriptView.DISPLAY))
+    visible = [r.content for r in display if not r.compressed_summary]
+    assert visible.index("head_u1") < visible.index("head_a1") < visible.index("head_u2") < visible.index("mid_a2 " + ("detail " * 400))
+    assert visible.index("mid_a3 " + ("detail " * 400)) < visible.index("tail_u4") < visible.index("tail_a5")
+    assert visible.count("tail_u4") == 1
+    assert visible.count("head_u1") == 1
+
+    all_rows = transcript_rows(db, "sid", TranscriptRead(view=TranscriptView.ALL))
+    tail_u4_copies = [r for r in all_rows if r["content"] == "tail_u4"]
+    assert sorted((r["active"], r["compacted"]) for r in tail_u4_copies) == [(0, 0), (1, 0)]
+    head_u1_copies = [r for r in all_rows if r["content"] == "head_u1"]
+    assert sorted((r["active"], r["compacted"]) for r in head_u1_copies) == [(0, 1), (1, 0)]
+
+
+def test_collect_in_place_carried_excludes_summary_carriers_and_restated_inflight_rows():
+    """Summary carriers and restated in-flight user turns (#121064) must never enter carried_messages."""
+    from agent.context_compressor import _INFLIGHT_TASK_REPLAY_HEADER, SUMMARY_PREFIX, _SUMMARY_END_MARKER
+    from agent.conversation_compression_archive import collect_in_place_carried
+
+    head = {"role": "user", "content": "protected head", "_row_id": 1}
+    merged_summary = {
+        "role": "user",
+        "content": f"{SUMMARY_PREFIX}\n## Goal\nwork\n\n{_SUMMARY_END_MARKER}\n\ntail ask",
+        "_compressed_summary": True,
+        "_row_id": 5,
+    }
+    restated = {
+        "role": "user",
+        "content": f"{_INFLIGHT_TASK_REPLAY_HEADER}\noriginal request",
+        "message_uid": "u-inflight",
+    }
+    tail_a = {"role": "assistant", "content": "tail reply", "_row_id": 6}
+    verbatim = {"role": "user", "content": "kept exchange", "_row_id": 7}
+
+    compressed = [head, merged_summary, restated, tail_a]
+    tagged_ids = {id(merged_summary), id(restated), id(tail_a)}
+    carried = collect_in_place_carried(compressed, tagged_ids, verbatim_tail=[verbatim])
+
+    assert carried == [tail_a, verbatim]

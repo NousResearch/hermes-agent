@@ -60,7 +60,11 @@ WS_URL = (
     "google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContentConstrained"
 )
 
-KEY_ENV_NAMES = ("GEMINI_LIVE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
+# The Gemini keys the Desktop Keys page and ``hermes setup`` manage (OPTIONAL_ENV_VARS).
+KEY_ENV_NAMES = ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+# Read last and never advertised: it was never settable from the Desktop, and a voice-only copy of
+# the Gemini key only diverges from the one Gemini chat/TTS use. Kept so a hand-written .env works.
+_LEGACY_KEY_ENV = "GEMINI_LIVE_API_KEY"
 
 TOKEN_TTL_MINUTES = 30
 NEW_SESSION_WINDOW_MINUTES = 2
@@ -124,7 +128,7 @@ def resolve_gemini_live_api_key(section: Optional[dict[str, Any]] = None) -> tup
 
     from tools.tool_backend_helpers import resolve_provider_secret  # lazy: pulls the auth stack
 
-    for name in KEY_ENV_NAMES:
+    for name in (*KEY_ENV_NAMES, _LEGACY_KEY_ENV):
         if value := resolve_provider_secret(name, "gemini"):
             return value, name
     return "", ""
@@ -140,8 +144,8 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
             None
             if api_key
             else (
-                "no Gemini API key (set GEMINI_LIVE_API_KEY, GEMINI_API_KEY, "
-                "GOOGLE_API_KEY, or voice.gemini_live.api_key)"
+                "no Gemini API key (set GEMINI_API_KEY, GOOGLE_API_KEY, or "
+                "voice.gemini_live.api_key)"
             )
         ),
         "model": str(section.get("model") or DEFAULT_GEMINI_LIVE_MODEL),
@@ -337,8 +341,8 @@ def create_gemini_session(
     api_key, _source = resolve_gemini_live_api_key(section)
     if not api_key:
         raise MissingGeminiApiKeyError(
-            "Gemini Live needs a Gemini API key (GEMINI_LIVE_API_KEY, GEMINI_API_KEY, "
-            "GOOGLE_API_KEY, or voice.gemini_live.api_key)"
+            "Gemini Live needs a Gemini API key (GEMINI_API_KEY, GOOGLE_API_KEY, or "
+            "voice.gemini_live.api_key)"
         )
 
     handle = str(resume_handle or "").strip()

@@ -37,7 +37,7 @@ VOICE_DEFAULTS = {
         # Let Gemini ground answers with its own Google Search instead of asking Hermes.
         "google_search": False,
         "turn_detection": "balanced",  # patient | balanced | snappy
-        # optional "api_key" key overrides GEMINI_LIVE_API_KEY / GEMINI_API_KEY / GOOGLE_API_KEY
+        # optional "api_key" key overrides GEMINI_API_KEY / GOOGLE_API_KEY
     },
     "record_key": "ctrl+b",
     "submit_mode": "direct",  # TUI: direct submits immediately; draft = editable transcript

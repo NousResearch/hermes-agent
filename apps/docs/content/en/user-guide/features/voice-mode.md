@@ -262,7 +262,7 @@ The chained loop above is one way to wire the desktop voice chat. The others rep
 |---|---|---|---|
 | OpenAI GPT-Live (`gpt-live-1`, WebRTC) | `gpt-live` | `OPENAI_API_KEY` / `VOICE_TOOLS_OPENAI_KEY` / `voice.gpt_live.api_key` | paraphrased by the voice; $0.05 per minute of session time |
 | xAI Grok Voice (`wss://api.x.ai/v1/realtime`) | `grok-live` | `XAI_API_KEY`, `hermes auth add xai`, or `voice.grok_live.api_key` | spoken word for word as it streams |
-| Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `GEMINI_LIVE_API_KEY` / `voice.gemini_live.api_key` | paraphrased by the voice |
+| Google Gemini Live (constrained WebSocket) | `gemini-live` | `GEMINI_API_KEY` / `GOOGLE_API_KEY` / `voice.gemini_live.api_key` | paraphrased by the voice |
 
 ```yaml
 voice:

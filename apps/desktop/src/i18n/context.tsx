@@ -78,8 +78,6 @@ function toError(error: unknown): Error {
 }
 
 export interface I18nContextValue {
-  configLoadError: Error | null
-  isLoadingConfig: boolean
   isSavingLocale: boolean
   locale: Locale
   saveError: Error | null
@@ -87,15 +85,23 @@ export interface I18nContextValue {
   t: Translations
 }
 
+/** The language read of the window's config owner, re-run on every agent
+ *  switch. A context of its own: in the translated value it re-rendered every
+ *  `useI18n` consumer (the whole window) twice per switch for no visible change. */
+export interface I18nConfigStatus {
+  configLoadError: Error | null
+  isLoadingConfig: boolean
+}
+
 const I18nContext = createContext<I18nContextValue>({
-  configLoadError: null,
-  isLoadingConfig: false,
   isSavingLocale: false,
   locale: DEFAULT_LOCALE,
   saveError: null,
   setLocale: async () => {},
   t: TRANSLATIONS[DEFAULT_LOCALE]
 })
+
+const I18nConfigStatusContext = createContext<I18nConfigStatus>({ configLoadError: null, isLoadingConfig: false })
 
 export interface I18nProviderProps {
   children: ReactNode
@@ -199,10 +205,8 @@ export function I18nProvider({
     const LOCALE_RETRY_DELAY_MS = 3_000
 
     const loadLocale = () => {
-      startTransition(() => {
-        setIsLoadingConfig(true)
-        setConfigLoadError(null)
-      })
+      setIsLoadingConfig(true)
+      setConfigLoadError(null)
 
       return configClient
         .getConfig()
@@ -251,7 +255,7 @@ export function I18nProvider({
         })
         .finally(() => {
           if (!cancelled) {
-            startTransition(() => setIsLoadingConfig(false))
+            setIsLoadingConfig(false)
           }
         })
     }
@@ -314,8 +318,6 @@ export function I18nProvider({
 
   const value = useMemo<I18nContextValue>(
     () => ({
-      configLoadError,
-      isLoadingConfig,
       isSavingLocale,
       locale,
       saveError,
@@ -325,12 +327,25 @@ export function I18nProvider({
     // `registryVersion` is the registry's change token: a pack landing after
     // first paint re-resolves `t` without a locale change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [configLoadError, isLoadingConfig, isSavingLocale, locale, registryVersion, saveError, setLocale, shell]
+    [isSavingLocale, locale, registryVersion, saveError, setLocale, shell]
   )
 
-  return <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+  const status = useMemo<I18nConfigStatus>(
+    () => ({ configLoadError, isLoadingConfig }),
+    [configLoadError, isLoadingConfig]
+  )
+
+  return (
+    <I18nConfigStatusContext.Provider value={status}>
+      <I18nContext.Provider value={value}>{children}</I18nContext.Provider>
+    </I18nConfigStatusContext.Provider>
+  )
 }
 
 export function useI18n(): I18nContextValue {
   return useContext(I18nContext)
+}
+
+export function useI18nConfigStatus(): I18nConfigStatus {
+  return useContext(I18nConfigStatusContext)
 }

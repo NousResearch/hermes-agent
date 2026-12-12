@@ -110,6 +110,36 @@ const forced = (socket: FakeSocket) =>
     .filter(event => (event.item as { type?: string } | undefined)?.type === 'force_message')
     .map(event => ((event.item as { content: Array<{ text: string }> }).content[0] ?? { text: '' }).text)
 
+/** One second of silent 24 kHz PCM16, base64. */
+const ONE_SECOND = btoa(String.fromCharCode(...new Uint8Array(48_000)))
+
+/** A playback AudioContext whose clock the test moves; `install()` after connect (the mic opens without one). */
+function playbackClock() {
+  const clock = {
+    install: () => vi.stubGlobal('AudioContext', FakeAudioContext),
+    now: 0
+  }
+
+  class FakeAudioContext {
+    readonly sampleRate = 24_000
+    readonly destination = {}
+    get currentTime() {
+      return clock.now
+    }
+    createBuffer(_channels: number, length: number, rate: number) {
+      return { duration: length / rate, getChannelData: () => new Float32Array(length) }
+    }
+    createBufferSource() {
+      return { buffer: null, connect: () => undefined, onended: null, start: () => undefined, stop: () => undefined }
+    }
+    close() {
+      return Promise.resolve()
+    }
+  }
+
+  return clock
+}
+
 beforeEach(() => {
   FakeSocket.instances = []
   clearLiveGrants()
@@ -388,34 +418,16 @@ describe('GrokLiveSession', () => {
 
   it('a barge-in truncates the interrupted item at what was heard and holds progress until the user is done', async () => {
     vi.useFakeTimers()
-    const clock = { now: 0 }
-
-    class FakeAudioContext {
-      readonly sampleRate = 24_000
-      readonly destination = {}
-      get currentTime() {
-        return clock.now
-      }
-      createBuffer(_channels: number, length: number, rate: number) {
-        return { duration: length / rate, getChannelData: () => new Float32Array(length) }
-      }
-      createBufferSource() {
-        return { buffer: null, connect: () => undefined, onended: null, start: () => undefined, stop: () => undefined }
-      }
-      close() {
-        return Promise.resolve()
-      }
-    }
+    const clock = playbackClock()
 
     try {
       installApi('')
       const { session, socket } = await connect()
       // Playback only: the mic opened without an AudioContext.
-      vi.stubGlobal('AudioContext', FakeAudioContext)
+      clock.install()
       socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
       // One second of 24 kHz PCM16 for item_1, scheduled 20 ms ahead.
-      const second = btoa(String.fromCharCode(...new Uint8Array(48_000)))
-      socket.receive({ content_index: 0, delta: second, item_id: 'item_1', type: 'response.output_audio.delta' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
       clock.now = 0.52
       socket.receive({ type: 'input_audio_buffer.speech_started' })
       expect(socket.sent).toContainEqual({
@@ -434,6 +446,70 @@ describe('GrokLiveSession', () => {
       expect(creates()).toBe(0)
       // No answer to the user started within the settle window: now the progress line may run.
       vi.advanceTimersByTime(2_000)
+      expect(creates()).toBe(1)
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a barge-in cuts the reply being heard, not a later one already queued behind it', async () => {
+    vi.useFakeTimers()
+    const clock = playbackClock()
+
+    try {
+      installApi('')
+      const { session, socket } = await connect()
+      clock.install()
+      // Reply A: one second of audio, playing 0.02 s to 1.02 s. Its response ends while it still plays.
+      socket.receive({ response: { id: 'resp_a' }, type: 'response.created' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_a', type: 'response.output_audio.delta' })
+      socket.receive({ response: { id: 'resp_a', status: 'completed' }, type: 'response.done' })
+      // The freed slot runs a progress turn; reply B arrives and queues behind A (1.02 s to 2.02 s).
+      session.progress('call_1', 'Still searching.')
+      socket.receive({ response: { id: 'resp_b' }, type: 'response.created' })
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_b', type: 'response.output_audio.delta' })
+
+      clock.now = 0.52
+      socket.receive({ type: 'input_audio_buffer.speech_started' })
+      const truncates = socket.sent.filter(event => event.type === 'conversation.item.truncate')
+      // A was heard for half a second; B not at all.
+      expect(truncates).toEqual([
+        { audio_end_ms: 500, content_index: 0, item_id: 'item_a', type: 'conversation.item.truncate' },
+        { audio_end_ms: 0, content_index: 0, item_id: 'item_b', type: 'conversation.item.truncate' }
+      ])
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('a cut-off reply ending after the user stopped talking does not start work before their answer', async () => {
+    vi.useFakeTimers()
+
+    try {
+      installApi('')
+      const { session, socket } = await connect()
+      const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+      socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
+      socket.receive({ type: 'input_audio_buffer.speech_started' })
+      session.progress('call_1', 'Still searching.')
+      socket.receive({ type: 'input_audio_buffer.speech_stopped' })
+      // The interrupted reply's response.done lands only now: the server has yet to answer the user.
+      socket.receive({ response: { id: 'resp_1', status: 'cancelled' }, type: 'response.done' })
+      session.speak('call_1', 'Found it.')
+      expect(creates()).toBe(0)
+      expect(forced(socket)).toEqual([])
+      vi.advanceTimersByTime(1_000)
+      socket.receive({ response: { id: 'resp_user' }, type: 'response.created' })
+      // The answer outlives the settle window; our turns still wait for its end.
+      vi.advanceTimersByTime(5_000)
+      expect(creates()).toBe(0)
+      expect(forced(socket)).toEqual([])
+      socket.receive({ response: { id: 'resp_user', status: 'completed' }, type: 'response.done' })
+      expect(forced(socket)).toEqual(['Found it.'])
+      socket.receive({ response: { id: 'resp_forced' }, type: 'response.created' })
+      socket.receive({ response: { id: 'resp_forced', status: 'completed' }, type: 'response.done' })
       expect(creates()).toBe(1)
       session.close()
     } finally {

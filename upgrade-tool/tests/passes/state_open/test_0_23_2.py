@@ -1,0 +1,271 @@
+"""0.23.1 → 0.23.2 writable open, isolated from other startup writers."""
+
+import os
+import subprocess
+import sys
+from contextlib import closing
+from dataclasses import replace
+from pathlib import Path
+from sqlite3 import connect
+from unittest.mock import Mock
+
+import harness
+import pytest
+from test_damage import apply
+from test_review_regressions import Store
+from test_state_open import CACHE, ENGINE, MIGRATION, assert_created, execute
+
+from hermes_upgrade import RELEASES
+from hermes_upgrade.detect import detect
+from hermes_upgrade.engine.api import Migration, Reporter
+from hermes_upgrade.engine.home import discover
+from hermes_upgrade.engine.runner import recover, run
+from hermes_upgrade.passes import plan
+from hermes_upgrade.passes import registry as published
+from hermes_upgrade.passes.api import PassState, Registry
+from hermes_upgrade.passes.machine import Machine
+from hermes_upgrade.passes.state_open import BINDING, HOLDS, VARIANTS
+from hermes_upgrade.passes.state_open_memory import Memory
+from hermes_upgrade.routines.sessions_reset_delegate_heal.since_0_23_2 import run as heal
+
+SOURCE = "0.23.1"
+TARGET = "0.23.2"
+
+
+def migration(**machine_overrides) -> Migration:
+    machine = replace(Machine.current(), **machine_overrides) if machine_overrides else None
+    registry = Registry(
+        plan.PLANS,
+        plan.PASSES,
+        {"state-open": replace(BINDING, machine=machine)},
+        VARIANTS,
+    )
+    return Migration(SOURCE, TARGET, registry.steps(TARGET), holds=HOLDS[TARGET])
+
+
+# v0.23.2:hermes_state_common.py:534,758-771, hermes_state_schema.py:849-885.
+OWNED = [
+    harness.Owned(CACHE),
+    harness.Owned(
+        "state.db",
+        objects=["sessions", "resumable_subagents", "sqlite_autoindex_resumable_subagents_1"],
+        tables=["resumable_subagents"],
+        columns={"sessions": ["model_config", "prompt_cache_clock"]},
+    ),
+]
+
+
+@pytest.mark.parametrize("lineage,before,after", harness.pass_pairs("state-open", TARGET))
+def test_golden_0_23_2(tmp_path: Path, lineage: str, before: str, after: str) -> None:
+    root = harness.stage(lineage, before, tmp_path)
+    move = migration()
+    count = len(discover(root).homes)
+    assert execute(root, move) == [False] * count
+    owned = list(OWNED)
+    if lineage == "0.23.1":  # COVERAGE.md:189 reset fixture; v0.23.2:hermes_state_schema.py:873-886.
+        owned.append(
+            harness.Owned(
+                "state.db",
+                tables=[
+                    "messages_fts_trigram",
+                    "messages_fts_trigram_data",
+                    "messages_fts_trigram_idx",
+                    "messages_fts_trigram_docsize",
+                ],
+            )
+        )
+    harness.assert_owned_matches(root, lineage, after, owned=owned)
+    harness.assert_rest_untouched(root, lineage, before, owned=[*owned, *ENGINE])
+    assert execute(root, move) == [True] * count
+
+
+def test_created_0_23_2(tmp_path: Path) -> None:
+    assert_created(tmp_path, SOURCE, TARGET, migration())
+
+
+@pytest.mark.parametrize("release", RELEASES[RELEASES.index(TARGET) :])
+def test_later_0_23_2(tmp_path: Path, release: str) -> None:
+    for lineage in harness.lineages():
+        if RELEASES.index(lineage.seed) <= RELEASES.index(release):
+            _assert_later(harness.stage(lineage.name, release, tmp_path / lineage.name))
+
+
+def _image(path: Path) -> tuple[bytes, int, int]:
+    info = path.stat()
+    return path.read_bytes(), info.st_ino, info.st_mtime_ns
+
+
+def _assert_later(root: Path, move: Migration | None = None) -> None:
+    paths = [*root.rglob("state.db"), *root.rglob("schema_columns.json")]
+    before = [_image(p) for p in paths]
+    installation = discover(root)
+    reporter = Mock(spec=Reporter)
+    result = run(installation, [move or migration()], reporter=reporter, evidence=detect(installation))
+    assert [_image(p) for p in paths] == before
+    assert not result.owed
+    assert [call.kwargs["skipped"] for call in reporter.step_finished.call_args_list] == [True] * len(
+        installation.homes
+    )
+
+
+def test_dormant_store_beside_later_cache(tmp_path: Path) -> None:
+    root = harness.stage("fresh-0.23.1", SOURCE, tmp_path / "old")
+    newer = harness.stage("fresh-0.23.3", "0.23.3", tmp_path / "new")
+    cache = root / CACHE
+    cache.write_bytes((newer / CACHE).read_bytes())
+    before = _image(cache)
+    assert execute(root, migration()) == [False]
+    assert Store(root / "state.db").execute("SELECT prompt_cache_clock FROM sessions") == []
+    assert _image(cache) == before
+    _assert_later(root)
+
+
+@pytest.mark.parametrize("journal,expected", [(None, "delete"), ("wal", "wal"), ("delete", "delete")])
+def test_new_network_store_policy(tmp_path: Path, journal, expected) -> None:
+    if journal:
+        (tmp_path / "config.yaml").write_text(f"database:\n  journal_mode: {journal}\n", encoding="utf-8")
+    move = migration(mount_type=lambda _: "nfs", sqlite_version=(3, 54, 1))
+    execute(tmp_path, move)
+    assert Store(tmp_path / "state.db").execute("PRAGMA journal_mode") == [(expected,)]
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+def test_owned_main_link_keeps_target_mode(tmp_path: Path) -> None:
+    execute(tmp_path, MIGRATION)
+    target = tmp_path / "moved.db"
+    (tmp_path / "state.db").rename(target)
+    target.chmod(0o640)
+    (tmp_path / "state.db").symlink_to(target.name)
+    sidecar = tmp_path / "state.db-shm"
+    sidecar.touch(mode=0o644)
+    assert execute(tmp_path, migration()) == [False]
+    assert (tmp_path / "state.db").is_symlink()
+    assert target.stat().st_mode & 0o777 == 0o640
+    assert Store(target).execute("SELECT prompt_cache_clock FROM sessions") == []
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX links")
+@pytest.mark.parametrize("name", ["state.db", "state.db-wal", "state.db-shm"])
+def test_refused_link_holds_profile_without_writing(tmp_path: Path, name: str) -> None:
+    profile = tmp_path / "profiles" / "blocked"
+    profile.mkdir(parents=True)
+    link = profile / name
+    link.symlink_to("missing")
+    result = apply(tmp_path, published.migration(SOURCE, TARGET))
+    assert any(o.home != "root" and name in o.message for o in result.owed)
+    assert list(profile.iterdir()) == [link]
+    assert link.readlink() == Path("missing")
+
+
+def test_reset_heal_keeps_real_delegates_and_indexes_only_admitted_rows(tmp_path: Path) -> None:
+    execute(tmp_path, MIGRATION)
+    store = Store(tmp_path / "state.db")
+    store.executescript("""
+        INSERT INTO sessions(id,source,started_at,session_key,model_config) VALUES
+            ('reset','cli',0,'route','{"_delegate_from":"a","_reset_from":"b","extra":1}'),
+            ('delegate','cli',0,'route2','{"_delegate_from":"a"}'),
+            ('unkeyed','cli',0,'','{"_delegate_from":"a","_reset_from":"b"}'),
+            ('cron','cron',0,'job','{"_delegate_from":"a","_reset_from":"b"}'),
+            ('bad','cli',0,'bad','{broken');
+        INSERT INTO messages(session_id,role,content,timestamp) VALUES
+            ('reset','user','uniqueneedle',0),('delegate','user','uniqueneedle',0),
+            ('unkeyed','user','uniqueneedle',0),('cron','user','uniqueneedle',0),
+            ('reset','tool','uniqueneedle',0);
+        """)
+    absent = "SELECT rowid FROM messages_fts_trigram WHERE messages_fts_trigram MATCH 'needle'"
+    assert store.execute(absent) == []
+    assert execute(tmp_path, migration()) == [False]
+    assert store.execute("SELECT id,model_config FROM sessions ORDER BY id") == [
+        ("bad", "{broken"),
+        ("cron", '{"_reset_from":"b"}'),
+        ("delegate", '{"_delegate_from":"a"}'),
+        ("reset", '{"_reset_from":"b","extra":1}'),
+        ("unkeyed", '{"_delegate_from":"a","_reset_from":"b"}'),
+    ]
+    assert store.execute(
+        "SELECT rowid FROM messages_fts_trigram WHERE messages_fts_trigram MATCH 'needle'"
+    ) == [(1,)]
+    assert execute(tmp_path, migration()) == [True]
+
+
+@pytest.mark.skipif(not harness.compare_modes(), reason="requires POSIX modes")
+def test_state_mode_is_explicit_even_with_container_facts_and_restrictive_umask(tmp_path: Path) -> None:
+    move = migration(
+        umask=0o777,
+        host_file=lambda name: b"" if name == "docker-marker" else b"docker",
+        hermes_env=lambda _: "1",
+    )
+    execute(tmp_path, move)
+    # v0.23.2:hermes_state.py:268,281,300-315: OS check only, final explicit chmod.
+    assert (tmp_path / "state.db").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("case", ["waiting", "preindexed", "no-tokenizer", "inline", "update-error"])
+def test_reset_heal_boundaries(tmp_path: Path, case: str) -> None:
+    execute(tmp_path, MIGRATION)
+    with closing(connect(tmp_path / "state.db", autocommit=True)) as db:
+        db.executescript("""
+            INSERT INTO sessions(id,source,started_at,session_key,model_config)
+                VALUES ('s','cli',0,'route','{"_reset_from":"r","_delegate_from":"d"}');
+            INSERT INTO messages(session_id,role,content,timestamp) VALUES ('s','user','needle',0);
+            """)
+        match = "SELECT rowid FROM messages_fts_trigram WHERE messages_fts_trigram MATCH 'needle'"
+        if case == "waiting":
+            db.execute(
+                "INSERT INTO state_meta VALUES ('fts_rebuild_high_water','1'),('fts_rebuild_progress','0')"
+            )
+        if case == "preindexed":
+            db.execute("INSERT INTO messages_fts_trigram(rowid,content) VALUES (1,'needle')")
+        if case == "inline":
+            db.executescript("DROP TABLE messages_fts; CREATE VIRTUAL TABLE messages_fts USING fts5(content)")
+        if case == "update-error":
+            db.execute("""CREATE TRIGGER broken BEFORE UPDATE OF model_config ON sessions
+                         BEGIN SELECT unavailable(); END""")
+        state = PassState(
+            TARGET, Mock(), "state.db", Memory(33, trigram=case != "no-tokenizer"), Mock(), Machine.current()
+        )
+        heal(db, state)
+        markers = db.execute("SELECT model_config FROM sessions WHERE id='s'").fetchone()
+        assert markers == (
+            '{"_reset_from":"r","_delegate_from":"d"}' if case == "update-error" else '{"_reset_from":"r"}',
+        )
+        assert db.execute(match).fetchall() == ([(1,)] if case == "preindexed" else [])
+
+
+def test_implicit_network_policy_preserves_inherited_wal(tmp_path: Path) -> None:
+    execute(tmp_path, MIGRATION)
+    execute(tmp_path, migration(mount_type=lambda _: "nfs"))
+    assert Store(tmp_path / "state.db").execute("PRAGMA journal_mode") == [("wal",)]
+
+
+def test_unreadable_network_config_retains_wal_default(tmp_path: Path) -> None:
+    (tmp_path / "config.yaml").write_bytes(b"database: [unclosed")
+    assert not apply(tmp_path, migration(mount_type=lambda _: "nfs", sqlite_version=(3, 54, 1))).owed
+    assert Store(tmp_path / "state.db").execute("PRAGMA journal_mode") == [("wal",)]
+
+
+def test_commit_recovery_0_23_2(tmp_path: Path) -> None:
+    lineage = "fresh-0.23.1"
+    root = harness.stage(lineage, SOURCE, tmp_path)
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from test_0_23_2 import execute,migration,Path,sys; execute(Path(sys.argv[1]),migration())",
+            str(root),
+        ],
+        cwd=Path(__file__).parent,
+        capture_output=True,
+        timeout=120,
+        env={
+            **os.environ,
+            "PYTHONPATH": str(Path(__file__).resolve().parents[2] / "golden"),
+            "HERMES_UPGRADE_CRASH_IN_OP": "0",
+        },
+    )
+    assert child.returncode == 70, child.stderr
+    outcome = recover(discover(root), reporter=Mock(spec=Reporter))
+    assert outcome and outcome.outcome == "completed"
+    harness.assert_owned_matches(root, lineage, TARGET, owned=OWNED)
+    harness.assert_rest_untouched(root, lineage, SOURCE, owned=[*OWNED, *ENGINE])
+    assert execute(root, migration()) == [True]

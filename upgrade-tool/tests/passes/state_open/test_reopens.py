@@ -76,7 +76,7 @@ def test_one_inspection(tmp_path: Path, bad: str) -> None:
     root = tmp_path / "home"
     root.mkdir()
     assert execute(root) == [False]
-    ctx = Mock(spec=StepContext)
+    ctx = Mock(spec=StepContext, target="0.23.1")
     ctx.held = frozenset()
     ctx.evidence.later_than.return_value = False
     home = ctx.home = Mock(spec=HomeView)

@@ -31,7 +31,7 @@ def pending(db: Connection, state: State) -> bool:
 def run(db: Connection, state: State) -> None:
     try:
         _advance(db, state)
-    except Error:
+    except (Error, OverflowError):
         state.stop("S07", "UID backfill failed; retained earlier commits and stopped this open.")
 
 
@@ -51,7 +51,7 @@ def _advance(db: Connection, state: State) -> None:
         first = db.execute(
             "SELECT rowid FROM messages WHERE rowid>? ORDER BY rowid LIMIT 1", (low,)
         ).fetchone()[0]
-        upper = min(high, low + 2000 * ((first - low - 1) // 2000 + 1))
+        upper = low + 2000 * ((first - low - 1) // 2000 + 1)
         db.execute(
             "UPDATE messages SET message_uid=lower(hex(randomblob(16))) "
             "WHERE rowid>? AND rowid<=? AND message_uid IS NULL",
@@ -59,6 +59,6 @@ def _advance(db: Connection, state: State) -> None:
         )
         low = upper
         if high > 0:
-            state.progress(max(low, 0), high)
+            state.progress(min(high, max(low, 0)), high)
     put(db, DONE, "1")
     clear(db, CURSOR)

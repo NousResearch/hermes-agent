@@ -1,0 +1,1 @@
+"""Fresh-version variant tests."""

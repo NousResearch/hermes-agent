@@ -1,8 +1,9 @@
 """WAL is sticky: never downgrade an inherited WAL header."""
 
-from sqlite3 import Connection, OperationalError
+from collections.abc import Callable
+from sqlite3 import Connection, Error, OperationalError
 
-from hermes_upgrade.passes.state_open_memory import State
+from hermes_upgrade.passes.state_open_memory import OpenAttempt, State
 
 ROUTINE = "state-journal-mode"
 SINCE = "0.21.3"
@@ -21,7 +22,8 @@ def safe(info: tuple[int, ...]) -> bool:
 
 # Original: immutable readers cannot report the actual WAL mode; use the header snapshot.
 def pending(db: Connection, state: State) -> bool:
-    return state.extra.enable_wal
+    deferred = isinstance(state.invocation, OpenAttempt) and state.invocation.wal_deferred
+    return state.extra.enable_wal and not deferred
 
 
 # Original: normalize a single SQLite result cell.
@@ -33,8 +35,8 @@ def _mode(db: Connection, sql: str = "PRAGMA journal_mode") -> str:
     return (value.decode("ascii") if isinstance(value, bytes) else str(value)).strip().lower()
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_wal.py:62-83; changes: no sleep on private image.
-def _probe(db: Connection) -> str:
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:62-83; changes: inject pause, omit logging.
+def _probe(db: Connection, pause: Callable[[float], None]) -> str:
     for _ in range(4):
         try:
             return _mode(db)
@@ -43,6 +45,7 @@ def _probe(db: Connection) -> str:
         except OperationalError as error:
             if "disk i/o error" not in str(error).lower():
                 break
+            pause(0.05)
     return ""
 
 
@@ -56,8 +59,8 @@ def _delete(db: Connection) -> str:
         db.execute(f"PRAGMA busy_timeout={timeout}")
 
 
-# Copied from hermes-agent v0.23.1 hermes_state_wal.py:340-416; changes: no sleep, logging or require_wal.
-def _enable(db: Connection) -> None:
+# Copied from hermes-agent v0.23.1 hermes_state_wal.py:340-416; changes: inject pause, omit logging.
+def _enable(db: Connection, pause: Callable[[float], None]) -> None:
     try:
         _mode(db, "PRAGMA journal_mode=WAL")
     except OperationalError as error:
@@ -66,6 +69,7 @@ def _enable(db: Connection) -> None:
             raise
         if "disk i/o error" in reason:
             for _ in range(2):
+                pause(0.05)
                 try:
                     if _mode(db, "PRAGMA journal_mode=WAL") == "wal":
                         return
@@ -73,33 +77,38 @@ def _enable(db: Connection) -> None:
                 except OperationalError as retry:
                     if "disk i/o error" not in str(retry).lower():
                         raise
-        if _probe(db) in ("wal", ""):
+        if _probe(db, pause) in ("wal", ""):
             raise
         try:
             _delete(db)
         except OperationalError:
-            _probe(db)
+            _probe(db, pause)
 
 
 # Copied from hermes-agent v0.23.1 hermes_state_wal.py:303-340; changes: bound policy; omit tuning.
 # Copied from hermes-agent v0.23.1 hermes_state_wal.py:450-485; changes: omit warnings and transient settings.
 def run(db: Connection, state: State) -> None:
     policy = state.extra.journal_policy
-    if policy == "unknown" or (not pending(db, state) and policy == "wal"):
+    if policy in ("network", "unknown") or (not pending(db, state) and policy == "wal"):
         return
-    current = _probe(db)
-    if current == "wal":
-        state.extra.enable_wal = False
-        return
-    if policy == "delete":
-        if not current or _delete(db) != "delete":
-            raise OperationalError("cannot verify configured DELETE mode")
-    elif current:
-        if policy == "cross-vm":
-            _delete(db)
-        elif policy == "vulnerable":
-            with state.suppressed(OperationalError, source="v0.23.1:hermes_state_wal.py:469-482"):
+    try:
+        current = _probe(db, state.machine.pause)
+        if current == "wal":
+            state.extra.enable_wal = False
+            return
+        if policy == "delete":
+            if not current or _delete(db) != "delete":
+                raise OperationalError("cannot verify configured DELETE mode")
+        elif current:
+            if policy == "cross-vm":
                 _delete(db)
-        else:
-            _enable(db)
+            elif policy == "vulnerable":
+                with state.suppressed(OperationalError, source="v0.23.1:hermes_state_wal.py:469-482"):
+                    _delete(db)
+            else:
+                _enable(db, state.machine.pause)
+        elif policy == "wal" and isinstance(state.invocation, OpenAttempt):
+            state.invocation.wal_deferred = True
+    except Error:
+        state.stop("state-open", "Journal initialization failed; open stopped.")
     state.extra.enable_wal = False

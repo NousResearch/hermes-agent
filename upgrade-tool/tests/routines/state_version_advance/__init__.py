@@ -1,0 +1,1 @@
+"""Version advance variant tests."""

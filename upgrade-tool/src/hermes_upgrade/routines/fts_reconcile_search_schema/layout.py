@@ -5,7 +5,7 @@ from sqlite3 import Connection, OperationalError
 
 from hermes_upgrade.engine.api import UpgradeError
 from hermes_upgrade.lib import sqlitex
-from hermes_upgrade.passes.state_open_memory import State, clear
+from hermes_upgrade.passes.state_open_memory import State, clear, present
 
 from .ddl import FTS_SQL, FTS_TRIGRAM_SQL, FTS_VTABLE_LAYOUTS, LEGACY_FTS_SQL, LEGACY_FTS_TRIGRAM_SQL
 
@@ -169,6 +169,15 @@ def rebuild(db: Connection, table: str, legacy: bool = False, *, delete_first: b
         db.execute(f"INSERT INTO {table}({table}) VALUES('rebuild')")
 
 
+# Original: a current external layout with the retired marker takes the later full swap.
+def marker_only_alignment(db: Connection, state: State) -> bool:
+    return (
+        state.extra.fts5 and not present(db, "fts_stale") and known(db, WORD)
+        and not inline(db) and present(db, RETIRED)
+    )
+
+
 # Original: local adapter for staged state-open work.
 def reset(db: Connection) -> None:
-    clear(db, HIGH, PROGRESS, RETIRED)
+    clear(db, HIGH, PROGRESS)
+    clear(db, RETIRED)

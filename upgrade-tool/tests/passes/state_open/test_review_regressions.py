@@ -202,10 +202,13 @@ def test_trigram_rung_removes_old_postings_but_not_neighbor(tmp_path, store):
     assert execute(tmp_path) == [True]
 
 
-def test_unknown_journal_policy_keeps_existing_rollback(tmp_path, store):
+@pytest.mark.parametrize("config", (None, "database: {journal_mode: invalid}\n"))
+def test_default_journal_policy_enables_wal(tmp_path, store, config):
+    if config is not None:
+        (tmp_path / "config.yaml").write_text(config, encoding="utf-8")
     store.execute("PRAGMA journal_mode=DELETE")
-    assert execute(tmp_path) == [True]
-    assert store.execute("PRAGMA journal_mode") == [("delete",)]
+    assert execute(tmp_path) == [False]
+    assert store.execute("PRAGMA journal_mode") == [("wal",)]
 
 
 def test_cache_unwritable_does_not_abort_canonical_work(tmp_path, store):
@@ -265,7 +268,7 @@ def test_sqlite_fault_does_not_consume_later_open_work(tmp_path, store, kind):
         assert store.execute("PRAGMA application_id") == [(0,)]
     else:
         assert store.execute("SELECT title FROM sessions ORDER BY id") == [("topic",)] * 3
-    # Title damage holds other publishers, but the schema and FTS phases still ran.
+    # The tagged best-effort title repair does not block the later FTS phases.
     assert store.execute("SELECT name FROM sqlite_master WHERE name='messages_fts_update'") == [
         ("messages_fts_update",),
     ]
@@ -347,11 +350,13 @@ def test_foreign_keys_are_on_inside_ladder(tmp_path, store):
     assert store.execute("SELECT version FROM schema_version") == [(32,)]
 
 
-def test_q04_notice_does_not_veto_independent_ladder(tmp_path, store):
+def test_q04_unknown_mode_is_silent_and_does_not_veto_independent_ladder(tmp_path, store, monkeypatch):
+    # The optional-WAL probe can fail even though SQL in the rest of the open succeeds.
+    monkeypatch.setattr("hermes_upgrade.routines.state_journal_mode.since_0_21_3._probe", lambda *_: "")
     store.execute("PRAGMA journal_mode=DELETE")
     store.execute("UPDATE schema_version SET version=32")
     result = apply(tmp_path)
-    assert [o.message.split(":", 1)[0] for o in result.owed] == ["Q04"]
+    assert not result.owed
     assert store.execute("PRAGMA journal_mode") == [("delete",)]
     assert store.execute("SELECT version FROM schema_version") == [(33,)]
 

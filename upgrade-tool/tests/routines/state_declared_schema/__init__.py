@@ -1,0 +1,1 @@
+"""Declared schema variant tests."""

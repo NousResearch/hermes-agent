@@ -25,14 +25,14 @@ TARGET = "0.23.1"
 SOURCE = "0.23.0"
 CACHE = "cache/schema_columns.json"
 SLOTS = plan.PLANS[TARGET]["state-open"]
-ONLY = Registry({TARGET: {"state-open": SLOTS}}, plan.PASSES, {"state-open": BINDING}, VARIANTS)
-MIGRATION = api.Migration(SOURCE, TARGET, ONLY.steps(TARGET), holds=HOLDS)
+ONLY = Registry(plan.PLANS, plan.PASSES, {"state-open": BINDING}, VARIANTS)
+MIGRATION = api.Migration(SOURCE, TARGET, ONLY.steps(TARGET), holds=HOLDS[TARGET])
 
 
-def execute(root: Path) -> list[bool]:
+def execute(root: Path, migration: api.Migration = MIGRATION) -> list[bool]:
     reporter = Mock(spec=api.Reporter)
     installation = discover(root)
-    result = run(installation, [MIGRATION], reporter=reporter, evidence=detect(installation))
+    result = run(installation, [migration], reporter=reporter, evidence=detect(installation))
     assert not result.owed
     return [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list]
 
@@ -107,15 +107,20 @@ def test_golden(lineage: str, before: str, after: str, tmp_path: Path) -> None:
     assert execute(root) == [True] * len(discover(root).homes)
 
 
-def test_create(tmp_path: Path) -> None:
-    lineage = "fresh-" + TARGET
-    root = harness.stage("fresh-" + SOURCE, SOURCE, tmp_path / "input")
+@pytest.mark.parametrize("before,after,migration", [(SOURCE, TARGET, MIGRATION)])
+def test_create(tmp_path: Path, before: str, after: str, migration: api.Migration) -> None:
+    assert_created(tmp_path, before, after, migration)
+
+
+def assert_created(tmp_path: Path, before: str, after: str, migration: api.Migration) -> None:
+    lineage = "fresh-" + after
+    root = harness.stage("fresh-" + before, before, tmp_path / "input")
     (root / "state.db").unlink()
     (root / CACHE).unlink()
     start = datetime.now(UTC)
-    assert execute(root) == [False]
+    assert execute(root, migration) == [False]
     end = datetime.now(UTC)
-    expected = harness.expected(lineage, TARGET)["state.db"]
+    expected = harness.expected(lineage, after)["state.db"]
     actual = harness.snapshot(root)["state.db"]
     # The seed also calls delivery-ledger (DRIVER.md:1651). Everything else is created by this pass.
     objects = [r["name"] for r in expected["sqlite_master"] if r["tbl_name"] != "delivery_obligations"]
@@ -134,24 +139,24 @@ def test_create(tmp_path: Path) -> None:
         harness.Owned("state.db", objects=objects, tables=owned, pragmas=["*"], metadata=True),
     ]
     assert {
-        field.key for field in harness.generated(lineage, TARGET) if field.path == "state.db" and field.table
+        field.key for field in harness.generated(lineage, after) if field.path == "state.db" and field.table
     } == {
         "store_instance_id",
         "store_created_at_utc",
         "db_file_generation",
     }
-    harness.assert_owned_matches(root, lineage, TARGET, owned=created, created=True, run=(start, end))
+    harness.assert_owned_matches(root, lineage, after, owned=created, created=True, run=(start, end))
     assert set(actual["tables"]) == set(expected["tables"]) - {"delivery_obligations"}
     assert {r["name"] for r in actual["sqlite_master"]} == set(objects)
     harness.assert_rest_untouched(
-        root, "fresh-" + SOURCE, SOURCE, owned=[harness.Owned("state.db"), harness.Owned(CACHE), *ENGINE]
+        root, "fresh-" + before, before, owned=[harness.Owned("state.db"), harness.Owned(CACHE), *ENGINE]
     )
     # The harness validates a positive ID; v0.23.1:hermes_state.py:1193-1224 derives the exact value.
     token = next(
         r["value"] for r in actual["tables"]["state_meta"]["rows"] if r["key"] == "db_file_generation"
     )
     assert _pragmas(root / "state.db")["application_id"] == ((int(token[:8], 16) & 0x7FFFFFFF) or 1)
-    assert execute(root) == [True]
+    assert execute(root, migration) == [True]
 
 
 @pytest.mark.parametrize("lineage", ["0.20.0", "0.23.0", "fresh-0.21.1"])

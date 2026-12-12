@@ -250,7 +250,9 @@ Read each `Damaged input (ID)` line. Choose the documented scope:
   writer: if it escapes the open, stop; if caught and logged there, continue. Catch the exact
   class around the same statements. For a caught-and-ended conversion use
   `with state.suppressed(sqlite3.OperationalError, source="v0.23.1:hermes_state_schema.py:958-960"):`
-  around just that release boundary. The rest of the action and later slots continue normally.
+  around just that release boundary. This does not return from or raise out of the action:
+  statements after the context manager still run, unless the action explicitly returns as the
+  release does. Later slots continue normally.
   The framework records the slot as ended for this member invocation and does not retry it on
   fixed-point reopens. A caught error is the release's normal path and is not reported by
   itself: only when such a slot is still pending at the end of the member's run (the release

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 import { test } from 'vitest'
 
-import { CLASSIC_TITLEBAR_HEIGHT, PORTAL_TITLEBAR_HEIGHT, SHELL_CHOICE_KEY, windowButtonPosition } from './window-chrome'
+import { SHELL_CHOICE_KEY, windowButtonPosition } from './window-chrome'
 import { createWindowChromeBands } from './window-chrome-bands'
 
 function fakeWindow() {
@@ -27,13 +27,11 @@ test('a shell flip moves every open shell window to its new band; the Browser st
 
   bands.track(chat, 'chat')
   bands.track(browser, 'browser')
-  assert.deepEqual(chat.positions, [windowButtonPosition(PORTAL_TITLEBAR_HEIGHT)])
-  assert.deepEqual(browser.positions, [windowButtonPosition(CLASSIC_TITLEBAR_HEIGHT)])
-  assert.equal(bands.titlebarHeightFor(bands.kindOf(chat)), PORTAL_TITLEBAR_HEIGHT)
+  assert.deepEqual(chat.positions, [windowButtonPosition({ kind: 'chat', portal: true })])
+  assert.deepEqual(browser.positions, [windowButtonPosition({ kind: 'browser', portal: true })])
 
   bands.applyPreferences({ [SHELL_CHOICE_KEY]: 'false' })
-  assert.equal(bands.titlebarHeightFor(bands.kindOf(chat)), CLASSIC_TITLEBAR_HEIGHT)
-  assert.deepEqual(chat.positions.at(-1), windowButtonPosition(CLASSIC_TITLEBAR_HEIGHT))
+  assert.deepEqual(chat.positions.at(-1), windowButtonPosition({ kind: 'chat', portal: false }))
   assert.deepEqual(relaid, [chat, browser])
 
   // An unrelated preference write is not a flip.

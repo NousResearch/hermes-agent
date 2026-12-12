@@ -6,7 +6,7 @@ export const TITLEBAR_HEIGHT = 34
 export const TOUCH_TITLEBAR_HEIGHT = 44
 /** The redesign has no band across the window: the workspace frame starts this far under the window
  *  top (tokens/space.css `--portal-workspace-inset-top`) and nothing sits above it. Electron still
- *  seats native window controls in its own 60px band (electron/window-chrome.ts); the global rail's
+ *  seats native window controls in its own 34px band (electron/window-chrome.ts); the global rail's
  *  `--portal-rail-top` keeps its buttons clear of the macOS lights. */
 export const PORTAL_WORKSPACE_INSET_TOP = 6
 /** Mirror of tokens/space.css `--portal-rail-top` (4.9375rem at a 16px root): the global rail drags

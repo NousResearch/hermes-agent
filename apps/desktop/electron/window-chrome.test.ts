@@ -4,11 +4,9 @@ import { test } from 'vitest'
 
 import {
   CLASSIC_TITLEBAR_HEIGHT,
-  PORTAL_TITLEBAR_HEIGHT,
   portalShellPreferred,
   SHELL_CHOICE_KEY,
-  windowButtonPosition,
-  windowTitlebarHeight
+  windowButtonPosition
 } from './window-chrome'
 
 test('the redesign is on until the user rolls it back, and stays off when the release kill switch is false', () => {
@@ -20,18 +18,15 @@ test('the redesign is on until the user rolls it back, and stays off when the re
   assert.equal(portalShellPreferred({ [SHELL_CHOICE_KEY]: 'true' }, false), false)
 })
 test('shell windows follow the shell; the popped-out Browser stays classic', () => {
-  assert.equal(windowTitlebarHeight({ kind: 'chat', portal: true }), PORTAL_TITLEBAR_HEIGHT)
-  assert.equal(windowTitlebarHeight({ kind: 'chat', portal: false }), CLASSIC_TITLEBAR_HEIGHT)
-  assert.equal(windowTitlebarHeight({ kind: 'browser', portal: true }), CLASSIC_TITLEBAR_HEIGHT)
+  assert.equal(windowButtonPosition({ kind: 'chat', portal: true }).x, 11)
+  assert.equal(windowButtonPosition({ kind: 'chat', portal: false }).x, 12)
+  assert.equal(windowButtonPosition({ kind: 'browser', portal: true }).x, 12)
 })
 
-test('traffic lights sit centred in whichever band the window draws', () => {
-  for (const height of [CLASSIC_TITLEBAR_HEIGHT, PORTAL_TITLEBAR_HEIGHT]) {
-    const { y } = windowButtonPosition(height)
+test('traffic lights sit centred in the band in both shells', () => {
+  for (const portal of [true, false]) {
+    const { y } = windowButtonPosition({ kind: 'chat', portal })
 
-    assert.ok(Math.abs(y + 7 - height / 2) <= 0.5)
+    assert.ok(Math.abs(y + 7 - CLASSIC_TITLEBAR_HEIGHT / 2) <= 0.5)
   }
-
-  assert.deepEqual(windowButtonPosition(CLASSIC_TITLEBAR_HEIGHT), { x: 12, y: 10 })
-  assert.deepEqual(windowButtonPosition(PORTAL_TITLEBAR_HEIGHT), { x: 11, y: 23 })
 })

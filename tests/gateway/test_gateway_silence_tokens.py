@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 import gateway.run as gateway_run
+from agent.agent_runtime_helpers_placeholders import _INTERRUPTED_PLACEHOLDER
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionEntry, SessionSource
@@ -75,6 +76,29 @@ def _runner(monkeypatch, tmp_path):
         lambda *_args, **_kwargs: 100_000,
     )
     return runner
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("internal, suffix", [(True, ""), (True, " is a placeholder"), (False, "")])
+async def test_interrupt_echo_delivery(monkeypatch, tmp_path, internal, suffix):
+    runner = _runner(monkeypatch, tmp_path)
+    text = _INTERRUPTED_PLACEHOLDER + suffix
+    runner._run_agent = AsyncMock(return_value={
+        "final_response": text, "failed": False, "api_calls": 1, "tools": [],
+        "messages": [{"role": "user", "content": "side chatter"}, {"role": "assistant", "content": text}],
+    })
+    response = await runner._handle_message_with_agent(
+        _event(internal=internal), _source(), "agent:main:telegram:group:-1001:12345", 1,
+    )
+    assert response == ("" if internal and not suffix else text)
+
+
+@pytest.mark.parametrize("flag", ["failed", "partial", "interrupted", "error", "failure_reason", "completed"])
+def test_interrupt_echo_does_not_hide_unsuccessful_results(flag):
+    result = {flag: flag != "completed"}
+    check = gateway_run.GatewayRunner._is_intentional_silence
+    assert check({}, _INTERRUPTED_PLACEHOLDER, "async_delegation_complete")
+    assert not check(result, _INTERRUPTED_PLACEHOLDER, "async_delegation_complete")
 
 
 def test_exact_silence_tokens_are_intentional_silence():

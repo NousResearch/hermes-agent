@@ -1491,7 +1491,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         )
         # Same silence predicate as the normal path, else this branch leaks the literal marker.
         _silent = False
-        if self._is_intentional_silence(_delivery_result, first_response):
+        if self._is_intentional_silence(_delivery_result, first_response, turn_ctx.persist_user_display_kind):
             _silent = self._silence_allowed_for_source(
                 turn_ctx.source, turn_ctx.persist_user_display_kind, turn_ctx.reply_expected, _delivery_result)
             if _silent:

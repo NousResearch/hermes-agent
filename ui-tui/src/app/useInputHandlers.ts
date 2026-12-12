@@ -12,6 +12,7 @@ import { isAction, isCopyShortcut, isMac, isMacActionFallback, isVoiceToggleKey 
 import { computePrecisionWheelStep, initPrecisionWheel } from '../lib/precisionWheel.js'
 import { computeWheelStep, initWheelAccelForHost } from '../lib/wheelAccel.js'
 import { closeWidget, dispatchWidgetInput } from '../sdk/host.js'
+import type { WidgetInput } from '../sdk/types.js'
 
 import { $agentDockCollapsed } from './agentRoster.js'
 import { $backtrackPrime, $pendingRewind, cancelBacktrackPrime, cancelPendingRewind, primeBacktrack } from './backtrackStore.js'
@@ -348,6 +349,13 @@ export function dismissSensitivePrompt(
 }
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value))
+
+/** The active widget's view of one Ink input event; `isPasted` is forwarded exactly as Ink reports it. */
+export const widgetInputFromEvent = (
+  ch: string,
+  key: Key,
+  event: { keypress: { isPasted?: boolean } }
+): WidgetInput => ({ ch, isPasted: event.keypress.isPasted, key })
 
 export function shouldDetachEditedHistoryInput(historyIdx: null | number, history: readonly string[], value: string) {
   return historyIdx !== null && value !== history[historyIdx]
@@ -764,7 +772,7 @@ export function useInputHandlers(ctx: InputHandlerContext): InputHandlerResult {
       // supersedes the demo-only handleStackedModalInput routing from #68999
       // — grid-test/dialog are now widget apps, so the topmost-modal-owns-
       // input contract is enforced structurally by the single active widget.
-      if (overlay.widget && dispatchWidgetInput({ ch, key })) {
+      if (overlay.widget && dispatchWidgetInput(widgetInputFromEvent(ch, key, event))) {
         return
       }
 

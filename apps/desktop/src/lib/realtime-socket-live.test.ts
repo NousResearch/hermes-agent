@@ -485,6 +485,31 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     }
   })
 
+  it('a barge-in after a playback underrun counts the audio heard before the gap', async () => {
+    vi.useFakeTimers()
+    const clock = playbackClock()
+
+    try {
+      installApi('')
+      const { session, socket } = await connect()
+      clock.install()
+      socket.receive({ response: { id: 'resp_1' }, type: 'response.created' })
+      // item_1 plays 0.02 s to 1.02 s, then its next second arrives late and plays 1.32 s to 2.32 s.
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+      clock.now = 1.3
+      socket.receive({ content_index: 0, delta: ONE_SECOND, item_id: 'item_1', type: 'response.output_audio.delta' })
+
+      clock.now = 1.82
+      socket.receive({ type: 'input_audio_buffer.speech_started' })
+      expect(socket.sent.filter(event => event.type === 'conversation.item.truncate')).toEqual([
+        { audio_end_ms: 1_500, content_index: 0, item_id: 'item_1', type: 'conversation.item.truncate' }
+      ])
+      session.close()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('a cut-off reply ending after the user stopped talking does not start work before their answer', async () => {
     vi.useFakeTimers()
 

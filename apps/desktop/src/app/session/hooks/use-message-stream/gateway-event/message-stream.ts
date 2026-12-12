@@ -3,7 +3,7 @@ import { type BillingBlock, mergeUsage } from '@hermes/shared'
 import { noteTurnSettled } from '@/app/session/hooks/use-session-actions/settled-turns'
 import { burstVibeHearts } from '@/components/chat/vibe-hearts'
 import { translateNow } from '@/i18n'
-import { type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
+import { type ChatMessage, type GatewayEventPayload, markQueuedPromptStarted } from '@/lib/chat-messages'
 import { coerceGatewayText, coerceThinkingText } from '@/lib/chat-runtime'
 import { playCompletionSound } from '@/lib/completion-sound'
 import { parseErrorSurface } from '@/lib/error-surface'
@@ -146,6 +146,23 @@ function chatOf(ctx: GatewayEventContext, runtimeId: string): string {
   return ctx.deps.sessionStateByRuntimeIdRef.current.get(runtimeId)?.storedSessionId || runtimeId
 }
 
+/**
+ * A turn that starts right after a reply, with no prompt drawn in between, was woken by a prompt this
+ * view never paints (a cron job's output, another bot's message: stored as an `internal_notification`
+ * row). Mark that reply: the new turn is new work, so its tool calls must not fold the reply away or
+ * merge into its bubble. A stopped reply the turn goes on with (`continued`) is the same reply.
+ */
+function markHiddenPromptBoundary(messages: ChatMessage[]): ChatMessage[] {
+  const last = messages.findLastIndex(message => !message.hidden)
+  const reply = messages[last]
+
+  if (!reply || reply.role !== 'assistant' || reply.continued || reply.hiddenPromptAfter) {
+    return messages
+  }
+
+  return messages.map((message, index) => (index === last ? { ...message, hiddenPromptAfter: true } : message))
+}
+
 /** message.start: arm the session for a new turn, unless it re-sends the current one. */
 function handleMessageStart(ctx: GatewayEventContext): boolean {
   const { deps, payload, sessionId, isActiveEvent } = ctx
@@ -217,7 +234,7 @@ function handleMessageStart(ctx: GatewayEventContext): boolean {
     // A projected queued prompt drawn before this start is this turn's
     // prompt from here on, even while its row is still on screen. A stopped
     // reply with nothing visible after it is the reply this turn goes on with.
-    const messages = continueStoppedReply(markQueuedPromptStarted(state.messages), payload)
+    const messages = markHiddenPromptBoundary(continueStoppedReply(markQueuedPromptStarted(state.messages), payload))
 
     return {
       ...state,

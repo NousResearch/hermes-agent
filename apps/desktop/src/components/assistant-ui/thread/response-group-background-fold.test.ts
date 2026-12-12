@@ -72,6 +72,22 @@ describe('a response fold across background deliveries', () => {
     ).toEqual({ a: 0, b: 0, c: 0 })
   })
 
+  it('keeps the answer of a turn followed by an unprompted turn (cron output, bot message) visible', () => {
+    // Live, such a turn paints no prompt row: its reply lands in the same response as the one before.
+    const marked = (id: string, content: unknown[]) => ({
+      ...reply(id, content),
+      metadata: { custom: { hiddenPromptAfter: true } }
+    })
+
+    expect(
+      fold([marked('a', [said('ANSWER A')]), marked('b', [said('ANSWER B')]), reply('c', [call('t1'), said('C')])])
+        ?.cutoffs
+    ).toEqual({ c: 0 })
+    expect(
+      fold([marked('a', [call('t1'), said('A')]), reply('b', [call('t2')]), reply('c', [thought, said('C')])])?.cutoffs
+    ).toEqual({ a: 0, b: ALL_PARTS, c: 0 })
+  })
+
   it('still folds the work before a delivery when the turn it woke called no tool', () => {
     expect(
       fold([reply('a', [thought, call('t1'), said('A')]), delegation('bg'), reply('b', [said('B')])])?.cutoffs

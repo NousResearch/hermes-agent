@@ -4,10 +4,7 @@ import type { SessionInfo } from '@/hermes'
 import { useStoreSelector } from '@/lib/use-session-slice'
 import { $focusedStoredSessionId } from '@/store/session-focus'
 
-import { SimplifiedSessionList } from './simplified-session-list'
-
-/** Stands for "a chat outside this list is focused": no row's id, and not the draft's null. */
-const FOCUSED_ELSEWHERE = '\u0000focused-elsewhere'
+import { FOCUSED_ELSEWHERE, SimplifiedSessionList } from './simplified-session-list'
 
 type FocusedSessionListProps = Omit<ComponentProps<typeof SimplifiedSessionList>, 'activeSessionId'>
 

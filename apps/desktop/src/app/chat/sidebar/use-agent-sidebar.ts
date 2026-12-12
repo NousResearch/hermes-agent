@@ -463,26 +463,48 @@ export function useAgentSidebar(props: ComponentProps<typeof ChatSidebar>) {
 
   // Messaging platforms keep their own sections beside the agent cards (classic's
   // `messagingGroups`): a pinned messaging chat still belongs to Pinned, search still answers from
-  // every loaded row, and the hide filter empties them.
+  // every loaded row, and the hide filter empties them. The status filter narrows the platform rows
+  // like the agent lists; while it is on, the sections state only what matched — the backend's
+  // per-platform total counts chats the filter hid, so it cannot drive counts or Load more.
+  const messagingFiltered = statusFilter.length > 0
   const messagingSections = useMemo<MessagingSection[]>(
     () =>
       hideMessaging
         ? []
         : buildMessagingSections({
-            sessions: messaging.filter(
-              row =>
-                !row.hidden &&
-                !row.archived &&
-                !isDelegatedSubagent(row) &&
-                !removed.has(row.id) &&
-                !removed.has(sessionRowKey(row))
+            sessions: filterPortalSessions(
+              messaging.filter(
+                row =>
+                  !row.hidden &&
+                  !row.archived &&
+                  !isDelegatedSubagent(row) &&
+                  !hiddenAgents.includes(sessionAgentKey(row, owner)) &&
+                  !removed.has(row.id) &&
+                  !removed.has(sessionRowKey(row))
+              ),
+              statusFilter,
+              dotStates,
+              hideMessaging
             ),
-            totals: messagingTotals,
+            totals: messagingFiltered ? {} : messagingTotals,
             scope: messagingProfile,
-            truncated: messagingTruncated,
+            truncated: !messagingFiltered && messagingTruncated,
             isPinned: row => pinnedAllIds.has(sessionRowKey(row))
           }),
-    [hideMessaging, messaging, messagingProfile, messagingTotals, messagingTruncated, pinnedAllIds, removed]
+    [
+      dotStates,
+      hiddenAgents,
+      hideMessaging,
+      messaging,
+      messagingFiltered,
+      messagingProfile,
+      messagingTotals,
+      messagingTruncated,
+      owner,
+      pinnedAllIds,
+      removed,
+      statusFilter
+    ]
   )
 
   return {

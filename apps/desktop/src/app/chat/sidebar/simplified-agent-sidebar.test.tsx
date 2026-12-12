@@ -195,6 +195,7 @@ describe('Portal sidebar', () => {
     $sidebarPinsOpen.set(true)
     $sidebarRecentsOpen.set(true)
     $sidebarShowArchived.set(false)
+    $sidebarStatusFilter.set([])
     $sidebarMessagingOpenIds.set([])
     $archivedSessions.set([])
     $portalPinnedSectionOpen.set(true)
@@ -350,7 +351,7 @@ describe('Portal sidebar', () => {
       act(() => setSidebarOpen(initiallyOpen))
       const sidebar = mount()
       act(() => requestSessionSearchFocus())
-      await waitFor(() => expect(document.activeElement).toBe(screen.getByRole('textbox')))
+      await waitFor(() => expect(window.document.activeElement).toBe(screen.getByRole('textbox')))
       expect($sidebarOpen.get()).toBe(true)
       sidebar.unmount()
     }
@@ -364,12 +365,12 @@ describe('Portal sidebar', () => {
 
     fireEvent.click(toggle)
     const field = screen.getByRole('textbox', { name: 'Search sessions' })
-    await waitFor(() => expect(document.activeElement).toBe(field))
+    await waitFor(() => expect(window.document.activeElement).toBe(field))
     expect(toggle.getAttribute('aria-expanded')).toBe('true')
 
     fireEvent.keyDown(field, { key: 'Escape' })
     expect(screen.queryByRole('textbox', { name: 'Search sessions' })).toBeNull()
-    expect(document.activeElement).toBe(toggle)
+    expect(window.document.activeElement).toBe(toggle)
 
     // Putting the search away ends it: it comes back empty.
     searchFor('missing')
@@ -668,6 +669,18 @@ describe('Portal sidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Telegram' }))
     fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
     await waitFor(() => expect(loadMessaging).toHaveBeenCalledWith('telegram'))
+  })
+
+  it('filters platform rows by the status filter and stands the platform down when it empties', () => {
+    $messagingSessions.set([
+      makeSessionInfo({ connection_id: 'local', id: 't1', profile: 'default', source: 'telegram', title: 'Telegram idle' })
+    ])
+    $sidebarStatusFilter.set(['unread'])
+    mount()
+
+    expect(screen.queryByText('Telegram idle')).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Telegram' })).toBeNull()
+    expect(screen.getAllByText(/match these filters/).length).toBeGreaterThan(0)
   })
 
   it('offers Show less after a page only when folding would hide a chat', async () => {

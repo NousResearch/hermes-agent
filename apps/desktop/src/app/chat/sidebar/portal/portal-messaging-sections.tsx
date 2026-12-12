@@ -10,7 +10,7 @@ import { notifyError } from '@/store/notifications'
 import { FocusedSessionList } from '../focused-session-list'
 import type { MessagingSection } from '../messaging-sections'
 
-import { AGENT_CHAT_CAP, computeShowMoreStep } from './agent-chat-cap'
+import { AGENT_CHAT_CAP, AGENT_CHAT_STEP, computeShowMoreStep } from './agent-chat-cap'
 import { PortalSectionHeader } from './portal-section-header'
 
 interface PortalMessagingSectionsProps {
@@ -40,6 +40,17 @@ export function PortalMessagingSections({ sections, onLoadMoreMessaging, rowProp
     return AGENT_CHAT_CAP + extra + step > section.sessions.length
   }
 
+  // Paging a page in reveals a step past the rows already loaded, as an agent's Load more does:
+  // before a platform's total is resolved its section total is only the loaded count, so a step
+  // computed from it is zero and the arriving page would stay folded behind the old window.
+  const revealLoaded = (section: MessagingSection) => {
+    setRevealed(current => ({
+      ...current,
+      [section.sourceId]:
+        Math.max(current[section.sourceId] ?? 0, section.sessions.length - AGENT_CHAT_CAP) + AGENT_CHAT_STEP
+    }))
+  }
+
   const fetchMore = (section: MessagingSection) => {
     if (!onLoadMoreMessaging || pending[section.sourceId]) {
       return
@@ -53,7 +64,12 @@ export function PortalMessagingSections({ sections, onLoadMoreMessaging, rowProp
   }
 
   return (
-    <FadeScroll className="portal-section-scroll" maxHeight="none">
+    <FadeScroll
+      className="portal-section-scroll portal-messaging-sections"
+      /* Pinned caps at 45%; the platform scroller stacks below it, so it takes a tighter cap: a
+         long or multi-platform expansion can never squeeze the Agents section to its 6rem floor. */
+      maxHeight="40%"
+    >
       {sections.map(section => {
         const open = openIds.includes(section.sourceId)
         const extra = revealed[section.sourceId] ?? 0
@@ -91,7 +107,7 @@ export function PortalMessagingSections({ sections, onLoadMoreMessaging, rowProp
                       ? {
                           loading: Boolean(pending[section.sourceId]),
                           onLoad: () => {
-                            reveal(section)
+                            revealLoaded(section)
                             fetchMore(section)
                           }
                         }

@@ -8,6 +8,8 @@ import { $apiRequestScope } from '@/api/client'
 import { StableNavigateProvider } from '@/app/stable-navigate'
 import { SidebarProvider } from '@/components/ui/sidebar'
 import { RootTooltipProvider } from '@/components/ui/tooltip'
+import { en } from '@/i18n/en'
+import { $hiddenSidebarAgents, agentSidebarKey } from '@/store/agent-sidebar-preferences'
 import { $fleetRoster } from '@/store/fleet-roster'
 import {
   $pinnedSessionIds,
@@ -170,6 +172,7 @@ describe('PortalSidebar messaging sections (HADESK-687)', () => {
     $sidebarMessagingOpenIds.set([])
     $sidebarStatusFilter.set([])
     $selectedStoredSessionId.set(null)
+    $hiddenSidebarAgents.set([])
   })
 
   afterEach(() => {
@@ -302,15 +305,28 @@ describe('PortalSidebar messaging sections (HADESK-687)', () => {
 
   it('keeps a pinned chat hidden by a status filter out of its platform section', () => {
     $pinnedSessionIds.set(['tg-1'])
+    // The pinned chat is idle; the platform's other loaded chat is the unread one the filter keeps.
+    $messagingSessions.set([
+      ...$messagingSessions.get(),
+      makeSessionInfo({
+        connection_id: 'local',
+        id: 'tg-3',
+        last_active: 35,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Telegram unread',
+        unread: true
+      })
+    ])
     $sidebarStatusFilter.set(['unread'])
 
     const { container } = mount()
 
-    // The idle pin is filtered out of Pinned, so it must not reappear under Telegram.
+    // The idle pin is filtered out of Pinned, so it must not reappear under Telegram either.
     expect(container.querySelector('[data-slot="pinned-section"]')).toBeNull()
     expect(sectionFor(container, 'telegram')?.querySelector('.portal-section-count')?.textContent).toBe('1')
     expandSection(container, 'Telegram')
-    expect(sectionTitles(container, 'telegram')).toEqual([expect.stringContaining('tg-2')])
+    expect(sectionTitles(container, 'telegram')).toEqual([expect.stringContaining('tg-3')])
   })
 
   it('hides the platform sections while Hide messaging chats is on, keeping pinned and search consistent', () => {
@@ -344,5 +360,146 @@ describe('PortalSidebar messaging sections (HADESK-687)', () => {
     expect(screen.queryByText('Telegram newest')).toBeNull()
     expect(screen.queryByText('Telegram older')).toBeNull()
     expect(screen.queryByText('Local desktop chat')).toBeNull()
+  })
+
+  it('caps the platform scroller so expanding a platform never crushes the agents section', () => {
+    const { container } = mount()
+    const scroller = container.querySelector<HTMLElement>('.portal-messaging-sections')!
+
+    expect(scroller.classList.contains('portal-section-scroll')).toBe(true)
+    expect(scroller.style.maxHeight).toBe('40%')
+  })
+
+  it('reveals the page a first Load more fetches instead of leaving it folded', async () => {
+    const telegramRows = (count: number) =>
+      Array.from({ length: count }, (_, index) =>
+        makeSessionInfo({
+          connection_id: 'local',
+          id: `tg-${index}`,
+          last_active: 50 - index,
+          profile: 'default',
+          source: 'telegram',
+          title: `Telegram ${index}`
+        })
+      )
+
+    // No per-platform total yet: the section's total is just its three loaded rows, so a step
+    // computed from it would be zero and the fetched page would stay behind the old window.
+    $messagingSessions.set(telegramRows(3))
+    $messagingTruncated.set(true)
+    const onLoadMoreMessaging = vi.fn()
+    const { container } = mount(onLoadMoreMessaging)
+
+    expandSection(container, 'Telegram')
+    expect(sectionTitles(container, 'telegram')).toHaveLength(3)
+
+    act(() => {
+      fireEvent.click(screen.getByRole('button', { name: 'Load more' }))
+    })
+    await waitFor(() => expect(onLoadMoreMessaging).toHaveBeenCalledWith('telegram'))
+
+    act(() => {
+      $messagingSessions.set(telegramRows(6))
+    })
+    expect(sectionTitles(container, 'telegram')).toHaveLength(6)
+  })
+
+  it('narrows platform sections by the status filter without letting backend totals overstate them', () => {
+    $messagingSessions.set([
+      makeSessionInfo({
+        connection_id: 'local',
+        id: 'tg-idle',
+        last_active: 50,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Telegram idle'
+      }),
+      makeSessionInfo({
+        connection_id: 'local',
+        id: 'tg-unread',
+        last_active: 40,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Telegram unread',
+        unread: true
+      })
+    ])
+    $messagingTruncated.set(true)
+    $sidebarStatusFilter.set(['unread'])
+
+    const { container } = mount()
+
+    expect(sectionFor(container, 'telegram')?.querySelector('.portal-section-count')?.textContent).toBe('1')
+    expect(sectionFor(container, 'discord')).toBeNull()
+    expandSection(container, 'Telegram')
+    expect(sectionTitles(container, 'telegram')).toEqual([expect.stringContaining('tg-unread')])
+    // The platform's unfiltered backend page is not the filtered list: paging would promise
+    // chats this filter hides, so neither Load more nor Show more is offered.
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Show more' })).toBeNull()
+  })
+
+  it('says no chats match once a status filter empties local, pinned and messaging rows alike', () => {
+    $sessions.set([...LOCAL_ROWS])
+    $messagingSessions.set([...TELEGRAM_ROWS, ...DISCORD_ROWS])
+    $pinnedSessionIds.set(['tg-1'])
+    $sidebarStatusFilter.set(['working'])
+
+    const { container } = mount()
+
+    expect(container.querySelector('[data-slot="pinned-section"]')).toBeNull()
+    expect(messagingSectionCount(container)).toBe(0)
+    expect(screen.getAllByText(en.sidebar.noFilterMatches).length).toBeGreaterThan(0)
+  })
+
+  it('drops a hidden agent’s messaging chats along with its other lists', () => {
+    const { container } = mount()
+    expect(messagingSectionCount(container)).toBe(2)
+
+    act(() => {
+      $hiddenSidebarAgents.set([agentSidebarKey({ connectionId: 'local', profile: 'default' })])
+    })
+
+    expect(messagingSectionCount(container)).toBe(0)
+  })
+
+  it('names the owning agent and machine on messaging rows from several machines', () => {
+    $fleetRoster.set({
+      agents: [
+        { connectionId: 'local', profile: 'default' },
+        { connectionId: 'remote-1', profile: 'default' }
+      ],
+      sources: [
+        { connectionId: 'local', kind: 'local', label: 'This computer', reachable: true },
+        { connectionId: 'remote-1', kind: 'remote', label: 'Build box', reachable: true }
+      ]
+    } as never)
+    $messagingSessions.set([
+      makeSessionInfo({
+        connection_id: 'local',
+        id: 'tg-local',
+        last_active: 50,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Local telegram'
+      }),
+      makeSessionInfo({
+        connection_id: 'remote-1',
+        id: 'tg-remote',
+        last_active: 40,
+        profile: 'default',
+        source: 'telegram',
+        title: 'Remote telegram'
+      })
+    ])
+    const { container } = mount()
+
+    expandSection(container, 'Telegram')
+
+    const labels = [
+      ...sectionFor(container, 'telegram')!.querySelectorAll('.portal-session-meta-agent')
+    ].map(node => node.textContent)
+
+    expect(labels).toEqual(['Hermes · This computer', 'Hermes · Build box'])
   })
 })

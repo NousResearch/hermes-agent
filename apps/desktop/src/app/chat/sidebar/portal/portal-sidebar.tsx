@@ -708,7 +708,7 @@ export function PortalSidebar(props: ComponentProps<typeof ChatSidebar>) {
     !searching && !showArchived && messagingSections.length > 0 ? (
       <PortalMessagingSections
         onLoadMoreMessaging={props.onLoadMoreMessaging}
-        rowProps={{ ...shared, searching: false }}
+        rowProps={{ ...shared, agentLabel: pinnedAgentLabel, searching: false, showAgent: true }}
         sections={messagingSections}
       />
     ) : null

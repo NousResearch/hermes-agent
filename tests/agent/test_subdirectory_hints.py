@@ -485,3 +485,27 @@ class TestHomeWorkingDirGuard:
         tracker = SubdirectoryHintTracker(working_dir=str(project))
         result = tracker.check_tool_call("read_file", {"path": str(sub / "f.py")})
         assert result is not None and "Package rules" in result
+
+    def test_disabled_or_home_init_skips_hint_file_io(self, home_tree):
+        """A disabled or home-anchored tracker must not stat/read hint files at init (#168640)."""
+        (home_tree / "AGENTS.md").write_text("Home AGENTS", encoding="utf-8")
+        project = home_tree / "projects" / "app4"
+        project.mkdir(parents=True)
+        (project / "AGENTS.md").write_text("Project AGENTS", encoding="utf-8")
+
+        with patch("agent.subdirectory_hints._first_hint_file") as mock_first:
+            disabled = SubdirectoryHintTracker(working_dir=str(project), enabled=False)
+            assert disabled._loaded_digests == set()
+            home_enabled = SubdirectoryHintTracker(working_dir=str(home_tree), enabled=True)
+            assert home_enabled._loaded_digests == set()
+            home_disabled = SubdirectoryHintTracker(working_dir=str(home_tree), enabled=False)
+            assert home_disabled._loaded_digests == set()
+            # Rebinding a disabled tracker also skips hint file I/O.
+            home_disabled.rebind_working_dir(str(project))
+            assert home_disabled._loaded_digests == set()
+            mock_first.assert_not_called()
+
+        # Rebinding an enabled home-anchored tracker reseeds from the adopted project.
+        home_enabled.rebind_working_dir(str(project))
+        assert len(home_enabled._loaded_digests) == 1
+

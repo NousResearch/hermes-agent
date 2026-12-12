@@ -221,3 +221,46 @@ def test_severity_at_or_above_uses_threshold_semantics():
     assert kd.severity_at_or_above("error", "critical") is False
     assert kd.severity_at_or_above("mystery", "warning") is False
     assert kd.severity_at_or_above("warning", None) is True
+
+
+@pytest.mark.parametrize("status", ["done", "archived"])
+def test_prose_phantom_refs_are_historical_on_terminal_tasks(status):
+    events = [
+        {
+            "id": 1,
+            "kind": "completed",
+            "created_at": 10,
+            "payload": {},
+        },
+        {
+            "id": 2,
+            "kind": "suspected_hallucinated_references",
+            "created_at": 10,
+            "payload": {"phantom_refs": ["t_deadbeef"]},
+        },
+    ]
+
+    diagnostics = kd._rule_prose_phantom_refs(
+        _task(status=status), events, [], 20, {}
+    )
+
+    assert diagnostics == []
+
+
+def test_prose_phantom_refs_remain_visible_on_nonterminal_tasks():
+    events = [
+        {
+            "id": 1,
+            "kind": "suspected_hallucinated_references",
+            "created_at": 10,
+            "payload": {"phantom_refs": ["t_deadbeef"]},
+        }
+    ]
+
+    diagnostics = kd._rule_prose_phantom_refs(
+        _task(status="blocked"), events, [], 20, {}
+    )
+
+    assert len(diagnostics) == 1
+    assert diagnostics[0].kind == "prose_phantom_refs"
+    assert diagnostics[0].data["phantom_refs"] == ["t_deadbeef"]

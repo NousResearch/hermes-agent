@@ -1111,6 +1111,26 @@ def _play_wav_via_sounddevice(file_path: str) -> bool:
         return False
 
 
+def _play_decoded_on_output_device(file_path: str) -> bool:
+    """Play an MP3/OGG reply on ``voice.output_device``: system players cannot target a device,
+    so decode it to a mono 16-bit WAV (ffmpeg) and play that through sounddevice."""
+    ffmpeg = shutil.which("ffmpeg")
+    if not ffmpeg:
+        return False
+    wav_path = f"{file_path}.device.wav"
+    try:
+        subprocess.run([ffmpeg, "-y", "-loglevel", "error", "-i", file_path, "-ac", "1",
+                        "-acodec", "pcm_s16le", wav_path],
+                       check=True, capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+        return _play_wav_via_sounddevice(wav_path)
+    except (OSError, subprocess.SubprocessError) as e:
+        logger.debug("decode for voice.output_device failed: %s", e)
+        return False
+    finally:
+        with suppress(OSError):
+            os.unlink(wav_path)
+
+
 def _wsl_powershell_player_cmd(file_path: str) -> Optional[list[str]]:
     """WSL2 PowerShell fallback player command, or None. Without a PulseAudio bridge
     ffplay/aplay have no device, but Media.SoundPlayer on the host does: convert to a
@@ -1196,8 +1216,12 @@ def _play_audio_file_impl(file_path: str) -> bool:
         logger.warning("Audio file not found: %s", file_path)
         return False
     # macOS skips sounddevice output (TCC media-library prompt); afplay handles all formats.
-    if file_path.endswith(".wav") and _sounddevice_output_allowed() and _play_wav_via_sounddevice(file_path):
-        return True
+    if _sounddevice_output_allowed():
+        if file_path.endswith(".wav"):
+            if _play_wav_via_sounddevice(file_path):
+                return True
+        elif _output_device() is not None and _play_decoded_on_output_device(file_path):
+            return True
     for cmd in _system_player_candidates(file_path):
         if shutil.which(cmd[0]) and _run_system_player(cmd):
             return True

@@ -174,7 +174,7 @@ class TestVoiceModeProfileIsolation:
         from gateway.platforms.base import SessionSource
         from gateway.platforms.event import MessageEvent, MessageType
 
-        monkeypatch.setattr("tools.voice_mode._describe_audio_devices", lambda: ["Audio input: USB Mic"])
+        monkeypatch.setattr("speech.voice.mode._describe_audio_devices", lambda: ["Audio input: USB Mic"])
         runner = _make_runner()
         runner._VOICE_MODE_PATH = tmp_path / "voice.json"
         src = SessionSource(platform=platform, chat_id="c1", user_id="u1", chat_type="dm")

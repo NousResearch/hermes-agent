@@ -1,7 +1,9 @@
 """Tests for speech.voice.mode -- all mocked, no real microphone or API calls."""
 
 import os
+import shutil
 import struct
+import subprocess
 import time
 import wave
 from pathlib import Path
@@ -623,6 +625,33 @@ class TestPlayAudioFile:
         for suffix in (".wav", ".wave", ".au", ".voc"):
             assert any(command[0] == "aplay" for command in _system_player_candidates(f"speech{suffix}"))
 
+    @pytest.mark.platforms("linux")
+    def test_mp3_reply_plays_on_the_configured_output_device(self, monkeypatch, tmp_path):
+        """System players cannot target voice.output_device, so an MP3 reply is decoded and
+        played through sounddevice on that device instead of the system default."""
+        ffmpeg = shutil.which("ffmpeg")
+        if not ffmpeg:
+            pytest.skip("ffmpeg not installed")
+        mp3 = tmp_path / "reply.mp3"
+        subprocess.run([ffmpeg, "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=0.3",
+                        str(mp3)], check=True, stdin=subprocess.DEVNULL)
+        import speech.voice.mode as vm
+
+        played = []
+
+        def _sd_play(path):
+            with wave.open(path, "rb") as wf:
+                played.append((wf.getsampwidth(), wf.getnchannels(), vm._output_device()))
+            return True
+
+        monkeypatch.setattr(vm, "_voice_config", lambda: {"output_device": "USB Speaker"})
+        monkeypatch.setattr(vm, "_play_wav_via_sounddevice", _sd_play)
+        monkeypatch.setattr(vm, "_run_system_player",
+                            lambda cmd: pytest.fail(f"system player {cmd[0]} ignores the chosen device"))
+
+        assert vm.play_audio_file(str(mp3)) is True
+        assert played == [(2, 1, "USB Speaker")]
+        assert not (tmp_path / "reply.mp3.device.wav").exists()
 
 # ============================================================================
 # macOS output policy (no sounddevice for OUTPUT -> avoids TCC prompt)

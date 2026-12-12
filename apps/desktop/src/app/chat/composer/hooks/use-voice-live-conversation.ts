@@ -29,7 +29,7 @@ import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
-import { delegationPrompt, delegationTurn } from './live-voice-prompt'
+import { delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -196,6 +196,8 @@ export function useVoiceLiveConversation({
   const utteranceIdRef = useRef(0)
   const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
+  // The engine's request the running delegation was submitted for (`requestKey`).
+  const runningRequestRef = useRef<null | string>(null)
   // The sentences of this delegation's reply already handed to the voice (lib/voice-live-reply.ts).
   const ledgerRef = useRef<null | SpokenLedger>(null)
   ledgerRef.current ??= new SpokenLedger()
@@ -297,10 +299,14 @@ export function useVoiceLiveConversation({
     busyRef.current = busy
   }, [busy])
 
-  const setDelegation = useCallback((id: null | string) => {
-    delegationRef.current = id
-    setActiveDelegation(id)
-  }, [])
+  const setDelegation = useCallback(
+    (id: null | string) => {
+      delegationRef.current = id
+      corrections.requestChanged()
+      setActiveDelegation(id)
+    },
+    [corrections]
+  )
 
   /** The sentences of a FINISHED answer the voice never got to say (it waited for quiet). A running
    *  turn's partial answer is not a result and does not count. */
@@ -313,6 +319,13 @@ export function useVoiceLiveConversation({
 
     return ledger.unsaid(replySentences(response.text, { final: true, sealed: true }))
   }, [corrections, ledger])
+
+  /** The request was replaced (a redirect, a cancel, a newer request): nothing of its reply is
+   *  said from here, including what the transport still holds for the voice to read. */
+  const forgetUnsaid = useCallback(() => {
+    ledger.clear()
+    sessionRef.current?.dropQueuedSpeech?.()
+  }, [ledger])
 
   const refreshStatus = useCallback(() => {
     if (!sessionRef.current) {
@@ -387,7 +400,7 @@ export function useVoiceLiveConversation({
       submit: () => void
     ) => {
       idleHoldMsRef.current = STEER_SETTLE_MS
-      ledger.clear()
+      forgetUnsaid()
       void Promise.resolve(steer(prompt))
         .catch(() => false)
         .then(accepted => {
@@ -404,10 +417,18 @@ export function useVoiceLiveConversation({
       action: VoiceLiveDelegationOptions['action'],
       prompt: string,
       generation: number,
-      submit: () => void
+      submit: () => void,
+      request: null | string
     ) => {
       const steer = latest.current.onSteer
       const note = latest.current.onAside
+
+      // Gemini can send one hand-off twice, ~1 s apart: the same request again is the turn
+      // already running (its tool call was answered as working), never a newer request that
+      // supersedes and fails it.
+      if (action === 'ask' && request !== null && delegationRef.current && request === runningRequestRef.current) {
+        return
+      }
 
       if (action === 'steer' && busyRef.current && steer) {
         redirectRunningTurn(steer, prompt, generation, submit)
@@ -429,6 +450,10 @@ export function useVoiceLiveConversation({
       void Promise.resolve(note(prompt))
         .catch(() => false)
         .then(accepted => {
+          if (accepted && delegationGenRef.current === generation) {
+            corrections.asideJoined(latest.current.turnProgress?.()?.stepsDone)
+          }
+
           if (!accepted && sessionRef.current === session && delegationGenRef.current === generation) {
             submit()
           }
@@ -588,7 +613,7 @@ export function useVoiceLiveConversation({
           delegatedThroughRef.current = delegationPrompt(context, delegatedThroughRef.current).through
           void latest.current.onInterrupt?.()
           setDelegation(null)
-          ledger.clear()
+          forgetUnsaid()
           progressNoteRef.current = null
           sentNoteRef.current = null
           resultFlowingRef.current = false
@@ -638,6 +663,8 @@ export function useVoiceLiveConversation({
           return
         }
 
+        const request = requestKey(options?.request)
+
         const submit = () => {
           // A newer request supersedes an in-flight turn: stop it so the answer
           // the voice speaks is for what the user asked last.
@@ -647,10 +674,13 @@ export function useVoiceLiveConversation({
 
           const unheard = unheardFinishedAnswer()
           const turnContext = unheard.length ? `${voiceContext}\n${unheardAnswerContext(unheard)}` : voiceContext
+          const superseded = latest.current.pendingResponse()
 
           setDelegation(delegationId)
+          corrections.requestSuperseded(superseded)
+          runningRequestRef.current = request
           taskInCallRef.current = true
-          ledger.clear()
+          forgetUnsaid()
           progressNoteRef.current = null
           sentNoteRef.current = null
           turnObservedRef.current = false
@@ -671,7 +701,7 @@ export function useVoiceLiveConversation({
           })
         }
 
-        joinRunningTurn(options?.action, prompt, generation, submit)
+        joinRunningTurn(options?.action, prompt, generation, submit, request)
       },
       onError: (message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })
@@ -741,7 +771,7 @@ export function useVoiceLiveConversation({
     corrections,
     end,
     finishedNote,
-    ledger,
+    forgetUnsaid,
     levelStore,
     refreshStatus,
     setDelegation,
@@ -864,7 +894,15 @@ export function useVoiceLiveConversation({
 
       const now = Date.now()
 
-      const response = corrections.speakable(latest.current.pendingResponse())
+      // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
+      // re-homes the draft onto its real session, and a steer seals the partial answer and restarts
+      // the turn, and busy reads false for a beat in both while Hermes is still working.
+      const idleSettled = idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current
+
+      const response = corrections.speakable(latest.current.pendingResponse(), {
+        settled: idleSettled,
+        steps: latest.current.turnProgress?.()?.stepsDone
+      })
 
       // A complete answer has its finished note (driveReply): a running note sent now would replace it.
       if (!response || response.pending || busyRef.current) {
@@ -872,11 +910,6 @@ export function useVoiceLiveConversation({
       }
 
       speakWhileWaiting(now, Boolean(response))
-
-      // Idle must hold for a moment before the turn counts as over: the first submit in a new chat
-      // re-homes the draft onto its real session, and a steer seals the partial answer and restarts
-      // the turn, and busy reads false for a beat in both while Hermes is still working.
-      const idleSettled = idleSinceRef.current !== null && now - idleSinceRef.current >= idleHoldMsRef.current
 
       if (response) {
         if (driveReply(response, now, idleSettled)) {

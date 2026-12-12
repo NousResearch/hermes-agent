@@ -122,6 +122,26 @@ describe('connections filter', () => {
     expect(filterConnectionCards(CONNECTIONS, { ...EMPTY_CONNECTIONS_FILTER, query: 'nothing' })).toEqual([])
   })
 
+  it('preserves CJK/Unicode search queries while normalizing punctuation and case', () => {
+    const feishu = hosted('feishu', '飞书-Docs', true, '团队协作与知识库')
+    const line = hosted('line', 'LINE メッセージ', false, 'チャット連携')
+    const cards = [NOTION, feishu, line]
+
+    expect(
+      filterConnectionCards(cards, { ...EMPTY_CONNECTIONS_FILTER, query: '飞书' }).map(entry => entry.slug)
+    ).toEqual(['feishu'])
+    expect(
+      filterConnectionCards(cards, { ...EMPTY_CONNECTIONS_FILTER, query: '  飞书 DOCS! ' }).map(entry => entry.slug)
+    ).toEqual(['feishu'])
+    expect(
+      filterConnectionCards(cards, { ...EMPTY_CONNECTIONS_FILTER, query: '知识库' }).map(entry => entry.slug)
+    ).toEqual(['feishu'])
+    expect(
+      filterConnectionCards(cards, { ...EMPTY_CONNECTIONS_FILTER, query: 'チャット' }).map(entry => entry.slug)
+    ).toEqual(['line'])
+    expect(filterConnectionCards(cards, { ...EMPTY_CONNECTIONS_FILTER, query: '钉钉' })).toEqual([])
+  })
+
   it('ORs categories inside the group', () => {
     expect(
       filterConnectionCards(CONNECTIONS, {

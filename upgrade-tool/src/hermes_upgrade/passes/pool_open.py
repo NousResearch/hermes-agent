@@ -15,6 +15,7 @@ from hermes_upgrade.passes.pool_open_memory import (
     auth_document,
     custom_entries,
     diagnostic_copy_needed,
+    env_candidates,
     env_value,
     export,
     mapping,
@@ -39,7 +40,7 @@ from hermes_upgrade.routines import (
     pool_strip_borrowed_secrets,
 )
 
-FORK_TARGETS = frozenset({"0.21.1", "0.21.2", "0.21.3"})
+FORK_TARGETS = frozenset({"0.21.1", "0.21.2", "0.21.3", "0.21.4", "0.21.5"})
 
 VARIANTS = (
     *fork_0211.VARIANTS,
@@ -82,7 +83,7 @@ def _members(ctx: StepContext) -> Iterator[Member]:
                 *(
                     key
                     for key, (names, _, _) in provider_env_inputs(ctx.target).items()
-                    if any(env_value(env, name) for name in names)
+                    if any(env_value(env, name) for name in env_candidates(names, [], env, ctx.target))
                 ),
                 *custom_entries(cfg, ctx.target),
             ]

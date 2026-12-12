@@ -23,4 +23,6 @@ VARIANTS = (
         ),
     ),
     Variant("oauth-consolidate-forks", "0.21.2", entry.pending, run=entry.run),
+    # v2026.9.21 auth_oauth_grants.py:387-395 changes only the clean cache signature (A07).
+    Variant("oauth-consolidate-forks", "0.21.4", entry.pending, run=entry.run),
 )

@@ -351,8 +351,16 @@ def extra_fields(target: str) -> frozenset[str]:
     return EXTRA | GUEST_FIELDS if index_of(target) >= index_of("0.21.2") else EXTRA
 
 
+# Copied from hermes-agent v2026.9.21 agent/credential_pool.py:211-240; changes: gate new fields.
+def carried_fields(target: str) -> tuple[str, ...]:
+    if index_of(target) < index_of("0.21.4"):
+        return FIELDS
+    cut = FIELDS.index("base_url")
+    return (*FIELDS[:cut], "status_cleared_at", *FIELDS[cut:], "model_cooldowns")
+
+
 def typed(row: dict, provider: str, machine: Machine, target: str) -> dict:
-    data = {key: row[key] for key in FIELDS if key in row}
+    data = {key: row[key] for key in carried_fields(target) if key in row}
     data.setdefault("label", row.get("source", provider))
     data.setdefault("auth_type", "api_key")
     data.setdefault("priority", 0)
@@ -361,28 +369,58 @@ def typed(row: dict, provider: str, machine: Machine, target: str) -> dict:
     data.setdefault("request_count", 0)
     if isinstance(data.get("last_status_at"), str):
         data["last_status_at"] = timestamp(data["last_status_at"], machine)
-    data.update((key, row[key]) for key in extra_fields(target) if key in row and row[key] is not None)
+    data.update(projected_extras(row, target))
     return data
+
+
+def projected_extras(row: dict, target: str) -> dict:
+    if index_of(target) >= index_of("0.21.4"):
+        fields = {*carried_fields(target), "provider", "extra"}
+        return {key: value for key, value in row.items() if key not in fields and value is not None}
+    return {key: value for key, value in row.items() if key in extra_fields(target) and value is not None}
 
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:242-261; changes: ordered field projection.
 def export(row: dict, provider: str, target: str) -> dict:
-    data = {key: row.get(key) for key in FIELDS if row.get(key) is not None or key in STATUS}
-    data.update(
-        (key, value) for key, value in row.items() if key in extra_fields(target) and value is not None
-    )
+    data = {key: row.get(key) for key in carried_fields(target) if row.get(key) is not None or key in STATUS}
+    data.update(projected_extras(row, target))
     return sanitize(data, provider)
+
+
+# Copied from hermes-agent v2026.9.21 agent/credential_pool_model_cooldowns.py; changes: none.
+def merge_model_cooldowns(*maps: object) -> dict[str, float]:
+    merged = {}
+    for cooldowns in maps:
+        if isinstance(cooldowns, dict):
+            for model, until in cooldowns.items():
+                if isinstance(until, (int, float)):
+                    merged[model] = max(float(until), merged.get(model, 0.0))
+    return merged
 
 
 # Copied from hermes-agent v2026.8.13 hermes_cli/auth.py:1659-1685 and
 # agent/credential_pool.py:124-126,423-435; changes: injected clock; no concurrent-change inference.
+def persisted_status_fields(target: str) -> tuple[str, ...]:
+    return (*STATUS, "status_cleared_at") if index_of(target) >= index_of("0.21.4") else STATUS
+
+
 def merge_status(row: dict, disk: dict, state: State) -> dict:
+    original = row
     prior = disk.get("last_status")
+    status_fields = persisted_status_fields(state.target)
+    if "status_cleared_at" in status_fields:
+        merged = merge_model_cooldowns(disk.get("model_cooldowns"), row.get("model_cooldowns"))
+        if merged:
+            row = {**row, "model_cooldowns": merged}
+        cleared = timestamp(disk.get("status_cleared_at"), state.machine) or 0.0
+        mem_time = timestamp(row.get("last_status_at"), state.machine) or 0.0
+        if row.get("last_status") in ("dead", "exhausted") and cleared > mem_time:
+            return {**row, **{key: disk.get(key) for key in status_fields}}
     if prior not in ("dead", "exhausted"):
         return row
     left, right = row.get("access_token"), disk.get("access_token")
     if left and right and left != right:
-        return row
+        return original
     try:
         machine = state.machine
         disk_time = timestamp(disk.get("last_status_at"), machine) or 0.0
@@ -402,7 +440,7 @@ def merge_status(row: dict, disk: dict, state: State) -> dict:
                 until = disk_time + ttl
             if until is None or until <= state.machine.now().timestamp():
                 return row
-        return {**row, **{key: disk.get(key) for key in STATUS}}
+        return {**row, **{key: disk.get(key) for key in status_fields}}
     except ValueError, TypeError, OverflowError, OSError:
         return row
 
@@ -459,7 +497,15 @@ def reconcile(work: Work, state: State, *, apply: bool, fingerprint_rotation: bo
         original = next((row for row in reversed(work.raw_rows) if row.get("id") == existing.get("id")), {})
         if work.dirty or duplicates or new_disk != export(existing, work.provider, state.target):
             new_disk = merge_status(new_disk, original, state)
-        changed |= bool(duplicates) or new_disk != export(existing, work.provider, state.target)
+        if state.extra.fallback_update_only and state.extra.fork is not None:
+            pool = mapping(state.extra.fork.root.get("credential_pool"))
+            changed |= any(
+                merge_status(new_disk, raw, state) != raw
+                for raw in pool.get(work.provider, [])
+                if raw.get("id") == existing.get("id")
+            )
+        else:
+            changed |= bool(duplicates) or new_disk != export(existing, work.provider, state.target)
         entries[i] = updated
     return changed
 
@@ -675,7 +721,7 @@ def token_label(token: Any, fallback: str) -> str:
 
 # Copied from hermes-agent v2026.8.31 hermes_cli/auth.py:529-536; changes: inert API-key constants only.
 def provider_env_inputs(target: str) -> dict:
-    if target in ("0.21.0", "0.21.1", "0.21.2", "0.21.3"):
+    if index_of(target) >= index_of("0.21.0"):
         return {
             **ENV_INPUTS,
             "tencent-tokenplan": (
@@ -748,6 +794,11 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
         )
         if api_only:
             return [], set(), {"hermes_pkce", "claude_code"}
+        external_disabled = index_of(state.target) >= index_of("0.21.4") and not bool(
+            mapping(mapping(memory.cfg).get("auth")).get("adopt_external_logins", True)
+        )
+        keep = set() if external_disabled else {"claude_code"}
+        deleted = {"claude_code"} if external_disabled else set()
         local = memory.singleton
         if local and (token := local.get("accessToken")) and not suppressed(work, "hermes_pkce"):
             return (
@@ -761,13 +812,12 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
                         "label": token_label(token, "hermes_pkce"),
                     }
                 ],
-                {"claude_code"},
-                set(),
+                keep,
+                deleted,
             )
-        keep = {"claude_code"}
         if local is None:
             keep.add("hermes_pkce")
-        return [], keep, set()
+        return [], keep, deleted
     local = memory.singleton or {}
     if provider == "nous":
         if local and not (
@@ -854,7 +904,26 @@ def singleton_sources(work: Work, state: State) -> tuple[list[dict], set[str], s
 
 # Copied from hermes-agent v2026.8.13 agent/credential_pool.py:2861-2877,2922-3004 and
 # hermes_cli/auth.py:620-636,830-849; changes: no ambient or remote endpoint discovery.
-def env_sources(work: Work, memory: Memory) -> list[dict]:
+# Copied from hermes-agent v2026.9.21 agent/credential_pool.py:2839-2863; changes: installed dotenv only.
+def env_candidates(keys, rows: list[dict], env: dict[str, str], target: str) -> list[str]:
+    names = list(keys)
+    if index_of(target) < index_of("0.21.4"):
+        return names
+    for base in keys:
+        number = 2
+        while env_value(env, name := f"{base}_{number}"):
+            names.append(name)
+            number += 1
+    for row in rows:
+        source = row.get("source")
+        if isinstance(source, str) and source.startswith("env:"):
+            name = source.partition(":")[2].strip()
+            if name and name not in names:
+                names.append(name)
+    return names
+
+
+def env_sources(work: Work, memory: Memory, target: str) -> list[dict]:
     spec = memory.env_inputs.get(work.provider)
     if not spec:
         return []
@@ -863,7 +932,7 @@ def env_sources(work: Work, memory: Memory) -> list[dict]:
         return []
     override = env_value(memory.env, url_var).rstrip("/")
     result = []
-    for key in keys:
+    for key in env_candidates(keys, work.rows, memory.env, target):
         token = env_value(memory.env, key)
         source = "env:" + key
         if not token or suppressed(work, source):
@@ -961,7 +1030,7 @@ def sources(work: Work, state: State) -> tuple[list[dict], set[str], set[str]]:
     }
     if memory.fallback_rows and not memory.fallback_update_only:
         return [], protected, set()
-    seeds.extend(env_sources(work, memory))
+    seeds.extend(env_sources(work, memory, state.target))
     if memory.fork is not None:
         protected_sources = {row.get("source", "manual") for row in memory.fork.protected_rows}
         seeds = [seed for seed in seeds if seed["source"] not in protected_sources]

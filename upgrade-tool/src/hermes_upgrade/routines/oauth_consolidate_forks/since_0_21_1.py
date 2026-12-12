@@ -10,12 +10,12 @@ from hermes_upgrade.lib.writers import jsonfiles
 from hermes_upgrade.passes.pool_open_memory import (
     ANTHROPIC,
     AUTH,
-    STATUS,
     Fork,
     State,
     Work,
     auth_document,
     mapping,
+    persisted_status_fields,
     read_pkce,
     save_auth,
     text,
@@ -100,7 +100,7 @@ def adopt(target: dict, winner: dict, state: State) -> dict:
             result.pop(key, None)
         else:
             result[key] = winner[key]
-    result.update(dict.fromkeys(STATUS))
+    result.update(dict.fromkeys(persisted_status_fields(state.target)))
     return result
 
 

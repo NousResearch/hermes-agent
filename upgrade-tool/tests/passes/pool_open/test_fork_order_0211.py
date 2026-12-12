@@ -45,7 +45,7 @@ def stage_forks(root: Path, expiries: tuple[int, ...]) -> list[Path]:
     return paths
 
 
-def assert_settled(paths: list[Path], winner: int) -> None:
+def assert_settled(paths: list[Path], winner: int, source="0.21.0", target="0.21.1") -> None:
     auth = paths[0] / "auth.json"
     singleton = paths[0] / FILE
     (row,) = json.loads(auth.read_bytes())["credential_pool"]["anthropic"]
@@ -55,20 +55,22 @@ def assert_settled(paths: list[Path], winner: int) -> None:
         assert not (home / FILE).exists()
         assert "anthropic" not in json.loads((home / "auth.json").read_bytes())["credential_pool"]
     before = [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (auth, singleton)]
-    result, skipped = execute(paths[0], "0.21.0", "0.21.1")
+    result, skipped = execute(paths[0], source, target)
     assert not result.owed and skipped == [True]
     assert [(p.stat().st_ino, p.stat().st_mtime_ns) for p in (auth, singleton)] == before
 
 
-@pytest.mark.parametrize("expiries", [(400, 200), (200, 400, 300)])
-def test_freshness_wins_regardless_of_profile_order(tmp_path: Path, expiries: tuple[int, ...]) -> None:
+@pytest.mark.parametrize("source,target", [("0.21.0", "0.21.1"), ("0.21.3", "0.21.4")])
+@pytest.mark.parametrize("expiries", [(400, 200), (200, 400, 300), (400, 400)])
+def test_freshness_wins_regardless_of_profile_order(tmp_path, expiries, source, target):
     paths = stage_forks(tmp_path, expiries)
-    result, skipped = execute(tmp_path, "0.21.0", "0.21.1")
+    result, skipped = execute(tmp_path, source, target)
     assert not result.owed and skipped == [False]
-    assert_settled(paths, 400)
+    assert_settled(paths, 400, source, target)
 
 
-def test_anthropic_singleton_recovery_from_private_stage(tmp_path: Path) -> None:
+@pytest.mark.parametrize("source,target", [("0.21.0", "0.21.1"), ("0.21.3", "0.21.4")])
+def test_anthropic_singleton_recovery_from_private_stage(tmp_path: Path, source: str, target: str) -> None:
     paths = stage_forks(tmp_path, (200, 300))
     singleton = tmp_path / FILE
     before = singleton.read_bytes()
@@ -76,9 +78,10 @@ def test_anthropic_singleton_recovery_from_private_stage(tmp_path: Path) -> None
         [
             sys.executable,
             "-c",
-            "import sys; from test_pool_open import execute, Path; "
-            "execute(Path(sys.argv[1]), '0.21.0', '0.21.1')",
+            "import sys; from test_pool_open import execute, Path; execute(Path(sys.argv[1]), *sys.argv[2:])",
             str(tmp_path),
+            source,
+            target,
         ],
         cwd=Path(__file__).parent,
         capture_output=True,
@@ -98,4 +101,4 @@ def test_anthropic_singleton_recovery_from_private_stage(tmp_path: Path) -> None
     assert recovered and recovered.outcome == "completed"
     if os.name == "posix":
         assert S_IMODE(singleton.stat().st_mode) == 0o600
-    assert_settled(paths, 300)
+    assert_settled(paths, 300, source, target)

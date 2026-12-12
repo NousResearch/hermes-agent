@@ -147,7 +147,7 @@ def test_duplicate_anthropic_priorities_publish_only_a_stable_result(tmp_path, p
     before = (auth.read_bytes(), auth.stat().st_ino, auth.stat().st_mtime_ns)
     result, _ = execute(tmp_path)
     if priorities == (7, 0):
-        assert [item.kind for item in result.owed] == ["damaged"]
+        assert [(item.kind, item.message.split(":", 1)[0]) for item in result.owed] == [("damaged", "A30")]
         assert (auth.read_bytes(), auth.stat().st_ino, auth.stat().st_mtime_ns) == before
     else:
         assert not result.owed

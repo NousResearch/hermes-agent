@@ -20,7 +20,14 @@ TARGET = "0.20.1"
 PASS = "pool-open"
 
 
-def execute(root: Path, source: str = SOURCE, target: str = TARGET, *, machine: Machine | None = None):
+def execute(
+    root: Path,
+    source: str = SOURCE,
+    target: str = TARGET,
+    *,
+    machine: Machine | None = None,
+    evidence: api.Evidence | None = None,
+):
     from hermes_upgrade.passes.pool_open import BINDING, NOTICES, VARIANTS
 
     slots = plan.PLANS[target][PASS]
@@ -41,7 +48,7 @@ def execute(root: Path, source: str = SOURCE, target: str = TARGET, *, machine: 
         installation,
         [api.Migration(source, target, only.steps(target), notices=only.notices(target))],
         reporter=reporter,
-        evidence=detect(installation),
+        evidence=evidence if evidence is not None else detect(installation),
     )
     return result, [c.kwargs["skipped"] for c in reporter.step_finished.call_args_list]
 

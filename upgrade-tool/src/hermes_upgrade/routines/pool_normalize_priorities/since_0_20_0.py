@@ -63,7 +63,7 @@ def run(work: Work, state: State) -> None:
                 break
             originals.remove(row)
         if losing or replacements(replace(work, rows=ordered)):
-            state.stop("A13", "Duplicate Anthropic credential IDs prevent stable priority normalization.")
+            state.stop("A30", "Duplicate Anthropic credential IDs prevent stable priority normalization.")
     for i, row in updates:
         work.rows[i] = row
         work.dirty = True

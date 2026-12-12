@@ -276,6 +276,8 @@ def test_elevenlabs_mint_keeps_the_key_on_this_host_and_the_renderer_gets_a_sock
     assert body["expires_after"] == {"anchor": "created_at", "seconds": elevenlabs_live.CLIENT_SECRET_SECONDS}
     assert (body["session"]["type"], body["session"]["model"]) == ("realtime", "eleven_realtime_v1_max")
     assert body["session"]["audio"]["input"]["format"] == {"type": "audio/pcm", "rate": 24_000}
+    # The server closes with 1000 at this cap; the renderer reads a close there as a normal end.
+    assert body["session"]["max_duration_seconds"] == elevenlabs_live.SESSION_MAX_SECONDS == 600
     assert (result["token"], result["url"]) == ("ephemeral-eleven", "wss://api.elevenlabs.io/v1/convai/realtime")
     update = result["session_update"]
     assert update["type"] == "session.update" and "model" not in update["session"]

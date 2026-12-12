@@ -116,7 +116,7 @@ vi.mock('@/lib/gemini-live', () => ({
 
 const voice = en.notifications.voice
 
-function mountLive() {
+function mountLive(extra: { onReconnect?: () => void } = {}) {
   return renderHook(() =>
     useVoiceLiveConversation({
       busy: false,
@@ -124,14 +124,15 @@ function mountLive() {
       enabled: true,
       onSubmit: vi.fn(),
       pendingResponse: () => null,
-      seedHistory: () => []
+      seedHistory: () => [],
+      ...extra
     })
   )
 }
 
 /** Mount, start, and hand back the handlers the started session registered. */
-async function openSession(): Promise<VoiceLiveHandlers> {
-  const hook = mountLive()
+async function openSession(extra: { onReconnect?: () => void } = {}): Promise<VoiceLiveHandlers> {
+  const hook = mountLive(extra)
 
   await act(async () => {
     await hook.result.current.start()
@@ -182,6 +183,32 @@ describe('Voice-live toast copy', () => {
 
     // Server strings are unbounded: no mapping, no redaction claim.
     expect($notifications.get()[0].message).toBe('quota_exhausted (12s)')
+  })
+
+  it('names the service session limit and offers to call again after an end the service caused', async () => {
+    const onReconnect = vi.fn()
+    let handlers = await openSession({ onReconnect })
+
+    act(() => {
+      handlers.onClosed('session_limit', 600)
+    })
+
+    const [ended] = $notifications.get()
+    expect(ended.message).toBe(`${voice.liveEndedSessionLimit} (600s)`)
+    expect(ended.action?.label).toBe(voice.liveCallAgain)
+    ended.action?.onClick()
+    expect(onReconnect).toHaveBeenCalledTimes(1)
+
+    cleanup()
+    resetToasts()
+    handlers = await openSession({ onReconnect })
+
+    act(() => {
+      handlers.onClosed('quota_exhausted', 12)
+    })
+
+    // A vendor refusal is not ours to retry.
+    expect($notifications.get()[0].action).toBeUndefined()
   })
 
   it('maps a getUserMedia DOMException to the recorder mic copy and leaves non-mic failures alone', async () => {

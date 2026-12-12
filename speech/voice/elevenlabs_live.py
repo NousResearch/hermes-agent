@@ -38,14 +38,20 @@ ELEVENLABS_LIVE_MODELS = ("eleven_realtime_v1_mini", "eleven_realtime_v1_max")
 DEFAULT_ELEVENLABS_LIVE_VOICE = "brian"
 SAMPLE_RATE = 24_000
 CLIENT_SECRET_SECONDS = 300
+# elevenlabs-python `types/open_ai_session_config_input.py` (max_duration_seconds): "Maximum wall-clock
+# duration of the session in seconds. The session is closed with code 1000 once it is exceeded."
+# Set explicitly so the renderer's normal-end check (`realtime-socket-live.ts`) matches the server.
+SESSION_MAX_SECONDS = 600
 HTTP_TIMEOUT = 15
 
 NO_CREDENTIAL_REASON = "no ElevenLabs API key (set ELEVENLABS_API_KEY or voice.elevenlabs_live.api_key)"
 
-# Hermes' result reaches the model as a marked line to say (this wire has no force_message).
+# Hermes' result reaches the model as `<system>`-tagged user text asking it to say a line (this
+# model ignores mid-call `system` items and the wire has no force_message).
 _RESULT_DELIVERY = (
-    "A line marked [Say to the user] is the task's result: say it word for word as your own words, "
-    "then stop; do not repeat or summarize it again unless the user asks you to."
+    "A <system> line asking you to say something to the user carries the task's result: say it "
+    "word for word as your own words, then stop; do not repeat or summarize it again unless the "
+    "user asks you to. Other <system> lines are context from Hermes, not the user's words."
 )
 
 
@@ -101,6 +107,7 @@ def build_session(section: dict[str, Any], history: Optional[list[Any]] = None) 
             "output": {"format": {"type": "audio/pcm"}, "voice": _voice(section)},
         },
         "tools": openai_function_tools(),
+        "max_duration_seconds": SESSION_MAX_SECONDS,
     }
 
 

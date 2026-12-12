@@ -67,6 +67,8 @@ interface VoiceLiveConversationOptions {
   onStartFailed?: (error: unknown, mode: LiveEngineMode) => boolean
   /** The call started on the API key because the subscription refused it or ran out. */
   onAuthFallback?: (fallback: LiveAuthFallback, mode: LiveEngineMode) => void
+  /** Start a new call after the service ended this one (the end notice's "Call again"). */
+  onReconnect?: () => void
   /** Interrupt the in-flight Hermes turn (Stop-button seam). Fired when a new
    *  delegation supersedes one still running. */
   onInterrupt?: () => Promise<void> | void
@@ -93,25 +95,33 @@ interface VoiceLiveConversationOptions {
 const UTTERANCES_KEPT = 8
 /** How many recent texts handed to the voice are kept to tell its own words from them. */
 const SHOWN_TEXTS_KEPT = 12
+
+/** Our own machine reasons a live call can end with, each with i18n copy. */
+const LIVE_ENDED_COPY: Record<string, 'liveEndedClosed' | 'liveEndedConnectionLost' | 'liveEndedSessionLimit'> = {
+  '': 'liveEndedClosed',
+  closed: 'liveEndedClosed',
+  connection_lost: 'liveEndedConnectionLost',
+  session_limit: 'liveEndedSessionLimit'
+}
+
+/** Ends the service caused, after which "Call again" starts a fresh call. */
+export const RECONNECTABLE_LIVE_ENDS = new Set(['closed', 'connection_lost', 'session_limit'])
+
 /**
- * Body of the session-end toast. `connection_lost` and `closed` are our own
- * machine reasons (`lib/voice-live.ts`) and get i18n copy; so does a blank
- * reason, which has no wording of its own. Any other reason is server-sent and
- * unbounded, so it passes through verbatim (issue #111987 — no redaction claim
- * for vendor strings).
+ * Body of the session-end toast. `connection_lost`, `closed` and `session_limit`
+ * are our own machine reasons (`lib/voice-live.ts`, `lib/realtime-socket-live.ts`)
+ * and get i18n copy; so does a blank reason, which has no wording of its own. Any
+ * other reason is server-sent and unbounded, so it passes through verbatim
+ * (issue #111987 — no redaction claim for vendor strings).
  */
 export function liveEndedMessage(
   reason: string,
   usageSeconds: null | number,
-  copy: { liveEndedClosed: string; liveEndedConnectionLost: string }
+  copy: { liveEndedClosed: string; liveEndedConnectionLost: string; liveEndedSessionLimit: string }
 ): string {
-  let text = reason?.trim() ?? ''
-
-  if (text === 'connection_lost') {
-    text = copy.liveEndedConnectionLost
-  } else if (text === 'closed' || !text) {
-    text = copy.liveEndedClosed
-  }
+  const raw = reason?.trim() ?? ''
+  const key = LIVE_ENDED_COPY[raw]
+  const text = key ? copy[key] : raw
 
   return usageSeconds != null ? `${text} (${Math.round(usageSeconds)}s)` : text
 }
@@ -134,6 +144,7 @@ export function useVoiceLiveConversation({
   onAuthFallback,
   onFatalError,
   onAside,
+  onReconnect,
   onInterrupt,
   onStartFailed,
   onSteer,
@@ -308,6 +319,7 @@ export function useVoiceLiveConversation({
     onAside,
     onFatalError,
     onAuthFallback,
+    onReconnect,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -326,6 +338,7 @@ export function useVoiceLiveConversation({
     onAside,
     onFatalError,
     onAuthFallback,
+    onReconnect,
     onInterrupt,
     onStartFailed,
     onSteer,
@@ -626,7 +639,12 @@ export function useVoiceLiveConversation({
         setStatus('idle')
 
         if (reason !== 'close_requested') {
+          const reconnect = latest.current.onReconnect
+
           notify({
+            ...(reconnect && RECONNECTABLE_LIVE_ENDS.has(reason)
+              ? { action: { label: voiceCopy.liveCallAgain, onClick: reconnect } }
+              : {}),
             kind: 'warning',
             message: liveEndedMessage(reason, usageSeconds, voiceCopy),
             title: voiceCopy.liveEnded

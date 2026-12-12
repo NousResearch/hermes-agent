@@ -81,6 +81,36 @@ describe('capSpokenReply', () => {
     )
   })
 
+  it('what streaming speaks only ever grows: every step extends the last, through the final closing', () => {
+    const sentences = [...Array.from({ length: 14 }, (_, i) => sentence(i + 1)), 'Which one do you want?']
+    let said = ''
+
+    for (let k = 1; k <= sentences.length; k += 1) {
+      const next = capSpokenReply(sentences.slice(0, k).join(' '), { streaming: true }).text
+
+      expect(next.startsWith(said)).toBe(true)
+      said = next
+    }
+
+    const final = spoken(sentences.join(' '))
+
+    expect(final.startsWith(said)).toBe(true)
+    expect(final.endsWith('Which one do you want?')).toBe(true)
+  })
+
+  it('a finished reply a little past the cap is spoken whole even though streaming held it at the cap', () => {
+    const raw = Array.from({ length: 11 }, (_, i) => sentence(i + 1)).join(' ')
+
+    expect(capSpokenReply(raw, { streaming: true }).cut).toBe(true)
+    expect(spoken(raw)).toBe(raw)
+  })
+
+  it('keeps a full-width closing question of a cut CJK answer', () => {
+    const raw = '这里有三家餐厅：\n\n- 甲餐厅：川菜。\n- 乙餐厅：粤菜。\n- 丙餐厅：湘菜。\n\n你想选哪一家？'
+
+    expect(capSpokenReply(raw).ask).toBe('你想选哪一家？')
+  })
+
   it('a long answer that asks nothing is cut as before', () => {
     const long = Array.from({ length: 20 }, (_, i) => sentence(i + 1)).join(' ')
 

@@ -743,7 +743,7 @@ export function useVoiceLiveConversation({
 
       const final = !response.pending && !busyRef.current
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
-      const capped = capSpokenReply(response.text)
+      const capped = capSpokenReply(response.text, { streaming: !final })
       const unsaid = ledger.unsaid(
         replySentences(capped.text, { final: final || capped.cut, sealed: idleSettled || capped.cut })
       )

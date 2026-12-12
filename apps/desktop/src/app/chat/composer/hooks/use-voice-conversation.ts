@@ -181,7 +181,7 @@ export function useVoiceConversation({
 
   const pendingResponse = useCallback((): null | PendingVoiceResponse => {
     const reply = pendingReply()
-    const capped = reply && capSpokenReply(reply.text)
+    const capped = reply && capSpokenReply(reply.text, { streaming: reply.pending })
 
     if (!reply || !capped?.cut) {
       return reply

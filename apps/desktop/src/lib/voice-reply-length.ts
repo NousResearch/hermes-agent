@@ -41,7 +41,9 @@ const REQUEST_RE = /^(?:please\s+)?(?:let me know|tell me|confirm|choose|pick|se
 const CHOICE_RE = /\b(?:which|choose|pick|prefer|select)\b/i
 const MARKUP_RE = /\*\*|__|`|^[ \t]*(?:[-*•]|\d+[.)]|#+)[ \t]+/gm
 const LINK_RE = /\[([^\]]+)\]\([^)]*\)/g
-const SENTENCE_RE = /[^.!?…]+(?:[.!?…]+|$)/g
+// Full-width and Arabic terminators too: a cut CJK or Arabic answer keeps its closing question.
+const SENTENCE_RE = /[^.!?…。！？؟]+(?:[.!?…。！？؟]+|$)/g
+const QUESTION_END_RE = /[?？؟]$/
 const TABLE_ROW_RE = /^[ \t]*\|/
 const TABLE_RULE_RE = /^[ \t]*\|?[ \t:|-]+$/
 // "Name — what it is" / "Name: what it is".
@@ -56,7 +58,7 @@ const firstClause = (text: string, stop: RegExp): string =>
 function lastAsk(tail: string): string {
   const sentences = tail.split('\n').flatMap(line => (plain(line).match(SENTENCE_RE) ?? []).map(s => s.trim()))
 
-  return sentences.reverse().find(s => s.endsWith('?') || REQUEST_RE.test(s)) ?? ''
+  return sentences.reverse().find(s => QUESTION_END_RE.test(s) || REQUEST_RE.test(s)) ?? ''
 }
 
 /** One dropped option, short: "Hestia, contemporary American." (null: the line is not an option). */
@@ -125,9 +127,11 @@ function blockCut(raw: string): CappedReply | null {
 }
 
 /** An ordinary long reply: whole sentences up to the one that reaches LONG_REPLY_WORDS. */
-function wordCut(raw: string): CappedReply | null {
-  // Cutting a reply only a little past the cap saves seconds and costs the sentences that matter.
-  if (wordCount(raw) < LONG_REPLY_WORDS * WORD_CUT_SLACK) {
+function wordCut(raw: string, streaming: boolean): CappedReply | null {
+  // Cutting a finished reply only a little past the cap saves seconds and costs the sentences that
+  // matter. A streaming one holds at the cap instead: speaking past it and cutting back once the
+  // slack is crossed would leave the spoken text ahead of the cut, and the speech paths only append.
+  if (wordCount(raw) < LONG_REPLY_WORDS * (streaming ? 1 : WORD_CUT_SLACK)) {
     return null
   }
 
@@ -142,9 +146,13 @@ function wordCut(raw: string): CappedReply | null {
   return null
 }
 
-export function capSpokenReply(raw: string): CappedReply {
+/** `streaming`: the reply is still being written; what it returns then is always a prefix of
+ *  what any longer stream, or the finished reply, returns. */
+export function capSpokenReply(raw: string, { streaming = false }: { streaming?: boolean } = {}): CappedReply {
   return (
-    listCut(raw) ?? blockCut(raw) ?? wordCut(raw) ?? { ask: '', cut: false, options: [], remainingItems: 0, text: raw }
+    listCut(raw) ??
+    blockCut(raw) ??
+    wordCut(raw, streaming) ?? { ask: '', cut: false, options: [], remainingItems: 0, text: raw }
   )
 }
 

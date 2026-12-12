@@ -493,12 +493,15 @@ const watchPreviewTileMirror = paneMirror<{ id: string }>({
     // strip (a visible sibling tool stays put). Exception: when the reveal
     // itself brought the Overview up, closing the last page takes it away
     // again — the panel shouldn't outlive the thing that opened it.
-    if (wasInPanel && lastDocked && !$developerToolShown.get()) {
+    // The preview *is* a tool page, so `$developerToolShown` is true for the
+    // whole time the preview is up; testing it here would skip both branches
+    // and leave the reveal's Overview behind (that is the reported bug).
+    if (wasInPanel && lastDocked) {
       if (overviewOpenedByPreview) {
         overviewOpenedByPreview = false
         closeOverviewPane()
         setTreePaneHidden(OVERVIEW_PANE_ID, true)
-      } else {
+      } else if (!$developerToolShown.get()) {
         openOverviewPane()
         revealTreePane(OVERVIEW_PANE_ID)
       }

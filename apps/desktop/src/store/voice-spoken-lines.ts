@@ -311,18 +311,28 @@ function runtimeOf(storedSessionId: string): null | string {
 
 type Anchor = ReturnType<typeof voiceSpokenLineAnchor>
 
-/** Voice asides sent per chat (by stored id) whose rows have not shown yet: the turn they joined and
- *  how many asides it has with them. A live aside is a hidden steer: its row arrives once stored. */
-const pendingAsides = new Map<string, { asides: number; turnId: string }>()
+/** Voice asides sent per chat (by stored id) whose rows may not have shown yet: the turn they
+ *  joined, how many aside rows it showed when the first was sent, and one token per aside still
+ *  standing. A live aside is a hidden steer: its row arrives once the backend stores it. */
+interface PendingAsides {
+  sent: Set<symbol>
+  shown: number
+  turnId: string
+}
+
+const pendingAsides = new Map<string, PendingAsides>()
+
+/** Asides sent into `anchor`'s turn whose rows have not shown yet (rows arrive in send order). */
+function unshownAsides(anchor: NonNullable<Anchor>, pending: PendingAsides | undefined): number {
+  return pending?.turnId === anchor.turnId ? Math.max(0, pending.sent.size - ((anchor.asides ?? 0) - pending.shown)) : 0
+}
 
 /** Where a line said now goes in chat `storedSessionId`, counting asides sent but not shown yet. */
 function anchorNow(runtimeId: null | string, storedSessionId: string, messages = chatMessages(runtimeId, storedSessionId).messages): Anchor {
   const anchor = voiceSpokenLineAnchor(messages)
-  const pending = pendingAsides.get(storedSessionId)
+  const unshown = anchor ? unshownAsides(anchor, pendingAsides.get(storedSessionId)) : 0
 
-  return anchor && pending?.turnId === anchor.turnId && pending.asides > (anchor.asides ?? 0)
-    ? { asides: pending.asides, placement: 'work', turnId: anchor.turnId }
-    : anchor
+  return anchor && unshown ? { asides: (anchor.asides ?? 0) + unshown, placement: 'work', turnId: anchor.turnId } : anchor
 }
 
 /**
@@ -331,20 +341,25 @@ function anchorNow(runtimeId: null | string, storedSessionId: string, messages =
  * the undo for an aside the turn refused.
  */
 export function noteVoiceAside(storedSessionId: null | string | undefined): () => void {
-  const anchor = storedSessionId ? anchorNow(runtimeOf(storedSessionId), storedSessionId) : null
+  const anchor = storedSessionId ? voiceSpokenLineAnchor(chatMessages(runtimeOf(storedSessionId), storedSessionId).messages) : null
 
   if (!storedSessionId || !anchor) {
     return () => undefined
   }
 
-  const entry = { asides: (anchor.asides ?? 0) + 1, turnId: anchor.turnId }
-  pendingAsides.set(storedSessionId, entry)
+  const previous = pendingAsides.get(storedSessionId)
 
-  return () => {
-    if (pendingAsides.get(storedSessionId) === entry) {
-      pendingAsides.set(storedSessionId, { ...entry, asides: entry.asides - 1 })
-    }
-  }
+  // A new run of asides counts from the rows its turn shows now.
+  const pending =
+    previous && unshownAsides(anchor, previous) > 0
+      ? previous
+      : { sent: new Set<symbol>(), shown: anchor.asides ?? 0, turnId: anchor.turnId }
+
+  const token = Symbol('voice aside')
+  pending.sent.add(token)
+  pendingAsides.set(storedSessionId, pending)
+
+  return () => void pending.sent.delete(token)
 }
 
 /** File `text` in the chat under its stored id as it is NOW: at `anchor` (where the chat stood when

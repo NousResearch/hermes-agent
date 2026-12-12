@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { RealtimeSocketLiveSession } from './realtime-socket-live'
+import { heardPrefix, RealtimeSocketLiveSession } from './realtime-socket-live'
 import { openRealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
 import type { RealtimeSocketEngine } from './realtime-socket-vendors'
@@ -625,6 +625,12 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it('the heard words of a cut reply end on a whole word, or on a character where there are no spaces', () => {
+    expect(heardPrefix('Saturday has the better hiking conditions', 500, 1_000)).toBe('Saturday has the')
+    expect(heardPrefix('今日はローマが一番暖かいです', 500, 1_000)).toBe('今日はローマが')
+    expect(heardPrefix('On it.', 2_000, 1_000)).toBe('On it.')
   })
 
   it('a barge-in cuts the reply being heard, not a later one already queued behind it', async () => {

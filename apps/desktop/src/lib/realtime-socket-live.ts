@@ -106,7 +106,8 @@ export function heardPrefix(text: string, heardMs: number, audioMs: number): str
 
   const share = Math.max(0, heardMs) / audioMs
   const cut = text.slice(0, Math.floor(text.length * share))
-  const whole = /\s/.test(text.charAt(cut.length)) ? cut : cut.replace(/\S*$/, '')
+  // Back to the last whole word; text written without spaces (Chinese, Japanese) keeps its characters.
+  const whole = /\s/.test(text.charAt(cut.length)) || !/\s/.test(text) ? cut : cut.replace(/\S*$/, '')
 
   return whole.trim()
 }

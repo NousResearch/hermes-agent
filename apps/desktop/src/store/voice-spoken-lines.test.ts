@@ -362,6 +362,22 @@ describe('voice spoken lines are shown where they were said', () => {
     expect(lines[0]).not.toHaveProperty('asides')
   })
 
+  it('an aside the turn refused never holds back the lines said after the one it kept', () => {
+    $sessionStates.set({ rt: chatState('two-asides', [prompt]) })
+
+    const refusedFirst = noteVoiceAside('two-asides')
+    noteVoiceAside('two-asides')
+    refusedFirst()
+    // Only the second aside's row arrives.
+    const kept = { id: 'user-live-2', role: 'user' as const, text: 'Make it Sunday.', voiceAside: true as const }
+    $sessionStates.set({ rt: chatState('two-asides', [prompt, kept]) })
+    voiceSpokenLineRecorder('two-asides')?.('Okay, Sunday.')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('two-asides', 's1'))).toEqual([
+      expect.objectContaining({ asides: 1, text: 'Okay, Sunday.' })
+    ])
+  })
+
   it("the voice's acknowledgement begun as the request became a prompt row belongs to that request", () => {
     const answered = [prompt, { id: 'a1', role: 'assistant' as const, text: 'Saturday is better.' }]
     $sessionStates.set({ rt: chatState('chat', answered) })

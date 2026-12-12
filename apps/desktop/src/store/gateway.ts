@@ -22,6 +22,7 @@ import { isPermanentLocalGatewayEnsureError } from '@/lib/local-gateway-ensure-f
 import { RECONNECT_ATTEMPT_TIMEOUT_MS, SOURCE_SWITCH_DIAL_TIMEOUT_MS, withTimeout } from '@/lib/with-timeout'
 import { cloudDialFailure } from '@/store/cloud-dial-failure'
 import { assertCloudMachineAwake, cloudMachineAsleep } from '@/store/cloud-machine-sleep'
+import { reportConnectionSocket, retireConnectionSocket } from '@/store/connection-sockets'
 import { recordSecondaryWire } from '@/store/connection-wire'
 import { $gatewayActivationEpoch } from '@/store/gateway-activation-epoch'
 import {
@@ -65,6 +66,8 @@ import {
   secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
+import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { cancelTurnLeaseRelease, releaseTurnLeasesForScope, turnLeaseKey } from '@/store/gateway-turn-leases'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
@@ -427,26 +430,11 @@ export function activeGatewayRoute(): { connectionId: null | string; profile: st
   return { connectionId: activeGatewayConnectionId(), profile: activeRouteProfile() }
 }
 
-/**
- * Registry connections currently served by a live (open-socket) secondary.
- * Used by the reconnect path when the restarted primary's own registry
- * identity is unknown: Bot runtimes owned by these connections are provably
- * NOT the restarted backend and keep their bindings; everything else re-resumes.
- */
-export function liveSecondaryConnectionIds(): Set<string> {
-  return new Set(
-    [...g.secondaries.values()].filter(e => e.connectionId && isOpen(e.gateway)).map(e => e.connectionId!)
-  )
-}
-
-/** Open secondary gateway scopes (`entry.scope`) spared when the primary socket reconciles. */
-export function liveSecondaryGatewayScopes(): Set<string> {
-  return new Set([...g.secondaries.values()].filter(e => isOpen(e.gateway)).map(e => e.scope))
-}
-
 // Mirror a backend's connection state into the composer state only for the backend the user is
 // looking at, so a background reconnect never flips the foreground enabled/disabled state.
 function reportGatewayState(profile: string, state: ConnectionState): void {
+  noteGatewaySocketState()
+
   // Any socket opening replays parked prompts; hold OS notifications so a
   // launch/reconnect doesn't alert about state that already existed.
   if (state === 'open') {
@@ -880,6 +868,7 @@ function createSecondary(profile: string, connectionId: null | string = null): S
   entry.offState = gateway.onState(state => {
     reportGatewayState(scope, state)
     setConnectionAnswering(connectionId, state === 'open')
+    reportConnectionSocket(gateway, connectionId, state)
 
     if (state === 'open') {
       entry.stalledDials = 0
@@ -1387,35 +1376,9 @@ export async function retainGatewayForAgent(
 
 import { acceptExecutionEvent } from '@/lib/execution-authority'
 
-const turnLeaseKey = (scope: string, sessionId: string): string => `${scope}\u0000${sessionId}`
 const TURN_LEASE_SETTLE_DELAY_MS = 500
 const turnExecutionAuthorities = new Map()
 
-function cancelTurnLeaseRelease(key: string): void {
-  const timer = g.turnLeaseReleaseTimers.get(key)
-
-  if (timer !== undefined) {
-    clearTimeout(timer)
-    g.turnLeaseReleaseTimers.delete(key)
-  }
-}
-
-function releaseTurnLeasesForScope(scope: string): void {
-  const prefix = `${scope}\u0000`
-
-  for (const [key, timer] of [...g.turnLeaseReleaseTimers]) {
-    if (key.startsWith(prefix)) {
-      clearTimeout(timer)
-      g.turnLeaseReleaseTimers.delete(key)
-    }
-  }
-
-  for (const [key, release] of [...g.turnLeases]) {
-    if (key.startsWith(prefix)) {
-      release()
-    }
-  }
-}
 
 /**
  * Keep a routed Desktop prompt's socket alive after prompt.submit ACKs.
@@ -1969,6 +1932,8 @@ export function reconnectSecondaryGateways({ forceOpenSockets = false }: { force
 // Tear a secondary down: stop its reconnect loop, detach listeners, close the
 // socket. Caller handles removal from the map.
 function disposeSecondary(entry: Secondary): void {
+  retireConnectionSocket(entry.gateway) // even a parked entry leaves the map after this call
+
   if (!entry.wantOpen) {
     return
   }
@@ -1981,6 +1946,8 @@ function disposeSecondary(entry: Secondary): void {
   entry.offRequest()
   entry.offState()
   entry.gateway.close()
+  // Its listener is detached above, so report the close here for route-state readers.
+  noteGatewaySocketState()
   // Release can re-enter disposal at refcount zero. wantOpen is already false,
   // and listeners are detached, so explicit teardown never rearms reconnect.
   releaseTurnLeasesForScope(entry.scope)

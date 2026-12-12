@@ -868,6 +868,21 @@ class TestNamedProfileHomeThroughDotdot:
         with pytest.raises(FileExistsError):
             hermes_constants.mkdir_under_hermes_home(profiles / spelled)
 
+    @pytest.mark.platforms("linux", "macos")  # Windows drops f/.. as text and finds w
+    @pytest.mark.parametrize("spelled, code", [
+        ("f/../w", errno.ENOTDIR),  # a regular file on the way
+        ("f/../w/sub", errno.ENOTDIR),
+        ("gone/../w", errno.ENOENT),  # a missing directory on the way
+        ("loop/../w", errno.ELOOP),  # a symlink to itself on the way
+    ])
+    def test_home_spelled_through_no_directory_raises_that_errno(self, profiles, spelled, code):
+        (profiles / "f").write_text("", encoding="utf-8")
+        (profiles / "loop").symlink_to("loop")
+        with pytest.raises(OSError) as raised:
+            hermes_constants.mkdir_under_hermes_home(profiles / spelled)
+        assert raised.value.errno == code
+        assert not (profiles / "w" / "sub").exists()
+
     def test_walk_stops_at_a_missing_filesystem_root(self, tmp_path, monkeypatch):
         """A root whose mkdir finds nothing (an unmounted drive) ends the climb: no parent to retry."""
         import hermes_dir_acl

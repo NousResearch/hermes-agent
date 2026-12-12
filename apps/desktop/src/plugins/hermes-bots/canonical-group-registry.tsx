@@ -244,7 +244,7 @@ const ROOMS_KEY = [ID, 'gateway-group-rooms']
  *  registry id cannot bind a room to an authority, so it lists none. */
 export function useGatewayGroupRooms(): GatewayGroupRoom[] {
   const connectionId = useValue(host.state.connectionId)
-  const profile = useValue(host.state.profile)
+  const profile = useValue(host.state.gatewayProfile)
   const gateway = useValue(host.state.gateway)
   const revision = useValue($canonicalGroupListRevision)
   const disbanded = useValue($disbandedGatewayRooms)

@@ -92,7 +92,7 @@ def test_a_hosted_config_yaml_read_never_resolves_its_path_on_this_host(provider
     host_cwd.mkdir()
     monkeypatch.chdir(host_cwd)
     _serve_file(monkeypatch)
-    from tools.file_tools import _resolve_path_for_task
+    from tools.builtin.files.tool import _resolve_path_for_task
     with c._bind(A):
         c.call_tool("terminal", {"command": "true"}, task_id="t")  # the sandbox is up
         # Where the read lands in the sandbox (a relative path: against the sandbox's working directory).
@@ -118,7 +118,7 @@ def test_a_hosted_read_under_a_hermes_directory_is_still_a_secret_file(provider,
 def test_a_local_config_yaml_under_the_hermes_home_is_still_recognized():
     from agent.redact import _is_under_hermes_home
     from hermes_constants import get_hermes_home
-    from tools.file_tools import read_file_tool
+    from tools.builtin.files.tool import read_file_tool
     home = get_hermes_home()
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(CONFIG, encoding="utf-8")

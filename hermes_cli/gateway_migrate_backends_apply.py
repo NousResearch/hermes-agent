@@ -23,7 +23,6 @@ import hashlib
 import json
 import logging
 import os
-import shlex
 import stat
 import sys
 import tempfile
@@ -35,8 +34,8 @@ from hermes_cli.config import atomic_config_replace
 from hermes_cli.gateway_migrate import set_multiplex_flag
 from hermes_cli.gateway_migrate_backends_plan import (
     _LEGACY_ENV_DROPIN, _SECRET_KEY, APPLY_STEPS, EXIT_BLOCKED, EXIT_OK, EXIT_UNSUPPORTED, EXIT_USAGE, BackendPlan,
-    _forceable, backend_mode, build_plan, format_address, format_plan, is_system_launchd, manual_steps, parse_address,
-    idle_gateway, provider_names, running_on,
+    _forceable, backend_mode, build_plan, format_address, format_plan, is_system_launchd, launchd_manual_rollback_step,
+    manual_steps, parse_address, idle_gateway, provider_names, running_on,
 )
 from hermes_cli.gateway_migrate_backends_detach import (
     clear_refusal, detach, read_refusal, record_refusal, refusal_status,
@@ -53,7 +52,16 @@ _ENABLED = frozenset({"enabled", "enabled-runtime", "linked", "linked-runtime", 
 
 
 def rec_enabled(rec: dict) -> bool:
+    if rec.get("supervisor") == "scheduled-task":
+        return rec.get("unit_file_state") != "disabled"
     return rec.get("supervisor") != "systemd" or (rec.get("unit_file_state") or "") in _ENABLED
+
+
+#: Old backends a rollback starts again from their recorded command line and environment: a hand-started
+#: process, and a Windows Startup-folder entry (Explorer runs it only at sign-in).
+_RESPAWNED = frozenset({"manual", "startup-folder"})
+#: Old backends stopped by their recorded process identity (pid and start time), not through a unit.
+_BY_PID = _RESPAWNED | {"scheduled-task"}
 
 
 def env_writes(plan: BackendPlan) -> dict[str, str]:
@@ -219,7 +227,7 @@ def new_manifest(plan: BackendPlan, host) -> dict:
     backups = {"config": _backup(home, "config.yaml", "config.yaml.bak"), "env": _backup(home, ".env", "env.bak"),
                "launcher_env": None, "config_mode": _file_mode(home / "config.yaml"),
                "env_mode": _file_mode(home / ".env")}
-    if plan.rec.get("supervisor") == "manual":
+    if plan.rec.get("supervisor") in _RESPAWNED:
         # A hand-started backend is started again from its exact command line and environment: both may
         # carry credentials, so they are kept only in 0600 files (the manifest has the redacted argv).
         backups["launcher_argv"] = _write_private(home, "launcher-argv.json", json.dumps(list(plan.old_argv)))
@@ -423,7 +431,10 @@ def _apply_steps(run: Run, plan: BackendPlan, *, force_interrupt: bool) -> float
         host.write_old_unit_dropin(dropin)
     if rec.get("was_active"):
         _wait_port_free(host, m)
-    print("  ✓ old backend stopped" + (" and disabled (unit file kept)" if rec["supervisor"] != "manual" else ""))
+    print("  ✓ old backend stopped" + {"manual": "", "scheduled-task": f" and its task {rec.get('unit')} disabled",
+                                         "startup-folder": f" and its Startup-folder entry moved to "
+                                                           f"{Path(host.home) / BACKUP_DIR}"}.get(
+        rec["supervisor"], " and disabled (unit file kept)"))
     if dropin is not None:
         print(f"  ✓ started by hand it exits once and stays down: {dropin}")
     _stop_stray_gateway(run, consent=force_interrupt)
@@ -454,7 +465,7 @@ def _changed_since_check(host, rec: dict) -> Optional[str]:
     read as the plan read them), else None. The stop acts on the unit or job by name, so a replacement process
     started meanwhile would be stopped unchecked. Unknown counts as changed."""
     # A read that raises fails the step like this answer does: the run rolls back before the stop.
-    if rec["supervisor"] == "manual":
+    if rec["supervisor"] in _BY_PID:
         now = (rec.get("pid"), rec.get("start_time")) if host.same_process(rec.get("pid"), rec.get("start_time")) \
             else (None, None)
     else:
@@ -635,7 +646,8 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
     gap = (f"old backend retired; {run.data['old_address']} no longer answers" if plan.keep_webapp
            else f"old address unavailable for {outage:.1f}s")
     print(f"\n✓ Migrated: the gateway's Webapp now serves {run.data['new_address']} ({gap}).")
-    print(_LAUNCHD_NOTE if run.data["gateway"].get("kind") == "launchd" else _linger_note(linger))
+    print({"launchd": _LAUNCHD_NOTE, "windows": _WINDOWS_NOTE}.get(run.data["gateway"].get("kind") or "")
+          or _linger_note(linger))
     from hermes_cli.gateway_migrate_backends_plan import hermes_command
     print("  Sign in again once in each browser/app (new cookies). Undo with: "
           f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
@@ -643,6 +655,7 @@ def apply(host, plan: BackendPlan, *, detached: bool = False, force_interrupt: b
 
 
 _LAUNCHD_NOTE = "  The gateway is a launchd agent of this user: like the old backend, it starts when you log in."
+_WINDOWS_NOTE = "  The gateway starts when you sign in to Windows, like the old backend did."
 
 
 def _linger_note(linger: Optional[bool]) -> str:
@@ -869,7 +882,7 @@ def _snapshot_problem(m: dict) -> Optional[str]:
     """Why a hand-started old backend cannot be started again as it ran (its recorded raw command line
     and environment, read back from their private files), else None. Never replaced by a guess: the
     caller's environment would lose the old backend's sign-in settings."""
-    if (m.get("old_backend") or {}).get("supervisor") != "manual":
+    if (m.get("old_backend") or {}).get("supervisor") not in _RESPAWNED:
         return None
     if (argv := _launcher_argv(m)) is None:
         return "the old backend's recorded command line is missing or unreadable"
@@ -1079,7 +1092,7 @@ def _undo_old_backend(run: Run, attempt, errors: list[str]) -> None:
     if _manually_recovered(host, m):
         _reconcile_manual_recovery(run, attempt)
         return
-    if rec["supervisor"] == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)) is not None:
+    if rec["supervisor"] in _RESPAWNED and rec.get("was_active") and (why := _respawn_dies_here(host)) is not None:
         errors.append(f"did not start the old backend again: {why}")
         print(f"  ✗ the old backend was not started again: {why}")
         return
@@ -1138,7 +1151,7 @@ def _phases(run: Run):
 def _start_old(host, run: Run) -> None:
     m = run.data
     rec = m["old_backend"]
-    if rec["supervisor"] == "manual":
+    if rec["supervisor"] in _RESPAWNED:
         again = m.get("old_backend_respawned") or {}
         if (host.same_process(rec.get("pid"), rec.get("start_time"))
                 or host.same_process(again.get("pid"), again.get("start_time"))):
@@ -1189,83 +1202,6 @@ def _old_never_stopped(m: dict) -> bool:
     return m.get("kind") == "apply" and not _entered(m, "stop_old_backend")
 
 
-def _plist_already_restored(unit_path: str) -> bool:
-    """Whether *unit_path* is already back in place with no ``.disabled`` sibling on disk."""
-    return bool(unit_path) and Path(unit_path).exists() and not os.path.lexists(f"{unit_path}.disabled")
-
-
-def _launchd_stop_progress(m: dict, unit_path: str) -> tuple[Optional[bool], bool, bool]:
-    """``(stopped, disabled, renamed)`` for a launchd manual rollback step.
-
-    ``stopped`` is ``True`` when the job was unloaded (bootout), ``False`` when explicitly recorded
-    as not stopped, and ``None`` when unknown (in-progress/interrupted ``old_stop``, or a legacy
-    manifest where ``stop_old_backend`` failed).
-    For manifests written before those fields existed, ambiguous ``stop_old_backend`` progress treats
-    the job as possibly disabled so recovery includes ``launchctl enable``; ``mv`` is omitted when
-    the original plist is already back on disk and ``<unit_path>.disabled`` is absent.
-    """
-    stop_state = next((s.get("state") for s in m.get("steps") or [] if s.get("name") == "stop_old_backend"), None)
-    completed = m.get("kind") == "restore" or m.get("state") == "done" or stop_state == "done"
-    stop_entered = completed or stop_state not in (None, "pending") or _entered(m, "stop_old_backend")
-    if "old_backend_stopped" in m:
-        raw_stopped = m["old_backend_stopped"]
-        stopped: Optional[bool] = None if raw_stopped is None else bool(raw_stopped)
-    else:
-        stopped = True if completed else None
-    has_disabled_file = bool(unit_path and os.path.lexists(f"{unit_path}.disabled"))
-    if "old_backend_disabled" in m:
-        raw_disabled = m["old_backend_disabled"]
-        disabled = bool(raw_disabled)
-        if raw_disabled is True:
-            renamed = bool(unit_path) and not _plist_already_restored(unit_path)
-        elif raw_disabled == "disabling":
-            renamed = has_disabled_file
-        else:
-            renamed = False
-    else:
-        disabled = stop_entered or has_disabled_file
-        renamed = has_disabled_file or (bool(unit_path) and completed and not _plist_already_restored(unit_path))
-    return stopped, disabled, renamed
-
-
-def _launchd_missing_plist_step(prefix: list[str], scope: str, unit: str) -> str:
-    """Manual recovery guidance when ``unit_path`` is unknown and the job may have been booted out."""
-    bootstrap = f"{shlex.join([*prefix, 'launchctl', 'bootstrap', scope])} <plist-path>"
-    target = f" for {unit}" if unit else ""
-    return f"locate the original plist{target} and run: {bootstrap}"
-
-
-def _launchd_manual_rollback_step(m: dict, rec: dict) -> str:
-    """Privilege- and stage-aware manual recovery command for a launchd old backend."""
-    unit_path = (rec.get("unit_path") or "").strip()
-    scope = (rec.get("scope") or "").strip()
-    unit = (rec.get("unit") or "").strip()
-    is_system = is_system_launchd(scope, unit_path)
-    prefix = ["sudo"] if is_system else []
-    if not scope and is_system:
-        scope = "system"
-    stopped, disabled, renamed = _launchd_stop_progress(m, unit_path)
-    parts: list[str] = []
-    if renamed and unit_path:
-        parts.append(shlex.join([*prefix, "mv", f"{unit_path}.disabled", unit_path]))
-    if disabled and scope and unit:
-        parts.append(shlex.join([*prefix, "launchctl", "enable", f"{scope}/{unit}"]))
-    if scope:
-        if unit_path:
-            bootstrap = shlex.join([*prefix, "launchctl", "bootstrap", scope, unit_path])
-            if stopped is True or not unit:
-                parts.append(bootstrap)
-            else:
-                parts.append(f"{shlex.join([*prefix, 'launchctl', 'kickstart', f'{scope}/{unit}'])} || {bootstrap}")
-        elif stopped is False and unit:
-            parts.append(shlex.join([*prefix, "launchctl", "kickstart", f"{scope}/{unit}"]))
-        else:
-            parts.append(_launchd_missing_plist_step(prefix, scope, unit))
-    return "; ".join(parts) or (
-        f"start the old launchd backend again so it serves {m.get('old_address') or 'its address'} again"
-    )
-
-
 def _manual_close_step(m: dict, hermes: str, raw_home: Optional[str]) -> str:
     """Final manual-recovery step telling the operator how to verify recovery and close the manifest."""
     record = str(manifest_path(Path(raw_home))) if raw_home else MANIFEST_NAME
@@ -1308,7 +1244,10 @@ def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]
             steps += [line for line in (enable, f"{systemctl} start {rec['unit']}" if rec.get("was_active") else None)
                       if line]
         elif rec["supervisor"] == "launchd":
-            steps.append(_launchd_manual_rollback_step(m, rec))
+            steps.append(launchd_manual_rollback_step(m, rec))
+        elif os.name == "nt" or rec["supervisor"] in ("scheduled-task", "startup-folder"):
+            from hermes_cli.gateway_migrate_backends_windows import rollback_steps
+            steps += rollback_steps({**m, "home": raw_home})
         else:  # its command line may carry a credential (env NAME=value, a token argument): never printed
             pid = f" (it was pid {rec['pid']})" if rec.get("pid") else ""
             steps.append(f"start the old backend again the way you started it before{pid}, so it serves "
@@ -1320,7 +1259,7 @@ def _manual_rollback_steps(m: dict, *, home: Optional[Path] = None) -> list[str]
 def _file_step(m: dict, home: str, key: str, name: str) -> str:
     """The manual step for one restored file: nothing destructive over a file a rollback put back or kept
     for its edits, and no copy of a backup that is gone."""
-    b, target = m["backups"], f"{home}/{name}"
+    b, target = m["backups"], (f"{home}\\{name}" if os.name == "nt" else f"{home}/{name}")
     backup, done = b.get(key), (m.get("files_put_back") or {}).get(name)
     if done == "restored":
         return f"{target} was restored from its backup (nothing to do for it)"
@@ -1335,6 +1274,9 @@ def _file_step(m: dict, home: str, key: str, name: str) -> str:
         source = backup or "nothing (it did not exist before the migration)"
         return (f"keep {target} as it is (it was edited after the migration wrote it): merge the lines you need "
                 f"from {source} into it by hand before you start the old backend")
+    if os.name == "nt":  # Command Prompt and PowerShell both run these (PowerShell's copy
+        # refuses /Y and overwrites without it); Windows has no file modes to put back
+        return f'del "{target}"' if not backup else f'copy "{backup}" "{target}"'
     if not backup:
         return f"rm {target}"
     return f"cp {backup} {target}" + (f" && chmod {b.get('env_mode') or 0o600:o} {target}" if key == "env" else "")
@@ -1393,9 +1335,24 @@ def _detached_respawn_refused(host, m: Optional[dict]) -> Optional[str]:
             f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore")
 
 
+def _windows_caller_refused(host) -> Optional[str]:
+    """Why this Windows run may not start the old backend or the gateway again (drive_kind refuses the move
+    from it for the same reason), else None."""
+    if host.os_family() != "win32":
+        return None
+    from hermes_cli.gateway_migrate_backends_windows import caller_refusal
+    why = caller_refusal(host.windows_caller())
+    return why.rstrip(".") if why else None
+
+
 def _restore_refused(host, m: dict, detached: bool) -> Optional[int]:
     """The exit code of a --restore that must change nothing (prints why and the manual steps), else None."""
     rec = m.get("old_backend") or {}
+    if (why := _windows_caller_refused(host)) is not None:
+        print(f"✗ Nothing changed: {why}.")
+        if detached:
+            record_refusal(host, mode="restore", reason=why, exit_code=EXIT_BLOCKED)
+        return EXIT_BLOCKED
     if rec.get("supervisor") == "manual" and rec.get("was_active") and (why := _respawn_dies_here(host)):
         reason = f"a restore would start the hand-started old backend, but {why}"
         print(f"✗ Nothing changed: {reason}.")
@@ -1702,7 +1659,7 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
         plan.blockers.append(f"Another old backend also serves this home: {what}. Moving one would leave it "
                              f"running beside the gateway as a second session owner; stop and disable it "
                              f"first (or move it instead with --address), then run this again.")
-    if rec["supervisor"] == "manual" and rec.get("pid") and rec.get("start_time") is None:
+    if rec["supervisor"] in _BY_PID and rec.get("pid") and rec.get("start_time") is None:
         plan.blockers.append(f"The start time of the hand-started backend (pid {rec['pid']}) cannot be read, so "
                              f"this command cannot prove it would stop that process and no other. Stop it by "
                              f"hand, then run this again.")
@@ -1710,8 +1667,15 @@ def _owner_blockers(host, plan: BackendPlan, *, force_interrupt: bool = False) -
         plan.blockers.append(f"{rec['unit']} is {rec.get('unit_file_state') or 'in an unknown state'} (systemctl "
                              f"is-enabled); a rollback could not put that back exactly, so nothing is changed. "
                              f"Move it by hand with the steps in the docs.")
+    if rec["supervisor"] == "scheduled-task" and rec.get("unit_file_state") not in ("enabled", "disabled"):
+        plan.blockers.append(f"Whether the task {rec['unit']} is enabled cannot be read (schtasks /Query failed); a "
+                             f"rollback could not put that back exactly, so nothing is changed. Run this again, "
+                             f"or move it by hand with the steps in the docs.")
     guard = host.old_unit_dropin_path(rec)
     parked = f"{rec['unit_path']}.disabled" if rec["supervisor"] == "launchd" and rec.get("unit_path") else None
+    if rec["supervisor"] == "startup-folder" and rec.get("unit_path"):  # checked before the stop, not after it
+        from hermes_cli.gateway_migrate_backends_windows import startup_backup
+        parked = str(startup_backup(host.home, rec["unit_path"]))
     for target in (guard, parked):
         if target and os.path.lexists(target):
             plan.blockers.append(f"{target} already exists; move it aside before migrating this backend.")
@@ -1772,6 +1736,9 @@ def _refuse_recovery_here(host, m: dict, args, *, as_json: bool, detached: bool)
     restore = f"{hermes_command(host.home, powershell=os.name == 'nt')} gateway migrate --backends --restore"
     if (linked := _symlinked(host.home)) is not None:
         reason = f"an earlier run is unfinished and its rollback restores these files, but {linked}"
+        code = EXIT_BLOCKED
+    elif (caller := _windows_caller_refused(host)) is not None:
+        reason = f"an earlier run is unfinished and its rollback starts the old backend again. {caller}"
         code = EXIT_BLOCKED
     elif (inside := _in_gateway_unit(host, m)) is not None:
         reason = (f"an earlier run is unfinished and its rollback stops the gateway, but this run is inside "
@@ -1910,7 +1877,7 @@ def cmd_restore(host, args) -> int:
             record_refusal(host, mode="restore", reason=reason, exit_code=EXIT_BLOCKED)
         return EXIT_BLOCKED
     if m is not None and m.get("state") in ("running", "failed"):
-        if (linked := _symlinked(host.home)) is not None:
+        if (linked := _symlinked(host.home) or _windows_caller_refused(host)) is not None:
             print(f"✗ Nothing changed: {linked}.")
             if detached:
                 record_refusal(host, mode="restore", reason=linked, exit_code=EXIT_BLOCKED)

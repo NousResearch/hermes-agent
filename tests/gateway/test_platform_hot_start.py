@@ -17,12 +17,7 @@ from tests.gateway.test_multiplex_hot_serve_live import control, start_daemon, s
 from tests.waiting import wait_until
 from tests.fixtures.child_env import hermes_child_env
 from hermes_cli.profile_env import invalidate_env_file_cache
-
-
-def _free_port():
-    with socket.socket() as probe:
-        probe.bind(("127.0.0.1", 0))
-        return probe.getsockname()[1]
+from tests.loopback_ports import listen_port as _free_port
 
 
 def _reconcile(root, params=None):

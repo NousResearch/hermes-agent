@@ -14,6 +14,7 @@ import { enConnectorAccounts } from './en_connector_accounts'
 import { enConnectorCard } from './en_connector_card'
 import { enCronControl } from './en_cron_control'
 import { enGatewayGroupOpen, enSkillDeepLink } from './en_deep_links'
+import { enDesktopHalf } from './en_desktop_half'
 import { enErrorCard } from './en_error_card'
 import { enErrorCodes } from './en_error_codes'
 import { enExternalOpenFailed } from './en_external_open'
@@ -444,6 +445,7 @@ export const en: Translations = {
     },
     errors: {
       elevenLabsNeedsKey: 'Voice input needs an ElevenLabs key. Add one in Settings → Keys.',
+      noSttProvider: 'No speech-to-text provider is ready for this agent. Choose one in Settings → Voice.',
       elevenLabsRejectedKey: "ElevenLabs didn't accept your API key. Update it in Settings → Keys, then try again.",
       diskFull: 'Disk full — free some space, then try again.',
       storageFailure: "Hermes couldn't save to its data folder. Open Maintenance to check and repair it.",
@@ -1233,6 +1235,7 @@ export const en: Translations = {
         'The system tray is unavailable. Windows will minimize and close normally. Turn this off and on to retry.',
       none: 'None',
       noneParen: '(none)',
+      builtinEngine: 'Built-in',
       builtinOnly: 'Built-in only',
       notSet: 'Not set',
       commaSeparated: 'comma-separated values',
@@ -2256,6 +2259,7 @@ export const en: Translations = {
       pinnedBadge: (sha: string) => `pinned @ ${sha}`,
       ...enPluginUpdate,
       ...enPluginUpdateAll,
+      ...enDesktopHalf,
       ...enPluginPreviewAccess,
       uninstall: 'Uninstall',
       uninstallTip: (name: string, profile: string) => `Uninstall ${name} from ${profile}`,
@@ -2577,15 +2581,25 @@ export const en: Translations = {
       backup: 'Create backup',
       backupDesc: 'Zip config, memories, skills, and sessions',
       debugShare: 'Debug share',
-      debugShareDesc: 'Upload a summary (versions, config keys, error counts; no log text), get a shareable link (auto-deletes in 6h)',
-      debugShareConfirm: 'Upload debug report to a public paste?',
+      debugShareDesc:
+        'Send a debug bundle with full logs privately to the Nous team (not a public paste; auto-deletes after 14 days)',
+      debugShareConfirm: 'Send debug report privately to the Nous team?',
       debugShareConfirmDesc:
-        'Uploads a summary to a public paste service: Hermes, Python and OS versions, connected platform and toolset names, config key names (no values) and warning/error counts. It contains no log lines or message text. Pastes auto-delete after 6 hours; if paste.rs is unreachable, the dpaste.com fallback keeps them public for 1 day and they cannot be deleted early.',
-      debugShareRunning: 'Uploading debug report...',
-      debugShareLinks: 'Share links',
+        'Uploads a debug bundle to Nous-internal storage, not a public paste. It includes system info (OS, Python and Hermes versions, provider, which API keys are configured, never the keys themselves) and the full agent, Hermes service and desktop logs (up to 512 KB each, plus update logs when present), which likely contain conversation content, tool outputs and file paths. Secrets are redacted before upload. Only Nous staff and allowlisted Discord moderators can view it, and it auto-deletes after 14 days.',
+      debugShareSend: 'Send to Nous',
+      debugShareRunning: 'Sending to Nous...',
+      debugShareSent: 'Sent privately to the Nous team',
+      debugShareSentDesc:
+        'Only Nous staff can open this link. Share it, or the reference ID, in your support thread. The bundle auto-deletes after 14 days.',
+      debugShareViewLink: 'Staff link',
+      debugShareReference: 'Reference ID',
       debugShareFailed: 'Debug share failed',
+      debugShareBackendTooOld:
+        'Not sent: the Hermes this app is connected to is too old for private debug sharing. Update Hermes where it runs, then try again.',
       copyLink: 'Copy link',
       linkCopied: 'Link copied',
+      copyId: 'Copy ID',
+      idCopied: 'Reference ID copied',
       curator: 'Skill curator',
       curatorDesc: 'Background review that archives stale agent-created skills',
       curatorPaused: 'Paused',
@@ -3553,6 +3567,9 @@ export const en: Translations = {
     wakeWord: phrase => `Wake word "${phrase}"`,
     wakeWordLabel: 'Wake word',
     wakeWordHint: phrase => `Say "${phrase}" to start`,
+    wakeWordUnspellable: phrases => `The wake model can't recognise ${phrases}; pick a phrase in plain letters`,
+    wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} is also set for ${agent}; it opens ${winner}`,
+    wakeWordNotSaved: reason => `Wake word is on for now but couldn't be saved: ${reason}`,
     wakeWordListening: phrase => `Wake word: "${phrase}" — listening`,
     wakeWordOff: phrase => `Wake word: "${phrase}" — off`,
     wakeWordPausedVoice: phrase => `Wake word: "${phrase}" — paused during voice chat`,
@@ -4367,7 +4384,9 @@ export const en: Translations = {
       smart: 'Smart',
       smartDescription: 'Automatically assess actions and ask when needed',
       off: 'Off',
-      offDescription: 'Run without approval prompts'
+      offDescription: 'Run without approval prompts',
+      unread: 'Unknown',
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
     },
     statusbar: {
       unknown: 'unknown',
@@ -4425,6 +4444,7 @@ export const en: Translations = {
       toggleVersion: 'Version & updates',
       toggleFreeTier: 'Free tier',
       toggleWorkspace: 'Workspace',
+      moreProjects: 'More projects',
       cacheHitRateTitle: 'Prompt cache hit rate this session — cached tokens cost less, so higher is cheaper',
       tokensPerSecondTitle: 'Output tokens per second, averaged over the last 10 model calls',
       togglePlanUsage: 'Plan usage',
@@ -4543,6 +4563,8 @@ export const en: Translations = {
     terminalGatewayRemoved: 'Removed gateway',
     terminalGatewayRemovedBody: 'The gateway this terminal ran on was removed, so it can\'t reopen. Close this tab.',
     terminalGatewayNoShellBody: 'This gateway has no shell access, so this terminal can\'t reopen. Close this tab.',
+    terminalGatewayTooOldBody: 'This gateway\'s Hermes is too old for remote terminals. Update Hermes there, then open a new terminal.',
+    terminalGatewayUnresolvedBody: "Desktop couldn't load its saved gateways, so this terminal can't open yet. It opens once they load.",
     terminalDisconnectedBody: 'Terminal disconnected. Press Enter to start a new shell; scrollback is preserved.',
     terminalDropUploadFailed: name => `Could not upload ${name}`,
     terminalDropTooLargeTitle: 'Too large to upload',

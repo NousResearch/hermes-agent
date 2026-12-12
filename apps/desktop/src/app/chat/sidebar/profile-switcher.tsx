@@ -71,6 +71,7 @@ import {
   selectConnection
 } from '@/store/connections'
 import { $fleetRoster, refreshFleetRoster } from '@/store/fleet-roster'
+import { useMachineRowFactsOf } from '@/store/machine-status'
 import { notify, notifyError } from '@/store/notifications'
 import {
   $activeGatewayProfile,
@@ -258,11 +259,14 @@ export function ProfileRail() {
   const unserved = useUnservedProfiles(profiles)
 
   const connections = registry?.connections
+  const rowFacts = useMachineRowFactsOf()
 
   const restGroups = useMemo(
     () =>
-      multipleConnections ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster }) : [],
-    [activeConnectionId, connections, multipleConnections, order, roster]
+      multipleConnections
+        ? buildRestGroups({ activeConnectionId, connections: connections ?? [], order, roster, rowFacts })
+        : [],
+    [activeConnectionId, connections, multipleConnections, order, roster, rowFacts]
   )
 
   // Fleet mode needs something to show beside the active gateway. Two

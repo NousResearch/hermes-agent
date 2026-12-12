@@ -154,6 +154,9 @@ class MessageEvent:
     # producer will not retry, so a restart drain runs this event instead of refusing it at the
     # drain gate or discarding it as a queued follow-up (#138123).
     _admitted_before_drain: bool = field(default=False, init=False, repr=False, compare=False)
+    # A drained admission's admitting raw message, for its adapter's per-row reply scope
+    # (``session_ingress._adapter_turn``); process-local, None for any row without one.
+    _admission_raw: Any = field(default=None, init=False, repr=False, compare=False)
     # Run-owned final presentation snapshot; never deserialized from ingress metadata.
     _notification_reply_muted: Optional[bool] = field(default=None, init=False, repr=False, compare=False)
     # The producer of this turn's input when Hermes produced it itself (``TURN_ORIGINS``), set by that
@@ -174,6 +177,12 @@ class MessageEvent:
     # A turn the gateway already accepted (queued, or produced by a slash command): ``/mute`` never
     # re-judges it on replay, so a ``/queue`` sent while muted still runs.
     _mute_exempt: bool = field(default=False, kw_only=True, repr=False, compare=False)
+    # The runner's private-reply verdict on the turn a synthetic or chain-opening event stands for
+    # (``base_delivery_ledger.reply_is_private``); None asks the adapter. An init field, so a copy
+    # (``dataclasses.replace``) keeps it.
+    _reply_private: Optional[bool] = field(default=None, kw_only=True, repr=False, compare=False)
+    # Restart recovery skips this turn (``GatewayBusySessionMixin._rotate_durable_active_turn``).
+    _no_restart_resume: bool = field(default=False, init=False, repr=False, compare=False)
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)

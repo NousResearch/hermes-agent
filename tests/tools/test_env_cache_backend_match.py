@@ -14,7 +14,8 @@ import pytest
 
 from terminal_backends import backends
 from terminal_backends.lifecycle import get_active_env
-from tools import code_execution_tool, file_tools, terminal_tool
+from tools import code_execution_tool, terminal_tool
+from tools.builtin.files import tool as file_tools
 
 
 class StubEnv:

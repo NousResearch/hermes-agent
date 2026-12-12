@@ -6,18 +6,14 @@ import type { DesktopConnectionsRegistry } from '@/global'
 const released: string[] = []
 const keepRoute = vi.fn((connectionId: string, _profile: string) => () => released.push(connectionId))
 const openGatewayForAgent = vi.fn(async (_connectionId: string, _profile: string) => undefined)
+// The gateways whose kept default-profile route is open.
 const live = new Set<string>()
-// `live`: the gateway's kept default-profile route is open. This set: only a
-// named profile's socket on that gateway is open.
-const liveNamedProfile = new Set<string>()
 
 vi.mock('@/store/gateway', () => ({
   gatewayRouteState: (connectionId: string, profile: string) => ({
     key: `${connectionId}:${profile}`,
     open: profile === 'default' && live.has(connectionId)
   }),
-  // Not read by the keeper; the pre-fix keeper did, so the redial test fails there on its assertion.
-  liveSecondaryConnectionIds: () => new Set([...live, ...liveNamedProfile]),
   openGatewayForAgent
 }))
 vi.mock('@/store/gateway-kept-routes', () => ({ keepRoute }))
@@ -54,7 +50,6 @@ beforeEach(() => {
   vi.useFakeTimers()
   released.length = 0
   live.clear()
-  liveNamedProfile.clear()
   keepRoute.mockClear()
   openGatewayForAgent.mockClear()
   $primaryGatewayRoute.set({ connectionId: 'local', mode: 'local' })
@@ -117,8 +112,8 @@ it('redials a dropped kept route even while a named profile on the same gateway 
   stop = startPersistentGateways()
   expect(openGatewayForAgent).not.toHaveBeenCalled()
 
+  // Only a named profile's socket on homelab stays open: the kept route itself dropped.
   live.delete('homelab')
-  liveNamedProfile.add('homelab')
   vi.advanceTimersByTime(30_000)
 
   expect(dialedRoutes()).toEqual([['homelab', 'default']])

@@ -382,10 +382,13 @@ export const zhHantChrome = {
       smart: '智慧',
       smartDescription: '自動評估操作，並在需要時詢問',
       off: '關閉',
-      offDescription: '不顯示核准提示，直接執行'
+      offDescription: '不顯示核准提示，直接執行',
+      unread: '未知',
+      unreadDescription: '此代理目前未連線，暫時無法讀取其核准模式。'
     },
     statusbar: {
       unknown: '未知',
+      moreProjects: '更多專案',
       restart: '重新啟動',
       update: '更新',
       updateInProgress: '更新中',
@@ -536,6 +539,8 @@ export const zhHantChrome = {
     terminalGatewayRemoved: '已移除的閘道',
     terminalGatewayRemovedBody: '此終端機所在的閘道已被移除，無法重新開啟。請關閉此分頁。',
     terminalGatewayNoShellBody: '此閘道不提供 Shell 存取，此終端機無法重新開啟。請關閉此分頁。',
+    terminalGatewayTooOldBody: '此閘道上的 Hermes 版本太舊，不支援遠端終端機。請在那裡更新 Hermes，然後開啟新的終端機。',
+    terminalGatewayUnresolvedBody: 'Desktop 無法載入已儲存的閘道，此終端機暫時無法開啟。載入完成後會自動開啟。',
     terminalDisconnectedBody: '終端機已中斷連線。按 Enter 啟動新的 shell；捲動記錄會保留。',
     addToChat: '新增至聊天'
   },

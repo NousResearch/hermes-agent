@@ -178,7 +178,7 @@ function Invoke-MarkerClaim {
     }
 }
 
-function Add-MarkerDelegate([int[]]$Candidates) {
+function Add-MarkerDelegate([int[]]$Candidates, [Diagnostics.Process]$StartedProcess) {
     # Name a running updater process (the `hermes update` child BEFORE it is
     # resumed, or a member of a tree that could not be quiesced) as the
     # delegate so every reader keeps the marker LIVE exactly as long as that
@@ -203,11 +203,24 @@ function Add-MarkerDelegate([int[]]$Candidates) {
         }
         foreach ($candidate in @($Candidates)) {
             if ($candidate -le 0 -or $candidate -eq $PID) { continue }
-            $probe = Get-LiveProcessCt $candidate -Fresh
-            if (-not $probe.Alive -or $null -eq $probe.Ct) { continue }
-            $line = "delegate:$candidate ct:$(Format-Ct $probe.Ct)"
+            if ($StartedProcess -and $candidate -eq $StartedProcess.Id) {
+                # StartAssigned pins a handle before returning the suspended child. Its
+                # identity is already known even if a process-table query cannot see it.
+                # A handle read that throws falls back to the pid probe, so a failure
+                # still ends in 'skipped' and the caller terminates the suspended child.
+                $ct = try {
+                    if ($StartedProcess.HasExited) { $null } else { ConvertTo-UnixCt $StartedProcess.StartTime }
+                } catch { (Get-LiveProcessCt $candidate -Fresh).Ct }
+                if ($null -eq $ct) { continue }
+            } else {
+                $probe = Get-LiveProcessCt $candidate -Fresh
+                if (-not $probe.Alive -or $null -eq $probe.Ct) { continue }
+                $ct = $probe.Ct
+            }
+            $ctText = Format-Ct $ct
+            $line = "delegate:$candidate ct:$ctText"
             if (-not (Set-MarkerBodyLocked (Format-MarkerBody $info.Pid $info.StartedAtText $info.CtText $line $info.Runs))) { return 'lost' }
-            $script:MarkerDelegate = @{ Pid = [int64]$candidate; CtText = (Format-Ct $probe.Ct) }
+            $script:MarkerDelegate = @{ Pid = [int64]$candidate; CtText = $ctText }
             Write-HandoffLog "update marker now names updater pid $candidate as its delegate"
             return 'published'
         }

@@ -1329,11 +1329,42 @@ def _stop_in_process_servers_fast():
     socketserver.BaseServer.serve_forever.__defaults__ = (0.05,)
 
 
+def _configure_hypothesis(config) -> None:
+    """Keep Hypothesis hermetic: redirect storage out of the repo root and disable wall-clock deadlines."""
+    try:
+        from hypothesis import settings
+        from hypothesis.configuration import set_hypothesis_home_dir
+    except ImportError:
+        return
+    if not os.environ.get("HYPOTHESIS_STORAGE_DIRECTORY"):
+        storage = config._tmp_path_factory.getbasetemp() / "hypothesis"
+        set_hypothesis_home_dir(str(storage))
+    # Registered after the plugin applied --hypothesis-profile, so it inherits that profile.
+    settings.register_profile(
+        "hermes",
+        database=None,
+        deadline=None,
+        derandomize=True,
+        print_blob=True,
+    )
+    settings.load_profile("hermes")
+
+
 @pytest.hookimpl(trylast=True)  # after _pytest.tmpdir has built config._tmp_path_factory
 def pytest_configure(config):
     """Register markers used by hermetic conftest."""
     _relocate_basetemp_outside_operator_home(config)
     _stop_in_process_servers_fast()
+    _leaked_pythonpath = _drop_hermes_exported_pythonpath()
+    if _leaked_pythonpath:
+        config.issue_config_time_warning(
+            UserWarning(
+                "dropped Hermes-owned PYTHONPATH entries so this run tests the checkout: "
+                + os.pathsep.join(_leaked_pythonpath)
+            ),
+            stacklevel=1,
+        )
+    _configure_hypothesis(config)
     config.addinivalue_line(
         "markers",
         f"{_LIVE_SYSTEM_GUARD_BYPASS_MARK}: bypass the live-system guard "
@@ -1764,6 +1795,54 @@ def _capture_real_hermes_root() -> list[Path]:
 
 
 _REAL_HERMES_ROOT_CANDIDATES = _capture_real_hermes_root()
+
+
+def _hermes_exported_pythonpath(entries: list[str], roots: list[Path]) -> list[str]:
+    """The PYTHONPATH *entries* that resolve inside one of the guarded Hermes *roots*.
+
+    A Hermes-hosted shell exports its own install on PYTHONPATH — the exec kernel hands children
+    ``<install>/hermes-agent`` plus the runtime venv's ``site-packages``, because that interpreter has no
+    editable install — and a pytest started from such a shell inherits them. Every child of a test then
+    searches the production install, and the first read under the guarded home dies with ``TEST BUG: file
+    I/O against the REAL hermes home``, an environment leak that reads as a product bug. Both spellings are
+    resolved, so a short (8.3) form of the same directory is recognised; this checkout is never one of them,
+    because the default install checks the repo out under the home. Nor is a root itself: it holds no package,
+    and ``scripts/run_tests.sh`` puts ``~/.hermes`` there for ``PYTEST_PLUGINS=pytest_live_guard``, which every
+    child pytest of a test inherits and must still import.
+    """
+    owned = {os.path.normcase(os.path.realpath(str(root))) for root in roots}
+    checkout = os.path.normcase(os.path.realpath(str(PROJECT_ROOT)))
+    leaked = []
+    for entry in entries:
+        if not entry:
+            continue
+        form = os.path.normcase(os.path.realpath(entry))
+        if form == checkout:
+            continue
+        if any(form.startswith(root + os.sep) for root in owned):
+            leaked.append(entry)
+    return leaked
+
+
+def _drop_hermes_exported_pythonpath() -> list[str]:
+    """Drop Hermes' own PYTHONPATH entries, keeping a developer's untouched: in ``os.environ`` so tests'
+    children inherit a clean search path, and in ``sys.path`` so this process does not import, and so read,
+    from the guarded home. Returns what went, for the startup warning."""
+    entries = os.environ.get("PYTHONPATH", "").split(os.pathsep)
+    leaked = _hermes_exported_pythonpath(entries, _REAL_HERMES_ROOT_CANDIDATES)
+    if not leaked:
+        return []
+    kept = [entry for entry in entries if entry and entry not in leaked]
+    if kept:
+        os.environ["PYTHONPATH"] = os.pathsep.join(kept)
+    else:
+        os.environ.pop("PYTHONPATH", None)
+    owned = {os.path.normcase(os.path.realpath(entry)) for entry in leaked}
+    sys.path[:] = [entry for entry in sys.path
+                   if os.path.normcase(os.path.realpath(entry)) not in owned]
+    return leaked
+
+
 # Captured before any test can patch sys.platform, HOME or XDG_*: a test that runs the real
 # GUI uninstall or update swap would otherwise delete the developer's own Hermes app. Only the
 # ones present (none on CI runners, so the guard costs nothing there), each literal and resolved.

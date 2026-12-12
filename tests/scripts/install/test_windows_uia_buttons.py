@@ -22,6 +22,12 @@ Installer's process id found no window at all (rehearsal rc.6-v0.23.2).
 On a metered network App Installer 1.26 answers the prompt's Update with "Warning: Metered
 Connection ... Would you like to proceed?". The driver pressed Update and stopped, so nothing
 deployed and the x64 leg failed (rehearsal rc.7-v0.23.2): it now answers Yes, after Update only.
+
+v1.0.0's Settings home names its About row from title and description ("About Your version, and
+getting the latest one"), so '^About(?: & Updates)?$' never matched and the driver re-pressed
+Settings for 300 s (rc.3-v1.0.2). Its rail row "Restart to update" only opens the "New update
+available" dialog; pressing it once and moving on left the update unconfirmed, so the driver now
+presses the update action until the UI stops offering one.
 """
 import base64
 from pathlib import Path
@@ -296,6 +302,22 @@ def test_redesigned_shell_opens_settings_then_about_and_updates_then_checks():
     assert _pick(about_page) == "Check for updates#6"
 
 
+def test_v100_settings_home_about_row_with_its_description_is_pressed():
+    settings_home: list[ControlSpec] = [
+        "Chats",
+        "Settings",
+        "Got it",
+        "Account & Plan Your Nous account, plan and billing",
+        "About Your version, and getting the latest one",
+    ]
+    assert _pick(settings_home) == "About Your version, and getting the latest one#5"
+    assert _pick(["Settings", "AboutYour version, and getting the latest one"]) == (
+        "AboutYour version, and getting the latest one#2"
+    )
+    # A row that merely starts with "About" is not the About page.
+    assert _pick(["Chats", "About this agent"]) == "none"
+
+
 def test_non_invokable_control_types_and_disabled_controls_are_skipped():
     controls: list[ControlSpec] = [
         ("Check for updates", "Text"),
@@ -497,3 +519,70 @@ def test_unmetered_update_presses_only_the_prompt():
 
 def test_yes_is_never_pressed_without_the_prompt():
     assert _confirm(metered=False, names=["Yes", "No"]) == ""
+
+
+def _trigger(script_body: str) -> str:
+    """Invoke-UpdateTrigger over a stateful fake window; returns 'pressed|events'."""
+    script = (
+        "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes; "
+        f". '{HELPER}';\n{FAKE_UIA}\n"
+        "$events = New-Object System.Collections.ArrayList\n"
+        "function New-Window([string[]]$Names) {\n"
+        "    $i = 0\n"
+        "    $controls = @(foreach ($n in $Names) { $i++; New-FakeControl $i $n ([System.Windows.Automation.ControlType]::Button) $true })\n"
+        "    $root = [pscustomobject]@{ Controls = $controls }\n"
+        "    $root | Add-Member -MemberType ScriptMethod -Name FindAll -Value {\n"
+        "        param($scope, $condition)\n"
+        "        @($this.Controls | Where-Object { Test-FakeCondition $_ $condition })\n"
+        "    }\n"
+        "    $root\n"
+        "}\n"
+        f"{script_body}\n"
+        "$pressed = @(Invoke-UpdateTrigger -TimeoutSec 20 -PollSec 0 -GetWindow { Get-Window } "
+        "-Press { param($hit) [void]$events.Add(\"press:$($hit.Name)\"); Press-Control $hit.Name; $true } "
+        "-Navigate { param($nav) [void]$events.Add(\"nav:$($nav.Name)\"); Press-Control $nav.Name })\n"
+        "\"$($pressed -join ',')|$($events -join ',')\"\n"
+    )
+    return _run_ps(script).stdout.strip()
+
+
+def test_rail_row_that_opens_the_update_dialog_is_followed_by_the_dialogs_confirm():
+    # v1.0.0: the rail's "Restart to update" opens the dialog, which hides the rest of the app from
+    # UI Automation; its own "Restart to update" starts the update and leaves no update action.
+    body = (
+        "$state = [pscustomobject]@{ View = 'home' }\n"
+        "function Get-Window {\n"
+        "    switch ($state.View) {\n"
+        "        'home'    { New-Window @('Chats', 'Settings', 'About Your version, and getting the latest one') }\n"
+        "        'about'   { New-Window @('Chats', 'Restart to update', 'Settings', 'Advanced') }\n"
+        "        'dialog'  { New-Window @('Close', 'Restart to update', 'Maybe later') }\n"
+        "        'applying' { New-Window @('Close') }\n"
+        "    }\n"
+        "}\n"
+        "function Press-Control([string]$Name) {\n"
+        "    if ($Name -like 'About*') { $state.View = 'about' }\n"
+        "    elseif ($Name -eq 'Restart to update' -and $state.View -eq 'about') { $state.View = 'dialog' }\n"
+        "    elseif ($Name -eq 'Restart to update' -and $state.View -eq 'dialog') { $state.View = 'applying' }\n"
+        "}\n"
+    )
+    assert _trigger(body) == (
+        "Restart to update,Restart to update|"
+        "nav:About Your version, and getting the latest one,press:Restart to update,press:Restart to update"
+    )
+
+
+def test_a_direct_update_action_is_pressed_once_and_a_closed_window_ends_the_trigger():
+    body = (
+        "$state = [pscustomobject]@{ Gone = $false }\n"
+        "function Get-Window { if ($state.Gone) { $null } else { New-Window @('Settings', 'Update now') } }\n"
+        "function Press-Control([string]$Name) { if ($Name -eq 'Update now') { $state.Gone = $true } }\n"
+    )
+    assert _trigger(body) == "Update now|press:Update now"
+
+
+def test_an_update_action_that_never_goes_away_is_pressed_at_most_four_times():
+    body = (
+        "function Get-Window { New-Window @('Restart to update') }\n"
+        "function Press-Control([string]$Name) { }\n"
+    )
+    assert _trigger(body).split("|")[0] == ",".join(["Restart to update"] * 4)

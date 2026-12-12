@@ -1377,13 +1377,39 @@ function DirectSetupSections({
   const m = t.messaging
   const [showAdvanced, setShowAdvanced] = useState(false)
 
-  const requiredFields = platform.env_vars.filter(field => field.required)
-  const optionalFields = platform.env_vars.filter(field => !field.required && !fieldCopy(field, m).advanced)
-  const advancedFields = platform.env_vars.filter(field => !field.required && fieldCopy(field, m).advanced)
+  const effectiveValues = Object.fromEntries(
+    platform.env_vars.map(field => [field.key, edits[field.key] || field.value || field.default_value || ''])
+  )
+
+  const isVisible = (field: MessagingEnvVarInfo) => {
+    const condition = field.visible_when
+
+    return !condition || condition.values.includes(effectiveValues[condition.key] || '')
+  }
+
+  const choiceFields = platform.env_vars.filter(field => (field.options?.length ?? 0) > 0 && isVisible(field))
+  const requiredFields = platform.env_vars.filter(field => field.required && isVisible(field))
+  const optionalFields = platform.env_vars.filter(
+    field => !field.required && !field.options?.length && isVisible(field) && !fieldCopy(field, m).advanced
+  )
+  const advancedFields = platform.env_vars.filter(
+    field => !field.required && !field.options?.length && isVisible(field) && fieldCopy(field, m).advanced
+  )
   const hiddenCount = advancedFields.length
 
   return (
     <>
+      {choiceFields.map(field => (
+        <MessagingField
+          edits={edits}
+          field={field}
+          key={field.key}
+          onClear={onClear}
+          onEdit={onEdit}
+          saving={saving}
+        />
+      ))}
+
       {platform.id === 'telegram' && (
         <section>
           <SectionTitle>{m.telegramQr.quickSetup}</SectionTitle>

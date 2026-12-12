@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { ErrorBanner } from '@/components/ui/error-state'
 import { Input } from '@/components/ui/input'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import { Sheet, SheetCloseButton, SheetContent, SheetTitle } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
@@ -58,6 +59,15 @@ export function MessagingField({
   const m = t.messaging
   const copy = fieldCopy(field, m)
   const fieldId = `messaging-field-${field.key}`
+  const options = field.options || []
+  const selectedValue = edits[field.key] || field.value || field.default_value || options[0]?.value || ''
+  const choiceControl = options.length > 0 ? (
+    <SegmentedControl
+      onChange={value => onEdit(field.key, value)}
+      options={options.map(option => ({ id: option.value, label: option.label }))}
+      value={selectedValue}
+    />
+  ) : null
 
   const tools = (
     <>
@@ -98,7 +108,7 @@ export function MessagingField({
         </div>
         {copy.help ? <p className="msg-field-help">{copy.help}</p> : null}
         <div className="msg-field-control">
-          {field.is_list ? (
+          {choiceControl || (field.is_list ? (
             <AllowlistField
               field={field}
               fieldId={fieldId}
@@ -121,7 +131,7 @@ export function MessagingField({
               />
               {tools}
             </div>
-          )}
+          ))}
         </div>
       </div>
     )
@@ -130,7 +140,7 @@ export function MessagingField({
   return (
     <ListRow
       action={
-        field.is_list ? (
+        choiceControl || (field.is_list ? (
           <AllowlistField
             field={field}
             fieldId={fieldId}
@@ -151,7 +161,7 @@ export function MessagingField({
             />
             {tools}
           </div>
-        )
+        ))
       }
       description={copy.help}
       title={
@@ -484,13 +494,31 @@ function SheetSetupSections({
   const { t } = useI18n()
   const m = t.messaging
 
-  const requiredFields = platform.env_vars.filter(field => field.required)
-  const optionalFields = platform.env_vars.filter(field => !field.required && !fieldCopy(field, m).advanced)
-  const advancedFields = platform.env_vars.filter(field => !field.required && fieldCopy(field, m).advanced)
+  const effectiveValues = Object.fromEntries(
+    platform.env_vars.map(field => [field.key, edits[field.key] || field.value || field.default_value || ''])
+  )
+  const visibleFields = platform.env_vars.filter(field =>
+    !field.visible_when || field.visible_when.values.includes(effectiveValues[field.visible_when.key] || '')
+  )
+  const choiceFields = visibleFields.filter(field => (field.options?.length ?? 0) > 0)
+  const requiredFields = visibleFields.filter(field => field.required && !field.options?.length)
+  const optionalFields = visibleFields.filter(field => !field.required && !field.options?.length && !fieldCopy(field, m).advanced)
+  const advancedFields = visibleFields.filter(field => !field.required && !field.options?.length && fieldCopy(field, m).advanced)
   const hiddenCount = advancedFields.length
 
   return (
     <>
+      {choiceFields.map(field => (
+        <MessagingField
+          edits={edits}
+          field={field}
+          key={field.key}
+          onClear={onClear}
+          onEdit={onEdit}
+          saving={saving}
+          variant="sheet"
+        />
+      ))}
       {platform.id === 'telegram' ? (
         <section className="msg-sheet-section" data-sheet-section="quick-setup">
           <h3 className="msg-sheet-section-title msg-quick-setup-head">

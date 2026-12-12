@@ -698,6 +698,8 @@ class SubagentEventPayload(Payload):
     delegation_id: str | None = None
     depth: int | None = None
     model: str | None = None
+    route_label: str | None = None
+    delegate_profile: str | None = None
     tool_count: int | None = None
     toolsets: list[str] | None = None
     input_tokens: int | None = None

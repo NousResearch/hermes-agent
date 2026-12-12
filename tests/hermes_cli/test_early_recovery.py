@@ -118,6 +118,72 @@ def test_pm_commands_and_healthy_startup_do_not_repair(tmp_path, monkeypatch):
     assert marker.exists()
 
 
+def _store_python_shape(monkeypatch) -> None:
+    """This interpreter boots with nothing of its own — PM's store Python (the wall class)."""
+    import pm.environments
+
+    monkeypatch.setattr(pm.environments, "owns_no_dependencies", lambda _root: True)
+
+
+def test_never_installed_checkout_installs_instead_of_walling(tmp_path, monkeypatch, capsys):
+    """Nothing was ever committed and this interpreter owns no packages (t_6e458d8a).
+
+    The never-recorded shape was invisible here: no repair was ever attempted, and
+    activation exited every launch with 'no dependency environment is committed'.
+    The launch must attempt the install, visibly, and clear its marker on success.
+    """
+    from pm.environments import install_state_dir
+
+    root = _project(tmp_path)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    _store_python_shape(monkeypatch)
+    calls = []
+    monkeypatch.setattr(recovery, "repair_dependencies", calls.append)
+    assert er.recover_if_needed(root, argv=[]) is True
+    assert calls == [root]
+    assert not (install_state_dir(root) / ".repair-incomplete").exists()
+    err = capsys.readouterr().err
+    assert "installing the dependency environment" in err
+
+
+def test_never_installed_checkout_retries_visibly_then_parks_at_the_limit(tmp_path, monkeypatch, capsys):
+    """A never-built environment is fresh debt, not exhausted debt (t_6e458d8a suspect 2).
+
+    Each failed launch counts one attempt and says so; after the limit the launch
+    names the explicit remedy instead of dying silent forever.
+    """
+    import json
+
+    from pm.environments import install_state_dir
+
+    root = _project(tmp_path)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "0")
+    _store_python_shape(monkeypatch)
+
+    def fail(project):
+        raise RuntimeError("dependency build failed")
+
+    monkeypatch.setattr(recovery, "repair_dependencies", fail)
+    marker = install_state_dir(root) / ".repair-incomplete"
+    for expected in range(1, er._EARLY_CORE_INSTALL_MAX_ATTEMPTS + 1):
+        assert er.recover_if_needed(root, argv=[]) is False
+        assert json.loads(marker.read_text(encoding="utf-8"))["attempts"] == expected
+        assert "dependency repair failed" in capsys.readouterr().err
+    assert er.recover_if_needed(root, argv=[]) is False
+    assert "retry limit reached" in capsys.readouterr().err
+
+
+def test_never_installed_checkout_under_the_lazy_fence_still_walls(tmp_path, monkeypatch):
+    """The no-lazy-installs fence (tests' own harnesses) must not start minutes-long builds:
+    a fenced launch keeps today's wall-and-exit shape."""
+    root = _project(tmp_path)
+    monkeypatch.setenv("HERMES_DISABLE_LAZY_INSTALLS", "1")
+    _store_python_shape(monkeypatch)
+    monkeypatch.setattr(recovery, "repair_dependencies",
+                        lambda _root: pytest.fail("fenced launch must not install"))
+    assert er.recover_if_needed(root, argv=[]) is False
+
+
 
 def test_pid_liveness_recognizes_current_process():
     assert er._pid_is_running(os.getpid()) is True

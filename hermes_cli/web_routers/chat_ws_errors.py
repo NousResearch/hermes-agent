@@ -24,6 +24,16 @@ CHAT_TOO_MANY_TERMINALS = (
 CHAT_PROFILE_UNKNOWN = "{surface} could not start: {detail} Pick another profile from the switcher and reopen this tab."
 CHAT_START_FAILED = "{surface} could not start: {detail} Check the server log (`hermes dashboard` terminal) and click Start new session."
 
+# The remembered workspace (persisted by the picker, replayed on every "New chat")
+# is not a directory on this host. Unlike every other start failure this one is
+# recoverable without the user doing anything, so the copy says what is happening
+# rather than asking for a fix that has no button.
+CHAT_WORKSPACE_STALE = (
+    "{surface} could not start in {path}: that folder does not exist on the Hermes "
+    "server. A workspace picked earlier in this browser is still being replayed, so "
+    "it is being forgotten now."
+)
+
 
 def _node_missing(exc: BaseException) -> bool:
     text = str(exc)
@@ -46,3 +56,10 @@ def _sentence(text: str) -> str:
     if not text:
         return "the terminal process could not be launched."
     return text if text.endswith((".", "!", "?")) else f"{text}."
+
+
+def chat_workspace_failure_message(requested: str, *, surface: str = "Chat") -> str:
+    """One plain sentence naming the folder that no longer exists."""
+    shown = (requested or "").strip()
+    path = f"`{shown}`" if shown else "the selected folder"
+    return CHAT_WORKSPACE_STALE.format(surface=surface, path=path)

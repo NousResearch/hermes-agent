@@ -21,6 +21,7 @@ Contract (documented in apps/docs/content/en/developer-guide/model-provider-plug
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from dataclasses import fields, replace
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Optional, Tuple
@@ -70,6 +71,11 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
 
     pool = load_pool(provider)
     picked = choose_pool_key(pool, provider, mode=mode)
+    if picked is None and pool.entries():
+        if not revive_signed_back_in(pool, provider):
+            # A concurrent resolution may have revived a row while this one waited on its check: decide on the saved pool.
+            pool = load_pool(provider)
+        picked = choose_pool_key(pool, provider, mode=mode)
     if picked is not None or not refuse or not pool.entries():
         return picked
     cooldown = pool_cooldown_message(provider)
@@ -78,6 +84,60 @@ def external_process_login(provider: str, *, mode: Literal["select", "choose", "
     raise AuthError(f"Every login in this profile's '{provider}' credential pool is signed out or out of rotation. "
                     f"Sign one in again (see `hermes auth list {provider}`), then `hermes auth reset {provider}`.",
                     provider=provider, code="pool_signed_out", relogin_required=True)
+
+
+_RECHECK_INTERVAL_S = 300.0
+# Keyed (Hermes home, provider, row id): one gateway serves several profiles, and cloned profiles keep row ids.
+_LAST_RECHECK: dict[tuple[str, str, str], float] = {}
+_RECHECK_LOCKS: dict[tuple[str, str, str], threading.Lock] = {}
+_RECHECK_LOCKS_GUARD = threading.Lock()
+
+
+def _recheck_lock(key: tuple[str, str, str]) -> threading.Lock:
+    with _RECHECK_LOCKS_GUARD:
+        return _RECHECK_LOCKS.setdefault(key, threading.Lock())
+
+
+def revive_signed_back_in(pool: CredentialPool, provider: str) -> bool:
+    """Put back in rotation every signed-out (DEAD) row the provider says is signed in again; True when one rejoined.
+
+    A DEAD row of an ``external_process`` provider only names a login the agent CLI keeps (a config directory), so
+    the user can fix it outside Hermes (``claude auth login``). Without this, the row stayed out until a manual
+    ``hermes auth status``/``reset``, and a scheduled job failed "signed out" on a login that was already fixed.
+    Asks the profile's optional ``recheck_signed_out(entry)``; each row is asked at most once per
+    ``_RECHECK_INTERVAL_S`` per profile and process, since the check spawns the CLI. A raising hook means "still out".
+    The check of one row is single-flight: a concurrent caller waits for it instead of skipping it, and the row is
+    reset (persisted) before the lock is released, so that caller's reload of the pool sees the result.
+    """
+    from agent.credential_pool import STATUS_DEAD
+    from hermes_constants import hermes_home_key
+    from providers import get_provider_profile
+
+    profile = get_provider_profile(provider)
+    recheck = getattr(profile, "recheck_signed_out", None) if profile is not None else None
+    if not callable(recheck):
+        return False
+    revived = False
+    home = hermes_home_key()
+    for entry in pool.entries():
+        if entry.last_status != STATUS_DEAD:
+            continue
+        key = (home, provider, entry.id)
+        with _recheck_lock(key):
+            if time.monotonic() - _LAST_RECHECK.get(key, float("-inf")) < _RECHECK_INTERVAL_S:
+                continue
+            try:
+                signed_in = bool(recheck(entry))
+            except Exception as exc:  # a broken check must not turn "signed out" into a crash
+                logger.info("%s: re-check of signed-out login %s failed: %s", provider, entry.label, exc,
+                            exc_info=True)
+                signed_in = False
+            finally:
+                _LAST_RECHECK[key] = time.monotonic()
+            if signed_in and pool.reset_status(entry.id) is not None:
+                logger.warning("%s: login %r is signed in again; it is back in rotation", provider, entry.label)
+                revived = True
+    return revived
 
 
 def external_process_client_credentials(provider: str, main_runtime: Optional[Mapping[str, Any]] = None

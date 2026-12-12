@@ -53,8 +53,7 @@ SOURCE_CONFIG = "voice.grok_live.api_key"
 SOURCE_OAUTH = "SuperGrok sign-in"
 SOURCE_API_KEY = "xAI API key"
 ACCESS = live_auth.EngineAccess(engine="Grok Voice", account="SuperGrok / X Premium+", vendor="xAI",
-                                config_key="voice.grok_live.auth", sign_in="hermes auth add xai-oauth",
-                                key_env="XAI_API_KEY")
+                                config_key="voice.grok_live.auth", sign_in="hermes auth add xai-oauth")
 
 _RESULT_DELIVERY = (
     "The task's result is spoken to the user automatically, word for word, as soon as it arrives; do "
@@ -92,12 +91,12 @@ def _api_key(section: dict[str, Any]) -> Optional[LiveCredential]:
 
     inline = str(section.get("api_key") or "").strip()
     if inline:
-        return LiveCredential(inline, DEFAULT_XAI_API_BASE_URL, live_auth.KIND_API_KEY, SOURCE_CONFIG)
+        return LiveCredential(inline, DEFAULT_XAI_API_BASE_URL, live_auth.KIND_API_KEY, SOURCE_CONFIG, SOURCE_CONFIG)
     if not str(_resolve_explicit_xai_api_key() or "").strip():
         return None
     keyed = resolve_xai_http_credentials(prefer_api_key=True)  # the key, behind the pinned base URL
     return LiveCredential(str(keyed["api_key"]).strip(), str(keyed.get("base_url") or DEFAULT_XAI_API_BASE_URL),
-                          live_auth.KIND_API_KEY, SOURCE_API_KEY)
+                          live_auth.KIND_API_KEY, SOURCE_API_KEY, "XAI_API_KEY")
 
 
 def _credentials(section: dict[str, Any], *, read_only: bool = False

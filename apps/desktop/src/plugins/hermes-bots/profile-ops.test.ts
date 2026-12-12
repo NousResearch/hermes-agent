@@ -268,4 +268,32 @@ describe('roster avatar sync (#102978)', () => {
     // The raster is a notice-only copy of the live face, never parked on the roster.
     expect($botMeta.get()['local::secretary']?.image).toBeUndefined()
   })
+
+  it('replaces a cached avatar when the asset changed, once per session', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    const oldImage = 'data:image/png;base64,OLD'
+    const newImage = 'data:image/png;base64,NEW'
+    $botMeta.set({ 'local::writer': { image: oldImage } })
+    hostMock.request.mockResolvedValue({ data: newImage, found: true })
+
+    const row = {
+      connectionId: 'local',
+      has_avatar: true,
+      name: 'writer',
+      route: { connectionId: 'local', mode: 'local', profile: 'writer', targetProfile: 'writer' },
+      sourceScoped: true
+    } as RosterRow
+
+    pullServerAvatars([row])
+    await vi.waitFor(() => expect($botMeta.get()['local::writer']?.image).toBe(newImage))
+
+    // The answered tick is remembered: the next roster tick must not refetch.
+    const fetches = () => calls.filter(call => call.method === 'profiles.get_asset').length
+    const afterFirst = fetches()
+    await new Promise(resolve => setTimeout(resolve, 0))
+    pullServerAvatars([row])
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(fetches()).toBe(afterFirst)
+  })
 })

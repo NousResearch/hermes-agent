@@ -606,6 +606,12 @@ html[data-hermes-desktop-host='browser']:root[data-shell='portal'] [data-slot='g
   opacity: var(--nav-unread-opacity);
 }
 
+/* The Settings gear's update dot (HADESK-329) stays at every width: no count takes its place once the
+   rail expands, so fading it out there would hide the only signal on that row. */
+:root[data-shell='portal'] [data-slot='global-nav-settings'] .portal-nav-row-icon > [data-slot='rail-alert'] {
+  opacity: 1;
+}
+
 /* Right-edge resize & collapse handle (HADESK-265 §4, HADESK-422). */
 :root[data-shell='portal'] .portal-nav-resize-handle {
   position: absolute;

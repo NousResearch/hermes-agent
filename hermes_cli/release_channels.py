@@ -9,7 +9,6 @@ import json
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 MAX_SEQUENCE = 2**32 - 1
 MAX_METADATA = 4 * 1024 * 1024
@@ -253,9 +252,16 @@ class ChannelResolution:
 
 
 
-class _NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        raise ChannelError("Channel archive redirects are not permitted")
+def _no_redirect_opener():
+    """An opener that refuses redirects. ``urllib.request`` is imported here, not at module top:
+    every CLI start loads this module (via ``hermes_cli.update_cmd``), and only a read needs it."""
+    from urllib.request import HTTPRedirectHandler, build_opener
+
+    class _NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            raise ChannelError("Channel archive redirects are not permitted")
+
+    return build_opener(_NoRedirect()).open
 
 
 _RETRY_READS: ContextVar[bool] = ContextVar("release_channel_read_retries", default=False)
@@ -281,7 +287,7 @@ class ChannelReader:
     def __init__(self, base_url: str, repository: str | None = None, opener=None):
         self.base_url = public_base(base_url)
         self.repository = validate_repository(repository) if repository is not None else None
-        self.opener = opener or build_opener(_NoRedirect()).open
+        self.opener = opener or _no_redirect_opener()
 
     def read_bytes(self, key: str, sha256: str | None = None) -> bytes:
         url = self.base_url + "/" + artifact_key(key)
@@ -290,6 +296,8 @@ class ChannelReader:
 
         # Channel reads are idempotent and precede the PM download path, so an explicit update
         # uses the same bounded transient-failure policy instead of a second retry classifier.
+        from urllib.request import Request
+
         from pm.network import edge_block, retry_network
 
         def read() -> bytes:

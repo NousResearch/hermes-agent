@@ -99,7 +99,7 @@ class HostInstaller:
     def skill_meta(self, identifier: str) -> Optional[dict[str, Any]]:
         """The first hub source that knows the identifier; metadata only, no bundle download."""
         from hermes_cli.skills_hub import _sources
-        from tools.skills_hub import skills_hub_http_session
+        from tools.skills_hub_http import skills_hub_http_session
 
         with skills_hub_http_session():
             for source in _sources():

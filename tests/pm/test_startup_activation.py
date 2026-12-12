@@ -120,7 +120,7 @@ def test_startup_uses_one_verdict(checked_store, monkeypatch, capsys, caplog, su
                      "_try_termux_fast_tui_launch", "_try_termux_fast_cli_launch",
                      "_try_fast_serve_launch", "_try_fast_chat_launch"):
             monkeypatch.setattr(main, name, lambda: None)
-        monkeypatch.setattr(main, "_build_cli_parser", lambda: sys.exit(0))
+        monkeypatch.setattr(main, "_build_cli_parser", lambda _command: sys.exit(0))
         monkeypatch.setattr(sys, "argv", ["hermes", "serve"])
 
         def start():
@@ -160,7 +160,7 @@ def test_help_probes_skip_the_pm_verdict(monkeypatch, argv):
 
     _stub_fast_launchers(main, monkeypatch)
     monkeypatch.setattr(venv_sync, "check_runtime", lambda _root: pytest.fail("help paid the PM scan"))
-    monkeypatch.setattr(main, "_build_cli_parser", lambda: sys.exit(0))
+    monkeypatch.setattr(main, "_build_cli_parser", lambda _command: sys.exit(0))
     monkeypatch.setattr(sys, "argv", ["hermes", *argv])
     with pytest.raises(SystemExit):
         main.main()

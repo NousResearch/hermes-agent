@@ -17,13 +17,11 @@ from typing import Mapping
 from typing import Optional
 from typing import TYPE_CHECKING
 
+from hermes_cli.kanban_vocab import NOTIFY_DELIVERY_MODES
+
 if TYPE_CHECKING:
     from hermes_cli.kanban_db import Event
 
-
-# Notifier reaction to a terminal event: "notify" = passive adapter.send only
-# (default); "notify+wake" = send AND wake the destination agent; "wake" = wake only.
-_NOTIFY_DELIVERY_MODES = ("notify", "notify+wake", "wake")
 
 _SCALAR_TYPES = (str, int, float, bool)
 
@@ -91,7 +89,7 @@ def add_notify_sub(
     caught up (``last_event_id`` =
     ``MAX(task_events.id)``) so the notifier never replays history at boot.
     """
-    valid_mode = delivery_mode if delivery_mode in _NOTIFY_DELIVERY_MODES else None
+    valid_mode = delivery_mode if delivery_mode in NOTIFY_DELIVERY_MODES else None
     # api_server is stateless: the adapter has no send(), the wake self-post IS
     # the delivery. A plain 'notify' default would leave those subs with no
     # delivery mechanism at all. Explicit modes still win.

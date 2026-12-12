@@ -657,7 +657,7 @@ def _fast_settled_hit(root: Path, allowed_homes: list[Path], *, max_age: Optiona
     if live_sig is None or live_sig != rec["live_cache_sig"].get(str(_live_cache_path())) or rec["identity"] != _identity():
         return False
     expected = rec["defaults"]
-    return not expected or all(all(name in _recorded(home) for name in expected) for home in allowed_homes)
+    return not expected or all(set(expected) <= _recorded(home) for home in allowed_homes)
 
 
 def _note_home_settled(root: Path, entries: list, live_sig: Optional[str]) -> None:

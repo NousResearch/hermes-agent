@@ -1,14 +1,18 @@
 """Top-level argparse construction for the hermes CLI.
 
-Only the top-level parser and the ``chat`` subparser live here. Every other subparser (model,
-gateway, sessions, …) is built by ``hermes_cli/subcommands/<group>.py`` and wired in
-``main._build_cli_parser`` with its ``cmd_*`` handler injected.
+Only the top-level parser and the ``chat`` subparser live here, with the parse itself
+(:func:`parse_cli_args`, and :func:`parse_one_group` for a run that builds one group). Every
+other subparser (model, gateway, sessions, …) is built by ``hermes_cli/subcommands/<group>.py``
+and wired in ``main._CLI_GROUPS`` with its ``cmd_*`` handler injected.
 """
 
 import argparse
 import difflib
+import importlib
+import io
 import re
 import sys
+from contextlib import redirect_stderr, redirect_stdout
 from functools import lru_cache
 
 # `--profile` / `-p` is consumed by ``main._apply_profile_override`` before argparse runs
@@ -397,6 +401,114 @@ def build_top_level_parser():
     # every subcommand name; ``hermes --help`` still lists each command with its help row.
     subparsers = parser.add_subparsers(dest="command", help="Command to run", metavar="<command>")
     return parser, subparsers, _build_chat_parser(subparsers)
+
+
+def attach_from(module: str, builder: str, subparsers, **handlers):
+    """Run ``module.builder(subparsers, **handlers)``, importing *module* only when its group is built."""
+    return getattr(importlib.import_module(module), builder)(subparsers, **handlers)
+
+
+def lazy_handler(module: str, attr: str):
+    """``<module>.<attr>``, imported on its first call: ``hermes <cmd>`` runs one handler, and importing
+    every handler's module cost each start ~10 ms. Looked up per call, so patching
+    ``<module>.<attr>`` intercepts it."""
+
+    def call(*args, **kwargs):
+        return getattr(importlib.import_module(module), attr)(*args, **kwargs)
+
+    call.__name__ = call.__qualname__ = attr
+    return call
+
+
+def lone_group_command(argv: list[str], lone_commands: frozenset[str]) -> str | None:
+    """The command group a parse of *argv* needs alone, or ``None`` for the whole tree.
+
+    ``hermes <command> ...`` routes every token after *command* to its own subparser, so the
+    other groups' parsers (and the imports their builders pay) never take part. Anything else
+    (a leading flag, ``--help``, a plugin command, a prompt) builds the whole tree.
+    """
+    return argv[0] if argv and argv[0] in lone_commands else None
+
+
+def parse_one_group(parse):
+    """``parse()`` against a tree holding one group; ``None`` when it needs the whole tree.
+
+    Only a clean parse to a runnable command (or a ``--help``/``--version`` exit) stands, with
+    its output replayed. A failure, or a command with no handler (whose fallback prints the
+    top-level help), returns ``None`` so the caller parses again against the full tree and the
+    user sees exactly the full tree's diagnostics.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stdout(out), redirect_stderr(err):
+            args = parse()
+    except SystemExit as exc:
+        if exc.code not in (0, None):
+            return None
+        sys.stdout.write(out.getvalue())
+        sys.stderr.write(err.getvalue())
+        raise
+    if args.command is not None and not hasattr(args, "func"):
+        return None
+    sys.stdout.write(out.getvalue())
+    sys.stderr.write(err.getvalue())
+    return args
+
+
+def parse_chat_only(parse):
+    """``parse()`` against a tree holding only ``chat``; ``None`` unless it routes cleanly to chat.
+
+    For a run that names no other command and whose whole tree would register no plugin command,
+    the groups this tree lacks take no part: argparse checks a token against the commands only
+    where it routes one. Any exit (``--help`` lists every command, an error names them) returns
+    ``None`` so the caller parses again against the whole tree, and the user sees only that output.
+    """
+    out, err = io.StringIO(), io.StringIO()
+    try:
+        with redirect_stdout(out), redirect_stderr(err):
+            args = parse()
+    except SystemExit:
+        return None
+    if args.command not in (None, "chat"):
+        return None
+    sys.stdout.write(out.getvalue())
+    sys.stderr.write(err.getvalue())
+    return args
+
+
+def parse_cli_args(parser, subparsers, argv):
+    """Parse ``argv`` with the bpo-9338 subparser-routing workaround.
+
+    On Python <3.11 argparse fails to route subcommand tokens when the parent
+    has nargs='?' optionals (--continue): "unrecognized arguments: model". When
+    argv holds a known subcommand token, set subparsers.required=True to force
+    routing; if that fails (``hermes -c model`` — 'model' is the session name)
+    fall back to the default behaviour.
+    """
+    _known_cmds = (
+        set(subparsers.choices.keys()) if hasattr(subparsers, "choices") else set()
+    )
+    _has_cmd_token = any(
+        t in _known_cmds for t in argv if not t.startswith("-")
+    )
+    if not _has_cmd_token:
+        subparsers.required = False
+        return parser.parse_args(argv)
+
+    subparsers.required = True
+    speculative_stdout = io.StringIO()
+    try:
+        with redirect_stderr(io.StringIO()), redirect_stdout(speculative_stdout):
+            args = parser.parse_args(argv)
+    except SystemExit as exc:
+        if exc.code == 0:
+            print(speculative_stdout.getvalue(), end="")
+            raise
+        # Discard speculative diagnostics, including structured errors on stdout.
+        subparsers.required = False
+        return parser.parse_args(argv)
+    print(speculative_stdout.getvalue(), end="")
+    return args
 
 
 def _inside_mcp_add_args(argv: list, index: int) -> bool:

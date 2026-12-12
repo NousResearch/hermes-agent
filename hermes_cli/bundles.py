@@ -3,11 +3,8 @@
 from __future__ import annotations
 
 import sys
-from typing import NoReturn
+from typing import TYPE_CHECKING, NoReturn
 from typing import List
-
-from rich.console import Console
-from rich.table import Table
 
 from hermes_cli.cli_output import line_input
 
@@ -15,8 +12,13 @@ from agent.skill_bundles import (
     _bundles_dir, delete_bundle, get_bundle, list_bundles, reload_bundles, save_bundle, scan_bundles
 )
 
+if TYPE_CHECKING:
+    from rich.console import Console
+
 
 def _console() -> Console:
+    from rich.console import Console  # register_cli runs for every whole-tree parse; only handlers print
+
     return Console()
 
 
@@ -34,6 +36,8 @@ def _cmd_list(args) -> None:
             f"  hermes bundles create <name> --skill skill1 --skill skill2[/]\n"
             f"Bundles directory: [bold]{_bundles_dir()}[/]")
         return
+
+    from rich.table import Table
 
     table = Table(title=f"Skill Bundles ({len(bundles)})", show_lines=False)
     table.add_column("Command", style="bold cyan")

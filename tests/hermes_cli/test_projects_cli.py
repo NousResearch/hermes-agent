@@ -8,13 +8,14 @@ import pytest
 
 from hermes_cli import projects_cmd
 from hermes_cli import projects_db as pdb
+from hermes_cli.subcommands.project import build_project_parser
 
 
 def _run(argv):
     """Build the project subparser, parse argv, and dispatch. Returns rc."""
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command")
-    p = projects_cmd.build_parser(sub)
+    p = build_project_parser(sub)
     p.set_defaults(func=projects_cmd.projects_command)
     args = parser.parse_args(["project", *argv])
     return projects_cmd.projects_command(args)

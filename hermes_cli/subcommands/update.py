@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Callable
 
+from hermes_cli._parser import lazy_handler
+
 
 def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
     """Attach the ``update`` subcommand to ``subparsers``."""
-    from hermes_cli.release_channels import validate_name
+    validate_name = lazy_handler("hermes_cli.release_channels", "validate_name")  # an argparse ``type``
     update_parser = subparsers.add_parser(
         "update", help="Update Hermes Agent to the latest version",
         description="Pull the latest changes from git and reinstall dependencies")

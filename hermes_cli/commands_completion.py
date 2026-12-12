@@ -17,7 +17,7 @@ from typing import Any, Dict, Optional, Tuple
 from prompt_toolkit.auto_suggest import AutoSuggest, Suggestion
 from prompt_toolkit.completion import Completer, Completion
 
-from hermes_cli.commands import COMMANDS, SUBCOMMANDS
+from hermes_cli import commands as _commands
 
 # (config-file signature, personalities) memo for /personality completion.
 _personalities_memo: Optional[
@@ -306,7 +306,7 @@ class SlashCommandCompleter(Completer):
         return "/" + token.lstrip("/").replace("_", "-").lower()
 
     def _is_skill_command(self, token: str) -> bool:
-        from agent.skill_commands import resolve_slash_key
+        from agent.skill_utils import resolve_slash_key
         return resolve_slash_key(token.lstrip("/"), self._iter_skill_commands()) is not None
 
     def _stacked_skill_completions(self, text: str):
@@ -319,7 +319,7 @@ class SlashCommandCompleter(Completer):
             _cap = 5
         completed, current_word = _split_args(text)
         skill_cmds = self._iter_skill_commands()
-        from agent.skill_commands import resolve_slash_key
+        from agent.skill_utils import resolve_slash_key
         seen: set[str] = set()
         for token in completed:
             key = resolve_slash_key(token.lstrip("/"), skill_cmds)
@@ -439,16 +439,16 @@ class SlashCommandCompleter(Completer):
             handler, single_word = _DYNAMIC_COMPLETIONS.get(base_cmd, (None, False))
             if handler is not None and (not single_word or first_arg):
                 yield from handler(sub_text, sub_text.lower())
-            elif first_arg and base_cmd in SUBCOMMANDS and self._command_allowed(base_cmd):
+            elif first_arg and base_cmd in _commands.SUBCOMMANDS and self._command_allowed(base_cmd):
                 yield from _prefix_completions(
-                    ((s, None) for s in SUBCOMMANDS[base_cmd]), sub_text)
+                    ((s, None) for s in _commands.SUBCOMMANDS[base_cmd]), sub_text)
             return
         word = text[1:]
 
         def _cmd_completion(cmd_name: str, meta: str):
             return _completion(self._completion_text(cmd_name, word), word, f"/{cmd_name}", meta)
 
-        for cmd, desc in COMMANDS.items():
+        for cmd, desc in _commands.COMMANDS.items():
             if self._command_allowed(cmd) and cmd[1:].startswith(word):
                 yield _cmd_completion(cmd[1:], desc)
         for cmd, info in self._call_provider(self._skill_bundles_provider).items():
@@ -501,7 +501,7 @@ class SlashCommandAutoSuggest(AutoSuggest):
         if len(parts) == 1 and not text.endswith(" "):
             # Still typing the name: prefer the SHORTEST match so /he ghosts "lp", not "artbeat".
             word = text[1:].lower()
-            for cmd in sorted(COMMANDS.keys(), key=lambda c: len(c)):
+            for cmd in sorted(_commands.COMMANDS.keys(), key=lambda c: len(c)):
                 cmd_name = cmd[1:]
                 if self._allowed(cmd) and cmd_name.startswith(word) and cmd_name != word:
                     return Suggestion(cmd_name[len(word):])
@@ -519,7 +519,7 @@ class SlashCommandAutoSuggest(AutoSuggest):
         if not self._allowed(base_cmd):
             return None
         if " " not in sub_text:
-            for sub in SUBCOMMANDS.get(base_cmd, ()):
+            for sub in _commands.SUBCOMMANDS.get(base_cmd, ()):
                 if sub.startswith(sub_lower) and sub != sub_lower:
                     return Suggestion(sub[len(sub_text):])
         return self._history_suggestion(buffer, document)

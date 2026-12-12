@@ -22,11 +22,13 @@ agent/proxy_sources/iron_proxy.py     Core: binary lookup, GPG checks, CA gen, c
 
 hermes_cli/proxy_cli.py               Wizard + slash command handlers.
                                        `hermes egress {install,setup,start,stop,
-                                       status,disable,config}`.  Wires the
-                                       core module into argparse.
+                                       status,disable,config}`.
 
-hermes_cli/subcommands/egress.py:_dispatch_egress
-                                       Top-level subparser dispatcher.
+hermes_cli/subcommands/egress.py      The argparse tree, with each handler bound
+                                       by name and imported on first call, so
+                                       building the parser loads neither
+                                       proxy_cli nor rich.  _dispatch_egress is
+                                       the top-level subparser dispatcher.
                                        dest='egress_command' (intentionally
                                        disjoint from the inbound OAuth
                                        `hermes proxy` subparser, which uses

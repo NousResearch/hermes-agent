@@ -17,13 +17,15 @@ attributes, subscripts, imports or functions the snippet does not define. The to
 import ast
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 # helper -> position of its typed value when passed positionally
 _TYPING_CALLS = {"fill_input": 1, "type_text": 0}
-_TYPING_CALL_RE = re.compile(r"\b(?:fill_input|type_text)\s*\(|insertText")
+_TYPING_CALL_RE = lazy_compile(r"\b(?:fill_input|type_text)\s*\(|insertText")
 _MASK = "'***'"
 # el.value = "value" (JS), the generic way a snippet sets an input; never a == / === comparison
-_VALUE_ASSIGN = re.compile(r"\.value\s*=(?!=)\s*")
-_STR_PREFIX = re.compile(r"[fFrRbBuU]{1,2}(?=[\"'`\\])")
+_VALUE_ASSIGN = lazy_compile(r"\.value\s*=(?!=)\s*")
+_STR_PREFIX = lazy_compile(r"[fFrRbBuU]{1,2}(?=[\"'`\\])")
 _QUOTES = ("'''", '"""', "\\'", '\\"', "\\`", "'", '"', "`")
 
 
@@ -47,7 +49,7 @@ def _literal_end(code: str, start: int) -> tuple[str, str, int] | None:
     return prefix, "", i
 
 
-_COMMENT = re.compile(r"#[^\r\n]*")
+_COMMENT = lazy_compile(r"#[^\r\n]*")
 
 
 def _skip_comment(code: str, i: int) -> int:
@@ -83,7 +85,7 @@ def _call_end(code: str, i: int, pair: str = "()") -> int:
 
 
 # A source line with its terminator: Python's tokenizer ends a line at \r\n, \r or \n alone.
-_SOURCE_LINE = re.compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
+_SOURCE_LINE = lazy_compile(r"[^\r\n]*(?:\r\n|\r|\n)|[^\r\n]+")
 
 
 class _Spans:

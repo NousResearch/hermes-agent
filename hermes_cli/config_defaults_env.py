@@ -1,6 +1,7 @@
-"""Entry factories for ``config_defaults.OPTIONAL_ENV_VARS`` (pure-data leaf, stdlib only)."""
+"""Entry factories for ``config_defaults.OPTIONAL_ENV_VARS``, platform plugin manifests' included (pure-data leaf, stdlib only)."""
 
 import threading
+from typing import Any
 
 _FILL_LOCK = threading.Lock()  # held only to publish: the fill itself runs holding no lock
 _FILLING = threading.local()   # .active: this thread is running the fill (it reads the table)
@@ -9,8 +10,8 @@ _FILLING = threading.local()   # .active: this thread is running the fill (it re
 class OptionalEnvVars(dict):
     """``OPTIONAL_ENV_VARS``: a dict that runs one armed fill before it is first read.
 
-    Some entries (provider profiles') are only known after work that must not run at import
-    (``hermes_cli.config_provider_env``). ``fill()`` returns the entries to add and may read
+    Some entries (provider profiles', platform plugin manifests') are only known after work that
+    must not run at import, or that most processes never need (``hermes_cli.config_provider_env``). ``fill()`` returns the entries to add and may read
     config, so it runs holding no lock (concurrent first readers may each run it; the first to
     finish publishes, under a lock held only for that). Reads made by the fill itself see the
     table without them. A fill that raises publishes nothing and stays armed. Writes never fill."""
@@ -75,6 +76,38 @@ class OptionalEnvVars(dict):
     def copy(self) -> dict:
         self._ready()
         return dict(dict.items(self))
+
+
+# Env-name suffixes that make a platform variable a secret unless its declaration says otherwise.
+PLATFORM_SECRET_ENV_SUFFIXES = ("_TOKEN", "_SECRET", "_KEY", "_PASSWORD", "_JSON")
+
+
+def _platform_manifest_env_entries(manifest: dict, *, optional: bool = True):
+    """Yield ``(name, is_secret, meta)`` for a manifest's ``requires_env`` (and, unless
+    ``optional=False``, ``optional_env``) entries (a bare name or a dict with ``name`` plus optional
+    ``description``/``url``/``password``/``prompt``/``category``). A name ending in
+    PLATFORM_SECRET_ENV_SUFFIXES is a password field unless the entry says ``password: false``."""
+    for entry in [*(manifest.get("requires_env") or []), *((manifest.get("optional_env") or []) if optional else [])]:
+        meta = {"name": entry} if isinstance(entry, str) else entry if isinstance(entry, dict) else {}
+        name = meta.get("name")
+        if not name or not isinstance(name, str):
+            continue
+        is_secret = bool(meta.get("password") or meta.get("secret"))
+        if not is_secret and not meta.get("password") is False:
+            is_secret = name.upper().endswith(PLATFORM_SECRET_ENV_SUFFIXES)
+        yield name, is_secret, meta
+
+
+def _manifest_env_info(manifests) -> dict[str, dict[str, Any]]:
+    """``OPTIONAL_ENV_VARS``-shaped entries for the env vars *manifests* declare (first one wins)."""
+    info: dict[str, dict[str, Any]] = {}
+    for dir_name, manifest in manifests:
+        label = manifest.get("label") or manifest.get("name") or dir_name
+        for name, is_secret, meta in _platform_manifest_env_entries(manifest):
+            info.setdefault(name, {"description": meta.get("description") or f"{label} configuration",
+                                   "prompt": meta.get("prompt") or name, "url": meta.get("url") or None,
+                                   "password": is_secret, "category": meta.get("category") or "messaging"})
+    return info
 
 
 def _env(description, prompt, **keys):

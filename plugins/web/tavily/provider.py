@@ -9,9 +9,10 @@ keyless ring — keyless access is opt-in by selecting Tavily in ``hermes tools`
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from plugins.web._common import (
     SEARCH_LIMIT_CAP, BaseWebSearchProvider, document, extract_fail, http_status_detail, provider_env, run_extract,
@@ -19,6 +20,20 @@ from plugins.web._common import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~60ms) off plugin discovery
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _CLIENT_NAME = "hermes-agent"
 
@@ -44,7 +59,7 @@ def _tavily_request(endpoint: str, payload: dict[str, Any], *, api_key: Optional
     base_url = provider_env("TAVILY_BASE_URL") or "https://api.tavily.com"
     url = f"{base_url}/{endpoint.lstrip('/')}"
     logger.info("Tavily %s request to %s", endpoint, url)
-    response = httpx.post(url, json=payload, timeout=60, headers=_tavily_headers(api_key))
+    response = _httpx().post(url, json=payload, timeout=60, headers=_tavily_headers(api_key))
     if response.status_code >= 400:
         raise ValueError(http_status_detail(response))
     return response.json()

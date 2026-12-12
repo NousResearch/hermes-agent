@@ -9,7 +9,6 @@ own callbacks; (4) a self-rescheduling floor timer that keeps the selector timeo
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import faulthandler
 import itertools
@@ -21,7 +20,7 @@ import threading
 import time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterator, Optional
 
 # Top-level, not lazy: at fire time the host may be thrashing, and a first import reads disk.
 from gateway.lifecycle_ledger import sample_memory, sample_oom_kills, sample_pressure_stall
@@ -29,6 +28,9 @@ from gateway.memory_status import PRESSURE_CRITICAL, _mb, classify_pressure
 from gateway.restart import GATEWAY_SERVICE_RESTART_EXIT_CODE
 from hermes_constants import get_hermes_home, get_process_hermes_home
 from utils import atomic_json_write
+
+if TYPE_CHECKING:
+    import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -566,6 +568,8 @@ async def loop_heartbeat_forever(
     Off-loop, file freshness no longer proves loop schedulability, so this task also arms a
     loop-scheduling witness (``_tick_socket_handler``, flagged as ``loop_tick_socket``); probes must
     require the witness to agree before classifying WEDGED."""
+    import asyncio  # here, not at module top: gateway.config imports this module, and CLI boot reads config
+
     interval = _coerce_float(interval_s, DEFAULT_HEARTBEAT_INTERVAL_S, floor=1.0)
     # The witness exposes only a scheduling ping, not control/auth operations. Reuse its
     # loopback transport when AF_UNIX is unavailable or the encoded address will not fit;

@@ -11,6 +11,8 @@ drop_stale_root_modules()
 
 import copy
 import difflib
+import functools
+import io
 import json
 import logging
 import os
@@ -571,6 +573,7 @@ def ensure_hermes_home():
 
 from hermes_cli.config_defaults import DEFAULT_CONFIG, OPTIONAL_ENV_VARS
 from hermes_cli import config_provider_env as _config_provider_env
+from hermes_cli.config_defaults_env import _manifest_env_info, _platform_manifest_env_entries
 from hermes_cli.config_provider_env import core_declared_env_names
 from hermes_cli.config_model_section import _normalize_root_model_keys  # re-exported: frozen compat name
 from hermes_cli.config_providers import (
@@ -1689,7 +1692,7 @@ def read_raw_config() -> dict[str, Any]:
 
 
 def read_user_config_raw(config_path: Optional[Path] = None) -> dict[str, Any]:
-    """Read a user ``config.yaml`` EXACTLY as written (no defaults/overlay/expansion, no cache).
+    """Read a user ``config.yaml`` EXACTLY as written (no defaults/overlay/expansion), as a private copy.
     ONLY legal for write-back round-trips and raw-file diagnostics — behavioral reads must use
     load_config()/load_config_readonly()."""
     if config_path is None:
@@ -3444,7 +3447,7 @@ def config_command(args):
     sys.exit(1)
 
 
-# ---- OPTIONAL_ENV_VARS: platform plugin entries at import; provider entries on first read ----
+# ---- OPTIONAL_ENV_VARS: platform plugin manifests read at import; their entries and the providers' on first read ----
 
 PlatformManifestSource = Literal["all", "bundled", "user"]
 
@@ -3518,6 +3521,12 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
     parse declares nothing (its adapter cannot load either) and is skipped. Every skip is appended
     to ``skipped``, so a caller can tell a complete scan from a partial one. A safe worker reads
     no plugin manifest at all."""
+    return _parse_platform_manifests(_read_platform_manifests(home, source, strict=strict, skipped=skipped), skipped)
+
+
+def _read_platform_manifests(home: Optional[Path] = None, source: PlatformManifestSource = "all", *,
+                             strict: bool = False, skipped: list | None = None):
+    """:func:`_platform_plugin_manifests`' reads: ``(dir_name, path, require_kind, bytes)``."""
     from agent.safe_worker_policy import safe_worker_enabled
 
     if safe_worker_enabled():
@@ -3529,8 +3538,8 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
                 skipped.append(dir_name)
             continue
         try:
-            with open(manifest_path, "r", encoding="utf-8-sig") as f:
-                manifest = fast_safe_load(f) or {}
+            with open(manifest_path, "rb") as f:
+                data = f.read()
         except OSError as exc:
             if strict and not require_kind:
                 raise
@@ -3538,33 +3547,21 @@ def _platform_plugin_manifests(home: Optional[Path] = None, source: PlatformMani
             if skipped is not None:
                 skipped.append(str(manifest_path))
             continue
-        except Exception:
+        yield dir_name, manifest_path, require_kind, data
+
+
+def _parse_platform_manifests(reads, skipped: list | None = None):
+    """:func:`_platform_plugin_manifests`' parse, of bytes decoded as ``open(path, encoding="utf-8-sig")`` would."""
+    for dir_name, manifest_path, require_kind, data in reads:
+        try:
+            manifest = fast_safe_load(io.TextIOWrapper(io.BytesIO(data), encoding="utf-8-sig")) or {}
+        except Exception:  # health: allow BLE001 -- split from _platform_plugin_manifests: a manifest that does not parse declares nothing
             if skipped is not None:
                 skipped.append(str(manifest_path))
             continue
         if not isinstance(manifest, dict) or (require_kind and manifest.get("kind") != "platform"):
             continue
         yield dir_name, manifest
-
-
-# Env-name suffixes that make a platform variable a secret unless its declaration says otherwise.
-PLATFORM_SECRET_ENV_SUFFIXES = ("_TOKEN", "_SECRET", "_KEY", "_PASSWORD", "_JSON")
-
-
-def _platform_manifest_env_entries(manifest: dict, *, optional: bool = True):
-    """Yield ``(name, is_secret, meta)`` for a manifest's ``requires_env`` (and, unless
-    ``optional=False``, ``optional_env``) entries (a bare name or a dict with ``name`` plus optional
-    ``description``/``url``/``password``/``prompt``/``category``). A name ending in
-    PLATFORM_SECRET_ENV_SUFFIXES is a password field unless the entry says ``password: false``."""
-    for entry in [*(manifest.get("requires_env") or []), *((manifest.get("optional_env") or []) if optional else [])]:
-        meta = {"name": entry} if isinstance(entry, str) else entry if isinstance(entry, dict) else {}
-        name = meta.get("name")
-        if not name or not isinstance(name, str):
-            continue
-        is_secret = bool(meta.get("password") or meta.get("secret"))
-        if not is_secret and not meta.get("password") is False:
-            is_secret = name.upper().endswith(PLATFORM_SECRET_ENV_SUFFIXES)
-        yield name, is_secret, meta
 
 
 def _manifest_secret_envs(manifests, core: Optional[frozenset[str]] = None) -> frozenset[str]:
@@ -3581,8 +3578,9 @@ def platform_manifest_secret_envs(home: Optional[Path] = None, source: PlatformM
     """Secret env names declared by one source's platform plugin manifests: ``"user"`` reads only
     ``home``'s user-installed plugins, which belong to that profile alone; ``"bundled"`` returns
     the set read once at import (re-read strictly if that read hit an I/O error)."""
-    if source == "bundled" and BUNDLED_PLATFORM_SECRET_ENVS is not None:  # minus provider names, known only now
-        return frozenset(BUNDLED_PLATFORM_SECRET_ENVS - {n.upper() for n in core_declared_env_names()})
+    bundled = _IMPORT_MANIFESTS.bundled_secret_envs() if source == "bundled" else None
+    if bundled is not None:  # minus provider names, known only now
+        return frozenset(bundled - {n.upper() for n in core_declared_env_names()})
     return _manifest_secret_envs(_platform_plugin_manifests(home, source, strict=strict))
 
 
@@ -3595,35 +3593,37 @@ def platform_manifest_secret_scan(home: Optional[Path] = None) -> tuple[frozense
     return names, not skipped
 
 
+class _ManifestRead:
+    """Platform plugin manifests read now (the bundled ones None when one is unreadable: they are then read
+    again with the user's, skipping it), parsed once when first used: reading is cheap, parsing is not."""
+
+    def __init__(self) -> None:
+        self._bundled: list | None = None
+        with suppress(OSError):
+            self._bundled = list(_read_platform_manifests(source="bundled", strict=True))
+        self._others: list = []
+        for source in ("bundled", "user") if self._bundled is None else ("user",):
+            try:
+                self._others += list(_read_platform_manifests(source=source))
+            except Exception:  # health: allow BLE001 -- as before the split: a plugin tree never breaks import
+                logger.debug("Skipping the %s platform plugin manifests", source, exc_info=True)
+
+    @functools.cached_property
+    def bundled(self) -> list | None:
+        return None if self._bundled is None else list(_parse_platform_manifests(self._bundled))
+
+    def env_info(self) -> dict[str, dict[str, Any]]:
+        return _manifest_env_info([*(self.bundled or []), *_parse_platform_manifests(self._others)])
+
+    def bundled_secret_envs(self) -> frozenset[str] | None:
+        return None if self.bundled is None else _manifest_secret_envs(self.bundled, _STATIC_CORE_ENV_NAMES)
+
+
 def _inject_platform_plugin_env_vars() -> frozenset[str] | None:
-    """Populate OPTIONAL_ENV_VARS from platform plugin manifests (bundled AND user-installed at import)
-    so plugin platforms are configurable without the core knowing them; a malformed plugin.yaml never
-    breaks CLI import. Returns the bundled secret names, or None when a bundled manifest was unreadable."""
-    bundled: list | None = []
-    try:
-        bundled = list(_platform_plugin_manifests(source="bundled", strict=True))
-    except OSError:
-        bundled = None
-    manifests = list(bundled or [])
-    for source in ("bundled", "user") if bundled is None else ("user",):
-        try:
-            manifests += list(_platform_plugin_manifests(source=source))
-        except Exception:
-            pass
-    OPTIONAL_ENV_VARS.update({k: v for k, v in _manifest_env_info(manifests).items() if k not in OPTIONAL_ENV_VARS})
-    return _manifest_secret_envs(bundled, _STATIC_CORE_ENV_NAMES) if bundled is not None else None
-
-
-def _manifest_env_info(manifests) -> dict[str, dict[str, Any]]:
-    """``OPTIONAL_ENV_VARS``-shaped entries for the env vars *manifests* declare (first one wins)."""
-    info: dict[str, dict[str, Any]] = {}
-    for dir_name, manifest in manifests:
-        label = manifest.get("label") or manifest.get("name") or dir_name
-        for name, is_secret, meta in _platform_manifest_env_entries(manifest):
-            info.setdefault(name, {"description": meta.get("description") or f"{label} configuration",
-                                   "prompt": meta.get("prompt") or name, "url": meta.get("url") or None,
-                                   "password": is_secret, "category": meta.get("category") or "messaging"})
-    return info
+    """Add every platform plugin manifest's env vars to OPTIONAL_ENV_VARS; return the bundled secret names."""
+    read = _ManifestRead()
+    OPTIONAL_ENV_VARS.update({k: v for k, v in read.env_info().items() if k not in OPTIONAL_ENV_VARS})
+    return read.bundled_secret_envs()
 
 
 # Names declared in core, before any platform manifest is read. A manifest never reclassifies
@@ -3631,8 +3631,8 @@ def _manifest_env_info(manifests) -> dict[str, dict[str, Any]]:
 # OPENAI_API_KEY from turning a provider key into an adapter secret. CORE_DECLARED_ENV_NAMES adds
 # the provider profiles' names on first use (module __getattr__): listing them reads config.
 _STATIC_CORE_ENV_NAMES: frozenset[str] = frozenset(dict.keys(OPTIONAL_ENV_VARS))
-BUNDLED_PLATFORM_SECRET_ENVS: frozenset[str] | None = _inject_platform_plugin_env_vars()
-_config_provider_env.arm(OPTIONAL_ENV_VARS, _STATIC_CORE_ENV_NAMES)
+_IMPORT_MANIFESTS = _ManifestRead()  # parsed by the table's fill: most commands never read the table
+_config_provider_env.arm(OPTIONAL_ENV_VARS, _STATIC_CORE_ENV_NAMES, _IMPORT_MANIFESTS.env_info)
 
 
 def __getattr__(name: str) -> Any:

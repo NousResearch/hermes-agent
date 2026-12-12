@@ -14,6 +14,7 @@ from unittest import mock
 import pytest
 
 from hermes_cli import secrets_cli as bw_cli
+from hermes_cli.subcommands.secrets import build_secrets_parser
 
 
 def _cfg(override_existing=...):
@@ -58,8 +59,8 @@ def test_apply_e2e_through_cli_parser(sync_env, monkeypatch):
     monkeypatch.setenv("EXISTING_VAR", "mine")
     monkeypatch.delenv("NEW_VAR", raising=False)
     parser = argparse.ArgumentParser()
-    bw_cli.register_cli(parser)
-    args = parser.parse_args(["sync", "--apply"])
+    build_secrets_parser(parser.add_subparsers())
+    args = parser.parse_args(["secrets", "bitwarden", "sync", "--apply"])
     assert args.func(args) == 0
     assert os.environ["EXISTING_VAR"] == "mine"  # what the dry-run promised
     assert _action(sync_env, "EXISTING_VAR") == "[dim]skip (already set)[/dim]"

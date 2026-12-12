@@ -9,7 +9,7 @@ import os
 import re
 import sys
 from pathlib import Path, PurePath
-from typing import Any, Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Mapping, Optional, Set, Tuple
 
 from hermes_constants import (
     get_config_path,
@@ -916,3 +916,62 @@ def parse_qualified_name(name: str) -> tuple[Optional[str], str]:
 def is_valid_namespace(candidate: Optional[str]) -> bool:
     """Check whether *candidate* is a valid namespace (``[a-zA-Z0-9_-]+``)."""
     return bool(candidate) and bool(_NAMESPACE_RE.match(candidate))
+
+
+# ── Slash-command tables (skills and bundles share them) ──
+
+# ``\w`` keeps Unicode letters (CJK, Cyrillic) so a ``name: 小说拆条`` skill registers ``/小说拆条``
+# instead of slugging to "" and being dropped (#12351); Telegram's ``[a-z0-9_]`` menu limit is
+# applied by hermes_cli/commands_platforms.py, not here.
+_SKILL_INVALID_CHARS = re.compile(r"[^\w-]")
+_SKILL_MULTI_HYPHEN = re.compile(r"-{2,}")
+
+
+def slugify_skill_name(name: str) -> str:
+    """Normalize a skill/bundle name to a ``/command`` slug (``Foo Bar`` -> ``foo-bar``);
+    strips chars (``+``, ``/``) that would make invalid Telegram command names."""
+    cmd = _SKILL_INVALID_CHARS.sub("", name.lower().replace(" ", "-").replace("_", "-"))
+    return _SKILL_MULTI_HYPHEN.sub("-", cmd).strip("-")
+
+
+def skill_command_collision_note(name: str) -> Optional[str]:
+    """User-facing note when *name*'s slash slug is a core command (name or alias), else None.
+
+    The single source of the collision predicate: ``scan_skill_commands`` uses it to skip
+    auto-registration (the shadowing guard from 370ebf2d3 — the skill map is consulted before
+    built-in handlers), and the ``/skills`` listing plus the command palette render the note so
+    the skipped skill is explained where the user looks, not only in the log.
+    """
+    from hermes_cli.commands import resolve_command, retired_command
+    cmd_name = slugify_skill_name(name)
+    # A retired name stays reserved: it answers its rename notice on every surface.
+    if not cmd_name or (resolve_command(cmd_name) is None and retired_command(cmd_name) is None):
+        return None
+    return f"slash command /{cmd_name} unavailable — name taken by built-in; use /skill {name}"
+
+
+def resolve_slash_key(command: str, table: Mapping[str, Any]) -> Optional[str]:
+    """``command`` -> ``"/slug"`` when present in *table* (``_`` normalized to ``-``), else None."""
+    if not command:
+        return None
+    exact_key = f"/{command.lower()}"
+    if exact_key in table:
+        return exact_key
+    cmd_key = f"/{command.replace('_', '-').lower()}"
+    return cmd_key if cmd_key in table else None
+
+
+def diff_command_snapshots(before: dict[str, str], after: dict[str, str]) -> dict[str, Any]:
+    """Diff two {name: description} snapshots into added/removed/unchanged/total.
+    Removed entries carry the pre-rescan description (the file may be gone)."""
+    return {
+        "added": [{"name": n, "description": after[n]} for n in sorted(set(after) - set(before))],
+        "removed": [{"name": n, "description": before[n]} for n in sorted(set(before) - set(after))],
+        "unchanged": sorted(set(after) & set(before)),
+        "total": len(after),
+    }
+
+
+def command_snapshot(cmds: dict[str, dict[str, Any]]) -> dict[str, str]:
+    """``{"/slug": info}`` -> ``{"slug": description}`` for diff_command_snapshots."""
+    return {key.lstrip("/"): (info or {}).get("description") or "" for key, info in cmds.items()}

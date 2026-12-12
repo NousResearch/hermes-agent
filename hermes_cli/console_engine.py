@@ -309,11 +309,11 @@ _CLI_FAMILIES: dict[str, tuple[_CliSurface, str]] = {
     "cron": (_sub("cron", "build_cron_parser", "cmd_cron"), "*create, *edit, *remove, *tick"),
     "portal": (_CliSurface("adder", "hermes_cli.portal_cli", "add_parser"), "info, tools"),
     "project": (
-        _CliSurface("builder", "hermes_cli.projects_cmd", "build_parser", "cmd_project"),
+        _CliSurface("builder", "hermes_cli.subcommands.project", "build_project_parser", "cmd_project"),
         "list, show, *create, *add-folder, *remove-folder, *rename, *set-primary, *use, "
         "*archive, *restore, *bind-board"),
     "kanban": (
-        _CliSurface("builder", "hermes_cli.kanban", "build_parser", "cmd_kanban"),
+        _CliSurface("builder", "hermes_cli.kanban_parser", "build_parser", "cmd_kanban"),
         "*init, boards list, *boards create, *boards rm, *boards switch, boards current, "
         "*boards rename, *boards set-workdir, *create, list, show, *assign, *reclaim, *reassign, "
         "diagnose, *link, *unlink, *claim, *comment, *complete, *edit, *block, *schedule, "

@@ -10,16 +10,16 @@ import httpx
 import pytest
 
 import tools.skills_hub as hub
+import tools.skills_hub_http as hub_http
 from tools.skills_guard import TRUSTED_REPOS, ScanResult, content_hash
 from tools.skills_hub import HubLockFile, TapsManager, append_audit_log
 from tools.skills_hub_github import GitHubAuth, GitHubSource
 from tools.skills_hub_install import (
     bundle_content_hash, check_for_skill_updates, install_from_quarantine, quarantine_bundle, uninstall_skill,
 )
-from tools.skills_hub_models import (
-    SkillBundle, SkillMeta, SkillSource, _normalize_bundle_path, _parse_frontmatter, _referenced_support_paths,
-)
+from tools.skills_hub_models import SkillBundle, SkillMeta, SkillSource, _parse_frontmatter, _referenced_support_paths
 from tools.skills_hub_official import OptionalSkillSource
+from tools.skills_hub_paths import _normalize_bundle_path
 from tools.skills_hub_search import (
     HERMES_INDEX_TTL, _load_hermes_index, create_source_router, parallel_search_sources, unified_search,
 )
@@ -171,7 +171,7 @@ class TestGitHubSourceFileFetch:
             dead = headers.get("Authorization", "").endswith("-dead")
             return httpx.Response(401 if dead else 200, content=b"body")
 
-        monkeypatch.setattr(hub, "_skills_hub_http_get", fake_get)
+        monkeypatch.setattr(hub_http, "_skills_hub_http_get", fake_get)
         assert GitHubSource(auth)._fetch_file_bytes("o/r", "s/SKILL.md") == b"body"
         expected = ["token pat-dead", "token gh-live"] if gh_token == "gh-live" else [
             "token pat-dead", "token gh-dead", None]
@@ -181,8 +181,8 @@ class TestGitHubSourceFileFetch:
 
 @pytest.fixture
 def allow_public_skill_fetches(monkeypatch):
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
 
 
 # ---------------------------------------------------------------------------
@@ -211,7 +211,7 @@ class TestSkillsShSource:
                     "<urlset><url><loc>https://skills.sh/acme/repo/my-skill</loc></url></urlset>")
             return MagicMock(status_code=200, headers={}, text=body)
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         results = self._source()._sitemap_catalog(limit=5)
 
@@ -221,7 +221,7 @@ class TestSkillsShSource:
 
     @patch("tools.skills_hub._write_index_cache")
     @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_search_maps_skills_sh_results_to_prefixed_identifiers(self, mock_get, _mock_read_cache, _mock_write_cache):
         mock_get.return_value = MagicMock(
             status_code=200,
@@ -270,7 +270,7 @@ class TestSkillsShSource:
                 return MagicMock(status_code=200, headers={}, text=shard0)
             return MagicMock(status_code=503, headers={}, text="")
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
         results = self._source()._sitemap_catalog(0)
 
         assert [m.identifier for m in results] == ["skills-sh/o/r/skill-a"]
@@ -279,7 +279,7 @@ class TestSkillsShSource:
 
     @patch("tools.skills_hub._write_index_cache")
     @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     @patch.object(GitHubSource, "fetch")
     def test_fetch_falls_back_to_tree_search_for_deeply_nested_skills(
         self, mock_fetch, mock_get, _mock_read_cache, _mock_write_cache,
@@ -348,7 +348,7 @@ class TestFindSkillInRepoTree:
         auth.get_headers.return_value = {"Accept": "application/vnd.github.v3+json"}
         return GitHubSource(auth=auth)
 
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_finds_deeply_nested_skill(self, mock_get):
         tree_entries = [
             {"path": "README.md", "type": "blob"},
@@ -373,7 +373,7 @@ class TestFindSkillInRepoTree:
         result = self._source()._find_skill_in_repo_tree("davila7/claude-code-templates", "senior-backend")
         assert result == "davila7/claude-code-templates/cli-tool/components/skills/development/senior-backend"
 
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_returns_none_when_repo_api_fails(self, mock_get):
         mock_get.return_value = MagicMock(status_code=404)
         result = self._source()._find_skill_in_repo_tree("owner/repo", "my-skill")
@@ -428,7 +428,7 @@ class TestRepoRootSkillLayout:
 
     @patch("tools.skills_hub._write_index_cache")
     @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_inspect_resolves_skill_md_at_repo_root(self, mock_get, _mock_read_cache, _mock_write_cache):
         mock_get.side_effect = self._github_stub(self.ROOT_TREE)
 
@@ -441,7 +441,7 @@ class TestRepoRootSkillLayout:
 
     @patch("tools.skills_hub._write_index_cache")
     @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_fetch_resolves_and_names_bundle_for_repo_root_skill(self, mock_get, _mock_read_cache, _mock_write_cache):
         mock_get.side_effect = self._github_stub(self.ROOT_TREE)
 
@@ -458,7 +458,7 @@ class TestRepoRootSkillLayout:
 
     @patch("tools.skills_hub._write_index_cache")
     @patch("tools.skills_hub._read_index_cache", return_value=None)
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_root_layout_does_not_resolve_as_a_multi_skill_repo(self, mock_get, _mock_read_cache, _mock_write_cache):
         """A repo with a root SKILL.md AND another skill dir is not a root-layout single skill."""
         mock_get.side_effect = self._github_stub(self.ROOT_TREE + [{"path": "skills/other/SKILL.md", "type": "blob"}])
@@ -531,16 +531,16 @@ Complex cases are documented under `{glob_reference}`.
 
     # ── inspect ─────────────────────────────────────────────────────────
 
-    @patch("tools.skills_hub._ssrf_safe_http_get")
-    @patch("tools.skills_hub.check_website_access", return_value=None)
-    @patch("tools.skills_hub.is_safe_url", return_value=False)
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http.check_website_access", return_value=None)
+    @patch("tools.skills_hub_http.is_safe_url", return_value=False)
     def test_inspect_blocks_private_url(self, _mock_safe, _mock_policy, mock_get):
         assert self._source().inspect("http://127.0.0.1/SKILL.md") is None
         mock_get.assert_not_called()
 
     # ── fetch ───────────────────────────────────────────────────────────
 
-    @patch("tools.skills_hub._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
     def test_fetch_skips_missing_support_file_instead_of_aborting(self, mock_get):
         # One referenced support file 404s; the other is reachable. The
         # install should still succeed with the file that could be fetched,
@@ -572,9 +572,9 @@ Complex cases are documented under `{glob_reference}`.
         assert bundle.files["references/good.md"] == b"good content"
         assert "references/missing.md" not in bundle.files
 
-    @patch("tools.skills_hub._ssrf_safe_http_get")
-    @patch("tools.skills_hub.check_website_access", return_value=None)
-    @patch("tools.skills_hub.is_safe_url", side_effect=[True, False])
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http.check_website_access", return_value=None)
+    @patch("tools.skills_hub_http.is_safe_url", side_effect=[True, False])
     def test_fetch_blocks_redirect_to_private_url(self, _mock_safe, _mock_policy, mock_get):
         redirect = MagicMock(status_code=302)
         redirect.headers = {"location": "http://127.0.0.1/private/SKILL.md"}
@@ -583,9 +583,9 @@ Complex cases are documented under `{glob_reference}`.
         assert self._source().fetch("https://example.com/SKILL.md") is None
         assert mock_get.call_count == 1
 
-    @patch("tools.skills_hub._ssrf_safe_http_get")
-    @patch("tools.skills_hub.check_website_access", return_value=None)
-    @patch("tools.skills_hub.is_safe_url", return_value=False)
+    @patch("tools.skills_hub_http._ssrf_safe_http_get")
+    @patch("tools.skills_hub_http.check_website_access", return_value=None)
+    @patch("tools.skills_hub_http.is_safe_url", return_value=False)
     def test_fetch_blocks_private_url(self, _mock_safe, _mock_policy, mock_get):
         assert self._source().fetch("http://127.0.0.1/SKILL.md") is None
         mock_get.assert_not_called()
@@ -2027,7 +2027,7 @@ class TestLoadHermesIndex:
             resp.json.return_value = {"skills": [{"name": "x"}]}
             return resp
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         data = _load_hermes_index()
         assert data == {"skills": [{"name": "x"}]}
@@ -2051,7 +2051,7 @@ class TestLoadHermesIndex:
         def fake_get(url, *args, **kwargs):
             raise httpx.DecodingError("brotli boom")
 
-        monkeypatch.setattr("tools.skills_hub._ssrf_safe_http_get", fake_get)
+        monkeypatch.setattr("tools.skills_hub_http._ssrf_safe_http_get", fake_get)
 
         data = _load_hermes_index()
         assert data == {"skills": [{"name": "stale"}]}

@@ -17,8 +17,21 @@ import uuid
 from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
 from urllib.parse import urlparse
-import httpx
 from hermes_dir_acl import make_user_dir
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~45ms) off tool registration
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # ``agent.auxiliary_client`` costs ~50 ms cold; only the handlers need it. Both names stay
 # module attributes so tests can patch ``tools.vision_tools.async_call_llm`` (truthy-skip: mocks win).
@@ -139,6 +152,7 @@ def _is_retryable_download_error(error: Exception) -> bool:
     other 4xx, PermissionError (policy/SSRF block) and ValueError (too large / blocked redirect)."""
     if isinstance(error, (PermissionError, ValueError)):
         return False
+    httpx = _httpx()
     if isinstance(error, httpx.HTTPStatusError):
         status = error.response.status_code
         return status == 429 or not 400 <= status < 500

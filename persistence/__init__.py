@@ -9,11 +9,12 @@ There is no public unit-of-work at this boundary: atomic transitions are domain 
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from .core.artifacts import SessionArtifacts
 from .core.capabilities import PersistenceCapabilities
 from .core.context import ProfileScope
 from .core.conventions import RowVisibility, ensure_utc
-from .core.aio import AwaitableRepository, AwaitableStore
 from .core.errors import (
     AuthorityRefusal,
     CapabilityUnsupported,
@@ -71,6 +72,9 @@ from .core.identity import (
 )
 from .gateway.routing import TopicAlreadyLinked
 from .housekeeping.profile_identity import ProfileIdentityCollision
+
+if TYPE_CHECKING:
+    from .core.aio import AwaitableRepository, AwaitableStore
 
 __all__ = [
     "MUTATION_GUARD_REFUSALS",
@@ -138,3 +142,15 @@ __all__ = [
     "busy_refusal",
     "ensure_utc",
 ]
+
+_LAZY_AIO_EXPORTS = frozenset({"AwaitableRepository", "AwaitableStore"})
+
+
+def __getattr__(name: str):
+    """Load async persistence wrappers on demand so sync callers do not import asyncio (~20 ms)."""
+    if name in _LAZY_AIO_EXPORTS:
+        from .core import aio  # health: allow PLC0415 -- keep asyncio off sync persistence callers
+        value = getattr(aio, name)
+        globals()[name] = value
+        return value
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

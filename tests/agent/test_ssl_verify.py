@@ -986,3 +986,31 @@ def test_build_client_ssl_context_preserves_stdlib_context_after_truststore(tmp_
     assert ssl_verify.build_client_ssl_context(ssl_verify=explicit_ctx) is explicit_ctx
     with pytest.raises(FileNotFoundError):
         ssl_verify.build_client_ssl_context(ssl_verify=str(tmp_path / "missing-ca.pem"))
+
+
+def test_clients_imported_after_startup_get_platform_trust_without_startup_importing_them():
+    """``install_truststore`` runs on every CLI start; most commands never load requests/urllib3, so it
+    must not import them, yet once one is imported it must hold truststore's class exactly as an eager
+    ``truststore.inject_into_ssl()`` would leave it, with the module keeping its real loader."""
+    import subprocess
+    import sys
+
+    pytest.importorskip("truststore")
+    child = subprocess.run([sys.executable, "-c", """
+import ssl, sys
+import truststore
+from agent import ssl_verify
+assert ssl_verify.install_truststore() is True
+assert ssl.SSLContext is truststore.SSLContext
+assert not {'requests', 'urllib3'} & set(sys.modules), sorted({'requests', 'urllib3'} & set(sys.modules))
+import requests
+import urllib3.util.ssl_ as urllib3_ssl
+assert urllib3_ssl.SSLContext is truststore.SSLContext
+assert type(urllib3_ssl.create_urllib3_context()) is truststore.SSLContext
+for name in ('requests', 'urllib3'):
+    module = sys.modules[name]
+    assert module.__loader__ is module.__spec__.loader and hasattr(module.__loader__, 'get_code'), module.__loader__
+import importlib.util
+assert importlib.util.find_spec('urllib3.util.ssl_') is not None
+"""], capture_output=True, text=True, timeout=60, check=False)
+    assert child.returncode == 0, child.stderr

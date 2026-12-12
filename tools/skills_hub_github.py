@@ -10,11 +10,12 @@ from urllib.parse import quote
 import httpx
 
 from agent.retry_utils import parse_retry_after_seconds
+from tools import skills_hub_http
 from tools.skills_guard import TRUSTED_REPOS
+from tools.skills_hub_paths import _validate_bundle_rel_path
 from tools.skills_hub_models import (
     SkillBundle, SkillMeta, SkillSource, _cache_metas, _cached_metas, _dedupe_by_trust,
     _hermes_tags, _matches_query, _parse_frontmatter, _referenced_support_paths, hub,
-    _validate_bundle_rel_path,
 )
 
 logger = logging.getLogger("tools.skills_hub")
@@ -485,10 +486,10 @@ class GitHubSource(SkillSource):
             last_attempt = attempt >= max_retries - 1
             wait = backoff
             try:
-                resp = hub()._skills_hub_http_get(
+                resp = skills_hub_http._skills_hub_http_get(
                     url, params=params, headers=hdrs, timeout=timeout
                 )
-            except hub().SkillsHubFetchBlocked:
+            except skills_hub_http.SkillsHubFetchBlocked:
                 return None
             except httpx.HTTPError as e:
                 logger.debug("GitHub GET %s failed (attempt %d/%d): %s", url, attempt + 1, max_retries, e)
@@ -581,7 +582,7 @@ class GitHubSource(SkillSource):
         falls back, and marks raw unusable for the rest of this source's flow."""
         if ref and not self._raw_unusable:
             try:
-                raw = hub()._skills_hub_http_get(
+                raw = skills_hub_http._skills_hub_http_get(
                     f"https://raw.githubusercontent.com/{repo}/{ref}/{quote(path, safe='/')}",
                     timeout=15.0)
             except (httpx.HTTPError, OSError):

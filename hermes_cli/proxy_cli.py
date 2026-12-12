@@ -19,58 +19,6 @@ from hermes_cli._secrets_common import console_safe
 from hermes_cli.config import load_config, load_env, save_config
 
 
-def register_cli(parent_parser: argparse.ArgumentParser) -> None:
-    """Attach the egress subcommand tree to a parent parser."""
-    # dest='egress_command' keeps this tree disjoint from the inbound OAuth ``hermes proxy``
-    # subparser (dest='proxy_command') so a grep-and-refactor on one never hits the other.
-    sub = parent_parser.add_subparsers(dest="egress_command")
-    # (name, help, handler, [(flag, add_argument kwargs), ...]) — declaration order is the
-    # ``--help`` order, so keep it stable.
-    commands = [
-        ("install", "Install the PM-pinned iron-proxy binary", cmd_install, [
-            ("--force", dict(action="store_true", help="Verify and repair the managed copy")),
-        ]),
-        ("setup", "Interactive wizard: install + CA + mint tokens + write config", cmd_setup, [
-            ("--tunnel-port", dict(type=int, default=None,
-                                   help=f"Override the tunnel port (default {ip._DEFAULT_TUNNEL_PORT})")),
-            ("--from-bitwarden", dict(action="store_true", help=(
-                "Treat secrets as managed by Bitwarden — discover provider keys "
-                "from secrets.bitwarden config instead of the current env.  Fails "
-                "loudly if BW is unreachable rather than silently falling back."))),
-            ("--no-bitwarden", dict(action="store_true", help=(
-                "Explicitly switch credential_source back to env on re-setup "
-                "(only meaningful when the previous setup used --from-bitwarden)."))),
-            ("--rotate-tokens", dict(action="store_true", help=(
-                "Mint fresh proxy tokens for every provider (default is to "
-                "preserve tokens for providers that already had one — avoids "
-                "401-ing already-running sandboxes on re-setup)."))),
-            ("--restart", dict(dest="restart", action="store_true", default=None, help=(
-                "If a daemon is already running, restart it automatically after "
-                "writing the new config/tokens (non-interactive default on a tty is to ask)."))),
-            ("--no-restart", dict(dest="restart", action="store_false", help=(
-                "Do not restart a running daemon after setup; you'll need to run "
-                "`hermes egress restart` yourself for changes to take effect."))),
-        ]),
-        ("start", "Start the managed iron-proxy", cmd_start, []),
-        ("stop", "Stop the managed iron-proxy", cmd_stop, []),
-        ("restart", "Restart the managed iron-proxy (stop if running, then start)", cmd_restart, []),
-        ("reload", "Hot-reload the running daemon's ruleset from proxy.yaml "
-                   "(management API — no restart, no dropped connections)", cmd_reload, []),
-        ("status", "Show proxy state and mappings", cmd_status, [
-            ("--show-tokens", dict(action="store_true", help=(
-                "Print the proxy tokens (default: redacted prefix only). "
-                "Beware: tokens may persist in your shell history."))),
-        ]),
-        ("disable", "Turn off the proxy integration", cmd_disable, []),
-        ("config", "Print the generated proxy.yaml path", cmd_config, []),
-    ]
-    for name, help_text, func, arguments in commands:
-        parser = sub.add_parser(name, help=help_text)
-        for flag, kwargs in arguments:
-            parser.add_argument(flag, **kwargs)
-        parser.set_defaults(func=func)
-
-
 def cmd_install(args: argparse.Namespace) -> int:
     console = Console()
     try:

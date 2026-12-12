@@ -198,7 +198,7 @@ def _approx_tokens(text: str) -> int:
 def _head_within_budget(text: str, budget: int) -> str:
     """Longest prefix of ``text`` whose ``_approx_tokens`` fits ``budget``. A plain ``budget * CHARS_PER_TOKEN``
     char slice would keep ~2x the budget of Cyrillic and ~4x of CJK; ASCII still gets that many chars."""
-    from agent.model_metadata import CHARS_PER_TOKEN
+    from hermes_constants import CHARS_PER_TOKEN
     head = text[:max(0, budget) * CHARS_PER_TOKEN]  # every char costs >= 1/CHARS_PER_TOKEN token
     if head.isascii():  # ASCII costs exactly ceil(len / CHARS_PER_TOKEN): the cap already fits
         return head

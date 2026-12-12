@@ -83,8 +83,8 @@ def served_repo(tmp_path, monkeypatch):
 
 def test_url_source_fetches_only_referenced_allowed_support_directories(served_repo, monkeypatch):
     _repo, url = served_repo
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
 
     bundle = UrlSource().fetch(url)
 
@@ -121,8 +121,8 @@ def test_same_dir_linked_siblings_are_fetched(served_repo, monkeypatch):
     (repo / "CONTEXT-FORMAT.md").write_text("format\n", newline="\n")
     (repo / "DEEPENING.md").write_text("deepening\n", newline="\n")
     (repo / "SKILL.md").write_text(SKILL_MD + "See [the format](./CONTEXT-FORMAT.md) and [deepening](DEEPENING.md).\n")
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
 
     bundle = UrlSource().fetch(url)
 
@@ -142,8 +142,8 @@ def test_same_dir_link_outside_skill_dir_is_skipped_not_fatal(served_repo, monke
     repo, url = served_repo
     (repo / "DEFS.md").write_text("defs\n")
     (repo / "SKILL.md").write_text(SKILL_MD + "[registry](../../tools/REGISTRY.md) and [defs](./DEFS.md)\n")
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
 
     bundle = UrlSource().fetch(url)
 
@@ -323,8 +323,8 @@ def test_real_temp_repo_and_home_install_e2e(served_repo, monkeypatch, tmp_path)
     _repo, url = served_repo
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
     monkeypatch.setattr("tools.skills_hub_search.create_source_router", lambda auth=None: [UrlSource()])
 
     sink = StringIO()
@@ -385,8 +385,8 @@ def test_install_with_junctioned_skills_dir(served_repo, monkeypatch, tmp_path):
         pytest.skip("Cannot create a junction/symlink in this environment")
 
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
     monkeypatch.setattr("tools.skills_hub_search.create_source_router", lambda auth=None: [UrlSource()])
 
     sink = StringIO()
@@ -459,8 +459,8 @@ def test_install_skips_unreachable_support_file_e2e(served_repo_missing_support,
     _repo, url = served_repo_missing_support
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
-    monkeypatch.setattr("tools.skills_hub.is_safe_url", lambda _url: True)
-    monkeypatch.setattr("tools.skills_hub.check_website_access", lambda _url: None)
+    monkeypatch.setattr("tools.skills_hub_http.is_safe_url", lambda _url: True)
+    monkeypatch.setattr("tools.skills_hub_http.check_website_access", lambda _url: None)
     monkeypatch.setattr("tools.skills_hub_search.create_source_router", lambda auth=None: [UrlSource()])
 
     sink = StringIO()

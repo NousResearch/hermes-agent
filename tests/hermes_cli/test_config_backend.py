@@ -136,6 +136,22 @@ class TestFileBackend:
         path.write_text("model:\n  default: longer-value\n", encoding="utf-8")
         assert cb.config_version(path) != v1
 
+    def test_rereads_of_an_unchanged_file_share_one_parse_and_each_get_a_private_copy(self, home, monkeypatch):
+        # One start reads config.yaml through several independent caches; each read used to re-parse it.
+        import hermes_yaml
+
+        parses = []
+        real = hermes_yaml.safe_load
+        monkeypatch.setattr(hermes_yaml, "safe_load", lambda stream: parses.append(1) or real(stream))
+        path = home / "config.yaml"
+        path.write_text("model:\n  default: a1\n", encoding="utf-8")
+        first = cb.read_config_doc(path)
+        first["model"]["default"] = "mutated by a caller"
+        assert cb.read_config_doc(path) == {"model": {"default": "a1"}}
+        assert len(parses) == 1
+        path.write_text("model:\n  default: b2\n", encoding="utf-8")  # same size, rewritten in place
+        assert cb.read_config_doc(path) == {"model": {"default": "b2"}}
+
     def test_writes_preserve_comments(self, home):
         path = home / "config.yaml"
         path.write_text("# keep me\nmodel:\n  default: a  # inline\n", encoding="utf-8")

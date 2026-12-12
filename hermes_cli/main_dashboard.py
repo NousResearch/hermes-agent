@@ -15,7 +15,6 @@ import time
 from pathlib import Path
 from typing import NoReturn
 from hermes_cli.cli_output import line_input
-from hermes_cli.process_identity import is_desktop_owned_backend as _is_desktop_owned_backend
 from hermes_cli._startup_fast import project_root_str
 from hermes_cli.web_server_boundary import DashboardAuthRefusal
 
@@ -1092,7 +1091,8 @@ def _attach_to_host_backend(args, headless_backend: bool) -> None:
     from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
     from hermes_cli.profiles_run_elsewhere import exit_if_profile_runs_elsewhere
     exit_if_profile_runs_elsewhere("serve", exit_code=GATEWAY_FATAL_CONFIG_EXIT_CODE)
-    if getattr(args, "isolated", False) or _is_desktop_owned_backend():
+    from hermes_cli.process_identity import is_desktop_owned_backend
+    if getattr(args, "isolated", False) or is_desktop_owned_backend():
         return
     record = _host_backend_attachment()
     if record is None:
@@ -1187,6 +1187,7 @@ def _route_named_profile_dashboard(
     opts out; Desktop pool backends (HERMES_DESKTOP=1) stay per-profile. Returns normally when no
     routing applies.
     """
+    from hermes_cli.process_identity import is_desktop_owned_backend
     try:
         from hermes_cli.profiles import get_active_profile_name
         _launch_profile = get_active_profile_name()
@@ -1197,7 +1198,7 @@ def _route_named_profile_dashboard(
         _launch_profile in ("default", "custom")
         or getattr(args, "isolated", False)
         or getattr(args, "open_profile", "")
-        or _is_desktop_owned_backend()
+        or is_desktop_owned_backend()
     ):
         return
 

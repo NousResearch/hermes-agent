@@ -17,8 +17,8 @@ from rich.table import Table
 
 from hermes_constants import is_launch_only_env_key
 from hermes_cli._secrets_common import (
-    arg, cfg_str, cli_version, console_safe, disable_secret_source, flag, print_status_panel,
-    print_table, prompt_index, register_subcommands, require_enabled, rotate_token, secret_cli_env,
+    cfg_str, cli_version, console_safe, disable_secret_source, print_status_panel,
+    print_table, prompt_index, require_enabled, rotate_token, secret_cli_env,
     section_cfg, yn,
 )
 from hermes_cli.config import get_env_path, load_config, save_config, save_env_value
@@ -57,37 +57,6 @@ def __getattr__(name: str):
     if name == "bw":
         return _load_bw()
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-
-
-# ── Argparse wiring — called from hermes_cli.main ──
-
-
-def register_cli(parent_parser: argparse.ArgumentParser) -> None:
-    """Attach the ``bitwarden`` subcommand tree to a parent parser."""
-    register_subcommands(parent_parser, "secrets_bw_command", (
-        ("setup", "Interactive wizard: install bws, store access token, pick project", cmd_setup, (
-            arg("--project-id", "Pre-select a project UUID instead of prompting"),
-            arg("--access-token", "Provide the access token non-interactively (will be stored in .env)"),
-            arg("--server-url", (
-                "Bitwarden region / self-hosted endpoint. Examples: "
-                "https://vault.bitwarden.com (US, default), "
-                "https://vault.bitwarden.eu (EU), or your self-hosted URL. "
-                "Skips the interactive region prompt."
-            )),
-        )),
-        ("status", "Show config + binary + token validation status", cmd_status, ()),
-        ("token", "Rotate the access token: validate a new one and store it in .env", cmd_token, (
-            arg("--access-token", "Provide the new token non-interactively (default: masked prompt)"),
-            flag("--no-verify", "Store without probing Bitwarden first (not recommended)"),
-        )),
-        ("sync", "Fetch secrets now and report what changed", cmd_sync, (
-            flag("--apply", "Actually export the secrets into the current shell's env (default: dry-run)"),
-        )),
-        ("disable", "Turn off the Bitwarden integration", cmd_disable, ()),
-        ("install", "Install the PM-pinned bws binary", cmd_install, (
-            flag("--force", "Verify and repair the managed copy"),
-        )),
-    ))
 
 
 # ── Handlers ──

@@ -684,7 +684,9 @@ def fetch_ollama_cloud_models(
     mdev_models: list[str] = []
     try:
         from agent.models_dev import list_agentic_models
-        mdev_models = list_agentic_models("ollama-cloud")
+        mdev_models = (
+            list_agentic_models("ollama-cloud", allow_network=False)
+            if cache_only else list_agentic_models("ollama-cloud"))
     except Exception:
         pass
 

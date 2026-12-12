@@ -1,10 +1,11 @@
 """Invariant: every rough token estimate in the tree derives from ``estimate_tokens_rough`` /
-``CHARS_PER_TOKEN`` in ``agent/model_metadata.py``, so the ``/context`` breakdown's static
+``CHARS_PER_TOKEN`` (``agent/model_metadata.py``, ``hermes_constants.py``), so the ``/context`` breakdown's static
 categories, the conversation slice and native-compaction retention agree on non-Latin text.
 """
 
 from agent.context_breakdown import _bytes_to_tokens, _chars_to_tokens
-from agent.model_metadata import CHARS_PER_TOKEN, estimate_tokens_rough
+from agent.model_metadata import estimate_tokens_rough
+from hermes_constants import CHARS_PER_TOKEN
 from agent.native_compaction import _approx_tokens
 
 

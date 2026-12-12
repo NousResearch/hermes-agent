@@ -105,6 +105,34 @@ def _parse_nonnegative(value: str | None) -> int | None:
     return parsed if parsed >= 0 else None
 
 
+def _newest_merged_release(repo_dir: Path) -> str | None:
+    """The highest stable release (``X.Y.Z``) whose tag HEAD contains, or None.
+
+    Tags are tried highest first with ``merge-base --is-ancestor``, which commit-graph generation
+    numbers answer in a few ms, so a checkout at or past its newest release asks git twice.
+    ``tag --merged HEAD`` answered the same question by walking history from HEAD: ~30 ms on a
+    fresh commit-graph, ~250 ms once the graph lags HEAD. A git that cannot answer for a tag
+    leaves the release unknown, as the one ``tag --merged`` call did.
+    """
+    tags = _run_git(repo_dir, "for-each-ref", "--format=%(refname:strip=2)", "refs/tags/")
+    releases = sorted(
+        {tag[1:] for tag in (tags or "").splitlines() if STABLE_TAG_RE.fullmatch(tag)},
+        key=lambda value: tuple(int(part) for part in value.split(".")),
+        reverse=True,
+    )
+    for version in releases:
+        try:
+            result = subprocess.run(
+                ["git", "merge-base", "--is-ancestor", f"refs/tags/v{version}", "HEAD"],
+                capture_output=True, stdin=subprocess.DEVNULL, timeout=3, cwd=str(repo_dir), check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if result.returncode == 0:  # 1: not contained; 128: no commit there, which --merged skips too
+            return version
+    return None
+
+
 def _calver_release_version(repo_dir: Path) -> tuple[str, int] | None:
     """The version the nearest CalVer release shipped, and the commits since it.
 
@@ -237,36 +265,28 @@ def _git_version_info(repo_dir: Path, *, include_untracked: bool = False) -> Ver
         except (OSError, subprocess.SubprocessError):
             return False
 
-    # Run independent git probes concurrently: status (~0.3s) and merged-tag walk (~0.8s) overlap,
+    # Run independent git probes concurrently: status (~0.3s) and release lookup overlap,
     # and one log call supplies commit + short commit + commit timestamp instead of three spawns.
     with ThreadPoolExecutor(max_workers=4) as pool:
         f_head = pool.submit(_run_git, repo_dir, "log", "--no-show-signature", "-1", "--abbrev=7", "--format=%H%n%h%n%ct", "HEAD")
         f_branch = pool.submit(_run_git, repo_dir, "branch", "--show-current")
         f_dirty = pool.submit(_dirty_probe)
-        f_tags = pool.submit(_run_git, repo_dir, "tag", "--merged", "HEAD", "--list", "v[0-9]*")
+        f_release = pool.submit(_newest_merged_release, repo_dir)
         head_lines = (f_head.result() or "").splitlines()
         branch = f_branch.result()
         dirty = f_dirty.result()
-        tags = f_tags.result()
+        release = f_release.result()
 
     commit = head_lines[0] if len(head_lines) >= 1 and head_lines[0] else None
     short_commit = head_lines[1] if len(head_lines) >= 2 and head_lines[1] else None
     commit_date_raw = head_lines[2] if len(head_lines) >= 3 else None
     commit_date: int | None = int(commit_date_raw) if commit_date_raw and commit_date_raw.isdigit() else None
 
-    releases = [
-        tag[1:]
-        for tag in (tags or "").splitlines()
-        if STABLE_TAG_RE.fullmatch(tag)
-    ]
-    base_version = (
-        max(releases, key=lambda value: tuple(int(part) for part in value.split(".")))
-        if releases else "unknown"
-    )
+    base_version = release or "unknown"
     distance = _parse_nonnegative(
         _run_git(repo_dir, "rev-list", "--count", f"v{base_version}..HEAD")
-    ) if releases else None
-    if not releases:
+    ) if release else None
+    if not release:
         base_version, distance = _calver_release_version(repo_dir) or ("unknown", None)
     if base_version == "unknown" and short_commit:
         display_version = f"git.{short_commit}{'.dirty' if dirty else ''}"

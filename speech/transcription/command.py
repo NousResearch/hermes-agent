@@ -15,7 +15,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Dict, Optional
 
-from agent.model_metadata import CHARS_PER_TOKEN
+from hermes_constants import CHARS_PER_TOKEN
 from speech.command_provider import (
     _command_output_format, _command_timeout, _is_command_provider_config as _is_command_stt_provider_config,
     _named_provider_config, _resolve_command_config, command_env_passthrough as _command_stt_env_passthrough,

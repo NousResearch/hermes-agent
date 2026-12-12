@@ -259,8 +259,9 @@ def _skill_directive(name, arg, route):
     from agent.i18n import t
     from agent.skill_commands import (
         build_skill_invocation_message, build_stacked_skill_invocation_message,
-        get_interactive_skill_commands, resolve_slash_key, split_stacked_skill_commands,
+        get_interactive_skill_commands, split_stacked_skill_commands,
     )
+    from agent.skill_utils import resolve_slash_key
     from session_rules.turns import describe_skill_invocation
     skills = get_interactive_skill_commands()
     key = resolve_slash_key(name, skills)

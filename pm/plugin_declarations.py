@@ -327,6 +327,25 @@ def read_core_base_closure(
     return result
 
 
+# A package's ``sdist = { ... }`` line and ``wheels = [ ... ]`` block, as uv writes them: one
+# inline table per line, the block's entries indented and its ``]`` at column 0. They are ~90% of
+# uv.lock's bytes and the closure walk reads none of them.
+_LOCK_ARTIFACTS = re.compile(r"^sdist = \{[^\n]*\}\n|^wheels = \[\n(?:[ \t][^\n]*\n)*\]\n", re.MULTILINE)
+
+
+def _load_lock_graph(text: str) -> dict:
+    """uv.lock's dependency graph: the document without its artifact URLs and hashes.
+
+    Pure-Python ``tomllib`` spends ~0.1 s (0.3 s on a 2 vCPU host) on the full megabyte-class lock,
+    and every launch's currency check walks it. Dropping the artifact entries first cuts that ~9x.
+    A lock the pattern does not fit (hand-edited, another writer) parses whole, as before.
+    """
+    try:
+        return tomllib.loads(_LOCK_ARTIFACTS.sub("", text))
+    except tomllib.TOMLDecodeError:
+        return tomllib.loads(text)
+
+
 def _select_lock_root(packages: list, project_root: Path, canonicalize_name) -> dict | None:
     roots = [pkg for pkg in packages if isinstance(pkg, dict) and pkg.get("source") in _ROOT_SOURCES]
     if len(roots) > 1:
@@ -397,7 +416,7 @@ def _parse_core_base_closure(
     root_extras: tuple[str, ...] = (),
 ) -> CoreBaseClosure | None:
     try:
-        data = tomllib.loads(lock_path.read_text(encoding="utf-8-sig"))
+        data = _load_lock_graph(lock_path.read_text(encoding="utf-8-sig"))
     except (OSError, tomllib.TOMLDecodeError):
         return None
     supported = data.get("supported-markers")

@@ -12,8 +12,8 @@ from fastapi import HTTPException
 from pathlib import Path
 from typing import Any, Optional
 from hermes_cli.config_provider_env import core_declared_env_names
-from hermes_cli.config import (
-    OPTIONAL_ENV_VARS, _manifest_env_info, _platform_plugin_manifests, write_platform_config_field)
+from hermes_cli.config import OPTIONAL_ENV_VARS, _platform_plugin_manifests, write_platform_config_field
+from hermes_cli.config_defaults_env import _manifest_env_info
 from hermes_cli.setup_hidden_env import is_setup_hidden_env as _is_setup_hidden_env
 from hermes_cli.version_info import hermes_user_agent
 

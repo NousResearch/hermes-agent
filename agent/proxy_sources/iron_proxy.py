@@ -21,8 +21,6 @@ import subprocess
 import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -378,6 +376,9 @@ def reload_proxy() -> bool:
     if not (token := _read_text_or_none(_management_token_path())):
         raise RuntimeError("management.token is missing — re-run `hermes egress setup`, then `hermes egress restart`.")
     host, port = mgmt
+    import urllib.error  # the ``hermes egress`` parser reads this module's defaults; http.client is ~5 ms
+    import urllib.request
+
     req = urllib.request.Request(f"http://{host}:{port}/v1/reload", method="POST", headers={"Authorization": f"Bearer {token}"}, data=b"")
     try:
         with urllib.request.urlopen(req, timeout=_MGMT_RELOAD_TIMEOUT) as resp:

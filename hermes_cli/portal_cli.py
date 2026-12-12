@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import sys
-import webbrowser
 
 from hermes_cli.colors import Colors, color
 from hermes_cli.config import load_config
@@ -90,6 +89,8 @@ def _cmd_status(args) -> int:
 
 def _cmd_open(args) -> int:
     """Open the Portal subscription page in the default browser."""
+    import webbrowser  # this module builds the ``hermes portal`` parser too
+
     print(f"Opening {SUBSCRIPTION_URL}")
     try:
         opened = webbrowser.open(SUBSCRIPTION_URL)

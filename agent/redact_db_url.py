@@ -6,11 +6,13 @@ rest of URL credential masking stay in agent/redact.py.
 
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 
 # A docs placeholder is a lower-case or ALL-CAPS name in angle brackets (``<password>``) or an
 # upper-case env var reference (``${REDIS_PASSWORD}``); ``$ecretPassw0rd`` or ``<Zq8x…>`` is
 # a real password that happens to start with the same character.
-_DSN_PW_PLACEHOLDER_RE = re.compile(r"<(?:[a-z][a-z_ -]*|[A-Z][A-Z_ -]*)>|\$\{?[A-Z_][A-Z0-9_]*\}?|%[A-Z_][A-Z0-9_]*%")
+_DSN_PW_PLACEHOLDER_RE = lazy_compile(r"<(?:[a-z][a-z_ -]*|[A-Z][A-Z_ -]*)>|\$\{?[A-Z_][A-Z0-9_]*\}?|%[A-Z_][A-Z0-9_]*%")
 
 
 # ``https://user:password@host`` in docs names the field instead of filling it in.
@@ -27,18 +29,18 @@ def _is_userinfo_placeholder(password: str) -> bool:
 # The same DB URLs (and their ``jdbc:`` forms) also take the password as a query parameter:
 # ``postgresql://db/app?user=app&password=…``. Unlike web-URL queries these are never round-trip tokens.
 # ``+driver`` covers SQLAlchemy URLs (``postgresql+psycopg2://``), which pass query params to the driver.
-_DB_URL_QUERY_RE = re.compile(
+_DB_URL_QUERY_RE = lazy_compile(
     r"(?:postgres(?:ql)?|mysql|mariadb|mongodb|rediss?|amqps?)(?:\+[a-z0-9]++)?://(?:[^\s?#:]|:(?!//))*+\?[^\s#\"<>]+",
     re.IGNORECASE)  # the authority/path run stops at the next ``://``: linear on repeated schemes
 # The value runs to the next ``&``, ``#`` or whitespace: these URL schemes separate query params with
 # ``&``, so a ``;`` is password data even before ``k=v`` (``password=Zq7x;a=b``). Quotes and ``<>`` still
 # end it (JSON / autolink context). Fail closed: a ``;sslmode=…`` after the password is masked with it.
-_QUERY_PW_KEY_RE = re.compile(r"[?&;](?:(?:ssl)?password|passwd|pwd)=", re.IGNORECASE)
-_QUERY_PW_HEAD_RE = re.compile(r"[^;&#\s\"'<>]*+")  # the value up to its first ``;``
-_QUERY_PW_REST_RE = re.compile(r"[^&#\s\"'<>]*+")
+_QUERY_PW_KEY_RE = lazy_compile(r"[?&;](?:(?:ssl)?password|passwd|pwd)=", re.IGNORECASE)
+_QUERY_PW_HEAD_RE = lazy_compile(r"[^;&#\s\"'<>]*+")  # the value up to its first ``;``
+_QUERY_PW_REST_RE = lazy_compile(r"[^&#\s\"'<>]*+")
 # The one exception: a template value followed by a ``;key=`` sibling (``password=${PG};password=…``)
 # ends at that ``;``, so the sibling is judged on its own instead of riding the template exemption.
-_SIBLING_KEY_RE = re.compile(r";[A-Za-z_][A-Za-z0-9_.-]*=")
+_SIBLING_KEY_RE = lazy_compile(r";[A-Za-z_][A-Za-z0-9_.-]*=")
 
 
 def _is_template_value(value: str) -> bool:

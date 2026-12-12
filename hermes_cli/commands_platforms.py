@@ -284,7 +284,7 @@ def _collect_gateway_skill_entries(
     plugin_entries = _entries(_plugin_rows())
     reserved_names.update(n for n, *_rest in plugin_entries)
 
-    from agent.skill_commands import resolve_slash_key
+    from agent.skill_utils import resolve_slash_key
     bundles = dict(_gateway_bundles())
     # A bundle whose menu name was shortened/renamed (32-char clamp) cannot dispatch: the platform
     # sends the displayed name and bundle lookup resolves full slugs only. Advertise only names that

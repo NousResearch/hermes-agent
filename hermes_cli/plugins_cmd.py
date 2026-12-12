@@ -877,6 +877,7 @@ def cmd_disable(name: str) -> None:
 def _read_manifest_info(d: Path, prefix: str):
     """Read a native or portable manifest and return display metadata."""
     manifest_file = _native_manifest_file(d)
+    parsed_ok = False
     if manifest_file is None:
         if not _has_portable_manifest(d):
             return None
@@ -884,12 +885,14 @@ def _read_manifest_info(d: Path, prefix: str):
             from hermes_cli.agent_plugins import read_agent_plugin_manifest
             manifest = read_agent_plugin_manifest(d)[0]
             name = manifest["name"]
+            parsed_ok = True
         except Exception:
             return None
     else:
         # Unreadable YAML (or no yaml module) degrades to the directory name, silently.
         try:
             manifest = _load_yaml_manifest(manifest_file)
+            parsed_ok = isinstance(manifest, dict)
         except Exception:
             manifest = {}
         if not isinstance(manifest, dict):
@@ -897,7 +900,15 @@ def _read_manifest_info(d: Path, prefix: str):
         name = manifest.get("name", d.name)
     key = f"{prefix}/{d.name}" if prefix else name
     # The declared text (``1.10``, not the float ``1.1``), read as the app's desktop-half marker reads it.
-    return name, package_manifest_version(d), manifest.get("description", ""), key
+    # Avoid a second full YAML parse when the already-parsed value is absent or already a str.
+    raw_version = manifest.get("version") if parsed_ok else None
+    if parsed_ok and "version" not in manifest:
+        version = ""
+    elif isinstance(raw_version, str):
+        version = raw_version.strip()
+    else:
+        version = package_manifest_version(d)
+    return name, version, manifest.get("description", ""), key
 
 
 def _is_portable_plugin_dir(dir_path) -> bool:

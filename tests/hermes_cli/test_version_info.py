@@ -187,6 +187,40 @@ def test_get_version_info_derives_identity_from_reachable_release_tag(tmp_path, 
     assert info.source == "git"
 
 
+def test_the_release_is_the_highest_stable_tag_head_contains(tmp_path, monkeypatch):
+    """Not a higher release on a branch HEAD never merged, a tag naming a tree, or a pre-release."""
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args: str) -> str:
+        result = subprocess.run(
+            ["git", "-c", "user.name=Hermes Test", "-c", "user.email=hermes@example.invalid", *args],
+            cwd=repo, text=True, capture_output=True, check=True,
+            env={"HOME": str(tmp_path), "PATH": __import__("os").environ["PATH"]},
+        )
+        return result.stdout.strip()
+
+    git("init", "-q", "-b", "main")
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("tag", "v1.0.0")
+    git("commit", "-q", "--allow-empty", "-m", "two")
+    git("tag", "-a", "v1.2.0", "-m", "annotated release")
+    git("checkout", "-q", "-b", "side")
+    git("commit", "-q", "--allow-empty", "-m", "unmerged")
+    git("tag", "v9.0.0")
+    git("checkout", "-q", "main")
+    git("commit", "-q", "--allow-empty", "-m", "three")
+    git("tag", "v8.0.0", git("rev-parse", "HEAD^{tree}"))
+    git("tag", "v1.3.0-rc1")
+
+    monkeypatch.setattr("hermes_cli.version_info._resolve_stamp_file", lambda: None)
+    monkeypatch.setattr("hermes_cli.version_info._resolve_repo_dir", lambda: repo)
+
+    info = get_version_info()
+
+    assert (info.base_version, info.distance) == ("1.2.0", 1)
+
+
 def test_get_version_info_takes_the_version_a_calver_only_release_shipped(tmp_path, monkeypatch):
     """Releases tagged only vYYYY.M.D resolve to their pyproject version, not "unknown"."""
     repo = tmp_path / "repo"

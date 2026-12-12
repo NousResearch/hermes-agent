@@ -7,6 +7,8 @@ mid-line log text and JSON-serialized request dumps.
 
 import re
 
+from agent.redaction.lazy_pattern import lazy_compile
+
 # A header value that only names where the credential lives (a shell or env reference, a
 # template expression, a docs placeholder) holds no secret bytes. Masking it corrupts the
 # command or config the agent reads back and then copies (#96529, #133402, #141960). A full
@@ -42,7 +44,7 @@ _READER_ARGS = (rf"(?:[ \t]+(?:-{_READER_ARG_CHAR}*+(?:={_READER_ARG_CHAR}*+)?|(
 # ``{{ 'ab-cd-ef' }}`` is the value. A quoted key only counts as a lookup on a name.
 _TEMPLATE_PATH = rf"\.?{_NAME_PATH}(?:\[\s*(?:'[\w.-]+'|\"[\w.-]+\"|\d+)\s*\])*"
 _TEMPLATE_BODY = rf"\s*{_TEMPLATE_PATH}(?:\s*\|\s*{_NAME_PATH})*\s*"
-_REFERENCE_VALUE_RE = re.compile(
+_REFERENCE_VALUE_RE = lazy_compile(
     rf"(?:(?P<name>\\?\$\{{(?:env:)?{_NAME_PATH}\}}"  # ${VAR}, ${env:VAR}, ${opts.key}, n8n ${$env.KEY}
     r"|\$[A-Z_][A-Z0-9_]*|\$env:[A-Za-z_]\w*"  # $API_KEY, PowerShell $env:KEY
     r"|\{[A-Za-z_][\w.]*\}|%(?:\([A-Za-z_]\w*\))?s|%[A-Z_][A-Z0-9_]*%"  # f-string {token}, %s, %API_KEY%
@@ -51,7 +53,7 @@ _REFERENCE_VALUE_RE = re.compile(
     rf"|\{{\{{(?:{_TEMPLATE_BODY}\}}\}}|\.?(?:{_NAME_PATH})?)|<[A-Za-z][\w.-]*>"  # {{ secrets.KEY }}, <token>
     r")[`)\]},;]*"
 )
-_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9]{8,}")
+_ALNUM_RUN_RE = lazy_compile(r"[A-Za-z0-9]{8,}")
 
 
 def _is_reference(m: "re.Match[str] | None") -> bool:
@@ -83,14 +85,14 @@ def _reference_at(text: str, pos: int) -> bool:
 # would become the masked "credential" and take the scheme word with it (#133402). A
 # regex whitespace class right after the colon is this pattern's own source, not a header.
 _AUTH_SCHEME_WORD = r"(?:bearer|basic|bot|token|digest|negotiate|ntlm|oauth)(?=[`)\],.;:!?]*(?:[\s\"']|$))"
-_AUTH_HEADER_RE = re.compile(
+_AUTH_HEADER_RE = lazy_compile(
     rf"((?:Proxy-)?Authorization:\s*)(?!\\s[*+?])(`?[A-Za-z][\w.+-]*\s+)?(?!{_AUTH_SCHEME_WORD})([^\s\"']+)",
     re.IGNORECASE)
 
 # Gate for _AUTH_HEADER_RE: the header-name substring in ANY casing. A mixed-case
 # name (aUtHoRiZaTiOn) contains neither the all-lower nor the all-upper run, so
 # plain substring checks would never reach the IGNORECASE regex (issue #108807).
-_AUTH_GATE_RE = re.compile(r"uthorization", re.IGNORECASE)
+_AUTH_GATE_RE = lazy_compile(r"uthorization", re.IGNORECASE)
 
 
 def redact_authorization_headers(text: str, mask) -> str:
@@ -111,11 +113,11 @@ def redact_authorization_headers(text: str, mask) -> str:
 # values would otherwise leak when a curl command is echoed into tool output.
 SECRET_HEADER_NAME_LIST = ("x-api-key", "x-goog-api-key", "api-key", "apikey", "x-api-token", "x-auth-token", "x-access-token")
 _SECRET_HEADER_NAMES = rf"(?:{'|'.join(SECRET_HEADER_NAME_LIST)})"
-_SECRET_HEADER_LINE_RE = re.compile(
+_SECRET_HEADER_LINE_RE = lazy_compile(
     rf"(^[ \t]*(?:[<>][ \t]+)?{_SECRET_HEADER_NAMES}[ \t]*:[ \t]*)([^\r\n]+)",
     re.IGNORECASE | re.MULTILINE,
 )
-_SECRET_HEADER_INLINE_RE = re.compile(
+_SECRET_HEADER_INLINE_RE = lazy_compile(
     # ``$`` and ``&``/``;``/``|`` stay in the value (``x-api-key: &opaque…`` / ``a|opaque…`` in a
     # log is one credential) unless whitespace, end of text or another separator follows
     # (``&& ls``, ``; next``, ``||true``). A leading ``<``/``(`` is part of a log value
@@ -124,20 +126,20 @@ _SECRET_HEADER_INLINE_RE = re.compile(
     rf"((?:[<(&;|]+(?![\s;&|<>()]|$))?(?:[^\s\"';&|<>()`\\]|[;&|](?![\s;&|<>()]|$))+)",
     re.IGNORECASE,
 )
-_SECRET_HEADER_DOUBLE_QUOTED_RE = re.compile(
+_SECRET_HEADER_DOUBLE_QUOTED_RE = lazy_compile(
     rf'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
     rf'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
     rf'({_SECRET_HEADER_NAMES}:[ \t]*)'
     r'((?:\\\r?\n|\\.|[^"\\\r\n])+)(")',
     re.IGNORECASE,
 )
-_SECRET_HEADER_SINGLE_QUOTED_RE = re.compile(
+_SECRET_HEADER_SINGLE_QUOTED_RE = lazy_compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     rf"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
     rf"({_SECRET_HEADER_NAMES}:[ \t]*)([^'\r\n]+)(')",
     re.IGNORECASE,
 )
-_SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
+_SECRET_HEADER_UNQUOTED_CURL_RE = lazy_compile(
     rf"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     rf"|--header(?:(?:[ \t]|\\\r?\n)+|=)){_SECRET_HEADER_NAMES}:)"
     r"((?:\\[^\r\n]|[^ \t\r\n;&|<>()$`\\])+)",
@@ -151,7 +153,7 @@ _SECRET_HEADER_UNQUOTED_CURL_RE = re.compile(
 # for ``_PREFIX_RE`` to catch) leak verbatim from serialized request dumps. This
 # mirrors the JSON-field redaction shape, so it is applied under the same
 # ``code_file`` gate.
-_SECRET_HEADER_JSON_RE = re.compile(
+_SECRET_HEADER_JSON_RE = lazy_compile(
     # ``(?:\\.|[^"\\])`` consumes JSON string contents escape-aware, so a value
     # containing an escaped quote (``"ab\"cd"``) is masked whole rather than
     # truncated at the embedded quote (which would leave the tail in cleartext).
@@ -163,7 +165,7 @@ _SECRET_HEADER_JSON_RE = re.compile(
 # a line boundary. The primary regex above handles all valid JSON strings; this
 # fallback is deliberately line-bounded and its alternatives are disjoint so
 # malformed diagnostic output cannot trigger unbounded backtracking.
-_SECRET_HEADER_JSON_UNTERMINATED_RE = re.compile(
+_SECRET_HEADER_JSON_UNTERMINATED_RE = lazy_compile(
     rf'("{_SECRET_HEADER_NAMES}"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?)(?=\r?\n|\Z)',
     re.IGNORECASE | re.MULTILINE,
 )
@@ -174,7 +176,7 @@ _SECRET_HEADER_JSON_UNTERMINATED_RE = re.compile(
 # …") is left untouched.
 # Restrict raw Cookie matching to an actual header line. A bounded cookie-name
 # class avoids repeatedly scanning whole suffixes for '=' on malformed input.
-_COOKIE_HEADER_LINE_RE = re.compile(
+_COOKIE_HEADER_LINE_RE = lazy_compile(
     r"(^[ \t]*(?:[<>][ \t]+)?(?:Set-)?Cookie:[ \t]*)"
     r"([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^\r\n]*)",
     re.IGNORECASE | re.MULTILINE,
@@ -183,14 +185,14 @@ _COOKIE_HEADER_LINE_RE = re.compile(
 # Shell commands commonly embed a header in a quoted ``-H`` argument. Separate
 # delimiter-specific patterns cannot scan across another candidate opener, so
 # repeated malformed fragments remain linear rather than quadratic.
-_COOKIE_HEADER_DOUBLE_QUOTED_RE = re.compile(
+_COOKIE_HEADER_DOUBLE_QUOTED_RE = lazy_compile(
     r'((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)'
     r'|--header(?:(?:[ \t]|\\\r?\n)+|=))")'
     r'((?:Set-)?Cookie:[ \t]*)'
     r'([!#$%&\'*+\-.^_`|~0-9A-Za-z]+=(?:\\\r?\n|\\.|[^"\\\r\n])*)(")',
     re.IGNORECASE,
 )
-_COOKIE_HEADER_SINGLE_QUOTED_RE = re.compile(
+_COOKIE_HEADER_SINGLE_QUOTED_RE = lazy_compile(
     r"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     r"|--header(?:(?:[ \t]|\\\r?\n)+|=))')"
     r"((?:Set-)?Cookie:[ \t]*)([!#$%&'*+\-.^_`|~0-9A-Za-z]+=[^'\r\n]*)(')",
@@ -199,7 +201,7 @@ _COOKIE_HEADER_SINGLE_QUOTED_RE = re.compile(
 
 # An unquoted ``-H Cookie:name=value`` argument cannot contain whitespace, so
 # its token boundary is unambiguous and needs no open-ended delimiter search.
-_COOKIE_HEADER_UNQUOTED_CURL_RE = re.compile(
+_COOKIE_HEADER_UNQUOTED_CURL_RE = lazy_compile(
     r"((?:^|[ \t])(?:-H(?:(?:[ \t]|\\\r?\n)*|=)"
     r"|--header(?:(?:[ \t]|\\\r?\n)+|=))"
     r"(?:Set-)?Cookie:[ \t]*)"
@@ -212,7 +214,7 @@ _COOKIE_HEADER_UNQUOTED_CURL_RE = re.compile(
 # also appear as ``"Cookie": "<name=value…>"`` — the bare regex above cannot see
 # that shape. A ``name=value`` pair is required so non-header ``"Cookie"`` values
 # are left untouched. JSON-shaped, so applied under the ``code_file`` gate.
-_COOKIE_HEADER_JSON_RE = re.compile(
+_COOKIE_HEADER_JSON_RE = lazy_compile(
     # Escape-aware single-group value match (see _SECRET_HEADER_JSON_RE): the
     # whole JSON string value of a "Cookie"/"Set-Cookie" key is masked. A single
     # unambiguous group (no internal "=" split) avoids superlinear backtracking
@@ -222,7 +224,7 @@ _COOKIE_HEADER_JSON_RE = re.compile(
     re.IGNORECASE,
 )
 
-_COOKIE_HEADER_JSON_UNTERMINATED_RE = re.compile(
+_COOKIE_HEADER_JSON_UNTERMINATED_RE = lazy_compile(
     r'("(?:Set-)?Cookie"\s*:\s*")((?:\\[^\r\n]|[^"\\\r\n])*(?:\\)?)(?=\r?\n|\Z)',
     re.IGNORECASE | re.MULTILINE,
 )
@@ -232,14 +234,14 @@ _COOKIE_HEADER_JSON_UNTERMINATED_RE = re.compile(
 # the first; ``Set-Cookie:`` also masks a bare 16+ char token (``Set-Cookie: header`` is prose).
 # An apostrophe is a cookie-octet (``sid=pre'opaque``) unless it closes a shell word.
 _COOKIE_PAIR = r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+=(?:\"[^\"\r\n]*\"|(?:[^\s;\\\"'`]|'(?![\s'\"`;&|<>()]|$))*)"
-_COOKIE_HEADER_INLINE_RE = re.compile(
+_COOKIE_HEADER_INLINE_RE = lazy_compile(
     rf"(\b(?P<set>Set-)?Cookie:[ \t]*)"
     rf"(?:{_COOKIE_PAIR}(?:;[ \t]*{_COOKIE_PAIR})*|(?(set)[^\s\\\"';&|<>()$`*=]{{16,}}+(?![^\s;])|(?!)))",
     re.IGNORECASE,
 )
 
 
-_MASKED_VALUE_RE = re.compile(r"(?:\*{3}|«redacted(?::[^»\s]*|-secret)»|\[REDACTED\])(?:\s|$)")
+_MASKED_VALUE_RE = lazy_compile(r"(?:\*{3}|«redacted(?::[^»\s]*|-secret)»|\[REDACTED\])(?:\s|$)")
 
 
 def _redact_inline_secret_header(m: re.Match) -> str:
@@ -318,7 +320,7 @@ def redact_header_credentials(text: str) -> str:
 # secret-keyword set (``cookie_policy: strict``, ``cookies enabled`` are prose). The
 # assignment form needs a key that IS ``cookie`` or ends in ``_cookie``; ``mycookiejar=1``,
 # ``cookie_policy=x`` and URL query params (``?cookie=``) never match.
-_COOKIE_ASSIGN_RE = re.compile(
+_COOKIE_ASSIGN_RE = lazy_compile(
     r"(?<![\w?&])((?:[A-Za-z0-9]+_)*+cookie\s*=(?!=)\s*)"
     # A joined ``"…"`` piece holds no JSON punctuation, so a JSON string's closing quote never
     # starts one. A bare value ends at its own boundary: quotes, ``,``, whitespace, and a ``;`` /

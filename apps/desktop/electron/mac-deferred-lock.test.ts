@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { acquirePrimaryOrSecondaryLock, claimDeferredMacLock } from './bundle-launch-handoff'
+import { acquirePrimaryOrSecondaryLock } from './bundle-launch-handoff'
 import type { InstallStamp } from './install-stamp'
 import { readMacLiveLockOwnerBundle } from './mac-lock-owner'
 
@@ -72,15 +72,14 @@ function fakeElectronApp(otherHoldsLock: boolean) {
   return { app, state }
 }
 
-const lockNeverRequested = () => ({
-  getPath: () => USER_DATA,
-  requestSingleInstanceLock: () => {
-    throw new Error('lock must not be requested twice')
-  }
-})
-
-/** Mirrors main.ts + runSecondaryBundleHandoff: lock pre-ready, exit unless handing off, claim after ready. */
-async function launch(opts: { otherHoldsLock: boolean; ownerBundle: string | null; tag?: string; dmgVersion?: string }) {
+/** Mirrors main.ts: lock pre-ready, exit unless handing off, then hand off or boot after ready. */
+async function launch(opts: {
+  otherHoldsLock: boolean
+  ownerBundle: string | null
+  tag?: string
+  dmgVersion?: string
+  argv?: string[]
+}) {
   const { app, state } = fakeElectronApp(opts.otherHoldsLock)
   const handoff = vi.fn()
   const primaryBoot = vi.fn()
@@ -90,7 +89,7 @@ async function launch(opts: { otherHoldsLock: boolean; ownerBundle: string | nul
     platform: 'darwin',
     execPath: DMG_EXEC,
     env: {},
-    argv: ['Hermes Agent'],
+    argv: opts.argv ?? ['Hermes Agent'],
     handoffCheck: {
       homeDir: '/Users/u',
       access: () => {
@@ -104,7 +103,7 @@ async function launch(opts: { otherHoldsLock: boolean; ownerBundle: string | nul
 
   void app.whenReady().then(() => {
     if (lock.secondaryBundleHandoff) {
-      handoff(claimDeferredMacLock(app, () => undefined))
+      handoff()
     } else if (lock.isPrimaryInstance) {
       primaryBoot()
     }
@@ -114,7 +113,7 @@ async function launch(opts: { otherHoldsLock: boolean; ownerBundle: string | nul
   return { lock, state, handoff, primaryBoot }
 }
 
-describe('macOS deferred single-instance lock for a live older GUI', () => {
+describe('macOS handoff-only launch facing a live older GUI', () => {
   it('reproduces the hang: a pre-ready lock loss suppresses ready, so the handoff prompt never runs', async () => {
     // No live-owner evidence -> the old ordering: lock requested before ready and lost.
     const { lock, state, handoff } = await launch({ otherHoldsLock: true, ownerBundle: null })
@@ -125,32 +124,47 @@ describe('macOS deferred single-instance lock for a live older GUI', () => {
     expect(handoff).not.toHaveBeenCalled()
   })
 
-  it('defers the lock until ready, notifies the running GUI and runs the handoff prompt', async () => {
+  it('never requests the lock, never notifies the running GUI, and runs the handoff prompt', async () => {
     const { lock, state, handoff } = await launch({ otherHoldsLock: true, ownerBundle: INSTALLED })
 
-    expect(lock).toEqual({ isPrimaryInstance: false, secondaryBundleHandoff: true, lockDeferred: true })
-    expect(state.lockCalls).toEqual([true])
+    expect(lock).toEqual({ isPrimaryInstance: false, secondaryBundleHandoff: true })
+    expect(state.lockCalls).toEqual([])
     expect(state.readySuppressed).toBe(false)
-    expect(state.secondInstanceDelivered).toBe(1)
+    expect(state.secondInstanceDelivered).toBe(0)
     expect(state.exits).toBe(0)
-    expect(handoff).toHaveBeenCalledWith(false)
-    expect(claimDeferredMacLock(lockNeverRequested(), () => undefined)).toBeNull()
+    expect(handoff).toHaveBeenCalledTimes(1)
   })
 
   it('downgrade bundles take the same deferred handoff (warning prompt)', async () => {
     const { lock, handoff } = await launch({ otherHoldsLock: true, ownerBundle: INSTALLED, dmgVersion: '1.0.1' })
 
-    expect(lock.lockDeferred).toBe(true)
+    expect(lock.secondaryBundleHandoff).toBe(true)
     expect(handoff).toHaveBeenCalledTimes(1)
   })
 
-  it('older GUI quitting mid-handoff: deferred lock is won but the process stays a handoff, never a primary', async () => {
+  it('older GUI quitting mid-handoff: the process stays a lockless handoff, never a primary', async () => {
     const { lock, state, handoff, primaryBoot } = await launch({ otherHoldsLock: false, ownerBundle: INSTALLED })
 
     expect(lock.isPrimaryInstance).toBe(false)
-    expect(state.lockCalls).toEqual([true])
-    expect(handoff).toHaveBeenCalledWith(true)
+    expect(state.lockCalls).toEqual([])
+    expect(handoff).toHaveBeenCalledTimes(1)
     expect(primaryBoot).not.toHaveBeenCalled()
+  })
+
+  it('a launch carrying a deep link or summon flag delivers it to the running GUI and exits, never hanging', async () => {
+    for (const extra of ['hermes://blueprint/x', '--close-preview']) {
+      const { lock, state, handoff } = await launch({
+        otherHoldsLock: true,
+        ownerBundle: INSTALLED,
+        argv: ['Hermes Agent', extra]
+      })
+
+      expect(lock).toEqual({ isPrimaryInstance: false, secondaryBundleHandoff: false })
+      expect(state.lockCalls).toEqual([false])
+      expect(state.secondInstanceDelivered).toBe(1)
+      expect(state.exits).toBe(1)
+      expect(handoff).not.toHaveBeenCalled()
+    }
   })
 
   it('keeps the ordinary pre-ready lock when no live GUI owns it (stale or absent lock)', async () => {
@@ -168,11 +182,11 @@ describe('macOS deferred single-instance lock for a live older GUI', () => {
     expect(same.state.exits).toBe(1)
 
     const canary = await launch({ otherHoldsLock: true, ownerBundle: INSTALLED, tag: 'v1.0.3-canary.20261209T120000Z' })
-    expect(canary.lock.lockDeferred).toBeUndefined()
+    expect(canary.lock.secondaryBundleHandoff).toBe(false)
     expect(canary.state.exits).toBe(1)
 
     const self = await launch({ otherHoldsLock: true, ownerBundle: '/Volumes/Hermes Agent/Hermes Agent.app' })
-    expect(self.lock.lockDeferred).toBeUndefined()
+    expect(self.state.lockCalls).toEqual([false])
 
     const { app, state } = fakeElectronApp(true)
     const linux = acquirePrimaryOrSecondaryLock({
@@ -184,7 +198,7 @@ describe('macOS deferred single-instance lock for a live older GUI', () => {
       argv: ['hermes'],
       readMacLockOwnerBundle: () => INSTALLED
     })
-    expect(linux.lockDeferred).toBeUndefined()
+    expect(linux.isPrimaryInstance).toBe(false)
     expect(state.lockCalls).toEqual([false])
   })
 })

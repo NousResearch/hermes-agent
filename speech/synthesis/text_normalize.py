@@ -94,12 +94,29 @@ def _normalize_temperature_ranges(text: str) -> str:
     return text
 
 
+# --- CJK units ---------------------------------------------------------------
+# Chinese text gets its units expanded in Chinese: the English word rules in
+# normalize_symbols_for_tts would leak spoken English ("24 degrees Celsius")
+# into a Chinese voice.
+_HAN_RE = re.compile("[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_KANA_RE = re.compile("[\u3040-\u30ff\uff66-\uff9f]")
+# Script probe: characters that exist in only one script (\u6642/\u65f6, \u500b/\u4e2a,
+# \u6c23/\u6c14 ...) decide whether the spoken unit words are Traditional or
+# Simplified. Words that are the same in both scripts need no probe.
+_TRAD_ONLY = "\u6642\u500b\u5011\u4f86\u8aaa\u70ba\u8207\u5b78\u570b\u6703\u5c0d\u9593\u98a8\u96fb\u6c23\u6fd5\u6eab\u58d3\u9ede\u9ad4\u6a5f\u8eca\u8f49\u8b8a\u8b93\u8a2d\u95dc\u6a02"
+_SIMP_ONLY = "\u65f6\u4e2a\u4eec\u6765\u8bf4\u4e3a\u4e0e\u5b66\u56fd\u4f1a\u5bf9\u95f4\u98ce\u7535\u6c14\u6e7f\u6e29\u538b\u70b9\u4f53\u673a\u8f66\u8f6c\u53d8\u8ba9\u8bbe\u5173\u4e50"
+
+
 def normalize_symbols_for_tts(text: str) -> str:
     """Expand common symbols/shorthand into words a TTS engine reads well."""
     if not text:
         return ""
     text = re.sub("[   ]", " ", str(text))  # non-breaking / thin spaces
     text = text.replace("\u2212", "-").replace("…", "...")  # minus sign, ellipsis
+    if _HAN_RE.search(text) and not _KANA_RE.search(text):
+        # Chinese speech must not pick up the English unit words below. Japanese is kanji
+        # plus kana and keeps the existing expansion until it has its own word table.
+        return _normalize_chinese_symbols(text)
     text = _normalize_temperature_ranges(text)
     # Temperatures with a number first, then bare units ("measured in degrees C"),
     # then any remaining degree symbol (angles, stray cases).
@@ -126,6 +143,29 @@ def normalize_symbols_for_tts(text: str) -> str:
     text = re.sub("[•◦▪▫]", " ", text.replace("&", " and "))  # bullet glyphs
     for symbol, word in (("→", " to "), ("⇒", " to "), ("≈", " about "), ("~", " about ")):
         text = text.replace(symbol, word)
+    return _EMOJI_RE.sub("", _VARIATION_SELECTOR_RE.sub("", text))
+
+
+def _normalize_chinese_symbols(text: str) -> str:
+    """Expand units in Chinese, in that text's own script."""
+    traditional = (sum(text.count(ch) for ch in _TRAD_ONLY)
+                   >= sum(text.count(ch) for ch in _SIMP_ONLY))
+    fahrenheit = "\u83ef\u6c0f\u5ea6" if traditional else "\u534e\u6c0f\u5ea6"
+    km_per_hour = "\u6bcf\u5c0f\u6642\u516c\u91cc" if traditional else "\u6bcf\u5c0f\u65f6\u516c\u91cc"
+    millimetre = "\u516c\u91d0" if traditional else "\u6beb\u7c73"
+    # A unit must start a token ("15 km/h"), never continue another word
+    # ("km" inside a product name, "m/s" inside "km/s").
+    unit_start = r"(?<![A-Za-z\u3400-\u9fff])"
+    text = re.sub(r"(?<!\w)([-+]?\d+(?:\.\d+)?)\s*\u00b0\s*F\b", "\\1" + fahrenheit, text, flags=re.IGNORECASE)
+    text = re.sub(r"(?<!\w)([-+]?\d+(?:\.\d+)?)\s*\u00b0\s*C\b", "\\1\u5ea6", text, flags=re.IGNORECASE)
+    text = text.replace("\u00b0C", "\u5ea6").replace("\u2103", "\u5ea6").replace("\u00b0F", fahrenheit)
+    text = re.sub(r"(\d+(?:\.\d+)?)\s*%", "\u767e\u5206\u4e4b" + r"\1", text)
+    text = re.sub(unit_start + r"km\s*/\s*h\b", km_per_hour, text, flags=re.IGNORECASE)
+    text = re.sub(unit_start + r"km\b", "\u516c\u91cc", text, flags=re.IGNORECASE)
+    text = re.sub(unit_start + r"m\s*/\s*s\b", "\u6bcf\u79d2\u516c\u5c3a", text, flags=re.IGNORECASE)
+    text = re.sub(unit_start + r"hPa\b", "\u767e\u5e15", text)
+    text = re.sub(unit_start + r"mm\b", millimetre, text)
+    text = text.replace("\u00b0", "\u5ea6")
     return _EMOJI_RE.sub("", _VARIATION_SELECTOR_RE.sub("", text))
 
 

@@ -3301,8 +3301,10 @@ export interface VoiceRecordResult {
   reason?: string | null
 }
 export type VoiceRecordStatus = 'recording' | 'stopped' | 'busy'
+/** ``text`` is spoken; ``stop`` cuts what this host is reading instead (read-aloud turned off). */
 export interface VoiceTtsParams {
-  text: string
+  text?: string
+  stop?: boolean
   profile?: string | null
 }
 export interface VoiceTtsResult {

@@ -829,6 +829,9 @@ def _(rid, params: dict) -> dict:
 @method("voice.tts")
 @_profile_scoped
 def _(rid, params: dict) -> dict:
+    if params.get("stop"):  # the client turned its read-aloud off: the reply being read stops too
+        _tts_stream_stop(user_barge=False)
+        return _ok(rid, {"status": "stopped"})  # ty: ignore[unresolved-reference]  # rebound onto server.py globals
     text = params.get("text", "")
     if not text:
         return _err(rid, 4020, "text required")

@@ -105,6 +105,15 @@ export const runCanonicalVoice = (action: VoiceAction, ctx: SlashRunCtx, sid: st
       const speak = { off: false, on: isAutoTts(voiceCfg?.auto_tts), status: current.tts, tts: !current.tts }[action]
       const parsed = typeof voiceCfg?.record_key === 'string' ? parseVoiceRecordKey(voiceCfg.record_key) : undefined
 
+      if (current.tts && !(enabled && speak)) {
+        // Read-aloud just turned off: the reply this host is reading stops with it.
+        void ctx.gateway.rpc('voice.tts', { stop: true }).catch(ctx.guardedErr)
+      }
+
+      if (parsed) {
+        ctx.voice.setVoiceRecordKey(parsed)
+      }
+
       ctx.voice.setVoiceEnabled(enabled)
       ctx.voice.setVoiceTts(enabled && speak)
 

@@ -16,7 +16,7 @@ from contextlib import ExitStack, contextmanager
 from typing import Any, Callable, Optional
 
 from agent.delegation_context import owned_kanban_task
-from agent.redact import redact_sensitive_text
+from agent.redact import redact_registered_values
 from hermes_cli.goals import judge_goal
 from tools.registry import no_cache_check_fn, registry, tool_error
 from hermes_cli.config import cfg_get, load_config
@@ -362,7 +362,12 @@ def _ok_landed(kb, conn, tid: str, default_status: str, **extra: Any) -> str:
 
 
 def _redact(value: Any) -> str:
-    return redact_sensitive_text(str(value), force=True)
+    # Authored-artifact persist boundary: mask only values registered in the
+    # vault or secret-source registries, never credential-shaped text, so
+    # example tokens, test tallies and doc-bearing lines survive (#167124).
+    # The old force=True shape pass corrupted persisted content even when the
+    # operator opted out via security.redact_secrets: false.
+    return redact_registered_values(str(value))
 
 
 def _redact_opt(value: Any) -> Any:
@@ -372,7 +377,7 @@ def _redact_opt(value: Any) -> Any:
 def _redact_metadata(metadata: dict) -> dict:
     """Redact leaf-by-leaf: a whole-JSON pass can eat a string's closing quote and fail to re-parse."""
     from agent.redact_structured import redact_structured
-    return redact_structured(metadata)
+    return redact_structured(metadata, registered_only=True)
 
 
 def _coerce_str_list(value: Any, name: str, what: str, *, strip: bool = False):

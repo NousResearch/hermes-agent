@@ -1132,8 +1132,9 @@ def _install_rebuilt_macos_bundles(
             continue
         if app.resolve() in running:
             problems.append(
-                f"{app} is running and was not refreshed; quit Hermes Desktop and run "
-                "`hermes update` again (or update from inside the app)")
+                f"{app} is still running, so this build step skipped replacing it. "
+                "If you started the update from Desktop, wait for the updater to finish. "
+                "For a terminal update, quit Hermes Desktop and run `hermes update` again.")
             continue
         if codesign:
             installed_sig = _macos_signature_summary(codesign, app)

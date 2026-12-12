@@ -1,0 +1,18 @@
+name: kling-ai
+title: Kling AI
+repo: https://github.com/klingai-developer/kling-ai-hermes-plugin
+sha: 52c12cc95d8eaba154addad31a32d7418d08242d
+version: "1.5.2"
+description: "Generate and edit images, create videos, generate and edit audio, manage Elements and saved voices, use motion control, and track tasks through Kling AI's official Global remote MCP server (Streamable HTTP at https://kling.ai/mcp/plugin, OAuth 2.1 sign-in, no keys in config). Bundles four skills: kling-ai, kling-ai-generate-image, kling-ai-generate-video, and kling-ai-generate-audio. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration and Markdown only. Disclosure — hosted-only connector with no local code; every tool call goes to kling.ai using the user's OAuth token, and media generation calls consume Kling account credits. The package marks the kling-ai server untrusted so Hermes asks before write-capable generation calls. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: klingai-developer
+tier: community
+category: tools
+docs_url: https://kling.ai/app/mcp/guide
+requires_hermes: ">=0.23.0"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

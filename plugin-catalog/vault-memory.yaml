@@ -1,0 +1,23 @@
+name: vault-memory
+repo: https://github.com/roborick/hermes-vault-memory
+sha: 0418c3ed74fbb1e69a9f793e8bf64ac225ac62af
+version: "0.1.0"
+title: "Vault Memory"
+description: "Plain-Markdown memory vault: exports each finished chat and Kanban session to one scrubbed Markdown note (usable as an Obsidian vault) and adds vault_search, a local SQLite FTS5/BM25 search over that folder, plus vault_activity (one day's sessions and outcomes, for digests), a skill, a `hermes vault-memory` CLI and two opt-in automation blueprints (a nightly digest written into the vault and a morning brief delivered where you choose). Standard library only: no LLM, no server, no API key, no network. It is not a memory provider and pairs with any of them. Disclosure — local only, nothing leaves the machine: it reads Hermes's state.db read-only and writes full session transcripts (after built-in and configurable secret scrubbing) as Markdown into a folder you choose (vault/Sessions under the Hermes home by default), from a throttled background thread after turns and from the on_session_end / on_session_finalize hooks; the search index lives under the Hermes home (cache/vault-memory). If you sync that folder (Obsidian Sync, iCloud, Dropbox, git), your transcripts go with it; exclude the sessions folder from sync if you do not want that. The repository also holds a benchmark harness (bakeoff/) that the plugin never imports."
+maintainer: roborick
+tier: community
+category: memory
+docs_url: https://github.com/roborick/hermes-vault-memory#readme
+readme: true
+known_issues:
+  - "vault_search shares its name with the obsidian-rag and obsidian-memex tools; Hermes rejects the second registration, so enable only one of these plugins."
+capabilities:
+  provides_tools:
+    - vault_search
+    - vault_activity
+  provides_hooks:
+    - on_session_end
+    - on_session_finalize
+  provides_middleware: []
+  requires_env: []
+requires_hermes: ">=0.23.0"

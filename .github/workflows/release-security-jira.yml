@@ -1,0 +1,113 @@
+name: Release security fixes to Jira
+
+# After a stable release: close the Jira issues security-findings-jira.yml filed for Dependabot
+# alerts and private security reports that a published stable release fixed, i.e. whose fix is
+# in that release's changes since the previous stable release
+# (scripts/ci/release_security_jira.py). Each closed issue gets a comment naming the release and
+# the evidence (fixing commit or referencing commits).
+#
+# It runs as the release's last step without being part of it: after every green Stable Release
+# run (stable titles; reruns included) and every green Stable Release Publication pass. A green
+# run is not always a published one (drafts wait for `release.py publish` or a later sequencer
+# pass), so the script never trusts the trigger's version: it closes whatever any published
+# release contains, and a run that finds nothing new is a no-op. A Jira failure here never turns
+# a release red or triggers the reconciler's reruns.
+#
+# The repo is public and so are these logs: the script prints counts, versions and Jira keys only.
+#
+# Setup (in the `trusted-automation` environment, shared with security-findings-jira.yml):
+#   vars.SECURITY_APP_CLIENT_ID, secrets.SECURITY_APP_PRIVATE_KEY: a GitHub App installed on this
+#     repo with "Contents: read", "Dependabot alerts: read" and
+#     "Repository security advisories: read".
+#   vars.JIRA_BASE_URL, vars.JIRA_PROJECT_KEY, secrets.JIRA_USER_EMAIL, secrets.JIRA_API_TOKEN:
+#     the account also needs Transition and Add comment permission in the project.
+#   vars.JIRA_DONE_TRANSITION (optional): the transition to use; default is the first one into a
+#     done status. vars.JIRA_RESOLUTION (optional): resolution to set, e.g. Fixed.
+
+on:
+  workflow_run:
+    workflows: ['Stable Release', 'Stable Release Publication']
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Report what would close without changing Jira.'
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  close:
+    # Canary and commit builds run Stable Release too ("Canary release …", "Commit release …"):
+    # they publish nothing stable. A publication pass with nothing to reconcile ends `skipped`.
+    if: >-
+      github.repository == 'NousResearch/hermes-agent' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       (github.event.workflow_run.name == 'Stable Release Publication' ||
+        github.event.workflow_run.name == 'Stable Release' &&
+        startsWith(github.event.workflow_run.display_title, 'Stable release ')))
+    # Job-level, so runs whose `if` is false never enter the group and replace a pending real
+    # one. A pending run replaced by another real one loses nothing: each run covers every
+    # published release.
+    concurrency:
+      group: release-security-jira
+      cancel-in-progress: false
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 20
+    environment: trusted-automation
+    permissions:
+      contents: read
+    steps:
+      # Full history and tags: the script checks which release tags contain each fix.
+      - uses: useblacksmith/checkout@25227e61ff9dafe400e22fa487b673eac4e4409a  # v1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.11"
+
+      # get-app-token silently falls back to GITHUB_TOKEN, which cannot read either API.
+      - name: Require the security App credentials
+        env:
+          CLIENT_ID: ${{ vars.SECURITY_APP_CLIENT_ID }}
+          HAS_KEY: ${{ secrets.SECURITY_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [ -z "$CLIENT_ID" ] || [ "$HAS_KEY" != true ]; then
+            echo "::error::Set vars.SECURITY_APP_CLIENT_ID and secrets.SECURITY_APP_PRIVATE_KEY in the trusted-automation environment."
+            exit 1
+          fi
+
+      - name: Get GitHub App token
+        id: app-token
+        uses: ./.github/actions/get-app-token
+        with:
+          client-id: ${{ vars.SECURITY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SECURITY_APP_PRIVATE_KEY }}
+
+      - name: Close Jira issues fixed by a published release
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          JIRA_BASE_URL: ${{ vars.JIRA_BASE_URL }}
+          JIRA_PROJECT_KEY: ${{ vars.JIRA_PROJECT_KEY }}
+          JIRA_DONE_TRANSITION: ${{ vars.JIRA_DONE_TRANSITION }}
+          JIRA_RESOLUTION: ${{ vars.JIRA_RESOLUTION }}
+          JIRA_USER_EMAIL: ${{ secrets.JIRA_USER_EMAIL }}
+          JIRA_API_TOKEN: ${{ secrets.JIRA_API_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          MAIN_REF: origin/${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          args=()
+          if [ "$DRY_RUN" = true ]; then args+=(--dry-run); fi
+          python scripts/ci/release_security_jira.py \
+            --repo "$GITHUB_REPOSITORY" \
+            --main-ref "$MAIN_REF" \
+            "${args[@]}"

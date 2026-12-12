@@ -98,11 +98,11 @@ VOICE_ASIDE_NOTE = (
 )
 
 
-def _answers_spoken_aside(agent: Any) -> bool:
-    """True when this turn is a spoken aside the last voice turn ended before taking, handed back as
-    its own turn (``turn_finalizer._settle_leftover_steer``): its reply is spoken like that turn's."""
+def claim_spoken_aside(agent: Any, text: Any) -> bool:
+    """True when *text* (this turn's user row) is what the last voice turn ended before taking and
+    handed back as its own turn (``turn_finalizer._settle_leftover_steer``): every aside left over,
+    joined. The hand-back is consumed either way: it is for the very next turn only."""
     words = vars(agent).pop("_voice_aside_followup", None)
-    text = getattr(agent, "_persist_user_message_override", None)
     return bool(words) and isinstance(text, str) and text.strip() == words
 
 
@@ -112,8 +112,7 @@ def voice_turn_note(agent: Any) -> str:
     is off, then the user's ``voice.instructions``; ``""`` when unmarked or both are off.
     Rides the user message, so the system prompt stays byte-stable. A spoken turn's mid-turn steers
     are framed with ``VOICE_ASIDE_NOTE`` (``agent._voice_steer_note``, read by ``steer_user_row``)."""
-    aside = _answers_spoken_aside(agent)  # always consumed: the hand-back is for the very next turn
-    spoken = getattr(agent, "_spoken_reply_pending", False) is True or aside
+    spoken = getattr(agent, "_spoken_reply_pending", False) is True
     agent._spoken_reply_pending = False
     agent._voice_steer_note = VOICE_ASIDE_NOTE if spoken else ""
     if not spoken:

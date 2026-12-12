@@ -41,6 +41,9 @@ const COMPARED_FIELDS = [
   // Safety-refused display block — drives the greyed notice, so attaching or
   // changing it (resume replay) must repaint, like errorSurface.
   'contentRefused',
+  // A voice aside's row continues the voice turn: a refresh that learns the flag must reach the
+  // voice speech and caption selectors that read it.
+  'voiceAside',
   // The inline resend offer and its payload: a refresh that learns or loses it
   // changes whether the notice is actionable.
   'failedTurnRetry',

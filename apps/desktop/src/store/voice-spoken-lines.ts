@@ -23,7 +23,6 @@ import { atom, onMount } from 'nanostores'
 import { chatMessageText } from '@/lib/chat-messages'
 
 import { $sessionStates } from './session-states'
-import { isVoiceAside } from './voice-asides'
 
 export const VOICE_SPOKEN_LINES_STORAGE_KEY = 'hermes.desktop.voice-spoken-lines.v1'
 
@@ -224,6 +223,8 @@ interface AnchorMessage {
   role: string
   submissionId?: string
   text: string
+  /** Said to Voice Chat while the turn worked (`ChatMessage.voiceAside`): not a prompt of its own. */
+  voiceAside?: true
 }
 
 /**
@@ -265,12 +266,13 @@ function chatMessages(runtimeId: null | string, storedSessionId: string) {
       pending: message.pending,
       role: message.role,
       submissionId: message.submissionId,
-      text: chatMessageText(message)
+      text: chatMessageText(message),
+      voiceAside: message.voiceAside
     }))
   }
 }
 
-const isPrompt = (message: { text: string }) => !isVoiceAside(message.text)
+const isPrompt = (message: AnchorMessage) => !message.voiceAside
 
 /** The runtime that holds chat `storedSessionId` now: it keeps its identity through a compression
  *  rotation, which gives the chat a new stored id mid-line. */

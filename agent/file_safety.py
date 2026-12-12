@@ -758,16 +758,3 @@ def get_container_mirror_warning(path: str, mirror_prefix: str | None = None) ->
         "the real HERMES_HOME.",
         "after explicit user direction, retry",
     )
-
-
-# The outbound upload guard lives in agent.outbound_files, which imports this module; re-export it lazily.
-_OUTBOUND_EXPORTS = frozenset({
-    "OutboundFileError", "UploadFile", "UploadScan",
-    "scan_outbound_directory", "scan_outbound_file", "validate_outbound_upload_path"})
-
-
-def __getattr__(name: str):
-    if name in _OUTBOUND_EXPORTS:
-        from agent import outbound_files
-        return getattr(outbound_files, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

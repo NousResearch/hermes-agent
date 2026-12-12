@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from agent.file_safety import OutboundFileError, scan_outbound_directory, scan_outbound_file
+from agent.outbound_files import OutboundFileError, scan_outbound_directory, scan_outbound_file
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
 FAKE_TOKEN = "ghp_" + "A1b2" * 9

@@ -14,12 +14,14 @@ import {
 } from '@/lib/spoken-reply'
 import { CONVERSATION_LEASE, READ_ALOUD_LEASE, syncTtsLease } from '@/lib/tts-lease'
 import {
+  engineKeyRoute,
   isLiveEngineMode,
   LIVE_ENGINE_SIGN_IN,
   LIVE_ENGINE_VENDOR,
   type LiveAuthFallback,
   type LiveEngineMode
 } from '@/lib/voice-live'
+import { engineShortName } from '@/lib/voice-live-copy'
 import { isVoiceAsideNote, voiceAsideNote, type VoiceToolActivity, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { clearWakeIndicator, syncWakeIndicatorWithVoice } from '@/lib/wake-indicator'
 import { $voiceConversationStartRequest, isFreshDraftScope, takeVoiceConversationStart } from '@/store/composer'
@@ -35,7 +37,8 @@ import {
   engineStatusFor,
   refreshVoiceLiveStatus,
   selectedVoiceChatMode,
-  setLiveEngineAuth
+  setLiveEngineAuth,
+  signInForLiveEngine
 } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
@@ -47,7 +50,6 @@ import type { ComposerTarget } from '../focus'
 import { onComposerDictationRequest, onComposerVoiceToggleRequest } from '../focus'
 import { useComposerScope, useComposerSurfaceId } from '../scope'
 import type { ChatBarProps } from '../types'
-import { engineKeyRoute, engineShortName, signInForLiveEngine } from '../voice-engine-rows'
 
 import { useAutoSpeakReplies } from './use-auto-speak-replies'
 import { useVoiceConversation } from './use-voice-conversation'
@@ -359,11 +361,17 @@ export function useComposerVoice({
     const engine = engineStatusFor($voiceLiveStatus.get(), refused)
     const signIn = LIVE_ENGINE_SIGN_IN[refused]
 
-    if (!signIn || !engine?.credentials?.subscription || engine.auth === 'api_key') {
+    // auto with a key: the key was tried after the plan, so the failure is the key's (the hook's
+    // own toast carries the vendor detail); only a call that ended on the plan is the plan's.
+    const endedOnPlan =
+      engine?.credentials?.subscription &&
+      (engine.auth === 'subscription' || (engine.auth === 'auto' && !engine.credentials.apiKey))
+
+    if (!signIn || !endedOnPlan) {
       return false
     }
 
-    const hasKey = engine.credentials.apiKey
+    const hasKey = engine?.credentials?.apiKey === true
     notify({
       action: hasKey
         ? {

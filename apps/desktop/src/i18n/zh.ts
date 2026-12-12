@@ -3529,7 +3529,7 @@ export const zhOverrides = {
     voiceEngineLive: 'GPT-Live（全双工，委托给 Hermes）',
     voiceEngineLiveNeedsKey: 'GPT-Live：登录或添加 OpenAI API 密钥',
     voiceEngineGeminiLive: 'Gemini Live（全双工，委托给 Hermes）',
-    voiceEngineGeminiLiveNeedsKey: 'Gemini Live：登录或添加 Gemini API 密钥',
+    voiceEngineGeminiLiveNeedsKey: 'Gemini Live：添加 Gemini API 密钥',
     voiceEngineNotInNous: '实时语音使用你自己的 OpenAI、xAI 或 Google 账户，而不是你的 Nous 订阅。语音转文字 + Hermes 语音可通过 Nous 使用。',
     voiceAccessDescription: '实时语音使用你的订阅登录或你自己的 API 密钥。两者都有时，先用订阅；当套餐的语音额度用完时由 API 密钥接替。',
     voiceAccessUse: engine => `${engine} 使用`,

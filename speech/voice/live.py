@@ -36,6 +36,8 @@ import logging
 import urllib.error
 import urllib.request
 import uuid
+
+import httpx
 from typing import Any, Optional
 
 from agent.codex_headers import codex_cloudflare_headers
@@ -84,7 +86,9 @@ def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:
     """The profile's ``openai-codex`` sign-in (bearer + Codex base URL), or None."""
     try:
         creds = auth_codex.resolve_codex_runtime_credentials(read_only=read_only)
-    except AuthError:
+    except (AuthError, httpx.HTTPError, OSError) as exc:
+        # A refresh the login server cannot answer must not block a working API key (auto).
+        logger.warning("GPT-Live: the ChatGPT sign-in is unavailable (%s)", type(exc).__name__)
         return None
     token = str(creds.get("api_key") or "").strip()
     base = str(creds.get("base_url") or "").strip().rstrip("/")

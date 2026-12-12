@@ -68,36 +68,54 @@ def _section(voice: dict[str, Any]) -> dict[str, Any]:
     return section if isinstance(section, dict) else {}
 
 
-def _credentials(section: dict[str, Any]
-                 ) -> tuple[str, list[LiveCredential], Optional[LiveCredential], Optional[LiveCredential]]:
-    """``(preference, candidates in order, sign-in, key)`` under ``voice.grok_live.auth``
-    (``speech.voice.live_auth``). The sign-in is the xAI OAuth login: a SuperGrok / X Premium+
-    plan mints realtime client secrets although xAI's TTS refuses it. The key is
-    ``voice.grok_live.api_key``, else ``XAI_API_KEY``."""
+def _sign_in(read_only: bool) -> Optional[LiveCredential]:
+    """The xAI OAuth login (SuperGrok / X Premium+), which mints realtime client secrets although
+    xAI's TTS refuses it. ``read_only`` (status) peeks at the pool without refreshing a token."""
     from hermes_cli.auth_xai import resolve_xai_http_credentials  # lazy: pulls the auth store
 
-    preference = live_auth.auth_preference(section)
+    if read_only:
+        from agent.credential_pool import load_pool
+
+        entry = load_pool("xai-oauth").peek()
+        token = str(getattr(entry, "runtime_api_key", None) or getattr(entry, "access_token", "") or "").strip()
+        return LiveCredential(token, DEFAULT_XAI_API_BASE_URL, live_auth.KIND_SUBSCRIPTION, SOURCE_OAUTH) if token else None
     signed_in = resolve_xai_http_credentials()  # the sign-in when present, else XAI_API_KEY
-    sign_in = None
-    if signed_in.get("provider") == "xai-oauth" and str(signed_in.get("api_key") or "").strip():
-        sign_in = LiveCredential(str(signed_in["api_key"]).strip(),
-                                 str(signed_in.get("base_url") or DEFAULT_XAI_API_BASE_URL),
-                                 live_auth.KIND_SUBSCRIPTION, SOURCE_OAUTH)
+    token = str(signed_in.get("api_key") or "").strip()
+    if signed_in.get("provider") != "xai-oauth" or not token:
+        return None
+    return LiveCredential(token, str(signed_in.get("base_url") or DEFAULT_XAI_API_BASE_URL),
+                          live_auth.KIND_SUBSCRIPTION, SOURCE_OAUTH)
+
+
+def _api_key(section: dict[str, Any]) -> Optional[LiveCredential]:
+    """``voice.grok_live.api_key``, else ``XAI_API_KEY`` (never touches the OAuth pool)."""
+    from hermes_cli.auth_xai import _resolve_explicit_xai_api_key, resolve_xai_http_credentials
+
     inline = str(section.get("api_key") or "").strip()
-    keyed = {} if inline else resolve_xai_http_credentials(prefer_api_key=True)
-    key = None
     if inline:
-        key = LiveCredential(inline, DEFAULT_XAI_API_BASE_URL, live_auth.KIND_API_KEY, SOURCE_CONFIG)
-    elif keyed.get("provider") == "xai" and str(keyed.get("api_key") or "").strip():
-        key = LiveCredential(str(keyed["api_key"]).strip(), str(keyed.get("base_url") or DEFAULT_XAI_API_BASE_URL),
-                             live_auth.KIND_API_KEY, SOURCE_API_KEY)
+        return LiveCredential(inline, DEFAULT_XAI_API_BASE_URL, live_auth.KIND_API_KEY, SOURCE_CONFIG)
+    if not str(_resolve_explicit_xai_api_key() or "").strip():
+        return None
+    keyed = resolve_xai_http_credentials(prefer_api_key=True)  # the key, behind the pinned base URL
+    return LiveCredential(str(keyed["api_key"]).strip(), str(keyed.get("base_url") or DEFAULT_XAI_API_BASE_URL),
+                          live_auth.KIND_API_KEY, SOURCE_API_KEY)
+
+
+def _credentials(section: dict[str, Any], *, read_only: bool = False
+                 ) -> tuple[str, list[LiveCredential], Optional[LiveCredential], Optional[LiveCredential]]:
+    """``(preference, candidates in order, sign-in, key)`` under ``voice.grok_live.auth``
+    (``speech.voice.live_auth``). A key-only call never resolves (or refreshes) the sign-in."""
+    preference = live_auth.auth_preference(section)
+    skip_sign_in = preference == live_auth.AUTH_API_KEY and not read_only
+    sign_in = None if skip_sign_in else _sign_in(read_only)
+    key = _api_key(section)
     return preference, live_auth.ordered(preference, sign_in, key), sign_in, key
 
 
 def grok_live_status(voice: dict[str, Any]) -> dict[str, Any]:
     """Non-secret readiness of the Grok Voice engine for this profile. Never returns the key."""
     section = _section(voice)
-    preference, _candidates, sign_in, key = _credentials(section)
+    preference, _candidates, sign_in, key = _credentials(section, read_only=True)
     return {
         **live_auth.access_status(ACCESS, preference, sign_in, key, NO_CREDENTIAL_REASON),
         "model": str(section.get("model") or DEFAULT_GROK_LIVE_MODEL),

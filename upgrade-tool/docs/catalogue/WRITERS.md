@@ -310,6 +310,8 @@ Remove flat catalog_name/catalog_tier; nested name, repo (source before #), tier
 
 ### `cache/left-core-notices.jsonl`
 
+The tagged first-stamp append requires a relative profile pin using the release process’s cwd. The offline config pass does not invoke this writer; existing bytes and metadata remain untouched. See `v0.22.6` and `v0.23.5:hermes_cli/config_migrations_browser.py:63–67,115–119,134–146`; `v1.0.2` same path `:108–119,134–151`.
+
 | Release / operation | Trigger and output | Source |
 |---|---|---|
 | 0.22.6–0.23.5 | `_queue_notice`: D of **message string** +LF, append only if exact encoded line absent in UTF-8-sig splitlines, under lock. | `v0.22.6:hermes_cli/left_core_migration.py:732–764` |

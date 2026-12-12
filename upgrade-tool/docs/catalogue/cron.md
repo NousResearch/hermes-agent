@@ -53,9 +53,9 @@ Damaged input (J19): the release handles a declaration without literal `'missed'
 
 ### executions-declared-schema
 
-Fresh branch (FRESH.md §3, Other store opens): Initialize the absent destination on startup recovery even when idle. Complete all applicable tail columns and indexes after CREATE. Initialize incidents independently on their own open from 0.20.6. An early zero-byte image is not completion.
+**INTERIM LAUNCH PREMISE — pending the project owner's confirmation.** The offline passes follow this interim rule today: use the shared launch-scope resolver and represent a scheduler-owning boot only where this home's existing execution ledger establishes one. Unknown or absent evidence means no start-triggered write and no store created from nothing; do not infer a scheduler launch from a bare home, job list, incidental file or supervisor child marker. This scopes offline `executions-open`: the release can create an empty ledger on reached recovery; incident storage has a separate owner and idle recovery does not open it. See [gateway §3](gateway.md#delivery-create-base) for the corresponding gateway premise.
 
-`cron/executions.db`, open of executions and **separate** open of incidents. Needed: fresh recovery-open destination or existing identified store missing a target table/index, or `cron_incidents.alerted_at` absent when declared; on a newly created table finish its target columns/indices. For already-existing execution tables the alterations below have their own predicates; don't run two row migrations. No fresh historical incidents, outcomes or receipts.
+`cron/executions.db`, open of executions and **separate** open of incidents. Release declaration: reached recovery open initializes or completes the table/indexes; a separately reached incident open can declare `alerted_at`. Offline authorize execution-ledger writes only under the interim premise and do not initiate an incident open from bare scheduler idle recovery. For already-existing execution tables the alterations below have their own predicates; don't run two row migrations. No fresh historical incidents, outcomes or receipts.
 
 |First|Last|Declared objects, cumulative delta / first source|
 |---|---|---|

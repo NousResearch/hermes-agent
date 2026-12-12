@@ -532,8 +532,9 @@ NOTICES = {
     ),
     'state-fts-retired-tokenizer': (
         'F05', 'state-open', '0.20.1', '0.23.0', '(a)',
-        'The CJK search index still needs work. If you stay on Hermes 0.23.0 or earlier, run `hermes '
-        'sessions optimize-storage` with the native tokenizer installed.',
+        'The native CJK search index still needs work. To finish it on Hermes 0.23.0 or earlier, run '
+        '`hermes sessions optimize-storage` with the native tokenizer installed. Hermes 0.23.1 or later '
+        'retires this index instead.',
     ),
     'other-stores-matrix-keys': (
         'O09', 'auth-open', '0.20.1', '1.0.2', '(a)',
@@ -619,6 +620,26 @@ NOTICES = {
     'other-stores-honcho-memory': (
         'O14', 'left-core', '0.20.1', '0.21.5', '(b)',
         'Local memory was not uploaded to Honcho. Check the original peer before transferring anything.',
+    ),
+    'state-display-unscannable-slots': (
+        'S22', 'display-read', '0.21.4', '1.0.2', '(b)',
+        'Some legacy messages could not receive display ordering. Review the original transcript.',
+    ),
+    'state-reset-excluded-children': (
+        'S23', 'reset-reopen', '0.21.4', '1.0.2', '(b)',
+        'Some older reset children no longer qualify for automatic lineage marking. Check the original '
+        'conversation before resuming.',
+    ),
+    'gateway-ledger-multiplex-pending': (
+        'G28', 'delivery-ledger', '0.21.5', '1.0.2', '(b)',
+        'Undelivered replies remain in a profile ledger that the multiplexed gateway no longer reads. '
+        'Check that profile before retrying.',
+    ),
+    'kanban-tui-reclaim-narrowed': (
+        'K13', 'tui-reclaim', '0.23.6', '1.0.2', '(b)',
+        'Some Kanban notifications may remain tied to an older TUI session. This release no longer '
+        'reclaims those subscriptions when you resume the former chat. The upgrade left the subscriptions'
+        ' and their cursors unchanged.',
     ),
 }
 

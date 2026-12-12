@@ -1442,7 +1442,7 @@ Evidence: `v1.0.2:hermes_cli/kanban_db_notify.py:67` · `v1.0.2:hermes_cli/kanba
 
 **STILL-WORKS-IF** · `kanban.md:178–183,243; P1103,1156` · 0.23.1+ · CLI, TUI or first feature use. Needs: actual resumed session.
 
-`tui-reclaim` is no-write. At 1.0.2 the actual session’s poll still rekeys eligible marked lineages, with destination winning. From 0.23.6 a subscription relying solely on an excluded unmarked worker-created compression child of an ordinary chat stays at its original key; exact-ID poll or retention can still act. Future notice proposal only; no row this round. See [kanban §3](kanban.md#kanban-tui-subscription-reclaim).
+`tui-reclaim` is no-write. At 1.0.2 the actual session’s poll still rekeys eligible marked lineages, with destination winning. From 0.23.6 a subscription relying solely on an excluded unmarked worker-created compression child of an ordinary chat stays at its original key; exact-ID poll or retention can still act. K13 reports positively proved lost reachability; the pass never rekeys offline. See [kanban §3](kanban.md#kanban-tui-subscription-reclaim).
 
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
@@ -1503,6 +1503,26 @@ Evidence: `v0.22.3:hermes_state_portability.py:681` · `v1.0.1:persistence/sqlit
 **Gate in current entries:** Covered for this branch. The preservation condition above is required; external availability is not certified.
 
 Evidence: `v1.0.2:tui_gateway/methods_projects.py:303` · `v1.0.2:persistence/sqlite/conversation/_store/portability.py:122` · `v1.0.2:persistence/sqlite/conversation/_store/sessions.py:612`.
+
+### S22 — Nonpositive display slots
+
+**LOST** · From 0.21.4 the writable display scan starts at zero and omits active/compacted rows with nonpositive IDs. Earlier full reads could fill the slots; 1.0.2 does not. These IDs are damaged input (S10); neither pass nor warning renumbers or fills them.
+
+### S23 — Excluded reset children
+
+**LOST** · The final reopen still marks eligible children but excludes older same-key children with explicit branch/delegate provenance, tool source or an earlier start. Capture the old reset boundary before any selected reopen clears it. No standalone writer.
+
+### G28 — Multiplex-stranded ledger
+
+**LOST** · A proved multiplex-served named profile can retain pending, attempting or failed replies in its own ledger. From 0.21.5 the gateway reads its process-home ledger. A real separate launch can still read the profile’s ledger; never move rows or spend attempts offline.
+
+### K13 — Narrowed TUI reclaim
+
+**LOST** · The final live session poll still reclaims reachable marked descendants. A stored subscription reached only by the older preferred walk stays under its exact original ID. Only the ordinary explicit-slug poll’s available, local SQLite family supplies a witness; no owner election or cursor change.
+
+### K14 — Hardlinked board entries
+
+**INPUT-ERROR** · Distinct named board entries on one device/inode are held as a group before preflight. Stock mutates that shared file in place, but staged replacement would split it. This is scoped damage, not a §4 notice.
 
 ### S06 — Former compression edge
 

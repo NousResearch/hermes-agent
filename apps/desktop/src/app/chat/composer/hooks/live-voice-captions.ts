@@ -7,11 +7,12 @@
  *   reading text the chat already shows. A hand-off closes the voice's line in progress (its "On
  *   it."), later hand-offs of the same answer do not (each would cut the reading into words), and
  *   a line read then is dropped when it mostly repeats what was handed over (`echoesShownText`).
- * - Small talk: what the user says waits, with the voice's replies to it, until the user has been
- *   quiet for `HEARD_HOLD_MS`. Words a Hermes turn took meanwhile (`delegated`: a request said in
- *   two breaths is one prompt row) are dropped; the rest become "You said" lines, each before the
- *   voice's reply to it, which is shown even when it restates the answer ("That's done: the tests
- *   pass."), since it answers a new question.
+ * - Small talk: what the user says waits, with the voice's replies to it, until the voice has
+ *   replied (plus `REPLY_GRACE_MS`, the time a delegation takes to arrive behind its "On it.") or,
+ *   with no reply, `UNANSWERED_HOLD_MS` after the user stopped. Words a Hermes turn took meanwhile
+ *   (`delegated`: a request said in two breaths is one prompt row) are dropped; the rest become
+ *   "You said" lines, each before the voice's reply to it, which is shown even when it restates
+ *   the answer ("That's done: the tests pass."), since it answers a new question.
  */
 import {
   createLiveSpokenLineBuffer,
@@ -44,8 +45,10 @@ interface SaidContext {
   show: null | VoiceSpokenLineSink
 }
 
-/** How long the user's words wait (after they stop talking) for a Hermes turn to take them. */
-const HEARD_HOLD_MS = 4_000
+/** After the voice replied to the user's words: time for a delegation to land behind its reply. */
+const REPLY_GRACE_MS = 1_500
+/** The user's words with no reply yet: how long after they stopped they wait for one. */
+const UNANSWERED_HOLD_MS = 15_000
 
 export class LiveVoiceCaptions {
   private delegations = 0
@@ -61,7 +64,7 @@ export class LiveVoiceCaptions {
       isSpeaking: () => false,
       onLine: (text, show) => {
         this.queue.push({ kind: 'heard', show, text })
-        this.holdQueue()
+        this.holdQueue(UNANSWERED_HOLD_MS)
       }
     })
     this.said = createLiveSpokenLineBuffer<SaidContext>({
@@ -82,6 +85,8 @@ export class LiveVoiceCaptions {
 
         if (!this.waitingForUser()) {
           this.release()
+        } else if (reply) {
+          this.holdQueue(REPLY_GRACE_MS)
         }
       }
     })
@@ -96,7 +101,7 @@ export class LiveVoiceCaptions {
     this.said.flush()
     this.relaying = false
     this.heard.push(delta)
-    this.holdQueue()
+    this.holdQueue(UNANSWERED_HOLD_MS)
   }
 
   /** A transcript delta of the voice. */
@@ -140,9 +145,9 @@ export class LiveVoiceCaptions {
     return this.queue.some(line => line.kind === 'heard')
   }
 
-  private holdQueue() {
+  private holdQueue(ms: number) {
     this.clearReleaseTimer()
-    this.releaseTimer = setTimeout(() => this.release(), HEARD_HOLD_MS)
+    this.releaseTimer = setTimeout(() => this.release(), ms)
   }
 
   /** File every queued line in order: the user's words as "You said", the voice's lines after. */

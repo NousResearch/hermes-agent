@@ -29,7 +29,6 @@ import {
 } from '@/store/voice-live'
 import { $autoSpeakReplies, $voiceStopPhrase, setAutoSpeakReplies } from '@/store/voice-prefs'
 import { answerVoicePrompt, pendingVoicePrompt, type VoicePrompts, voicePromptSpeech } from '@/store/voice-prompts'
-import { voiceSpokenLineRecorder } from '@/store/voice-spoken-lines'
 import { retainVoiceStreamPaint } from '@/store/voice-stream-paint'
 import { pauseWakeWord, resumeWakeAfterVoice } from '@/store/wake-word'
 
@@ -44,6 +43,7 @@ import { useVoiceConversation } from './use-voice-conversation'
 import { useVoiceLiveConversation } from './use-voice-live-conversation'
 import { chatLiveHistory } from './use-voice-live-prewarm'
 import { useVoiceRecorder } from './use-voice-recorder'
+import { useVoiceSpokenLineBinding } from './use-voice-spoken-line-binding'
 
 interface UseComposerVoiceArgs {
   busy: boolean
@@ -101,7 +101,9 @@ export function useComposerVoice({
   const { t } = useI18n()
   // A tile's composer speaks ITS transcript, not the primary chat's.
   const { $messages } = useComposerScope()
-  const view = useSessionView()
+  // Where the voice's spoken lines are shown (store/voice-spoken-lines.ts): display only, they never
+  // become a message, a submit or model input.
+  const { beginSpokenLine, submitFromVoice } = useVoiceSpokenLineBinding(useSessionView().$transcriptStoredId)
 
   // Wake the voice loop once when a pending reply first becomes speakable,
   // without re-rendering the composer for every streamed token. The live
@@ -212,7 +214,7 @@ export function useComposerVoice({
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
-    await onSubmit(text, { voiceTurn: true })
+    await submitFromVoice(() => onSubmit(text, { voiceTurn: true }))
   }
 
   /** A GPT-Live delegation → Hermes turn. The bubble and the persisted row are
@@ -221,12 +223,8 @@ export function useComposerVoice({
     triggerHaptic('submit')
     resetBrowseState(sessionId)
     clearDraft()
-    await onSubmit(text, { surface: 'voice-live', voiceContext })
+    await submitFromVoice(() => onSubmit(text, { surface: 'voice-live', voiceContext }))
   }
-
-  // A line the voice starts saying is bound to the chat on screen now (store/voice-spoken-lines.ts):
-  // display only, it never becomes a message, a submit or model input.
-  const beginSpokenLine = () => voiceSpokenLineRecorder(view.$transcriptStoredId.get(), view.$transcriptStoredId)
 
   /** Recent text turns of this chat, as the live voice model's startup history. */
   const seedLiveHistory = () => chatLiveHistory($messages.get())

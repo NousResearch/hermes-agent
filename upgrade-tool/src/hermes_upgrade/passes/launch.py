@@ -841,7 +841,8 @@ def scheduler_start_established(
     """True for a represented scheduler-owning boot reaching this home's existing ledger.
 
     Listing and manual runs can create a ledger; require a marker written by a ticker owner.
-    A marker proves a historical run, not the next one; a current owner must also be established.
+    Together they establish past ownership over this ledger, subject to stored vetoes and proved
+    launch facts; they identify neither the next owning process nor any particular startup sweep.
     """
     return _scope_for(home, target, homes, machine, facts).scheduler_start_established(home)
 
@@ -941,7 +942,11 @@ def _scheduler_pair(home, target, facts, prepared, proof) -> _Gateway:
     if proof is not True:
         return proof, None
     candidates, uncertain = _scheduler_candidates(home, target, facts, prepared)
-    answer = True if candidates else None if uncertain else False
+    # Unknown launch inputs affect placement, not proof of a historical scheduler run.
+    if candidates or facts.gateway_ticker is None or facts.desktop_home is None:
+        answer = True
+    else:
+        answer = None if uncertain else False
     return answer, next(iter(candidates.values())) if not uncertain and len(candidates) == 1 else None
 
 

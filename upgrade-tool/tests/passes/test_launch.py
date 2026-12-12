@@ -321,7 +321,7 @@ def test_scheduler_needs_execution_ledger(tmp_path, check, target, sql, marker, 
 
     def call(homes):
         home = homes[0]
-        assert scheduler_start_established(home, target, homes=homes) is None
+        assert scheduler_start_established(home, target, homes=homes) is expected
         assert scheduler_launch_home(home, target, homes=homes) is None  # ledger cannot identify the process
         desktop = LaunchFacts(gateway_ticker=False, desktop_home='root')
         assert scheduler_start_established(home, target, homes=homes, facts=desktop) is expected
@@ -893,7 +893,7 @@ def test_gateway_cron_roster_is_not_adapter_roster_after_cutover(tmp_path, check
 
 
 @pytest.mark.parametrize('target', ['0.23.3', '0.23.4', '1.0.0', '1.0.2'])
-def test_scheduler_history_does_not_establish_next_owner(tmp_path, check, target):
+def test_scheduler_launch_home_history_does_not_establish_owner(tmp_path, check, target):
     _sql(tmp_path, OBLIGATIONS)
     _sql(tmp_path, EXECUTIONS, 'cron/executions.db')
     _file(tmp_path, 'cron/ticker_heartbeat', b'1700000000')
@@ -903,21 +903,29 @@ def test_scheduler_history_does_not_establish_next_owner(tmp_path, check, target
 
     def call(homes):
         home = homes[0]
-        for facts, expected in (
-            (LaunchFacts(), None),
-            (LaunchFacts(gateway_ticker=False), None),
-            (LaunchFacts(gateway_ticker=False, desktop_home=False), False),
-            (LaunchFacts(gateway_ticker=True, desktop_home=False), True),
-            (LaunchFacts(gateway_ticker=False, desktop_home='root'), True),
+        for facts, start, owner in (
+            (LaunchFacts(), True, None),
+            (LaunchFacts(gateway_ticker=False), True, None),
+            (LaunchFacts(desktop_home=False), True, None),
+            (LaunchFacts(gateway_ticker=False, desktop_home=False), False, None),
+            (LaunchFacts(gateway_ticker=True, desktop_home=False), True, home),
+            (LaunchFacts(gateway_ticker=False, desktop_home='root'), True, home),
+            (LaunchFacts(gateway_ticker=True, desktop_home='root'), True, home),
         ):
-            assert scheduler_start_established(home, target, homes=homes, facts=facts) is expected
+            assert scheduler_launch_home(home, target, homes=homes, facts=facts) is owner
+            assert scheduler_start_established(home, target, homes=homes, facts=facts) is start
 
     check(call)
     _file(tmp_path, 'profiles_run_elsewhere/default.json', b'{}')
 
     def elsewhere(homes):
-        expected = None if target == '0.23.3' else False
-        assert scheduler_start_established(homes[0], target, homes=homes) is expected
+        home = homes[0]
+        expected = target == '0.23.3'
+        assert scheduler_launch_home(home, target, homes=homes) is None
+        assert scheduler_start_established(home, target, homes=homes) is expected
+        facts = LaunchFacts(gateway_ticker=False, desktop_home='root')
+        assert scheduler_start_established(home, target, homes=homes, facts=facts) is expected
+        assert scheduler_launch_home(home, target, homes=homes, facts=facts) is (home if expected else None)
 
     check(elsewhere)
 

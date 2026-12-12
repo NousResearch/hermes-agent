@@ -532,6 +532,10 @@ export function directTtsStreamsPcm(tts: DirectTtsConfig): boolean {
   return tts.wire === 'elevenlabs-tts' || (tts.wire === 'openai-speech' && tts.provider === 'openai')
 }
 
+// How long a provider may take to start answering a synthesis request: the gateway's own TTS
+// clients use a fixed 60 s too. Without it a wedged endpoint leaves the reply "speaking" forever.
+const TTS_RESPONSE_TIMEOUT_MS = 60_000
+
 async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, signal?: AbortSignal) {
   const build = TTS_REQUESTS[tts.wire]
 
@@ -540,13 +544,27 @@ async function ttsFetch(tts: DirectTtsConfig, text: string, format: TtsFormat, s
   }
 
   const request = build(tts, text, format)
+  // The deadline covers the wait for the answer only: a streamed PCM body keeps flowing past it.
+  const deadline = new AbortController()
+  const timer = setTimeout(() => deadline.abort(), TTS_RESPONSE_TIMEOUT_MS)
+  let response: Response
 
-  const response = await fetch(request.url, {
-    method: 'POST',
-    headers: request.headers,
-    body: JSON.stringify(request.body),
-    signal
-  })
+  try {
+    response = await fetch(request.url, {
+      method: 'POST',
+      headers: request.headers,
+      body: JSON.stringify(request.body),
+      signal: signal ? AbortSignal.any([signal, deadline.signal]) : deadline.signal
+    })
+  } catch (error) {
+    if (deadline.signal.aborted && !signal?.aborted) {
+      throw new Error(`Speech synthesis timed out after ${TTS_RESPONSE_TIMEOUT_MS / 1000}s (${tts.provider} did not answer)`)
+    }
+
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
 
   if (!response.ok) {
     const provider = tts.wire === 'elevenlabs-tts' ? 'ElevenLabs' : tts.provider

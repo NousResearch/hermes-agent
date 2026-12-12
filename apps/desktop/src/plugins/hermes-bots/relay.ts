@@ -674,7 +674,7 @@ type RelayDeliverResult = {
   reason?: string
 }
 
-/** Act on a `bot_relay.deliver` answer: only a settled/failed receipt for THIS
+/** Act on a `bot_relay.deliver` answer: only a terminal receipt for THIS
  *  envelope posts back; anything else stays retained for recovery. A receipt
  *  names its admission, or is `refused` (terminal `failed`, nothing admitted). */
 async function settleRelayDelivery(
@@ -687,6 +687,13 @@ async function settleRelayDelivery(
 
   if (res.delivery_id !== envelopeId || !(res.admission_id || refused)) {
     noteBotAttention(attentionKey, 'Delivery identity unavailable; retained for recovery')
+
+    return
+  }
+
+  if (res.status === 'cancelled') {
+    clearBotAttention(attentionKey)
+    await postReply({ error: res.error || res.reply || 'Delivery cancelled', reason: 'cancelled' })
 
     return
   }

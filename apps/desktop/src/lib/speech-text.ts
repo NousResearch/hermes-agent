@@ -1,4 +1,9 @@
-const EMOJI_RE = /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]|[\u{FE0F}\u{200D}]|[\u{E0020}-\u{E007F}])+/gu
+// Emoji outside the pictograph blocks (Unicode emoji-data, BMP): voices name them ("stopwatch", "star"). Only these
+// code points, so math in the same blocks stays. Mirrors speech/synthesis/text_normalize.py _EMOJI_RE.
+const EMOJI_RE =
+  /(?:[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}\u{2122}\u{2139}\u{2194}-\u{2199}\u{21A9}\u{21AA}\u{231A}\u{231B}\u{2328}\u{23CF}\u{23E9}-\u{23F3}\u{23F8}-\u{23FA}\u{24C2}\u{25AA}\u{25AB}\u{25B6}\u{25C0}\u{25FB}-\u{25FE}\u{2934}\u{2935}\u{2B05}-\u{2B07}\u{2B1B}\u{2B1C}\u{2B50}\u{2B55}\u{3030}\u{303D}\u{3297}\u{3299}]|[\u{FE0F}\u{200D}]|[\u{E0020}-\u{E007F}])+/gu
+// Emoji punctuation keeps its sentence end ("Done\u203c Next" must not run on).
+const EMOJI_PUNCTUATION_RE = /[\u203C\u2049]/g
 
 const FENCED_CODE_RE = /```[\s\S]*?(?:```|$)/g
 const INLINE_CODE_RE = /`([^`]+)`/g
@@ -342,6 +347,7 @@ export function sanitizeTextForSpeech(text: string): string {
       .replace(INLINE_CODE_RE, '$1')
       .replace(URL_RE, '')
       .replace(MEDIA_PATH_RE, '')
+      .replace(EMOJI_PUNCTUATION_RE, ch => (ch === '\u203C' ? '!' : '?'))
       .replace(EMOJI_RE, ' ')
   )
 

@@ -555,7 +555,9 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
     serving aggregator's detail overrides models.dev (adds ``can_disable_reasoning``). ``supported_efforts``
     is deliberately NOT forwarded — it under-reports levels that work. ``reasoning_efforts`` is the
     model's explicit declaration (config ``reasoning_efforts`` or the managed catalog), present only then."""
-    from agent.codex_service_tiers import daybreak_offered, extended_context_window, ultrafast_offered
+    from agent.codex_service_tiers import (
+        daybreak_offered, extended_context_window, persistent_offered, ultrafast_offered,
+    )
     from agent.reasoning_effort import explicit_route_efforts
     from hermes_cli.models import model_supports_ultrafast, resolve_fast_mode_overrides
 
@@ -600,6 +602,8 @@ def _apply_capabilities(rows: list[dict], *, metadata_config: dict | None = None
                 entry["daybreak"] = True
             if (window := extended_context_window(model, provider=slug, base_url=row.get("api_url"))):
                 entry["context_window"] = window  # the Desktop 900K toggle labels this account's real budget
+            if reasoning and persistent_offered(model, provider=slug, base_url=row.get("api_url")):
+                entry["persistent_reasoning"] = True
             if reasoning and (levels := _explicit_efforts(slug, model, row.get("api_url"))):
                 # The model's own declared levels (#164122): the same answer the entry clamp uses.
                 entry["reasoning_efforts"] = list(levels)

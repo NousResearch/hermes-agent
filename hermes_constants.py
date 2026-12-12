@@ -1405,7 +1405,7 @@ def export_scratch_tmp_env() -> bool:
     return changed
 
 
-VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
+VALID_REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent")
 
 
 def parse_reasoning_effort(effort) -> dict | None:

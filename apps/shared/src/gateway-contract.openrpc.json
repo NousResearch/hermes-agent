@@ -26689,6 +26689,11 @@
             "default": null,
             "title": "Can Disable Reasoning"
           },
+          "persistent_reasoning": {
+            "default": false,
+            "title": "Persistent Reasoning",
+            "type": "boolean"
+          },
           "reasoning_efforts": {
             "anyOf": [
               {

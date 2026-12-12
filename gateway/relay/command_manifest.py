@@ -38,7 +38,7 @@ def _cmd(name: str, description: str, *options: dict[str, Any]) -> dict[str, Any
 
 
 _REASONING_CHOICES = [
-    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra",
+    "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent",
     "reset", "show", "hide",
 ]
 

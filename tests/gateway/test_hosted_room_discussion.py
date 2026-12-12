@@ -809,3 +809,27 @@ def test_malformed_log_and_task_reconstruction_fail_closed(
             malformed,
             local_profiles=LOCAL_PROFILES,
         )
+
+
+def test_omission_marker_never_pushes_the_prompt_over_the_driver_limit():
+    """Content dropped right at the byte budget still leaves room for the omission marker."""
+    member = discussion.DiscussionMember(member_id="m1", profile="default", handle="hermes")
+    room = discussion.DiscussionRoom(room_id="r", name="Room", members=(member,), gateway_id="g", authority_epoch=1)
+
+    def event(seq: int, text: str):
+        payload = {"text": text}
+        return discussion._ValidatedEvent(raw={}, seq=seq, event_id=f"e{seq}", kind="message.user",
+                                          actor={"type": "user"}, payload=payload)
+
+    def build(newest: str) -> str:
+        messages = [event(1, "o" * 60_000), event(2, newest)] if newest else []
+        return discussion._build_prompt(room=room, member=member, messages=messages, watermark=0, seen_through_seq=2)
+
+    fixed = len(build("").encode("utf-8"))
+    line_overhead = len(b"  User (user): ") + 1
+    # Sweep the budget left after the newest line across every value near the marker's size.
+    for left in range(-8, 120):
+        newest = "n" * (driver.MAX_PROMPT_BYTES - fixed - 1 - line_overhead - left)
+        prompt = build(newest)
+        assert len(prompt.encode("utf-8")) <= driver.MAX_PROMPT_BYTES
+        assert "Earlier content omitted" in prompt

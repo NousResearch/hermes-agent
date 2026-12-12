@@ -81,7 +81,7 @@ _tool_defs_cache_lock = threading.Lock()
 # toggles); without a bound the cache grows unboundedly. 8 comfortably covers the warm working set (the
 # handful of distinct platform/toolset combos a gateway actually serves) while keeping the cap small.
 # (#19251)
-_TOOL_DEFS_CACHE_MAX = 8
+_TOOL_DEFS_CACHE_MAX = 32
 
 
 def _clear_tool_defs_cache() -> None:

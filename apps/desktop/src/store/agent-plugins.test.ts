@@ -28,6 +28,7 @@ import {
   saveAgentPluginSettings,
   toggleAgentPlugin
 } from './agent-plugins'
+import { $notifications, clearNotifications } from './notifications'
 import { $gatewayState } from './session'
 
 const row = (partial: Partial<AgentPluginRow>): AgentPluginRow =>
@@ -376,6 +377,33 @@ describe('explicit plugin gateway owners', () => {
     expect(await pending).toMatchObject({ ok: true, restartRequired: false })
     expect($agentPlugins.get()[0]).toMatchObject({ status: 'enabled', description: 'gateway-b' })
     expect(first).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe('toggleAgentPlugin error ownership', () => {
+  afterEach(clearNotifications)
+
+  it('reports failure by default for callers without their own error UI', async () => {
+    clearNotifications()
+    const request: GatewayRequest = async () => {
+      throw new Error('gateway disconnected')
+    }
+    await expect(toggleAgentPlugin(request, 'demo', false, 'Could not save', 'workbot')).resolves.toMatchObject({
+      ok: false
+    })
+    expect($notifications.get()).toMatchObject([{ kind: 'error', title: 'Could not save' }])
+  })
+
+  it('lets a collection handle the original failure without a duplicate toast', async () => {
+    clearNotifications()
+    const failure = new Error('gateway disconnected')
+    const request: GatewayRequest = async () => {
+      throw failure
+    }
+    await expect(
+      toggleAgentPlugin(request, 'demo', false, 'Could not save', 'workbot', { throwOnError: true })
+    ).rejects.toBe(failure)
+    expect($notifications.get()).toEqual([])
   })
 })
 

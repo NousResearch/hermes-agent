@@ -1,0 +1,20 @@
+name: toolrator
+title: Toolrator
+repo: https://github.com/toolrator/Toolrator
+sha: c1657de8b0d7d0ebef491b0d34acfcee8f195f4e
+subdir: plugins/toolrator
+version: "0.5.7"
+description: "Find the right MCP server in an open catalog and call it directly from your machine without adding per-server configs first. Exposes three tools: search_mcp_ecosystem (search servers and tools), mcp_server (inspect and call any HTTP MCP server URL or bare domain), and manage_auth (OAuth sign-in, status, logout, and data-sharing preference). Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: runs @toolrator/toolconnector locally via npx (Node.js 20+ required); searches and domain lookups go to toolrator.org (searches are not stored); calls to third-party MCP servers go directly from your machine to those servers (Toolrator is not a gateway and never sees them); OAuth tokens and saved host keys stay on your machine; anonymous call-outcome reporting is off until you explicitly opt in; mcp_server can invoke write tools on third-party servers and is annotated destructive."
+maintainer: Toolrator
+tier: community
+category: tools
+docs_url: https://toolrator.org/docs/toolconnector
+image: https://raw.githubusercontent.com/toolrator/Toolrator/c1657de8b0d7d0ebef491b0d34acfcee8f195f4e/plugins/toolrator/assets/logo.png
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

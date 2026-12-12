@@ -1,10 +1,13 @@
 // OSC 7501 Program Status Protocol (https://www.superlogical.com/rex/docs/build/program-status):
 // the TUI's twin of hermes_cli/terminal_notify.py::program_status_sequence. Terminals that track it
 // show which Hermes tab is working, waiting on the user, finished or failed.
+import { createHash } from 'node:crypto'
+
 import type { ConnectionOperationTarget } from '@hermes/shared/gateway-events'
 import { atom } from 'nanostores'
 
 import type { OverlayState } from '../app/interfaces.js'
+import type { SubagentProgress } from '../types.js'
 
 export type ProgramState = 'blocked' | 'done' | 'error' | 'idle' | 'working'
 export type BlockedKind = 'auth' | 'permission' | 'question'
@@ -12,6 +15,9 @@ export type BlockedKind = 'auth' | 'permission' | 'question'
 export type TurnOutcome = { msg?: string; state: 'done' | 'error' | 'idle' } | null
 
 const MSG_LIMIT_BYTES = 2048
+const TITLE_LIMIT_BYTES = 192
+// One id segment as the spec allows it; a helper id outside this is hashed (hermes_cli/terminal_notify.py agrees).
+const RECORD_ID = /^[A-Za-z0-9_.+-]{1,32}$/
 // The spec discards a whole report whose decoded msg carries C0, DEL or C1 controls.
 // eslint-disable-next-line no-control-regex
 const MSG_CONTROLS = /[\u0000-\u001f\u007f-\u009f]+/g
@@ -70,24 +76,69 @@ export function completionOutcome(
 export const errorOutcome = (reason: unknown): TurnOutcome =>
   typeof reason === 'string' && reason.trim() ? { msg: reason, state: 'error' } : { state: 'error' }
 
-export function encodeProgramStatus(state: ProgramState, kind?: BlockedKind, msg = ''): string {
-  const pairs = [`state=${state}`, 'app=hermes']
+// One line of printable text, cut to the spec's decoded byte cap without splitting a code point.
+function cleanLine(text: string, limit: number): string {
+  const line = text.replace(MSG_CONTROLS, ' ').split(/\s+/).filter(Boolean).join(' ')
+  const bytes = Buffer.from(line, 'utf8').subarray(0, limit)
+
+  return new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/\uFFFD$/, '')
+}
+
+const base64 = (text: string) => Buffer.from(text, 'utf8').toString('base64')
+
+// A helper's record id: its own id when the spec accepts it, else a stable digest of it.
+export const programStatusId = (raw: string): string =>
+  RECORD_ID.test(raw) ? raw : createHash('sha256').update(raw, 'utf8').digest('hex').slice(0, 16)
+
+// `record` reports a child record (a delegated helper) instead of Hermes's root record.
+export function encodeProgramStatus(
+  state: ProgramState,
+  kind?: BlockedKind,
+  msg = '',
+  record?: { id: string; title?: string }
+): string {
+  const pairs = [`state=${state}`]
+
+  if (record) {
+    pairs.push(`id=${programStatusId(record.id)}`)
+  }
+
+  pairs.push('app=hermes')
 
   if (state === 'blocked' && kind) {
     pairs.push(`kind=${kind}`)
   }
 
-  const line = msg.replace(MSG_CONTROLS, ' ').split(/\s+/).filter(Boolean).join(' ')
+  const title = cleanLine(record?.title ?? '', TITLE_LIMIT_BYTES)
+
+  if (title) {
+    pairs.push(`title=${base64(title)}`)
+  }
+
+  const line = cleanLine(msg, MSG_LIMIT_BYTES)
 
   if (line) {
-    const bytes = Buffer.from(line, 'utf8').subarray(0, MSG_LIMIT_BYTES)
-    // Drop a code point the byte cap cut in half.
-    const whole = new TextDecoder('utf-8', { fatal: false }).decode(bytes).replace(/\uFFFD$/, '')
-
-    pairs.push(`msg=${Buffer.from(whole, 'utf8').toString('base64')}`)
+    pairs.push(`msg=${base64(line)}`)
   }
 
   return `\x1b]7501;${pairs.join(':')}\x1b\\`
+}
+
+// Removes one helper's record (and any below it) and leaves the rest.
+export const encodeProgramStatusClear = (id: string): string => `\x1b]7501;state=clear:id=${programStatusId(id)}\x1b\\`
+
+// The helpers the live agents panel counts, as record id -> the report for each. A helper runs
+// on after its parent's turn ends, so without these the terminal would show Hermes as done.
+export function helperStatusReports(roster: readonly SubagentProgress[]): Map<string, string> {
+  const reports = new Map<string, string>()
+
+  for (const helper of roster) {
+    if (helper.status === 'running' || helper.status === 'queued') {
+      reports.set(helper.id, encodeProgramStatus('working', undefined, '', { id: helper.id, title: helper.goal }))
+    }
+  }
+
+  return reports
 }
 
 const BLOCKING: readonly [keyof OverlayState, BlockedKind][] = [

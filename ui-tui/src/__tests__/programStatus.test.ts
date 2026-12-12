@@ -1,13 +1,24 @@
-import { afterEach, describe, expect, it } from 'vitest'
+import { PassThrough } from 'node:stream'
 
+import { renderSync } from '@hermes/ink'
+import React from 'react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+
+import { applyAgentSnapshot } from '../app/agentRoster.js'
 import { getOverlayState, patchOverlayState, resetOverlayState } from '../app/overlayStore.js'
+import { patchUiState, resetUiState } from '../app/uiStore.js'
+import { useProgramStatus } from '../app/useProgramStatus.js'
 import {
+  $programStatusEnabled,
+  $turnOutcome,
   clearProgramStatus,
   completionOutcome,
   deriveProgramStatus,
   encodeProgramStatus,
+  encodeProgramStatusClear,
   markProgramStatusReported,
-  PROGRAM_STATUS_CLEAR
+  PROGRAM_STATUS_CLEAR,
+  programStatusId
 } from '../lib/programStatus.js'
 import type { ApprovalReq } from '../types.js'
 
@@ -108,5 +119,121 @@ describe('OSC 7501 program status', () => {
         throw new Error('EIO')
       })
     ).toBe(false)
+  })
+})
+
+const b64 = (text: string) => Buffer.from(text, 'utf8').toString('base64')
+
+describe('OSC 7501 helper records', () => {
+  it('a helper record carries its id and a one-line title capped at 192 bytes', () => {
+    expect(encodeProgramStatus('working', undefined, '', { id: 'sa-1', title: 'Research\nthe UK company' })).toBe(
+      `\x1b]7501;state=working:id=sa-1:app=hermes:title=${b64('Research the UK company')}\x1b\\`
+    )
+
+    const long = encodeProgramStatus('working', undefined, '', { id: 'sa-1', title: 'é'.repeat(200) })
+    const title = Buffer.from(long.split(':title=')[1]!.split('\x1b')[0]!, 'base64').toString('utf8')
+
+    expect(title).toBe('é'.repeat(96))
+    expect(encodeProgramStatusClear('sa-1')).toBe('\x1b]7501;state=clear:id=sa-1\x1b\\')
+  })
+
+  it('an id the spec refuses becomes a stable digest, the same one the classic CLI sends', () => {
+    expect(programStatusId('a'.repeat(32))).toBe('a'.repeat(32))
+    expect(programStatusId('parent/child')).toBe('0c914695c45624b5')
+    expect(programStatusId('x'.repeat(33))).toMatch(/^[0-9a-f]{16}$/)
+  })
+})
+
+// useProgramStatus against a TTY stand-in: `writes` collects what reaches the terminal.
+function mountStatusProbe() {
+  vi.useFakeTimers()
+  resetUiState()
+  patchUiState({ busy: false, sid: 's1' })
+  $turnOutcome.set({ state: 'done' })
+  $programStatusEnabled.set(true)
+
+  const writes: string[] = []
+  const ttyOut = Object.assign(new PassThrough(), { columns: 80, isTTY: true, rows: 24 })
+  const origWrite = ttyOut.write.bind(ttyOut)
+  ttyOut.write = ((chunk: unknown, ...rest: unknown[]) => {
+    if (String(chunk).includes('\x1b]7501;')) {
+      const [, ...reports] = String(chunk).split('\x1b]7501;')
+
+      writes.push(...reports.map(report => `\x1b]7501;${report}`))
+    }
+
+    return (origWrite as (...args: unknown[]) => boolean)(chunk, ...rest)
+  }) as typeof ttyOut.write
+
+  function Probe() {
+    useProgramStatus(ttyOut as unknown as NodeJS.WriteStream)
+
+    return null
+  }
+
+  const app = renderSync(React.createElement(Probe), {
+    patchConsole: false,
+    stderr: Object.assign(new PassThrough(), { columns: 80, isTTY: false, rows: 24 }) as unknown as NodeJS.WriteStream,
+    stdin: Object.assign(new PassThrough(), { isTTY: false }) as unknown as NodeJS.ReadStream,
+    stdout: ttyOut as unknown as NodeJS.WriteStream
+  })
+
+  const settle = () => {
+    app.rerender(React.createElement(Probe))
+    vi.advanceTimersByTime(200)
+  }
+
+  const take = () => writes.splice(0)
+
+  return { settle, take, unmount: () => app.unmount() }
+}
+
+describe('useProgramStatus helper records', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    applyAgentSnapshot(null)
+    $programStatusEnabled.set(null)
+    $turnOutcome.set(null)
+    resetUiState()
+  })
+
+  it('reports a record while a helper runs after the turn, and clears it when the helper ends', () => {
+    const probe = mountStatusProbe()
+
+    const helper = (status: string) => ({
+      delegations: [],
+      subagents: [{ goal: 'Research the UK company', status, subagent_id: 'sa-1' }]
+    })
+
+    probe.settle()
+    expect(probe.take()).toEqual(['\x1b]7501;state=done:app=hermes\x1b\\'])
+
+    applyAgentSnapshot('s1', helper('running') as never)
+    probe.settle()
+    expect(probe.take()).toEqual([
+      `\x1b]7501;state=working:id=sa-1:app=hermes:title=${b64('Research the UK company')}\x1b\\`
+    ])
+
+    probe.settle()
+    expect(probe.take()).toEqual([])
+
+    applyAgentSnapshot('s1')
+    probe.settle()
+    expect(probe.take()).toEqual(['\x1b]7501;state=clear:id=sa-1\x1b\\'])
+
+    probe.unmount()
+  })
+
+  it("another session's helpers are not this pane's", () => {
+    const probe = mountStatusProbe()
+
+    applyAgentSnapshot('other', {
+      delegations: [],
+      subagents: [{ goal: 'x', status: 'running', subagent_id: 'sa-2' }]
+    } as never)
+    probe.settle()
+    expect(probe.take()).toEqual(['\x1b]7501;state=done:app=hermes\x1b\\'])
+
+    probe.unmount()
   })
 })

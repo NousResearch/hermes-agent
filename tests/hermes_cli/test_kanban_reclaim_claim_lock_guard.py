@@ -16,6 +16,7 @@ computed for.
 from __future__ import annotations
 
 import subprocess
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -113,3 +114,86 @@ def test_genuine_crash_still_reclaims(conn):
     assert tid in crashed
     final = conn.execute("SELECT status FROM tasks WHERE id=?", (tid,)).fetchone()
     assert final["status"] in ("ready", "blocked", "todo")
+
+
+@pytest.mark.parametrize("outcome", ["timed_out", "crashed", "reclaimed"])
+@pytest.mark.parametrize("max_retries", [1, 2])
+def test_reclaim_accounts_before_a_successor_can_claim(conn, monkeypatch, outcome, max_retries):
+    tid = kb.create_task(conn, title="reclaim accounting", assignee="w",
+                         max_retries=max_retries, max_runtime_seconds=1)
+    old = kb.claim_task(conn, tid, claimer=f"{kb._host_prefix()}old")
+    assert old is not None
+    old_run_id = old.current_run_id
+    successor_lock = f"{kb._host_prefix()}successor"
+    pid = 12345
+    monkeypatch.setattr(kb, "_pid_alive", lambda _: False)
+    monkeypatch.setattr(kbd, "_process_fingerprint", lambda _: "old-worker")
+    kbd._set_worker_pid(conn, tid, pid, run_id=old_run_id, claim_lock=old.claim_lock)
+    conn.execute("UPDATE tasks SET started_at = started_at - 60, claim_expires = 1 WHERE id = ?", (tid,))
+    conn.execute("UPDATE task_runs SET started_at = started_at - 60 WHERE id = ?", (old_run_id,))
+    conn.commit()
+
+    def signal_dead_worker(target_pid, _signum):
+        assert target_pid == pid
+        raise ProcessLookupError
+
+    def snapshot(db):
+        return (
+            dict(db.execute("SELECT * FROM tasks WHERE id = ?", (tid,)).fetchone()),
+            [dict(row) for row in db.execute("SELECT * FROM task_runs WHERE task_id = ? ORDER BY id", (tid,))],
+            [dict(row) for row in db.execute("SELECT * FROM task_events WHERE task_id = ? ORDER BY id", (tid,))],
+        )
+
+    write_txn = kb.write_txn
+    at_claim_boundary = []
+    with kbc.connect_closing() as contender:
+        @contextmanager
+        def claim_at_reclaim_commit(db, **kwargs):
+            with write_txn(db, **kwargs):
+                yield
+            if db is not conn or db.in_transaction or at_claim_boundary:
+                return
+            run = contender.execute("SELECT outcome FROM task_runs WHERE id = ?", (old_run_id,)).fetchone()
+            if run["outcome"] != outcome:
+                return
+            # A separate writer acts at the first commit that exposes the
+            # closed run, before the original sweep resumes after that commit.
+            claimed = kb.claim_task(contender, tid, claimer=successor_lock)
+            at_claim_boundary.append((claimed, snapshot(contender)))
+
+        monkeypatch.setattr(kb, "write_txn", claim_at_reclaim_commit)
+        if outcome == "timed_out":
+            assert kbd.enforce_max_runtime(conn, signal_fn=signal_dead_worker) == [tid]
+        elif outcome == "crashed":
+            assert kbd.detect_crashed_workers(conn) == [tid]
+        else:
+            assert kb.release_stale_claims(conn, signal_fn=signal_dead_worker) == 1
+
+        [(claimed, before)] = at_claim_boundary
+        assert snapshot(contender) == before
+        task, runs, events = before
+        assert task["consecutive_failures"] == 1
+        assert task["last_failure_error"]
+        assert runs[0]["id"] == old_run_id
+        assert runs[0]["outcome"] == outcome
+        assert runs[0]["ended_at"] is not None
+        assert [(e["kind"], e["run_id"]) for e in events if e["kind"] == outcome] == [
+            (outcome, old_run_id),
+        ]
+        gave_up = [e for e in events if e["kind"] == "gave_up"]
+        if max_retries == 1:
+            assert claimed is None
+            assert task["status"] == "blocked"
+            assert task["current_run_id"] is None and task["claim_lock"] is None
+            assert len(runs) == 1
+            assert len(gave_up) == 1
+        else:
+            assert claimed is not None
+            assert task["status"] == "running"
+            assert task["claim_lock"] == successor_lock
+            assert task["current_run_id"] == claimed.current_run_id != old_run_id
+            assert len(runs) == 2
+            assert runs[1]["id"] == claimed.current_run_id
+            assert runs[1]["status"] == "running" and runs[1]["ended_at"] is None
+            assert runs[1]["claim_lock"] == successor_lock
+            assert not gave_up

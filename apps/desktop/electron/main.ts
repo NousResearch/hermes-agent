@@ -705,10 +705,10 @@ import { installWindowRendererLifecycle } from './window-renderer-lifecycle'
 import { wireWindowReveal } from './window-reveal'
 import {
   bindGeometryPersistence,
+  chromeMinHeight,
   computeWindowOptions,
   debounce,
   sanitizeWindowState,
-  MIN_HEIGHT as WINDOW_MIN_HEIGHT,
   MIN_WIDTH as WINDOW_MIN_WIDTH,
   windowSize
 } from './window-state'
@@ -11749,7 +11749,7 @@ function createInstanceWindow(
   const win = new BrowserWindow({
     ...nextInstanceBounds(source),
     minWidth: WINDOW_MIN_WIDTH,
-    minHeight: WINDOW_MIN_HEIGHT,
+    minHeight: chromeMinHeight(),
     title: 'Hermes',
     ...nativeWindowFrameOptions('chat'),
     trafficLightPosition: IS_MAC ? windowChrome.buttonPositionFor('chat') : undefined,
@@ -12831,7 +12831,7 @@ function createWindow(bootRenderer?: { index: string; missing: string[] } | null
       screen.getAllDisplays()
     ),
     minWidth: WINDOW_MIN_WIDTH,
-    minHeight: WINDOW_MIN_HEIGHT,
+    minHeight: chromeMinHeight(),
     title: 'Hermes',
     // macOS keeps `titleBarStyle: 'hidden'` with its traffic-light overlay. Windows keeps the
     // DWM frame (shadow, rounded corners, Aero Snap, resize borders) without a native overlay;

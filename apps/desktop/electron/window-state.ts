@@ -11,6 +11,14 @@ import type { WindowSizeMode } from './window-size-types'
 const MIN_WIDTH = 400
 const MIN_HEIGHT = 620
 
+// Tiling compositors (Hyprland, Sway, i3) ignore min-size hints and tile the
+// window shorter anyway, but Chromium keeps laying the page out at the minimum,
+// which pushes the bottom-docked composer below the visible edge (#165060).
+// On Linux the compositor gets the final say, so the window gets no min height there.
+function chromeMinHeight(platform: NodeJS.Platform = process.platform): number | undefined {
+  return platform === 'linux' ? undefined : MIN_HEIGHT
+}
+
 // Keep at least this much of the window over a display work area before we trust
 // a saved position, so the title bar stays grabbable after a monitor unplugs.
 const MIN_VISIBLE = 48
@@ -301,6 +309,7 @@ function bindGeometryPersistence(win, schedule) {
 
 export {
   bindGeometryPersistence,
+  chromeMinHeight,
   computeWindowOptions,
   debounce,
   GEOMETRY_EVENTS,

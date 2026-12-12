@@ -4097,6 +4097,40 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self.gateway_runner._clear_durable_active_turn(event)
         getattr(event, "_gateway_marker_released", asyncio.Event()).set()
 
+    @staticmethod
+    def _log_final_delivery_failure(task: "asyncio.Task[None]") -> None:
+        """A tracked final-delivery task ended without a caller waiting on it: say why, loudly."""
+        if task.cancelled():
+            logger.warning("Final delivery task was cancelled before it could report a result")
+            return
+        exc = task.exception()
+        if exc is not None:
+            logger.error("Final delivery task failed: %s", exc, exc_info=exc)
+
+    def _dispatch_final_text_detached(
+        self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
+        is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable,
+    ) -> "asyncio.Task[None]":
+        """Run the final send in its own task so cancelling the turn cannot drop the answer.
+
+        The turn task is cancelled in ordinary operation: a websocket close restarts the
+        platform adapter, a drain cancels in-flight turns. The final send used to run inside
+        that task, so a cancel landing between "answer ready" and the first send await lost
+        the reply with no ledger row - the ledger obligation is recorded at the top of the
+        send, which never ran. The user saw the tool cards and then silence.
+
+        The task is tracked in ``_background_tasks`` (strong reference until done, failures
+        logged) and the caller awaits it through ``asyncio.shield``, so a cancel of the turn
+        leaves the delivery running to completion.
+        """
+        task = asyncio.create_task(self._send_final_text(
+            event, session_key, text_content, metadata,
+            is_ephemeral_response, ephemeral_ttl, record_delivery))
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+        task.add_done_callback(self._log_final_delivery_failure)
+        return task
+
     async def _send_final_text(
         self, event: MessageEvent, session_key: str, text_content: str, metadata: dict[str, Any],
         is_ephemeral_response: bool, ephemeral_ttl: int, record_delivery: Callable) -> None:
@@ -4321,9 +4355,12 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                         or _tts_paths or _tts_caption_delivered:
                     self.pause_typing_for_chat(event.source.chat_id)
                 if text_content and not _tts_caption_delivered:
-                    await self._send_final_text(
+                    # Shielded: a cancel of this turn (adapter teardown, drain) must not
+                    # cancel the send itself - the reply would be lost before the delivery
+                    # ledger could record it, leaving the user with tool cards and silence.
+                    await asyncio.shield(self._dispatch_final_text_detached(
                         event, session_key, text_content, _final_thread_metadata,
-                        is_ephemeral_response, _ephemeral_ttl, _record_delivery)
+                        is_ephemeral_response, _ephemeral_ttl, _record_delivery))
                 await self._deliver_attachments(
                     event, extracted, _final_thread_metadata,
                     anything_sent=delivery_attempted or _tts_caption_delivered,

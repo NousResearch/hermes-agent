@@ -15,7 +15,7 @@ tier: community
 category: memory
 requires_hermes: ">=0.23.1"
 version: "0.6.4"
-docs_url: https://github.com/wackyju2-beep/eventmem/blob/f605bf12ef57bc07e0d4e473e6332165117343e4/adapters/hermes-catalog/eventmem/README.md
+docs_url: https://github.com/wackyju2-beep/eventmem/blob/009bfc1c5dfca6f38f0965dd4873fda327bb12f0/adapters/hermes-catalog/eventmem/README.md
 readme: true
 platforms: []
 capabilities:

@@ -1,9 +1,11 @@
-import { haptic, isEditableTarget, isImeComposing, OVERLAY_SURFACE } from '@hermes/plugin-sdk'
+import { haptic, isEditableTarget, isImeComposing, OVERLAY_SURFACE_SELECTOR } from '@hermes/plugin-sdk'
 import { type RefObject, useEffect, useRef } from 'react'
 
 interface RoomEscapeStop {
   /** The room can be stopped now: it is working, Stop is offered and not already in flight. */
   canStop: boolean
+  /** A dictation take is recording: Escape is its strip's (it cancels the take). */
+  dictating: boolean
   /** The room waits on the user (a pending approval), which owns Escape. */
   needsYou: boolean
   onStop: () => void
@@ -44,9 +46,9 @@ export function useRoomEscapeStop(
 
     const onKeyDown = (event: KeyboardEvent) => {
       const room = surface.current
-      const { canStop, needsYou, onStop } = latest.current
+      const { canStop, dictating, needsYou, onStop } = latest.current
 
-      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || !room || !canStop || needsYou) {
+      if (event.key !== 'Escape' || event.defaultPrevented || isImeComposing(event) || !room || !canStop || dictating || needsYou) {
         return
       }
 
@@ -54,7 +56,7 @@ export function useRoomEscapeStop(
         return
       }
 
-      if (document.querySelector(OVERLAY_SURFACE)) {
+      if (document.querySelector(OVERLAY_SURFACE_SELECTOR)) {
         return
       }
 

@@ -247,7 +247,7 @@ export function useComposerDraft({
 
         if (caretOffset !== null) {
           placeCaretAtOffset(editor, Math.min(caretOffset, composerPlainText(editor).length))
-        } else if (visibleRef.current && getActiveComposer() === target && !isElementInHiddenPane(editor)) {
+        } else if (visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)) {
           // Selection is document-global: a keep-alive composer in a hidden tab
           // may repaint when its background session updates, but moving its caret
           // here steals the selection from the visible composer without changing
@@ -461,7 +461,7 @@ export function useComposerDraft({
           // belongs elsewhere.
           return ids.length ? ids : [freshDraftScope()]
         },
-        isActive: () => getActiveComposer() === target
+        isActive: () => getActiveComposer('draft') === target
       },
       {
         read: () => {
@@ -518,7 +518,7 @@ export function useComposerDraft({
       // raises the keyboard the user put away. Touch keeps it only if focused.
       if (
         visibleRef.current &&
-        getActiveComposer() === target &&
+        getActiveComposer('caret') === target &&
         !isElementInHiddenPane(editorRef.current) &&
         (!isTouchInteraction() || editorRef.current.contains(document.activeElement))
       ) {
@@ -688,7 +688,7 @@ export function useComposerDraft({
       return false
     }
 
-    const interactive = visibleRef.current && getActiveComposer() === target && !isElementInHiddenPane(editor)
+    const interactive = visibleRef.current && getActiveComposer('caret') === target && !isElementInHiddenPane(editor)
     const nextDraft = insertInlineRefsIntoEditor(editor, refs, { interactive })
 
     if (nextDraft === null) {

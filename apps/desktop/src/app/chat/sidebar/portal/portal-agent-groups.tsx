@@ -57,6 +57,7 @@ import { $sessionTiles } from '@/store/session-states'
 
 import type { NewSessionSplitHandler } from '../../new-session-drag'
 import { tileOwnerRoute } from '../../session-tile-owner'
+import { AgentSectionMenu } from '../agent-section-menu'
 import { useAgentSections } from '../agent-sections'
 import { ProfileGroupHeaderSlot } from '../gateway-groups'
 import { useHiddenAgentCopy } from '../hidden-agent-copy'
@@ -721,6 +722,19 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
     }
   }
 
+  // A section with no members anywhere still belongs to the sidebar: it is somewhere the user made
+  // and can rename, file into or delete. It draws once, under this window's own machine when that
+  // machine lists agents, else under the first machine that does — never as a copy under every
+  // machine that merely lacks members, and never under a machine that draws no cards (an
+  // unreachable or empty one), where nothing would render the heading.
+  const emptySectionIds = new Set(
+    (sectionsOf?.(agents) ?? []).filter(block => block.id && block.rows.length === 0).map(block => block.id!)
+  )
+  const populatedMachineKeys = orderedGroups.filter(([, { agents: group }]) => group.length > 0).map(([key]) => key)
+  const emptySectionsMachine = populatedMachineKeys.includes(machineOrderKey(owner))
+    ? machineOrderKey(owner)
+    : (populatedMachineKeys[0] ?? machineKeys[0])
+
   const agentDragState: AgentDragState = {
     dragging: dragAgent,
     dropTarget: dragOverAgent,
@@ -781,14 +795,20 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
 
   // Bot Mode sections group the cards INSIDE each machine, as the classic Bots pane nests them under
   // its gateway headings. A machine none of whose agents is filed stays a plain list: one lone
-  // "Unassigned" heading there would say nothing.
+  // "Unassigned" heading there would say nothing. A section emptied everywhere still keeps its
+  // heading under the machine sections draw on while it exists, so it can be renamed, refilled or
+  // deleted — never while a search or filter narrows the list, where an empty heading would only
+  // add noise to what matched.
   const renderMachineAgents = (
     connectionId: null | string,
     machineKey: string,
     group: SimplifiedAgent[],
     deviceOpen: boolean
   ) => {
-    const blocks = sectionsOf?.(group).filter(block => block.rows.length > 0)
+    const ownerMachine = !query && !props.filtering && machineKey === emptySectionsMachine
+    const blocks = sectionsOf?.(group).filter(
+      block => block.rows.length > 0 || (block.id && ownerMachine && emptySectionIds.has(block.id))
+    )
 
     if (!blocks?.some(block => block.id)) {
       return group.map(agent => renderCard(agent, machineKey, group, machineKey, deviceOpen))
@@ -806,12 +826,18 @@ export function PortalAgentGroups(props: PortalAgentGroupsProps) {
           key={block.key}
           role="group"
         >
-          <PortalSectionHeader
-            count={block.rows.length}
-            label={block.name || b.sections.unassigned}
-            onToggle={query ? undefined : () => props.onToggle(id, open)}
-            open={open}
-          />
+          <AgentSectionMenu agents={agents} id={block.id} name={block.name}>
+            {action => (
+              <PortalSectionHeader
+                action={action}
+                className="group/section"
+                count={block.rows.length}
+                label={block.name || b.sections.unassigned}
+                onToggle={query ? undefined : () => props.onToggle(id, open)}
+                open={open}
+              />
+            )}
+          </AgentSectionMenu>
           {open &&
             block.rows.map(agent =>
               renderCard(agent, machineKey, block.rows, `${machineKey}:${block.key}`, deviceOpen)

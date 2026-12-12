@@ -4,7 +4,7 @@ import { botMetaKey } from '@/plugins/hermes-bots/data'
 import { resolveBotConnectionRoute } from '@/plugins/hermes-bots/routing'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 
-import { agentRosterRow } from './agent-sections'
+import { agentRosterRow, agentSectionRoster } from './agent-sections'
 import type { SimplifiedAgent } from './use-simplified-agents'
 
 /** Lab box lists `research`, which its `default` profile serves. */
@@ -48,5 +48,24 @@ describe('agentRosterRow', () => {
 
     // Only the alias is in the roster so far: `default` gets a row of its own, not `research`'s.
     expect(botMetaKey(agentRosterRow(labDefaultAgent, [alias], 'studio'))).toBe('lab::default')
+  })
+})
+
+describe('agentSectionRoster', () => {
+  it('walks every roster row plus each listed agent’s made-up row, once per membership key', () => {
+    const listed: RosterRow = { name: 'research', connectionId: 'lab', sourceScoped: true, targetProfile: 'default' }
+    const studio: SimplifiedAgent = {
+      connectionId: 'studio',
+      gateway: 'Studio',
+      id: 'studio/ops',
+      label: 'ops',
+      profile: 'ops'
+    }
+
+    const rows = agentSectionRoster([research, studio], [labDefault, listed], 'studio')
+
+    // `research` is in the roster already: its own row, not a second made-up one.
+    expect(rows.map(row => botMetaKey(row))).toEqual(['lab::default', 'lab::research', 'studio::ops'])
+    expect(rows[1]).toBe(listed)
   })
 })

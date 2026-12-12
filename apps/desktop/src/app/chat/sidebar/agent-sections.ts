@@ -1,7 +1,7 @@
 import { useStore } from '@nanostores/react'
 import { useMemo } from 'react'
 
-import { $botMeta, $lastRoster } from '@/plugins/hermes-bots/data'
+import { $botMeta, $lastRoster, botMetaKey } from '@/plugins/hermes-bots/data'
 import { screenBotForRoute } from '@/plugins/hermes-bots/screen-portal'
 import type { RosterRow } from '@/plugins/hermes-bots/types'
 import { $botSections, groupRowsBySection, type SectionBlock } from '@/plugins/hermes-bots/user-sections'
@@ -41,6 +41,28 @@ export function useAgentRosterRow(agent: SimplifiedAgent): RosterRow {
   const owner = useSimplifiedOwner()
 
   return useMemo(() => agentRosterRow(agent, roster, owner), [agent, owner, roster])
+}
+
+/** The rows a section rename or delete walks for members: the roster plus the row each listed agent
+ *  files under, once per membership key. A redesign list files agents the roster does not hold yet
+ *  under made-up rows (`agentRosterRow`); walking the roster alone would leave those members filed
+ *  in a deleted section. */
+export function agentSectionRoster(
+  agents: readonly SimplifiedAgent[],
+  roster: RosterRow[],
+  owner: null | string
+): RosterRow[] {
+  const rows = new Map<string, RosterRow>()
+
+  for (const row of [...roster, ...agents.map(agent => agentRosterRow(agent, roster, owner))]) {
+    const key = botMetaKey(row)
+
+    if (!rows.has(key)) {
+      rows.set(key, row)
+    }
+  }
+
+  return [...rows.values()]
 }
 
 /** Bot Mode's roster sections (the folders the classic Bots pane files bots into) for a redesign

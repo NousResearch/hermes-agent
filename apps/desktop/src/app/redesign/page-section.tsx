@@ -4,7 +4,7 @@ import type { ComponentProps, ReactNode } from 'react'
 
 import { cn } from '@/lib/utils'
 
-interface PageSectionHeaderProps {
+interface PageSectionHeaderProps extends Omit<ComponentProps<'div'>, 'title'> {
   title: ReactNode
   heading?: 'h2' | 'h3'
   headingId?: string
@@ -25,13 +25,14 @@ export function PageSectionHeader({
   heading = 'h2',
   headingId,
   meta,
-  title
+  title,
+  ...props
 }: PageSectionHeaderProps) {
   const Heading = heading
   const hasTrailing = meta !== undefined || action !== undefined
 
   return (
-    <div className={cn('portal-section-head', className)} data-slot="portal-section-head">
+    <div className={cn('portal-section-head', className)} data-slot="portal-section-head" {...props}>
       <Heading id={headingId}>{title}</Heading>
       {hasTrailing && (
         <div className="portal-section-trailing">

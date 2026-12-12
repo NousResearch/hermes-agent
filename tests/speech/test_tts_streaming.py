@@ -1225,3 +1225,101 @@ def test_flush_drops_unterminated_think_tail(tag):
     chunker = SentenceChunker()
     assert chunker.feed(f"The spoken part. {tag}half-formed reas") == []
     assert chunker.flush() == ["The spoken part."]
+
+
+# ── Prefetch lifecycle: a stopped sentence must never strand its producer ──────
+
+
+class _EndlessStreamer:
+    """Yields far more PCM than one bounded queue can hold, so the producer blocks."""
+
+    streams_pcm = True
+    sample_rate = 24000
+
+    def stream(self, text):
+        for _ in range(400):
+            yield b"\x00\x00" * 512
+
+
+def _prefetch_only_playback(stall_timeout: float = 30.0):
+    """``_StreamerPlayback`` with the playback worker and the audio device out of frame.
+
+    The bug lived in the producer/queue handshake, so the real worker (PortAudio or a
+    system player) is irrelevant here — asserting on queue state must not open a device.
+    """
+    from speech.synthesis.speaker import _StreamerPlayback
+
+    pb = object.__new__(_StreamerPlayback)
+    pb.streamer, pb.stop_event = _EndlessStreamer(), threading.Event()
+    pb._audio_queue = queue.Queue()
+    pb._prefetch_threads = []
+    pb._prefetch_sem = threading.Semaphore(3)
+    pb._PREFETCH_STALL_TIMEOUT = stall_timeout
+    return pb
+
+
+def _drain_nowait(q):
+    items = []
+    while True:
+        try:
+            items.append(q.get_nowait())
+        except queue.Empty:
+            return items
+
+
+def test_stopped_sentence_releases_its_prefetch_slot():
+    """Regression: an interrupted sentence must not hold a prefetch slot.
+
+    ``speak()`` acquires one of three semaphore slots per sentence and only its prefetch
+    thread releases it. The producer used to block on the full chunk queue for the whole
+    stall timeout, then block forever on the end sentinel — a stopped playback worker
+    skipped sentences without draining them, so nothing ever consumed that queue. Three
+    interruptions therefore hung every later ``speak()`` on ``acquire()``: replies went
+    silent, or spoke only their first sentence.
+    """
+    pb = _prefetch_only_playback()
+    for round_no in range(5):
+        pb.speak("A sentence long enough to fill the whole chunk buffer.")
+        time.sleep(0.05)  # let the producer hit the full queue and start waiting
+        pb.stop_event.set()
+        thread = pb._prefetch_threads[-1]
+        thread.join(5.0)
+        assert not thread.is_alive(), f"round {round_no + 1}: prefetch thread never unwound"
+        assert pb._prefetch_sem._value == 3, (
+            f"round {round_no + 1}: a stopped sentence leaked its prefetch slot "
+            f"(sem={pb._prefetch_sem._value}); later sentences would hang on acquire()"
+        )
+
+
+def test_skipped_sentence_queue_is_drained_so_its_producer_is_released():
+    """A sentence skipped after stop still drains, so its producer can finish."""
+    pb = _prefetch_only_playback()
+    skipped = queue.Queue(maxsize=8)
+    for _ in range(4):
+        skipped.put(b"\x00\x00")
+    skipped.put(None)  # the producer's end sentinel
+    pb.stop_event.set()
+    pb._audio_queue.put(skipped)
+    pb._audio_queue.put(None)
+
+    played = []
+    pb._for_each_sentence(played.append)
+
+    assert played == [], "a stopped sentence must not be played"
+    assert skipped.empty(), "the skipped queue must be drained so its producer is released"
+
+
+def test_seal_queue_makes_room_when_the_consumer_is_stuck():
+    """The end sentinel always lands, even against a full queue with no consumer."""
+    pb = _prefetch_only_playback()
+    stuck = queue.Queue(maxsize=4)
+    for _ in range(4):
+        stuck.put(b"\x00\x00")
+
+    pb._seal_queue(stuck)
+
+    items = _drain_nowait(stuck)
+    assert items and items[-1] is None, (
+        "the sentinel must land or the playback worker blocks on this queue forever"
+    )
+    assert len(items) < 5, "the backlog is dropped only as far as needed to fit the sentinel"

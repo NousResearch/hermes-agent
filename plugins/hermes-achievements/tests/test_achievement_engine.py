@@ -218,3 +218,74 @@ class CompactionScanTests(unittest.TestCase):
 
         self.assertEqual(scan["aggregate"]["max_distinct_tools_in_session"], 20)
         self.assertEqual(scan["scan_meta"]["sessions_reused"], 0)
+
+    def test_profile_helpers_resolve_and_reject(self):
+        # Root home: profiles live under <home>/profiles.
+        with TemporaryDirectory() as tmp, patch.object(plugin_api, "get_hermes_home", return_value=Path(tmp)):
+            (Path(tmp) / "profiles" / "god").mkdir(parents=True)
+            self.assertEqual(plugin_api._profile_dir("god"), Path(tmp) / "profiles" / "god")
+            self.assertEqual(plugin_api._profile_tag("god"), ".god")
+            self.assertIsNone(plugin_api._profile_dir("ghost"))  # no such profile home
+            self.assertIsNone(plugin_api._profile_dir("../escape"))  # unsafe name
+            self.assertIsNone(plugin_api._profile_dir(None))  # None = current scope
+            self.assertEqual(plugin_api._profile_tag(None), "")
+        # A profile-scoped serving home resolves siblings beside itself.
+        with TemporaryDirectory() as tmp, patch.object(plugin_api, "get_hermes_home", return_value=Path(tmp) / "profiles" / "god"):
+            (Path(tmp) / "profiles" / "fckimi").mkdir(parents=True)
+            self.assertEqual(plugin_api._profiles_root(), Path(tmp) / "profiles")
+            self.assertEqual(plugin_api._profile_dir("fckimi"), Path(tmp) / "profiles" / "fckimi")
+
+    def test_profile_scan_targets_named_profile_and_keeps_data_files_separate(self):
+        from persistence.conversation.messages import NewMessage
+        from persistence.conversation.sessions import NewSession
+        from persistence_assembly import open_persistence, profile_scope
+
+        with TemporaryDirectory() as tmp, patch.object(plugin_api, "_data_dir", return_value=Path(tmp) / "data"), patch.object(plugin_api, "get_hermes_home", return_value=Path(tmp)), patch.dict(os.environ, {"HERMES_HOME": tmp}):
+            (Path(tmp) / "data").mkdir()
+            god_home = Path(tmp) / "profiles" / "god"
+            god_home.mkdir(parents=True)
+            # Seed a busy session ONLY in god's profile DB, a small one in the default scope.
+            with open_persistence(profile_scope(home=god_home)) as store:
+                store.sessions.create(NewSession(session_id="g1", source="cli", model="m"))
+                for i in range(30):
+                    store.messages.append("g1", NewMessage(role="assistant", content=None, tool_calls=({"function": {"name": f"tool_{i}", "arguments": "{}"}},)))
+                    store.messages.append("g1", NewMessage(role="tool", content="ok", tool_name=f"tool_{i}"))
+            with open_persistence(profile_scope(home=Path(tmp))) as store:
+                store.sessions.create(NewSession(session_id="root1", source="cli", model="m"))
+                store.messages.append("root1", NewMessage(role="assistant", content=None, tool_calls=({"function": {"name": "terminal", "arguments": "{}"}},)))
+                store.messages.append("root1", NewMessage(role="tool", content="ok", tool_name="terminal"))
+            scan = plugin_api.scan_sessions(profile="god")
+            self.assertEqual(scan["aggregate"]["max_tool_calls_in_session"], 30)
+            # The default scope's DB stays untouched and uses the unsuffixed files.
+            plain = plugin_api.scan_sessions()
+            self.assertEqual(plain["aggregate"]["max_tool_calls_in_session"], 1)
+            self.assertTrue((Path(tmp) / "data" / "scan_checkpoint.god.json").exists())
+            self.assertTrue((Path(tmp) / "data" / "scan_checkpoint.json").exists())
+            computed = plugin_api._compute_from_scan(scan, is_partial=False, profile="god")
+            cook = next(a for a in computed["achievements"] if a["id"] == "let_him_cook")
+            self.assertEqual(cook["progress"], 30)  # god's aggregate drives the evaluation
+            self.assertEqual(cook["state"], "discovered")  # 30 calls discover it; first tier needs 200
+            self.assertTrue((Path(tmp) / "data" / "state.god.json").exists())
+            self.assertFalse((Path(tmp) / "data" / "state.json").exists())
+            self.assertEqual(plugin_api.load_state()["unlocks"], {})  # default unlocks untouched
+
+    def test_evaluate_all_unknown_profile_returns_error_payload(self):
+        with TemporaryDirectory() as tmp, patch.object(plugin_api, "_data_dir", return_value=Path(tmp) / "data"), patch.object(plugin_api, "get_hermes_home", return_value=Path(tmp)), patch.dict(os.environ, {"HERMES_HOME": tmp}):
+            (Path(tmp) / "data").mkdir()
+            data = plugin_api.evaluate_all(profile="ghost")
+            self.assertIn("unknown profile", data.get("error") or "")
+            self.assertGreater(len(data.get("achievements") or []), 0)  # structurally valid payload
+
+    def test_memory_metrics_count_viking_family_and_split_writes(self):
+        messages = [
+            {"role": "assistant", "tool_calls": [{"function": {"name": "viking_remember"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "viking_search"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "viking_add_resource"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "memory"}}]},
+            {"role": "assistant", "tool_calls": [{"function": {"name": "terminal"}}]},
+        ]
+
+        stats = plugin_api.analyze_messages("s1", "Memory work", messages)
+
+        self.assertEqual(stats["memory_events"], 4)  # all Viking KB + memory tool events
+        self.assertEqual(stats["memory_write_events"], 3)  # durable writes only: remember, add_resource, memory

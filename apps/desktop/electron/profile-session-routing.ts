@@ -489,6 +489,33 @@ export function hasPinnedRegistrySessionSource(
   )
 }
 
+/**
+ * Whether a pinned all-gateways read may take the aggregate route: the pinned
+ * gateway is a pooled registry source (`hasPinnedRegistrySessionSource`), or it
+ * is the gateway the primary aggregate itself reads (`resolveBaseOwner`, see
+ * `primaryAggregateConnectionId`). A URL/cloud registry primary is served by the
+ * primary backend (reuseMatchingPrimaryRemoteBackend), so it is never pooled;
+ * without the second rung a window on that primary always fell back to the
+ * primary's own route, which reads no other gateway, and This device's chats
+ * dropped out of the sidebar whenever the window followed a chat on the primary.
+ * The owner is resolved only when the pooled check fails.
+ */
+export async function canAggregatePinnedRegistryRead(
+  connectionId: string | null | undefined,
+  profile: string | null | undefined,
+  sources: readonly PinnedRegistrySessionSource[],
+  baseCoversLocal: boolean,
+  resolveBaseOwner: () => Promise<null | string>
+): Promise<boolean> {
+  if (hasPinnedRegistrySessionSource(connectionId, profile, sources, baseCoversLocal)) {
+    return true
+  }
+
+  const pinned = String(connectionId ?? '').trim()
+
+  return Boolean(pinned) && pinned === (await resolveBaseOwner())
+}
+
 /** include the local registry source when the primary aggregate is remote */
 export function shouldIncludeLocalRegistrySessionSource(
   connectionId: string | null | undefined,
@@ -791,28 +818,40 @@ export function spliceRegistrySessionRows(
 }
 
 /**
- * The saved gateways a unified session answer holds no rows from: every saved connection other than
- * this machine that did not answer, because it is not connected (a sidebar refresh never dials) or
- * its read failed. The renderer keeps those gateways' rows until an answer covers them. A gateway
- * that answered with no rows is covered; a removed one is not saved, so its rows go.
+ * The saved gateways a unified session answer holds no rows from: every saved connection that did
+ * not answer, because it is not connected (a sidebar refresh never dials) or its read failed. The
+ * renderer keeps those gateways' rows until an answer covers them. A gateway that answered with no
+ * rows is covered; a removed one is not saved, so its rows go.
+ *
+ * This machine counts as covered when the answer's own base read it (`localCovered`): a local
+ * primary's aggregate, or a window pinned to This device. With a remote primary the base is that
+ * remote, so This device is covered only once its own registry source answered; otherwise an answer
+ * that never read it would tell the renderer to drop This device's chats.
  */
 export function uncoveredRegistryConnections(
   saved: readonly { id: string; kind?: string }[] | undefined,
-  answered: ReadonlySet<string>
+  answered: ReadonlySet<string>,
+  localCovered = true
 ): string[] {
-  return (saved ?? []).filter(({ id, kind }) => kind !== 'local' && id !== 'local' && !answered.has(id)).map(({ id }) => id)
+  return (saved ?? [])
+    .filter(({ id, kind }) => !answered.has(id) && !(localCovered && (kind === 'local' || id === 'local')))
+    .map(({ id }) => id)
 }
 
 /** An all-profiles session answer that read no saved gateway itself (the local fast path, a pinned
  *  gateway's own route) names the saved gateways it did not read, besides the pinned one; an answer
- *  that already names them, any other request, and a machine with none saved are left untouched. */
+ *  that already names them, any other request, and a machine with none saved are left untouched.
+ *  A pinned gateway's own route reads that gateway alone, so This device counts as read only when it
+ *  is the pin, or, unpinned, when the primary is local (`baseCoversLocal`). */
 export function withUncoveredConnections(
   request: { method?: string; path?: string } | undefined,
   response: unknown,
   saved: readonly { id: string; kind?: string }[] | undefined,
-  pinned: null | string | undefined
+  pinned: null | string | undefined,
+  baseCoversLocal = true
 ): unknown {
-  const others = uncoveredRegistryConnections(saved, new Set())
+  const pin = String(pinned ?? '').trim()
+  const others = uncoveredRegistryConnections(saved, new Set(), pin ? pin === 'local' : baseCoversLocal)
 
   if (!others.length || !isAllProfilesSessionListRequest(request?.method, request?.path) || !response || typeof response !== 'object') {
     return response
@@ -820,7 +859,7 @@ export function withUncoveredConnections(
 
   // A pinned gateway that is the only one saved still names its coverage (an empty list), so the
   // renderer records the rows it just answered with.
-  const uncovered = others.filter(id => id !== pinned)
+  const uncovered = others.filter(id => id !== pin)
 
   const answer = response as Record<string, { uncovered_connections?: string[] } | undefined>
   const slices = 'recents' in answer ? [answer.recents, answer.cron, answer.messaging] : [answer]

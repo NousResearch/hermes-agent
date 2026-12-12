@@ -1016,10 +1016,10 @@ test('registry sources: an older ssh runtime without the aggregate reads each po
   )
 
   assert.deepEqual(
-    calls.filter(({ path }) => path.startsWith('/api/sessions?')).map(({ descriptor, path }) => [descriptor, path.includes('profile=')]),
+    calls.filter(({ path }) => path.startsWith('/api/sessions?')).map(({ descriptor, path }) => [descriptor, new URL(path, 'http://x').searchParams.get('profile')]),
     [
-      ['spark-default', false],
-      ['spark-research', false]
+      ['spark-default', 'default'],
+      ['spark-research', 'research']
     ]
   )
   assert.deepEqual(
@@ -1029,6 +1029,76 @@ test('registry sources: an older ssh runtime without the aggregate reads each po
       ['s-spark-research', 'research']
     ]
   )
+})
+
+test('registry sources: ssh profile descriptors sharing one backend never relabel its rows', async () => {
+  // One SSH tunnel serves every pooled profile descriptor. The aggregate route
+  // is missing, so the fallback reads per profile — scoped, and the backend's
+  // own stamps stay authoritative. Before the fix every label received the
+  // launch profile's sessions relabelled as its own, painting one agent's
+  // chats under every agent.
+  const shared = { tunnel: 'studio' }
+  const rows = await fetchRegistrySessionRows(
+    [
+      {
+        connectionId: 'studio',
+        kind: 'ssh',
+        backends: [
+          { descriptor: shared, profileLabel: 'default' },
+          { descriptor: shared, profileLabel: 'daphne' },
+          { descriptor: shared, profileLabel: 'famille' }
+        ]
+      }
+    ],
+    new URLSearchParams({ limit: '20', offset: '0', profile: 'all' }),
+    async (_descriptor, path) => {
+      if (path.startsWith('/api/profiles/sessions')) {
+        throw Object.assign(new Error('404: Not Found'), { statusCode: 404 })
+      }
+      const scope = new URL(path, 'http://x').searchParams.get('profile')
+      assert.ok(scope, 'each per-profile read must name its profile on the wire')
+      return {
+        sessions: [{ id: `s-${scope}`, profile: scope, message_count: 3 }],
+        total: 1
+      }
+    }
+  )
+
+  assert.deepEqual(
+    rows.map(row => [(row as any).id, (row as any).profile]).sort(),
+    [
+      ['s-daphne', 'daphne'],
+      ['s-default', 'default'],
+      ['s-famille', 'famille']
+    ]
+  )
+})
+
+test('registry sources: a backend stamp outranks the requested profile label', async () => {
+  // A legacy backend that ignores ?profile= still answers with its own rows.
+  // They keep the backend's stamp instead of being relabelled as the requested
+  // profile, so they paint under their real owner only.
+  const rows = await fetchRegistrySessionRows(
+    [
+      {
+        connectionId: 'gw-legacy',
+        kind: 'ssh',
+        backends: [
+          { descriptor: 'legacy-default', profileLabel: 'default' },
+          { descriptor: 'legacy-default', profileLabel: 'research' }
+        ]
+      }
+    ],
+    new URLSearchParams({ limit: '20', offset: '0', profile: 'all' }),
+    async (_descriptor, path) => {
+      if (path.startsWith('/api/profiles/sessions')) {
+        throw Object.assign(new Error('404: Not Found'), { statusCode: 404 })
+      }
+      return { sessions: [{ id: 's-launch', profile: 'default', message_count: 3 }], total: 1 }
+    }
+  )
+
+  assert.deepEqual(rows.map(row => (row as any).profile), ['default', 'default'])
 })
 
 test('pinned registry aggregation counts ssh profiles served through the default backend', () => {
@@ -1065,7 +1135,7 @@ test('registry sources: forced-local backends are read per profile', async () =>
     }
   )
 
-  assert.deepEqual(calls, ['default-desc /api/sessions?limit=10', 'work-desc /api/sessions?limit=10'])
+  assert.deepEqual(calls, ['default-desc /api/sessions?profile=default&limit=10', 'work-desc /api/sessions?profile=work&limit=10'])
   assert.deepEqual(
     rows.map(row => [(row as any).id, (row as any).profile, (row as any).connection_id]),
     [

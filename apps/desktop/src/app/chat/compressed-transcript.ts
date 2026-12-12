@@ -19,6 +19,17 @@ function toolCallIds(message: ChatMessage): string[] {
   return message.parts.flatMap(part => (part.type === 'tool-call' && part.toolCallId ? [part.toolCallId] : []))
 }
 
+// A reply streamed live carries the client's clock; its stored copy, the server's.
+const SAME_ROW_CLOCK_SKEW_S = 5
+
+function closeInTime(a: ChatMessage, b: ChatMessage): boolean {
+  return (
+    a.timestamp !== undefined &&
+    b.timestamp !== undefined &&
+    Math.abs(a.timestamp - b.timestamp) <= SAME_ROW_CLOCK_SKEW_S
+  )
+}
+
 /** Same row on both sides: a durable or display id, one stored text row, or a shared tool call. */
 function sameRow(a: ChatMessage, b: ChatMessage): boolean {
   if (a.id === b.id || (a.rowId !== undefined && a.rowId === b.rowId)) {
@@ -31,7 +42,7 @@ function sameRow(a: ChatMessage, b: ChatMessage): boolean {
 
   const text = chatMessageText(a).trim()
 
-  if (text && a.timestamp === b.timestamp && text === chatMessageText(b).trim()) {
+  if (text && closeInTime(a, b) && text === chatMessageText(b).trim()) {
     return true
   }
 

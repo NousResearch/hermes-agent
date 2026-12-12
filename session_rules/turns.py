@@ -16,6 +16,7 @@ from typing import Any, Optional
 from uuid import uuid4
 
 from persistence.conversation.messages import CONTENT_JSON_PREFIX, CONTENT_REFUSED_DISPLAY_KIND
+from session_rules.channel_state import keep_newest_channel_state
 
 logger = logging.getLogger(__name__)
 
@@ -1124,8 +1125,10 @@ def record_absorbed_message(
     A dict without a uid (unflushed, scaffolding, engine-authored) contributes nothing; an empty result
     leaves the survivor untouched. The survivor's typed-ask stamp goes when *dropped* brought content (the row
     now holds more than that one ask, so ``previous_message`` reads it as before stamps existed); an empty
-    turn leaves the content, and so the stamp, as they were.
+    turn leaves the content, and so the stamp, as they were. The survivor also keeps the newest channel state
+    of the two constituents.
     """
+    keep_newest_channel_state([dropped, survivor] if dropped_leads else [survivor, dropped], [survivor], survivor)
     if not _is_empty_content(dropped.get("content")):
         drop_typed_ask(survivor)
     survivor_uid = message_uid_or_none(survivor)

@@ -950,8 +950,9 @@ _IMAGE_URL_PARAM = {
     ),
 }
 
-# Creative-control vocabulary (Krea 2 and Krea 3 today); a provider advertises the names it honors
-# via ``capabilities()["creative_controls"]`` and only those reach the schema and its ``generate()``.
+# Creative-control vocabulary (Krea 2 and Krea 3; ``background`` for openai-codex); a provider advertises
+# the names it honors via ``capabilities()["creative_controls"]`` and only those reach the schema and its
+# ``generate()``.
 _CREATIVE_CONTROL_PARAMS = {
     "creativity": {
         "type": "string", "enum": ["raw", "low", "medium", "high"],
@@ -976,6 +977,10 @@ _CREATIVE_CONTROL_PARAMS = {
     "movement": {
         "type": "integer", "minimum": -100, "maximum": 100,
         "description": "Motion in the scene, -100 static to 100 dynamic. 0 neutral.",
+    },
+    "background": {
+        "type": "string", "enum": ["opaque", "transparent"],
+        "description": "opaque (default) or transparent: PNG with an alpha channel for cut-outs, stickers, logos.",
     },
 }
 

@@ -24,10 +24,12 @@ function canonical(file) {
   return path.join(canonical(path.dirname(file)), path.basename(file))
 }
 
-function contains(parent, child) {
+export function isInside(parent, child) {
   const relative = path.relative(parent, child)
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative))
 }
+
+const contains = isInside
 
 const productMarker = '.hermes-product'
 const productOwner = 'hermes-frontend-product-v1\n'

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 import { afterEach, describe, expect, test } from 'vitest'
 
-import { detectMusl, platformPackageName, resolveTypechecker } from '../scripts/build/run-tsrs.mjs'
+import { detectMusl, platformPackageName, resolveSourceTsrs, resolveTypechecker, typecheckWithTsrs } from '../scripts/build/run-tsrs.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const RUN_TSRS_SCRIPT = path.join(REPO_ROOT, 'scripts', 'build', 'run-tsrs.mjs')
@@ -168,4 +168,17 @@ describe('run-tsrs.mjs typechecker selection', () => {
     expect(res.status).not.toBe(0)
     expect(res.output).toContain('TS2322')
   }, 120000)
+
+  test.runIf(HOST_SUPPORTED)(
+    'typecheckWithTsrs parses JSONC tsconfigs with comments and trailing commas (like web/)',
+    () => {
+      const tsrsBin = resolveSourceTsrs(REPO_ROOT, path.join(REPO_ROOT, 'web'))
+      expect(tsrsBin).toBeTruthy()
+      const scratch = makeTempDir('run-tsrs-jsonc-')
+      // Real web/tsconfig.app.json and web/tsconfig.node.json contain JSONC comments;
+      // typecheckWithTsrs must return true (ran tsrs) rather than false (fell back to tsc).
+      expect(typecheckWithTsrs(tsrsBin, path.join(REPO_ROOT, 'web'), scratch)).toBe(true)
+    },
+    120000
+  )
 })

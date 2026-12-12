@@ -587,18 +587,53 @@ def spawner_is_dead(entry: dict) -> Optional[bool]:
     return None if alive is None else not alive
 
 
+#: Grace between SIGTERM and SIGKILL when reaping a provably-orphaned backend owner.
+#: 2 s was too short to be a grace at all under this pod's 1-CPU quota at loadavg 12: the victim's
+#: Python SIGTERM handler never got scheduled, so a healthy gateway died as a bare SIGKILL (9) —
+#: indistinguishable, in the victim's log, from a SIGBUS (7). Operators can widen or narrow it with
+#: ``HERMES_REAP_TERMINATE_GRACE_S``.
+DEFAULT_TERMINATE_GRACE_S = 5.0
+TERMINATE_GRACE_ENV = "HERMES_REAP_TERMINATE_GRACE_S"
+
+
+def _terminate_grace_s() -> float:
+    """Seconds between SIGTERM and SIGKILL: ``HERMES_REAP_TERMINATE_GRACE_S``, else
+    :data:`DEFAULT_TERMINATE_GRACE_S`.
+
+    Read per call rather than at import: a reaper runs inside a long-lived gateway, so an operator
+    (or a test) must not need a reimport to change it, and a malformed value must fall back to the
+    default instead of raising inside a reap.
+    """
+    try:
+        value = float(os.environ.get(TERMINATE_GRACE_ENV, "") or DEFAULT_TERMINATE_GRACE_S)
+    except (TypeError, ValueError):
+        return DEFAULT_TERMINATE_GRACE_S
+    return value if value >= 0 else DEFAULT_TERMINATE_GRACE_S
+
+
 def _terminate_then_kill(pid: int, create_time: Optional[float], boot: Optional[float] = None) -> bool:
-    """SIGTERM, 2 s grace, then SIGKILL. False when the incarnation moved on or is already gone."""
+    """SIGTERM, a configurable grace (:func:`_terminate_grace_s`, 5 s), then SIGKILL.
+    False when the incarnation moved on or is already gone.
+
+    Escalation logs ``terminate_escalated pid=<pid> after_ms=<ms>`` at WARNING before the SIGKILL:
+    the victim records nothing on a signal death, so without this line a slow drain and a bounce
+    look identical from the outside.
+    """
     try:
         import psutil
 
         proc = psutil.Process(pid)
         if not _same_incarnation(proc, create_time, boot):
             return False  # PID reused since registration — never signal a stranger
+        grace = _terminate_grace_s()
+        term_at = time.monotonic()
         proc.terminate()
         try:
-            proc.wait(timeout=2.0)
+            proc.wait(timeout=grace)
         except psutil.TimeoutExpired:
+            logger.warning(
+                "terminate_escalated pid=%d after_ms=%d grace_s=%.1f reason=still_alive_after_sigterm",
+                pid, int((time.monotonic() - term_at) * 1000), grace)
             proc.kill()
         return True
     except Exception:

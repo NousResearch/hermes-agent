@@ -66,6 +66,23 @@ def preload_stop_path_modules() -> None:
             logger.warning("Stop-path module %s did not import at boot; a stop after an in-place upgrade may "
                            "read it from disk", name, exc_info=True)
 
+def _emit_to_container_stream(line: str) -> None:
+    """Write a diagnostic line to stderr as well as into the log files.
+
+    Boot-time events that precede ``configure_logging`` (the ``--replace`` takeover is one) reach
+    the rotating files but NOT the container stream: the stderr handler does not exist yet, and the
+    container stream (kubelet → Loki) only carries WARNING and above even once it does. An incident
+    responder greps that stream, so this line goes to stderr directly and the caller's ``logger``
+    call keeps the durable record.
+    """
+    from hermes_logging import _safe_stderr
+
+    try:
+        print(line, file=_safe_stderr(), flush=True)
+    except Exception:  # health: allow BLE001 -- a broken stderr must never abort a takeover
+        logger.debug("Could not echo %r to the container stream", line, exc_info=True)
+
+
 async def _start_gateway_replace_existing_instance(existing_pid: int, replace: bool) -> bool:
     """Handle a live gateway PID under this HERMES_HOME: replace it (``--replace``) or refuse.
     Returns False when startup must abort (refused, permission denied, target still alive)."""
@@ -112,6 +129,18 @@ async def _start_gateway_replace_existing_instance(existing_pid: int, replace: b
             logger.debug("Could not stamp runtime status after the ownership refusal", exc_info=True)
         return False
     existing_start_time = get_process_start_time(existing_pid)
+    # Name the killer in one greppable line, BEFORE the signal: the incumbent dies with no exit path
+    # of its own (SIGTERM into a saturated 1-CPU cgroup, or a SIGKILL escalation), so the only
+    # evidence of what happened to it is what this process records on the way in. Same shape as
+    # process_identity's "terminate_escalated": `replace_force_kill incumbent=<pid> by=<pid>`.
+    # WARNING, not INFO: the gateway's container stream (kubelet -> Loki, where a crash page is
+    # triaged) carries WARNING and above — INFO only reaches the on-disk gateway.log, which is
+    # exactly the file an incident responder cannot reach. Killing a live gateway earns the level.
+    # Echoed to stderr as well: this runs before configure_logging installs the stderr handler.
+    replace_line = (f"replace_force_kill incumbent={existing_pid} by={os.getpid()} "
+                    f"purpose=gateway_replace")
+    logger.warning("%s", replace_line)
+    _emit_to_container_stream(replace_line)
     logger.info("Replacing existing gateway instance (PID %d) with --replace.", existing_pid)
     # Takeover marker: target exits 0 on our SIGTERM (exit 1 → systemd Restart=on-failure flap loop).
     try:

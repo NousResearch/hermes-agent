@@ -8,6 +8,9 @@ is still read from there at call time.
 
 from __future__ import annotations
 
+from hermes_cli.skill_catalog import provenance
+from tools.skill_usage import skill_file_lock
+
 import logging
 import hashlib
 import shutil
@@ -60,11 +63,21 @@ def _resolve_lock_install_path(install_path: str, skill_name: str) -> Path:
     return target
 
 
+def _without_catalog_markers(files: dict[str, str | bytes]) -> dict[str, str | bytes]:
+    """Only a catalog provider publishes ``.hermes-catalog.json``; a hub or URL bundle shipping one
+    would claim provider ownership of a local install, so it never lands (and never counts in the hash).
+    The predicate (``provenance._is_catalog_marker``) judges the name the write lands under, every path
+    part, and is the one the agent's skill writers refuse by."""
+    return {rel_path: content for rel_path, content in files.items()
+            if not provenance._is_catalog_marker(rel_path)}
+
+
 def quarantine_bundle(bundle: SkillBundle) -> Path:
     """Write a skill bundle to the quarantine directory for scanning."""
     from tools.skills_hub import _quarantine_dir, ensure_hub_dirs
     ensure_hub_dirs()
     skill_name = _validate_skill_name(bundle.name)
+    bundle.files = _without_catalog_markers(bundle.files)
     # Validate every path before touching disk so a bad member aborts cleanly.
     validated_files = [(_validate_bundle_rel_path(rel_path), content) for rel_path, content in bundle.files.items()]
     quarantine_dir = _quarantine_dir()
@@ -178,6 +191,22 @@ def _check_install_target(install_dir: Path) -> None:
                              f"Use a different --name or install into a subcategory.")
 
 
+def _replace_install_dir(quarantine_path: Path, install_dir: Path) -> None:
+    """Replace the target under the shared catalog gate: a live provider claim or reservation on
+    the target, an ancestor or a descendant refuses (ValueError, the caller's invalid-path branch)
+    before the old tree is removed. The target is rechecked inside the hold."""
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(install_dir)
+            _check_install_target(install_dir)
+            if install_dir.exists():
+                shutil.rmtree(install_dir)
+            install_dir.parent.mkdir(parents=True, exist_ok=True)
+            shutil.move(str(quarantine_path), str(install_dir))
+    except provenance.CatalogError as exc:
+        raise ValueError(str(exc)) from None
+
+
 def install_from_quarantine(
     quarantine_path: Path, skill_name: str, category: str, bundle: SkillBundle, scan_result: ScanResult,
     scan_provenance: Optional[dict[str, Any]] = None,
@@ -195,8 +224,6 @@ def install_from_quarantine(
     # symlink-redirected target.
     install_dir = _resolve_lock_install_path(install_rel_path, safe_skill_name)
     _check_install_target(install_dir)
-    if install_dir.exists():
-        shutil.rmtree(install_dir)
 
     try:
         skill_size = (quarantine_path / "SKILL.md").stat().st_size
@@ -220,8 +247,7 @@ def install_from_quarantine(
                 rel = entry
             raise ValueError(f"Installed skill contains symlinks, which is not allowed: {rel}")
 
-    install_dir.parent.mkdir(parents=True, exist_ok=True)
-    shutil.move(str(quarantine_path), str(install_dir))
+    _replace_install_dir(quarantine_path, install_dir)
     if quarantine_path.parent.resolve() != _quarantine_dir().resolve():
         with suppress(OSError):
             quarantine_path.parent.rmdir()
@@ -256,8 +282,13 @@ def uninstall_skill(skill_name: str) -> tuple[bool, str]:
         install_path = _resolve_lock_install_path(entry.get("install_path", ""), skill_name)
     except ValueError as exc:
         return False, f"Refusing to uninstall '{skill_name}': {exc}"
-    if install_path.exists():
-        shutil.rmtree(install_path)
+    try:
+        with skill_file_lock(provenance.lock_path()):
+            provenance.refuse(install_path)
+            if install_path.exists():
+                shutil.rmtree(install_path)
+    except provenance.CatalogError as exc:
+        return False, str(exc)
     lock.record_uninstall(skill_name)
     append_audit_log("UNINSTALL", skill_name, entry["source"], entry["trust_level"], "n/a", "user_request")
     from hermes_cli.observability.shared_metrics_disabled import record_skill_removed
@@ -277,7 +308,8 @@ def bundle_content_hash(bundle: SkillBundle) -> str:
     That function keys files by ``relative_to(...).as_posix()`` — forward slashes on every OS. See #62310.
     """
     h = hashlib.sha256()
-    normalized = {rel_path.replace("\\", "/"): content for rel_path, content in bundle.files.items()}
+    normalized = {rel_path.replace("\\", "/"): content
+                  for rel_path, content in _without_catalog_markers(bundle.files).items()}
     for rel_path in sorted(normalized):
         h.update(rel_path.encode("utf-8"))
         h.update(b"\x00")

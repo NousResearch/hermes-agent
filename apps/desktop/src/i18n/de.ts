@@ -3,6 +3,7 @@ import { defineFieldCopy } from '@/app/settings/field-copy'
 
 import { deApproval } from './de_approval'
 import { deBoot } from './de_boot'
+import { deCatalog } from './de_catalog'
 import { deClarify } from './de_clarify'
 import { deCloudSignIn } from './de_cloud_sign_in'
 import { deConnectorAccounts } from './de_connector_accounts'
@@ -38,6 +39,7 @@ import { simplifiedAgentsCopy } from './simplified-agents'
 
 export const deOverrides = {
   catalog: {
+    ...deCatalog,
     searchCategories: 'Kategorien suchen',
     noCategoryMatches: (query: string) => `Keine Kategorien entsprechen „${query}“.`,
     clearSearch: 'Suche löschen',

@@ -1055,18 +1055,21 @@ def _merge_request_overrides(runtime_overrides: Any, slot_extra_body: Any) -> di
 
 def _resolve_review_runtime(cfg: dict[str, Any]) -> _ReviewRuntimeBinding:
     """Curator is a regular auxiliary task slot (``auxiliary.curator.*``), so it rides the canonical aux-model plumbing. Precedence:
-      1. ``auxiliary.curator.{provider,model}`` when both are set non-auto
+      1. An explicit ``auxiliary.curator.{provider,model}`` pair
       2. Legacy ``curator.auxiliary.{provider,model}`` (deprecated) when both set
-      3. Main ``model.{provider,default/model}`` pair ("auto" + "" = main chat model)
+      3. Main ``model.{provider,default/model}`` pair
     Non-empty slot ``api_key``/``base_url`` are returned as explicit overrides so ``resolve_runtime_provider`` doesn't reuse the main chat credential chain."""
     def _slot(provider: str, model: str, slot: dict[str, Any]) -> _ReviewRuntimeBinding:
         api_key, base_url = ((str(v).strip() or None) if v is not None else None for v in (slot.get("api_key"), slot.get("base_url")))
         return _ReviewRuntimeBinding(provider, model, api_key, base_url, _merge_request_overrides({}, slot.get("extra_body")))
 
     task = _subdict(cfg, "auxiliary", "curator")
-    task_provider = (task.get("provider") or "").strip() or None
-    task_model = (task.get("model") or "").strip() or None
-    if task_provider and task_provider != "auto" and task_model:
+    task_provider = (task.get("provider") or "").strip()
+    task_model = (task.get("model") or "").strip()
+    # Follow-main is not a route pin: the runtime resolver treats the model
+    # as a literal ID rather than interpreting the auxiliary sentinel.
+    follows_main = task_provider.lower() == "main" and task_model.lower() == "auto"
+    if task_provider and task_provider != "auto" and task_model and not follows_main:
         return _slot(task_provider, task_model, task)
     legacy = _subdict(cfg, "curator", "auxiliary")
     if legacy.get("provider") and legacy.get("model"):

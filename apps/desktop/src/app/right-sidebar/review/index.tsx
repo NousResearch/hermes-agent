@@ -14,6 +14,7 @@ import { displayPath } from '@/lib/display-path'
 import { cn } from '@/lib/utils'
 import { $panesFlipped } from '@/store/layout'
 import { notifyError } from '@/store/notifications'
+import { $projectTree } from '@/store/project-tree'
 import {
   $reviewDiff,
   $reviewDiffLoading,
@@ -35,7 +36,8 @@ import {
   toggleReviewTreeMode,
   unstageReviewFile
 } from '@/store/review'
-import { $sessions, sessionMatchesStoredId } from '@/store/session'
+import { $cronSessions, $messagingSessions, $sessions, $unlistedSessionOwnerRows } from '@/store/session'
+import { loadedSessionRow } from '@/store/session-states'
 import { usePortalShell } from '@/store/shell-variant'
 
 import { SidebarPanelLabel } from '../../shell/sidebar-label'
@@ -267,14 +269,13 @@ export function ReviewPane() {
 function ReviewPinnedChat() {
   const { t } = useI18n()
   const pinned = useStore($reviewPinnedChatId)
-  const sessions = useStore($sessions)
+  const title = useLoadedSessionTitle(pinned)
 
   if (!pinned) {
     return null
   }
 
-  const session = sessions.find(row => sessionMatchesStoredId(row, pinned))
-  const label = session ? t.statusStack.coding.pinnedTo(sessionTitle(session)) : t.statusStack.coding.pinnedToOtherChat
+  const label = title ? t.statusStack.coding.pinnedTo(title) : t.statusStack.coding.pinnedToOtherChat
 
   return (
     <div
@@ -288,4 +289,18 @@ function ReviewPinnedChat() {
       </span>
     </div>
   )
+}
+
+/** A chat's title from every slice the sidebar has loaded (recents, cron, messaging, unlisted rows,
+ *  and the project tree, where an older tile's row often lives), re-read when any of them lands. */
+function useLoadedSessionTitle(storedSessionId: null | string): null | string {
+  useStore($sessions)
+  useStore($cronSessions)
+  useStore($messagingSessions)
+  useStore($unlistedSessionOwnerRows)
+  useStore($projectTree)
+
+  const row = storedSessionId ? loadedSessionRow(storedSessionId) : undefined
+
+  return row ? sessionTitle(row) : null
 }

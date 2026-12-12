@@ -9,9 +9,9 @@ A notice that could not be sent yet is kept, never consumed (#66589). Telegram r
 can still be down when the boot pass runs. The ``.restart_notify.json`` marker used to be unlinked
 in ``finally`` either way, so the /restart confirmation was lost. Both markers (this one and the
 planned-restart ``.restart_pending.json``) are now replayed when the platform reconnects and when an
-adapter's send path heals in place (``_schedule_restart_notice_replay``). A kept requester marker
-expires after ``_RESTART_NOTICE_TTL_SECONDS``, so a chat whose platform never comes back cannot leave
-it behind for good (it also arms the redelivered-/restart guard of the next boot).
+adapter's send path heals in place (``_schedule_restart_notice_replay``). Both kept markers expire
+after ``_RESTART_NOTICE_TTL_SECONDS``, so a chat whose platform never comes back cannot leave one
+behind for good (it also arms the redelivered-/restart guard of the next boot).
 
 The reconnect and send-path-heal triggers are events an adapter fires. A gateway life that ends
 before its adapter fires either (crash churn, a wedged drain) used to leave an owed marker to expire
@@ -51,7 +51,7 @@ else:
 
 logger = logging.getLogger("gateway.run")
 
-# Long enough for a slow drain plus a platform's reconnect ladder; short enough that a requester
+# Long enough for a slow drain plus a platform's reconnect ladder; short enough that a home channel
 # whose platform never comes back is not answered hours later.
 _RESTART_NOTICE_TTL_SECONDS = 30 * 60
 
@@ -90,7 +90,7 @@ class GatewayRestartNoticeMixin:
         every ``_RESTART_NOTICE_RETRY_INTERVAL_S`` in the boot context, under the same single
         lock as every other send, so the notice cannot go out twice. Idempotent."""
         from gateway.run import _planned_restart_notification_pending, _restart_notification_pending
-        runner = self  # type: _GatewayRunnerLike
+        runner: _GatewayRunnerLike = self
         if runner._restart_notice_context is None \
                 or runner._restart_requested or runner._draining:
             return

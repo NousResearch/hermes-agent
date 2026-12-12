@@ -1,6 +1,8 @@
 """Tests for /restart notification — the gateway notifies the requester on comeback."""
 
 import json
+import os
+import time
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
@@ -31,6 +33,22 @@ def test_planned_restart_notification_pending_roundtrip(tmp_path, monkeypatch):
     gateway_run._planned_restart_notification_path().unlink()
 
     assert gateway_run._planned_restart_notification_pending() is False
+
+
+@pytest.mark.asyncio
+async def test_stale_planned_restart_notification_expires_before_replay(tmp_path, monkeypatch):
+    monkeypatch.setattr(gateway_run, "_hermes_home", tmp_path)
+    marker = tmp_path / ".restart_pending.json"
+    marker.write_text("{}")
+    os.utime(marker, (time.time() - 6 * 3600, time.time() - 6 * 3600))
+
+    runner, adapter = make_restart_runner()
+    adapter.send = AsyncMock()
+    runner._note_restart_notice_boot = lambda: None
+    await runner._replay_pending_planned_restart_notification()
+
+    adapter.send.assert_not_awaited()
+    assert not marker.exists()
 
 
 # ── _handle_restart_command writes .restart_notify.json ──────────────────

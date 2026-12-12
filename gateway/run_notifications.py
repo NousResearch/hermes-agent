@@ -28,7 +28,11 @@ from gateway.run_profile_home import completion_event_scope_or_refuse
 from gateway.run_shutdown import _delivery_target_key, _log_suppressed, _notice_target_key, _send_error, _send_failed
 from gateway.run_notifications_update import GatewayUpdateNotificationsMixin
 from gateway.run_notifications_ownership import GatewayNotificationOwnershipMixin, _local_completion_card
-from gateway.run_notifications_restart import GatewayRestartNoticeMixin
+from gateway.run_notifications_restart import (
+    GatewayRestartNoticeMixin,
+    _RESTART_NOTICE_TTL_SECONDS,
+    _notice_expired,
+)
 from gateway import run_notifications_ledger as _ledger
 
 # Log-record parity with the origin module.
@@ -521,6 +525,13 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
             if not path.exists():
                 return
             try:
+                if _notice_expired(path):
+                    logger.warning(
+                        "Planned-restart notification dropped: still undelivered after %d minutes",
+                        _RESTART_NOTICE_TTL_SECONDS // 60,
+                    )
+                    path.unlink(missing_ok=True)
+                    return
                 data = json.loads(path.read_text(encoding="utf-8-sig"))
                 delivered = {tuple(target) for target in data.get("delivered_targets", [])}
                 # Owed targets come from config, not live transports: a removed home or an opt-out

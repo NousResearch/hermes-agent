@@ -1,5 +1,6 @@
 """Tests for ProviderProfile.fetch_models base_url override (issue #47009)."""
 
+import gzip
 import json
 from http.server import HTTPServer, BaseHTTPRequestHandler
 from threading import Thread
@@ -210,6 +211,55 @@ class TestModelPickerBaseUrlIntegration:
             mock_profile.fetch_models.assert_called_once()
             call_kwargs = mock_profile.fetch_models.call_args
             assert call_kwargs.kwargs.get("base_url") == "https://custom.proxy.com"
+
+
+class _GzipModelHandler(BaseHTTPRequestHandler):
+    """Serves /models gzipped — urllib does not inflate, the fetcher must."""
+
+    send_encoding_header = True
+
+    def do_GET(self):
+        body = gzip.compress(json.dumps({"data": [{"id": "gz-model-1"}]}).encode())
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        if type(self).send_encoding_header:
+            self.send_header("Content-Encoding", "gzip")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format, *args):
+        pass
+
+
+class TestFetchModelsGzip:
+    """fetch_models() must inflate gzipped catalog responses.
+
+    Profiles that advertise ``Accept-Encoding: gzip`` (Kimi) or servers that
+    gzip regardless previously made ``json.loads`` throw, and the broad
+    ``except`` silently served the static fallback list forever.
+    """
+
+    def _run(self, send_encoding_header):
+        _GzipModelHandler.send_encoding_header = send_encoding_header
+        server = HTTPServer(("127.0.0.1", 0), _GzipModelHandler)
+        port = server.server_address[1]
+        Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            profile = ProviderProfile(
+                name="test",
+                base_url=f"http://127.0.0.1:{port}",
+                default_headers={"Accept-Encoding": "gzip"},
+            )
+            return profile.fetch_models(api_key="k")
+        finally:
+            server.shutdown()
+
+    def test_gzip_body_with_content_encoding_header(self):
+        assert self._run(send_encoding_header=True) == ["gz-model-1"]
+
+    def test_gzip_body_without_content_encoding_header(self):
+        # Some servers omit the header; magic bytes \x1f\x8b still identify gzip.
+        assert self._run(send_encoding_header=False) == ["gz-model-1"]
 
 
 def test_profiles_without_model_listing_never_hit_the_network():

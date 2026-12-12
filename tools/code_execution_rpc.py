@@ -196,7 +196,11 @@ def _rpc_server_loop(server_sock: socket.socket, task_id: str, tool_call_log: li
                         max_tool_calls=max_tool_calls, dispatch=dispatch, tool_call_log=tool_call_log,
                         call_start=call_start, where="sandbox",
                     ) if _rpc_token_ok(request, rpc_token) else tool_error("Unauthorized RPC request")
-                conn.sendall((resp + "\n").encode())
+                # Tool results may contain surrogateescaped filesystem text.
+                # JSON can represent lone surrogates as ``\\uXXXX`` escapes;
+                # escaping them at the byte boundary keeps this persistent
+                # RPC server alive without discarding the returned value.
+                conn.sendall((resp + "\n").encode("utf-8", errors="backslashreplace"))
     except TimeoutError:
         logger.debug("RPC listener socket timeout")
     except OSError as e:

@@ -3,7 +3,7 @@ import asyncio
 from functools import partial
 from pathlib import Path
 
-from hermes_state_runtime import RuntimeStoreError
+from persistence.core.errors import AuthorityRefusal
 
 
 def handlers(connection):
@@ -22,9 +22,9 @@ def authorize(connection, ref, params, capability):
         from hermes_cli.profiles import profile_matches_home
         profile = params['profile']
         if not isinstance(profile, str):
-            raise RuntimeStoreError('invalid_params')
+            raise AuthorityRefusal('invalid_params')
         if profile and not profile_matches_home(profile, Path(connection.authority.profile_id)):
-            raise RuntimeStoreError('profile_mismatch')
+            raise AuthorityRefusal('profile_mismatch')
 
 
 async def busy_config(connection, ref, params, *, write=False):
@@ -32,7 +32,7 @@ async def busy_config(connection, ref, params, *, write=False):
         # The legacy picker verb. On the owner a model pick is ``session.mutate`` operation=model
         # (revision-fenced, retry-idempotent, selection-guarded); a config write would bypass all
         # three. Refused before authorization or any read: nothing is written or deferred.
-        raise RuntimeStoreError('use_session_mutation_model')
+        raise AuthorityRefusal('use_session_mutation_model')
     allowed = {'session_id', 'profile', 'key'} | ({'value'} if write else set())
     if params.get('key') == 'verbose' and not set(params) - allowed and ref.session_id:
         return verbose_config(connection, ref, params, write)
@@ -44,7 +44,7 @@ async def busy_config(connection, ref, params, *, write=False):
         return await yolo_config(connection, ref, params, write)
     if (set(params) - allowed or not ref.session_id or params.get('key') != 'busy'
             or (write and params.get('value') not in ('interrupt', 'steer', 'queue'))):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
     authority = connection.authority
     live = authority.sessions[ref.session_id]
@@ -77,7 +77,7 @@ def verbose_config(connection, ref, params, write):
     this session render with (read by TurnRunner), like busy never a settings write."""
     value = params.get('value')
     if write and value not in (*_VERBOSE_CYCLE, 'cycle'):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
     live = connection.authority.sessions[ref.session_id]
     current = getattr(live, 'tool_progress_mode', None) or 'all'
@@ -94,7 +94,7 @@ def show_reasoning_config(connection, ref, params, write):
     value = params.get('value')
     word = str(value).strip().lower()
     if write and word not in _YOLO_WORDS:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
     live = connection.authority.sessions[ref.session_id]
     if write:
@@ -118,11 +118,16 @@ def service_tier_config(connection, ref, params):
     except ValueError:
         tier = None
     if tier is None:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control')
     live = connection.authority.sessions[ref.session_id]
     connection.authority.runner._set_session_service_tier_override(live.route, tier or None)
-    live.event_stream.publish(ref.session_id, {'service_tier': tier or ''}, event_type='session.info')
+    from gateway.session_local import publish_local_session_info, service_tier_fast
+    publish_local_session_info(
+        connection.authority,
+        ref,
+        {'service_tier': tier or '', 'fast': service_tier_fast(connection.authority, ref, tier or '')},
+    )
     return {'key': 'service_tier', 'value': tier or 'normal', 'scope': 'session'}
 
 
@@ -133,16 +138,16 @@ async def yolo_config(connection, ref, params, write):
     """Session-scoped /yolo (TUI slash + Shift+Tab, Desktop toggle): this session's approval bypass,
     never HERMES_YOLO_MODE or approvals.mode. A ``--yolo`` launch is seeded first, so revoking it
     here is not re-enabled by the next turn's launch seeding. The write goes through the shared
-    ``tools.approval_yolo.toggle_session_yolo`` contract on the route's persisted copy
+    ``approval.yolo.toggle_session_yolo`` contract on the route's persisted copy
     (``SessionEntry.yolo``, restored by ``restore_gateway_yolo``), like the messaging
     ``/yolo``: persisted before the live flip, so an OFF here is not revived by the next turn."""
     value = params.get('value')
     if write and value is not None and str(value).strip().lower() not in _YOLO_WORDS:
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control' if write else 'session:read')
     from gateway.session_policy import policy_for_source
-    from tools.approval import is_session_yolo_enabled
-    from tools.approval_yolo import restore_gateway_yolo, toggle_session_yolo
+    from approval.gate import is_session_yolo_enabled
+    from approval.yolo import restore_gateway_yolo, toggle_session_yolo
     live = connection.authority.sessions[ref.session_id]
     runner = connection.authority.runner
     policy = policy_for_source(runner, live.source)
@@ -169,15 +174,27 @@ def adopts_owner_agent(authority, ref):
     try:
         policy = policy_for_source(authority.runner, authority.sessions[ref.session_id].source)
         return not (policy is not None and policy.source == 'cron') and managed_policy(authority, ref) is None
-    except RuntimeStoreError:
+    except AuthorityRefusal:
         return False
+
+
+def person_input_joined(authority, ref):
+    """An accepted ``session.steer``/``session.redirect`` joined the running turn: its event no
+    longer answers only a Hermes producer, so ``turn_origin()`` reads ``None`` for the rest of it."""
+    from gateway.session_detached import running_key
+    runner = authority.runner
+    peek = getattr(runner, '_peek_session_state', None)
+    state = peek(running_key(runner, authority.sessions[ref.session_id].route, ref.session_id)) if peek else None
+    running = state.turn.running_event() if state is not None else None
+    if running is not None:
+        running.clear_turn_origin()
 
 
 async def correct(connection, ref, params, *, verb):
     if (set(params) - {'session_id', 'profile', 'text', 'execution_generation'}
             or not isinstance(params.get('text'), str) or not params['text'].strip()
             or type(params.get('execution_generation')) is not int):
-        raise RuntimeStoreError('invalid_params')
+        raise AuthorityRefusal('invalid_params')
     authorize(connection, ref, params, 'session:control')
     # TUI-26: text typed during a running turn in Ink's interrupt/steer busy modes arrives here, not
     # at prompt.submit. A bare stop phrase in a LOCAL voice chat ends the chat and reaches no agent,
@@ -187,17 +204,16 @@ async def correct(connection, ref, params, *, verb):
         return {'voice_stopped': True}
     authority = connection.authority
     generation = params['execution_generation']
-    live = authority.sessions[ref.session_id]
-    with live.event_stream.lock:
-        authority.check_approval_generation(ref.session_id, generation)
+    def apply():
         # Managed workers have a separate control channel, not a cached owner
         # agent. Refuse explicitly instead of acknowledging undeliverable text.
         if ref.session_id in getattr(authority, '_managed_workers', {}):
-            raise RuntimeStoreError('unsupported_control')
+            raise AuthorityRefusal('unsupported_control')
         # Accepted for this exact claim before its turn built an agent: steer_agent latches it for
         # the agent this generation adopts, never a later one.
         agent, latched = authority.steer_agent(ref, generation, params['text'] if verb == 'steer' else None)
         if latched:
+            person_input_joined(authority, ref)
             return {'status': 'queued', 'text': params['text'], 'execution_generation': generation,
                     'authority_epoch': authority.epoch}
         # A claim can outlive the agent that carried it (a reaped turn the client still believes is
@@ -211,8 +227,12 @@ async def correct(connection, ref, params, *, verb):
                     'authority_epoch': authority.epoch, 'delivered': False}
         method = getattr(agent, verb, None)
         if not callable(method):
-            raise RuntimeStoreError('execution_not_ready')
+            raise AuthorityRefusal('execution_not_ready')
         accepted = method(params['text'])
+        if accepted:
+            person_input_joined(authority, ref)
         return {'status': ({'steer': 'queued', 'redirect': 'redirected'}[verb] if accepted else 'rejected'),
                 'text': params['text'], 'execution_generation': generation,
                 'authority_epoch': authority.epoch}
+
+    return await authority.with_running_generation_async(ref.session_id, generation, apply)

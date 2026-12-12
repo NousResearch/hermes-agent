@@ -57,12 +57,12 @@ def target_scope(home: Path):
     profile does. The install writes its tree, config and ``.env`` there. The home override is
     bound for the launch profile too: the calling thread may carry another profile's override, and
     an unbound launch scope would leave it in place."""
-    from tui_gateway import server
+    from tui_gateway import model_switch, server  # health: allow PLC0415 -- lazy import breaks tools<->tui_gateway cycle
     from tui_gateway.launch_profile_policy import launch_profile_runtime_scope
 
     launch = home.resolve() == Path(server._hermes_home).resolve()
     scope = (launch_profile_runtime_scope(server._hermes_home) if launch
-             else server._session_profile_runtime_scope({"profile_home": str(home)}))
+             else model_switch._session_profile_runtime_scope({"profile_home": str(home)}))
     with scope:
         yield
 

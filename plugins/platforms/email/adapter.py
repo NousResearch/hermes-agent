@@ -122,7 +122,7 @@ def _tls_context(verify: bool, host: str) -> ssl.SSLContext:
         return ssl.create_default_context()
     if host not in ("127.0.0.1", "::1", "localhost"):
         logger.warning("TLS verification disabled for non-loopback host %s", host)
-    return ssl._create_unverified_context()
+    return ssl._create_unverified_context()  # noqa: S323 -- explicit per-account verify opt-out (self-signed local bridges); non-loopback use is warned above
 
 
 def _close_imap(imap: imaplib.IMAP4) -> None:
@@ -1000,7 +1000,7 @@ async def _standalone_send(pconfig, chat_id, message, *, thread_id=None, media_f
         return {"success": True, "platform": "email", "chat_id": chat_id}
     except Exception as e:
         try:
-            from tools.send_message_tool import _error as _e
+            from gateway.outbound.send import _error as _e
             return _e(f"Email send failed: {e}")
         except Exception:
             return send_error(f"Email send failed: {e}")

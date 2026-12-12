@@ -496,6 +496,7 @@ class SessionHistoryParams(SessionParams):
 class SessionHistoryResult(Result):
     count: int
     messages: list[TranscriptMessage]
+    fork_after_row_id: int | None = None
 
 
 method("session.history", params=SessionHistoryParams, result=SessionHistoryResult,
@@ -509,7 +510,7 @@ class SessionUsageParams(SessionParams):
 class SessionUsageResult(Usage):
     credits_lines: list[str] | None = None
     credits_usage_window: bool | None = None
-    # The route is Nous inference: the /topup CTA applies (the balance shows whenever Nous is signed in).
+    # The route is Nous inference: the /billing topup CTA applies (the balance shows whenever Nous is signed in).
     nous_route: bool | None = None
 
 
@@ -553,6 +554,12 @@ class PromptCacheWindow(Result):
     reason: str
     refreshed_at: float | None = None
     coverage: dict[str, float] = {}
+    #: Keep-alives missed on this route (two real misses in a row): nothing is warmed again this session.
+    warming_off: bool = False
+    #: ``cache_ttl: auto`` on a person's chat still on 5m: it moves to 1h at its first pause over 5 minutes.
+    tier_pending: bool = False
+    #: A rule learned from this route's own usage (``no-cache`` | ``write-on-hit`` | ``short-lived``).
+    learned: str | None = None
 
 
 class SessionContextBreakdownResult(Result):
@@ -625,6 +632,9 @@ method("session.compress", params=SessionCompressParams, result=SessionCompressR
 
 class SessionInterruptParams(SessionParams):
     expected_hosted_task_id: str | None = None  # only interrupt if this hosted task is the running one
+    #: The caller pauses the turn and continues it itself (a hidden ``prompt.submit``): its ``message.complete``
+    #: says ``paused``. A plain interrupt (the user's Stop) for the same turn wins.
+    resume: bool | None = None
 
 
 class InterruptStatus(WireEnum):

@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, ClassVar, ContextManager, Iterator, Optional
 
 from hermes_cli.auth_constants import httpx
+from hermes_constants import profile_cli_selector
 
 
 UPGRADE_START = "Sign in with a Nous account to unlock more models and tools."
@@ -33,11 +34,22 @@ LOGIN_STARTING = "Starting sign-in..."
 LOGIN_DM_ONLY = "Sign in from a direct message with Hermes."
 LOGIN_BUSY_ELSEWHERE = "Another sign-in is already running on this Hermes. Try again in a few minutes."
 LOGIN_NOT_ALLOWED = "Only an operator of this Hermes can sign it in."
-# The card form (a surface with its own sign-in button) and the chat form (names /login).
+# The card form (a surface with its own buttons) and the chat form (names `hermes model` and /login).
+# No refresh time: the allowance is several limits at once, so the soonest reset does not mean
+# the next message gets through.
 FREE_TIER_RATE_LIMIT_CARD = (
-    "You've used up the allowance for chatting without signing in. It refreshes in {reset}. "
-    "Sign in for a bigger allowance, it's free.")
-FREE_TIER_RATE_LIMIT_CHAT = FREE_TIER_RATE_LIMIT_CARD + " To sign in: /login."
+    "You've used up the free allowance for chatting without an account. "
+    "Sign in or sign up for Nous Portal to keep going, or connect a different provider.")
+
+
+def free_tier_provider_door() -> str:
+    """`/model` only switches between providers already connected; `hermes model` connects a new
+    one, pinned to the failing profile so setup in another terminal unblocks THIS chat."""
+    return f"To use a different provider: run `hermes {profile_cli_selector()}model`."
+
+
+def free_tier_rate_limit_chat() -> str:
+    return f"{FREE_TIER_RATE_LIMIT_CARD} {free_tier_provider_door()} To sign in: /login."
 
 
 def format_wait_line(expires_in: int) -> str:
@@ -249,6 +261,21 @@ def _handoff_status(results: list[dict[str, Any]], replaced: Optional[dict[str, 
     return wire_status(status) if status else None
 
 
+def holds_signed_in_account(state: Any) -> bool:
+    """Whether *state* is a named Nous account that is still signed in.
+
+    A grant the Portal refused (``invalid_grant`` after its lifetime) is quarantined: its tokens
+    are removed and a ``relogin_required`` marker is kept beside the account metadata. That
+    account is not signed in, and the copy every surface shows for it says to use ``/login``, so
+    a sign-in must replace it rather than answer "Already signed in." (#135518). A grant inside its
+    expiry warning window is due for renewal too: the warning tells the operator to send ``/login``.
+    """
+    from hermes_cli import anon_auth as _core
+    from hermes_cli.auth_nous import _terminal_quarantine_marker, nous_grant_expiring
+    return (isinstance(state, dict) and bool(state) and not _core.is_guest_state(state)
+            and _terminal_quarantine_marker(state) is None and not nous_grant_expiring(state))
+
+
 def run_sign_in(
     *,
     timeout_seconds: float = 15.0,
@@ -282,7 +309,7 @@ def run_sign_in(
     from hermes_cli.auth import PROVIDER_REGISTRY, _resolve_verify
     from hermes_cli.auth_device_flow import DeviceFlowCancelled, _request_device_code
     from hermes_cli.auth_error_copy import is_device_code_expired
-    from hermes_cli.auth_nous import _nous_http_client, _nous_portal_base_url
+    from hermes_cli.auth_nous import _nous_http_client, _nous_portal_base_url, nous_install_scope
     from hermes_cli.guest_handoff import drain
 
     is_cancelled = cancelled or (lambda: False)
@@ -299,13 +326,13 @@ def run_sign_in(
     except Exception as exc:  # health: allow BLE001 -- the generator's contract is one terminal state, never a raise
         yield Failed(reason="", detail=str(exc))
         return
-    if state and not _core.is_guest_state(state) and not replace_account:
+    if holds_signed_in_account(state) and not replace_account:
         yield AlreadySignedIn()
         return
 
     try:
         pconfig = PROVIDER_REGISTRY["nous"]
-        client_id, scope_str = pconfig.client_id, pconfig.scope
+        client_id, scope_str = pconfig.client_id, nous_install_scope(pconfig.scope)
         # A malformed CA bundle raises here, before the wire: inside the try, so it lands on Failed.
         verify = _resolve_verify(insecure=None, ca_bundle=None, auth_state=None)
         open_client = client_factory or _nous_http_client

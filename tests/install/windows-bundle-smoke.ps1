@@ -82,8 +82,9 @@ try {
     }
     # A tagged package carries the release-time native quad (msix-shared.mjs nativeQuad), not its semver.
     # Stable admission checks that quad against the claim epoch; here it must only match the input manifest (above).
+    $appInstaller = Suspend-SmokeAppInstallerOnLaunch $pkg.PackageFamilyName $pkg.PackageFullName
     @{ packageFullName=$pkg.PackageFullName; publisher=$pkg.Publisher; architecture=$pkg.Architecture.ToString();
-        version=$pkg.Version.ToString(); exe=$exe; root=$root; stamp=$stamp } |
+        version=$pkg.Version.ToString(); exe=$exe; root=$root; stamp=$stamp; appInstaller=$appInstaller } |
         ConvertTo-Json -Depth 12 | Set-Content -LiteralPath (Join-Path $Out 'installed-identity.json')
     if ((Get-FileHash -Algorithm SHA256 -LiteralPath $Artifact).Hash.ToLowerInvariant() -cne $beforeHash) { throw 'Input artifact changed during installation' }
     Push-Location $Work

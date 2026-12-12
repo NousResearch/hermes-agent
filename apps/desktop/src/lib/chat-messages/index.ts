@@ -1,4 +1,5 @@
 export { sameAttachmentTurn } from './attachment-turn'
+export { retireSupersededErrorCards } from './error-cards'
 export { toChatMessages } from './hydration'
 export {
   appendAssistantTextPart,
@@ -19,20 +20,25 @@ export {
   textPart
 } from './parts'
 export type { UnspokenTurnSpeech } from './parts'
+export { parsePluginCard } from './plugin-card'
 export {
   branchGroupForUser,
   isLocalSystemNotice,
   preserveLocalAssistantErrors,
   preserveLocalSystemNotices,
+  reconcileLocalAssistantTimeline,
   spliceOlderPreservedRows
 } from './reconciliation'
 export {
   concatPartsByToolCall,
   hasUnresolvedToolCall,
   isRedeliveredToolEvent,
+  keepWaitingToolCallsRunning,
   markQueuedPromptStarted,
+  parseStoredToolResult,
   QUESTION_CARD_TOOLS,
   queuedPromptAwaitsNextTurn,
+  rearmRunningToolTail,
   restorePendingBlockingToolCall,
   restorePendingClarifyToolCall,
   sealOpenToolParts,
@@ -44,4 +50,4 @@ export {
   withUniqueToolCallIdsWithinMessage
 } from './tool-parts'
 export type { PendingClarifyProjection, SettledClarifyProjection } from './tool-parts'
-export type { ChatMessage, ChatMessagePart, GatewayEventPayload, TimelinePartMetadata } from './types'
+export type { ChatMessage, ChatMessagePart, FailedTurnRetry, GatewayEventPayload, PluginCard, TimelinePartMetadata } from './types'

@@ -6,12 +6,14 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { getGlobalModelOptions } from '@/hermes'
 import { useI18n } from '@/i18n'
-import { Plus, X } from '@/lib/icons'
+import { ChevronDown, ChevronUp, Plus, X } from '@/lib/icons'
 import { cn } from '@/lib/utils'
 import { $customModels, withCustomModels } from '@/store/custom-models'
 
 import { CONTROL_TEXT } from './constants'
 import { ModelSelect } from './model-select'
+import { useSettingsRequestScope } from './profile-scope'
+import { SettingsAddRow, SettingsCard, SettingsEmptyRow } from './settings-card'
 
 // An entry is `{provider, model}` plus whatever routing the user hand-wrote
 // (`base_url`, `api_key`, `key_env`, `api_mode`, ...). The editor only edits
@@ -71,17 +73,21 @@ function entriesEqual(a: FallbackEntry[], b: FallbackEntry[]): boolean {
  */
 export function FallbackModelsField({
   value,
-  onChange
+  onChange,
+  variant = 'inline'
 }: {
   value: unknown
   onChange: (next: FallbackEntry[]) => void
+  /** `card`: the agent Model page's numbered list card ending in "+ Add fallback" (895:10560). */
+  variant?: 'card' | 'inline'
 }) {
   const { t } = useI18n()
   const m = t.settings.model
+  const scope = useSettingsRequestScope(undefined)
 
   const modelOptions = useQuery({
-    queryKey: ['model-options', 'global'],
-    queryFn: () => getGlobalModelOptions()
+    queryKey: scope ? ['model-options', 'global', scope.connectionId, scope.profile] : ['model-options', 'global'],
+    queryFn: () => getGlobalModelOptions(undefined, scope)
   })
 
   const customModels = useStore($customModels)
@@ -91,14 +97,23 @@ export function FallbackModelsField({
     customModels
   )
 
-  const [rows, setRows] = useState<FallbackEntry[]>(() => normalizeEntries(value))
+  const nextRowIdRef = useRef(0)
+  const wrapRows = (entries: FallbackEntry[]) =>
+    entries.map(entry => {
+      nextRowIdRef.current += 1
+
+      return { entry, id: nextRowIdRef.current }
+    })
+
+  const [rows, setRows] = useState<{ entry: FallbackEntry; id: number }[]>(() => wrapRows(normalizeEntries(value)))
+  const stepRefs = useRef<Record<string, HTMLButtonElement | null>>({})
   // Last complete chain we emitted (or seeded). Autosave echoes the same
   // filtered list back through `value`; ignore that echo so draft rows stay.
   const lastEmittedRef = useRef(normalizeEntries(value))
 
   // Resync on real external changes (profile switch / config reload). Skip
   // when `value` is just our own commit echoing through the parent.
-  // eslint-disable-next-line no-restricted-syntax -- legitimate non-atom ref write (see eslint rule comment)
+  // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
   useEffect(() => {
     const persisted = normalizeEntries(value)
 
@@ -107,11 +122,11 @@ export function FallbackModelsField({
     }
 
     lastEmittedRef.current = persisted
-    setRows(persisted)
+    setRows(wrapRows(persisted))
   }, [value])
 
-  const commit = (next: FallbackEntry[]) => {
-    const complete = completeEntries(next)
+  const commit = (next: { entry: FallbackEntry; id: number }[]) => {
+    const complete = completeEntries(next.map(item => item.entry))
 
     setRows(next)
     lastEmittedRef.current = complete
@@ -119,50 +134,120 @@ export function FallbackModelsField({
   }
 
   const updateRow = (index: number, patch: Partial<FallbackEntry>) =>
-    commit(rows.map((entry, i) => (i === index ? { ...entry, ...patch } : entry)))
+    commit(rows.map((item, i) => (i === index ? { ...item, entry: { ...item.entry, ...patch } } : item)))
+
+  const moveRow = (index: number, delta: -1 | 1) => {
+    const target = index + delta
+
+    if (target < 0 || target >= rows.length) {
+      return
+    }
+
+    const next = [...rows]
+    const [moved] = next.splice(index, 1)
+    next.splice(target, 0, moved)
+    commit(next)
+
+    const hitBoundary = (delta === -1 && target === 0) || (delta === 1 && target === next.length - 1)
+    const focusDir = hitBoundary ? (delta === -1 ? 'down' : 'up') : delta === -1 ? 'up' : 'down'
+    requestAnimationFrame(() => stepRefs.current[`${moved.id}:${focusDir}`]?.focus())
+  }
+
+  const renderRow = (item: { entry: FallbackEntry; id: number }, index: number) => {
+    const { entry, id } = item
+    const providerRow = providers.find(provider => provider.slug === entry.provider)
+    const isCard = variant === 'card'
+
+    return (
+      <div className={cn('fallback-models-row flex items-center gap-2', !isCard && 'flex-wrap')} key={id}>
+        <div className="fallback-models-stepper" data-slot="fallback-reorder">
+          <button
+            aria-label={`Move fallback ${index + 1} up`}
+            className="fallback-models-step"
+            disabled={index === 0}
+            onClick={() => moveRow(index, -1)}
+            ref={node => {
+              stepRefs.current[`${id}:up`] = node
+            }}
+            type="button"
+          >
+            <ChevronUp aria-hidden className="size-3" />
+          </button>
+          <button
+            aria-label={`Move fallback ${index + 1} down`}
+            className="fallback-models-step"
+            disabled={index === rows.length - 1}
+            onClick={() => moveRow(index, 1)}
+            ref={node => {
+              stepRefs.current[`${id}:down`] = node
+            }}
+            type="button"
+          >
+            <ChevronDown aria-hidden className="size-3" />
+          </button>
+        </div>
+        <span className="fallback-models-rank w-4 shrink-0 text-center font-mono text-xs text-muted-foreground">
+          {index + 1}
+        </span>
+        <Select onValueChange={provider => updateRow(index, { provider, model: '' })} value={entry.provider}>
+          <SelectTrigger
+            aria-label={`Fallback ${index + 1} ${m.provider}`}
+            className={cn(isCard ? 'fallback-models-select min-w-32' : 'min-w-36', CONTROL_TEXT)}
+          >
+            <SelectValue placeholder={m.provider} />
+          </SelectTrigger>
+          <SelectContent>
+            {providers.map(provider => (
+              <SelectItem key={provider.slug} value={provider.slug}>
+                {provider.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {isCard ? (
+          <span aria-hidden className="fallback-models-slash">
+            /
+          </span>
+        ) : null}
+        <ModelSelect
+          aria-label={`Fallback ${index + 1} ${m.model}`}
+          className={cn(isCard ? 'fallback-models-select min-w-44 flex-1' : 'min-w-52 flex-1')}
+          models={providerRow?.models ?? []}
+          onValueChange={model => updateRow(index, { model })}
+          provider={providerRow}
+          providerSlug={entry.provider}
+          value={entry.model}
+        />
+        <Button
+          aria-label={t.common.remove}
+          className="fallback-models-remove shrink-0"
+          onClick={() => commit(rows.filter((_, i) => i !== index))}
+          size="icon-xs"
+          variant="ghost"
+        >
+          <X className="size-3.5" />
+        </Button>
+      </div>
+    )
+  }
+
+  const addRow = () => commit([...rows, ...wrapRows([{ provider: '', model: '' }])])
+  if (variant === 'card') {
+    return (
+      <SettingsCard className="fallback-models-card">
+        {rows.length === 0 && <SettingsEmptyRow title={m.fallbackEmpty} />}
+        {rows.map(renderRow)}
+        <SettingsAddRow onClick={addRow}>{m.fallbackAdd}</SettingsAddRow>
+      </SettingsCard>
+    )
+  }
 
   return (
     <div className="grid w-full gap-1.5">
       {rows.length === 0 && <p className="text-xs text-muted-foreground">{m.fallbackEmpty}</p>}
-      {rows.map((entry, index) => {
-        const providerRow = providers.find(provider => provider.slug === entry.provider)
-
-        return (
-          <div className="flex flex-wrap items-center gap-2" key={index}>
-            <span className="w-4 shrink-0 text-center font-mono text-[0.7rem] text-muted-foreground">{index + 1}</span>
-            <Select onValueChange={provider => updateRow(index, { provider, model: '' })} value={entry.provider}>
-              <SelectTrigger className={cn('min-w-36', CONTROL_TEXT)}>
-                <SelectValue placeholder={m.provider} />
-              </SelectTrigger>
-              <SelectContent>
-                {providers.map(provider => (
-                  <SelectItem key={provider.slug} value={provider.slug}>
-                    {provider.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-            <ModelSelect
-              className="min-w-52 flex-1"
-              models={providerRow?.models ?? []}
-              onValueChange={model => updateRow(index, { model })}
-              provider={providerRow}
-              providerSlug={entry.provider}
-              value={entry.model}
-            />
-            <Button
-              aria-label={t.common.remove}
-              onClick={() => commit(rows.filter((_, i) => i !== index))}
-              size="icon-xs"
-              variant="ghost"
-            >
-              <X className="size-3.5" />
-            </Button>
-          </div>
-        )
-      })}
+      {rows.map(renderRow)}
       <div>
-        <Button onClick={() => commit([...rows, { provider: '', model: '' }])} size="sm" variant="textStrong">
+        <Button onClick={addRow} size="sm" variant="textStrong">
           <Plus className="size-3.5" />
           {m.fallbackAdd}
         </Button>

@@ -8,7 +8,7 @@ import { getApiRequestConnection, getApiRequestProfile, hermesApi } from '@/herm
  * The gateway stays the single source of truth for WHICH provider and WHICH
  * credentials to use — `GET /api/audio/voice-config` returns the same
  * resolution the gateway's own relay endpoints would apply (see
- * `tools/voice_client_config.py`). This module only executes the provider
+ * `speech/voice/client_config.py`). This module only executes the provider
  * call locally. Direction of travel:
  *
  *   mic → provider (audio up, once) → text → gateway   (STT)
@@ -32,6 +32,8 @@ export interface DirectSttConfig {
   /** Silence-hallucination contract the relay path applies (`is_whisper_hallucination`);
    *  absent on older backends — a matching transcript is still returned as-is then. */
   hallucination_filter?: null | { phrases: string[]; repeat_regex: string }
+  /** The provider's display name for errors, the same one the relay path uses; absent on older backends. */
+  label?: string
 }
 
 export interface DirectTtsConfig {
@@ -152,6 +154,9 @@ function sttFileName(audio: Blob): string {
   return `recording.${subtype === 'mpeg' ? 'mp3' : subtype}`
 }
 
+/** The name STT errors give the provider: the backend's label (one source with the relay path). */
+const sttLabel = (stt: DirectSttConfig) => stt.label || stt.provider
+
 async function providerErrorText(response: Response): Promise<string> {
   const body = await response.text().catch(() => '')
 
@@ -210,7 +215,7 @@ export function sttTimeoutSeconds(stt: Pick<DirectSttConfig, 'timeout_s'>): numb
 
 /**
  * The relay path's Whisper-silence filter (`is_whisper_hallucination`,
- * tools/voice_mode_transcript.py): empty, an exact known hallucination
+ * speech/voice_mode_transcript.py): empty, an exact known hallucination
  * (lowercased, trailing `.!` stripped), or repetitive filler like
  * "Thank you. Thank you." A client-direct transcript must agree with a
  * relayed one instead of submitting "thank you" on silence as a real turn.
@@ -258,7 +263,7 @@ async function sttFetch(stt: DirectSttConfig, url: string, init: RequestInit): P
     return await fetch(url, { ...init, signal: controller.signal })
   } catch (error) {
     if (controller.signal.aborted) {
-      throw new Error(`Transcription timed out after ${seconds}s (${stt.provider} did not answer)`)
+      throw new Error(`Transcription timed out after ${seconds}s (${sttLabel(stt)} did not answer)`)
     }
 
     throw error
@@ -323,7 +328,7 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     })
 
     if (!response.ok) {
-      throw new Error(`${stt.provider} STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
+      throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
     }
 
     const transcript = transcriptFromOpenAiMultipartBody(await response.text())
@@ -342,7 +347,7 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     })
 
     if (!response.ok) {
-      throw new Error(`xAI STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
+      throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
     }
 
     const result = (await response.json()) as { text?: string }
@@ -372,7 +377,7 @@ export async function transcribeAudioClientDirect(audio: Blob, owner?: ResolvedO
     })
 
     if (!response.ok) {
-      throw new Error(`ElevenLabs STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
+      throw new Error(`${sttLabel(stt)} STT error (HTTP ${response.status}): ${await providerErrorText(response)}`)
     }
 
     const result = (await response.json()) as { text?: string }

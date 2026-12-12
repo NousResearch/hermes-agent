@@ -17,7 +17,7 @@ from agent.delegation_context import is_dispatcher_owned_worker_context
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
-from agent.message_content import flatten_message_text
+from session_rules.turns import flatten_message_text
 from agent.message_metadata import append_message, stamp_message_timestamp
 from agent.message_sanitization import _sanitize_surrogates
 from agent.review_signals import build_review_signals, skill_review_due
@@ -320,6 +320,8 @@ def _micro_compact_after_turn(agent, messages, final_response, logger, task_id) 
             and not getattr(agent, "_persist_disabled", False)
         ):
             _before = len(messages)
+            if callable(_adopt := getattr(_compressor, "adopt_main_credential", None)):
+                _adopt(agent)  # this turn may have rotated the agent's key; never summarize on the old copy
             # A rotating compaction earlier in this turn may have moved the agent to a child session.
             _compacted = _compressor._micro_compact(
                 messages, turn_session_id=getattr(agent, "_inflight_turn_session_id", None),
@@ -443,9 +445,13 @@ def _explain_abnormal_exit(agent, final_response, _turn_exit_reason, preserved_v
             and _stripped[-1:] not in _SENTENCE_END
         )
         if _is_empty_terminal or _is_partial_fragment or str(_turn_exit_reason) == "partial_stream_recovery":
+            from agent.agent_init_session import agent_interface
+            from persistence_assembly import store_location
+            _store = agent_interface(agent)
             _explanation = agent._format_turn_completion_explanation(
                 _turn_exit_reason, getattr(agent, "_last_persistence_error_cause", None),
-                db_path=getattr(getattr(agent, "_session_db", None), "db_path", None),
+                db_path=(store_location(_store.scope) if _store is not None
+                         else getattr(getattr(agent, "_session_db", None), "db_path", None)),
                 model=str(getattr(agent, "model", "") or ""),
             )
             if _explanation:
@@ -640,6 +646,22 @@ def _mirror_turn_to_memory(
                 messages_snapshot=list(messages), review_memory=review_memory,
                 review_skills=review_skills,
             )
+
+
+def _settle_leftover_steer(agent, result) -> None:
+    """Hand back a leftover /steer and clear the interrupt at turn end.
+
+    A /steer landing after the final assistant turn has no tool batch to drain into; hand it
+    back so it becomes the next user turn instead of being lost. A gateway transfer (ticketed)
+    stays buffered: the claim's settlement returns it to its own queue place. The user's own Stop
+    is the exception: handing a steer back would start the turn they just stopped, so it is
+    dropped (a ticketed transfer unread, so its owner's withdraw still reclaims it). Read live,
+    not from the loop's ``interrupted`` snapshot: a Stop during finalizer cleanup counts too."""
+    from agent.interrupt_control import settle_turn_end_steer
+
+    leftover = settle_turn_end_steer(agent)
+    if leftover:
+        result["pending_steer"] = leftover
 
 
 def finalize_turn(
@@ -872,17 +894,11 @@ def finalize_turn(
     # Cleanup failures are surfaced, but the response is returned either way (#8049).
     if _cleanup_errors:
         result["cleanup_errors"] = _cleanup_errors
-    # A /steer landing after the final assistant turn has no tool batch to drain into;
-    # hand it back so it becomes the next user turn instead of being lost. A gateway transfer
-    # (ticketed) stays buffered: the claim's settlement returns it to its own queue place.
-    _leftover_steer = (getattr(agent, "_drain_leftover_steer", None) or agent._drain_pending_steer)()
-    if _leftover_steer:
-        result["pending_steer"] = _leftover_steer
     agent._response_was_previewed = False
     agent._reused_response_text = None
     if interrupted and agent._interrupt_message:
         result["interrupt_message"] = agent._interrupt_message
-    agent.clear_interrupt()
+    _settle_leftover_steer(agent, result)
     agent._stream_callback = None  # don't leak into future calls
 
     # A voice turn's model route ends with the turn: memory sync and the background review

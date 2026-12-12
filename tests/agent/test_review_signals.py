@@ -72,8 +72,8 @@ def _run_turns(monkeypatch, scripts, *, skip_background_review=False):
     monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *a, **k: None)
     spawns: list = []
     with (
-        patch("model_tools.get_tool_definitions", return_value=_TOOLS),
-        patch("model_tools.check_toolset_requirements", return_value={}),
+        patch("tools.schemas.get_tool_definitions", return_value=_TOOLS),
+        patch("tools.schemas.check_toolset_requirements", return_value={}),
         patch("agent.process_bootstrap.OpenAI", return_value=client),
         patch("agent.model_metadata.fetch_model_metadata", return_value={}),
     ):

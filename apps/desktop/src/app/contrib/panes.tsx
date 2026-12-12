@@ -11,13 +11,15 @@
 import { useStore } from '@nanostores/react'
 import { useQuery } from '@tanstack/react-query'
 import { atom } from 'nanostores'
-import { useEffect, useMemo, useRef } from 'react'
+import { lazy, Suspense, useEffect, useMemo, useRef } from 'react'
 
+import { useChatItemsCopy } from '@/app/chat/items/chat-items-copy'
 import { RightSidebarPane } from '@/app/right-sidebar'
 import { ReviewPane } from '@/app/right-sidebar/review'
 import type { GroupSetter } from '@/app/shell/group-setter'
 import type { StatusbarItem } from '@/app/shell/statusbar-controls'
 import type { TitlebarTool } from '@/app/shell/titlebar-controls'
+import { usePaneVisible } from '@/components/pane-shell/pane-visibility'
 import { DecodeText } from '@/components/ui/decode-text'
 import { ContribBoundary, ContribRender } from '@/contrib/react/boundary'
 import { useContributions } from '@/contrib/react/use-contributions'
@@ -37,10 +39,11 @@ import { $focusedWorkspaceCwd } from '@/store/session-states'
 const LOGS_BOTTOM_THRESHOLD = 48
 
 export function LogsPane() {
+  const visible = usePaneVisible()
   const { data, error } = useQuery({
     queryKey: ['contrib-logs-tail'],
     queryFn: () => getLogs({ lines: 300 }),
-    refetchInterval: 5000
+    refetchInterval: visible ? 5000 : false
   })
 
   const preRef = useRef<HTMLPreElement>(null)
@@ -127,6 +130,28 @@ export function FilesPane() {
       <RightSidebarPane onActivateFile={previewFile} onActivateFolder={previewFile} />
     </div>
   )
+}
+
+// ---------------------------------------------------------------------------
+// Chat items — the focused chat's artifacts, files and links (redesign)
+// ---------------------------------------------------------------------------
+
+const ChatItemsPaneBody = lazy(async () => ({
+  default: (await import('@/app/chat/items/chat-items-pane')).ChatItemsPane
+}))
+
+export function ChatItemsPane() {
+  return (
+    <div className={ZONE_CONTENT}>
+      <Suspense fallback={null}>
+        <ChatItemsPaneBody />
+      </Suspense>
+    </div>
+  )
+}
+
+export function ChatItemsTabTitle() {
+  return <>{useChatItemsCopy().pane}</>
 }
 
 // ---------------------------------------------------------------------------

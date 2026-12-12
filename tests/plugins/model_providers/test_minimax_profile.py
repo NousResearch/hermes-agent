@@ -90,6 +90,17 @@ class TestMinimaxM3OpenAIReasoningWireShape:
         assert extra_body == {"reasoning_split": True}
         assert top_level == {}
 
+    def test_m4_openai_route_never_disables_thinking(self):
+        import providers
+
+        profile = providers.get_provider_profile("minimax")
+        extra_body, _ = profile.build_api_kwargs_extras(
+            reasoning_config={"enabled": False},
+            model="MiniMax-M4",
+            base_url="https://api.minimax.io/v1",
+        )
+        assert extra_body == {"reasoning_split": True, "thinking": {"type": "adaptive"}}
+
 
     @pytest.mark.parametrize(
         "model,base_url",
@@ -137,7 +148,7 @@ class TestMinimaxM3OpenAIReasoningWireShape:
 
 
 class TestMinimaxOauthAliases:
-    """Every ``--provider`` alias the user guide (website/docs/guides/minimax-oauth.md)
+    """Every ``--provider`` alias the user guide (apps/docs/content/en/guides/minimax-oauth.md)
     promises for ``minimax-oauth`` must resolve through the plugin registry, not only the
     CLI alias tables — ``get_provider_profile(agent.provider)`` is what selects the
     anthropic_messages wire, extra_body and headers (#107928)."""

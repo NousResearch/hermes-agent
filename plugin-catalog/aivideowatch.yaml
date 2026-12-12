@@ -1,0 +1,19 @@
+name: aivideowatch
+title: AIVideoWatch
+repo: https://github.com/watchingyourback1/ai-video-pricing-index
+sha: 7dc02e95955c9fac8fbf471c26940de2227a15c4
+subdir: kiro-power
+version: "1.1.0"
+description: "Real-time AI video API pricing index across 90 platforms, 32 canonical models (spotlighting Seedance 2.5 and HappyWan / Wan 4.0), and 875+ verified APIs through AIVideoWatch's official zero-auth remote MCP server (Streamable HTTP at https://aivideowatch.com/api/mcp).\n\n- Live normalized output-second $/sec T2V rates across direct APIs and subscription tiers\n- Anti-deception auditing to detect Input + output billing traps, credit multipliers, and entry-tier locks\n- Four read-only MCP tools: cheapest_video_model, calculate_cost_per_clip, compare_video_models, list_top_video_platforms\n- Bundles the ai-video-pricing workflow skill; Agent Plugins v1 package (plugin.json + mcp.json + skills/), configuration only\n\nDisclosures\n- Hosted-only connector with no local code: every tool call goes over HTTPS to https://aivideowatch.com/api/mcp (Streamable HTTP, no authentication, no keys stored).\n- All four tools are read-only queries against AIVideoWatch's public CC BY 4.0 pricing index; no user data is modified or written.\n- The package marks the server untrusted in plugin.json per Hermes remote-server convention.\n- The tool set is served by the remote MCP endpoint at runtime and is not covered by the pinned sha. Disclosure — the bundled skill and MCP server are run by the plugin's author (aivideowatch.com); every tool call goes to https://aivideowatch.com/api/mcp without authentication, and the tool set is served remotely, so it is not covered by the pinned commit."
+maintainer: AIVideoWatch Research
+tier: community
+category: tools
+docs_url: https://aivideowatch.com/api-docs
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

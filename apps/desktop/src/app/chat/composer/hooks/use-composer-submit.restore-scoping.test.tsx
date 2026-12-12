@@ -30,7 +30,7 @@ import {
   setSessions,
   setYoloActive
 } from '@/store/session'
-import { _resetSessionOwnerHoldsForTests } from '@/store/session-states'
+import { $sessionStates, _resetSessionOwnerHoldsForTests } from '@/store/session-states'
 
 import { composerPlainText } from '../rich-editor'
 import type { ChatBarProps } from '../types'
@@ -263,17 +263,24 @@ const flushDraft = () => act(() => window.dispatchEvent(new Event('pagehide')))
 
 afterEach(() => {
   cleanup()
+  composer.aui.composer().setText('')
+  busyRef.current = false
+  route = 'stored-B'
   mainComposerScope.clear()
   clearSessionDraft('stored-A')
   clearSessionDraft('stored-B')
   clearSessionDraft(null)
   _resetSessionOwnerHintsForTests({ storage: true })
   _resetSessionOwnerHoldsForTests()
+  $sessionStates.set({})
   setYoloActive(false)
   announceNewSessionDraftKey(null)
   $newChatRoute.set(null)
   window.localStorage.clear()
-  vi.resetAllMocks()
+  window.sessionStorage.clear()
+  vi.clearAllMocks()
+  vi.mocked(requestGatewayForAgent).mockReset()
+  vi.mocked(requestGatewayForProfile).mockReset()
   setActiveSessionId(null)
   setSelectedStoredSessionId(null)
   setSessions([])

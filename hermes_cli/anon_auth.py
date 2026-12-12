@@ -799,7 +799,11 @@ def clear_dead_guest(reason: str, *, dead_token: Optional[str] = None) -> None:
 MODEL_SWITCH_HEADER = "x-nous-model-switch"
 # Fairshare refusal reasons the welcome tier can answer with (api ``FairshareRefusalReason``).
 WELCOME_REFUSAL_REASONS = frozenset(
-    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited"})
+    {"model_not_free", "feature_not_free", "at_capacity", "admission_closed", "rate_limited",
+     "free_trial_used"})
+# The free tier's lifetime allowance is spent (api DOCS/anon-tier/trial.md). Unlike every other
+# reason nothing refills: ``retry_after`` is only how long to wait before asking again.
+WELCOME_TRIAL_USED = "free_trial_used"
 # Reasons that mean "not on this tier, ever": no retry helps, only a sign-in or another provider.
 WELCOME_TIER_GATE_REASONS = frozenset({"model_not_free", "feature_not_free"})
 # Gateway messages (lowercased substrings) for a request on the wrong host or a dark tier.
@@ -886,7 +890,82 @@ def welcome_refusal_copy(refusal: dict[str, Any], *, model: str = "", in_chat: b
     if reason == "rate_limited":
         provider = free_tier_provider_door() if door else ""
         return " ".join(part for part in (FREE_TIER_RATE_LIMIT_CARD, provider, signin) if part)
+    if reason == WELCOME_TRIAL_USED:
+        provider = free_tier_provider_door() if door else ""
+        return " ".join(part for part in (FREE_TRIAL_USED_COPY, provider, signin) if part)
     return f"Hermes couldn't send that without signing in. Signing in is free. {signin}".rstrip()
+
+
+# --- The free tier's message countdown (api DOCS/anon-tier/trial.md) -------------------------------
+#
+# While the gateway enforces the lifetime allowance, every admitted free-tier response carries
+#   x-nous-free-messages-limit: 60
+#   x-nous-free-messages-remaining: 47      (already counting the request it rides on)
+# From FREE_MESSAGES_NOTICE_FROM down, one sticky notice counts down in place; it clears once a
+# response arrives without the headers (signed in, or the gateway stopped enforcing).
+
+FREE_MESSAGES_LIMIT_HEADER = "x-nous-free-messages-limit"
+FREE_MESSAGES_REMAINING_HEADER = "x-nous-free-messages-remaining"
+FREE_MESSAGES_NOTICE_KEY = "free_tier.messages_left"
+FREE_MESSAGES_NOTICE_FROM = 10
+FREE_TRIAL_USED_COPY = ("You've used all your free messages for chatting without signing in. "
+                        "Sign in to keep going, it's free.")
+
+
+def free_messages_remaining(headers: Any) -> Optional[tuple[int, int]]:
+    """``(remaining, limit)`` from a free-tier response's countdown headers, or None when absent or
+    malformed (never a guess)."""
+    if headers is None:
+        return None
+    try:
+        lowered = {str(k).lower(): v for k, v in headers.items()}
+    except (AttributeError, TypeError):
+        return None
+    try:
+        remaining = int(str(lowered[FREE_MESSAGES_REMAINING_HEADER]).strip())
+        limit = int(str(lowered[FREE_MESSAGES_LIMIT_HEADER]).strip())
+    except (KeyError, TypeError, ValueError):
+        return None
+    if remaining < 0 or limit <= 0:
+        return None
+    return min(remaining, limit), limit
+
+
+def free_messages_notice_text(remaining: int) -> Optional[str]:
+    """The countdown line for *remaining* free messages, or None above the notice band."""
+    if remaining > FREE_MESSAGES_NOTICE_FROM:
+        return None
+    if remaining == 0:
+        return f"That was your last free message. Sign in to keep going, it's free. {_SIGNIN_CHAT}"
+    noun = "message" if remaining == 1 else "messages"
+    return (f"{remaining} free {noun} left before you need to sign in. "
+            f"Signing in is free. {_SIGNIN_CHAT}")
+
+
+def note_free_messages(agent: Any, headers: Any) -> Optional[int]:
+    """Show, update or clear the countdown notice on *agent* from a response's *headers*. Returns
+    the remaining count it read, or None. Never raises."""
+    try:
+        from agent.credits_tracker import AgentNotice
+        read = free_messages_remaining(headers)
+        remaining = read[0] if read else None
+        shown = getattr(agent, "_free_messages_notice_text", None)
+        text = free_messages_notice_text(remaining) if remaining is not None else None
+        if read:
+            agent._free_messages_remaining = read
+        if text == shown:
+            return remaining
+        if shown is not None:
+            agent._emit_notice_clear(FREE_MESSAGES_NOTICE_KEY)
+        if text is not None and remaining is not None:
+            level = "warn" if remaining <= 3 else "info"
+            agent._emit_notice(AgentNotice(text=text, level=level, kind="sticky",
+                                           key=FREE_MESSAGES_NOTICE_KEY, id=FREE_MESSAGES_NOTICE_KEY))
+        agent._free_messages_notice_text = text
+        return remaining
+    except Exception:
+        logger.debug("free-tier countdown notice failed", exc_info=True)
+        return None
 
 
 def welcome_route_refusal(status: Any, message: Any, base_url: Any = None) -> Optional[str]:

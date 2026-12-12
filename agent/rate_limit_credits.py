@@ -65,6 +65,22 @@ class RateLimitCreditsMixin:
         except Exception:
             pass  # Never let header parsing break the agent loop
 
+    def _capture_nous_headers(self, http_response: Any) -> None:
+        """The Nous gateway's own response headers: the model switch, then the free tier's message
+        countdown."""
+        self._capture_nous_model_switch(http_response)
+        self._capture_free_messages(http_response)
+
+    def _capture_free_messages(self, http_response: Any) -> None:
+        """The Nous free tier's message countdown (``x-nous-free-messages-*``): shows, updates or
+        clears the sticky notice via ``hermes_cli.anon_auth.note_free_messages`` (which never
+        raises). Only consulted on the Nous route, so another provider's replies never clear it
+        mid-fallback."""
+        if not is_nous_route(self):
+            return
+        from hermes_cli.anon_auth import note_free_messages
+        note_free_messages(self, _response_headers(http_response))
+
     def _capture_anthropic_response_headers(self, http_response: Any) -> None:
         """Capture rate-limit + credits state from Anthropic Messages response headers (the SDK's
         aggregated ``Message`` drops them). Fail-open."""

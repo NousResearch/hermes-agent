@@ -262,7 +262,16 @@ def nous_rate_limit_guard(
             if cooldown is not None:
                 _nous_remaining = cooldown.reset_at - time.time()
                 reset = _fmt_nous_remaining(_nous_remaining)
-                if _anonymous:
+                # A spent lifetime allowance (``free_trial_used``) never refills: say so, and show
+                # the sign-in card without a Retry (desktop ``free_tier_refused``).
+                _trial_used = _anonymous and cooldown.welcome_reason == anon_auth.WELCOME_TRIAL_USED
+                _free_kind = "refused" if _trial_used else "rate_limited"
+                _free_card = (anon_auth.FREE_TRIAL_USED_COPY if _trial_used
+                              else anon_auth.FREE_TIER_RATE_LIMIT_CARD)
+                if _trial_used:
+                    _nous_msg = anon_auth.welcome_refusal_copy(
+                        {"reason": anon_auth.WELCOME_TRIAL_USED}, in_chat=True)
+                elif _anonymous:
                     _nous_msg = anon_auth.free_tier_rate_limit_chat()
                 else:
                     _nous_msg = f"Your Nous account has hit its rate limit; it resets in {reset}."
@@ -289,7 +298,7 @@ def nous_rate_limit_guard(
                     "failed": True,
                     "error": _nous_msg,
                     # The free tier's card body and its sign-in door (agent/error_surface.py).
-                    **({"free_tier": {"kind": "rate_limited", "message": anon_auth.FREE_TIER_RATE_LIMIT_CARD}} if _anonymous else cooldown.free_plan_fields(agent)),
+                    **({"free_tier": {"kind": _free_kind, "message": _free_card}} if _anonymous else cooldown.free_plan_fields(agent)),
                 }, FailoverReason.rate_limit.value, True))
         except Exception:
             pass  # Never let rate guard break the agent loop

@@ -9,7 +9,7 @@ import { hermesApi } from '@/hermes'
  * the same time over WebRTC and has no tools of its own. Whenever the user
  * asks for real work it emits `session.delegation.created`; the desktop turns
  * that into an ordinary Hermes turn on the open session and streams the reply
- * back with `session.commentary.append`, which the voice paraphrases aloud.
+ * back with `session.commentary.append`, which the voice says aloud.
  * Hermes keeps every capability — model choice, tools, memory, approvals.
  *
  * This module owns the transport only: session creation via the gateway
@@ -197,6 +197,13 @@ const CLOSE_TIMEOUT_MS = 15_000
 /** Quiet after the user's last transcript fragment before their utterance counts as finished:
  *  GPT-Live opens a delegation for it within ~0.5 s when it hands it off at all. */
 const ASIDE_SETTLE_MS = 1_500
+/** GPT-Live opens a delegation at a short pause mid-request (live: 0.6-0.7 s before "and save it to
+ *  a file…", which became a separate request). A delegation that arrives while the user may still be
+ *  talking is held until no words of theirs have arrived for this long (the words after a pause
+ *  arrive ~0.5 s after they are said), and what they add joins its request; the hold, not the aside
+ *  settle, closes that utterance. The voice's own spoken acknowledgement is not held. */
+const DELEGATION_SETTLE_MS = 1_500
+const DELEGATION_HOLD_MAX_MS = 8_000
 // Host candidates gather in a few ms (no STUN/TURN servers are configured) and the vendor
 // answers with what it got, so never hold the call for a full gather.
 export const ICE_GATHER_TIMEOUT_MS = 400
@@ -479,6 +486,15 @@ export class VoiceLiveSession implements VoiceLiveTransport {
   private utterance = ''
   private utteranceId = 0
   private utteranceTimer: null | number = null
+  private lastUserAt = 0
+  /** A delegation held while the user may still be talking: the newest id, the transcript as it
+   *  arrived (the voice's words after it are not part of the request), when, and its timer. */
+  private heldDelegation: null | {
+    before: Set<LiveTranscriptFragment>
+    id: string
+    since: number
+    timer: number
+  } = null
   sessionId: null | string = null
   /** The delegation currently being answered by Hermes; late results for an
    *  older id are dropped by the conversation hook. */
@@ -688,6 +704,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
         this.handlers.onTranscript?.(fragment)
 
         if (fragment.speaker === 'user') {
+          this.lastUserAt = Date.now()
           this.deliverHeldNote()
           this.heardUser(fragment.text)
         }
@@ -700,10 +717,7 @@ export class VoiceLiveSession implements VoiceLiveTransport {
 
         if (id) {
           this.activeDelegationId = id
-          // The delegation owns what the user just said: words after it are a new utterance.
-          const utterance = this.utteranceId
-          this.closeUtterance()
-          this.handlers.onDelegation(id, this.contextWindow(), { utterance })
+          this.delegationCreated(id)
         }
 
         return
@@ -732,6 +746,65 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
   }
 
+  /** Hand a delegation to the hook now, or hold it while the user may still be finishing their
+   *  request (a second one GPT-Live opens for the rest of it replaces the first). */
+  private delegationCreated(id: string): void {
+    const now = Date.now()
+    const held = this.heldDelegation
+
+    if (held) {
+      held.id = id
+    } else if (now - this.lastUserAt < DELEGATION_SETTLE_MS) {
+      this.heldDelegation = { before: new Set(this.transcript), id, since: now, timer: 0 }
+    } else {
+      this.openDelegation(id, this.contextWindow())
+
+      return
+    }
+
+    this.armDelegationHold()
+  }
+
+  private armDelegationHold(): void {
+    const held = this.heldDelegation
+
+    if (!held) {
+      return
+    }
+
+    window.clearTimeout(held.timer)
+    const now = Date.now()
+    const wait = Math.min(DELEGATION_SETTLE_MS - (now - this.lastUserAt), DELEGATION_HOLD_MAX_MS - (now - held.since))
+
+    held.timer = window.setTimeout(() => {
+      const at = Date.now()
+
+      if (at - this.lastUserAt < DELEGATION_SETTLE_MS && at - held.since < DELEGATION_HOLD_MAX_MS) {
+        this.armDelegationHold()
+
+        return
+      }
+
+      this.heldDelegation = null
+      // The request is the user's words, all of them: the voice's acknowledgement in the pause is not.
+      this.openDelegation(
+        held.id,
+        this.contextWindow().filter(fragment => fragment.speaker === 'user' || held.before.has(fragment))
+      )
+    }, Math.max(0, wait))
+  }
+
+  /** The delegation owns what the user just said: words after it are a new utterance. */
+  private openDelegation(id: string, context: LiveTranscriptFragment[]): void {
+    if (this.finalized) {
+      return
+    }
+
+    const utterance = this.utteranceId
+    this.closeUtterance()
+    this.handlers.onDelegation(id, context, { utterance })
+  }
+
   /** Quiet task state for the live model ("Hermes is running the tests…"). Held, not sent: live,
    *  GPT-Live answers every thinking append it gets while idle with an unprompted line, although
    *  the vendor documents it as "not spoken on append" and offers no flag to suppress a reply. The
@@ -757,6 +830,10 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     }
 
     this.utteranceTimer = window.setTimeout(() => {
+      if (this.heldDelegation) {
+        return
+      }
+
       const utterance = this.utteranceId
       const request = this.closeUtterance() ?? ''
 
@@ -820,7 +897,8 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     })
   }
 
-  /** A result the voice should say aloud (paraphrased). */
+  /** A result the voice should say aloud (GPT-Live is trained to paraphrase it; the persona's
+   *  result policy asks for it as given). */
   speak(delegationId: null | string, content: string): void {
     for (const chunk of chunkForCommentary(content)) {
       this.send({
@@ -898,6 +976,11 @@ export class VoiceLiveSession implements VoiceLiveTransport {
     if (this.utteranceTimer !== null) {
       window.clearTimeout(this.utteranceTimer)
       this.utteranceTimer = null
+    }
+
+    if (this.heldDelegation) {
+      window.clearTimeout(this.heldDelegation.timer)
+      this.heldDelegation = null
     }
 
     if (this.speakingProbe) {

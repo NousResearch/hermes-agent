@@ -17,7 +17,7 @@ import { VoiceFloor } from '@/lib/voice-live-floor'
 import { replySentences, SpokenLedger, unheardAnswerContext } from '@/lib/voice-live-reply'
 import { voiceFinishedNote, voiceProgressNote, type VoiceTurnProgress } from '@/lib/voice-progress'
 import { capSpokenReply, cutReplyClosing } from '@/lib/voice-reply-length'
-import { isVoiceStopCommand } from '@/lib/voice-stop-word'
+import { isVoiceStatusQuestion, isVoiceStopCommand } from '@/lib/voice-stop-word'
 import { notify, notifyError } from '@/store/notifications'
 import type { VoicePrompt, VoicePrompts } from '@/store/voice-prompts'
 import type { VoiceSpokenLineSink } from '@/store/voice-spoken-lines'
@@ -218,6 +218,8 @@ export function useVoiceLiveConversation({
   // The newest status note for this delegation, and the one the voice was last given.
   const progressNoteRef = useRef<null | string>(null)
   const sentNoteRef = useRef<null | string>(null)
+  // The delegation whose turn the voice was told is finished, as soon as its answer was complete.
+  const doneNotedRef = useRef<null | string>(null)
   // Who is speaking (lib/voice-live-floor.ts), and when the voice last gave unprompted progress.
   // A fresh floor per call: a call that ended mid-utterance must not leave the next one "talking"
   // (GPT-Live has no VAD event to clear it), or no result would ever be spoken.
@@ -225,6 +227,8 @@ export function useVoiceLiveConversation({
   const floorRef = useRef(initialFloor)
   // Bumped by every delegation: a steer refused after a newer request or a cancel must not resubmit.
   const delegationGenRef = useRef(0)
+  // This call has handed Hermes a task: a status question is about it.
+  const taskInCallRef = useRef(false)
   const lastProgressAtRef = useRef(0)
   // Hermes' reply is playing: later sentences follow it without waiting for silence, until the
   // user speaks over it (then the voice answers them first, and the rest waits for quiet).
@@ -494,6 +498,7 @@ export function useVoiceLiveConversation({
 
     const floor = new VoiceFloor()
     floorRef.current = floor
+    taskInCallRef.current = false
 
     /** Redirect the running turn. The redirect restarts it (a longer quiet spell before it counts as
      *  over). Its correction row goes into the chat as it is sent (flagged spoken), and only what
@@ -570,6 +575,13 @@ export function useVoiceLiveConversation({
 
       return !(answeredCard && (await answeredCard)) && corrections.concernsTask(request, asideView)
     }
+
+    /** A status question about this call's task ("how far along are you?") is the voice's to answer
+     *  from the task's state, never a Hermes turn: one would interrupt the task, or answer it a second
+     *  time once it is done. An answer that finished while the user asked is still said, once, when
+     *  they stop (the reply drive). */
+    const asksStatus = (prompt: string, action: VoiceLiveDelegationOptions['action']) =>
+      action !== 'cancel' && taskInCallRef.current && isVoiceStatusQuestion(prompt)
 
     const handlers: VoiceLiveHandlers = {
       onAuthFallback: fallback => latest.current.onAuthFallback?.(fallback, modeRef.current),
@@ -658,8 +670,15 @@ export function useVoiceLiveConversation({
         }
 
         const utterance = options?.utterance ?? utteranceIdRef.current
+        const heard = delegationPrompt(context)
+        const heardPrompt = options?.request?.trim() || heard.prompt
 
-        if (options?.action === 'aside' && !(await asideForTask(utterance, options.request ?? ''))) {
+        const ignored =
+          options?.action === 'aside'
+            ? !(await asideForTask(utterance, options.request ?? ''))
+            : asksStatus(heardPrompt, options?.action)
+
+        if (ignored) {
           return
         }
 
@@ -679,8 +698,6 @@ export function useVoiceLiveConversation({
 
         // What the user just said became a Hermes request: its prompt row shows it.
         spokenLines.delegated()
-        const heard = delegationPrompt(context)
-        const heardPrompt = options?.request?.trim() || heard.prompt
 
         // "The second one." / "Yes, go ahead." answers the card the turn is blocked on, not a new task.
         const answering = claimUtterance(utterance, heard.prompt || heardPrompt)
@@ -725,6 +742,7 @@ export function useVoiceLiveConversation({
           const turnContext = unheard.length ? `${voiceContext}\n${unheardAnswerContext(unheard)}` : voiceContext
 
           setDelegation(delegationId)
+          taskInCallRef.current = true
           ledger.clear()
           progressNoteRef.current = null
           sentNoteRef.current = null
@@ -889,6 +907,13 @@ export function useVoiceLiveConversation({
       turnObservedRef.current = true
 
       const final = !response.pending && !busyRef.current
+
+      // The voice may be asked how it is going before it says the answer: from now on it is done.
+      if (final && doneNotedRef.current !== delegationId) {
+        doneNotedRef.current = delegationId
+        session.think(delegationId, voiceFinishedNote(response.text, false))
+      }
+
       // A long answer: its start is spoken, the rest stays in the chat (closed by wrapUp below).
       const capped = capSpokenReply(response.text, { streaming: !final })
       const unsaid = ledger.unsaid(

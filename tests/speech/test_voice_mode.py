@@ -653,6 +653,43 @@ class TestPlayAudioFile:
         assert played == [(2, 1, "USB Speaker")]
         assert not (tmp_path / "reply.mp3.device.wav").exists()
 
+    @pytest.mark.platforms("linux")
+    def test_stop_during_the_output_device_decode_cuts_the_reply(self, monkeypatch, tmp_path):
+        """stop_playback() while the reply is still being decoded for voice.output_device ends
+        it: the clip must not go on to sounddevice or the system players afterwards."""
+        import threading
+        import types
+        import speech.voice.mode as vm
+
+        mp3 = tmp_path / "reply.mp3"
+        mp3.write_bytes(b"ID3")
+        slow_ffmpeg = tmp_path / "ffmpeg"
+        started = tmp_path / "decoding"
+        slow_ffmpeg.write_text(f"#!/bin/sh\ntouch '{started}'\nexec sleep 3\n")
+        slow_ffmpeg.chmod(0o755)
+        monkeypatch.setattr(vm, "locate_command", lambda name: types.SimpleNamespace(command=[str(slow_ffmpeg)]))
+        monkeypatch.setattr(vm, "_sounddevice_output_allowed", lambda: True)
+        monkeypatch.setattr(vm, "_voice_config", lambda: {"output_device": "USB Speaker"})
+        played = []
+        monkeypatch.setattr(vm, "_play_wav_via_sounddevice", lambda path: played.append(path) or True)
+        monkeypatch.setattr(vm, "_run_system_player", lambda cmd: played.append(cmd[0]) or True)
+        monkeypatch.setattr(vm.shutil, "which", lambda name: f"/usr/bin/{name}")
+        result = []
+        worker = threading.Thread(target=lambda: result.append(vm.play_audio_file(str(mp3))), daemon=True)
+        worker.start()
+        try:
+            deadline = time.monotonic() + 10
+            while not started.exists() and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert started.exists(), "the decode never started"
+            vm.stop_playback()
+            worker.join(10)
+        finally:
+            vm.stop_playback()
+
+        assert not worker.is_alive() and result == [True]
+        assert played == []
+
 # ============================================================================
 # macOS output policy (no sounddevice for OUTPUT -> avoids TCC prompt)
 # ============================================================================

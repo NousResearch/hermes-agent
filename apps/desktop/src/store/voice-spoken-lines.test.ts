@@ -392,6 +392,20 @@ describe('voice spoken lines are shown where they were said', () => {
     ])
   })
 
+  it('a first request\'s acknowledgement, begun before the chat had a prompt, stays above the answer that beat it', () => {
+    $sessionStates.set({ rt: chatState('first-ack', []) })
+
+    const show = voiceSpokenLineRecorder('first-ack')
+    $sessionStates.set({
+      rt: chatState('first-ack', [prompt, { id: 'a1', role: 'assistant', text: 'Saturday is better.' }])
+    })
+    show?.("I'll compare the weekend forecasts.")
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('first-ack', 's1'))).toEqual([
+      expect.objectContaining({ placement: 'work', text: "I'll compare the weekend forecasts." })
+    ])
+  })
+
   it('an acknowledgement begun before its request became a prompt row stays above the answer that beat it', () => {
     const answered = [prompt, { id: 'a1', role: 'assistant' as const, text: 'Saturday is better.' }]
     const request = { id: 'user-s2', role: 'user' as const, text: 'Just your top pick' }

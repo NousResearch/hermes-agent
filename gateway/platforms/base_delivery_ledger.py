@@ -18,12 +18,11 @@ async def ledger_bracket(adapter: Any, event: Any, session_key: str, text_conten
                          send: Callable[[Any, Optional[str], dict[str, Any]], Awaitable[Any]], *,
                          metadata: Optional[dict[str, Any]] = None,
                          is_ephemeral_response: bool = False) -> "tuple[Any, Any]":
-    """Use the current delivery adapter and ledger the routing used by the same send."""
+    """Use the current delivery adapter and ledger the routing used by the same send. A row saved
+    without a send (``ledger_attempted``) resolves the same routing, or a relay replay of it
+    would have no tenant to send to."""
     delivery_adapter = adapter._final_delivery_adapter(event.source)
-    send_metadata = (
-        delivery_adapter._final_delivery_metadata(event.source, metadata)
-        if metadata is not None else {}
-    )
+    send_metadata = delivery_adapter._final_delivery_metadata(event.source, metadata or {})
     obligation_id = await adapter._record_delivery_obligation(
         event, session_key, text_content, delivery_adapter, is_ephemeral_response,
         routing_metadata=send_metadata)

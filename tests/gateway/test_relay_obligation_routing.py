@@ -126,6 +126,38 @@ async def test_failed_send_snapshot_survives_cold_cache_and_session_origin(origi
 
 
 @pytest.mark.asyncio
+async def test_a_streamed_final_saved_without_a_send_replays_with_its_routing():
+    original, _ = relay()
+    source = SessionSource(
+        platform=Platform.SLACK, chat_id="C1", scope_id="workspace",
+        user_id="second-user", profile="worker",
+    )
+    event = MessageEvent(
+        text="question", message_type=MessageType.TEXT, source=source, message_id="turn-1",
+    )
+    assert await original.ledger_attempted_final(
+        event, "session", "answer", error="Timed out: the streamed send may not have landed",
+    )
+    with _holder()._read_ctx() as conn:
+        oid, raw = conn.execute(
+            "SELECT obligation_id, routing_metadata FROM delivery_obligations"
+        ).fetchone()
+    assert json.loads(raw) == ROUTING
+    # The retry backoff has passed when the relay reconnects.
+    _execute(
+        "UPDATE delivery_obligations SET updated_at=updated_at-3600 WHERE obligation_id=?", (oid,)
+    )
+
+    replacement, connector = relay()
+    runner = replay_runner(replacement)
+    assert await runner._redeliver_failed_obligations_for_platform(
+        Platform.SLACK, relay_adapter=replacement
+    ) == 1
+    assert _row(oid)["state"] == "delivered"
+    assert len(connector.sent) == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("routing", [None, {}, {"profile": "worker"}])
 async def test_unrouted_legacy_rows_defer_without_spending_attempts(routing):
     _record(routing_metadata=routing)

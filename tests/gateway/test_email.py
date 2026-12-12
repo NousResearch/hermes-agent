@@ -533,6 +533,31 @@ class TestThreadContext(unittest.TestCase):
             self.assertEqual(send_call["References"], "<original@test.com>")
             self.assertIn("Date", send_call)
 
+    def test_outbound_mail_is_marked_auto_submitted(self):
+        """Every outbound message carries RFC 3834 Auto-Submitted, so the adapter's own intake drops it.
+
+        The self-sender guard in _sender_accepted() only fires when the home address equals
+        EMAIL_ADDRESS; a plus-addressed or aliased home address slips past it, and the only thing
+        stopping the reply loop is the _AUTOMATED_HEADERS check on this header.
+        """
+        from plugins.platforms.email.adapter import _is_automated_sender
+        adapter = self._make_adapter()
+        adapter._thread_context["user@test.com"] = {
+            "subject": "Cron digest",
+            "message_id": "<original@test.com>",
+        }
+
+        with patch("smtplib.SMTP") as mock_smtp:
+            mock_server = MagicMock()
+            mock_smtp.return_value = mock_server
+
+            adapter._send_email("user@test.com", "Weekly report.", None)
+
+            send_call = mock_server.send_message.call_args[0][0]
+            self.assertEqual(send_call["Auto-Submitted"], "auto-generated")
+            # The receiving-side filter must reject exactly the header this sender emits.
+            self.assertTrue(_is_automated_sender("user@test.com", {"Auto-Submitted": send_call["Auto-Submitted"]}))
+
 
 class TestSendMethods(unittest.TestCase):
     """Test email send methods."""

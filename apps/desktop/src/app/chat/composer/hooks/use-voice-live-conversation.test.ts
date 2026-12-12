@@ -948,6 +948,8 @@ describe('Live voice while Hermes works', () => {
     expect(said.filter(s => s === 'Madrid will be cooler with highs around 12 degrees.')).toHaveLength(1)
     expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
     expect(said.filter(s => s === 'Lisbon is warmest at 24 degrees.')).toHaveLength(1)
+    // The partial answer the steer cut off mid-sentence is never voiced.
+    expect(said.join(' ')).not.toContain('Paris')
     expect(hook.result.current.status).toBe('listening')
   })
 

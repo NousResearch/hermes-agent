@@ -310,6 +310,11 @@ describe('roster avatar sync (#102978)', () => {
     await new Promise(resolve => setTimeout(resolve, 0))
 
     expect($botMeta.get()['local::painter']?.image).toBe(savedImage)
+
+    // The dropped answer does not settle the row: the next pass reads again.
+    hostMock.request.mockResolvedValueOnce({ data: savedImage, found: true })
+    pullServerAvatars([rowFor('painter')])
+    await vi.waitFor(() => expect(reads()).toBe(3))
   })
 
   it('retries a failed asset read instead of trusting the cached image', async () => {

@@ -29,7 +29,7 @@ import { LiveAskedCard } from './live-voice-asked-card'
 import { LiveVoiceCaptions } from './live-voice-captions'
 import { LiveVoiceCorrections, type PendingVoiceResponse } from './live-voice-corrections'
 import { LiveFinishedNote } from './live-voice-finished-note'
-import { delegationPrompt, delegationTurn } from './live-voice-prompt'
+import { delegationPrompt, delegationTurn, requestKey } from './live-voice-prompt'
 import { micError } from './use-mic-recorder'
 import type { ConversationStatus } from './use-voice-conversation'
 
@@ -196,6 +196,8 @@ export function useVoiceLiveConversation({
   const utteranceIdRef = useRef(0)
   const stopTimerRef = useRef<null | number>(null)
   const delegationRef = useRef<null | string>(null)
+  // The engine's request the running delegation was submitted for (`requestKey`).
+  const runningRequestRef = useRef<null | string>(null)
   // The sentences of this delegation's reply already handed to the voice (lib/voice-live-reply.ts).
   const ledgerRef = useRef<null | SpokenLedger>(null)
   ledgerRef.current ??= new SpokenLedger()
@@ -415,10 +417,18 @@ export function useVoiceLiveConversation({
       action: VoiceLiveDelegationOptions['action'],
       prompt: string,
       generation: number,
-      submit: () => void
+      submit: () => void,
+      request: null | string
     ) => {
       const steer = latest.current.onSteer
       const note = latest.current.onAside
+
+      // Gemini can send one hand-off twice, ~1 s apart: the same request again is the turn
+      // already running (its tool call was answered as working), never a newer request that
+      // supersedes and fails it.
+      if (action === 'ask' && request !== null && delegationRef.current && request === runningRequestRef.current) {
+        return
+      }
 
       if (action === 'steer' && busyRef.current && steer) {
         redirectRunningTurn(steer, prompt, generation, submit)
@@ -653,6 +663,8 @@ export function useVoiceLiveConversation({
           return
         }
 
+        const request = requestKey(options?.request)
+
         const submit = () => {
           // A newer request supersedes an in-flight turn: stop it so the answer
           // the voice speaks is for what the user asked last.
@@ -666,6 +678,7 @@ export function useVoiceLiveConversation({
 
           setDelegation(delegationId)
           corrections.requestSuperseded(superseded)
+          runningRequestRef.current = request
           taskInCallRef.current = true
           forgetUnsaid()
           progressNoteRef.current = null
@@ -688,7 +701,7 @@ export function useVoiceLiveConversation({
           })
         }
 
-        joinRunningTurn(options?.action, prompt, generation, submit)
+        joinRunningTurn(options?.action, prompt, generation, submit, request)
       },
       onError: (message, fatal) => {
         notify({ kind: fatal ? 'error' : 'warning', message, title: voiceCopy.liveError })

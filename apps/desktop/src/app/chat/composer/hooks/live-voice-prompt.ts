@@ -104,3 +104,15 @@ export function delegationTurn(
 
   return { prompt: own || restated || heard.prompt, restatement }
 }
+
+/** An engine's request in comparable form (case, punctuation and spacing are not what was
+ *  asked); null when it named none. */
+export function requestKey(request: string | undefined): null | string {
+  const key = (request ?? '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim()
+
+  return key || null
+}

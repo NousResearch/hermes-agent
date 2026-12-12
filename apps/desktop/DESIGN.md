@@ -1091,8 +1091,9 @@ blocks'; an override under a media query (a width class, a coarse pointer) is no
 | `--portal-scroll-edge-fade` | `1.5rem` | ″ | How far a sideways scroller's trailing edge fades while more follows (portal-pages.css). |
 | `--page-content-max-width` | `calc(var(--portal-column-page) + 2 * var(--page-content-inset))` | ″ |  |
 | `--portal-directory-column-gap` | `clamp(1.5rem, calc(10cqw - 2.5rem), 4rem)` | ″ | Two-column directory grids (Agents, Connections › Apps, Connections › Messaging) scale their column gap with their wrapper's available content width: 24px at 640px, 40px at 800px, and 64px from 1040px up (HADESK-605). |
-| `--portal-scrollbar-size` | `0.5rem` | ″ | The app's scrollbar (styles.css draws every native scroller's at this width): what a scrolling page stage reserves on both sides and gives back from its gutters. |
-| `--portal-page-end-space` | `2rem` | ″ | The space a page scroller keeps below its last row, under its bottom fade. |
+| `--portal-scrollbar-size` | `0.5rem` | ″ | The app's compact scrollbar (rail, inline code/thinking blocks) vs page-surface scrollbar (Settings, Agent Settings, Routines, Library): page scrollers carry a 14px hit lane with a transparent 3px border so the visual pill stays 8px while staying easy to grab on Wayland. |
+| `--portal-page-scrollbar-size` | `0.875rem` | ″ |  |
+| `--portal-page-end-space` | `2rem` | ″ |  |
 | `--portal-page-top` | `3rem` | ″ | The page header (PageHeader, app/redesign/page-header.tsx), one geometry for every routed page so its H1 sits at the same y on all of them: 48 from the top of the content area (HADESK-387), a title block that always reserves the agent header's 68 (877:4166: 56 tile, or H1 44 + 6 + one 13px line), 24 to the tabs and from the tabs to the content (877:4166 gap 24), 32h tabs (877:4200) and the page rhythm of 24 between sections and after a heading with no tabs. A detail page's breadcrumb (12/16 + 8 above the H1) sits inside that 48 band: its container starts at --portal-page-top-breadcrumb so the H1 never moves. `(max-width: 639.98px)`: `1.5rem`. |
 | `--portal-page-title-block` | `4.25rem` | ″ |  |
 | `--portal-page-header-gap` | `1.5rem` | ″ |  |

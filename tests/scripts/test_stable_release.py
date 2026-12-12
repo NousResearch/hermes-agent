@@ -1325,7 +1325,7 @@ def test_windows_legs_are_planned_from_the_published_old_before_any_build(
 
 
 def test_an_old_without_the_update_drain_plans_no_windows_leg(tmp_path, r2_server, https_origin, monkeypatch):
-    """v1.0.x cannot update in-app while its gateway runs (#168133), and the swap runs OLD's code:
+    """v1.0.0-v1.0.2 cannot update in-app while its gateway runs (#168133), and the swap runs OLD's code:
     the planner reads OLD's release tree and plans no leg, so no runner installs that OLD."""
     from scripts.releases import stable
 
@@ -1350,7 +1350,7 @@ def test_an_old_without_the_update_drain_plans_no_windows_leg(tmp_path, r2_serve
     assert planned["baseline"] == "not-applicable" and json.loads(planned["windows"]) == {"include": []}
     assert summary.read_text(encoding="utf-8") == (
         f"Windows signed-package acceptance skipped: OLD {baseline['tag']} lacks the update drain (#168133); "
-        "v1.0.x cannot update in-app while its gateway runs\n")
+        "v1.0.0-v1.0.2 cannot update in-app while its gateway runs\n")
     (tmp_path / "output").unlink()
     trees[baseline["commit"]] = stable.UPDATE_DRAIN_MODULE
     stable.main(["windows-baseline"], env)

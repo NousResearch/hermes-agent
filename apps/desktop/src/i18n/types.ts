@@ -519,6 +519,27 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       noMicrophone: string
       noSpeechDetected: string
       playbackFailed: string
+      ackCode: string
+      ackDefault: string
+      /** Said when words spoken mid-task join the running turn. */
+      ackSteer: string
+      ackWeb: string
+      promptApproval: (what: string) => string
+      promptChoices: (list: string) => string
+      fullAnswerInChat: string
+      /** Progress lines: plain words for where the task is, never a tool's name. Each kind has a
+       *  second line (`…Later`) for the next one, so the same words never come twice in a row. */
+      progressCode: string
+      progressCodeLater: string
+      progressDefault: string
+      progressDefaultLater: string
+      progressRead: string
+      progressReadLater: string
+      progressSearch: string
+      progressSearchLater: string
+      speechFailed: (provider: string) => string
+      speechKeyRejected: (provider: string) => string
+      speechProviderUnknown: string
       recordingFailed: string
       sayStopToEnd: (phrase: string) => string
       transcriptionFailed: string
@@ -3124,9 +3145,17 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
     voiceEngineChained: string
     voiceEngineLive: string
     voiceEngineLiveNeedsKey: string
+    voiceEngineGeminiLive: string
+    voiceEngineGeminiLiveNeedsKey: string
     voiceEngineChangeFailed: string
     voiceEngineChainedShort: string
     voiceEngineLiveShort: string
+    voiceEngineGeminiLiveShort: string
+    voiceEngineAuto: string
+    voiceEngineAutoPicked: (engine: string) => string
+    voiceEngineGrokLive: string
+    voiceEngineGrokLiveNeedsKey: string
+    voiceEngineGrokLiveShort: string
     voiceDictation: string
     speakReplies: string
     stopSpeakingReplies: string

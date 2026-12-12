@@ -776,7 +776,10 @@ def _prepare_turn_input(sid: str, session: dict, st: _TurnRun, text: Any, images
     if take_speech_interrupted():
         run_message = _prepend_note(run_message, SPEECH_INTERRUPTED_NOTE)
     run_message = _prepend_note(run_message, _pending_reaction_notes(session))
-    agent._voice_turn_pending = bool(session.pop("voice_turn", False))  # auxiliary.voice_chat route
+    # auxiliary.voice_chat route + the spoken-reply note (agent/voice_turn_route.py); a live-voice
+    # delegation takes only the voice reasoning (it keeps the session's model and its own note)
+    agent._voice_turn_pending = agent._spoken_reply_pending = bool(session.pop("voice_turn", False))
+    agent._voice_reasoning_only_pending = session.get("client_surface") == "voice-live"
     return prompt, _prepend_note(run_message, _hud_surface_note(session)), cols, streamer
 
 

@@ -16,7 +16,8 @@ Built-in wires (live-verified against each vendor except where noted):
   built from the vendor AsyncAPI schema.
 
 Plugin providers opt in through ``TranscriptionProvider.streaming_capable`` /
-``open_stream_session``. Streaming is opt-in (``stt.streaming: true``); every surface falls back
+``open_stream_session``. Dictation streams when ``stt.streaming: true``; Desktop Voice Chat streams
+whenever the provider has a wire (``voice.streaming_stt``, default ``auto``). Every surface falls back
 to the file path when no session opens or a session fails.
 """
 
@@ -30,7 +31,7 @@ import queue
 import threading
 import time
 from array import array
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Literal, Optional
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 from agent.memory_provider import spawn_context_thread
@@ -447,8 +448,34 @@ class _PluginSession(StreamingSession):
 
 # ── resolution ──
 
-def streaming_enabled(stt_config: dict[str, Any]) -> bool:
-    return is_truthy_value(stt_config.get("streaming", False), default=False)
+StreamPurpose = Literal["dictation", "conversation"]
+
+# voice.streaming_stt → (conversation streams, dictation streams regardless of stt.streaming).
+# Voice Chat needs live STT to answer fast, so `auto` turns it on there whenever the provider has
+# a wire; dictation keeps its stt.streaming opt-in unless the user says `on`.
+_STREAMING_STT_MODES: dict[str, tuple[bool, bool]] = {
+    "auto": (True, False),
+    "on": (True, True),
+    "off": (False, False),
+}
+
+
+def _streaming_stt_mode(voice_config: Optional[dict[str, Any]]) -> str:
+    if voice_config is None:
+        from hermes_cli.config import load_config
+        voice_config = load_config().get("voice") or {}
+    raw = voice_config.get("streaming_stt", "auto") if isinstance(voice_config, dict) else "auto"
+    # YAML 1.1 reads a bare on/off as a boolean.
+    mode = ("on" if raw else "off") if isinstance(raw, bool) else str(raw).strip().lower()
+    return mode if mode in _STREAMING_STT_MODES else "auto"
+
+
+def streaming_enabled(stt_config: dict[str, Any], purpose: StreamPurpose = "dictation",
+                      voice_config: Optional[dict[str, Any]] = None) -> bool:
+    conversation, dictation = _STREAMING_STT_MODES[_streaming_stt_mode(voice_config)]
+    if purpose == "conversation":
+        return conversation
+    return dictation or is_truthy_value(stt_config.get("streaming", False), default=False)
 
 
 def _openai_credentials() -> Optional[tuple[str, str]]:
@@ -503,11 +530,12 @@ def _plugin_session(provider: str, language: Optional[str], prompt: Optional[str
     return _PluginSession(provider, registered.open_stream_session(language=language, prompt=prompt), on_partial)
 
 
-def streaming_available(stt_config: Optional[dict[str, Any]] = None) -> bool:
+def streaming_available(stt_config: Optional[dict[str, Any]] = None,
+                        purpose: StreamPurpose = "dictation") -> bool:
     """Cheap capability probe (no connection): would :func:`open_streaming_session` try a wire?"""
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
-    if not streaming_enabled(cfg):
+    if not streaming_enabled(cfg, purpose):
         return False
     provider = tt._get_provider(cfg)
     if provider in STREAMING_PROVIDERS:
@@ -518,14 +546,16 @@ def streaming_available(stt_config: Optional[dict[str, Any]] = None) -> bool:
 
 
 def open_streaming_session(on_partial: Optional[PartialCallback] = None,
-                           stt_config: Optional[dict[str, Any]] = None) -> Optional[StreamingSession]:
+                           stt_config: Optional[dict[str, Any]] = None,
+                           purpose: StreamPurpose = "dictation") -> Optional[StreamingSession]:
     """Start a live STT session for the active profile's provider, or None (use the file path).
 
-    None when ``stt.streaming`` is off, the provider has no live wire, or it lacks credentials.
+    None when streaming is off for ``purpose`` (``stt.streaming`` / ``voice.streaming_stt``), the
+    provider has no live wire, or it lacks credentials.
     """
     from speech.transcription import transcriber as tt
     cfg = tt._load_stt_config() if stt_config is None else stt_config
-    if not streaming_enabled(cfg):
+    if not streaming_enabled(cfg, purpose):
         return None
     provider = tt._get_provider(cfg)
     if provider in ("none", "local", "local_command"):

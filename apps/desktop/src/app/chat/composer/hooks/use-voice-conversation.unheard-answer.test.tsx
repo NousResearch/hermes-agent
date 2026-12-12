@@ -237,10 +237,10 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     expect(mocks.heard).not.toContain(ANSWER)
   })
 
-  it('waits for the user to stop talking before it starts playing', async () => {
+  it('never starts playing under an open capture, and the words that end it replace the answer', async () => {
     // Rig steer run: the answer started playing under "Actually, swap Paris for Rome."; echo
     // cancellation muted the rest, the capture heard a pause and only "Actually, swap" went out.
-    const { chat, heard, setBusy } = await researchTurn()
+    const { chat, followUps, heard, setBusy, submitted } = await researchTurn()
 
     heard.push('Actually, swap Paris for Rome.')
     await act(async () => {
@@ -253,12 +253,20 @@ describe('chained Voice Chat: the answer that finishes while the user talks', ()
     await act(async () => {
       await new Promise(resolve => setTimeout(resolve, 300))
     })
-    expect(mocks.started).not.toContain(ANSWER)
+    expect(mocks.started).toEqual([])
 
     await act(async () => {
       mocks.barge[0].onUtterance(new Blob(['a']))
     })
-    await waitFor(() => expect(mocks.started).toContain(ANSWER), { timeout: 4_000 })
+    await waitFor(() => expect(submitted).toHaveLength(2), { timeout: 4_000 })
+    expect(submitted[1]).toBe('Actually, swap Paris for Rome.')
+    expect(followUps).toEqual([false, true])
+    await act(async () => {
+      chat.replies.push({ id: 'assistant-stream-2', pending: false, text: ROME_REPLY })
+      setBusy(false)
+    })
+    await waitFor(() => expect(mocks.heard).toContain(ROME_REPLY), { timeout: 4_000 })
+    expect(mocks.started).not.toContain(ANSWER)
   })
 
   it('a status question the finishing turn ran as a follow-up turn hears the answer once, from that reply', async () => {

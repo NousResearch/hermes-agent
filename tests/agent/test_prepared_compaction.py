@@ -11,7 +11,8 @@ Behaviour contracts, with the summariser stubbed at its model boundary:
 * without a completed candidate, compaction waits for a running pass whose window fits (forwarding its
   progress to the host) until the host's deadline, and a pass overtaken by compaction or a session boundary
   cannot publish (a same-session rebind keeps the candidate);
-* manual, focus, overflow-recovery and memory-context compactions summarise fresh, and memory-provider
+* ``/compress here N``, focus, overflow-recovery and memory-context compactions summarise fresh (a plain
+  manual one splices: test_prepared_compaction_manual.py), and memory-provider
   context stops further passes;
 * a splice leaves the live compressor as the inline call would: main-model fallback state and telemetry.
 """
@@ -373,8 +374,8 @@ def test_changed_prefix_never_splices(change):
 
 
 @pytest.mark.parametrize("kwargs", [
-    {"force": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
-], ids=["manual", "focus", "overflow-recovery", "memory-context"])
+    {"fresh_summary": True}, {"focus_topic": "auth bug"}, {"bypass_cooldown": True}, {"memory_context": "provider note"},
+], ids=["here", "focus", "overflow-recovery", "memory-context"])
 def test_fresh_summary_paths_ignore_and_drop_the_candidate(kwargs):
     cc = _compressor()
     msgs = _messages(30)

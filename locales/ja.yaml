@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "音声モードを有効にしました。\n音声メッセージを送ると音声で返信します。\nすべてのメッセージへの音声返信は /voice tts を使ってください。"
     disabled_text: "音声モードを無効にしました。テキストのみで返信します。"
+    reply_failed: "音声での返信に失敗しました: {error}"
     tts_enabled: "自動 TTS を有効にしました。\nすべての返信に音声メッセージが含まれます。"
     status_mode: "音声モード: {label}"
     status_channel: "音声チャンネル: #{channel}"

@@ -682,6 +682,7 @@ export const frOverrides = {
       'composer.focus': 'Mettre le focus sur le compositeur',
       'composer.modelPicker': 'Ouvrir le sélecteur de modèle',
       'composer.voice': 'Démarrer / arrêter la conversation vocale',
+      'composer.dictate': 'Démarrer / arrêter la dictée',
       'composer.reasoningUp': 'Augmenter le niveau de raisonnement',
       'composer.reasoningDown': 'Réduire le niveau de raisonnement',
       'view.toggleSidebar': 'Basculer la barre latérale des sessions',
@@ -1263,6 +1264,11 @@ export const frOverrides = {
       }
     },
     fieldLabels: defineFieldCopy({
+      'voice.clientDirect': 'Appeler directement les fournisseurs vocaux',
+      'stt.streaming': 'Transcription en direct',
+      'stt.openai.streamingModel': 'Modèle de transcription en direct OpenAI',
+      'stt.xai.model': 'Modèle STT xAI',
+      'stt.deepinfra.model': 'Modèle STT DeepInfra',
       model: 'Modèle par défaut',
       modelContextLength: 'Fenêtre de contexte du modèle principal (forçage)',
       fallbackProviders: 'Modèles de secours',
@@ -1460,6 +1466,10 @@ export const frOverrides = {
       }
     }),
     fieldDescriptions: defineFieldCopy({
+      'voice.clientDirect':
+        'Quand cette app est connectée à une machine distante, elle appelle elle-même les fournisseurs de reconnaissance et de synthèse vocale avec les réglages et la clé de cette machine, au lieu de faire transiter l’audio par elle. Désactivé : tout l’audio passe par la machine.',
+      'stt.streaming':
+        'Affiche le texte pendant que vous parlez (OpenAI, xAI, ElevenLabs). En cas d’échec, l’enregistrement est utilisé.',
       model: 'Utilisé pour les nouvelles conversations sauf si vous choisissez un autre modèle dans le compositeur.',
       modelContextLength:
         'Remplace la fenêtre de contexte détectée du modèle de conversation PRINCIPAL uniquement (en jetons). Laissez 0 pour utiliser la valeur détectée du modèle sélectionné. N’affecte pas les modèles auxiliaires/MoA.',
@@ -1709,6 +1719,9 @@ export const frOverrides = {
         "Taille maximale d'un fichier local que Desktop chargera pour les aperçus et les pièces jointes image, en Mo. La valeur par défaut est 16. Les pièces jointes distantes non-image utilisent une limite distincte de 256 Mo. Une valeur très élevée charge le fichier entier en mémoire et peut figer ou planter l'application.",
       attachmentSizeUnit: 'Mo',
       attachmentSizeLabel: 'Taille maximale de chargement des aperçus / images en mégaoctets',
+      voiceShortcutHintTitle: 'Raccourci d’enregistrement vocal',
+      voiceShortcutHintDesc:
+        'Définissez le raccourci d’enregistrement vocal dans Réglages → Raccourcis clavier (« Démarrer / arrêter la conversation vocale »). La valeur de configuration voice.record_key ne s’applique qu’à la CLI et à la TUI.',
       desktopReadAloudTitle: 'Lire les réponses à haute voix dans cette app',
       desktopReadAloudDesc:
         "Lit chaque réponse terminée dans Desktop. Même interrupteur que celui du compositeur ; il s'applique à toutes les fenêtres ouvertes, et le désactiver coupe une réponse en pleine phrase. « Lire les réponses à haute voix » ci-dessous concerne la messagerie et la CLI.",
@@ -4091,7 +4104,7 @@ export const frOverrides = {
     voiceEngineLiveNeedsKey: 'GPT-Live : connectez-vous ou ajoutez une clé API OpenAI',
     voiceEngineGeminiLive: 'Gemini Live (duplex intégral, délègue à Hermes)',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live : ajoutez une clé API Gemini',
-    voiceEngineNotInNous: 'Les voix en direct utilisent votre propre compte OpenAI, xAI ou Google, pas votre abonnement Nous. Reconnaissance vocale + voix Hermes fonctionne avec Nous.',
+    voiceEngineNotInNous: 'Les voix en direct utilisent votre propre compte OpenAI, xAI, Google ou ElevenLabs, pas votre abonnement Nous. Reconnaissance vocale + voix Hermes fonctionne avec Nous.',
     voiceAccessDescription: 'Les voix en direct utilisent votre abonnement ou votre propre clé API. Avec les deux, l\'abonnement passe en premier et la clé API prend le relais quand le quota vocal du forfait est épuisé.',
     voiceAccessUse: engine => `${engine} utilise`,
     voiceAccessAuto: 'Abonnement d\'abord, puis clé API',
@@ -4099,7 +4112,7 @@ export const frOverrides = {
     voiceAccessApiKeyOnly: vendor => `Clé API ${vendor} uniquement`,
     voiceAccessSignedIn: account => `Connexion ${account} : active`,
     voiceAccessNotSignedIn: account => `Connexion ${account} : non connectée`,
-    voiceAccessNoSubscription: 'Aucun abonnement n\'inclut Gemini Live : il faut une clé API Gemini.',
+    voiceAccessNoSubscription: (engine, vendor) => `${engine} n’a pas d’option de connexion : il fonctionne avec votre clé API ${vendor}.`,
     voiceAccessKeyAdded: vendor => `Clé API ${vendor} : ajoutée`,
     voiceAccessKeyMissing: vendor => `Clé API ${vendor} : non ajoutée`,
     voiceAccessAddKey: 'Ajouter une clé API',

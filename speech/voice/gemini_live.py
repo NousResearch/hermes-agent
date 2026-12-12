@@ -31,6 +31,7 @@ from typing import Any, Optional
 
 from agent.voice_turn_route import voice_instructions
 from hermes_cli.urllib_security import open_credentialed_url
+from speech.voice.live_auth import KeyRejected, rejects_key
 from speech.voice.live_policy import (
     LIVE_PERSONA, MissingLiveCredential, gemini_function_declarations, history_brief, tool_guidance,
     voice_section)
@@ -158,7 +159,8 @@ def resolve_gemini_live_status(voice: Optional[dict[str, Any]] = None) -> dict[s
     }
 
 
-def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = None,
+                    key_source: str = "GEMINI_API_KEY") -> dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     req = urllib.request.Request(
         url,
@@ -182,6 +184,8 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         detail = str(err_obj.get("message") or "") if isinstance(err_obj, dict) else raw
         scrubbed = _scrub(detail or raw) or f"Gemini API returned HTTP {exc.code}"
         logger.warning("Gemini Live API request failed (%s): %s", exc.code, scrubbed)
+        if rejects_key(exc.code, raw):
+            raise KeyRejected("Gemini Live", "Gemini", exc.code, scrubbed, key_source) from None
         raise RuntimeError(f"Gemini Live API request failed ({exc.code}): {scrubbed}") from None
     except urllib.error.URLError as exc:
         scrubbed = _scrub(exc.reason)
@@ -343,7 +347,7 @@ def create_gemini_session(
     invalid model id) and ``RuntimeError`` for upstream HTTP/network errors.
     """
     section = _gemini_section()
-    api_key, _source = resolve_gemini_live_api_key(section)
+    api_key, key_source = resolve_gemini_live_api_key(section)
     if not api_key:
         raise MissingGeminiApiKeyError(
             "Gemini Live needs a Gemini API key (GEMINI_API_KEY, GOOGLE_API_KEY, or "
@@ -372,7 +376,8 @@ def create_gemini_session(
     token_payload = _google_request(
         TOKEN_URL,
         api_key,
-        {
+        key_source=key_source,
+        body={
             "uses": 1,
             "expireTime": _iso(expires),
             "newSessionExpireTime": _iso(now + _dt.timedelta(minutes=NEW_SESSION_WINDOW_MINUTES)),

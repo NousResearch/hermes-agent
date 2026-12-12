@@ -336,7 +336,7 @@ auxiliary:
 | `codex_responses_native` | `auto` | `auto`, `true`, `false` | Request server-side compaction automatically on official Codex OAuth. `true` also enables other eligible Responses routes, `false` disables it. Local compression remains available as a fallback. |
 | `codex_responses_compact_threshold` | `null` | `null` or positive integer | Server-side compaction trigger, read **only when native compaction is active** — it never changes when local compression fires; the local trigger is `threshold` (ratio) capped by `threshold_tokens`. `null` follows the resolved local compression trigger with an 8,192 token safety margin. A positive integer remains absolute and only clamps downward when required. Invalid values use automatic behavior. Automatic mode falls back to `200000` when no usable local trigger exists |
 | `in_place` | `true` | bool | Compact on the same session id instead of rotating to a new one (see below) |
-| `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction when it still covers the same messages (see below) |
+| `prepare_ahead` | `true` | bool | Near the trigger, write the next summary in the background and splice it at the next automatic compaction or plain `/compress` when it still covers the same messages (see below) |
 
 Cache-edge compaction is step 2 of the prompt-cache lifecycle (`agent/prompt_cache_lifecycle/`, no key; see Prompt caching below). Every compaction path summarizes first and archives after. `CompactionWindowMixin._plan_compaction_window` (`agent/context_compressor_window.py`) is write-free and only sets the boundaries; `summary_view` puts the window's ORIGINAL tool results back for the summarizer (a `clarify` result keeps its filtered one-liner, which drops legacy headless notices), and `_commit_window` runs only once a summary exists: `tools.results.archive_compaction_drops` writes each removed or shortened original byte-exact to `cache/pruned/` (short and duplicate string results too) and points its stub at the file, `_offload_window_results` archives the window's whole results, and lean mode demotes stale tail results. The prepared pass (`agent/prepared_compaction.py`) summarizes `summary_view` rows and writes nothing; the splicing `compress()` archives. An aborted summary writes no archive; a failed write keeps that result whole and the compaction proceeds; on a sandboxed backend the stub names the path the sandbox reads (`tools.results._archive_stub_path`: `cache/pruned` is in `credential_files._CACHE_DIRS`, so docker bind-mounts it and modal/ssh/daytona/vercel_sandbox sync it), and only a backend that does not publish the folder (plugin, hosted scope; `_archive_backend()` is None) keeps plain stubs.
 
@@ -702,7 +702,7 @@ the same `_generate_summary` on a copy of the compressor and of the window's mes
 transcript, the system prompt and the prompt cache are untouched until compaction. There is one pass
 per compaction: while a summary is held, no further pass starts, however much the prompt grows.
 
-At the next automatic threshold compaction `compress()` splices the completed summary when it still
+At the next automatic threshold compaction, or a plain manual `/compress`, `compress()` splices the completed summary when it still
 covers the same messages: same session, unchanged head boundary, and the same message structure up to that boundary (role, tool call ids and
 names, tool result ids), each message vouched for by its durable `message_uid`. The text of a
 persisted message, tool arguments and tool bodies are not compared: the no-LLM prune and plugins
@@ -727,8 +727,15 @@ stream, and time a llama.cpp server spends reading the pass's prompt pushes the 
 as it would inline. The wait ends at the host's deadline (the compression aux timeout when there is none), on
 cancellation, or when a session boundary discards the pass, and compaction then summarizes inline.
 
+A plain manual `/compress` (no focus topic, no `here [N]`) takes the summary through the same checks and
+the same bounded wait: it was prepared for exactly this compaction. The messaging gateway compacts on a
+throwaway agent, so `_run_manual_compression_outcome` (messaging `/compress`, cache-expiry and idle
+compaction) first hands it the cached live agent's prepared state (`prepared_compaction.hand_over`), as
+hygiene does.
+
 Everything else runs inline exactly as without the flag: no candidate, a candidate or running pass
-that no longer fits, manual `/compress`, focus compaction, provider-overflow recovery, and
+that no longer fits, `/compress <focus>` (`focus_topic`), `/compress here [N]` (`compress_context` passes
+`fresh_summary` when it has a verbatim tail), provider-overflow recovery, and
 compactions where a memory provider contributes summary context (the first such compaction also stops
 further passes for that agent, since each would be thrown away). A running pass overtaken by compaction or a session
 boundary (including a rebind to another session id on `/resume` or `/branch`) is cancelled: it

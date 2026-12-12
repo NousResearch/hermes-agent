@@ -7,6 +7,7 @@ import pytest
 from tests.fixtures.storage_seed import seed_session
 from tui_gateway import server
 from tests.gateway.fixtures.storage_handles import storage_handle
+import os
 import sys
 import threading
 import time
@@ -435,6 +436,62 @@ def test_tts_stream_stop_after_natural_finish_does_not_latch(monkeypatch):
     with server._tts_stream_lock:
         server._tts_stream_state["done"].set()
     server._tts_stream_stop()
+    assert ts.take_speech_interrupted() is False
+
+
+@pytest.mark.parametrize("auto_tts", [True, False])
+def test_voice_toggle_on_follows_auto_tts_like_the_cli(monkeypatch, auto_tts):
+    """``/voice on`` turns speech output on exactly when ``voice.auto_tts`` is set,
+    matching the CLI's ``_enable_voice_mode`` (and warms the engine when it does)."""
+    monkeypatch.setattr(server, "_load_cfg", lambda: {"voice": {"auto_tts": auto_tts}})
+    leases = []
+    monkeypatch.setattr(server, "_tts_lease_async", lambda lease, active: leases.append((lease, active)))
+    monkeypatch.setenv("HERMES_VOICE", "0")
+    monkeypatch.setenv("HERMES_VOICE_TTS", "0")
+
+    on_resp = _base._dispatch_sync(
+        {"id": "voice-on", "method": "voice.toggle", "params": {"action": "on"}}
+    )
+
+    assert on_resp["result"]["enabled"] is True
+    assert on_resp["result"]["tts"] is auto_tts
+    assert (os.environ["HERMES_VOICE_TTS"] == "1") is auto_tts
+    assert (("tui:voice-tts", True) in leases) is auto_tts
+
+
+def test_tts_stream_stop_cuts_a_reply_read_through_voice_tts(monkeypatch):
+    """A shared-gateway TUI reads replies through ``voice.tts`` (no streaming pipeline): the
+    record key (``voice.record start`` -> ``_tts_stream_stop``) must cut that speech too, as a
+    user barge, and leave a reading that already finished alone."""
+    import speech.synthesis.streaming as ts
+
+    ts._interrupted_at = None
+    stopped = []
+    monkeypatch.setitem(sys.modules, "speech.voice.mode", types.SimpleNamespace(stop_playback=lambda: stopped.append(1)))
+    reading = (threading.Event(), threading.Event())
+    finished = (threading.Event(), threading.Event())
+    finished[1].set()
+    with server._fd_listener_lock:
+        server._fd_speak_pipelines.update({reading, finished})
+    try:
+        server._tts_stream_stop(user_barge=True)
+    finally:
+        with server._fd_listener_lock:
+            server._fd_speak_pipelines.difference_update({reading, finished})
+
+    assert reading[0].is_set() and not finished[0].is_set()
+    assert stopped and ts.take_speech_interrupted() is True
+
+    # Read-aloud turned off on the client (`voice.tts {stop}`): the reading stops, as a non-barge.
+    reading = (threading.Event(), threading.Event())
+    with server._fd_listener_lock:
+        server._fd_speak_pipelines.add(reading)
+    try:
+        resp = server.handle_request({"id": "s", "method": "voice.tts", "params": {"stop": True}})
+    finally:
+        with server._fd_listener_lock:
+            server._fd_speak_pipelines.discard(reading)
+    assert resp["result"]["status"] == "stopped" and reading[0].is_set()
     assert ts.take_speech_interrupted() is False
 
 

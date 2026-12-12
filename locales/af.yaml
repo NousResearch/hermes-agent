@@ -600,6 +600,7 @@ gateway:
   voice:
     enabled_voice_only: "Stemmodus geaktiveer.\nEk sal met stem antwoord wanneer jy stemboodskappe stuur.\nGebruik /voice tts om stemantwoorde vir alle boodskappe te kry."
     disabled_text: "Stemmodus gedeaktiveer. Slegs teks-antwoorde."
+    reply_failed: "Stemantwoord het misluk: {error}"
     tts_enabled: "Outo-TTS geaktiveer.\nAlle antwoorde sal 'n stemboodskap insluit."
     status_mode: "Stemmodus: {label}"
     status_channel: "Stemkanaal: #{channel}"

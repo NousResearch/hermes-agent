@@ -102,9 +102,9 @@ def _api_key(live: dict[str, Any]) -> Optional[LiveCredential]:
     base_url = str(live.get("base_url") or DEFAULT_LIVE_BASE_URL).strip().rstrip("/")
     explicit = str(live.get("api_key") or "").strip()
     if explicit:
-        return LiveCredential(explicit, base_url, live_auth.KIND_API_KEY, SOURCE_CONFIG)
-    key = tool_backend_helpers.resolve_openai_audio_api_key()
-    return LiveCredential(key, base_url, live_auth.KIND_API_KEY, SOURCE_API_KEY) if key else None
+        return LiveCredential(explicit, base_url, live_auth.KIND_API_KEY, SOURCE_CONFIG, SOURCE_CONFIG)
+    key, env_var = tool_backend_helpers.resolve_openai_audio_api_key_source()
+    return LiveCredential(key, base_url, live_auth.KIND_API_KEY, SOURCE_API_KEY, env_var) if key else None
 
 
 def _resolve_credentials(live: dict[str, Any], *, read_only: bool = False

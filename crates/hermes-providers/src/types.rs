@@ -1,0 +1,203 @@
+//! Provider-neutral request, response, streaming, and mock types.
+#![forbid(unsafe_code)]
+
+use std::collections::VecDeque;
+use std::sync::{Mutex, MutexGuard};
+
+use hermes_core::{HermesError, Message, TokenUsage};
+use serde_json::Value;
+
+/// Errors produced by language-model provider implementations.
+#[derive(Debug, thiserror::Error)]
+pub enum ProviderError {
+    /// The provider transport failed or returned an unsuccessful HTTP status.
+    #[error("provider HTTP error: {0}")]
+    Http(String),
+    /// Credentials are missing, malformed, or rejected by the provider.
+    #[error("provider authentication error: {0}")]
+    Auth(String),
+    /// The provider rejected the request because a rate limit was exceeded.
+    #[error("provider rate limit exceeded: {0}")]
+    RateLimited(String),
+    /// The provider returned malformed, incomplete, or unusable data.
+    #[error("invalid provider response: {0}")]
+    InvalidResponse(String),
+    /// The request target was refused by SSRF validation.
+    #[error("provider SSRF refusal: {0}")]
+    Ssrf(String),
+}
+
+impl From<ProviderError> for HermesError {
+    fn from(error: ProviderError) -> Self {
+        match error {
+            ProviderError::Http(message)
+            | ProviderError::Auth(message)
+            | ProviderError::RateLimited(message)
+            | ProviderError::InvalidResponse(message) => Self::Provider(message),
+            ProviderError::Ssrf(message) => Self::Security(message),
+        }
+    }
+}
+
+/// A provider tool declaration in JSON Schema form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToolDefinition {
+    /// Stable function name exposed to the model.
+    pub name: String,
+    /// Human-readable explanation of what the tool does.
+    pub description: String,
+    /// JSON Schema object describing the tool arguments.
+    pub parameters: Value,
+}
+
+/// A normalized completion request accepted by every provider adapter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatRequest {
+    /// Provider-specific model identifier.
+    pub model: String,
+    /// Ordered conversation transcript.
+    pub messages: Vec<Message>,
+    /// Tools the model may invoke during this request.
+    pub tools: Vec<ToolDefinition>,
+    /// Optional completion-token ceiling.
+    pub max_tokens: Option<u32>,
+    /// Optional sampling temperature.
+    pub temperature: Option<f32>,
+    /// Whether the caller wants incremental stream chunks.
+    pub stream: bool,
+}
+
+/// A normalized non-streaming completion response.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ChatResponse {
+    /// Assistant message containing text, reasoning, and any tool calls.
+    pub message: Message,
+    /// Provider-reported token accounting.
+    pub usage: TokenUsage,
+    /// Provider-specific stop reason.
+    pub finish_reason: String,
+    /// Concrete model identifier that served the request.
+    pub model: String,
+}
+
+/// An incremental event emitted while a completion is streaming.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamChunk {
+    /// An incremental assistant text fragment.
+    TextDelta(String),
+    /// An incremental model reasoning fragment.
+    ReasoningDelta(String),
+    /// A partial tool call assembled by index across successive chunks.
+    ToolCallDelta {
+        /// Zero-based tool-call position within the assistant turn.
+        index: usize,
+        /// Provider-assigned call identifier, usually present on the first delta.
+        id: Option<String>,
+        /// Tool name, usually present on the first delta.
+        name: Option<String>,
+        /// Incremental JSON argument fragment.
+        arguments_delta: String,
+    },
+    /// Token accounting reported by the provider.
+    Usage(TokenUsage),
+    /// Terminal stream event carrying the provider stop reason.
+    Done {
+        /// Provider-specific stop reason.
+        finish_reason: String,
+    },
+}
+
+/// Channel used by providers to emit incremental completion events.
+pub type ChunkSender = tokio::sync::mpsc::Sender<StreamChunk>;
+
+/// Common asynchronous interface implemented by all LLM backends.
+#[async_trait::async_trait]
+pub trait LlmProvider: Send + Sync {
+    /// Returns the stable provider identifier.
+    fn name(&self) -> &str;
+
+    /// Executes a completion and optionally emits incremental stream chunks.
+    async fn complete(
+        &self,
+        req: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+    ) -> hermes_core::HermesResult<ChatResponse>;
+}
+
+/// Deterministic in-memory provider useful for tests and local smoke checks.
+#[derive(Debug)]
+pub struct MockProvider {
+    /// Queued responses and requests observed by this mock.
+    state: Mutex<MockState>,
+}
+
+/// Mutable state protected by the mock provider's lock.
+#[derive(Debug, Default)]
+struct MockState {
+    /// Responses returned in FIFO order.
+    responses: VecDeque<ChatResponse>,
+    /// Requests captured in completion order.
+    recorded_requests: Vec<ChatRequest>,
+}
+
+impl MockProvider {
+    /// Creates a mock that returns `responses` in FIFO order.
+    pub fn new(responses: Vec<ChatResponse>) -> Self {
+        Self {
+            state: Mutex::new(MockState {
+                responses: VecDeque::from(responses),
+                recorded_requests: Vec::new(),
+            }),
+        }
+    }
+
+    /// Returns clones of every request observed so far, in completion order.
+    pub fn recorded_requests(&self) -> Vec<ChatRequest> {
+        self.state().recorded_requests.clone()
+    }
+
+    /// Locks the mock state, recovering the data if a test thread panicked while holding it.
+    fn state(&self) -> MutexGuard<'_, MockState> {
+        match self.state.lock() {
+            Ok(guard) => guard,
+            Err(poisoned) => poisoned.into_inner(),
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl LlmProvider for MockProvider {
+    #[allow(clippy::unnecessary_literal_bound)]
+    fn name(&self) -> &str {
+        "mock"
+    }
+
+    async fn complete(
+        &self,
+        req: &ChatRequest,
+        stream_tx: Option<ChunkSender>,
+    ) -> hermes_core::HermesResult<ChatResponse> {
+        let response = {
+            let mut state = self.state();
+            state.recorded_requests.push(req.clone());
+            state.responses.pop_front().ok_or_else(|| {
+                ProviderError::InvalidResponse(
+                    "mock provider has no queued response remaining".to_owned(),
+                )
+            })?
+        };
+
+        if let Some(tx) = stream_tx {
+            tx.send(StreamChunk::TextDelta(response.message.content.clone()))
+                .await
+                .map_err(|_| ProviderError::Http("stream receiver disconnected".to_owned()))?;
+            tx.send(StreamChunk::Done {
+                finish_reason: response.finish_reason.clone(),
+            })
+            .await
+            .map_err(|_| ProviderError::Http("stream receiver disconnected".to_owned()))?;
+        }
+
+        Ok(response)
+    }
+}

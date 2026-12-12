@@ -1,4 +1,721 @@
-//! `hermes-providers` crate of the Hermes Agent Rust workspace.
+//! LLM provider transports, model catalog, credential pooling, and routing for Hermes.
+
+#![forbid(unsafe_code)]
+
+pub mod anthropic;
+pub mod catalog;
+pub mod openai;
+pub mod pool;
+pub mod router;
+pub mod types;
+
+pub use anthropic::AnthropicProvider;
+pub use catalog::{ModelCatalog, ModelInfo};
+pub use openai::OpenAiCompatibleProvider;
+pub use pool::{CredentialPool, RetryConfig, compute_backoff, is_retryable_status};
+pub use router::{AuxiliaryTask, ProviderRouter};
+pub use types::{
+    ChatRequest, ChatResponse, ChunkSender, LlmProvider, MockProvider, ProviderError, StreamChunk,
+    ToolDefinition,
+};
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+#[allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::assert_is_empty,
+    clippy::needless_pass_by_value,
+    clippy::field_reassign_with_default,
+    dead_code
+)]
+mod tests {
+    use std::collections::VecDeque;
+    use std::net::SocketAddr;
+    use std::sync::{Arc, Mutex};
+
+    use axum::body::Body;
+    use axum::extract::State;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::response::Response;
+    use axum::routing::post;
+    use axum::{Json, Router};
+    use hermes_core::{
+        AuxiliaryRouteConfig, HermesConfig, Message, SecretScope, TokenUsage, ToolCall,
+    };
+    use serde_json::{Value, json};
+    use tokio::task::JoinHandle;
+    use zeroize::Zeroizing;
+
+    use super::*;
+
+    #[derive(Clone)]
+    struct Reply {
+        status: StatusCode,
+        content_type: &'static str,
+        body: String,
+    }
+
+    #[derive(Debug)]
+    struct CapturedRequest {
+        authorization: Option<String>,
+        api_key: Option<String>,
+        anthropic_version: Option<String>,
+        body: Value,
+    }
+
+    #[derive(Clone)]
+    struct MockState {
+        replies: Arc<Mutex<VecDeque<Reply>>>,
+        requests: Arc<Mutex<Vec<CapturedRequest>>>,
+    }
+
+    struct TestServer {
+        address: SocketAddr,
+        requests: Arc<Mutex<Vec<CapturedRequest>>>,
+        task: JoinHandle<()>,
+    }
+
+    impl TestServer {
+        fn base_url(&self, path: &str) -> String {
+            format!("http://{}{path}", self.address)
+        }
+
+        fn requests(&self) -> Vec<CapturedRequest> {
+            self.requests.lock().unwrap().drain(..).collect()
+        }
+    }
+
+    impl Drop for TestServer {
+        fn drop(&mut self) {
+            self.task.abort();
+        }
+    }
+
+    impl CapturedRequest {
+        fn clone_without_body(&self) -> Self {
+            Self {
+                authorization: self.authorization.clone(),
+                api_key: self.api_key.clone(),
+                anthropic_version: self.anthropic_version.clone(),
+                body: Value::Null,
+            }
+        }
+    }
+
+    async fn mock_handler(
+        State(state): State<MockState>,
+        headers: HeaderMap,
+        Json(body): Json<Value>,
+    ) -> Response {
+        let header = |name: &str| {
+            headers
+                .get(name)
+                .and_then(|value| value.to_str().ok())
+                .map(str::to_owned)
+        };
+        state.requests.lock().unwrap().push(CapturedRequest {
+            authorization: header("authorization"),
+            api_key: header("x-api-key"),
+            anthropic_version: header("anthropic-version"),
+            body,
+        });
+        let reply = {
+            let mut replies = state.replies.lock().unwrap();
+            if replies.len() == 1 {
+                replies.front().cloned()
+            } else {
+                replies.pop_front()
+            }
+        };
+        let reply = reply.unwrap_or_else(|| Reply {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            content_type: "application/json",
+            body: json!({"error": "test server ran out of replies"}).to_string(),
+        });
+        Response::builder()
+            .status(reply.status)
+            .header("content-type", reply.content_type)
+            .body(Body::from(reply.body))
+            .unwrap()
+    }
+
+    async fn spawn_server(path: &str, replies: Vec<Reply>) -> TestServer {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let state = MockState {
+            replies: Arc::new(Mutex::new(replies.into_iter().collect())),
+            requests: Arc::clone(&requests),
+        };
+        let app = Router::new()
+            .route(path, post(mock_handler))
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        TestServer {
+            address,
+            requests,
+            task,
+        }
+    }
+
+    fn json_reply(value: Value) -> Reply {
+        Reply {
+            status: StatusCode::OK,
+            content_type: "application/json",
+            body: value.to_string(),
+        }
+    }
+
+    fn status_reply(status: StatusCode, body: &str) -> Reply {
+        Reply {
+            status,
+            content_type: "application/json",
+            body: body.to_owned(),
+        }
+    }
+
+    fn sse_reply(body: &str) -> Reply {
+        Reply {
+            status: StatusCode::OK,
+            content_type: "text/event-stream",
+            body: body.to_owned(),
+        }
+    }
+
+    fn request(stream: bool) -> ChatRequest {
+        ChatRequest {
+            model: "test-model".to_owned(),
+            messages: vec![Message::user("hello")],
+            tools: Vec::new(),
+            temperature: None,
+            max_tokens: Some(128),
+            stream,
+        }
+    }
+
+    fn pool(keys: &[&str]) -> CredentialPool {
+        CredentialPool::new(
+            keys.iter()
+                .map(|key| Zeroizing::new((*key).to_owned()))
+                .collect(),
+        )
+    }
+
+    fn retry() -> RetryConfig {
+        RetryConfig {
+            max_retries: 2,
+            ..RetryConfig::default()
+        }
+    }
+
+    fn openai(server: &TestServer, keys: &[&str]) -> OpenAiCompatibleProvider {
+        OpenAiCompatibleProvider::new(
+            "openai-test",
+            &server.base_url("/v1"),
+            true,
+            pool(keys),
+            retry(),
+        )
+        .unwrap()
+    }
+
+    fn anthropic(server: &TestServer, keys: &[&str]) -> AnthropicProvider {
+        AnthropicProvider::new(&server.base_url("/v1"), true, pool(keys), retry()).unwrap()
+    }
+
+    fn openai_json(content: &str) -> Value {
+        json!({
+            "choices": [{
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7}
+        })
+    }
+
+    #[tokio::test]
+    async fn openai_json_parses_content_reasoning_tools_and_usage() {
+        let response = json!({
+            "choices": [{"message": {
+                "role": "assistant",
+                "content": "answer",
+                "reasoning_content": "because",
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": "{\"q\":\"rust\"}"}
+                }]
+            }}],
+            "usage": {
+                "prompt_tokens": 11,
+                "completion_tokens": 7,
+                "prompt_tokens_details": {"cached_tokens": 3},
+                "completion_tokens_details": {"reasoning_tokens": 2}
+            }
+        });
+        let server = spawn_server("/v1/chat/completions", vec![json_reply(response)]).await;
+        let provider = openai(&server, &["sk-json-abcdefghijklmnop"]);
+        let result = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(result.message.content, "answer");
+        assert_eq!(result.message.reasoning.as_deref(), Some("because"));
+        assert_eq!(result.message.tool_calls[0].name, "lookup");
+        assert_eq!(result.message.tool_calls[0].arguments, json!({"q": "rust"}));
+        assert_eq!(result.usage.input_tokens, 11);
+        assert_eq!(result.usage.output_tokens, 7);
+        assert_eq!(result.usage.cache_read_tokens, 3);
+        assert_eq!(result.usage.reasoning_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn openai_preserves_tool_result_id_and_name() {
+        let server =
+            spawn_server("/v1/chat/completions", vec![json_reply(openai_json("ok"))]).await;
+        let provider = openai(&server, &["sk-tool-abcdefghijklmnop"]);
+        let mut req = request(false);
+        req.messages = vec![
+            Message::assistant(
+                "",
+                None,
+                vec![ToolCall {
+                    id: "call_9".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: json!({"path": "a.txt"}),
+                }],
+            ),
+            Message::tool_result("call_9", "read_file", "contents"),
+        ];
+        provider.complete(&req, None).await.unwrap();
+        let requests = server.requests();
+        let messages = requests[0].body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["tool_calls"][0]["id"], "call_9");
+        assert_eq!(
+            messages[0]["tool_calls"][0]["function"]["arguments"],
+            "{\"path\":\"a.txt\"}"
+        );
+        assert_eq!(messages[1]["role"], "tool");
+        assert_eq!(messages[1]["tool_call_id"], "call_9");
+        assert_eq!(messages[1]["name"], "read_file");
+        assert_eq!(messages[1]["content"], "contents");
+    }
+
+    #[tokio::test]
+    async fn openai_serializes_tool_definitions() {
+        let server =
+            spawn_server("/v1/chat/completions", vec![json_reply(openai_json("ok"))]).await;
+        let provider = openai(&server, &["sk-schema-abcdefghijklmnop"]);
+        let mut req = request(false);
+        req.tools.push(ToolDefinition {
+            name: "weather".to_owned(),
+            description: "Read weather".to_owned(),
+            parameters: json!({"type": "object", "properties": {}}),
+        });
+        provider.complete(&req, None).await.unwrap();
+        let requests = server.requests();
+        assert_eq!(requests[0].body["tools"][0]["type"], "function");
+        assert_eq!(requests[0].body["tools"][0]["function"]["name"], "weather");
+        assert_eq!(requests[0].body["stream"], false);
+        assert_eq!(
+            requests[0].authorization.as_deref(),
+            Some("Bearer sk-schema-abcdefghijklmnop")
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_sse_streams_text_reasoning_and_usage() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"lo\",\"reasoning_content\":\"think\"}}]}\n\n",
+            "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(body)]).await;
+        let provider = openai(&server, &["sk-stream-abcdefghijklmnop"]);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let result = provider.complete(&request(true), Some(tx)).await.unwrap();
+        assert_eq!(result.message.content, "Hello");
+        assert_eq!(result.message.reasoning.as_deref(), Some("think"));
+        assert_eq!(result.usage.input_tokens, 5);
+        let mut deltas = String::new();
+        let mut reasoning = String::new();
+        let mut done = false;
+        while let Ok(chunk) = rx.try_recv() {
+            match chunk {
+                StreamChunk::TextDelta(t) => deltas.push_str(&t),
+                StreamChunk::ReasoningDelta(r) => reasoning.push_str(&r),
+                StreamChunk::Done { .. } => done = true,
+                _ => {}
+            }
+        }
+        assert_eq!(deltas, "Hello");
+        assert_eq!(reasoning, "think");
+        assert!(done);
+        let requests = server.requests();
+        assert_eq!(requests[0].body["stream_options"]["include_usage"], true);
+    }
+
+    #[tokio::test]
+    async fn openai_sse_assembles_fragmented_tool_calls() {
+        let body = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"type\":\"function\",\"function\":{\"name\":\"read_\",\"arguments\":\"{\\\"path\\\"\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"name\":\"file\",\"arguments\":\":\\\"a.txt\\\"}\"}}]}}]}\n\n",
+            "data: [DONE]\n\n",
+        );
+        let server = spawn_server("/v1/chat/completions", vec![sse_reply(body)]).await;
+        let provider = openai(&server, &["sk-fragments-abcdefghijklmnop"]);
+        let result = provider.complete(&request(true), None).await.unwrap();
+        assert_eq!(result.message.tool_calls.len(), 1);
+        assert_eq!(result.message.tool_calls[0].id, "call_1");
+        assert_eq!(result.message.tool_calls[0].name, "read_file");
+        assert_eq!(
+            result.message.tool_calls[0].arguments,
+            json!({"path": "a.txt"})
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_retries_429_and_rotates_the_key() {
+        let first = "sk-first-abcdefghijklmnop";
+        let second = "sk-second-abcdefghijklmnop";
+        let replies = vec![
+            status_reply(StatusCode::TOO_MANY_REQUESTS, "{\"error\":\"limited\"}"),
+            json_reply(openai_json("rotated")),
+        ];
+        let server = spawn_server("/v1/chat/completions", replies).await;
+        let provider = openai(&server, &[first, second]);
+        let result = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(result.message.content, "rotated");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].authorization.as_deref(),
+            Some(format!("Bearer {first}").as_str())
+        );
+        assert_eq!(
+            requests[1].authorization.as_deref(),
+            Some(format!("Bearer {second}").as_str())
+        );
+    }
+
+    #[tokio::test]
+    async fn openai_does_not_retry_400_and_redacts_error_secrets() {
+        let secret = "sk-leaked-abcdefghijklmnop";
+        let body = json!({"error": format!("bad credential {secret}")}).to_string();
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![status_reply(StatusCode::BAD_REQUEST, &body)],
+        )
+        .await;
+        let provider = openai(&server, &["sk-request-abcdefghijklmnop"]);
+        let error = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(!error.to_string().contains(secret));
+        assert!(error.to_string().contains("[REDACTED]"));
+        assert_eq!(server.requests().len(), 1);
+    }
+
+    #[test]
+    fn openai_rejects_private_urls_without_explicit_opt_in() {
+        let result = OpenAiCompatibleProvider::new(
+            "unsafe",
+            "http://127.0.0.1:1234/v1",
+            false,
+            pool(&[]),
+            RetryConfig::default(),
+        );
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn openai_accepts_an_already_resolved_endpoint() {
+        let provider = OpenAiCompatibleProvider::new(
+            "full",
+            "https://example.com/v1/chat/completions",
+            false,
+            pool(&[]),
+            RetryConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            provider.endpoint(),
+            "https://example.com/v1/chat/completions"
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_json_parses_tool_use_and_cache_usage() {
+        let response = json!({
+            "content": [
+                {"type": "thinking", "thinking": "plan"},
+                {"type": "text", "text": "I'll look."},
+                {"type": "tool_use", "id": "toolu_1", "name": "lookup", "input": {"q": "rust"}}
+            ],
+            "usage": {
+                "input_tokens": 20,
+                "output_tokens": 4,
+                "cache_read_input_tokens": 8,
+                "cache_creation_input_tokens": 2
+            }
+        });
+        let server = spawn_server("/v1/messages", vec![json_reply(response)]).await;
+        let provider = anthropic(&server, &["anthropic-json-key"]);
+        let result = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(result.message.content, "I'll look.");
+        assert_eq!(result.message.reasoning.as_deref(), Some("plan"));
+        assert_eq!(result.message.tool_calls[0].id, "toolu_1");
+        assert_eq!(result.message.tool_calls[0].arguments, json!({"q": "rust"}));
+        assert_eq!(result.usage.cache_read_tokens, 8);
+        assert_eq!(result.usage.cache_write_tokens, 2);
+    }
+
+    #[tokio::test]
+    async fn anthropic_lifts_system_and_sets_cache_control_and_headers() {
+        let server = spawn_server(
+            "/v1/messages",
+            vec![json_reply(
+                json!({"content": [{"type": "text", "text": "ok"}]}),
+            )],
+        )
+        .await;
+        let key = "anthropic-cache-key";
+        let provider = anthropic(&server, &[key]);
+        let mut req = request(false);
+        req.messages = vec![
+            Message::system("first"),
+            Message::system("second"),
+            Message::user("hi"),
+        ];
+        provider.complete(&req, None).await.unwrap();
+        let requests = server.requests();
+        assert_eq!(requests[0].api_key.as_deref(), Some(key));
+        assert_eq!(requests[0].anthropic_version.as_deref(), Some("2023-06-01"));
+        assert_eq!(requests[0].body["system"][0]["text"], "first\n\nsecond");
+        assert_eq!(
+            requests[0].body["system"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert_eq!(requests[0].body["messages"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn anthropic_maps_tool_calls_and_tool_results() {
+        let server = spawn_server(
+            "/v1/messages",
+            vec![json_reply(
+                json!({"content": [{"type": "text", "text": "ok"}]}),
+            )],
+        )
+        .await;
+        let provider = anthropic(&server, &["anthropic-tools-key"]);
+        let mut req = request(false);
+        req.messages = vec![
+            Message::assistant(
+                "checking",
+                None,
+                vec![ToolCall {
+                    id: "toolu_9".to_owned(),
+                    name: "read_file".to_owned(),
+                    arguments: json!({"path": "b.txt"}),
+                }],
+            ),
+            Message::tool_result("toolu_9", "read_file", "contents"),
+        ];
+        req.tools.push(ToolDefinition {
+            name: "read_file".to_owned(),
+            description: "Read a file".to_owned(),
+            parameters: json!({"type": "object"}),
+        });
+        provider.complete(&req, None).await.unwrap();
+        let requests = server.requests();
+        let messages = requests[0].body["messages"].as_array().unwrap();
+        assert_eq!(messages[0]["content"][1]["type"], "tool_use");
+        assert_eq!(messages[0]["content"][1]["input"]["path"], "b.txt");
+        assert_eq!(messages[1]["role"], "user");
+        assert_eq!(messages[1]["content"][0]["type"], "tool_result");
+        assert_eq!(messages[1]["content"][0]["tool_use_id"], "toolu_9");
+        assert_eq!(
+            requests[0].body["tools"][0]["input_schema"]["type"],
+            "object"
+        );
+    }
+
+    #[tokio::test]
+    async fn anthropic_sse_handles_deltas_message_delta_and_stop() {
+        let body = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":12,\"output_tokens\":0}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"plan\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":3}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let server = spawn_server("/v1/messages", vec![sse_reply(body)]).await;
+        let provider = anthropic(&server, &["anthropic-stream-key"]);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let result = provider.complete(&request(true), Some(tx)).await.unwrap();
+        assert_eq!(result.message.content, "Hello");
+        assert_eq!(result.message.reasoning.as_deref(), Some("plan"));
+        assert_eq!(result.usage.input_tokens, 12);
+        assert_eq!(result.usage.output_tokens, 3);
+        let mut saw_done = false;
+        while let Ok(chunk) = rx.try_recv() {
+            if matches!(chunk, StreamChunk::Done { .. }) {
+                saw_done = true;
+            }
+        }
+        assert!(saw_done);
+    }
+
+    #[tokio::test]
+    async fn anthropic_sse_assembles_input_json_deltas() {
+        let body = concat!(
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"lookup\",\"input\":{}}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"{\\\"q\\\":\"}}\n\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\",\"partial_json\":\"\\\"rust\\\"}\"}}\n\n",
+            "data: {\"type\":\"message_stop\"}\n\n",
+        );
+        let server = spawn_server("/v1/messages", vec![sse_reply(body)]).await;
+        let provider = anthropic(&server, &["anthropic-tool-stream-key"]);
+        let result = provider.complete(&request(true), None).await.unwrap();
+        assert_eq!(result.message.tool_calls[0].id, "toolu_1");
+        assert_eq!(result.message.tool_calls[0].name, "lookup");
+        assert_eq!(result.message.tool_calls[0].arguments, json!({"q": "rust"}));
+    }
+
+    #[tokio::test]
+    async fn anthropic_retries_429_and_redacts_terminal_errors() {
+        let replies = vec![
+            status_reply(StatusCode::TOO_MANY_REQUESTS, "limited"),
+            status_reply(StatusCode::BAD_REQUEST, "api_key = abcdefghijkl"),
+        ];
+        let server = spawn_server("/v1/messages", replies).await;
+        let provider = anthropic(&server, &["anthropic-first", "anthropic-second"]);
+        let error = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(!error.to_string().contains("abcdefghijkl"));
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(requests[0].api_key.as_deref(), Some("anthropic-first"));
+        assert_eq!(requests[1].api_key.as_deref(), Some("anthropic-second"));
+    }
+
+    #[test]
+    fn anthropic_rejects_ssrf_targets() {
+        let result = AnthropicProvider::new(
+            "http://169.254.169.254/v1",
+            false,
+            pool(&[]),
+            RetryConfig::default(),
+        );
+        assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn invalid_success_json_is_a_protocol_error() {
+        let server = spawn_server(
+            "/v1/chat/completions",
+            vec![json_reply(json!({"unexpected": true}))],
+        )
+        .await;
+        let provider = openai(&server, &["sk-invalid-abcdefghijklmnop"]);
+        let error = provider.complete(&request(false), None).await.unwrap_err();
+        assert!(error.to_string().contains("choices"));
+    }
+
+    #[test]
+    fn catalog_contains_models_and_estimates_cost() {
+        let catalog = ModelCatalog::default();
+        assert!(catalog.lookup("gpt-4o").is_some());
+        let cost = catalog.estimate_cost_usd(
+            "gpt-4o",
+            TokenUsage {
+                input_tokens: 1_000_000,
+                output_tokens: 1_000_000,
+                ..TokenUsage::default()
+            },
+        );
+        assert!(cost > 0.0);
+    }
+
+    #[test]
+    fn auxiliary_routes_honor_provider_and_model_overrides() {
+        let mut cfg = HermesConfig::default();
+        cfg.auxiliary.insert(
+            "title".to_owned(),
+            AuxiliaryRouteConfig {
+                provider: Some("openrouter".to_owned()),
+                model: Some("small-model".to_owned()),
+                ..AuxiliaryRouteConfig::default()
+            },
+        );
+        let router = ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false).unwrap();
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::TitleGeneration),
+            ("openrouter".to_owned(), "small-model".to_owned())
+        );
+    }
+
+    #[test]
+    fn auxiliary_routes_fall_back_to_compression_and_primary_models() {
+        let mut cfg = HermesConfig::default();
+        cfg.model = "main-model".to_owned();
+        cfg.compression.model = Some("compress-model".to_owned());
+        let router = ProviderRouter::from_config(&cfg, &SecretScope::in_memory(), false).unwrap();
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Compression),
+            ("openai".to_owned(), "compress-model".to_owned())
+        );
+        assert_eq!(
+            router.resolve_auxiliary(AuxiliaryTask::Vision),
+            ("openai".to_owned(), "main-model".to_owned())
+        );
+        assert_eq!(router.primary().name(), "openai");
+        assert!(std::ptr::eq(router.catalog(), router.catalog()));
+    }
+
+    #[tokio::test]
+    async fn mock_provider_returns_and_records_a_response() {
+        let response = ChatResponse {
+            message: Message::assistant("mock answer", Some("mock reason".to_owned()), Vec::new()),
+            usage: TokenUsage::default(),
+            finish_reason: "stop".to_owned(),
+            model: "test-model".to_owned(),
+        };
+        let provider = MockProvider::new(vec![response.clone()]);
+        let result = provider.complete(&request(false), None).await.unwrap();
+        assert_eq!(result, response);
+        assert_eq!(provider.recorded_requests().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn mock_provider_emits_stream_chunks() {
+        let response = ChatResponse {
+            message: Message::assistant("stream me", None, Vec::new()),
+            usage: TokenUsage::default(),
+            finish_reason: "stop".to_owned(),
+            model: "test-model".to_owned(),
+        };
+        let provider = MockProvider::new(vec![response]);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        provider.complete(&request(true), Some(tx)).await.unwrap();
+        let first = rx.try_recv().unwrap();
+        assert_eq!(first, StreamChunk::TextDelta("stream me".to_owned()));
+        let second = rx.try_recv().unwrap();
+        assert!(matches!(second, StreamChunk::Done { .. }));
+    }
+
+    #[test]
+    fn crate_version_is_not_empty_and_public_types_are_reexported() {
+        assert!(!CRATE_VERSION.is_empty());
+        let _: Option<ModelInfo> = None;
+        let _: Option<StreamChunk> = None;
+        let _: Option<ChunkSender> = None;
+        let _: Option<ProviderError> = None;
+        let _: Option<Arc<dyn LlmProvider>> = None;
+    }
+}

@@ -174,6 +174,48 @@ export function MemberStatusChip({ avatar, badge, labels, name, phase, status: g
   </Tip>
 }
 
+const ROOM_TIME_TICK_MS = 30_000
+const timeClock = {
+  now: Date.now(),
+  listeners: new Set<() => void>(),
+  timer: undefined as ReturnType<typeof setInterval> | undefined
+}
+
+const publishTimeClock = () => {
+  const now = Date.now()
+
+  if (now === timeClock.now) {return}
+  timeClock.now = now
+  timeClock.listeners.forEach(notify => notify())
+}
+
+const subscribeTimeClock = (listener: () => void) => {
+  if (!timeClock.listeners.size) {
+    timeClock.now = Date.now()
+  }
+
+  timeClock.listeners.add(listener)
+  timeClock.timer ??= setInterval(publishTimeClock, ROOM_TIME_TICK_MS)
+
+  return () => {
+    timeClock.listeners.delete(listener)
+
+    if (!timeClock.listeners.size) {
+      clearInterval(timeClock.timer)
+      timeClock.timer = undefined
+    }
+  }
+}
+
+/** A transcript row's "x ago" label, kept live inside a memoised row via a shared 30 s clock.
+ *  Re-renders only this leaf when its formatted string changes, never the surrounding message row. */
+export function RoomTime({ className, timestampMs }: { className?: string; timestampMs: number }) {
+  const { locale } = useI18n()
+  const label = useSyncExternalStore(subscribeTimeClock, () => relativeTime(timestampMs, timeClock.now, locale))
+
+  return <time className={className} dateTime={new Date(timestampMs).toISOString()}>{label}</time>
+}
+
 /** Avatar column width shared by message, typing and notice rows, so every body starts on one edge. */
 export const ROOM_AVATAR_SIZE = 28
 const AVATAR_COLUMN = 'w-7 shrink-0'
@@ -185,9 +227,8 @@ const AVATAR_COLUMN = 'w-7 shrink-0'
 export function RoomMessage({ actions, author, avatar, badge, children, handle, isUser = false, timestampMs }: {
   actions?: ReactNode; author?: ReactNode; avatar?: ReactNode; badge?: ReactNode; children: ReactNode; handle?: string; isUser?: boolean; timestampMs?: number
 }) {
-  const { locale } = useI18n()
   const timeNode = typeof timestampMs === 'number' && Number.isFinite(timestampMs)
-    ? <time className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" dateTime={new Date(timestampMs).toISOString()}>{relativeTime(timestampMs, undefined, locale)}</time>
+    ? <RoomTime className="shrink-0 text-[0.6875rem] tabular-nums text-(--ui-text-tertiary)" timestampMs={timestampMs} />
     : null
 
   if (isUser) {

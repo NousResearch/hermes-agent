@@ -35,8 +35,8 @@ import {
   useI18n,
   useValue
 } from '@hermes/plugin-sdk'
-import type { ClipboardEvent, DragEvent, ReactNode } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import type { ClipboardEvent, DragEvent, ReactNode, Ref, RefObject } from 'react'
+import { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 
 import { avatarColor, botAppearance, BotBadge } from './avatar'
 import { isBackfilledFacePng } from './avatar-image'
@@ -826,36 +826,40 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
 
   const composerKey = groupComposerDraftKey(group, room)
   const composerKeyRef = useRef(composerKey)
-  const [composerDraft, setComposerDraft] = useState(() => groupComposerDraftSnapshot(composerKey))
+  // Keep only non-keystroke room UI state (active reply thread + pending attachments) in the
+  // room component; active draft text lives in the leaf composers and writes through
+  // updateGroupComposerDraft so typing never re-renders the room log.
+  const [roomDraftUi, setRoomDraftUi] = useState(() => {
+    const snap = groupComposerDraftSnapshot(composerKey)
+
+    return {
+      activeReplyThread: snap.activeReplyThread || null,
+      pendingAttachments: snap.pendingAttachments || {}
+    }
+  })
 
   if (composerKeyRef.current !== composerKey) {
     migrateGroupComposerDraft(composerKeyRef.current, composerKey)
     composerKeyRef.current = composerKey
   }
 
+  const syncRoomDraftUi = (next: GroupComposerDraft) =>
+    setRoomDraftUi({
+      activeReplyThread: next.activeReplyThread || null,
+      pendingAttachments: next.pendingAttachments || {}
+    })
+
   const updateComposerDraft = (mutate: (draft: GroupComposerDraft) => GroupComposerDraft) => {
     const next = updateGroupComposerDraft(composerKeyRef.current, mutate)
-    setComposerDraft(next)
+    syncRoomDraftUi(next)
 
     return next
   }
 
-  const draft = composerDraft.main || ''
-  const replyDrafts = composerDraft.replies || {}
-  const replyThread = composerDraft.activeReplyThread || null
-  const pendingImages = composerDraft.pendingAttachments || {}
-
-  const setDraft = (value: GroupDraftSetter<string>) =>
-    updateComposerDraft(current => ({
-      ...current,
-      main: typeof value === 'function' ? value(current.main || '') : value
-    }))
-
-  const setReplyDrafts = (value: GroupDraftSetter<Record<string, string>>) =>
-    updateComposerDraft(current => ({
-      ...current,
-      replies: typeof value === 'function' ? value(current.replies || {}) : value
-    }))
+  const replyThread = roomDraftUi.activeReplyThread
+  const replyThreadRef = useRef(replyThread)
+  replyThreadRef.current = replyThread
+  const pendingImages = roomDraftUi.pendingAttachments
 
   const setReplyThread = (value: GroupDraftSetter<null | string>) =>
     updateComposerDraft(current => ({
@@ -956,7 +960,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           }
         }))
 
-        setComposerDraft(next)
+        mainComposerRef.current?.setText(next.main || '')
+        syncRoomDraftUi(next)
         host.notify({
           kind: 'success',
           message: botsText().group.browserCommentsAdded(Number(request.count) || attachments.length, group)
@@ -1004,7 +1009,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   // view on mount and whenever the log grows — but only when the user is
   // already near the bottom, so reading history is never yanked away.
   const bottomSentinelRef = useRef<HTMLDivElement | null>(null)
-  const [mainComposerInput, threadReplyInput] = [useRef<HTMLTextAreaElement>(null), useRef<HTMLTextAreaElement>(null)]
+  const mainComposerRef = useRef<LegacyComposerHandle>(null)
+  const threadReplyRef = useRef<LegacyComposerHandle>(null)
   const stickToBottomRef = useRef(true)
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- tracks live scroll position from a DOM listener, not an atom
   useEffect(() => {
@@ -1277,14 +1283,13 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   )
 
   const submit = () => {
-    const text = draft.trim()
+    const before = groupComposerDraftSnapshot(composerKeyRef.current)
+    const text = (before.main || '').trim()
     const images = imagesFor(null)
 
     if (!text && !images.length) {
       return
     }
-
-    const before = groupComposerDraftSnapshot(composerKeyRef.current)
 
     const cleared = updateComposerDraft(current => ({
       ...current,
@@ -1295,6 +1300,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       }
     }))
 
+    mainComposerRef.current?.setText('')
+
     // Main composer = START A NEW THREAD with the whole group (Slack shape).
     // Full descriptors ride into the turn loop: remote members keep their
     // connection fields so their turns route to their own machines.
@@ -1304,20 +1311,20 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       const restored = restoreGroupComposerDraft(composerKeyRef.current, cleared.revision, before)
 
       if (restored) {
-        setComposerDraft(restored)
+        mainComposerRef.current?.setText(restored.main || '')
+        syncRoomDraftUi(restored)
       }
     }
   }
 
   const submitReply = (thread: string) => {
-    const text = (replyDrafts[thread] || '').trim()
+    const before = groupComposerDraftSnapshot(composerKeyRef.current)
+    const text = (before.replies?.[thread] || '').trim()
     const images = imagesFor(thread)
 
     if (!text && !images.length) {
       return
     }
-
-    const before = groupComposerDraftSnapshot(composerKeyRef.current)
 
     const cleared = updateComposerDraft(current => ({
       ...current,
@@ -1331,6 +1338,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       }
     }))
 
+    threadReplyRef.current?.setText('')
+
     // Reply box = CONTINUE this thread; the member turns it triggers are
     // scoped to it.
     const sent = sendToGroupChat(group, memberDescriptors(), text, thread, images)
@@ -1339,7 +1348,8 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
       const restored = restoreGroupComposerDraft(composerKeyRef.current, cleared.revision, before)
 
       if (restored) {
-        setComposerDraft(restored)
+        threadReplyRef.current?.setText(restored.replies?.[thread] || '')
+        syncRoomDraftUi(restored)
       }
     }
   }
@@ -1411,157 +1421,47 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   // thread's, else the main composer — so parseGroupChatMentions routes the
   // next turn to that member only. Insert-only: the user still sends. The tag
   // is owner-qualified when a same-named twin shares the friendly form.
-  const replyMentionTag = (entry: GroupMessage, member: GroupMember | null) =>
-    groupReplyMentionTag(member || { name: entry.from.name }, members)
+  const replyToMember = useCallback(
+    (entry: GroupMessage, member: GroupMember | null) => {
+      const tag = groupReplyMentionTag(member || { name: entry.from.name }, members)
 
-  const replyToMember = (entry: GroupMessage, member: GroupMember | null) => {
-    const tag = replyMentionTag(entry, member)
+      if (!tag) {
+        return
+      }
 
-    if (!tag) {
-      return
-    }
+      const seed = (current: string) =>
+        current.includes(`@${tag}`) ? current : `@${tag} ${current}`.replace(/\s+$/, ' ')
 
-    const seed = (current: string) =>
-      current.includes(`@${tag}`) ? current : `@${tag} ${current}`.replace(/\s+$/, ' ')
+      const thread = groupThreadOf(entry)
+      const inThread = replyThreadRef.current === thread
 
-    const thread = groupThreadOf(entry)
-    const inThread = replyThread === thread
-    focusComposerEnd(inThread ? threadReplyInput : mainComposerInput)
+      if (inThread) {
+        const next = updateGroupComposerDraft(composerKeyRef.current, current => ({
+          ...current,
+          replies: {
+            ...(current.replies || {}),
+            [thread]: seed(current.replies?.[thread] || '')
+          }
+        }))
 
-    if (inThread) {setReplyDrafts(prev => ({ ...prev, [thread]: seed(prev[thread] || '') }))} else {setDraft(seed)}
-  }
+        threadReplyRef.current?.setText(next.replies?.[thread] || '')
+        threadReplyRef.current?.focus()
+      } else {
+        const next = updateGroupComposerDraft(composerKeyRef.current, current => ({
+          ...current,
+          main: seed(current.main || '')
+        }))
 
-  // Same appearance pipeline as the roster: custom image/pet, else the deterministic shape+color face.
-  const speakerFace = (name: string, meta: BotMeta | null | undefined) => {
-    const appearance = botAppearance(name, meta)
-    const image = appearance.image ?? null
+        mainComposerRef.current?.setText(next.main || '')
+        mainComposerRef.current?.focus()
+      }
+    },
+    [members]
+  )
 
-    return (
-      <BotBadge
-        color={avatarColor(appearance.color, name)}
-        image={image && !isBackfilledFacePng(image) ? image : null}
-        name={name}
-        shape={appearance.shape}
-        size={ROOM_AVATAR_SIZE}
-      />
-    )
-  }
-
-  // One log entry, rendered exactly as before conversation folding existed.
-  const renderEntry = (entry: GroupMessage, index: number) => {
-    const isUser = entry.from.kind === 'user'
-    const meta = groupTranscriptSpeakerMeta(entry, members, allMeta, liveRoster)
-
-    // Match this speaker back to its member descriptor so display
-    // names and disambiguating handles come from the roster (the
-    // primary "default" profile renders as Hermes, remote dupes
-    // carry their @name-device handle); a former member as its own machine names it.
-    const speaker = groupTranscriptSpeaker(entry, members, liveRoster)
-    const member = members.find(bot => bot === speaker) ?? null
-
-    const display = isUser || !speaker ? b.group.you : displayName(speaker, meta)
-
-    const entryKey = `${entry.at}:${index}`
-    const revealed = !isUser && revealedSpeaker === entryKey
-
-    // Clicked: append the gateway name so same-named agents on
-    // two connections are tellable apart on demand.
-    const label = isUser
-      ? b.group.you
-      : revealed
-        ? `${display}${entry.from.source ? `-${entry.from.source}` : ''} (@${botHandle(entry.from.name, member || undefined)})`
-        : display
-
-    // Speaker avatar: same appearance pipeline as the roster (speakerFace).
-    // Source-qualified speakers use owner-aware botRosterMeta (#96432).
-    // The user's own lines carry no avatar.
-    const actions = entry.text.trim() || !isUser ? (
-      <>
-        {isUser ? null : (
-          <Tip label={b.group.replyTo(`@${replyMentionTag(entry, member)}`)}>
-            <Button
-              aria-label={b.group.replyTo(display)}
-              className="text-(--ui-text-tertiary) hover:text-foreground"
-              onClick={() => replyToMember(entry, member)}
-              size="icon"
-              variant="ghost"
-            >
-              <Codicon name="reply" />
-            </Button>
-          </Tip>
-        )}
-        {entry.text.trim() ? <CopyButton appearance="icon" buttonSize="icon" stopPropagation text={entry.text} /> : null}
-      </>
-    ) : undefined
-
-    const author = isUser ? (
-      label
-    ) : (
-      <Tip label={revealed ? b.group.hideHandle : b.group.showHandle}>
-        <Button
-          className="text-left text-[0.8125rem] font-semibold text-foreground"
-          onClick={() => setRevealedSpeaker(revealed ? null : entryKey)}
-          size="inline"
-          variant="text"
-        >
-          {label}
-        </Button>
-      </Tip>
-    )
-
-    return (
-      <RoomMessage
-        actions={actions}
-        author={author}
-        avatar={isUser ? undefined : speakerFace(entry.from.name, meta)}
-        isUser={isUser}
-        key={entryKey}
-        timestampMs={entry.at}
-      >
-          <div
-          className="min-w-0 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere" // The app shell sets user-select: none globally; message bodies opt
-          // back in so drag-select and ⌘C work in group chat logs.
-          data-selectable-text="true"
-          data-slot="group-chat-message-content"
-        >
-          {MessageTextContent ? (
-            <MessageTextContent decorateText={mentionText} media={!member?.remoteSource} text={entry.text} />
-          ) : Streamdown ? (
-            <Streamdown components={mentionComponents}>{entry.text}</Streamdown>
-          ) : (
-            entry.text
-          )}
-        </div>
-          {/* User attachments: what every responding bot was */
-        /* shown — image previews, or a named chip for */
-        /* PDFs/files. */}
-        {Array.isArray(entry.images) && entry.images.length ? (
-          <div className="mt-1 flex flex-wrap items-center gap-1.5">
-            {entry.images.map((img, imgIndex) =>
-              img.kind === 'pdf' || img.kind === 'file' ? (
-                <div
-                  className="flex items-center gap-1 rounded-md border border-(--ui-stroke-secondary) px-1.5 py-1 text-[0.65rem] text-(--ui-text-tertiary)"
-                  key={`${entryKey}:img:${imgIndex}`}
-                  title={img.name || 'attached file'}
-                >
-                  <Codicon className="text-[0.8rem]" name={img.kind === 'pdf' ? 'file-pdf' : 'file'} />
-                  <span className="max-w-48 truncate">{img.name || 'attached file'}</span>
-                </div>
-              ) : (
-                <img
-                  alt={img.name || 'attached image'}
-                  className="max-h-40 max-w-60 rounded-md border border-(--ui-stroke-secondary) object-contain"
-                  key={`${entryKey}:img:${imgIndex}`}
-                  src={img.data}
-                  title={img.name || 'attached image'}
-                />
-              )
-            )}
-          </div>
-        ) : null}
-      </RoomMessage>
-    )
-  }
+  const toggleRevealSpeaker = useCallback((entryKey: string) => {
+    setRevealedSpeaker(prev => (prev === entryKey ? null : entryKey))
+  }, [])
 
   // The public room is one arrival-ordered conversation. Thread ids scope
   // replies and prompts, not visibility: a newer topic must never hide a
@@ -1570,7 +1470,22 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
   room.log.forEach((entry, index) => threadEnds.set(groupThreadOf(entry), index))
   const logChildren: ReactNode[] = []
   room.log.forEach((entry, index) => {
-    logChildren.push(renderEntry(entry, index))
+    const entryKey = `${entry.at}:${index}`
+    logChildren.push(
+      <LegacyLogEntry
+        allMeta={allMeta}
+        entry={entry}
+        entryKey={entryKey}
+        key={entryKey}
+        liveRoster={liveRoster}
+        members={members}
+        mentionComponents={mentionComponents}
+        mentionText={mentionText}
+        onReplyToMember={replyToMember}
+        onToggleReveal={toggleRevealSpeaker}
+        revealed={revealedSpeaker === entryKey}
+      />
+    )
     const id = groupThreadOf(entry)
 
     if (threadEnds.get(id) !== index) {
@@ -1581,38 +1496,21 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
     // the main composer below can stay "new thread" without ambiguity.
     logChildren.push(
       replyThread === id ? (
-        <form
-          className="grid gap-0 px-2 pb-1"
+        <LegacyThreadReplyComposer
+          attachButton={attachButton(id)}
+          attachmentRow={attachmentRow(id)}
+          composerKeyRef={composerKeyRef}
+          hasImages={imagesFor(id).length > 0}
           key={`replybox:${id}`}
-          onSubmit={event => {
-            event.preventDefault()
-            submitReply(id)
-          }}
-        >
-          {attachmentRow(id)}
-          <div className="flex items-center gap-1.5">
-            <GroupMentionInput
-              aria-label={b.group.replyInThread}
-              autoFocus
-              members={members}
-              onChange={text =>
-                setReplyDrafts(prev => ({
-                  ...prev,
-                  [id]: text
-                }))
-              }
-              onPaste={event => pasteImages(id, event)}
-              onSubmitDraft={() => submitReply(id)}
-              placeholder={b.group.replyInThreadPlaceholder}
-              ref={threadReplyInput}
-              value={replyDrafts[id] || ''}
-            />
-            {attachButton(id)}
-            <Button disabled={!(replyDrafts[id] || '').trim() && !imagesFor(id).length} size="sm" type="submit">
-              {b.group.reply}
-            </Button>
-          </div>
-        </form>
+          members={members}
+          onPaste={event => pasteImages(id, event)}
+          onSubmit={() => submitReply(id)}
+          placeholder={b.group.replyInThreadPlaceholder}
+          ref={threadReplyRef}
+          replyInThreadLabel={b.group.replyInThread}
+          replyLabel={b.group.reply}
+          thread={id}
+        />
       ) : (
         <Button
           className="w-fit px-2 pb-1 text-left text-[0.65rem] text-(--ui-accent) transition-colors"
@@ -1684,7 +1582,7 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           ))}
           <LegacyWorkingRow
             activity={activityEvents}
-            avatar={(turn: GroupMember) => speakerFace(turn.name, botRosterMeta(turn, allMeta))}
+            avatar={(turn: GroupMember) => legacySpeakerFace(turn.name, botRosterMeta(turn, allMeta))}
             clarifying={roomClarifies.length > 0}
             key={'working'}
             labels={{ roomWorking: b.group.roomWorking, waitingForAnswer: b.group.waitingForAnswer }}
@@ -1698,26 +1596,21 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
           <div aria-hidden key={'bottom-sentinel'} ref={bottomSentinelRef} />
         </div>
       </div>
-      <div className="px-4">
-      <RoomComposer
+      <div className="px-4 [contain:layout_style]">
+      <LegacyMainComposer
         above={attachmentRow(null)}
         attach={<div className={ROOM_COMPOSER_AREAS.button}>{attachButton(null)}</div>}
-        canSend={Boolean(draft.trim() || imagesFor(null).length)}
         className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"
+        composerKeyRef={composerKeyRef}
+        hasImages={imagesFor(null).length > 0}
+        label={b.group.messageRoom(group)}
+        members={members}
+        onPaste={event => pasteImages(null, event)}
         onSubmit={submit}
-        sendLabel={b.group.newThread}>
-        <GroupMentionInput
-          aria-label={b.group.messageRoom(group)}
-          className={ROOM_COMPOSER_INPUT_CLASS}
-          members={members}
-          onChange={setDraft}
-          onPaste={event => pasteImages(null, event)}
-          onSubmitDraft={submit}
-          placeholder={b.group.newThreadPlaceholder(group)}
-          ref={mainComposerInput}
-          value={draft}
-        />
-      </RoomComposer>
+        placeholder={b.group.newThreadPlaceholder(group)}
+        ref={mainComposerRef}
+        sendLabel={b.group.newThread}
+      />
       </div>
       <GroupChatSettingsDialog
         group={group}
@@ -1761,6 +1654,292 @@ function LegacyGroupChatWorkspace({ group, members, onBack, visible = true }: Gr
         title={b.group.disbandTitle}
       />
     </div>
+  )
+}
+
+interface LegacyComposerHandle {
+  focus: () => void
+  setText: (text: string) => void
+}
+
+function legacySpeakerFace(name: string, meta: BotMeta | null | undefined) {
+  const appearance = botAppearance(name, meta)
+  const image = appearance.image ?? null
+
+  return (
+    <BotBadge
+      color={avatarColor(appearance.color, name)}
+      image={image && !isBackfilledFacePng(image) ? image : null}
+      name={name}
+      shape={appearance.shape}
+      size={ROOM_AVATAR_SIZE}
+    />
+  )
+}
+
+interface LegacyLogEntryProps {
+  allMeta: Record<string, BotMeta>
+  entry: GroupMessage
+  entryKey: string
+  liveRoster: RosterRow[]
+  members: GroupMember[]
+  mentionComponents: ReturnType<typeof groupMentionComponents>
+  mentionText: ReturnType<typeof groupMentionText>
+  onReplyToMember: (entry: GroupMessage, member: GroupMember | null) => void
+  onToggleReveal: (entryKey: string) => void
+  revealed: boolean
+}
+
+const LegacyLogEntry = memo(function LegacyLogEntry({
+  allMeta,
+  entry,
+  entryKey,
+  liveRoster,
+  members,
+  mentionComponents,
+  mentionText,
+  onReplyToMember,
+  onToggleReveal,
+  revealed
+}: LegacyLogEntryProps) {
+  const b = useBots()
+  const isUser = entry.from.kind === 'user'
+  const meta = groupTranscriptSpeakerMeta(entry, members, allMeta, liveRoster)
+  const speaker = groupTranscriptSpeaker(entry, members, liveRoster)
+  const member = members.find(bot => bot === speaker) ?? null
+  const display = isUser || !speaker ? b.group.you : displayName(speaker, meta)
+  const showRevealed = !isUser && revealed
+
+  const label = isUser
+    ? b.group.you
+    : showRevealed
+      ? `${display}${entry.from.source ? `-${entry.from.source}` : ''} (@${botHandle(entry.from.name, member || undefined)})`
+      : display
+
+  const actions = entry.text.trim() || !isUser ? (
+    <>
+      {isUser ? null : (
+        <Tip label={b.group.replyTo(`@${groupReplyMentionTag(member || { name: entry.from.name }, members)}`)}>
+          <Button
+            aria-label={b.group.replyTo(display)}
+            className="text-(--ui-text-tertiary) hover:text-foreground"
+            onClick={() => onReplyToMember(entry, member)}
+            size="icon"
+            variant="ghost"
+          >
+            <Codicon name="reply" />
+          </Button>
+        </Tip>
+      )}
+      {entry.text.trim() ? <CopyButton appearance="icon" buttonSize="icon" stopPropagation text={entry.text} /> : null}
+    </>
+  ) : undefined
+
+  const author = isUser ? (
+    label
+  ) : (
+    <Tip label={showRevealed ? b.group.hideHandle : b.group.showHandle}>
+      <Button
+        className="text-left text-[0.8125rem] font-semibold text-foreground"
+        onClick={() => onToggleReveal(entryKey)}
+        size="inline"
+        variant="text"
+      >
+        {label}
+      </Button>
+    </Tip>
+  )
+
+  return (
+    <RoomMessage
+      actions={actions}
+      author={author}
+      avatar={isUser ? undefined : legacySpeakerFace(entry.from.name, meta)}
+      isUser={isUser}
+      timestampMs={entry.at}
+    >
+      <div
+        className="min-w-0 [&_pre]:whitespace-pre-wrap [&_pre]:wrap-anywhere"
+        data-selectable-text="true"
+        data-slot="group-chat-message-content"
+      >
+        {MessageTextContent ? (
+          <MessageTextContent decorateText={mentionText} media={!member?.remoteSource} text={entry.text} />
+        ) : Streamdown ? (
+          <Streamdown components={mentionComponents}>{entry.text}</Streamdown>
+        ) : (
+          entry.text
+        )}
+      </div>
+      {Array.isArray(entry.images) && entry.images.length ? (
+        <div className="mt-1 flex flex-wrap items-center gap-1.5">
+          {entry.images.map((img, imgIndex) =>
+            img.kind === 'pdf' || img.kind === 'file' ? (
+              <div
+                className="flex items-center gap-1 rounded-md border border-(--ui-stroke-secondary) px-1.5 py-1 text-[0.65rem] text-(--ui-text-tertiary)"
+                key={`${entryKey}:img:${imgIndex}`}
+                title={img.name || 'attached file'}
+              >
+                <Codicon className="text-[0.8rem]" name={img.kind === 'pdf' ? 'file-pdf' : 'file'} />
+                <span className="max-w-48 truncate">{img.name || 'attached file'}</span>
+              </div>
+            ) : (
+              <img
+                alt={img.name || 'attached image'}
+                className="max-h-40 max-w-60 rounded-md border border-(--ui-stroke-secondary) object-contain"
+                key={`${entryKey}:img:${imgIndex}`}
+                src={img.data}
+                title={img.name || 'attached image'}
+              />
+            )
+          )}
+        </div>
+      ) : null}
+    </RoomMessage>
+  )
+})
+
+function LegacyMainComposer({
+  above,
+  attach,
+  className,
+  composerKeyRef,
+  hasImages,
+  label,
+  members,
+  onPaste,
+  onSubmit,
+  placeholder,
+  ref,
+  sendLabel
+}: {
+  above?: ReactNode
+  attach?: ReactNode
+  className?: string
+  composerKeyRef: RefObject<string>
+  hasImages: boolean
+  label: string
+  members: GroupMember[]
+  onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void
+  onSubmit: () => void
+  placeholder: string
+  ref: Ref<LegacyComposerHandle>
+  sendLabel: string
+}) {
+  const [text, setText] = useState(() => groupComposerDraftSnapshot(composerKeyRef.current).main || '')
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => focusComposerEnd(inputRef),
+      setText: (next: string) => setText(next)
+    }),
+    []
+  )
+
+  return (
+    <RoomComposer
+      above={above}
+      attach={attach}
+      canSend={Boolean(text.trim() || hasImages)}
+      className={className}
+      onSubmit={onSubmit}
+      sendLabel={sendLabel}
+    >
+      <GroupMentionInput
+        aria-label={label}
+        className={ROOM_COMPOSER_INPUT_CLASS}
+        members={members}
+        onChange={next => {
+          updateGroupComposerDraft(composerKeyRef.current, current => ({ ...current, main: next }))
+          setText(next)
+        }}
+        onPaste={onPaste}
+        onSubmitDraft={onSubmit}
+        placeholder={placeholder}
+        ref={inputRef}
+        value={text}
+      />
+    </RoomComposer>
+  )
+}
+
+function LegacyThreadReplyComposer({
+  attachButton,
+  attachmentRow,
+  composerKeyRef,
+  hasImages,
+  members,
+  onPaste,
+  onSubmit,
+  placeholder,
+  ref,
+  replyInThreadLabel,
+  replyLabel,
+  thread
+}: {
+  attachButton: ReactNode
+  attachmentRow: ReactNode
+  composerKeyRef: RefObject<string>
+  hasImages: boolean
+  members: GroupMember[]
+  onPaste: (event: ClipboardEvent<HTMLTextAreaElement>) => void
+  onSubmit: () => void
+  placeholder: string
+  ref: Ref<LegacyComposerHandle>
+  replyInThreadLabel: string
+  replyLabel: string
+  thread: string
+}) {
+  const [text, setText] = useState(() => groupComposerDraftSnapshot(composerKeyRef.current).replies?.[thread] || '')
+  const inputRef = useRef<HTMLTextAreaElement>(null)
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => focusComposerEnd(inputRef),
+      setText: (next: string) => setText(next)
+    }),
+    []
+  )
+
+  return (
+    <form
+      className="grid gap-0 px-2 pb-1"
+      onSubmit={event => {
+        event.preventDefault()
+        onSubmit()
+      }}
+    >
+      {attachmentRow}
+      <div className="flex items-center gap-1.5">
+        <GroupMentionInput
+          aria-label={replyInThreadLabel}
+          autoFocus
+          members={members}
+          onChange={next => {
+            updateGroupComposerDraft(composerKeyRef.current, current => ({
+              ...current,
+              replies: {
+                ...(current.replies || {}),
+                [thread]: next
+              }
+            }))
+            setText(next)
+          }}
+          onPaste={onPaste}
+          onSubmitDraft={onSubmit}
+          placeholder={placeholder}
+          ref={inputRef}
+          value={text}
+        />
+        {attachButton}
+        <Button disabled={!text.trim() && !hasImages} size="sm" type="submit">
+          {replyLabel}
+        </Button>
+      </div>
+    </form>
   )
 }
 

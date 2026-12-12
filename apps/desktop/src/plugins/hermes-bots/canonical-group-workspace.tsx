@@ -1,6 +1,6 @@
 import * as sdk from '@hermes/plugin-sdk'
 import { atom, Button, host, LruCache, randomUuid, useValue } from '@hermes/plugin-sdk'
-import { type ClipboardEvent, type DragEvent, useEffect, useRef, useState } from 'react'
+import { type ClipboardEvent, type DragEvent, type ReactNode, type Ref, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 
 import { type CanonicalDriverStatus, CanonicalGroupCycle, CanonicalGroupNotices, CanonicalGroupTyping, canonicalMemberName, useCanonicalRoomLive, useSameValue } from './canonical-group-activity'
 import { CanonicalGroupAttachments, type CanonicalGroupUploader } from './canonical-group-attachments'
@@ -166,8 +166,12 @@ function useGroupOverviewBridge({
     onSaved: refreshAfterChange
   }
 
+  const stableRoom = useSameValue(state?.room ?? null)
+  const stableContext = useSameValue(state?.context ?? null)
+  const stableDriver = useSameValue(state?.driver_status ?? null)
+
   useEffect(() => {
-    if (!visible || !state?.room) {
+    if (!visible || !stableRoom) {
       unpublishGroupOverview(roomKey)
 
       return
@@ -176,21 +180,21 @@ function useGroupOverviewBridge({
     publishGroupOverview({
       binding,
       busy,
-      context: state.context,
-      driver: state.driver_status,
+      context: stableContext,
+      driver: stableDriver ?? undefined,
       events,
       key: roomKey,
       methods,
       onManageMembers: canManageMembers ? trigger => actions.current.onManageMembers?.(trigger) : undefined,
-      onOpenSettings: state.context != null ? () => actions.current.onOpenSettings() : undefined,
+      onOpenSettings: stableContext != null ? () => actions.current.onOpenSettings() : undefined,
       onReviewAction: action => actions.current.onReviewAction(action),
       onSaved: () => actions.current.onSaved(),
       paneId,
-      room: { ...state.room, members: markRoomLead(state.room.members, state.context) },
+      room: { ...stableRoom, members: markRoomLead(stableRoom.members, stableContext) },
       statuses,
       working: roomWorking
     })
-  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, state, statuses, visible])
+  }, [binding, busy, canManageMembers, events, methods, paneId, roomKey, roomWorking, stableContext, stableDriver, stableRoom, statuses, visible])
 
   useEffect(() => () => unpublishGroupOverview(roomKey), [roomKey])
 
@@ -230,7 +234,20 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [events, setEvents] = useState<RoomEvent[]>([])
   const [error, setError] = useState('')
   const [readError, setReadError] = useState('')
-  const [draft, setDraft] = useState('')
+  // Live draft words live in CanonicalRoomComposer so keystrokes re-render only the composer leaf.
+  // The room keeps the current text in a ref for Send and drives programmatic replacements via handle.
+  const draftText = useRef('')
+  const composer = useRef<CanonicalComposerHandle>(null)
+
+  const setDraftText = (text: string) => {
+    draftText.current = text
+    composer.current?.setText(text)
+  }
+
+  const handleDraftChange = useCallback((text: string) => {
+    draftText.current = text
+  }, [])
+
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [uploading, setUploading] = useState(false)
   const [restored, setRestored] = useState(false)
@@ -256,7 +273,6 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const [reply, setReply] = useState<RoomReply | null>(null)
   // A handed-back journal entry keeps its thread even without a visible reply chip.
   const draftThread = useRef<string | undefined>(undefined)
-  const composerInput = useRef<HTMLTextAreaElement>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const scroller = useStickToBottom()
   // An intent handed back for editing (nothing of it admitted): the next Send replaces it.
@@ -291,7 +307,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
       if (entry) {
         draftThread.current = entry.params.payload.thread_id as string | undefined
-        setDraft(String(entry.params.payload.text ?? ''))
+        setDraftText(String(entry.params.payload.text ?? ''))
         setAttachments((entry.params.payload.attachments as Attachment[] | undefined) ?? [])
       }
 
@@ -532,7 +548,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     setPending(null)
     setReply(next?.reply ?? null)
     setRestoredPending(false)
-    setDraft(next?.text ?? '')
+    setDraftText(next?.text ?? '')
     setAttachments(next?.attachments ?? [])
   }
 
@@ -554,7 +570,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       setReply(current => current?.thread === draftThread.current ? current : null)
       setPending(null)
       setRestoredPending(false)
-      setDraft(words.text)
+      setDraftText(words.text)
       setAttachments(words.attachments)
       setSendHint(hint)
     } else {setSendHint(labels.sendMaybe)}
@@ -581,7 +597,8 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const sendIntent = async (run: SendRun) => {
     await retireDeliveredIntent()
-    const typed = { text: draft, attachments, thread_id: reply?.thread ?? draftThread.current }
+    const currentDraft = draftText.current
+    const typed = { text: currentDraft, attachments, thread_id: reply?.thread ?? draftThread.current }
     const replacing = editing.current
     const exact = pending ?? (replacing ? await replaceCanonicalGroupSend(binding, replacing, typed) : await prepareCanonicalGroupSend(binding, typed))
     editing.current = null
@@ -596,13 +613,13 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     }
 
     // Another window won the room's slot: send its intent first, keep this window's words.
-    if (!pending && !sameGroupPayload(exact.params.payload, draft, attachments, reply?.thread)) {
+    if (!pending && !sameGroupPayload(exact.params.payload, currentDraft, attachments, reply?.thread)) {
       heldDraft.current = holdDraft(heldDraft.current, { ...typed, reply })
     }
 
     const words = { text: String(exact.params.payload.text ?? ''), attachments: (exact.params.payload.attachments as Attachment[] | undefined) ?? [] }
     setPending(exact)
-    setDraft(words.text)
+    setDraftText(words.text)
     setAttachments(words.attachments)
     // Save before waiting; Stop can still hold this intent back.
     await peerRenewalBeforeSend(exact.binding, state, methods)
@@ -643,7 +660,7 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
 
   const send = () => {
     // A Stop still fencing behind the last Send would cancel this one too: it waits until Stop is done.
-    if (!restored || busyRef.current || stopPending.current || uploading || !state?.driver_status || (!pending && !draft.trim() && !attachments.length)) {return}
+    if (!restored || busyRef.current || stopPending.current || uploading || !state?.driver_status || (!pending && !draftText.current.trim() && !attachments.length)) {return}
     stopIntent.current = null
     setSendHint('')
     setNotice('')
@@ -750,9 +767,12 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
   const driver = state?.driver_status
   const members = useSameValue(state?.room.members ?? NO_MEMBERS)
   const { cycle, statuses, working } = useCanonicalRoomLive(events, driver, members, reply?.thread)
-  const mentionMembers = members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name }))
-  const memberById = new Map(members.map(member => [member.member_id, member]))
-  const avatarFor = (name: string, size: number) => <RoomBotAvatar name={name} size={size} />
+  const mentionMembers = useMemo(
+    () => members.map(member => ({ name: member.handle, handle: member.handle, display_name: member.display_name })),
+    [members]
+  )
+  const memberById = useMemo(() => new Map(members.map(member => [member.member_id, member])), [members])
+  const avatarFor = useCallback((name: string, size: number) => <RoomBotAvatar name={name} size={size} />, [])
 
   // The Bots list row reads this room's live state while it is open, and forgets it once it closes.
   useEffect(() => holdCanonicalRoomLive(binding), [binding])
@@ -763,21 +783,27 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       failed: [...statuses.values()].some(status => status.kind === 'failed' || status.kind === 'unavailable'),
       needsYou: !!driver?.pending_actions?.length
     })
-  })
+  }, [binding, driver?.pending_actions?.length, statuses, working])
 
   // Hover Reply: continue that message's thread, addressed to the member who wrote it.
-  const replyTo = (member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
+  const replyTo = useCallback((member: CanonicalRoomMember | undefined, text: string, thread: string | undefined, author: string) => {
     setReply({ member, name: member ? canonicalMemberName(member) : author, quote: text.split('\n').map(line => line.trim()).find(Boolean) ?? '', thread })
 
     const activeMember = members.find(candidate => candidate.member_id === member?.member_id)
 
     if (activeMember) {
       const tag = `@${activeMember.handle}`
-      setDraft(current => current.trimStart().startsWith(tag) ? current : `${tag} ${current}`)
+      const current = draftText.current
+      const next = current.trimStart().startsWith(tag) ? current : `${tag} ${current}`
+
+      if (next !== current) {
+        draftText.current = next
+        composer.current?.setText(next)
+      }
     }
 
-    focusComposerEnd(composerInput)
-  }
+    composer.current?.focus()
+  }, [members])
 
   // Text pastes stay in the composer; only files go through the picker's upload.
   const attachTransfer = (event: ClipboardEvent | DragEvent, data: DataTransfer | null) => {
@@ -789,8 +815,23 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
     if (!composerLocked && offersGroupMethod(methods, 'groups.attachment.upload')) {uploader.current?.upload(files)}
   }
 
-  const canSend = canSendNow({ restored, busy, stopping, uploading, pending: !!pending, draft, attachments: attachments.length, driver: !!driver })
+  const canSendBase = restored && !busy && !stopping && !uploading && !!driver
+  const canSendWithoutText = !!pending || attachments.length > 0
   const roomWorking = working || !!sending.current || stopping
+
+  // Keep pause controls referentially stable so CanonicalGroupHistory's memo holds across unrelated renders.
+  const roomActions = useRef({ continueDiscussion, stop })
+  roomActions.current = { continueDiscussion, stop }
+  const pause = useMemo(
+    () => ({
+      busy,
+      maxContinues: driver?.max_continues,
+      onContinue: (discussionEventId: string) => roomActions.current.continueDiscussion(discussionEventId),
+      onStop: () => void roomActions.current.stop(),
+      stopping
+    }),
+    [busy, driver?.max_continues, stopping]
+  )
 
   const { memberEditor, openMembers } = useCanonicalGroupMemberEditor({
     binding, methods, onSaved: refreshAfterChange, room: state?.room,
@@ -825,11 +866,11 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       <CanonicalGroupNotices error={error} journalError={journalError} labels={labels}
         notice={notice ? labels[notice] : ''} onJournalReload={() => setJournalAttempt(value => value + 1)} onRefresh={() => void refresh().catch(e => setReadError(readFailure(e)))}
         readError={readError} unavailable={Boolean(state && !driver)} />
-      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4" data-room-transcript="" ref={scroller} role="log">
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 [contain:layout_style]" data-room-transcript="" ref={scroller} role="log">
         {/* Anchored to the composer like a chat thread: a short room sits at the bottom, not the top. */}
         <div className="mx-auto flex min-h-full w-full max-w-[var(--portal-conversation-column,48rem)] flex-col justify-end gap-1.5 py-5" data-room-transcript-column="">
           <CanonicalGroupHistory avatarFor={avatarFor} binding={binding} disabled={!visible} downloads={offersGroupMethod(methods, 'groups.attachment.download')} events={events} members={members} onReply={replyTo}
-            pause={{ busy, maxContinues: driver?.max_continues, onContinue: continueDiscussion, onStop: stop, stopping }} />
+            pause={pause} />
           <CanonicalGroupTyping labels={labels} members={members} statuses={statuses} />
           {(driver?.pending_actions || []).map(action => {
             const member = memberById.get(action.member_id)
@@ -851,25 +892,131 @@ function CanonicalRoomView({ binding: initialBinding, visible, onBack, onReplace
       </div>
       {restoredPending && <p className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-[0.6875rem] text-(--ui-text-tertiary)" role="status">{labels.restoredPendingSend}</p>}
       {sendHint && <p aria-live="polite" className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)] px-4 pb-1 text-xs text-(--ui-text-secondary)">{sendHint}</p>}
-      <div className="px-4">
-      <RoomComposer
+      <div className="px-4 [contain:layout_style]">
+      <CanonicalRoomComposer
         above={reply && <RoomReplyChip cancelLabel={labels.cancelReply} label={fill(labels.replyingTo, { name: reply.name })}
           onCancel={() => { draftThread.current = undefined; setReply(null) }} quote={reply.quote} />}
         attach={<CanonicalGroupAttachments attachments={attachments} binding={binding} disabled={composerLocked} downloads={offersGroupMethod(methods, 'groups.attachment.download')} onChange={setAttachments} onUploadingChange={setUploading} ref={uploader} uploads={offersGroupMethod(methods, 'groups.attachment.upload')} />}
-        canSend={canSend}
+        canSendBase={canSendBase}
+        canSendWithoutText={canSendWithoutText}
         className="mx-auto w-full max-w-[var(--portal-conversation-column,48rem)]"
+        disabled={composerLocked}
+        initialText={draftText.current}
+        label={labels.groupMessage}
+        members={mentionMembers}
+        onDraftChange={handleDraftChange}
         onDragOver={event => { if (event.dataTransfer.types.includes('Files')) {event.preventDefault()} }}
         onDrop={event => attachTransfer(event, event.dataTransfer)}
         onPaste={event => attachTransfer(event, event.clipboardData)}
         onSubmit={send}
+        placeholder={labels.composerPlaceholder}
+        ref={composer}
         sendLabel={pending ? labels.retry : labels.send}
-        status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />}>
-        <GroupMentionInput aria-label={labels.groupMessage} className={ROOM_COMPOSER_INPUT_CLASS} disabled={composerLocked} handleFor={member => member.handle}
-          members={mentionMembers} onChange={setDraft} onSubmitDraft={send} placeholder={labels.composerPlaceholder} ref={composerInput} value={draft} />
-      </RoomComposer>
+        status={<CanonicalGroupCycle cycle={cycle} driver={driver} labels={labels} members={members} statuses={statuses} />} />
       </div>
     </div>
     {state?.room && <CanonicalGroupRoomSettingsDialog autoRouting={!!driver?.routing_modes?.includes('auto')} binding={binding} context={state.context} members={state.room.members} onClose={() => setSettingsOpen(false)} onSaved={refreshAfterChange} open={settingsOpen} />}
     {memberEditor}
   </section>
+}
+
+interface CanonicalComposerHandle {
+  focus: () => void
+  setText: (text: string) => void
+}
+
+/** Leaf composer owning the active draft text and Send disabled edge so typing
+ *  never re-renders the room workspace, header, roster, or transcript. */
+function CanonicalRoomComposer({
+  above,
+  attach,
+  canSendBase,
+  canSendWithoutText,
+  className,
+  disabled,
+  initialText,
+  label,
+  members,
+  onDraftChange,
+  onDragOver,
+  onDrop,
+  onPaste,
+  onSubmit,
+  placeholder,
+  ref,
+  sendLabel,
+  status
+}: {
+  above?: ReactNode
+  attach?: ReactNode
+  canSendBase: boolean
+  canSendWithoutText: boolean
+  className?: string
+  disabled: boolean
+  initialText: string
+  label: string
+  members: { name: string; handle: string; display_name?: string }[]
+  onDraftChange: (text: string) => void
+  onDragOver: (event: DragEvent<HTMLFormElement>) => void
+  onDrop: (event: DragEvent<HTMLFormElement>) => void
+  onPaste: (event: ClipboardEvent<HTMLFormElement>) => void
+  onSubmit: () => void
+  placeholder: string
+  ref: Ref<CanonicalComposerHandle>
+  sendLabel: string
+  status?: ReactNode
+}) {
+  const [text, setText] = useState(initialText)
+  const input = useRef<HTMLTextAreaElement>(null)
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      focus: () => focusComposerEnd(input),
+      setText: (next: string) => setText(next)
+    }),
+    []
+  )
+
+  const canSend = canSendNow({
+    restored: canSendBase,
+    busy: false,
+    stopping: false,
+    uploading: false,
+    pending: canSendWithoutText,
+    draft: text,
+    attachments: 0,
+    driver: canSendBase
+  })
+
+  return (
+    <RoomComposer
+      above={above}
+      attach={attach}
+      canSend={canSend}
+      className={className}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      onPaste={onPaste}
+      onSubmit={onSubmit}
+      sendLabel={sendLabel}
+      status={status}
+    >
+      <GroupMentionInput
+        aria-label={label}
+        className={ROOM_COMPOSER_INPUT_CLASS}
+        disabled={disabled}
+        handleFor={member => member.handle}
+        members={members}
+        onChange={next => {
+          onDraftChange(next)
+          setText(next)
+        }}
+        onSubmitDraft={onSubmit}
+        placeholder={placeholder}
+        ref={input}
+        value={text}
+      />
+    </RoomComposer>
+  )
 }

@@ -218,6 +218,20 @@ describe('the hand-rolled rAF path (older shells)', () => {
     expect(observer!.observed.has(face)).toBe(false)
     expect(frames.size).toBe(0)
   })
+
+  it('never scans the entire document with querySelectorAll("*")', async () => {
+    const { startFaceClock } = await loadClock()
+    const spy = vi.spyOn(document, 'querySelectorAll')
+    const face = mountFace()
+
+    startFaceClock()
+    observer!.emit([{ isIntersecting: true, target: face }])
+    pump()
+    pump(1500)
+
+    expect(spy.mock.calls.some(([selector]) => selector === '*')).toBe(false)
+    spy.mockRestore()
+  })
 })
 
 describe('the SDK budgeted-loop path', () => {

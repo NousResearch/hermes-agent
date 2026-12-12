@@ -4,8 +4,10 @@ import { atom } from 'nanostores'
 import type { ComponentProps } from 'react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
+import type * as Header from './canonical-group-header'
 import type * as History from './canonical-group-history'
 import type * as RoomStatus from './group-room-status'
+import type * as RoomUI from './group-room-ui'
 
 // Plan step 3: the room's derived state (outcomes, round, handoffs) is computed once per log/state change,
 // and only the working chips tick each second; the whole room does not re-render on the clock.
@@ -28,12 +30,45 @@ vi.mock('./group-room-status', async importOriginal => {
       return real.memberOutcomes(...args) } }
 })
 const historyRenders = vi.hoisted(() => ({ count: 0 }))
+const rowRenders = vi.hoisted(() => ({ count: 0 }))
+const chromeRenders = vi.hoisted(() => ({ count: 0 }))
+vi.mock('./canonical-group-header', async importOriginal => {
+  const real = await importOriginal<typeof Header>()
+
+  return {
+    ...real,
+    CanonicalGroupHeader: (props: Parameters<typeof real.CanonicalGroupHeader>[0]) => {
+      chromeRenders.count++
+
+      return real.CanonicalGroupHeader(props)
+    }
+  }
+})
+vi.mock('./group-room-ui', async importOriginal => {
+  const real = await importOriginal<typeof RoomUI>()
+
+  return {
+    ...real,
+    RoomMessage: (props: Parameters<typeof real.RoomMessage>[0]) => {
+      rowRenders.count++
+
+      return real.RoomMessage(props)
+    }
+  }
+})
 vi.mock('./canonical-group-history', async importOriginal => {
   const real = await importOriginal<typeof History>()
+  const { memo } = await import('react')
+  const RealHistory = real.CanonicalGroupHistory
 
-  return { ...real, CanonicalGroupHistory: (props: Parameters<typeof real.CanonicalGroupHistory>[0]) => { historyRenders.count++
+  return {
+    ...real,
+    CanonicalGroupHistory: memo((props: Parameters<typeof real.CanonicalGroupHistory>[0]) => {
+      historyRenders.count++
 
-    return real.CanonicalGroupHistory(props) } }
+      return <RealHistory {...props} />
+    })
+  }
 })
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
@@ -41,8 +76,9 @@ vi.mock('@hermes/plugin-sdk', async () => {
   const { en } = await import('@/i18n/en')
   const { CANONICAL_GROUP_LOCALES } = await import('./canonical-group-locales')
   const { ConfirmDialog } = await import('@/components/ui/confirm-dialog')
+  const { relativeTime } = await import('@/lib/time')
 
-  return { ...await pluginSdkMock(gateway.host), atom, useValue: useStore, ConfirmDialog,
+  return { ...await pluginSdkMock(gateway.host), atom, useValue: useStore, ConfirmDialog, relativeTime,
     useQuery: (await import('@tanstack/react-query')).useQuery,
     useI18n: () => ({ t: en }),
     usePluginI18n: () => (key: string) => CANONICAL_GROUP_LOCALES.en[key.replace('canonical.', '') as keyof typeof CANONICAL_GROUP_LOCALES.en] ?? key,
@@ -58,7 +94,7 @@ const members = [{ member_id: 'ops', profile: 'ops', handle: 'ops', display_name
 const binding = { connectionId: 'local', profile: 'team', roomId: 'busy', roomName: 'Room' }
 
 beforeEach(() => { Object.defineProperty(window, 'hermesDesktop', { configurable: true, writable: true, value: undefined }) })
-afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0 })
+afterEach(() => { cleanup(); request.mockReset(); localStorage.clear(); vi.useRealTimers(); handoffScans.count = 0; cycleRuns.count = 0; outcomeRuns.count = 0; historyRenders.count = 0; rowRenders.count = 0; chromeRenders.count = 0 })
 
 it('ticks only the working member’s time, never re-deriving the room each second', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
@@ -110,7 +146,7 @@ it('turns a quiet member stalled on the clock alone, and back to working on its 
   await vi.waitFor(() => expect(chip()).toBe('working'), { timeout: 4000 })
 })
 
-it('does not rescan the log for handoffs on each keystroke in the composer', async () => {
+it('does not re-render the room, header, or transcript rows on any keystroke in the composer', async () => {
   request.mockImplementation(async (_route, method) => method === 'groups.state'
     ? { room: { name: 'Room', members, latest_seq: 1 }, driver_status: {} }
     : method === 'groups.log'
@@ -119,16 +155,147 @@ it('does not rescan the log for handoffs on each keystroke in the composer', asy
   render(<CanonicalGroupWorkspace binding={binding} />)
   const input = await screen.findByRole('textbox') as HTMLTextAreaElement
   await vi.waitFor(() => expect(input.disabled).toBe(false))
+  const sendBtn = screen.getByRole('button', { name: 'Send' }) as HTMLButtonElement
+  expect(sendBtn.disabled).toBe(true)
+
   const scans = handoffScans.count
   const outcomes = outcomeRuns.count
+  const histories = historyRenders.count
+  const rows = rowRenders.count
+  const chrome = chromeRenders.count
 
   for (const text of ['h', 'he', 'hel', 'hell', 'hello']) {
     await act(async () => { fireEvent.change(input, { target: { value: text } }) })
   }
 
   expect(input.value).toBe('hello')
+  expect(sendBtn.disabled).toBe(false)
   expect(handoffScans.count - scans).toBe(0)
   expect(outcomeRuns.count - outcomes).toBe(0)
+  expect(historyRenders.count - histories).toBe(0)
+  expect(rowRenders.count - rows).toBe(0)
+  expect(chromeRenders.count - chrome).toBe(0)
+
+  // Clearing back to empty disables Send without re-rendering the room or transcript either.
+  await act(async () => { fireEvent.change(input, { target: { value: '' } }) })
+  expect(sendBtn.disabled).toBe(true)
+  expect(historyRenders.count - histories).toBe(0)
+  expect(rowRenders.count - rows).toBe(0)
+  expect(chromeRenders.count - chrome).toBe(0)
+})
+
+it('renders only newly appended message rows when a new message arrives in a long room', async () => {
+  const log = Array.from({ length: 20 }, (_, i) => ({
+    seq: i + 1,
+    event_id: `m${i + 1}`,
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ops', display_name: 'Ops' },
+    created_at: 1_700_000_000 + i,
+    payload: { text: `Message ${i + 1}`, thread_id: 't1' }
+  }))
+
+  request.mockImplementation(async (_route, method, params?: { since_seq?: number }) => method === 'groups.state'
+    ? { room: { name: 'Room', members, latest_seq: log.length }, driver_status: {} }
+    : method === 'groups.log'
+      ? { events: log.filter(e => e.seq > (params?.since_seq ?? 0)), has_more: false }
+      : {})
+
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('Message 20')
+  const rowsBefore = rowRenders.count
+
+  log.push({
+    seq: 21,
+    event_id: 'm21',
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ops', display_name: 'Ops' },
+    created_at: 1_700_000_021,
+    payload: { text: 'Message 21', thread_id: 't1' }
+  })
+
+  await screen.findByText('Message 21', {}, { timeout: 4000 })
+  expect(rowRenders.count - rowsBefore).toBe(1)
+})
+
+it('sends immediately when Enter follows the first character synchronously', async () => {
+  const sentPayloads: unknown[] = []
+  request.mockImplementation(async (_route, method, params?: Record<string, unknown>) => {
+    if (method === 'groups.state') {return { room: { name: 'Room', members, latest_seq: 0 }, driver_status: {} }}
+
+    if (method === 'groups.log') {return { events: [], has_more: false }}
+
+    if (method === 'groups.send') {
+      sentPayloads.push(params)
+
+      return { accepted: true, client_event_id: params?.event_id }
+    }
+
+    return {}
+  })
+
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  const input = await screen.findByRole('textbox') as HTMLTextAreaElement
+  await vi.waitFor(() => expect(input.disabled).toBe(false))
+
+  // Type one character and immediately press Enter in the same tick.
+  await act(async () => {
+    fireEvent.change(input, { target: { value: 'x' } })
+    fireEvent.keyDown(input, { key: 'Enter' })
+  })
+
+  await vi.waitFor(() => expect(sentPayloads).toHaveLength(1))
+  expect((sentPayloads[0] as { payload?: { text?: string } }).payload?.text).toBe('x')
+})
+
+it('updates RoomTime on its 30s clock without re-rendering RoomMessage and stops its timer on unmount', async () => {
+  const { RoomMessage } = await import('./group-room-ui')
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] })
+  const start = 1_700_000_000_000
+  vi.setSystemTime(new Date(start + 30_000))
+
+  const view = render(<RoomMessage author="Ops" timestampMs={start}>hello</RoomMessage>)
+  const timeEl = view.container.querySelector('time')
+  expect(timeEl).toBeTruthy()
+  const initialLabel = timeEl?.textContent
+  const rendersAfterMount = rowRenders.count
+
+  await act(async () => { vi.advanceTimersByTime(60_000) })
+  expect(timeEl?.textContent).not.toBe(initialLabel)
+  expect(rowRenders.count - rendersAfterMount).toBe(0)
+
+  view.unmount()
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('windows long canonical history to the newest 50 visible rows and loads older rows on demand', async () => {
+  const log = Array.from({ length: 120 }, (_, i) => ({
+    seq: i + 1,
+    event_id: `m${i + 1}`,
+    kind: 'message.member',
+    actor: { kind: 'member', id: 'ops', display_name: 'Ops' },
+    created_at: 1_700_000_000 + i,
+    payload: { text: `History message #${i + 1}`, thread_id: 't1' }
+  }))
+
+  request.mockImplementation(async (_route, method, params?: { since_seq?: number; limit?: number }) => method === 'groups.state'
+    ? { room: { name: 'Room', members, latest_seq: log.length }, driver_status: {} }
+    : method === 'groups.log'
+      ? {
+          events: log.filter(e => e.seq > (params?.since_seq ?? 0)).slice(0, params?.limit ?? 100),
+          has_more: (params?.since_seq ?? 0) + (params?.limit ?? 100) < log.length
+        }
+      : {})
+
+  render(<CanonicalGroupWorkspace binding={binding} />)
+  await screen.findByText('History message #120')
+  expect(screen.queryByText('History message #71')).toBeTruthy()
+  expect(screen.queryByText('History message #70')).toBeNull()
+
+  const more = screen.getByRole('button', { name: 'Show earlier (70 older)' })
+  fireEvent.click(more)
+  await screen.findByText('History message #21')
+  expect(screen.queryByText('History message #20')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Show earlier (20 older)' })).toBeTruthy()
 })
 
 

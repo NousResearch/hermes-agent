@@ -20,6 +20,9 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Callable, Iterator, Optional
 
+from approval.detection.ansi_c import expand_ansi_c_quotes
+from approval.detection.parser_budget import _scan_shell
+from approval.detection.shell_heredoc import heredoc_body_spans
 from cron import script_reader
 
 logger = logging.getLogger(__name__)
@@ -613,29 +616,29 @@ def _refuse_unreadable(budget: _LifecycleScanBudget, path: Path, reason: str) ->
 
 # --- shell tokenization -----------------------------------------------------------------------
 
-def _split_logical_lines(text: str) -> list[str]:
-    """Split on newlines outside quotes (a quoted newline is data, not a separator); honors
-    escapes."""
-    lines: list[str] = []
-    current: list[str] = []
-    in_single = in_double = escape = False
-    for ch in text:
-        if escape:
-            escape = False
-        elif ch == "\\":
-            escape = True
-        elif ch == "'" and not in_double:
-            in_single = not in_single
-        elif ch == '"' and not in_single:
-            in_double = not in_double
-        elif ch == "\n" and not in_single and not in_double:
-            lines.append("".join(current))
-            current = []
-            continue
-        current.append(ch)
-    if current:
-        lines.append("".join(current))
-    return lines
+def _shell_regions(text: str) -> Iterator[str]:
+    """Scan heredoc bodies too, but never carry their quote state back into the caller."""
+    start = 0
+    for left, right in heredoc_body_spans(text) or ():
+        yield expand_ansi_c_quotes(text[start:left])
+        yield expand_ansi_c_quotes(text[left:right])
+        start = right
+    yield expand_ansi_c_quotes(text[start:])
+
+
+def _split_logical_lines(text: str) -> Iterator[str]:
+    """A quoted newline is data; an apostrophe in a comment is not a quote."""
+    if "\n" not in text:
+        yield text
+        return
+    for region in _shell_regions(text):
+        start = 0
+        for kind, i, _, quote in _scan_shell(region, comments=True):
+            if kind == "char" and not quote and region[i] == "\n":
+                yield region[start:i]
+                start = i + 1
+        if start < len(region):
+            yield region[start:]
 
 
 def _shlex_tokens(line: str, punctuation_chars: str = ";&|()") -> list[str]:
@@ -1197,9 +1200,21 @@ def _iter_referenced_shell_scripts(command: str, *, cwd: Optional[str] = None) -
             yield from _references_at(segment, peeled, cwd)
 
 
+def _command_substitutions(command: str) -> Iterator[str]:
+    """Keep executable bodies distinct from literal arguments before shlex drops quotes."""
+    if "$(" not in command and "`" not in command:
+        return
+    for region in _shell_regions(command):
+        # Stop at an unmatched opener rather than rescanning the suffix from every nested opener.
+        for kind, i, end, _ in _scan_shell(region, subst="uq", comments=True, stop_unterminated=True):
+            if kind == "subst" and end is not None and not region.startswith("$((", i):
+                start = i + (1 if region[i] == "`" else 2)
+                yield region[start:end - 1]
+
+
 def _iter_shell_command_payloads(command: str) -> Iterator[str]:
-    """Yield code passed through ``sh|bash|... -c`` (and ``su -c`` / ``env -S``) for recursive
-    scanning."""
+    """Yield executable substitutions and string arguments to shell runners for the same bounded walk."""
+    yield from _command_substitutions(command)
     for segment in _iter_command_segments(command):
         index = _command_token_index(segment)
         if index is None:

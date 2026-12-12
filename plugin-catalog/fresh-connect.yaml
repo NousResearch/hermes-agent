@@ -1,0 +1,19 @@
+name: fresh-connect
+title: Fresh Connect by FreshStore
+repo: https://github.com/freshlabs/freshstore-skills
+sha: 02a54c7c03c4c5027604532749aa41a7e2dc0aa6
+subdir: plugins/fresh-connect
+version: "1.0.0"
+description: "Read and edit the affiliate sites on your FreshStore account through FreshStore's hosted MCP server (Streamable HTTP at https://my.freshstore.com/mcp, OAuth sign-in with the FreshStore account, no keys in config): products, articles, pages, categories and site stats. Agent Plugins v1 package (plugin.json + mcp.json), configuration only. Disclosure: hosted-only connector with no local code; every tool call goes to my.freshstore.com, which logs the tool, site, result and duration and keeps before and after values so a change can be undone. Write tools edit live sites (text and SEO fields, publish or unpublish, product categories, new article drafts, products added from links); the package marks the server untrusted, so Hermes asks before a write runs and refuses writes in unattended runs. No tool deletes anything or touches billing. The tool set is served by the remote server at runtime and is not covered by the pinned sha."
+maintainer: FreshStore
+tier: community
+category: tools
+docs_url: https://guides.freshstore.com/article/826-connect-your-ai-app-with-fresh-connect
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

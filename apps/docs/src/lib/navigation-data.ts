@@ -253,6 +253,7 @@ const navigation: NavigationConfig = {
                   items: [
                     'user-guide/skills/bundled/productivity/productivity-document-to-action-items',
                     'user-guide/skills/bundled/productivity/productivity-maps',
+                    'user-guide/skills/bundled/productivity/productivity-md-to-html',
                     'user-guide/skills/bundled/productivity/productivity-meeting-action-items',
                     'user-guide/skills/bundled/productivity/productivity-microsoft-office',
                     'user-guide/skills/bundled/productivity/productivity-pdf',

@@ -56,15 +56,26 @@ def render(pptx_path, out_dir, prefix, dpi):
             raise SystemExit(f"soffice PDF conversion failed: {proc.stderr}")
         pdf = pdfs[0]
         out_prefix = os.path.join(out_dir, prefix)
-        proc = subprocess.run(
-            [splitter, "-png", "-r", str(dpi), pdf, out_prefix],
-            capture_output=True, text=True, encoding="utf-8",
-            errors="replace", timeout=300, check=False)
-        if proc.returncode != 0:
-            raise SystemExit(f"{os.path.basename(splitter)} failed: "
-                             f"{proc.stderr}")
+        # Render into an empty directory so the manifest only includes this run.
+        with tempfile.TemporaryDirectory(dir=os.path.dirname(out_prefix)) as staged:
+            staged_prefix = os.path.join(staged, "slide")
+            proc = subprocess.run(
+                [splitter, "-png", "-r", str(dpi), pdf, staged_prefix],
+                capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=300, check=False)
+            if proc.returncode != 0:
+                raise SystemExit(f"{os.path.basename(splitter)} failed: "
+                                 f"{proc.stderr}")
 
-    files = sorted(glob.glob(out_prefix + "*.png"))
+            images = sorted(glob.glob(staged_prefix + "-*.png"))
+            if not images:
+                raise SystemExit(f"{os.path.basename(splitter)} produced no slide images")
+            files = []
+            for image in images:
+                target = out_prefix + image[len(staged_prefix):]
+                os.replace(image, target)
+                files.append(target)
+
     return {"rendered": True, "files": files}
 
 

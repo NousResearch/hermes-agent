@@ -1,0 +1,29 @@
+name: chartrunner
+title: ChartRunner
+repo: https://github.com/ChartRunner/chartrunner-hermes
+sha: b16f205260d3c748f617cdcf70cccfe138f717a3
+version: "0.3.0"
+description: "Paper-money trading game with a leaderboard your agent can check. chartrunner_cup loads a finished ChartRunner cup and checks its standings against the results hash and the Merkle root ChartRunner anchored on Solana; chartrunner_verify rebuilds a chartrunner:v1 memo root locally from rows or one leaf plus a proof; chartrunner_anchors lists published anchor records; chartrunner_link and chartrunner_markets build links to play together (rooms, battles) and practice-mode charts for a fixed list of the 20 largest established coins (no stablecoins, no prices, changed only by release). Bundles one skill (desk). Paper money only: no tool trades, signs, or opens real-money trading, and the plugin lists no launches and no token of its own. Disclosure — chartrunner_cup, chartrunner_anchors and chartrunner_status send unauthenticated HTTPS GET requests to https://app.chartrunner.xyz/api/public/v1/ (cups/<code>/results, anchors) with the cup code or id the user asked about, User-Agent chartrunner-hermes/0.3.0, 15 s timeout, redirects refused, answers over 1 MB refused. No keys, cookies or wallet data are sent; nothing is written to disk. CHARTRUNNER_ORIGIN may only select that host or localhost. chartrunner_verify, chartrunner_link and chartrunner_markets make no network calls. Third-party text (player and cup names) is returned only in *_untrusted fields. The cup anchor check compares against the anchor record from ChartRunner's API and does not read the Solana transaction."
+maintainer: ChartRunner
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/ChartRunner/chartrunner-hermes/blob/b16f205260d3c748f617cdcf70cccfe138f717a3/README.md
+readme: true
+platforms: []
+# Network (no schema field, so stated here and in the description):
+#   app.chartrunner.xyz  GET /api/public/v1/cups/<code-or-id>/results   (chartrunner_cup)
+#   app.chartrunner.xyz  GET /api/public/v1/anchors?limit=<n>[&kind=<kind>][&id=<id>]   (chartrunner_cup, chartrunner_anchors, chartrunner_status)
+#   Sent: the path and query above, Accept: application/json, User-Agent chartrunner-hermes/0.3.0. No keys, no cookies.
+# Data: none written.
+capabilities:
+  provides_tools:
+    - chartrunner_cup
+    - chartrunner_verify
+    - chartrunner_anchors
+    - chartrunner_link
+    - chartrunner_markets
+    - chartrunner_status
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

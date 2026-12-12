@@ -228,9 +228,11 @@ async def test_an_interrupted_turn_only_removes_the_in_progress_reaction(tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_follow_up_queued_behind_a_running_turn_is_acknowledged_when_it_starts(tmp_path, monkeypatch):
+    first_started = asyncio.Event()
     release = asyncio.Event()
 
     async def held(_event):
+        first_started.set()
         await release.wait()
         execution_result.get()['result'] = {'final_response': 'first done', 'messages': []}
         return 'first done'
@@ -240,6 +242,7 @@ async def test_a_follow_up_queued_behind_a_running_turn_is_acknowledged_when_it_
         await send('1700000000.000400', 'D4', 'first')
         await async_wait_until(lambda: _reacts(outgoing, '1700000000.000400') == [(EYES, False)], timeout=20,
                                what='the first message acknowledged')
+        await asyncio.wait_for(first_started.wait(), timeout=20)
         await send('1700000000.000401', 'D4', 'second', thread_id='1700000000.000400')
         await async_wait_until(
             lambda: authority.persistence.admissions.match(request_id='1700000000.000401'),

@@ -16,7 +16,7 @@ import re
 import threading
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Generator, Optional
 
 from tools.registry import tool_error
 
@@ -156,7 +156,7 @@ def _native_turn_keys(user_message: Any) -> frozenset[str]:
 
 
 @contextlib.contextmanager
-def native_turn_images(user_message: Any) -> Iterator[None]:
+def native_turn_images(user_message: Any) -> Generator[None, None, None]:
     """Scope the images natively attached to ``user_message`` to the running turn."""
     token = _native_turn_images.set(_native_turn_keys(user_message))
     try:

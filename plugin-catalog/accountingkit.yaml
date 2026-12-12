@@ -1,0 +1,19 @@
+name: accountingkit
+title: AccountingKit
+repo: https://github.com/accountingkit/mcp
+sha: 6d6f7f942c3df8172ca3371c0bad92dbf246de35
+subdir: hermes/accountingkit
+version: "1.0.0"
+description: "Inspect verified accounting provider capability matrices across Xero, QuickBooks Online, Oracle NetSuite, Sage Intacct, FreshBooks, and Wave, compare providers side by side, browse durable workflow recipes, look up REST API endpoints and webhook contracts, and validate candidate JSON payloads against live Zod schemas through AccountingKit's hosted read-only MCP server (Streamable HTTP at https://api.accountingkit.dev/mcp, no authentication required). Bundles the accountingkit skill. Agent Plugins v1 portable package (plugin.json + mcp.json + skills/), configuration only. Disclosure — every tool call, including any request JSON you ask it to validate, goes over HTTPS to AccountingKit's hosted server (api.accountingkit.dev), and the tool set is served by that server at runtime rather than covered by the pinned sha. No credentials, local bridge, or token cache are used. The package marks the server untrusted, so Hermes asks before any tool not marked read-only and refuses them in unattended runs."
+maintainer: AccountingKit
+tier: community
+category: tools
+docs_url: https://github.com/accountingkit/mcp/tree/6d6f7f942c3df8172ca3371c0bad92dbf246de35/hermes/accountingkit
+requires_hermes: ">=0.21.6"
+readme: true
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

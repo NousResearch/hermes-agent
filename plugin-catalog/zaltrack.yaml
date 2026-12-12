@@ -1,0 +1,28 @@
+name: zaltrack
+title: ZalTrack
+repo: https://github.com/zaltrackdev/hermes-plugin-zaltrack
+sha: 4e9d13ac8624039e9f2417175656177663a524d7
+version: "1.0.1"
+description: "Zalando prices for Hermes through the ZalTrack API: search five Zalando stores, read a product's price history, and keep a watchlist that checks prices on a schedule and emails on drops and restocks. Disclosure — sends the tool arguments to www.zaltrack.dev with your ZALTRACK_API_KEY. Searching, price history and the watchlist are free; each price check of a tracked product uses 1 ZalTrack credit and each alert email a few (stated in each tool description). zaltrack_track_product, zaltrack_update_tracking, zaltrack_check_now and zaltrack_stop_tracking change your ZalTrack watchlist, and ZalTrack emails the account owner on price alerts; zaltrack_stop_tracking removes a tracked product and its price history from your ZalTrack watchlist without a Hermes approval prompt. Reads the key only through Hermes's secret scope. Registers 9 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
+maintainer: zaltrackdev
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/zaltrackdev/hermes-plugin-zaltrack#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - zaltrack_search_zalando
+    - zaltrack_price_history
+    - zaltrack_track_product
+    - zaltrack_list_tracked
+    - zaltrack_tracked_product
+    - zaltrack_update_tracking
+    - zaltrack_check_now
+    - zaltrack_stop_tracking
+    - zaltrack_account
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - ZALTRACK_API_KEY

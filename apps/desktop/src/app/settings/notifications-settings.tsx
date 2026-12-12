@@ -1,13 +1,15 @@
 import { useStore } from '@nanostores/react'
-import { type ReactNode, useEffect } from 'react'
+import { type ComponentProps, useEffect, useState } from 'react'
 
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { useI18n } from '@/i18n'
+import type { NotificationSettingsTranslations } from '@/i18n/types_notifications'
 import { COMPLETION_SOUND_VARIANTS, previewCompletionSound } from '@/lib/completion-sound'
 import { triggerHaptic } from '@/lib/haptics'
 import { hostHas } from '@/lib/host-capabilities'
 import { Bell, Play } from '@/lib/icons'
+import { coarseElapsed } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import {
   $browserNotificationPermission,
@@ -15,6 +17,7 @@ import {
   refreshBrowserNotificationPermission
 } from '@/store/browser-notification-permission'
 import { $completionSoundVariantId, setCompletionSoundVariantId } from '@/store/completion-sound'
+import { $gateway } from '@/store/gateway'
 import { $hapticsMuted, setHapticsMuted } from '@/store/haptics'
 import {
   $nativeNotifyPrefs,
@@ -24,16 +27,20 @@ import {
   setNativeNotifyKind
 } from '@/store/native-notifications'
 import { notify } from '@/store/notifications'
+import { type PresenceInputAge, windowPresenceReporter } from '@/store/presence'
+import { usePortalShell } from '@/store/shell-variant'
 
 import { CONTROL_TEXT } from './constants'
 import { ListRow, SectionHeading, SettingsContent, ToggleRow } from './primitives'
+import { SettingsCard, SettingsDisclosure, SettingsGroup, SettingsOverview } from './settings-card'
 import { notificationKindSettingId, SETTING_IDS, settingElementId } from './settings-manifest'
+import { forHost, useSettingsPagesCopy } from './settings-pages-copy'
 import { useSettingDeepLink } from './use-setting-deep-link'
 
 const CAPTION = 'text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)'
 
-function Caption({ children, className }: { children: ReactNode; className?: string }) {
-  return <p className={cn(CAPTION, className)}>{children}</p>
+function Caption({ className, ...props }: ComponentProps<'p'>) {
+  return <p className={cn(CAPTION, className)} {...props} />
 }
 
 /** Webapp only: the browser's notification permission, asked from a click here
@@ -50,12 +57,7 @@ function BrowserPermissionRow() {
     <ListRow
       action={
         permission === 'default' ? (
-          <Button
-            onClick={() => void askBrowserNotificationPermission()}
-            size="sm"
-            type="button"
-            variant="outline"
-          >
+          <Button onClick={() => void askBrowserNotificationPermission()} size="sm" type="button" variant="outline">
             {copy.allow}
           </Button>
         ) : undefined
@@ -67,20 +69,89 @@ function BrowserPermissionRow() {
   )
 }
 
+const PRESENCE_READOUT_MS = 5000
+
+/** "4 sec", "2 min": a duration in the locale's short units, for sentences that place it themselves. */
+function formatElapsed(seconds: number, locale: string): string {
+  const { unit, value } = coarseElapsed(seconds * 1000)
+
+  return new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(value)
+}
+
+type PresenceReadout = { kind: 'disconnected' } | { kind: 'unsupported' } | ({ kind: 'watching' } & PresenceInputAge)
+
+/** What this window would do with a conversation open: decided by its main connection (the row cannot
+ *  know which conversation will be opened) and the evidence the reporter holds now. */
+function readPresence(): PresenceReadout {
+  const gateway = $gateway.get()
+
+  if (gateway?.connectionState !== 'open') {
+    return { kind: 'disconnected' }
+  }
+
+  const age = gateway.clientActivity ? windowPresenceReporter()?.inputAge() : undefined
+
+  return age ? { kind: 'watching', ...age } : { kind: 'unsupported' }
+}
+
+function presenceDescription(readout: PresenceReadout, copy: NotificationSettingsTranslations['phonePresence'], locale: string) {
+  if (readout.kind !== 'watching') {
+    return readout.kind === 'disconnected' ? copy.disconnected : copy.unsupported
+  }
+
+  // Only page input can be missing: the OS idle clock always has an age.
+  if (readout.idleSeconds === null) {
+    return copy.watchingWindowNoInput
+  }
+
+  return (readout.basis === 'system' ? copy.watchingComputer : copy.watchingWindow)(formatElapsed(readout.idleSeconds, locale))
+}
+
+/** Read-only: what this window tells Hermes while a conversation is open in it, with the evidence it
+ *  has now. What a phone does with it is the plugin's decision. */
+function PhonePresenceRow() {
+  const { locale, t } = useI18n()
+  const copy = t.settings.notifications.phonePresence
+  const [readout, setReadout] = useState<PresenceReadout>(readPresence)
+
+  // Read in a timer, not during render: the evidence moves with the clock, not with any prop or store.
+  useEffect(() => {
+    const read = () => setReadout(readPresence())
+    read()
+    const timer = setInterval(read, PRESENCE_READOUT_MS)
+
+    return () => clearInterval(timer)
+  }, [])
+
+  return (
+    <ListRow
+      description={
+        <>
+          {copy.description} {presenceDescription(readout, copy, locale)}
+        </>
+      }
+      id={settingElementId(SETTING_IDS.notifications.phonePresence)}
+      title={copy.title}
+    />
+  )
+}
+
 interface NotificationsSettingsProps {
   subpage?: string
 }
 
 export function NotificationsSettings({ subpage }: NotificationsSettingsProps = {}) {
   const { t } = useI18n()
+  const redesign = usePortalShell()
   const prefs = useStore($nativeNotifyPrefs)
   const muted = useStore($hapticsMuted)
   const completionSoundVariantId = useStore($completionSoundVariantId)
   const copy = t.settings.notifications
+  const pages = useSettingsPagesCopy()
   const showAlerts = subpage === undefined || subpage === 'alerts'
-  const showSounds = subpage === undefined || subpage === 'sounds'
+  const showSounds = redesign || subpage === undefined || subpage === 'sounds'
 
-  useSettingDeepLink('notifications', page => subpage === undefined || page === subpage)
+  useSettingDeepLink('notifications', page => redesign || subpage === undefined || page === subpage)
 
   const runTest = async () => {
     triggerHaptic('open')
@@ -93,103 +164,165 @@ export function NotificationsSettings({ subpage }: NotificationsSettingsProps = 
     notify({ kind: ok ? 'info' : 'error', message: ok ? copy.testSent : copy.testUnsupported })
   }
 
+  const renderKind = (kind: (typeof NATIVE_NOTIFICATION_KINDS)[number]) => (
+    <ToggleRow
+      checked={prefs.enabled && prefs.kinds[kind]}
+      description={copy.kinds[kind].description}
+      disabled={!prefs.enabled}
+      id={settingElementId(notificationKindSettingId(kind))}
+      key={kind}
+      label={copy.kinds[kind].label}
+      onChange={on => setNativeNotifyKind(kind, on)}
+    />
+  )
+
+  const primaryKinds = NATIVE_NOTIFICATION_KINDS.filter(kind =>
+    ['approval', 'input', 'turnDone', 'turnError'].includes(kind)
+  )
+
+  const additionalKinds = NATIVE_NOTIFICATION_KINDS.filter(kind => !primaryKinds.includes(kind))
+
+  const testNotification = (
+    <div className="mt-4 flex flex-col gap-2">
+      <Button className="self-start" onClick={() => void runTest()} size="sm" type="button" variant="outline">
+        <Bell />
+        {copy.test}
+      </Button>
+      <Caption>{copy.focusedHint}</Caption>
+    </div>
+  )
+
+  const alertsCard = (
+    <SettingsCard classicClassName="">
+      <ToggleRow
+        checked={prefs.enabled}
+        description={copy.enableAllDesc}
+        id={settingElementId(SETTING_IDS.notifications.enableAll)}
+        label={copy.enableAll}
+        onChange={setNativeNotifyEnabled}
+      />
+
+      {!redesign && hostHas('browserNotifications') && <BrowserPermissionRow />}
+      {(redesign ? primaryKinds : NATIVE_NOTIFICATION_KINDS).map(renderKind)}
+    </SettingsCard>
+  )
+
+  const soundsCard = (
+    <SettingsCard classicClassName="">
+      <ToggleRow
+        checked={muted}
+        description={copy.muteSoundsDesc}
+        id={settingElementId(SETTING_IDS.notifications.muteSounds)}
+        label={copy.muteSoundsTitle}
+        onChange={setHapticsMuted}
+      />
+      <ListRow
+        action={
+          <div className="flex flex-wrap items-center gap-2">
+            <Select
+              onValueChange={value => {
+                const variantId = Number.parseInt(value, 10)
+
+                setCompletionSoundVariantId(variantId)
+                previewCompletionSound(variantId)
+                triggerHaptic('selection')
+              }}
+              value={String(completionSoundVariantId)}
+            >
+              <SelectTrigger className={cn('w-48 shrink-0', CONTROL_TEXT)}>
+                <SelectValue />
+              </SelectTrigger>
+
+              <SelectContent>
+                {COMPLETION_SOUND_VARIANTS.map(variant => (
+                  <SelectItem key={variant.id} value={String(variant.id)}>
+                    {variant.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <Button
+              className="shrink-0 gap-1.5"
+              onClick={() => {
+                previewCompletionSound()
+                triggerHaptic('crisp')
+              }}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              <Play className="size-3.5" />
+              {copy.completionSoundPreview}
+            </Button>
+          </div>
+        }
+        description={copy.completionSoundDesc}
+        id={settingElementId(SETTING_IDS.notifications.completionSound)}
+        title={redesign ? pages.notifications.completionSound : copy.completionSoundTitle}
+      />
+    </SettingsCard>
+  )
+
+  const caption = (
+    <Caption
+      className={cn(!redesign && 'mb-2', 'leading-(--conversation-caption-line-height)')}
+      data-slot="page-description"
+    >
+      {redesign ? forHost(pages.hostIntro.notifications) : copy.intro}
+    </Caption>
+  )
+
+  if (redesign) {
+    return (
+      <SettingsContent>
+        {showAlerts && caption}
+        <SettingsOverview>
+          {showAlerts && (
+            <SettingsGroup
+              meta={forHost(pages.savedHere)}
+              title={forHost({
+                browser: pages.notifications.browserAlerts,
+                device: t.settings.subpages.notificationAlerts
+              })}
+            >
+              {alertsCard}
+            </SettingsGroup>
+          )}
+          <SettingsGroup title={t.settings.subpages.notificationSounds}>{soundsCard}</SettingsGroup>
+          {showAlerts && (
+            <SettingsDisclosure
+              count={additionalKinds.length + (hostHas('browserNotifications') ? 1 : 0) + 1}
+              description={pages.notifications.advancedDesc}
+              title={t.settings.sections.advanced}
+            >
+              <SettingsCard>
+                {hostHas('browserNotifications') && <BrowserPermissionRow />}
+                {additionalKinds.map(renderKind)}
+                <PhonePresenceRow />
+              </SettingsCard>
+              {testNotification}
+            </SettingsDisclosure>
+          )}
+        </SettingsOverview>
+      </SettingsContent>
+    )
+  }
+
   return (
     <SettingsContent>
       {showAlerts && (
         <>
           {subpage === undefined && <SectionHeading icon={Bell} title={copy.title} />}
-          <Caption className="mb-2 leading-(--conversation-caption-line-height)">{copy.intro}</Caption>
-
-          <ToggleRow
-            checked={prefs.enabled}
-            description={copy.enableAllDesc}
-            id={settingElementId(SETTING_IDS.notifications.enableAll)}
-            label={copy.enableAll}
-            onChange={setNativeNotifyEnabled}
-          />
-
-          {hostHas('browserNotifications') && <BrowserPermissionRow />}
-
-          {NATIVE_NOTIFICATION_KINDS.map(kind => (
-            <ToggleRow
-              checked={prefs.enabled && prefs.kinds[kind]}
-              description={copy.kinds[kind].description}
-              disabled={!prefs.enabled}
-              id={settingElementId(notificationKindSettingId(kind))}
-              key={kind}
-              label={copy.kinds[kind].label}
-              onChange={on => setNativeNotifyKind(kind, on)}
-            />
-          ))}
+          {caption}
+          {alertsCard}
+          <PhonePresenceRow />
         </>
       )}
 
-      {showSounds && (
-        <>
-          <ToggleRow
-            checked={muted}
-            description={copy.muteSoundsDesc}
-            id={settingElementId(SETTING_IDS.notifications.muteSounds)}
-            label={copy.muteSoundsTitle}
-            onChange={setHapticsMuted}
-          />
-          <ListRow
-            action={
-              <>
-                <Select
-                  onValueChange={value => {
-                    const variantId = Number.parseInt(value, 10)
+      {showSounds && soundsCard}
 
-                    setCompletionSoundVariantId(variantId)
-                    previewCompletionSound(variantId)
-                    triggerHaptic('selection')
-                  }}
-                  value={String(completionSoundVariantId)}
-                >
-                  <SelectTrigger className={cn('min-w-56', CONTROL_TEXT)}>
-                    <SelectValue />
-                  </SelectTrigger>
-
-                  <SelectContent>
-                    {COMPLETION_SOUND_VARIANTS.map(variant => (
-                      <SelectItem key={variant.id} value={String(variant.id)}>
-                        {variant.name}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-
-                <Button
-                  className="gap-1.5"
-                  onClick={() => {
-                    previewCompletionSound()
-                    triggerHaptic('crisp')
-                  }}
-                  size="sm"
-                  type="button"
-                  variant="outline"
-                >
-                  <Play className="size-3.5" />
-                  {copy.completionSoundPreview}
-                </Button>
-              </>
-            }
-            description={copy.completionSoundDesc}
-            id={settingElementId(SETTING_IDS.notifications.completionSound)}
-            title={copy.completionSoundTitle}
-          />
-        </>
-      )}
-
-      {showAlerts && (
-        <div className="mt-4 flex flex-col gap-2">
-          <Button className="self-start" onClick={() => void runTest()} size="sm" type="button" variant="outline">
-            <Bell />
-            {copy.test}
-          </Button>
-          <Caption>{copy.focusedHint}</Caption>
-        </div>
-      )}
+      {showAlerts && testNotification}
     </SettingsContent>
   )
 }

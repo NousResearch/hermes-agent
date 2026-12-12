@@ -169,7 +169,7 @@ _PRIMARY_ONLY_OAUTH_HINTS = ("401 unauthorized", "unauthorized", "oauth", "auth 
 
 _OAUTH_REAUTH_HINT = (
     "Codex authentication failed — your ChatGPT/Codex login looks expired or invalid. Run `codex login` to refresh, "
-    "then retry. (Fall back to default runtime with `/codex-runtime auto` if the issue persists.)"
+    "then retry. (Fall back to default runtime with `/model --runtime auto` if the issue persists.)"
 )
 
 

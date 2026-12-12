@@ -32,3 +32,33 @@ it('prunes the saved uv cache to the lock at teardown, never during registration
   execute.mockReturnValueOnce({ status: 1 })
   expect(() => run(saved, execute)).toThrow('PM cache prune failed')
 })
+
+function registered(directory, inputs) {
+  const state = join(directory, 'state')
+  run({ GITHUB_STATE: state, INPUT_PYTHON: 'py', INPUT_CACHE: 'cache', 'INPUT_LOCK-SOURCE': 'checkout', ...inputs }, vi.fn())
+  return Object.fromEntries(readFileSync(state, 'utf8').trim().split('\n').map(line => {
+    const index = line.indexOf('=')
+    return [`STATE_${line.slice(0, index)}`, line.slice(index + 1)]
+  }))
+}
+
+it('keeps only source-built wheels for a built cache, then prunes it to the lock', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pm-post-'))
+  directories.push(directory)
+  const execute = vi.fn(() => ({ status: 0 }))
+  run(registered(directory, { INPUT_CONTENTS: 'built' }), execute)
+  expect(execute.mock.calls.map(call => call[1])).toEqual([
+    ['-m', 'pm.build_env', '--prune-cache', '--ci', '--cache', 'cache'],
+    ['-m', 'pm.build_env', '--exact-lock', '--cache', 'cache', '--lock-source', 'checkout'],
+  ])
+  execute.mockClear()
+  execute.mockReturnValueOnce({ status: 1 })
+  expect(() => run(registered(directory, { INPUT_CONTENTS: 'built' }), execute)).toThrow('PM cache prune failed')
+  expect(execute).toHaveBeenCalledTimes(1)
+})
+
+it('rejects an unknown cache contents policy at registration', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'pm-post-'))
+  directories.push(directory)
+  expect(() => registered(directory, { INPUT_CONTENTS: 'everything' })).toThrow('invalid contents')
+})

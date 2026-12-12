@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter } from 'react-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { setSessionArchived } from '@/hermes'
@@ -8,8 +9,12 @@ import { $messagingSessions, $sessions, setMessagingSessions, setSessions } from
 import type { SessionInfo } from '@/types/hermes'
 
 import { SessionsSettings } from './sessions-settings'
+import { settingsPagesCopy } from './settings-pages-copy'
 
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: en }) }))
+vi.mock('@/i18n', () => ({
+  isBundledLocale: (locale: string) => locale === 'en',
+  useI18n: () => ({ locale: 'en', t: en })
+}))
 
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<Record<string, unknown>>()),
@@ -63,6 +68,7 @@ afterEach(() => {
 describe('SessionsSettings unarchive', () => {
   it('restores a messaging-source session into $messagingSessions, not $sessions', async () => {
     render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
     const button = await screen.findByRole('button', { name: en.settings.sessions.unarchive })
 
     await act(async () => fireEvent.click(button))
@@ -71,6 +77,85 @@ describe('SessionsSettings unarchive', () => {
     expect($messagingSessions.get().map(session => session.id)).toEqual(['matrix-1'])
     expect($messagingSessions.get()[0]?.archived).toBe(false)
     expect($sessions.get()).toEqual([])
+  })
+
+  it('routes archived restore for a remote-only profile to its owning connectionId, not local', async () => {
+    listEveryArchivedSession.mockResolvedValue([
+      {
+        ...archivedMatrixSession,
+        connection_id: 'remote-b',
+        id: 'remote-archived-1',
+        profile: 'agent-a',
+        source: 'desktop',
+        title: 'Remote archived chat'
+      }
+    ])
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+    const button = await screen.findByRole('button', { name: en.settings.sessions.unarchive })
+
+    await act(async () => fireEvent.click(button))
+
+    await waitFor(() =>
+      expect(setSessionArchived).toHaveBeenCalledWith('remote-archived-1', false, {
+        connectionId: 'remote-b',
+        profile: 'agent-a'
+      })
+    )
+  })
+
+  it('removes only the restored owner copy when two gateways share an archived session id', async () => {
+    listEveryArchivedSession.mockResolvedValue([
+      {
+        ...archivedMatrixSession,
+        connection_id: 'local',
+        id: 'shared-arch-1',
+        profile: 'default',
+        source: 'desktop',
+        title: 'Local archived copy'
+      },
+      {
+        ...archivedMatrixSession,
+        connection_id: 'remote-b',
+        id: 'shared-arch-1',
+        profile: 'agent-a',
+        source: 'desktop',
+        title: 'Remote archived copy'
+      }
+    ])
+
+    render(<SessionsSettings />)
+    fireEvent.click(await screen.findByRole('button', { name: settingsPagesCopy('en').archiveChats.view }))
+    const buttons = await screen.findAllByRole('button', { name: en.settings.sessions.unarchive })
+    expect(buttons).toHaveLength(2)
+
+    await act(async () => fireEvent.click(buttons[1]!))
+
+    await waitFor(() =>
+      expect(setSessionArchived).toHaveBeenCalledWith('shared-arch-1', false, {
+        connectionId: 'remote-b',
+        profile: 'agent-a'
+      })
+    )
+    expect(screen.queryByText('Remote archived copy')).toBeNull()
+    expect(screen.getByText('Local archived copy')).toBeTruthy()
+  })
+})
+
+describe('SessionsSettings archive deep link', () => {
+  it('opens the archive once for a link to a chat it does not list, then lets Hide close it', async () => {
+    render(
+      <MemoryRouter initialEntries={['/settings?tab=sessions&session=not-archived']}>
+        <SessionsSettings />
+      </MemoryRouter>
+    )
+    const copy = settingsPagesCopy('en').archiveChats
+
+    fireEvent.click(await screen.findByRole('button', { name: copy.hide }))
+
+    expect(await screen.findByRole('button', { name: copy.view })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: en.settings.sessions.unarchive })).toBeNull()
   })
 })
 

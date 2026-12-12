@@ -1,6 +1,9 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+// @vitest-environment jsdom
+import { atom } from 'nanostores'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $connection } from '@/store/session'
+import { providePortalPresentation } from '@/store/shell-presentation'
 import { clearWebappSession, seedWebappSession } from '@/test/webapp-session'
 
 import { installBrowserDesktopBridge } from './browser-desktop-bridge'
@@ -49,6 +52,11 @@ function installServedBridge(launchProfile = 'default') {
   return win.hermesDesktop!
 }
 
+// The refusals below are classic's wording (`main`'s); shell-copy.test.ts covers the redesign's.
+beforeEach(() => {
+  providePortalPresentation(atom(false))
+})
+
 afterEach(() => {
   delete win.__HERMES_DASHBOARD_PROFILE__
   clearWebappSession()
@@ -71,8 +79,12 @@ describe('profiles the serving gateway does not serve', () => {
     ])
 
     const roster = await desktop.getAgentRoster?.()
-    expect(roster?.sources).toEqual([expect.objectContaining({ connectionId: 'local', kind: 'local', reachable: true })])
-    expect(roster?.agents.find(agent => agent.profile === 'research')).toEqual(expect.not.objectContaining({ reachable: false }))
+    expect(roster?.sources).toEqual([
+      expect.objectContaining({ connectionId: 'local', kind: 'local', reachable: true })
+    ])
+    expect(roster?.agents.find(agent => agent.profile === 'research')).toEqual(
+      expect.not.objectContaining({ reachable: false })
+    )
     expect(roster?.agents.find(agent => agent.profile === 'solo')).toMatchObject({
       connectionId: 'local',
       profile: 'solo',
@@ -99,7 +111,9 @@ describe('profiles the serving gateway does not serve', () => {
     ])
 
     const roster = await desktop.getAgentRoster?.()
-    expect(roster?.agents.find(agent => agent.profile === 'research')).toEqual(expect.not.objectContaining({ reachable: false }))
+    expect(roster?.agents.find(agent => agent.profile === 'research')).toEqual(
+      expect.not.objectContaining({ reachable: false })
+    )
     expect(roster?.agents.find(agent => agent.profile === 'default')?.reachable).toBe(false)
     await expect(desktop.getConnection('default')).resolves.toMatchObject({ sharedPrimary: false })
     await expect(desktop.getConnectionFor?.({ connectionId: 'local', profile: 'default' })).resolves.toMatchObject({
@@ -124,7 +138,11 @@ describe('profiles the serving gateway does not serve', () => {
   })
 
   it('refuses a dial to one with the reason, before minting a ticket the gateway would reject', async () => {
-    const fetchMock = stubGateway({ profiles: ['default', 'research', 'solo'], status: reports(['default', 'research']) })
+    const fetchMock = stubGateway({
+      profiles: ['default', 'research', 'solo'],
+      status: reports(['default', 'research'])
+    })
+
     const desktop = installServedBridge()
     await desktop.getProfileRoutes?.(['solo'])
 
@@ -136,7 +154,9 @@ describe('profiles the serving gateway does not serve', () => {
     expect(callsTo(fetchMock, '/api/webapp/socket-ticket')).toBe(0)
 
     // The tab's own socket and a served profile still mint their tickets.
-    await expect(resolveDesktopGatewayWsUrl(desktop, await desktop.getConnection())).resolves.toContain('ticket=one-use')
+    await expect(resolveDesktopGatewayWsUrl(desktop, await desktop.getConnection())).resolves.toContain(
+      'ticket=one-use'
+    )
     await expect(desktop.getGatewayWsUrl('research')).resolves.toMatchObject({ ok: true })
     expect(callsTo(fetchMock, '/api/webapp/socket-ticket')).toBe(2)
   })
@@ -178,6 +198,23 @@ describe('the served set refresh before a pick', () => {
     const after = fetchMock.mock.calls.length
     await desktop.refreshServedProfile?.('fresh')
     expect(fetchMock).toHaveBeenCalledTimes(after)
+  })
+
+  it('reads the set again for a profile a roster read saw before the gateway adopted it', async () => {
+    const gateway: Gateway = { profiles: ['default'], status: reports(['default']) }
+    stubGateway(gateway)
+    const desktop = installServedBridge()
+    await desktop.getAgentRoster?.()
+
+    // Created from another process: the list names it before the gateway serves it.
+    gateway.profiles = ['default', 'fresh']
+    const roster = await desktop.getAgentRoster?.()
+    expect(roster?.agents.find(agent => agent.profile === 'fresh')?.reachable).toBe(false)
+
+    // Adopted a moment later; the user picks it and sends its first message well within 30 s.
+    gateway.status = reports(['default', 'fresh'])
+    await desktop.refreshServedProfile?.('fresh')
+    await expect(desktop.getGatewayWsUrl('fresh')).resolves.toMatchObject({ ok: true })
   })
 })
 
@@ -234,7 +271,11 @@ describe('the served set read', () => {
   })
 
   it('is one /api/profiles read for concurrent inventory reads, as both mounted pickers make on one refresh', async () => {
-    const fetchMock = stubGateway({ profiles: ['default', 'research', 'solo'], status: reports(['default', 'research']) })
+    const fetchMock = stubGateway({
+      profiles: ['default', 'research', 'solo'],
+      status: reports(['default', 'research'])
+    })
+
     const desktop = installServedBridge()
 
     const [rail, statusbar] = await Promise.all([desktop.getAgentRoster?.(), desktop.getAgentRoster?.()])

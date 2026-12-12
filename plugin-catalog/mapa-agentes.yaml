@@ -1,0 +1,21 @@
+name: mapa-agentes
+repo: https://github.com/Ameze95/mapa-agentes
+sha: f9bfb9258126ac7d04a8c4daaed30501cf1727bb
+description: Live agent-orchestration map for the Hermes dashboard — orchestrator with real context %, tool bar chart with avg duration, pixel-art subagent cards with role/goal, automatic diagnostics. Bilingual EN/ES (toggle), terminal-style UI, mobile-first.
+maintainer: Ameze95
+tier: community
+category: desktop
+docs_url: https://github.com/Ameze95/mapa-agentes/blob/f9bfb9258126ac7d04a8c4daaed30501cf1727bb/README.md
+version: 0.1.6
+capabilities:
+  provides_tools: []
+  provides_hooks:
+    - pre_tool_call
+    - post_tool_call
+    - post_llm_call
+    - pre_api_request
+    - on_session_end
+    - subagent_start
+    - subagent_stop
+  provides_middleware: []
+  requires_env: []

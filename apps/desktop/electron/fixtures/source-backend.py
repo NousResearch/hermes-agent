@@ -6,6 +6,7 @@ A local wheel exposes its prepared dependency closure through a load-bearing
 writes the launcher. No production dependency install or fake server is used.
 """
 from __future__ import annotations
+from typing import Any
 
 import importlib
 import json
@@ -24,7 +25,8 @@ def main() -> None:
     root.mkdir(parents=True)
     for name in (
         "hermes_agent", "hermes_cli", "hermes_platform", "pm", "agent", "tools", "gateway", "tui_gateway", "cron",
-        "plugins", "utils", "persistence", "session_rules",
+        "plugins", "utils", "persistence", "session_rules", "browser", "speech", "approval", "bots",
+        "terminal_backends",
     ):
         shutil.copytree(repository / name, root / name,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
@@ -75,7 +77,7 @@ def main() -> None:
         f"pm._uv._toolchain = lambda **kwargs: (Path({uv!r}), Path({sys.executable!r})); "
         f"runpy.run_path({str(worker)!r}, run_name='__main__')"
     )
-    client = importlib.import_module("pm.client")
+    client: Any = importlib.import_module("pm.client")
     client.runtime_command = lambda *args, **kwargs: [str(worker_python), "-I", "-c", worker_code]
     pm.sync_venv(explicit=True, project_root=root)
     selected = selected_venv(root)

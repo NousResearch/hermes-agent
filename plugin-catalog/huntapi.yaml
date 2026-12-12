@@ -1,8 +1,8 @@
 name: huntapi
 title: HuntAPI
 repo: https://github.com/huntapi/hermes-plugin-huntapi
-sha: 30132cc8c94a0e20d29db4e6d1ffa3be5538f3f3
-version: "1.1.0"
+sha: 3d091fd902e8c1ae645e5865c36895c62c53ca29
+version: "1.1.1"
 description: "Tools to read the metadata of public videos and download their video or audio, through the HuntAPI media API. Disclosure — sends the tool arguments to api.huntapi.com with your HUNTAPI_API_KEY, and calls use HuntAPI credits (1 per metadata read or download; job status and usage are free). Downloads run as jobs on HuntAPI's servers and return a link to the file on HuntAPI's storage; the plugin downloads nothing. Reads the key only through Hermes's secret scope. Registers 5 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
 maintainer: huntapi
 tier: community

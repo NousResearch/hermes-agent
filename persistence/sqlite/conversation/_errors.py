@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from typing import Iterator, Optional
+from typing import Generator, Optional
 
 from persistence.sqlite._state.errors import (
     CompressionSessionBusyError, CompressionSessionClosedError, HeldRowRewrittenError, PruneRowStaleError,
@@ -12,7 +12,7 @@ from persistence.sqlite._state.errors import (
 )
 from persistence import (
     AuthorityRefusal, CompressionBusy, CompressionClosed, CompressionInProgress, ExportTooLarge, HeldRowRewritten,
-    PruneRowStale, PruneRowUnresolved, SessionWriteGuarded, TurnLeaseLost, UnknownExecution,
+    PruneRowStale, PruneRowUnresolved, SessionId, SessionWriteGuarded, TurnLeaseLost, UnknownExecution,
 )
 from persistence.conversation.messages import ResumeTooLarge, RewindTargetUnavailable
 
@@ -26,12 +26,12 @@ __all__ = ["refusals"]
 
 
 @contextmanager
-def refusals(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Iterator[None]:
+def refusals(holder: Optional[StoreHolder] = None, session_id: Optional[str] = None) -> Generator[None, None, None]:
     """Raise the store's failures (``translated``) and its typed refusals as the contract's classes, chaining the
     original. An authority refusal already is the contract's class and passes unchanged, except that a bare
     ``unknown_execution`` becomes ``UnknownExecution``. ``session_id`` names the session a session-level refusal
     reports, and ``holder`` resolves the live continuation a compression-closed refusal carries."""
-    sid = session_id or ""
+    sid = SessionId(session_id or "")
     try:
         with translated():
             yield
@@ -44,8 +44,8 @@ def refusals(holder: Optional[StoreHolder] = None, session_id: Optional[str] = N
     except CompressionSessionBusyError as exc:
         raise CompressionBusy(sid, str(exc)) from exc
     except CompressionSessionClosedError as exc:
-        tip = get_compression_tip(holder, exc.session_id) if holder is not None else exc.session_id
-        raise CompressionClosed(exc.session_id, tip) from exc
+        tip = (get_compression_tip(holder, exc.session_id) if holder is not None else None) or exc.session_id
+        raise CompressionClosed(SessionId(exc.session_id), SessionId(tip)) from exc
     except SessionTurnLeaseLostError as exc:
         raise TurnLeaseLost(sid, str(exc)) from exc
     except SessionActiveWriteGuardError as exc:
@@ -59,6 +59,6 @@ def refusals(holder: Optional[StoreHolder] = None, session_id: Optional[str] = N
     except SessionResumeTooLargeError as exc:
         raise ResumeTooLarge(exc.message_count, exc.limit, exc.scope) from exc
     except SessionExportTooLargeError as exc:
-        raise ExportTooLarge(exc.session_id, exc.message_count, exc.limit) from exc
+        raise ExportTooLarge(SessionId(exc.session_id), exc.message_count, exc.limit) from exc
     except RewindTargetUnavailableError as exc:
         raise RewindTargetUnavailable(str(exc)) from exc

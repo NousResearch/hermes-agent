@@ -209,7 +209,7 @@ describe('toRuntimeMessage timeline metadata', () => {
       role: 'assistant'
     })
 
-    expect((runtime.metadata?.custom as { timelineTimestamp?: number }).timelineTimestamp).toBeUndefined()
+    expect((runtime.metadata?.custom as { timelineTimestamp?: number } | undefined)?.timelineTimestamp).toBeUndefined()
   })
 })
 

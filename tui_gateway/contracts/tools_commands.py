@@ -1,7 +1,7 @@
 """Contracts: system / process / slash-command / rollback / cron / browser / config RPCs
 (handlers in ``tui_gateway/methods_tools.py``, browser helpers in ``methods_browser.py``).
 
-Several results here are pass-throughs of dicts another module owns (``tools/process_registry.py``,
+Several results here are pass-throughs of dicts another module owns (``terminal_backends/process_registry.py``,
 ``agent/checkpoints/manager.py``, ``tools/cronjob_tools.py``): those declare every key the producer is
 known to emit plus ``extra="allow"`` so a new upstream key never trips the strict gate.
 """
@@ -92,7 +92,7 @@ class ProcessListParams(Params):
 
 
 class ProcessEntry(_Open):
-    """``tools/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
+    """``terminal_backends/process_registry.py::list_sessions`` row plus the gateway's ``output_tail``."""
 
     session_id: str
     command: str = ""
@@ -137,7 +137,7 @@ class ProcessKillStatus(WireEnum):
 
 
 class ProcessKillResult(_Open):
-    """``tools/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
+    """``terminal_backends/process_registry.py::kill_process`` snapshot; ``error`` rides on the failure statuses."""
 
     status: ProcessKillStatus
     session_id: str | None = None
@@ -217,6 +217,9 @@ class CommandCatalogMeta(Result):
     argument_mode: ArgumentMode | None = None
     desktop: str | None = None
     desktop_subcommands: list[str] | None = None
+    # Registry commands only: the shared gateway's slash.exec runs the bare command for a local session
+    # (gateway/session_commands.py ``command_verdict``). False = only a client-local handler can run it.
+    slash_exec: bool | None = None
 
 
 class CommandCategory(Result):
@@ -243,6 +246,10 @@ class CommandsCatalogResult(Result):
     # Every plugin command (name without ``/`` -> description), also one a display row such as Ink's
     # ``/logs`` hides from ``categories``: route on this, not on the display list.
     plugin_commands: dict[str, str] = Field(default_factory=dict)
+    # The plugin commands registered with ``busy_policy="dispatch"``: a client runs them while a turn runs.
+    plugin_busy_commands: list[str] = Field(default_factory=list)
+    # Retired ``/old`` -> its rendered rename notice; clients answer these before alias/fuzzy matching.
+    retired: dict[str, str] = Field(default_factory=dict)
 
 
 method("commands.catalog", params=CommandsCatalogParams, result=CommandsCatalogResult,
@@ -304,6 +311,8 @@ class SlashExecParams(Params):
     session_id: str
     command: str
     profile: str | None = None
+    # Opaque viewer token echoed as ``owner`` on the clarify requests the command's ``ctx.ask_choice`` sends.
+    ask_owner: str | None = None
 
 
 class SlashExecResult(Result):

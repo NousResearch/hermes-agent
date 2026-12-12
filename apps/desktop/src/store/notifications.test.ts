@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { JsonRpcGatewayError } from '@hermes/shared'
 import { beforeEach, expect, test, vi } from 'vitest'
 
@@ -42,6 +43,19 @@ test('provider invalid_api_key error maps to the OpenAI summary and deep-links t
   expect(lastMessage()).not.toMatch(/401|invalid_api_key/)
   $notifications.get()[0]?.action?.onClick()
   expect($routeRequest.get()?.path).toBe('/settings?tab=keys&key=OPENAI_API_KEY')
+})
+
+test('no ready speech-to-text provider toasts that reason, not a bare failure', () => {
+  notifyError(
+    new Error(
+      'No STT provider available. Install faster-whisper for free local transcription, configure ' +
+        'HERMES_LOCAL_STT_COMMAND or install a local whisper CLI, set GROQ_API_KEY for free Groq Whisper, ' +
+        'set MISTRAL_API_KEY for Mistral Voxtral Transcribe, or set OPENAI_API_KEY for the OpenAI Whisper API.'
+    ),
+    'Voice transcription failed'
+  )
+
+  expect(lastMessage()).toBe(en.notifications.errors.noSttProvider)
 })
 
 test('ELEVENLABS_API_KEY not set toasts plain copy with an Open Keys action for that key', () => {
@@ -201,6 +215,22 @@ test('an unrelated invalid_params keeps the generic toast', () => {
   expect(lastMessage()).toBe('invalid_params')
 })
 
+// #148486: a refused reload.mcp names the server that did not connect in data.detail; the toast
+// showed only the reason code, so the user could not tell which server blocked "Everything on".
+test('a gateway refusal toast shows the reason the gateway named', () => {
+  notifyError(
+    new JsonRpcGatewayError('mcp_servers_unavailable', {
+      code: 4001,
+      data: { reason: 'mcp_servers_unavailable', field: 'mcp_servers', detail: 'did not connect: zoho' }
+    }),
+    'MCP reload failed'
+  )
+
+  const toast = $notifications.get()[0]
+  expect(toast?.title).toBe('MCP reload failed')
+  expect(toast?.detail).toBe('did not connect: zoho')
+})
+
 // #143133: a model pick or option change on a chat whose launch API key changed showed the raw
 // `launch_credentials_unavailable` code. Every retry repeats it; a new chat runs on the current key.
 test('a launch-credentials refusal says the key changed and offers a new chat', () => {
@@ -250,4 +280,17 @@ test('a long object-detail message keeps the fallback toast and puts the sentenc
   notifyError(new Error(objectDetail(sshAuthFailed, 'auth-failed')), 'Test failed')
 
   expect($notifications.get()[0]).toMatchObject({ message: 'Test failed', detail: sshAuthFailed })
+})
+
+test('a proxy’s HTML error page toasts as one sentence with no markup detail; other errors keep their detail', () => {
+  const page = `502: <!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>${'<p>origin down</p>'.repeat(30)}</body></html>`
+  notifyError(new Error(`Error invoking remote method 'hermes:api': Error: ${page}`), 'Could not duplicate agent')
+
+  const [shown] = $notifications.get()
+  expect(shown?.message).toBe(en.notifications.errors.errorPage(502))
+  expect(shown?.detail).toBeUndefined()
+
+  const reason = `400: ${'Profile name is reserved by another installation on this machine. '.repeat(4)}`
+  notifyError(new Error(reason), 'Could not duplicate agent')
+  expect($notifications.get()[0]?.detail).toBe(reason.trim())
 })

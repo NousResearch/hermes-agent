@@ -60,6 +60,36 @@ def test_retry_last_truncates_history_before_requeueing_message():
     ]
 
 
+def test_retry_reannounces_skill_change_only_if_its_note_was_rewound(monkeypatch):
+    from agent.skills_index_delta import stage_skills_index_note
+    from agent.turn_context import consume_skills_index_note
+
+    cli = _make_cli()
+    cli._session_db = None
+    cli.agent = SimpleNamespace()
+    cli.conversation_history = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+    prompt = "<available_skills>\n    - base-check\n</available_skills>"
+    current = prompt.replace("</available_skills>", "    - new-check\n</available_skills>")
+    monkeypatch.setattr("agent.system_prompt._skills_prompt", lambda agent: current)
+
+    def next_note():
+        stage_skills_index_note(cli.agent, prompt, cli.conversation_history)
+        return consume_skills_index_note(cli.agent)
+
+    note = next_note()
+    assert "new-check" in note
+    cli.conversation_history.extend([
+        {"role": "user", "content": "check", "api_content": f"check\n\n{note}"},
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "more"},
+        {"role": "assistant", "content": "ok"},
+    ])
+    assert cli.retry_last() == "more"
+    assert next_note() == ""
+    assert cli.retry_last() == "check"
+    assert next_note() == note
+
+
 def test_process_command_retry_requeues_original_message_not_retry_command():
     cli = _make_cli()
     cli._session_db = None

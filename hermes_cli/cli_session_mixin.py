@@ -766,6 +766,10 @@ class CLISessionMixin:
         if invalidate_prompt and hasattr(agent, "_invalidate_system_prompt"):
             with contextlib.suppress(Exception):
                 agent._invalidate_system_prompt()
+        if hasattr(agent, "_skills_index_told"):
+            # The removed turn may have carried the only skills note. Read the last
+            # surviving note from the retained history on the next turn.
+            agent._skills_index_told = None
         if hasattr(agent, "_last_flushed_db_idx"):
             with contextlib.suppress(Exception):
                 agent._last_flushed_db_idx = len(self.conversation_history)

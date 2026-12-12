@@ -5,10 +5,12 @@ with memory and ephemeral prompts.
 """
 
 import contextvars
+import errno
 import json
 import logging
 import os
 import queue
+import stat
 import sys
 import threading
 from collections import OrderedDict
@@ -67,6 +69,16 @@ def _read_text_with_timeout(
 
     def _reader() -> None:
         try:
+            # O_NONBLOCK + fstat: a named pipe (``mkfifo AGENTS.md``) is refused at once instead of parking
+            # this thread forever on a writer that never comes (the timeout only abandons it).
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+            try:
+                regular = stat.S_ISREG(os.fstat(fd).st_mode)
+            finally:
+                os.close(fd)
+            if not regular:
+                logger.warning("Context file %s is not a regular file (named pipe or device); skipping", path)
+                raise OSError(errno.EINVAL, "not a regular file", str(path))
             result.put((True, path.read_text(encoding=encoding)))
         except Exception as exc:  # re-raised on the caller thread
             result.put((False, exc))

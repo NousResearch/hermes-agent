@@ -118,6 +118,9 @@ interface ComposerDraftPayload {
   userText?: string
 }
 
+/** How Bot Mode's @-mention note opens (the agent-only context it adds to a send). */
+const MENTION_NOTE_LEAD = '[@mentions resolved from the Bot Mode roster'
+
 export default {
   id: ID,
   name: translateNow('common.bots'),
@@ -882,7 +885,9 @@ export default {
             }
           }
 
-          if (!/(^|\s)@[a-z0-9][a-z0-9_-]*/i.test(text)) {
+          // A message that already carries a note (one stored before the note stayed agent-only, or by a
+          // backend that predates api_text) is resent as it is: a second note would only repeat it.
+          if (!/(^|\s)@[a-z0-9][a-z0-9_-]*/i.test(text) || text.includes(MENTION_NOTE_LEAD)) {
             return draft
           }
 
@@ -965,7 +970,7 @@ export default {
           })
 
           const note =
-            '\n\n[@mentions resolved from the Bot Mode roster — the user is referring to: ' +
+            `\n\n${MENTION_NOTE_LEAD} — the user is referring to: ` +
             lines.join('; ') +
             '. If they want one of these agents contacted, compose your own message and send it with your message_agent tool (agents on other connected machines are reachable too — the Desktop relays it); never forward the user\u2019s text verbatim. If this session has no message_agent tool, agent messaging is unavailable here — say so.]'
 

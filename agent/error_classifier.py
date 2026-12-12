@@ -338,6 +338,8 @@ _CONTEXT_OVERFLOW_PATTERNS = (
     "超过最大长度", "上下文长度",
     "tokens in request more than max tokens allowed",
     "input is too long", "max input token", "input token", "exceeds the maximum number of input tokens",
+    # OmniRoute combo admission, when a wrapper drops the body and only the message survives.
+    "largest known context limit",
     # Together/Fireworks-style: "Input length 131393 exceeds the maximum allowed input length of 131040
     # tokens."  No other pattern in this list matches that wording.
     "maximum allowed input length",

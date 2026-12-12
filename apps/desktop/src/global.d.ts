@@ -671,7 +671,8 @@ declare global {
           ) => Promise<string>
           stage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
           unstage: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
-          revert: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean }>
+          // `trashed`: untracked paths moved to the OS Trash (local Electron only).
+          revert: (repoPath: string, filePath?: null | string) => Promise<{ ok: boolean; trashed?: string[] }>
           revParse: (repoPath: string, ref?: null | string) => Promise<null | string>
           commit: (repoPath: string, message: string, push: boolean) => Promise<{ ok: boolean }>
           // Diff (staged-or-all) + recent commit subjects for drafting a

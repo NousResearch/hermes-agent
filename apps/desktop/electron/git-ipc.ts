@@ -3,7 +3,7 @@
 // repo-first project discovery. Extracted from main.ts; the git/gh binary
 // resolvers stay injected because main.ts also uses them for self-update and
 // plugin installs.
-import { ipcMain } from 'electron'
+import { ipcMain, shell } from 'electron'
 
 import type * as GitRepoScan from './git-repo-scan'
 import type * as GitReviewOps from './git-review-ops'
@@ -88,7 +88,9 @@ export function registerGitIpc({ resolveGitBinary, resolveGhBinary }: GitIpcDeps
     (await loadReviewOps()).reviewUnstage(repoPath, filePath ?? null, resolveGitBinary())
   )
   ipcMain.handle('hermes:git:review:revert', async (_event, repoPath, filePath) =>
-    (await loadReviewOps()).reviewRevert(repoPath, filePath ?? null, resolveGitBinary())
+    (await loadReviewOps()).reviewRevert(repoPath, filePath ?? null, resolveGitBinary(), {
+      trashItem: target => shell.trashItem(target)
+    })
   )
   ipcMain.handle('hermes:git:review:revParse', async (_event, repoPath, ref) =>
     (await loadReviewOps()).reviewRevParse(repoPath, ref, resolveGitBinary())

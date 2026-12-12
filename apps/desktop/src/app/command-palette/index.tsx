@@ -122,6 +122,7 @@ import { type SettingsSearchEntry, settingsSearchTargetQuery } from '../settings
 import { useSettingsSearchCatalog } from '../settings/use-settings-search'
 
 import { useAgentSettingsItems } from './agent-settings-items'
+import { openArchivedSessionFromPalette } from './archived-session-open'
 import { type PaletteContributionRow, usePaletteContributions } from './contrib'
 import { HighlightWatcher } from './highlight-watcher'
 import { interfaceModePaletteRow } from './interface-mode-rows'
@@ -824,7 +825,10 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     return liveRows.filter(session => !pinned.has(session.id)).map(toSessionEntry)
   }, [liveRows, pinnedSessions])
 
-  const archivedSessions = useMemo(() => (archivedQuery.data?.sessions ?? []).map(toSessionEntry), [archivedQuery.data])
+  const archivedSessions = useMemo(
+    () => (archivedQuery.data?.sessions ?? []).map(row => ({ ...toSessionEntry(row), row })),
+    [archivedQuery.data]
+  )
 
   // Search/sub-page are local to a mount, and this component remounts per open
   // (keyed by open count), so each open starts clean without a reset effect.
@@ -867,6 +871,15 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
   const goSession = useCallback(
     (sessionId: string) => (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => {
       openSessionFromPicker(sessionId, navigate, openSessionIntentFromModifiers(event, 'stack'))
+    },
+    [navigate]
+  )
+
+  // Archived chats open like any other chat (the sidebar's Archived view does
+  // the same); the chat then carries «Archived · Unarchive» above its composer.
+  const goArchivedSession = useCallback(
+    (row: SessionRow) => (event?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean }) => {
+      openArchivedSessionFromPalette(row, navigate, event)
     },
     [navigate]
   )
@@ -1440,7 +1453,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
           id: `archived-${session.id}`,
           keywords: sessionKeywords(session, 'archived'),
           label: session.title,
-          run: go(`${SETTINGS_ROUTE}?tab=sessions&session=${encodeURIComponent(session.id)}`)
+          runWithEvent: goArchivedSession(session.row)
         }))
       })
     }
@@ -1452,6 +1465,7 @@ function CommandPaletteBody({ onExited }: { onExited: () => void }) {
     availableThemes,
     connections,
     go,
+    goArchivedSession,
     goSession,
     mcpServers,
     mode,

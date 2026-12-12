@@ -18,6 +18,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 afterEach(() => {
   cleanup()
+  vi.restoreAllMocks()
   window.window.document.body
     .querySelectorAll('[data-slot="tooltip-content"], [role="menu"]')
     .forEach(node => node.remove())
@@ -109,6 +110,29 @@ describe('PortalDictationStrip', () => {
     expect(view.container.querySelectorAll('.portal-dictation-wave-bar')).toHaveLength(76)
     // Stop-and-send is the brand-blue circle, not a flat ghost button.
     expect(screen.getByRole('button', { name: 'Stop and send' }).className).toContain('portal-composer-send')
+  })
+
+  it('spans a wide lane with bars instead of leaving its left side empty (#167878)', () => {
+    const laneWidth = 838
+
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.slot === 'portal-dictation-waveform' ? laneWidth : 0
+    })
+
+    const view = render(
+      <PortalDictationStrip
+        activity={{ elapsedSeconds: 1, levelStore: atom(0.5), status: 'recording' }}
+        cancel={vi.fn()}
+        onStop={vi.fn()}
+        onStopAndSend={vi.fn()}
+      />,
+      { wrapper }
+    )
+
+    const bars = view.container.querySelectorAll('.portal-dictation-wave-bar').length
+
+    // 3px bars on a 6px pitch inside 6px of padding per side: the row covers the lane's content box.
+    expect(bars * 6 - 3).toBeGreaterThanOrEqual(laneWidth - 12)
   })
 
   it('keeps the three explicit controls working', () => {

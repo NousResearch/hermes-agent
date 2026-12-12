@@ -1421,8 +1421,8 @@
   min-width: 0;
 }
 
-/* Dense, retrograde waveform: 76 fixed 3px bars hugging the right edge, the
-   oldest scrolling out of the left. */
+/* Dense, retrograde waveform: 3px bars sized to the lane (at least 76) hugging
+   the right edge, the oldest scrolling out of the left. */
 :root[data-shell='portal'] [data-portal-composer] .portal-dictation-waveform {
   display: flex;
   align-items: center;

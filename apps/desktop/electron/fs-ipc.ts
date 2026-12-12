@@ -3,6 +3,7 @@
 // roots + git installs, rename/write/trash, and the plugin SDK's folder-scoped
 // file door. Extracted from main.ts; path hardening, HERMES_HOME resolution,
 // and the git binary stay injected.
+import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -24,6 +25,7 @@ import { DESKTOP_PROFILE_NAME_RE } from './desktop-profile'
 import { readDirForIpc } from './fs-read-dir'
 import { gitRootForIpc } from './git-root'
 import { registerPluginFilesIpc } from './plugin-files-ipc'
+import { registerSystemMonitorIpc } from './system-monitor'
 
 export interface FsIpcDeps {
   hermesHome: string
@@ -46,6 +48,9 @@ export function registerFsIpc({
   resolveGitBinary
 }: FsIpcDeps) {
   ipcMain.handle('hermes:fs:readDir', async (_event, dirPath) => readDirForIpc(dirPath))
+
+  // The System Resources panel's door to this machine's process manager.
+  registerSystemMonitorIpc({ ipcMain, platform: process.platform, spawn })
 
   // `ctx.files`: a plugin's own data folder plus folders the user grants it.
   // The legacy `~/.hermes` stays protected beside the resolved and default homes.

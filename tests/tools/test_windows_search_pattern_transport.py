@@ -79,6 +79,8 @@ def test_windows_glob_separators(tmp_path, ops, glob, expected, target, engine):
         (src / name).write_text("needle\n", encoding="utf-8")
     if target == "content":
         (tmp_path / "outside.txt").write_text("needle\n", encoding="utf-8")
+        (src / "sub").mkdir()
+        (src / "sub" / "nested[1].txt").write_text("needle\n", encoding="utf-8")
         result = ops.search("needle", path=str(tmp_path), file_glob=glob)
         paths = [match.path for match in result.matches]
     else:
@@ -89,6 +91,21 @@ def test_windows_glob_separators(tmp_path, ops, glob, expected, target, engine):
     if (target, engine) == ("content", "rg"):
         counts = ops.hidden_match_counts("needle", str(tmp_path), glob)
         assert {Path(path).name for path in counts or {}} == (expected or names)
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("engine", ["rg", "grep"])
+def test_windows_recursive_content_glob_includes_direct_and_nested_files(tmp_path, ops, engine):
+    src = tmp_path / "src"
+    (src / "sub" / "deep").mkdir(parents=True)
+    for name in ("direct.txt", "sub/deep/nested.txt", "sub/other.md"):
+        (src / name).write_text("needle\n", encoding="utf-8")
+    (tmp_path / "outside.txt").write_text("needle\n", encoding="utf-8")
+
+    result = ops.search("needle", path=str(tmp_path), file_glob=r"src\**\*.txt")
+
+    assert result.error is None
+    assert {Path(match.path).name for match in result.matches} == {"direct.txt", "nested.txt"}
 
 
 @pytest.mark.platforms("windows")

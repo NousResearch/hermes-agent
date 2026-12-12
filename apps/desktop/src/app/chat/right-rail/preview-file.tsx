@@ -28,8 +28,11 @@ import {
   DesktopFileMissingError,
   desktopFsCacheKey,
   desktopFsRequestRouteKey,
+  type DesktopFsSessionScope,
   desktopGitRoot,
+  isDesktopFsRemoteMode,
   isReadFileErrorResult,
+  previewFileScope,
   readDesktopFileText,
   writeDesktopFileText
 } from '@/lib/desktop-fs'
@@ -291,13 +294,12 @@ function dataUrlToBlob(dataUrl: string) {
   return new Blob([bytes], { type: 'application/pdf' })
 }
 
-async function readTextPreview(filePath: string, sessionId?: string) {
+async function readTextPreview(filePath: string, scope: DesktopFsSessionScope) {
   try {
-    return await readDesktopFileText(filePath, { sessionId })
+    return await readDesktopFileText(filePath, scope)
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-
-    if (!message.includes("No handler registered for 'hermes:readFileText'")) {
+    if (isDesktopFsRemoteMode(scope) || !message.includes("No handler registered for 'hermes:readFileText'")) {
       throw error
     }
   }
@@ -323,6 +325,16 @@ async function readTextPreview(filePath: string, sessionId?: string) {
     path: filePath,
     text: new TextDecoder().decode(bytes)
   }
+}
+
+async function readPreviewGitDiff(filePath: string, scope: DesktopFsSessionScope, document: boolean): Promise<string> {
+  // The gateway Git endpoints do not address a session's filesystem.
+  if (document && isDesktopFsRemoteMode(scope)) {
+    return ''
+  }
+
+  const root = await desktopGitRoot(filePath, scope)
+  return root ? desktopFileDiff(root, filePath, scope) : ''
 }
 
 // Lightweight markdown renderer for file previews. Streamdown does the parse;
@@ -750,6 +762,13 @@ export function SourceView({ filePath, language, text }: { filePath?: string; la
 
 export type PreviewViewMode = 'diff' | 'rendered' | 'source'
 
+function defaultFilePreviewMode(hasDiff: boolean, isMarkdown: boolean, preferRendered?: boolean): PreviewViewMode {
+  if (hasDiff && !(isMarkdown && preferRendered)) {
+    return 'diff'
+  }
+  return isMarkdown ? 'rendered' : 'source'
+}
+
 class FileRenamedDuringSaveError extends Error {
   constructor() {
     super('This file was renamed while saving. Save again to write to the new path.')
@@ -766,18 +785,15 @@ async function runCoordinatedFileSave(options: {
   saveScope: string
   saveScopeChangedMessage: string
   saveTarget: PreviewTarget
-  sessionId?: string
+  scope: DesktopFsSessionScope
 }): Promise<{ kind: 'conflict' } | { kind: 'saved'; writtenDraft: string }> {
-  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, sessionId } =
+  const { baseline, draftRef, filePath, filePathRef, force, saveScope, saveScopeChangedMessage, saveTarget, scope } =
     options
-  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: { sessionId } })
+  const saveRouteKey = desktopFsRequestRouteKey({ sessionScope: scope })
   const startFileRenameSeq = getFileRenameSeq()
 
   const requireEditorOwner = () => {
-    if (
-      fileEditScopeKey() !== saveScope ||
-      desktopFsRequestRouteKey({ sessionScope: { sessionId } }) !== saveRouteKey
-    ) {
+    if (fileEditScopeKey() !== saveScope || desktopFsRequestRouteKey({ sessionScope: scope }) !== saveRouteKey) {
       throw new Error(saveScopeChangedMessage)
     }
   }
@@ -802,7 +818,7 @@ async function runCoordinatedFileSave(options: {
     // choice. `force` is the user picking "overwrite" from that banner.
     if (!force) {
       try {
-        const current = await readTextPreview(filePath, sessionId)
+        const current = await readTextPreview(filePath, scope)
 
         requireEditorOwner()
         requirePathUnchanged()
@@ -825,7 +841,7 @@ async function runCoordinatedFileSave(options: {
     // Sample the live draft immediately before writing so keystrokes typed
     // during a slow conflict read are included in the saved bytes.
     const writtenDraft = draftRef.current
-    await writeDesktopFileText(filePath, writtenDraft, { sessionId })
+    await writeDesktopFileText(filePath, writtenDraft, scope)
     requirePathUnchanged()
 
     return { kind: 'saved', writtenDraft }
@@ -903,8 +919,8 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   // hover flag (no state — only the keydown handler reads it).
   const readViewRef = useRef<HTMLDivElement>(null)
   const hoverRef = useRef(false)
-  const connection = useStore($connection)
-  const fsCacheKey = desktopFsCacheKey(connection)
+  const fsCacheKey = desktopFsCacheKey(useStore($connection))
+  const scope = useMemo(() => previewFileScope(sessionId, target.documentScope), [sessionId, target.documentScope])
   const filePath = filePathForTarget(target)
   const filePathRef = useRef(filePath)
   filePathRef.current = filePath
@@ -912,7 +928,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
   const isImage = target.previewKind === 'image'
   const isPdf = target.previewKind === 'pdf'
 
-  useLocalFileAutoRefresh(autoReloadKey, filePath, sessionId, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
+  useLocalFileAutoRefresh(autoReloadKey, filePath, scope, editingRef, baselineRef, setConflict, setSelfReload, readTextPreview)
 
   useInPlaceRenameReset(
     filePath,
@@ -979,7 +995,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
           return
         }
 
-        const result = await readTextPreview(filePath, sessionId)
+        const result = await readTextPreview(filePath, scope)
 
         if (active) {
           const shouldBlock = !forcePreview && (result.binary || (result.byteSize ?? 0) > TEXT_PREVIEW_MAX_BYTES)
@@ -993,13 +1009,10 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
             truncated: result.truncated
           })
 
-          // Best-effort: fetch the file's working-tree-vs-HEAD diff so the
-          // preview can offer a DIFF view when there are uncommitted changes.
-          // Empty (clean file / not a repo / remote) just hides the option.
+          // Best effort. Files without a working-tree diff keep their regular preview.
           if (!shouldBlock) {
             try {
-              const root = await desktopGitRoot(filePath)
-              const diff = root ? await desktopFileDiff(root, filePath) : ''
+              const diff = await readPreviewGitDiff(filePath, scope, Boolean(target.documentScope))
 
               if (active && diff.trim()) {
                 setState(prev => (prev.text === result.text ? { ...prev, diff } : prev))
@@ -1043,9 +1056,11 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
     isPdf,
     isText,
     reloadKey,
+    scope,
     selfReload,
     sessionId,
     target.dataUrl,
+    target.documentScope,
     target.language,
     target.url
   ])
@@ -1191,7 +1206,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
         saveScope: editorScopeRef.current,
         saveScopeChangedMessage: t.preview.saveScopeChanged,
         saveTarget: target,
-        sessionId
+        scope
       })
 
       if (outcome.kind === 'conflict') {
@@ -1365,7 +1380,7 @@ export function LocalFilePreview({ autoReloadKey = 0, onClose, onSelectRendered,
       modes.push('diff')
     }
 
-    const autoMode: PreviewViewMode = hasDiff ? 'diff' : isMarkdown ? 'rendered' : 'source'
+    const autoMode = defaultFilePreviewMode(hasDiff, isMarkdown, Boolean(target.documentScope))
     // The pane hands an HTML file over only once Source was picked; that pick
     // outranks the diff-first default.
     const mode = userMode && modes.includes(userMode) ? userMode : onSelectRendered ? 'source' : autoMode

@@ -129,9 +129,10 @@ export function bucketTabsFor(
   tabs: readonly PreviewTab[],
   who: OwnerIdentity,
   key: string,
-  viewKey: string
+  viewKey: string,
+  includePins = true
 ): PreviewTab[] {
-  const sharesPins = key === (who.profile ?? viewKey)
+  const sharesPins = includePins && key === (who.profile ?? viewKey)
 
   return tabs.filter(tab => (tab.pinned && sharesPins) || ownsTab(tab, who, key === viewKey))
 }

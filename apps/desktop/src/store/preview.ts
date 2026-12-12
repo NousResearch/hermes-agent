@@ -1,4 +1,4 @@
-import { pathToFileUrl, randomUuid } from '@hermes/shared'
+import { LOCAL_CONNECTION_ID, pathToFileUrl, randomUuid } from '@hermes/shared'
 import { atom, computed } from 'nanostores'
 
 import { findGroup, findGroupOfPane } from '@/components/pane-shell/tree/model'
@@ -10,6 +10,7 @@ import {
   setTreeSideCollapsed
 } from '@/components/pane-shell/tree/store'
 import { holdTabOpeners } from '@/components/pane-shell/tree/tab-opener'
+import type { DesktopFsSessionScope } from '@/lib/desktop-fs'
 import { isWindowsAbsolutePath } from '@/lib/path-compare'
 import {
   capturePreviewAnnotateDestination,
@@ -71,9 +72,11 @@ export interface PreviewTarget {
    * path the preview can't reliably re-read. Rendered directly and NOT
    * persisted (it would bloat localStorage). */
   dataUrl?: string
+  /** The reply's file scope, captured when its document card opens the tab. */
+  documentScope?: DesktopFsSessionScope
   /** `artifact` targets have nothing behind them on disk or on the network —
-   * `url` is an id into the artifact registry, which owns the content. They
-   * are what lets the rail preview generated HTML the workspace never saw. */
+   *  `url` is an id into the artifact registry, which owns the content. They
+   *  are what lets the rail preview generated HTML the workspace never saw. */
   kind: 'artifact' | 'file' | 'url'
   label: string
   large?: boolean
@@ -891,10 +894,18 @@ function canonicalFileKey(target: Pick<PreviewTarget, 'path' | 'url'>): string {
 }
 
 /** The tab already showing `target`'s file in `tabs` (a session's visible set). */
-function fileTabFor(tabs: readonly PreviewTab[], target: PreviewTarget): PreviewTab | undefined {
+function fileTabFor(
+  tabs: readonly PreviewTab[],
+  target: PreviewTarget,
+  ownerConnectionId?: null | string
+): PreviewTab | undefined {
   const key = canonicalFileKey(target)
-
-  return tabs.find(tab => tab.target.kind === 'file' && canonicalFileKey(tab.target) === key)
+  return tabs.find(
+    tab =>
+      tab.target.kind === 'file' &&
+      canonicalFileKey(tab.target) === key &&
+      (!ownerConnectionId || (tab.connectionId ?? LOCAL_CONNECTION_ID) === ownerConnectionId)
+  )
 }
 
 /** `base`, suffixed until no tab holds it: a file's owner-derived id can be
@@ -1463,14 +1474,15 @@ export function openPreview(
     current,
     ownerIdentity({ profile, runtimeId: owner === null ? runtimeId : null, sessionId: owner }),
     viewKey,
-    viewKey
+    viewKey,
+    !target.documentScope
   )
 
   const existing =
     target.kind === 'url'
       ? browserTabFor(visible, $rightRailActiveTabId.get())
       : target.kind === 'file'
-        ? fileTabFor(visible, target)
+        ? fileTabFor(visible, target, ownerConnectionId)
         : current.find(tab => tab.id === previewTabId(target))
 
   const id =

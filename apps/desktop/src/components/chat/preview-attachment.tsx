@@ -1,15 +1,20 @@
+import { LOCAL_CONNECTION_ID } from '@hermes/shared'
 import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
+import { getApiRequestConnection } from '@/api/client'
 import { useSessionView } from '@/app/chat/session-view'
 import { useI18n } from '@/i18n'
-import { isDesktopFsRemoteMode } from '@/lib/desktop-fs'
+import { desktopFsCacheKey, desktopFsProfile, isDesktopFsRemoteMode } from '@/lib/desktop-fs'
 import { Download, FolderOpen, MonitorPlay } from '@/lib/icons'
 import { normalizeOrLocalPreviewTarget } from '@/lib/local-preview'
 import { downloadGatewayMediaFile } from '@/lib/media'
 import { previewName } from '@/lib/preview-targets'
 import { notifyError } from '@/store/notifications'
-import { $previewTabSources, closePreviewForSource, openPreview } from '@/store/preview'
+import { $previewTabSources, closePreviewForSource, openPreview, renderedHtmlTarget } from '@/store/preview'
+import { assertSessionOwnerResolved } from '@/store/session-owner-resolution'
+import { isSessionOwnerRoute } from '@/store/session-request-router'
+import { knownOwnerForSession } from '@/store/session-states'
 
 /** What the Electron main process said about this target's LOCAL filesystem
  * state (#101683). `null` keeps the stock card — remote-backend targets keep
@@ -46,13 +51,35 @@ async function classifyLocalTarget(rawTarget: string, cwd?: string | null): Prom
   return null
 }
 
-export function PreviewAttachment({ target }: { target: string }) {
+function documentPreviewOwner(storedId: string | null, runtimeId: string | null) {
+  const sessionId = storedId || runtimeId
+  const storedOwner = knownOwnerForSession(storedId)
+  const owner = isSessionOwnerRoute(storedOwner) ? storedOwner : (knownOwnerForSession(runtimeId) ?? storedOwner)
+  assertSessionOwnerResolved(owner, { method: 'preview.open', sessionId })
+  const route = isSessionOwnerRoute(owner) ? owner : undefined
+  const profile = route?.profile ?? (typeof owner === 'string' ? owner : desktopFsProfile())
+  const fallbackConnection = isDesktopFsRemoteMode() ? undefined : LOCAL_CONNECTION_ID
+  const connectionId = route?.connectionId ?? getApiRequestConnection() ?? fallbackConnection
+  return {
+    connectionId,
+    profile,
+    scope: { owner: { connectionId, profile: route?.targetProfile ?? profile ?? 'default' }, sessionId }
+  }
+}
+
+interface PreviewAttachmentProps {
+  document?: boolean
+  target: string
+}
+
+export function PreviewAttachment({ document = false, target }: PreviewAttachmentProps) {
   const { t } = useI18n()
   // This link lives in one session's transcript; resolve it against THAT
   // session's cwd, not the primary chat's.
   const view = useSessionView()
   const cwd = useStore(view.$cwd)
   const storedId = useStore(view.$storedId)
+  const transcriptId = useStore(view.$transcriptStoredId)
   const runtimeId = useStore(view.$runtimeId)
   const sessionId = storedId || runtimeId || ''
   const openSources = useStore($previewTabSources)
@@ -60,14 +87,12 @@ export function PreviewAttachment({ target }: { target: string }) {
   const [downloading, setDownloading] = useState(false)
   const [downloaded, setDownloaded] = useState(false)
   const [localTarget, setLocalTarget] = useState<LocalTargetState>(null)
-  const cwdRef = useRef(cwd)
   const mountedRef = useRef(false)
   const requestTokenRef = useRef(0)
   const targetRef = useRef(target)
   const name = previewName(target)
-  const isActive = openSources.includes(target)
+  const isActive = !document && openSources.includes(target)
 
-  cwdRef.current = cwd
   targetRef.current = target
 
   // eslint-disable-next-line hermes-desktop/no-atom-mirrored-ref -- legitimate non-atom ref write (see eslint rule comment)
@@ -86,9 +111,12 @@ export function PreviewAttachment({ target }: { target: string }) {
     setOpening(false)
   }, [cwd, target])
 
-  // Classify the target against the local filesystem so the card offers the
-  // native action instead of a Download this machine already has (#101683).
+  // Classify explicit attachments for the native file manager action. Automatic
+  // cards wait for the user to open them before touching the file.
   useEffect(() => {
+    if (document) {
+      return
+    }
     let current = true
     setLocalTarget(null)
 
@@ -101,7 +129,7 @@ export function PreviewAttachment({ target }: { target: string }) {
     return () => {
       current = false
     }
-  }, [cwd, target])
+  }, [cwd, document, target])
 
   async function openInFileManager(path: string, directory: boolean) {
     if (opening) {
@@ -135,6 +163,19 @@ export function PreviewAttachment({ target }: { target: string }) {
     }
   }
 
+  function isCurrentPreviewRequest(requestToken: number, requestConnection: string | null): boolean {
+    return (
+      mountedRef.current &&
+      requestTokenRef.current === requestToken &&
+      targetRef.current === target &&
+      view.$cwd.get() === cwd &&
+      view.$storedId.get() === storedId &&
+      view.$transcriptStoredId.get() === transcriptId &&
+      view.$runtimeId.get() === runtimeId &&
+      (!requestConnection || desktopFsCacheKey() === requestConnection)
+    )
+  }
+
   async function togglePreview() {
     if (opening) {
       return
@@ -155,39 +196,40 @@ export function PreviewAttachment({ target }: { target: string }) {
     }
 
     const requestToken = ++requestTokenRef.current
-    const requestTarget = target
-    const requestCwd = cwd
+    const connection = document ? desktopFsCacheKey() : null
 
     setOpening(true)
 
     try {
-      const preview = await normalizeOrLocalPreviewTarget(requestTarget, requestCwd || undefined, { sessionId })
-
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd
-      ) {
+      if (document && transcriptId && storedId && transcriptId !== storedId) {
         return
       }
+      const requestedOwner = transcriptId || storedId
+      const owner = document ? documentPreviewOwner(requestedOwner, runtimeId) : null
+      const preview = await normalizeOrLocalPreviewTarget(target, cwd || undefined, owner?.scope ?? { sessionId })
 
+      if (!isCurrentPreviewRequest(requestToken, connection)) {
+        return
+      }
       if (!preview) {
-        throw new Error(`Could not open preview target: ${requestTarget}`)
+        throw new Error(`Could not open preview target: ${target}`)
       }
 
-      openPreview(preview)
+      if (owner) {
+        openPreview(
+          { ...renderedHtmlTarget(preview), documentScope: owner.scope },
+          requestedOwner,
+          runtimeId,
+          owner.profile,
+          owner.connectionId
+        )
+      } else {
+        openPreview(preview)
+      }
     } catch (error) {
-      if (
-        !mountedRef.current ||
-        requestTokenRef.current !== requestToken ||
-        targetRef.current !== requestTarget ||
-        cwdRef.current !== requestCwd
-      ) {
-        return
+      if (isCurrentPreviewRequest(requestToken, connection)) {
+        notifyError(error, t.preview.unavailable)
       }
-
-      notifyError(error, t.preview.unavailable)
     } finally {
       if (mountedRef.current && requestTokenRef.current === requestToken) {
         setOpening(false)
@@ -255,30 +297,31 @@ export function PreviewAttachment({ target }: { target: string }) {
       <span className="min-w-0 flex-1 truncate text-[0.78rem] font-medium text-foreground/90" title={target}>
         {name}
       </span>
-      {localTarget?.type === 'file' ? (
-        // The file already exists on this machine: reveal it in the OS file
-        // manager instead of offering to download it again (#101683).
-        <button
-          className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
-          disabled={opening}
-          onClick={() => void openInFileManager(localTarget.path, false)}
-          type="button"
-        >
-          <FolderOpen className="size-3" />
-          {t.fileMenu.revealFileManager}
-        </button>
-      ) : (
-        <button
-          aria-label={t.fileMenu.download}
-          className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
-          disabled={downloading}
-          onClick={() => void downloadFile()}
-          type="button"
-        >
-          <Download className="size-3" />
-          {downloaded ? t.fileMenu.downloadSaved : t.fileMenu.download}
-        </button>
-      )}
+      {!document &&
+        (localTarget?.type === 'file' ? (
+          // The file already exists on this machine: reveal it in the OS file
+          // manager instead of offering to download it again (#101683).
+          <button
+            className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
+            disabled={opening}
+            onClick={() => void openInFileManager(localTarget.path, false)}
+            type="button"
+          >
+            <FolderOpen className="size-3" />
+            {t.fileMenu.revealFileManager}
+          </button>
+        ) : (
+          <button
+            aria-label={t.fileMenu.download}
+            className="flex shrink-0 items-center gap-1 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
+            disabled={downloading}
+            onClick={() => void downloadFile()}
+            type="button"
+          >
+            <Download className="size-3" />
+            {downloaded ? t.fileMenu.downloadSaved : t.fileMenu.download}
+          </button>
+        ))}
       <button
         className="shrink-0 rounded-md border border-(--ui-stroke-tertiary) bg-background/40 px-2 py-1 text-[0.7rem] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground disabled:opacity-50"
         disabled={opening}

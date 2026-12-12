@@ -1,4 +1,4 @@
-import { type BundledLocale } from '@/i18n'
+import type { BundledLocale } from '@/i18n'
 import { redesignCopy } from '@/i18n/redesign-copy'
 import type { PortalSidebarStyle } from '@/store/portal-sidebar-style'
 

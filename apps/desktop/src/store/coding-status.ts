@@ -18,7 +18,7 @@ import {
   $workspaceCwdOwner,
   workspaceCwdBelongsToSelectedSession
 } from './session'
-import { $focusedRuntimeId, $sessionStates } from './session-states'
+import { $focusedRuntimeId, $focusedWorkspaceCwd, $sessionStates } from './session-states'
 import { $workspaceChangeTick } from './workspace-events'
 
 // Live working-tree status for every git surface on screen — the data backbone
@@ -533,7 +533,7 @@ export async function resolveWorktreeRepoPath(): Promise<string> {
   const scope = $projectScope.get()
 
   const candidates = [
-    runtimeId ? ($sessionStates.get()[runtimeId]?.cwd ?? '') : '',
+    runtimeId ? ($sessionStates.get()[runtimeId]?.cwd ?? '') : $focusedWorkspaceCwd.get(),
     scope === ALL_PROJECTS ? '' : projectRootCwd($projectTree.get().find(node => node.id === scope))
   ]
 

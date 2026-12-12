@@ -73,6 +73,7 @@ _SIGNATURE_SCHEMES: dict[str, frozenset[str]] = {
     "github": frozenset({"github"}),
     "gitlab": frozenset({"gitlab", "standard"}),
     "linear": frozenset({"linear"}),
+    "bearer": frozenset({"bearer"}),
 }
 _UNPINNED_SIGNATURE_FAMILIES = frozenset().union(*_SIGNATURE_SCHEMES.values())
 _TEMPLATE_KEY_RE = re.compile(r"\{([a-zA-Z0-9_.]+)\}")
@@ -98,7 +99,7 @@ def _signed_content_id(signed: bytes) -> str:
 # covers. An unsigned id header would let a captured request run again under a fresh id. Standard
 # Webhooks / Svix sign their message id. Generic V2 signs "<timestamp>.<body>"; a timestamp is fresh
 # for at most 600 s (300 s either side of now), which the 1 h dedupe TTL outlives, so a signed pair is
-# never admitted twice. GitHub and Linear MAC only the body and GitLab's token authenticates no
+# never admitted twice. GitHub and Linear MAC only the body and GitLab/Bearer tokens authenticate no
 # content, so their identity is the body itself.
 _SIGNED_DELIVERY_IDS = {
     "standard": lambda headers, body: headers.get("svix-id") or headers.get("webhook-id"),
@@ -106,6 +107,7 @@ _SIGNED_DELIVERY_IDS = {
     "github": lambda headers, body: _signed_content_id(body),
     "linear": lambda headers, body: _signed_content_id(body),
     "gitlab": lambda headers, body: _signed_content_id(body),
+    "bearer": lambda headers, body: _signed_content_id(body),
 }
 
 
@@ -119,7 +121,7 @@ def _delivery_id(family: Optional[str], headers, body: bytes) -> str:
 # Families whose identity in this build is a ``sha256:`` digest, never the raw header an earlier build
 # keyed them by: the ones a pre-upgrade lookup serves. Standard Webhooks / Svix kept their signed message
 # id as the key; only a row an overriding id header keyed differs, and it is not looked up.
-_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab"})
+_PRE_UPGRADE_FAMILIES = frozenset({"v2", "github", "linear", "gitlab", "bearer"})
 
 
 def _pre_upgrade_delivery_id(family: Optional[str], headers) -> Optional[str]:
@@ -947,7 +949,7 @@ class WebhookAdapter(BasePlatformAdapter):
 
     def _validate_signature(self, request: web.Request, body: bytes, secret: str,
                             scheme: Optional[str] = None) -> Optional[str]:
-        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2).
+        """Validate webhook signature (GitHub, GitLab, Svix, Standard Webhooks, Linear, generic V2, Bearer).
 
         ``scheme`` is the route's ``signature`` pin; ``None`` accepts every supported family. Returns the
         family that authenticated the request (it picks the delivery identity), or None."""
@@ -972,6 +974,18 @@ class WebhookAdapter(BasePlatformAdapter):
         family = next((name for name, value in present.items() if value), None)
         route_name = request.match_info.get("route_name", "")
         if family is None:
+            # An empty recognized signature is still an attempt, not permission to
+            # fall back to a reusable credential. Nonempty signatures retain release precedence.
+            signature_headers = {"svix-signature", "webhook-signature", "linear-signature",
+                                 "x-hub-signature-256", "x-gitlab-token",
+                                 "x-webhook-signature-v2", "x-webhook-signature"}
+            if signature_headers.intersection(name.lower() for name in headers):
+                return None
+            if scheme not in (None, "bearer"):
+                return None
+            auth_scheme, separator, token = _header("Authorization").partition(" ")
+            if separator and auth_scheme.lower() == "bearer" and token.strip() and secrets_match(token.strip(), secret):
+                return "bearer"
             logger.debug("[webhook] Secret configured but no signature header found")
             return None
         if family == "v1":

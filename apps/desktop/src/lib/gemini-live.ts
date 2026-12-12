@@ -1299,7 +1299,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
   }
 
-  /** A result Gemini should paraphrase aloud once there is a quiet moment. */
+  /** A result Gemini says aloud, word for word, once there is a quiet moment. */
   speak(_delegationId: null | string, content: string): void {
     const chunks = chunkForCommentary(content)
 

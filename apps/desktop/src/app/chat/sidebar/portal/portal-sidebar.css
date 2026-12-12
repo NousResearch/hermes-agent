@@ -1674,7 +1674,13 @@ button.portal-section-title:hover {
 .portal-sidebar .portal-agent-collapse-hold {
   display: inline-flex;
   flex-shrink: 0;
+  margin-inline-start: var(--portal-sidebar-agent-action-gap);
   border-radius: var(--portal-radius-control);
+}
+
+/* The slot owns the gap so its focus ring hugs the arrow on both sides. */
+.portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse {
+  margin-inline-start: 0;
 }
 
 .portal-sidebar .portal-agent-collapse-hold > .portal-agent-collapse:disabled {

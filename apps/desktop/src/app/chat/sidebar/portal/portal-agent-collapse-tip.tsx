@@ -20,7 +20,15 @@ export function SearchHeldTip({ children, held, label, reason }: SearchHeldTipPr
 
   return (
     <Tip disabled={!held} label={reason}>
-      <span className="portal-agent-collapse-hold" tabIndex={held ? 0 : undefined}>
+      {/* While held this is the arrow's Tab stop, so it names itself after the arrow and carries the
+          reason; out of a search it is a plain box and the arrow is the stop. */}
+      <span
+        aria-describedby={held ? reasonId : undefined}
+        aria-label={held ? label : undefined}
+        className="portal-agent-collapse-hold"
+        role={held ? 'group' : undefined}
+        tabIndex={held ? 0 : undefined}
+      >
         <Tip disabled={held} label={label}>
           {children(held ? reasonId : undefined)}
         </Tip>

@@ -259,6 +259,21 @@ it('starting a search keeps the open card’s arrow (and its flip) instead of re
   expect(flip.style.transform).toBe('scaleY(-1)')
 })
 
+it('a press on the search-held arrow’s slot does not start dragging the card (#168313)', () => {
+  const studio = agent('studio', 'default', 'Studio')
+  mount([studio], {}, () => {}, 'deploy', new Map([[agentKey(studio), [{ id: 'hit' } as SessionInfo]]]))
+  const hold = screen.getByRole('group', { name: `${en.common.collapse}: default` })
+  const dataTransfer = { effectAllowed: 'none', setData: vi.fn(), types: [] as string[] }
+
+  expect(hold.getAttribute('tabindex')).toBe('0')
+  expect(hold.getAttribute('aria-describedby')).toBeTruthy()
+  // As in Chromium: the press lands on the slot, dragstart fires on the draggable heading.
+  fireEvent.pointerDown(hold)
+  fireEvent.dragStart(hold.closest('[data-slot="agent-heading"]')!, { dataTransfer })
+
+  expect(dataTransfer.setData).not.toHaveBeenCalled()
+})
+
 it('a search-held agent arrow stays disabled but says why: a tip on its focusable wrapper and its description (#168313)', async () => {
   const onToggle = vi.fn()
   const studio = agent('studio', 'default', 'Studio')

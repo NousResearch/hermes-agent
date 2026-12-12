@@ -208,6 +208,12 @@ test('the dedicated compress action becomes a fenced canonical mutation and sett
   const prepared = protocol.prepare('session.compress', { session_id: 's', focus_topic: 'billing' })
   expect(prepared).toEqual({ session_id: 's', request_id: expect.any(String), expected_revision: 4, expected_generation: 9, operation: 'compress', payload: { focus: 'billing' } })
   expect(protocol.prepare('session.compress', { session_id: 's' }).payload).toEqual({})
+  expect(protocol.prepare('session.compress', { session_id: 's', rollover: true })).toMatchObject({
+    expected_generation: 9,
+    expected_revision: 4,
+    operation: 'compress',
+    payload: { rollover: true }
+  })
   expect(protocol.wire('session.compress', prepared)).toBe('session.mutate')
   expect(() => protocol.result('session.compress', prepared, { session_id: 'other', revision: 5, operation: 'compress' })).toThrow('destination')
 

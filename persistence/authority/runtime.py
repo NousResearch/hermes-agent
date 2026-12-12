@@ -73,7 +73,7 @@ COMPACTED_TARGET_DETAIL = "compacted: target user message was summarized when th
 
 # The values of ``hermes_constants.VALID_REASONING_EFFORTS``.
 _REASONING_EFFORTS = ("minimal", "low", "medium", "high", "xhigh", "max", "ultra")
-_COMPRESS_FIELDS: Mapping[str, type] = {"focus": str, "preview": bool, "partial": bool, "keep_last": int}
+_COMPRESS_FIELDS: Mapping[str, type] = {"focus": str, "preview": bool, "partial": bool, "keep_last": int, "rollover": bool}
 # Operations whose mutation requires ``expected_generation``.
 _GENERATION_REQUIRED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress"})
 
@@ -212,8 +212,9 @@ class Compress(_Command):
     preview: bool | None = None
     partial: bool | None = None
     keep_last: int | None = None
+    rollover: bool | None = None
     operation: ClassVar[str] = "compress"
-    _keys: ClassVar[tuple[str, ...]] = ("focus", "preview", "partial", "keep_last")
+    _keys: ClassVar[tuple[str, ...]] = ("focus", "preview", "partial", "keep_last", "rollover")
 
 
 @dataclass(frozen=True, slots=True)
@@ -388,6 +389,8 @@ def _parse_compress(operation: str, payload: dict[str, Any]) -> MutationCommand 
     if set(payload) - _COMPRESS_FIELDS.keys() or any(type(value) is not _COMPRESS_FIELDS[key] for key, value in payload.items()):
         return None
     if "keep_last" in payload and not (payload.get("partial") is True and payload["keep_last"] >= 1):
+        return None
+    if "rollover" in payload and payload != {"rollover": True}:
         return None
     return Compress(**payload)
 

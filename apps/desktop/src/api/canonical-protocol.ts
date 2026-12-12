@@ -452,7 +452,10 @@ export class CanonicalDesktopProtocol {
     // Branch and compress fence the execution generation like the slash directives.
     const fenced = ({
       'session.branch': () => ({ operation: 'branch', payload: branchBoundary(params) }),
-      'session.compress': () => ({ operation: 'compress', payload: params.focus_topic ? { focus: String(params.focus_topic) } : {} }),
+      'session.compress': () => ({
+        operation: 'compress',
+        payload: params.rollover === true ? { rollover: true } : params.focus_topic ? { focus: String(params.focus_topic) } : {}
+      }),
       'session.rewind': () => ({ operation: 'rewind', payload: { target_message_id: params.target_message_id } })
     } as Record<string, () => { operation: string; payload: Record<string, unknown> }>)[method]?.()
 

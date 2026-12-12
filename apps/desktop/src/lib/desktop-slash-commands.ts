@@ -292,6 +292,11 @@ const DESKTOP_COMMAND_SPECS: readonly DesktopCommandSpec[] = [
     surface: action('compress'),
     argumentMode: 'text'
   },
+  {
+    name: '/continue',
+    description: 'Continue this Desktop chat in a fresh context without moving its sidebar entry',
+    surface: action('compress')
+  },
   // /btw must be an action (prompt.btw RPC), not exec: the slash worker
   // prints the answer after process_command returns, so Desktop only ever
   // saw the acknowledgement (#99065). The answer arrives as btw.complete.

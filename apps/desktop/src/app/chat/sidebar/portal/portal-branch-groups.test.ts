@@ -40,6 +40,23 @@ describe('groupPortalBranches', () => {
     ])
   })
 
+  it('nests a branch of a branch under its own parent, depth-first, never above it', () => {
+    const root = makeChat('root', { last_active: 10, title: 'Trip planner' })
+    const packing = makeBranch('packing', 'root', { last_active: 30, title: 'Packing list' })
+    const carryOn = makeBranch('carry-on', 'packing', { last_active: 90, title: 'Carry-on only' })
+    const budget = makeBranch('budget', 'root', { last_active: 60, title: 'Budget' })
+
+    // The caller lists rows freshest first, so the grandchild comes before its own parent.
+    const [cluster] = groupPortalBranches([carryOn, budget, packing, root])
+
+    expect(cluster.parent.id).toBe('root')
+    expect(cluster.branches.map(b => [b.id, cluster.nesting.get(b.id)?.depth, cluster.nesting.get(b.id)?.parent.id])).toEqual([
+      ['budget', 1, 'root'],
+      ['packing', 1, 'root'],
+      ['carry-on', 2, 'packing']
+    ])
+  })
+
   it('pulls the parent row in as search context when only a branch matches search', () => {
     const parent = makeChat('parent', { last_active: 100, title: 'Auth migration' })
     const branch = makeBranch('b1', 'parent', { last_active: 90, title: 'Check OAuth PKCE' })

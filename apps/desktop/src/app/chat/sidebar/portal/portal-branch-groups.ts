@@ -6,11 +6,22 @@ import { forkParentId } from '@/lib/session-branch-tree'
 /** Number of nested branches shown under a parent before collapsing the remainder behind "N more branches". */
 export const VISIBLE_BRANCHES_COLLAPSED = 2
 
+/** Where one branch sits in its cluster: the row it was branched from and how deep that is. */
+export interface PortalBranchNesting {
+  /** 1 for a branch of the top-level parent, 2 for a branch of that branch, and so on. */
+  depth: number
+  /** The branch's own parent row (the cluster parent, or another branch of the cluster). */
+  parent: SessionInfo
+}
+
 export interface PortalBranchCluster {
   /** Top-level parent conversation row. */
   parent: SessionInfo
-  /** User-created branches nested under this parent in display order. */
+  /** User-created branches nested under this parent, depth-first: each branch is followed by its own
+   *  branches, so a branch of a branch renders under its own parent, as the classic list does. */
   branches: SessionInfo[]
+  /** Each branch's own parent and depth, keyed by branch id. */
+  nesting: ReadonlyMap<string, PortalBranchNesting>
   /** True when the parent row was pulled in solely to give context to a search-matched branch. */
   searchContextParent?: boolean
 }
@@ -75,10 +86,11 @@ function findRootParent(
   session: SessionInfo,
   byOwnerId: ReadonlyMap<string, SessionInfo>,
   fallbackByOwnerId?: ReadonlyMap<string, SessionInfo>
-): { fromFallback: boolean; parent: SessionInfo } | null {
+): { direct: SessionInfo; fromFallback: boolean; parent: SessionInfo } | null {
   const owner = ownerBucketOf(session)
   const visited = new Set<string>([session.id])
   let current: SessionInfo = session
+  let ownParent: SessionInfo | null = null
   let resolved: SessionInfo | null = null
   let fromFallback = false
 
@@ -98,19 +110,56 @@ function findRootParent(
     }
 
     visited.add(candidate.id)
+    ownParent ??= candidate
     resolved = candidate
     fromFallback = !direct
     current = candidate
   }
 
-  return resolved ? { fromFallback, parent: resolved } : null
+  return resolved && ownParent ? { direct: ownParent, fromFallback, parent: resolved } : null
+}
+
+/** Order a cluster's branches depth-first under their own parents, keeping the caller's order among
+ *  siblings. A branch whose own parent is not in the cluster (a search context row) hangs off the
+ *  top-level parent. */
+function nestDepthFirst(
+  parent: SessionInfo,
+  branches: readonly SessionInfo[],
+  directParentById: ReadonlyMap<string, SessionInfo>
+): Pick<PortalBranchCluster, 'branches' | 'nesting'> {
+  const inCluster = new Set(branches.map(branch => branch.id))
+  const childrenOf = new Map<string, SessionInfo[]>()
+
+  for (const branch of branches) {
+    const direct = directParentById.get(branch.id)
+    const key = direct && inCluster.has(direct.id) ? direct.id : parent.id
+    childrenOf.set(key, [...(childrenOf.get(key) ?? []), branch])
+  }
+
+  const ordered: SessionInfo[] = []
+  const nesting = new Map<string, PortalBranchNesting>()
+
+  const walk = (row: SessionInfo, depth: number) => {
+    for (const child of childrenOf.get(row.id) ?? []) {
+      if (!nesting.has(child.id)) {
+        nesting.set(child.id, { depth, parent: row })
+        ordered.push(child)
+        walk(child, depth + 1)
+      }
+    }
+  }
+
+  walk(parent, 1)
+
+  return { branches: ordered, nesting }
 }
 
 /**
  * Group user-created branches under their parent conversation without connector stems.
  *
  * - Delegated subagents are always excluded.
- * - Branches whose parent is present in `sessions` nest directly under their root parent.
+ * - Branches whose parent is present in `sessions` join their root parent's cluster, depth-first under
+ *   their own parent (`nesting`), so a branch of a branch never renders as its parent's sibling.
  * - When `searching` is true and a branch matched while its parent did not, `contextSessions`
  *   supplies the parent row so the user sees which conversation the matched branch came from.
  */
@@ -130,6 +179,7 @@ export function groupPortalBranches(
 
   const clustersByParentId = new Map<string, { cluster: PortalBranchCluster; orderIndex: number }>()
   const nestedIds = new Set<string>()
+  const directParentById = new Map<string, SessionInfo>()
   const positionById = new Map<string, number>()
 
   sessions.forEach((session, index) => {
@@ -146,6 +196,7 @@ export function groupPortalBranches(
     }
 
     nestedIds.add(session.id)
+    directParentById.set(session.id, found.direct)
     const parentKey = `${ownerBucketOf(found.parent)}::${found.parent.id}`
     const existing = clustersByParentId.get(parentKey)
 
@@ -167,6 +218,7 @@ export function groupPortalBranches(
       clustersByParentId.set(parentKey, {
         cluster: {
           branches: [session],
+          nesting: new Map(),
           parent: found.parent,
           ...(found.fromFallback ? { searchContextParent: true } : {})
         },
@@ -187,7 +239,7 @@ export function groupPortalBranches(
 
     if (!clustersByParentId.has(parentKey)) {
       clustersByParentId.set(parentKey, {
-        cluster: { branches: [], parent: session },
+        cluster: { branches: [], nesting: new Map(), parent: session },
         orderIndex: index
       })
     }
@@ -195,7 +247,9 @@ export function groupPortalBranches(
 
   return [...clustersByParentId.values()]
     .sort((a, b) => a.orderIndex - b.orderIndex)
-    .map(entry => entry.cluster)
+    .map(({ cluster }) =>
+      cluster.branches.length ? { ...cluster, ...nestDepthFirst(cluster.parent, cluster.branches, directParentById) } : cluster
+    )
 }
 
 /** Count top-level parent clusters for agent-list row budgeting. */

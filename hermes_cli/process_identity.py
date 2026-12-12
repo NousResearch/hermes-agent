@@ -611,13 +611,27 @@ def _terminate_grace_s() -> float:
     return value if value >= 0 else DEFAULT_TERMINATE_GRACE_S
 
 
+def _emit_to_container_stream(line: str) -> None:
+    """Echo an escalation line to the container stream as well as to the log files.
+
+    ``terminate_escalated`` is a WARNING on this module's logger, and once ``setup_logging`` has run
+    that only reaches ``errors.log``/``agent.log`` — no stderr handler exists without ``-v``. The
+    container stream is where a crash is triaged, so without this echo a reaper's SIGKILL and an
+    OOM's SIGKILL are still both just ``gateway finish: code=256 signal=9`` in Loki. Same treatment
+    as ``run_bootstrap``'s ``replace_force_kill`` line.
+    """
+    from hermes_logging import emit_to_container_stream
+
+    emit_to_container_stream(line)
+
+
 def _terminate_then_kill(pid: int, create_time: Optional[float], boot: Optional[float] = None) -> bool:
     """SIGTERM, a configurable grace (:func:`_terminate_grace_s`, 5 s), then SIGKILL.
     False when the incarnation moved on or is already gone.
 
-    Escalation logs ``terminate_escalated pid=<pid> after_ms=<ms>`` at WARNING before the SIGKILL:
-    the victim records nothing on a signal death, so without this line a slow drain and a bounce
-    look identical from the outside.
+    Escalation logs ``terminate_escalated pid=<pid> after_ms=<ms>`` at WARNING *and* echoes it to
+    stderr, before the SIGKILL: the victim records nothing on a signal death, so without this line a
+    slow drain and a bounce look identical from the outside, and only the echo reaches Loki.
     """
     try:
         import psutil
@@ -631,9 +645,11 @@ def _terminate_then_kill(pid: int, create_time: Optional[float], boot: Optional[
         try:
             proc.wait(timeout=grace)
         except psutil.TimeoutExpired:
-            logger.warning(
-                "terminate_escalated pid=%d after_ms=%d grace_s=%.1f reason=still_alive_after_sigterm",
-                pid, int((time.monotonic() - term_at) * 1000), grace)
+            escalation = (
+                f"terminate_escalated pid={pid} after_ms={int((time.monotonic() - term_at) * 1000)} "
+                f"grace_s={grace:.1f} reason=still_alive_after_sigterm")
+            logger.warning("%s", escalation)
+            _emit_to_container_stream(escalation)
             proc.kill()
         return True
     except Exception:

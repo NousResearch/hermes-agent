@@ -74,13 +74,13 @@ def _emit_to_container_stream(line: str) -> None:
     container stream (kubelet → Loki) only carries WARNING and above even once it does. An incident
     responder greps that stream, so this line goes to stderr directly and the caller's ``logger``
     call keeps the durable record.
-    """
-    from hermes_logging import _safe_stderr
 
-    try:
-        print(line, file=_safe_stderr(), flush=True)
-    except Exception:  # health: allow BLE001 -- a broken stderr must never abort a takeover
-        logger.debug("Could not echo %r to the container stream", line, exc_info=True)
+    Delegates to :func:`hermes_logging.emit_to_container_stream`, which the reaper's
+    ``terminate_escalated`` line uses for the same reason.
+    """
+    from hermes_logging import emit_to_container_stream
+
+    emit_to_container_stream(line)
 
 
 async def _start_gateway_replace_existing_instance(existing_pid: int, replace: bool) -> bool:

@@ -89,3 +89,30 @@ def test_terminate_escalation_names_itself_before_the_sigkill(monkeypatch):
     message = events[0][1]
     assert message.startswith("terminate_escalated pid=4242 after_ms="), message
     assert "grace_s=0.0" in message, message
+
+
+def test_terminate_escalation_also_reaches_the_container_stream(monkeypatch):
+    """The WARNING alone lands in errors.log/agent.log — no stderr handler exists without ``-v``.
+
+    In the container stream (kubelet → Loki, the surface a crash is triaged on) a reaper SIGKILL and
+    an OOM SIGKILL are otherwise the same ``gateway finish: code=256 signal=9``. So the escalation is
+    echoed to stderr, and echoed *before* the KILL so the cause precedes the death.
+    """
+    import io
+
+    import hermes_logging
+
+    monkeypatch.setenv(pi.TERMINATE_GRACE_ENV, "0.01")
+    stream = io.StringIO()
+    monkeypatch.setattr(hermes_logging, "_safe_stderr", lambda: stream)
+    echoed_at_kill: list[str] = []
+    proc = MagicMock()
+    proc.create_time.return_value = 100.0
+    proc.kill.side_effect = lambda: echoed_at_kill.append(stream.getvalue())
+    with patch.dict(sys.modules, {"psutil": _fake_psutil(proc, wait_raises=True)}):
+        assert pi._terminate_then_kill(4242, 100.0) is True
+
+    echoed = stream.getvalue()
+    assert echoed.startswith("terminate_escalated pid=4242 after_ms="), echoed
+    assert "reason=still_alive_after_sigterm" in echoed, echoed
+    assert echoed_at_kill == [echoed], f"the echo must precede the SIGKILL, got {echoed_at_kill!r}"

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { compareRuns, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
+import { compareRuns, mergeReports, parseCliArgs, renderMarkdownReport } from './perf/compare.mjs'
 
 describe('desktop perf same-VM comparator', () => {
   it('flags the #165125 multitab regression (13.3ms / 1 slow -> 39.9ms / 133 slow)', () => {
@@ -92,13 +92,20 @@ describe('desktop perf same-VM comparator', () => {
     expect(comparison.scenarios[0].rows.find(r => r.metric === 'total_renders')?.status).toBe('ok')
   })
 
-  it('handles boolean flags placed before positional paths without consuming them', () => {
-    const parsed = parseCliArgs(['--markdown', '--fail-on-regression', 'base.json', 'head.json', '--base-label', 'abc'])
+  it('collects every --base and --head report of an interleaved run', () => {
+    const parsed = parseCliArgs(['--markdown', '--base', 'b1.json', '--head', 'h1.json', '--base', 'b2.json', '--base-label', 'abc'])
 
-    expect(parsed.flags.markdown).toBe(true)
-    expect(parsed.flags['fail-on-regression']).toBe(true)
-    expect(parsed.flags['base-label']).toBe('abc')
-    expect(parsed.positional).toEqual(['base.json', 'head.json'])
+    expect(parsed.markdown).toBe(true)
+    expect(parsed['base-label']).toBe('abc')
+    expect(parsed.base).toEqual(['b1.json', 'b2.json'])
+    expect(parsed.head).toEqual(['h1.json'])
+  })
+
+  it('folds interleaved runs into per-metric medians', () => {
+    const run = (p95, renders) => ({ results: [{ metrics: { frame_p95_ms: p95, total_renders: renders }, name: 'multitab' }] })
+    const merged = mergeReports([run(22, 4076), run(35, 4076), run(23, 4076)])
+
+    expect(merged.results).toEqual([{ metrics: { frame_p95_ms: 23, total_renders: 4076 }, name: 'multitab' }])
   })
 
   it('warns on empty overlap and skips non-finite metric values', () => {

@@ -1,7 +1,10 @@
 // Same-VM base-vs-head comparator for Desktop perf runs (.github/workflows/desktop-perf.yml).
 //
-// Compare two `scripts/perf/run.mjs --json` reports captured on the same runner:
-//   node scripts/perf/compare.mjs <base.json> <head.json> [--markdown] [--fail-on-regression]
+// Compare `scripts/perf/run.mjs --json` reports captured on the same runner. Each side
+// may be several reports (one per interleaved run); a side's value for a metric is the
+// median across its reports:
+//   node scripts/perf/compare.mjs --base b1.json [--base b2.json ...] --head h1.json [...] \
+//     [--markdown] [--fail-on-regression]
 //
 // Exit 2 when the reports share no comparable scenario, 1 on a regression with
 // --fail-on-regression, else 0.
@@ -47,6 +50,38 @@ function classifyMetricDelta(metric, base, head) {
   const improved = base > 0 && head < base * 0.75 && base - head > absFloor
 
   return { delta, deltaPct, status: regressed ? 'REGRESSED' : improved ? 'improved' : 'ok' }
+}
+
+function median(values) {
+  const sorted = [...values].sort((a, b) => a - b)
+  const mid = sorted.length >> 1
+
+  return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
+}
+
+/** Fold several `run.mjs --json` reports of one side into one: per scenario, the median of each metric. */
+export function mergeReports(reports) {
+  const byName = new Map()
+
+  for (const report of reports) {
+    for (const { name, metrics } of report?.results ?? []) {
+      const merged = byName.get(name) ?? new Map()
+      byName.set(name, merged)
+
+      for (const [metric, value] of Object.entries(metrics ?? {})) {
+        if (Number.isFinite(value)) {
+          merged.set(metric, [...(merged.get(metric) ?? []), value])
+        }
+      }
+    }
+  }
+
+  return {
+    results: [...byName].map(([name, metrics]) => ({
+      metrics: Object.fromEntries([...metrics].map(([metric, values]) => [metric, Math.round(median(values) * 10) / 10])),
+      name
+    }))
+  }
 }
 
 /**
@@ -154,12 +189,13 @@ export function renderMarkdownReport(comparison, options = {}) {
 }
 
 export function parseCliArgs(argv) {
-  const { positionals, values } = parseArgs({
-    allowPositionals: true,
+  const { values } = parseArgs({
     args: argv,
     options: {
+      base: { multiple: true, type: 'string' },
       'base-label': { type: 'string' },
       'fail-on-regression': { default: false, type: 'boolean' },
+      head: { multiple: true, type: 'string' },
       'head-label': { type: 'string' },
       markdown: { default: false, type: 'boolean' },
       out: { type: 'string' },
@@ -167,22 +203,19 @@ export function parseCliArgs(argv) {
     }
   })
 
-  return { flags: values, positional: positionals }
+  return values
 }
 
 function runCli() {
-  const { flags, positional } = parseCliArgs(process.argv.slice(2))
+  const flags = parseCliArgs(process.argv.slice(2))
 
-  const [basePath, headPath] = positional
-
-  if (!basePath || !headPath) {
-    console.error('usage: node scripts/perf/compare.mjs <base.json> <head.json> [--markdown] [--fail-on-regression]')
+  if (!flags.base?.length || !flags.head?.length) {
+    console.error('usage: node scripts/perf/compare.mjs --base <json>... --head <json>... [--markdown] [--fail-on-regression]')
     process.exit(2)
   }
 
-  const baseReport = JSON.parse(readFileSync(resolve(basePath), 'utf8'))
-  const headReport = JSON.parse(readFileSync(resolve(headPath), 'utf8'))
-  const comparison = compareRuns(baseReport, headReport)
+  const load = paths => mergeReports(paths.map(path => JSON.parse(readFileSync(resolve(path), 'utf8'))))
+  const comparison = compareRuns(load(flags.base), load(flags.head))
   const markdown = renderMarkdownReport(comparison, {
     baseLabel: flags['base-label'] ?? 'base',
     headLabel: flags['head-label'] ?? 'head',

@@ -10,8 +10,9 @@ name: Desktop perf
 #
 # It runs the CI perf tier (`stream keystroke transcript multitab render-churn`,
 # production renderer, `--spawn` isolated instance, under xvfb) on a BASELINE and
-# on the commit under test back to back on the same VM, then diffs the two
-# reports with scripts/perf/compare.mjs. The baseline is `base_ref` when given,
+# on the commit under test interleaved on the same VM (one fresh instance per side
+# per run, ABBA order), then diffs the per-metric medians with
+# scripts/perf/compare.mjs. The baseline is `base_ref` when given,
 # else the newest canary (`canary.<ts>-v<x.y.z>`) or stable (`v<x.y.z>`) tag
 # reachable from the commit under test that is not on that commit itself, i.e.
 # the previous release. Same-VM pairs cancel the cross-runner noise a stored
@@ -174,7 +175,10 @@ jobs:
           EOF
           printf 'MOCK_API_KEY=perf-ci-mock-key\n' > "$HOME/.hermes/.env"
 
-      - name: Benchmark baseline, then head
+      # Interleaved, not all-base-then-all-head: run i is one fresh instance per side, in the
+      # order B,H then H,B (ABBA), so drift over the job (thermal, page cache, a noisy neighbour)
+      # lands on both sides alike. compare.mjs takes each side's per-metric median.
+      - name: Benchmark baseline and head, interleaved
         env:
           CI: 'true'
           ELECTRON_DISABLE_SANDBOX: '1'
@@ -197,15 +201,21 @@ jobs:
             grep -q -- "'no-gate'" scripts/perf/run.mjs && gate=(--no-gate)
             xvfb-run -a --server-args="-screen 0 1280x1024x24" \
               node scripts/perf/run.mjs "${scenarios[@]}" --spawn --prod "${gate[@]}" \
-                --runs "$PERF_RUNS" --json "$json" || true
+                --runs 1 --json "$json" || true
             test -s "$json"
           }
-          echo "::group::Baseline"
-          (cd "$RUNNER_TEMP/base-wt/apps/desktop" && run_suite "$out/base.json")
-          echo "::endgroup::"
-          echo "::group::Head"
-          (cd apps/desktop && run_suite "$out/head.json")
-          echo "::endgroup::"
+          run_side() {
+            echo "::group::run $2: $1"
+            if [ "$1" = base ]; then
+              (cd "$RUNNER_TEMP/base-wt/apps/desktop" && run_suite "$out/base-$2.json")
+            else
+              (cd apps/desktop && run_suite "$out/head-$2.json")
+            fi
+            echo "::endgroup::"
+          }
+          for ((i = 1; i <= PERF_RUNS; i++)); do
+            if ((i % 2)); then run_side base "$i"; run_side head "$i"; else run_side head "$i"; run_side base "$i"; fi
+          done
 
       - name: Compare and report
         env:
@@ -224,7 +234,10 @@ jobs:
           git show "$WORKFLOW_SHA:apps/desktop/scripts/utils.mjs" > "$tools/utils.mjs"
           git show "$WORKFLOW_SHA:apps/desktop/scripts/perf/compare.mjs" > "$tools/perf/compare.mjs"
           set +e
-          node "$tools/perf/compare.mjs" "$out/base.json" "$out/head.json" --markdown --fail-on-regression \
+          args=()
+          for f in "$out"/base-*.json; do args+=(--base "$f"); done
+          for f in "$out"/head-*.json; do args+=(--head "$f"); done
+          node "$tools/perf/compare.mjs" "${args[@]}" --markdown --fail-on-regression \
             --base-label "$BASE_LABEL (${BASE_SHA:0:10})" --head-label "${HEAD_SHA:0:10}" \
             --run-url "$RUN_URL" --out "$out/report.md" > /dev/null
           rc=$?

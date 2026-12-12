@@ -18,15 +18,10 @@ from tools.connectors.gateway.client import ConnectorClient
 from tools.connectors.gateway.errors import GatewayUnavailable, ToolGatewayError
 from tools.connectors.gateway.file_paths import check_tree_paths
 
-_LEGACY_STORAGE_HOSTS = frozenset({
-    "storage.composio.dev",
-    "storage.nousresearch.com",
-    "artifacts.nousresearch.com",
-})
 _HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
-def require_storage(url: str, *, legacy: bool = False) -> None:
+def require_storage(url: str) -> None:
     try:
         parsed = urlsplit(url)
         host = parsed.hostname or ""
@@ -37,8 +32,6 @@ def require_storage(url: str, *, legacy: bool = False) -> None:
             or not all(_HOST_LABEL.fullmatch(part) for part in host.split("."))
             or any(c.isspace() or ord(c) < 32 or c in "\\#" for c in url)):
         raise ToolGatewayError("Invalid storage address.", code="FILE_NOT_ALLOWED")
-    if legacy and host not in _LEGACY_STORAGE_HOSTS:
-        raise ToolGatewayError("Unrecognized storage provider.", code="FILE_NOT_ALLOWED")
 
 
 def scan(path: Path, mode: wire.FileMode) -> UploadScan:

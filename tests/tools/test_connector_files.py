@@ -370,7 +370,7 @@ def test_a_storage_descriptor_from_the_model_is_refused_with_a_hint():
 
 def test_only_the_file_list_can_request_a_download():
     storage = Storage()
-    item = {"name": "invoice.pdf", "mimetype": "application/pdf", "url": "https://files.example.test/invoice"}
+    item = {"name": "invoice.pdf", "mimetype": "application/pdf", "url": "https://storage.composio.dev/invoice"}
     for delivered in (None, []):
         entry = _execute(Gateway(data=item, delivered=delivered), storage, {"id": "1"})
         assert entry["response"].get("path") is None and not storage.requests

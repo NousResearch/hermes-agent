@@ -184,23 +184,6 @@ def pull(client: ConnectorClient, items: list[wire.DeliveredFile], dest: Destina
             "paths": [] if directory else [str(Path(visible) / name) for name in names]}
 
 
-def _legacy(value: Any, items: list[wire.DeliveredFile]) -> Any:
-    if isinstance(value, list):
-        return [_legacy(child, items) for child in value]
-    if not isinstance(value, dict):
-        return value
-    if all(isinstance(value.get(k), str) for k in ("name", "mimetype", "url")):
-        try:
-            require_storage(value["url"], legacy=True)
-        except (ToolGatewayError, ValueError):
-            return {k: value[k] for k in ("name", "mimetype")}
-        if len(items) >= _MAX_FILES:
-            raise ToolGatewayError("Too many downloads.", code="TREE_TOO_LARGE")
-        items.append(wire.DeliveredFile.model_validate(value))
-        return {"hermes_file":len(items)-1}
-    return {k: _legacy(child, items) for k, child in value.items() if k not in {"s3url", "s3key"}}
-
-
 def _replace(value: Any, saved: list[dict]) -> Any:
     if isinstance(value, list):
         return [_replace(child, saved) for child in value]
@@ -216,7 +199,7 @@ def save_outputs(client, result, dest: Destination | None, device, task: str):
     if not isinstance(result, dict) or result.get("error") is not None:
         return result
     items: list[wire.DeliveredFile] = result.get("files", [])
-    data = result.get("data") if "files" in result else _legacy(result.get("data"), items)
+    data = result.get("data")
     if not items:
         if dest:
             raise ToolGatewayError("The tool returned no downloadable files.", code="DOWNLOAD_FAILED")

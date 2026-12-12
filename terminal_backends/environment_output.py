@@ -458,7 +458,12 @@ def _popen_bash(cmd: list[str], stdin_data: str | None = None, **kwargs) -> subp
 # --- ProcessHandle protocol ---
 class ProcessHandle(Protocol):
     """Duck type every backend's _run_bash() must return. subprocess.Popen satisfies this
-    natively; SDK backends (Modal, Daytona) return _ThreadedProcessHandle."""
+    natively; SDK backends (Modal, Daytona) return _ThreadedProcessHandle.
+
+    The wait loop's exit watch calls ``wait()`` from a second thread for the process's whole life,
+    so ``wait()`` must block without busy-polling, leave ``stdout`` to the drain thread and be safe
+    alongside ``poll()``/``kill()`` from other threads; once ``poll()`` has returned an exit code it
+    keeps returning it."""
 
     def poll(self) -> int | None: ...
     def kill(self) -> None: ...

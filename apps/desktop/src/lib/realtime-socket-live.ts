@@ -506,11 +506,11 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
       this.activeDelegationId = null
     }
 
-    // The model often calls the tool without a word: give it a turn to restate the task
-    // ("I'll grab the top three from Hacker News."). A steer or a cancel always gets one, to confirm.
-    const spoke = this.turns.responseWords() >= SPOKEN_ACK_MIN_WORDS
-
-    if (tool.action !== 'ask' || !spoke) {
+    // The model often calls the tool without a word: give it a turn to restate the task ("I'll
+    // grab the top three from Hacker News.") or confirm the change ("Going with 8pm."). One that
+    // already said it gets no second turn: with nothing left to say, Grok narrated the tool's
+    // status instead ("Steering toward one recommendation, just a moment.").
+    if (this.turns.responseWords() < SPOKEN_ACK_MIN_WORDS) {
       this.turns.requestResponse()
     }
 

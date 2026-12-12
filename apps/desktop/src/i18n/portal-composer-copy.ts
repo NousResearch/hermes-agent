@@ -2,11 +2,9 @@
 // Kept out of the locale files themselves: those are at their line cap.
 import type { PortalComposerCopy } from './portal-composer-types'
 
-export const portalComposerCopy: Record<
-  'ar' | 'de' | 'es' | 'fr' | 'ja' | 'ru' | 'zh' | 'zhhant',
-  PortalComposerCopy
-> = {
-  ar: {
+export const portalComposerCopy: Record<'ar' | 'de' | 'es' | 'fr' | 'ja' | 'ru' | 'zh' | 'zhhant', PortalComposerCopy> =
+  {
+    ar: {
       messageHermes: 'راسل Hermes',
       portalPlaceholders: [
         agent => `اسأل ${agent} أي شيء`,
@@ -43,9 +41,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ للملفات، / للأوامر',
       moreOptions: 'خيارات إضافية',
       changeModel: 'تغيير النموذج',
-      queuedForRun: 'في الانتظار · يُرسل عند انتهاء التشغيل',
-  },
-  de: {
+      queuedForRun: 'في الانتظار · يُرسل عند انتهاء التشغيل'
+    },
+    de: {
       messageHermes: 'Nachricht an Hermes',
       portalPlaceholders: [
         agent => `Frag ${agent} alles`,
@@ -72,8 +70,10 @@ export const portalComposerCopy: Record<
       voiceSettings: 'Spracheinstellungen',
       wakeWordLabel: 'Weckwort',
       wakeWordHint: phrase => `Sag "${phrase}" zum Starten`,
-      wakeWordUnspellable: phrases => `Das Weckwort-Modell erkennt ${phrases} nicht; wähle eine Phrase aus einfachen Buchstaben`,
-      wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} ist auch für ${agent} eingestellt; es öffnet ${winner}`,
+      wakeWordUnspellable: phrases =>
+        `Das Weckwort-Modell erkennt ${phrases} nicht; wähle eine Phrase aus einfachen Buchstaben`,
+      wakeWordPhraseTaken: (phrase, agent, winner) =>
+        `${phrase} ist auch für ${agent} eingestellt; es öffnet ${winner}`,
       wakeWordNotSaved: reason => `Das Weckwort ist vorerst an, konnte aber nicht gespeichert werden: ${reason}`,
       addFilesOrLinks: 'Dateien oder Links hinzufügen',
       filesAndPhotos: 'Dateien und Fotos',
@@ -82,9 +82,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ für Dateien, / für Befehle',
       moreOptions: 'Weitere Optionen',
       changeModel: 'Modell wechseln',
-      queuedForRun: 'In Warteschlange · sendet am Ende des Laufs',
-  },
-  es: {
+      queuedForRun: 'In Warteschlange · sendet am Ende des Laufs'
+    },
+    es: {
       messageHermes: 'Mensaje a Hermes',
       portalPlaceholders: [
         agent => `Pregunta lo que quieras a ${agent}`,
@@ -111,8 +111,10 @@ export const portalComposerCopy: Record<
       voiceSettings: 'Ajustes de voz',
       wakeWordLabel: 'Palabra de activación',
       wakeWordHint: phrase => `Di "${phrase}" para empezar`,
-      wakeWordUnspellable: phrases => `El modelo de activación no reconoce ${phrases}; elige una frase con letras simples`,
-      wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} también está configurada para ${agent}; abre ${winner}`,
+      wakeWordUnspellable: phrases =>
+        `El modelo de activación no reconoce ${phrases}; elige una frase con letras simples`,
+      wakeWordPhraseTaken: (phrase, agent, winner) =>
+        `${phrase} también está configurada para ${agent}; abre ${winner}`,
       wakeWordNotSaved: reason => `La palabra de activación está activa por ahora, pero no se pudo guardar: ${reason}`,
       addFilesOrLinks: 'Añadir archivos o enlaces',
       filesAndPhotos: 'Archivos y fotos',
@@ -121,9 +123,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ para archivos, / para comandos',
       moreOptions: 'Más opciones',
       changeModel: 'Cambiar modelo',
-      queuedForRun: 'En cola · se envía al terminar este turno',
-  },
-  fr: {
+      queuedForRun: 'En cola · se envía al terminar este turno'
+    },
+    fr: {
       messageHermes: 'Message à Hermes',
       portalPlaceholders: [
         agent => `Demandez tout à ${agent}`,
@@ -150,9 +152,12 @@ export const portalComposerCopy: Record<
       voiceSettings: 'Réglages vocaux',
       wakeWordLabel: 'Mot d’éveil',
       wakeWordHint: phrase => `Dites « ${phrase} » pour démarrer`,
-      wakeWordUnspellable: phrases => `Le modèle de réveil ne reconnaît pas ${phrases} ; choisissez une phrase en lettres simples`,
-      wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} est aussi définie pour ${agent} ; elle ouvre ${winner}`,
-      wakeWordNotSaved: reason => `Le mot de réveil est activé pour l’instant, mais n’a pas pu être enregistré : ${reason}`,
+      wakeWordUnspellable: phrases =>
+        `Le modèle de réveil ne reconnaît pas ${phrases} ; choisissez une phrase en lettres simples`,
+      wakeWordPhraseTaken: (phrase, agent, winner) =>
+        `${phrase} est aussi définie pour ${agent} ; elle ouvre ${winner}`,
+      wakeWordNotSaved: reason =>
+        `Le mot de réveil est activé pour l’instant, mais n’a pas pu être enregistré : ${reason}`,
       addFilesOrLinks: 'Ajouter des fichiers ou liens',
       filesAndPhotos: 'Fichiers et photos',
       link: 'Lien',
@@ -160,9 +165,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ pour les fichiers, / pour les commandes',
       moreOptions: 'Plus d’options',
       changeModel: 'Changer de modèle',
-      queuedForRun: 'En file · envoyé à la fin de ce tour',
-  },
-  ja: {
+      queuedForRun: 'En file · envoyé à la fin de ce tour'
+    },
+    ja: {
       messageHermes: 'Hermes へのメッセージ',
       portalPlaceholders: [
         agent => `${agent} に何でも聞く`,
@@ -189,8 +194,10 @@ export const portalComposerCopy: Record<
       voiceSettings: '音声設定',
       wakeWordLabel: 'ウェイクワード',
       wakeWordHint: phrase => `「${phrase}」で開始`,
-      wakeWordUnspellable: phrases => `ウェイクワードモデルは ${phrases} を認識できません。アクセントのない英字のフレーズを選んでください`,
-      wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} は ${agent} にも設定されています。開くのは ${winner} です`,
+      wakeWordUnspellable: phrases =>
+        `ウェイクワードモデルは ${phrases} を認識できません。アクセントのない英字のフレーズを選んでください`,
+      wakeWordPhraseTaken: (phrase, agent, winner) =>
+        `${phrase} は ${agent} にも設定されています。開くのは ${winner} です`,
       wakeWordNotSaved: reason => `ウェイクワードは今のところオンですが、保存できませんでした: ${reason}`,
       addFilesOrLinks: 'ファイルまたはリンクを追加',
       filesAndPhotos: 'ファイルと写真',
@@ -199,9 +206,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ でファイル、/ でコマンド',
       moreOptions: 'その他のオプション',
       changeModel: 'モデルを変更',
-      queuedForRun: 'キュー済み · この実行の終了後に送信',
-  },
-  ru: {
+      queuedForRun: 'キュー済み · この実行の終了後に送信'
+    },
+    ru: {
       messageHermes: 'Сообщение Hermes',
       portalPlaceholders: [
         agent => `Спросите ${agent} о чём угодно`,
@@ -228,7 +235,8 @@ export const portalComposerCopy: Record<
       voiceSettings: 'Настройки голоса',
       wakeWordLabel: 'Слово активации',
       wakeWordHint: phrase => `Скажите «${phrase}», чтобы начать`,
-      wakeWordUnspellable: phrases => `Модель пробуждения не распознаёт ${phrases}; выберите фразу из простых латинских букв`,
+      wakeWordUnspellable: phrases =>
+        `Модель пробуждения не распознаёт ${phrases}; выберите фразу из простых латинских букв`,
       wakeWordPhraseTaken: (phrase, agent, winner) => `${phrase} также задана для ${agent}; она открывает ${winner}`,
       wakeWordNotSaved: reason => `Слово пробуждения пока включено, но сохранить настройку не удалось: ${reason}`,
       addFilesOrLinks: 'Добавить файлы или ссылки',
@@ -238,9 +246,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ для файлов, / для команд',
       moreOptions: 'Ещё',
       changeModel: 'Сменить модель',
-      queuedForRun: 'В очереди · отправится по завершении',
-  },
-  zh: {
+      queuedForRun: 'В очереди · отправится по завершении'
+    },
+    zh: {
       messageHermes: '给 Hermes 发消息',
       portalPlaceholders: [
         agent => `向 ${agent} 提问`,
@@ -277,9 +285,9 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ 选择文件，/ 选择命令',
       moreOptions: '更多选项',
       changeModel: '切换模型',
-      queuedForRun: '已排队 · 本轮结束后发送',
-  },
-  zhhant: {
+      queuedForRun: '已排队 · 本轮结束后发送'
+    },
+    zhhant: {
       messageHermes: '傳訊息給 Hermes',
       portalPlaceholders: [
         agent => `向 ${agent} 提問`,
@@ -316,6 +324,6 @@ export const portalComposerCopy: Record<
       attachTipAdvanced: '@ 選擇檔案，/ 選擇指令',
       moreOptions: '更多選項',
       changeModel: '切換模型',
-      queuedForRun: '已排隊 · 本輪結束後傳送',
-  },
-}
+      queuedForRun: '已排隊 · 本輪結束後傳送'
+    }
+  }

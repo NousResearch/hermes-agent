@@ -21,7 +21,9 @@ const BASE_WAKE = {
   notice: '',
   pending: false,
   phrase: 'hey hermes',
-  unheard: [], unsaved: '', unsavedIf: ''
+  unheard: [],
+  unsaved: '',
+  unsavedIf: ''
 }
 
 beforeEach(() => {
@@ -84,8 +86,20 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       available: false,
       engines: {
         'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Kore' },
-        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
-        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no xAI API key', source: null, voice: 'ara' }
+        'gpt-live': {
+          available: false,
+          model: 'gpt-live-1',
+          reason: 'no OpenAI API key',
+          source: null,
+          voice: 'marin'
+        },
+        'grok-live': {
+          available: false,
+          model: 'grok-voice-latest',
+          reason: 'no xAI API key',
+          source: null,
+          voice: 'ara'
+        }
       },
       greeting: true,
       mode: 'chained',
@@ -113,7 +127,12 @@ describe('VoiceEngineRows missing key navigation (HADESK-87)', () => {
       return [url.pathname, url.searchParams.get('tab'), url.searchParams.get('pview'), url.searchParams.get('key')]
     }
 
-    expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual(['/settings', 'providers', 'keys', 'XAI_API_KEY'])
+    expect(opened('Grok Voice: sign in or add an xAI API key')).toEqual([
+      '/settings',
+      'providers',
+      'keys',
+      'XAI_API_KEY'
+    ])
     expect(opened('GPT-Live: sign in or add an OpenAI API key')).toEqual([
       '/settings',
       'providers',
@@ -132,7 +151,13 @@ describe('VoiceEngineRows Grok Voice sign-in', () => {
     $voiceLiveStatus.set({
       available: false,
       engines: {
-        'grok-live': { available: false, model: 'grok-voice-latest', reason: 'no credential', source: null, voice: 'ara' }
+        'grok-live': {
+          available: false,
+          model: 'grok-voice-latest',
+          reason: 'no credential',
+          source: null,
+          voice: 'ara'
+        }
       },
       greeting: true,
       mode: 'chained',
@@ -164,7 +189,13 @@ describe('VoiceEngineRows engine family', () => {
       available: true,
       engines: {
         'gemini-live': { available: true, model: 'gemini-3.8-live', reason: null, source: null, voice: 'Laomedeia' },
-        'gpt-live': { available: false, model: 'gpt-live-1', reason: 'no OpenAI API key', source: null, voice: 'marin' },
+        'gpt-live': {
+          available: false,
+          model: 'gpt-live-1',
+          reason: 'no OpenAI API key',
+          source: null,
+          voice: 'marin'
+        },
         'grok-live': { available: true, model: 'grok-voice-latest', reason: null, source: null, voice: 'eve' }
       },
       greeting: true,

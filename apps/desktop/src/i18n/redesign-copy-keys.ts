@@ -81,7 +81,9 @@ function indexTuples(value: unknown): unknown {
     return Object.fromEntries(value.map((slot, index) => [String(index), indexTuples(slot)]))
   }
 
-  return isRecord(value) ? Object.fromEntries(Object.entries(value).map(([key, slot]) => [key, indexTuples(slot)])) : value
+  return isRecord(value)
+    ? Object.fromEntries(Object.entries(value).map(([key, slot]) => [key, indexTuples(slot)]))
+    : value
 }
 
 /** `{ [namespace]: english copy }`: the tree whose dotted leaves a pack may translate. */

@@ -85,7 +85,8 @@ export function applyDesktopBootProgress(progress: DesktopBootProgress) {
   // boot failure — failDesktopBoot is terminal for this boot cycle.
   const error = progress.error ?? (current.running ? null : current.error)
   // The kind belongs to the error it came with.
-  const errorKind = progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
+  const errorKind =
+    progress.errorKind !== undefined ? progress.errorKind : error === current.error ? current.errorKind : null
 
   $desktopBoot.set({
     ...current,

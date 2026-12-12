@@ -137,18 +137,21 @@ export class LiveUtteranceHold {
     const now = Date.now()
     const wait = Math.min(DELEGATION_SETTLE_MS - (now - this.lastUserAt), DELEGATION_HOLD_MAX_MS - (now - held.since))
 
-    held.timer = window.setTimeout(() => {
-      const at = Date.now()
+    held.timer = window.setTimeout(
+      () => {
+        const at = Date.now()
 
-      if (at - this.lastUserAt < DELEGATION_SETTLE_MS && at - held.since < DELEGATION_HOLD_MAX_MS) {
-        this.armDelegationHold()
+        if (at - this.lastUserAt < DELEGATION_SETTLE_MS && at - held.since < DELEGATION_HOLD_MAX_MS) {
+          this.armDelegationHold()
 
-        return
-      }
+          return
+        }
 
-      this.heldDelegation = null
-      this.openDelegation(held.id, requestContext(this.host.contextWindow(), held.utterance))
-    }, Math.max(0, wait))
+        this.heldDelegation = null
+        this.openDelegation(held.id, requestContext(this.host.contextWindow(), held.utterance))
+      },
+      Math.max(0, wait)
+    )
   }
 
   /** The delegation owns what the user just said: words after it are a new utterance. */

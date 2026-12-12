@@ -41,9 +41,7 @@ describe('useEnsurePaletteProjects', () => {
   })
 
   it('skips tree refresh but still allows one-time repo discovery when projects already exist', () => {
-    $projectTree.set([
-      { id: 'proj-1', label: 'Manual Workspace', path: '/srv/manual', repos: [], sessionCount: 0 }
-    ])
+    $projectTree.set([{ id: 'proj-1', label: 'Manual Workspace', path: '/srv/manual', repos: [], sessionCount: 0 }])
 
     renderHook(() => useEnsurePaletteProjects())
 

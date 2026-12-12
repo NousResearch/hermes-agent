@@ -391,7 +391,10 @@ describe.each([
     act(() => {
       handlers.onDelegation('d1', stop, mode === 'gpt-live' ? undefined : { action: 'ask', request: 'Stop.' })
     })
-    transport.context = [...stop, { endMs: 2, speaker: 'user', startMs: 1, text: ' Actually, what time is it in Tokyo?' }]
+    transport.context = [
+      ...stop,
+      { endMs: 2, speaker: 'user', startMs: 1, text: ' Actually, what time is it in Tokyo?' }
+    ]
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2_000)
     })
@@ -563,16 +566,18 @@ describe('Live engine work outlives the call', () => {
   it('hanging up closes the voice only: a delegated Hermes turn still running is not interrupted', async () => {
     const onInterrupt = vi.fn()
     const onSubmit = vi.fn()
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: vi.fn(),
-        enabled: true,
-        onInterrupt,
-        onSubmit,
-        pendingResponse: () => null,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onInterrupt,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
 
     await act(async () => {
@@ -624,15 +629,17 @@ describe('Live engine work outlives the call', () => {
   it('a busy flicker while a new chat re-homes its first turn does not drop the spoken answer', async () => {
     vi.useFakeTimers()
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: vi.fn(),
-        enabled: true,
-        onSubmit: vi.fn(),
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onSubmit: vi.fn(),
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
 
     await act(async () => {
@@ -640,7 +647,9 @@ describe('Live engine work outlives the call', () => {
     })
     const session = transport.sessions.at(-1)!
     act(() => {
-      transport.handlers.at(-1)!.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
+      transport.handlers
+        .at(-1)!
+        .onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
     })
     hook.rerender({ busy: true })
     await act(async () => {
@@ -680,17 +689,19 @@ describe('Each live call starts clean', () => {
 
   it('a call that ended while the user was talking does not keep the next call from speaking results', async () => {
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        onSubmit: vi.fn(),
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          onSubmit: vi.fn(),
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
 
     await act(async () => {
@@ -707,7 +718,9 @@ describe('Each live call starts clean', () => {
     })
     const session = transport.sessions.at(-1)!
     act(() => {
-      transport.handlers.at(-1)!.onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
+      transport.handlers
+        .at(-1)!
+        .onDelegation('d2', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'weather in Lisbon' }])
     })
     hook.rerender({ busy: true })
     await act(async () => {
@@ -777,19 +790,21 @@ describe('Live voice while Hermes works', () => {
 
   /** A GPT-Live call with one delegation running ("busy"), driven through its handlers. */
   async function delegating(turn: Turn) {
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        turnProgress: () => ({ stepsDone: turn.steps ?? 0, todo: turn.todo, tool: turn.tool }),
-        busy,
-        // As in the app: a consumed reply is marked spoken and no longer pending.
-        consumePendingResponse: () => {
-          turn.reply = null
-        },
-        enabled: true,
-        onSubmit: vi.fn(),
-        pendingResponse: () => turn.reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          turnProgress: () => ({ stepsDone: turn.steps ?? 0, todo: turn.todo, tool: turn.tool }),
+          busy,
+          // As in the app: a consumed reply is marked spoken and no longer pending.
+          consumePendingResponse: () => {
+            turn.reply = null
+          },
+          enabled: true,
+          onSubmit: vi.fn(),
+          pendingResponse: () => turn.reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
 
     await act(async () => {
@@ -801,9 +816,10 @@ describe('Live voice while Hermes works', () => {
       handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'top Hacker News stories' }])
     })
     hook.rerender({ busy: true })
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
 
     return { handlers, hook, session, wait }
   }
@@ -819,11 +835,17 @@ describe('Live voice while Hermes works', () => {
     await wait(2_000)
     await wait(2_000)
     expect(session.think).toHaveBeenCalledOnce()
-    expect(session.think).toHaveBeenCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".')
+    expect(session.think).toHaveBeenCalledWith(
+      'd1',
+      'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".'
+    )
 
     turn.tool = { args: { url: 'https://news.ycombinator.com/' }, name: 'web_extract' }
     await wait(400)
-    expect(session.think).toHaveBeenLastCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: reading a web page on news.ycombinator.com.')
+    expect(session.think).toHaveBeenLastCalledWith(
+      'd1',
+      'Status (do not read out): the task is still running, nothing is finished; latest: reading a web page on news.ycombinator.com.'
+    )
     expect(session.think).toHaveBeenCalledTimes(2)
     expect(session.speak).not.toHaveBeenCalled()
   })
@@ -852,7 +874,10 @@ describe('Live voice while Hermes works', () => {
     expect(session.progress).not.toHaveBeenCalled()
     await wait(400)
     expect(session.progress).toHaveBeenCalledOnce()
-    expect(session.progress).toHaveBeenCalledWith('d1', 'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".')
+    expect(session.progress).toHaveBeenCalledWith(
+      'd1',
+      'Status (do not read out): the task is still running, nothing is finished; latest: searching the web for "Hacker News top stories".'
+    )
 
     await wait(19_600)
     expect(session.progress).toHaveBeenCalledOnce()
@@ -942,7 +967,11 @@ describe('Live voice while Hermes works', () => {
   it('a status question asked as the long result ends is answered from the finished note, not the last progress note', async () => {
     // Grok e-bike run: the 35 s result ended just as the user asked "How far along are you?"; the
     // note still waited for a quiet floor, so the voice answered "still on it, reading the last source".
-    const turn: Turn = { reply: null, steps: 9, tool: { args: { url: 'https://www.bicycling.com/' }, name: 'web_extract' } }
+    const turn: Turn = {
+      reply: null,
+      steps: 9,
+      tool: { args: { url: 'https://www.bicycling.com/' }, name: 'web_extract' }
+    }
     const { handlers, hook, session, wait } = await delegating(turn)
 
     await wait(4_000)
@@ -966,7 +995,11 @@ describe('Live voice while Hermes works', () => {
   })
 
   it('a quick answer held behind the user still talking is not overwritten by a running note (review repro)', async () => {
-    const turn: Turn = { reply: null, steps: 2, tool: { args: { query: 'weekend weather Austin' }, name: 'web_search' } }
+    const turn: Turn = {
+      reply: null,
+      steps: 2,
+      tool: { args: { query: 'weekend weather Austin' }, name: 'web_search' }
+    }
     const { handlers, hook, session, wait } = await delegating(turn)
 
     // The answer is complete inside the note hold, while the user keeps talking.
@@ -1016,25 +1049,28 @@ describe('Live voice while Hermes works', () => {
     // and the pick was never heard.
     const onSubmit = vi.fn()
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        onSubmit,
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          onSubmit,
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.handlers.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
 
     act(() => {
       handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'compare five commuter e-bikes' }])
@@ -1047,7 +1083,9 @@ describe('Live voice while Hermes works', () => {
     await wait(3_000)
     act(() => handlers.onSpeakingChange?.(false))
     act(() => {
-      handlers.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'make sure it says whether each one has a throttle' }])
+      handlers.onDelegation('d2', [
+        { endMs: 2, speaker: 'user', startMs: 1, text: 'make sure it says whether each one has a throttle' }
+      ])
     })
 
     const [prompt, context] = onSubmit.mock.calls.at(-1) as [string, string]
@@ -1062,18 +1100,20 @@ describe('Live voice while Hermes works', () => {
     const onInterrupt = vi.fn()
     const turn: { reply: null | VoiceReply } = { reply: null }
 
-    const hook = renderHook(({ busy }: { busy: boolean }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          turn.reply = null
-        },
-        enabled: true,
-        onInterrupt,
-        onSubmit,
-        pendingResponse: () => turn.reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }: { busy: boolean }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            turn.reply = null
+          },
+          enabled: true,
+          onInterrupt,
+          onSubmit,
+          pendingResponse: () => turn.reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
 
     await act(async () => {
@@ -1081,10 +1121,12 @@ describe('Live voice while Hermes works', () => {
     })
     const handlers = transport.handlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
-    const userSays = (text: string) => act(() => handlers.onTranscript?.({ endMs: 1, speaker: 'user', startMs: 0, text }))
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
+    const userSays = (text: string) =>
+      act(() => handlers.onTranscript?.({ endMs: 1, speaker: 'user', startMs: 0, text }))
 
     // The transport keeps one fragment per thing said: every delegation's window holds the same ones.
     const request = { endMs: 1, speaker: 'user' as const, startMs: 0, text: 'plan a hike for the better weekend day' }
@@ -1160,7 +1202,7 @@ describe('Live voice while Hermes works', () => {
     expect(session.speak.mock.calls).toEqual([['d1', 'Saturday is the better day.']])
   })
 
-  it('a running turn\'s partial answer is not carried into the request that supersedes it', async () => {
+  it("a running turn's partial answer is not carried into the request that supersedes it", async () => {
     const onSubmit = vi.fn()
     const reply = voiceReply(true, ['a1', 'Lisbon will be'])
     const hook = renderHook(() =>
@@ -1178,7 +1220,9 @@ describe('Live voice while Hermes works', () => {
       await hook.result.current.start()
     })
     act(() => {
-      transport.handlers.at(-1)!.onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'check Rome instead' }])
+      transport.handlers
+        .at(-1)!
+        .onDelegation('d2', [{ endMs: 2, speaker: 'user', startMs: 1, text: 'check Rome instead' }])
     })
 
     expect(String(onSubmit.mock.calls.at(-1)?.[1])).not.toContain('never spoken')
@@ -1194,28 +1238,31 @@ describe('Live voice while Hermes works', () => {
   it('after a steer, every sentence of the redirected answer is spoken exactly once, under the same delegation', async () => {
     const onSteer = vi.fn(async () => true)
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        mode: 'gemini-live',
-        onSteer,
-        onSubmit: vi.fn(),
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          mode: 'gemini-live',
+          onSteer,
+          onSubmit: vi.fn(),
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.geminiHandlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
 
     act(() => {
       handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
@@ -1261,28 +1308,31 @@ describe('Live voice while Hermes works', () => {
   it('after a steer, words the cut-off answer gains before the redirect resolves are never voiced', async () => {
     let accept: (accepted: boolean) => void = () => {}
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        mode: 'gemini-live',
-        onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
-        onSubmit: vi.fn(),
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          mode: 'gemini-live',
+          onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
+          onSubmit: vi.fn(),
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.geminiHandlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
 
     act(() => {
       handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
@@ -1296,7 +1346,9 @@ describe('Live voice while Hermes works', () => {
       handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
     })
     // The old answer keeps streaming above the correction row while the redirect is in flight.
-    reply = belowCorrection(voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be']))
+    reply = belowCorrection(
+      voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be'])
+    )
     await wait(400)
     reply = belowCorrection(
       voiceReply(true, ['a1', 'Madrid will be cooler with highs around 12 degrees. Paris will be 15 degrees.'])
@@ -1324,28 +1376,31 @@ describe('Live voice while Hermes works', () => {
   it('a steer before the answer says anything still cuts the old words its stream writes above the correction', async () => {
     let accept: (accepted: boolean) => void = () => {}
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        mode: 'gemini-live',
-        onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
-        onSubmit: vi.fn(),
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          mode: 'gemini-live',
+          onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
+          onSubmit: vi.fn(),
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.geminiHandlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
 
     act(() => {
       handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
@@ -1376,83 +1431,92 @@ describe('Live voice while Hermes works', () => {
   it.each([
     ['had started its answer', ['a1', 'Paris will be 15 degrees.'] as [string, string]],
     ['had said nothing yet', null]
-  ])('a redirected answer that shows before the steer is acknowledged is spoken (the old turn %s)', async (_, oldWords) => {
-    let accept: (accepted: boolean) => void = () => {}
-    let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        mode: 'gemini-live',
-        onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
-        onSubmit: vi.fn(),
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
-    )
-    await act(async () => {
-      await hook.result.current.start()
-    })
-    const handlers = transport.geminiHandlers.at(-1)!
-    const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
-    const old: [string, string][] = oldWords ? [oldWords] : []
+  ])(
+    'a redirected answer that shows before the steer is acknowledged is spoken (the old turn %s)',
+    async (_, oldWords) => {
+      let accept: (accepted: boolean) => void = () => {}
+      let reply: null | VoiceReply = null
+      const hook = renderHook(
+        ({ busy }) =>
+          useVoiceLiveConversation({
+            busy,
+            consumePendingResponse: () => {
+              reply = null
+            },
+            enabled: true,
+            mode: 'gemini-live',
+            onSteer: () => new Promise<boolean>(resolve => (accept = resolve)),
+            onSubmit: vi.fn(),
+            pendingResponse: () => reply,
+            seedHistory: () => []
+          }),
+        { initialProps: { busy: false } }
+      )
+      await act(async () => {
+        await hook.result.current.start()
+      })
+      const handlers = transport.geminiHandlers.at(-1)!
+      const session = transport.sessions.at(-1)!
+      const wait = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms)
+        })
+      const old: [string, string][] = oldWords ? [oldWords] : []
 
-    act(() => {
-      handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
-    })
-    hook.rerender({ busy: true })
-    reply = old.length ? voiceReply(true, ...old) : null
-    await wait(3_000)
+      act(() => {
+        handlers.onDelegation('d1', [], { action: 'ask', request: 'Weekend weather in Lisbon, Madrid and Paris' })
+      })
+      hook.rerender({ busy: true })
+      reply = old.length ? voiceReply(true, ...old) : null
+      await wait(3_000)
 
-    act(() => {
-      handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
-    })
-    // The redirect took effect and its answer shows 800 ms later, below the correction row; the
-    // acknowledgement takes 2 s (review repro: elapsed time since the steer silenced this answer).
-    await wait(800)
-    reply = voiceReply(true, ...old, ['a2', 'Rome will be 22 degrees.', 1])
-    await wait(1_200)
-    await act(async () => {
-      accept(true)
-    })
-    reply = voiceReply(false, ...old, ['a2', 'Rome will be 22 degrees.', 1])
-    hook.rerender({ busy: false })
-    await wait(6_000)
+      act(() => {
+        handlers.onDelegation('d1', [], { action: 'steer', request: 'Swap Paris for Rome' })
+      })
+      // The redirect took effect and its answer shows 800 ms later, below the correction row; the
+      // acknowledgement takes 2 s (review repro: elapsed time since the steer silenced this answer).
+      await wait(800)
+      reply = voiceReply(true, ...old, ['a2', 'Rome will be 22 degrees.', 1])
+      await wait(1_200)
+      await act(async () => {
+        accept(true)
+      })
+      reply = voiceReply(false, ...old, ['a2', 'Rome will be 22 degrees.', 1])
+      hook.rerender({ busy: false })
+      await wait(6_000)
 
-    const said = spokenSentences(session.speak, 'd1')
-    expect(said.join(' ')).not.toContain('Paris')
-    expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
-  })
+      const said = spokenSentences(session.speak, 'd1')
+      expect(said.join(' ')).not.toContain('Paris')
+      expect(said.filter(s => s === 'Rome will be 22 degrees.')).toHaveLength(1)
+    }
+  )
 
   it('an aside newer speech overtakes while the voice answers it does not start the older request', async () => {
     const onSubmit = vi.fn()
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        onAside: vi.fn(async () => true),
-        onSubmit,
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          onAside: vi.fn(async () => true),
+          onSubmit,
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.handlers.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
     const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
 
     act(() => {
@@ -1493,27 +1557,30 @@ describe('Live voice while Hermes works', () => {
     const onAside = vi.fn(async () => true)
     const onSubmit = vi.fn()
     let reply: null | VoiceReply = null
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: () => {
-          reply = null
-        },
-        enabled: true,
-        onAside,
-        onSubmit,
-        pendingResponse: () => reply,
-        seedHistory: () => []
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: () => {
+            reply = null
+          },
+          enabled: true,
+          onAside,
+          onSubmit,
+          pendingResponse: () => reply,
+          seedHistory: () => []
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.handlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
     const fragment = (speaker: 'assistant' | 'user', text: string) => ({ endMs: 1, speaker, startMs: 0, text })
     // The user says it, GPT-Live answers (`voice`) and opens no delegation.
     const keptToItself = async (said: string, voice: string) => {
@@ -1617,7 +1684,10 @@ describe('Live voice while Hermes works', () => {
     const first = '1. REI Half Dome at 229 dollars, the best value.'
 
     await wait(5_000)
-    turn.reply = voiceReply(false, ['a1', [intro, first, '2. Big Agnes at 449 dollars.', '3. Nemo Dagger at 399 dollars.'].join('\n')])
+    turn.reply = voiceReply(false, [
+      'a1',
+      [intro, first, '2. Big Agnes at 449 dollars.', '3. Nemo Dagger at 399 dollars.'].join('\n')
+    ])
     hook.rerender({ busy: false })
     await wait(2_000)
 
@@ -1634,13 +1704,16 @@ describe('Live voice while Hermes works', () => {
     const { hook, session, wait } = await delegating(turn)
 
     await wait(5_000)
-    turn.reply = voiceReply(false, ['a1', [
+    turn.reply = voiceReply(false, [
+      'a1',
+      [
         'Three good downtown Austin options for Saturday dinner are:',
         '1. Hestia — contemporary American, live-fire cooking; a standout chef-driven pick.',
         '2. La Condesa — upscale Mexican; lively, creative food in the heart of downtown.',
         '3. Roaring Fork — wood-fired American; a warm, polished spot.',
         'Which one would you like to choose?'
-      ].join('\n')])
+      ].join('\n')
+    ])
     hook.rerender({ busy: false })
     await wait(2_000)
 
@@ -1667,25 +1740,28 @@ describe('Live voice while Hermes works', () => {
       return true
     })
     const onSubmit = vi.fn()
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: vi.fn(),
-        enabled: true,
-        onSubmit,
-        pendingResponse: () => null,
-        seedHistory: () => [],
-        voicePrompts: { answer, pending: () => pending, speech: p => `${p.question} Options: 1, 7 pm; 2, 8 pm.` }
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => [],
+          voicePrompts: { answer, pending: () => pending, speech: p => `${p.question} Options: 1, 7 pm; 2, 8 pm.` }
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.handlers.at(-1)!
     const session = transport.sessions.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
     act(() => {
       handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'book me a table at Nopa' }])
     })
@@ -1729,25 +1805,28 @@ describe('Live voice while Hermes works', () => {
     })
     const onAside = vi.fn(async () => true)
     const onSubmit = vi.fn()
-    const hook = renderHook(({ busy }) =>
-      useVoiceLiveConversation({
-        busy,
-        consumePendingResponse: vi.fn(),
-        enabled: true,
-        onAside,
-        onSubmit,
-        pendingResponse: () => null,
-        seedHistory: () => [],
-        voicePrompts: { answer, pending: () => pending, speech: p => `${p.question} Options: 1, 7 pm; 2, 8 pm.` }
-      }), { initialProps: { busy: false } }
+    const hook = renderHook(
+      ({ busy }) =>
+        useVoiceLiveConversation({
+          busy,
+          consumePendingResponse: vi.fn(),
+          enabled: true,
+          onAside,
+          onSubmit,
+          pendingResponse: () => null,
+          seedHistory: () => [],
+          voicePrompts: { answer, pending: () => pending, speech: p => `${p.question} Options: 1, 7 pm; 2, 8 pm.` }
+        }),
+      { initialProps: { busy: false } }
     )
     await act(async () => {
       await hook.result.current.start()
     })
     const handlers = transport.handlers.at(-1)!
-    const wait = (ms: number) => act(async () => {
-      await vi.advanceTimersByTimeAsync(ms)
-    })
+    const wait = (ms: number) =>
+      act(async () => {
+        await vi.advanceTimersByTimeAsync(ms)
+      })
     act(() => {
       handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'book me a table at Nopa' }], {
         utterance: 1

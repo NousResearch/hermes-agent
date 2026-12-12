@@ -708,7 +708,7 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
   },
   voice: {
     clientDirect:
-      'When this app is connected to a remote Hermes backend, it calls the speech-to-text and text-to-speech providers itself with that backend\'s settings and key, instead of passing audio through the backend. Off relays all audio through the backend.',
+      "When this app is connected to a remote Hermes backend, it calls the speech-to-text and text-to-speech providers itself with that backend's settings and key, instead of passing audio through the backend. Off relays all audio through the backend.",
     autoTts: 'Automatically speak assistant responses.',
     voiceChatMode:
       'Auto picks the first live voice below that can start (GPT-Live, then Grok Voice, then Gemini Live), else Chained. Chained turns your speech into text for Hermes, then reads the reply aloud with the providers below. GPT-Live, Grok Voice and Gemini Live talk with one live voice model that hands real tasks to Hermes. GPT-Live runs on a ChatGPT sign-in or an OpenAI API key ($0.05 per minute for the voice layer), Grok Voice on a SuperGrok / X Premium+ sign-in or an xAI API key, and Gemini Live on a Gemini API key; the accounts below choose which one each uses. ElevenLabs Realtime is picked only when you choose it: it uses your ElevenLabs API key and plan credits ($0.08 per minute plus model tokens).',
@@ -731,7 +731,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     elevenlabsLive: {
       model: 'ElevenLabs Realtime model: Mini is the fastest and cheapest, Max reasons before it answers.',
       voice: 'Voice for ElevenLabs Realtime mode (an ElevenLabs Realtime voice name).',
-      instructions: 'Extra sentences for the ElevenLabs voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+      instructions:
+        'Extra sentences for the ElevenLabs voice persona (tone, pace, language). Hermes keeps its own system prompt.'
     },
     geminiLive: {
       model: 'Gemini Live native-audio model used for full-duplex voice chat.',

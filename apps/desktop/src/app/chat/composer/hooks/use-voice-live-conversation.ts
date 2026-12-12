@@ -897,17 +897,7 @@ export function useVoiceLiveConversation({
     tick()
 
     return () => window.clearInterval(timer)
-  }, [
-    activeDelegation,
-    askedCard,
-    busy,
-    corrections,
-    finishedNote,
-    ledger,
-    refreshStatus,
-    setDelegation,
-    status
-  ])
+  }, [activeDelegation, askedCard, busy, corrections, finishedNote, ledger, refreshStatus, setDelegation, status])
 
   const toggleMute = useCallback(() => {
     setMuted(value => {

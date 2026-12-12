@@ -749,6 +749,22 @@ class TestBuildMessageEvent:
         assert seen == [event.source.thread_id] == ["spaces/G/threads/T1"]
 
 
+    @pytest.mark.asyncio
+    async def test_relay_reply_expected_false_reaches_the_event(self, adapter):
+        """A relay may forward a room message that is not addressed to the bot and mark it
+        ``reply_expected: false`` so the agent may stay silent; without the flag nothing changes."""
+        base = {"event_type": "MESSAGE", "sender_email": "u@example.com", "sender_display_name": "U",
+                "text": "anyone know the tracking number?", "space_name": "spaces/RELAY",
+                "space_type": "SPACE", "thread_name": "spaces/RELAY/threads/T1",
+                "message_name": "spaces/RELAY/messages/T1.M1"}
+        for extra, expected in (({"reply_expected": False}, False), ({}, None), ({"reply_expected": True}, None)):
+            env = {**base, **extra}
+            msg, space, _fmt = GoogleChatAdapter._extract_message_payload(env)
+            event = await adapter._build_message_event(msg, {**env, "space": space})
+            assert event is not None
+            assert event.reply_expected is expected, extra
+
+
 # ===========================================================================
 # send() — text, patch-in-place, chunking, error handling
 # ===========================================================================
@@ -872,6 +888,20 @@ class TestSend:
 
 
 class TestTypingLifecycle:
+
+    @pytest.mark.parametrize("reply_expected, starts", [(False, False), (None, True), (True, True)])
+    def test_no_typing_card_for_unaddressed_messages(self, adapter, reply_expected, starts):
+        """Chat's typing marker is a posted message; a turn the bot need not answer would leave it
+        behind as a "no reply" card, so no marker starts for ``reply_expected is False``."""
+        source = adapter.build_source(chat_id="spaces/S", chat_type="group", user_id="u@example.com")
+        event = MessageEvent(text="hi", message_type=MessageType.TEXT, source=source,
+                             reply_expected=reply_expected)
+        sentinel = object()
+        with patch.object(_gc_mod.BasePlatformAdapter, "_start_typing_refresh",
+                          return_value=sentinel) as base_start:
+            result = adapter._start_typing_refresh(event, asyncio.Event(), None)
+        assert (result is sentinel) is starts
+        assert base_start.called is starts
 
 
     @pytest.mark.asyncio

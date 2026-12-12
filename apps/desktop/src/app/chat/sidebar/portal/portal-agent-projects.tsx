@@ -203,10 +203,17 @@ function PortalProjectMenuItems({
         {p.menuRename}
       </kit.Item>
       {project.backend ? (
-        <kit.Item disabled={activeProjectId === project.id} onSelect={() => void setActiveProject(project.id)}>
-          <Codicon aria-hidden name="target" size="0.875rem" />
-          {p.menuSetActive}
-        </kit.Item>
+        activeProjectId === project.id ? (
+          <kit.Item onSelect={() => void setActiveProject(null)}>
+            <Codicon aria-hidden name="circle-slash" size="0.875rem" />
+            {p.menuClearActive}
+          </kit.Item>
+        ) : (
+          <kit.Item onSelect={() => void setActiveProject(project.id)}>
+            <Codicon aria-hidden name="target" size="0.875rem" />
+            {p.menuSetActive}
+          </kit.Item>
+        )
       ) : null}
       {onMove && (
         <>

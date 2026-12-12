@@ -10,6 +10,7 @@ from __future__ import annotations
 from contextlib import suppress
 import json
 import logging
+import os
 import threading
 import urllib.request
 
@@ -87,14 +88,48 @@ def managed_get_json(base: str, api_key: str, route: str, timeout_s: float) -> o
         return json.loads(r.read())
 
 
-def resolve_llamacpp_endpoint(config: dict | None = None,
-                              wait_for_boot_s: float = 8.0) -> dict | None:
-    """Managed-first, detection-second endpoint for llamacpp aliases.
+def _detected_server_api_key(config: dict | None, explicit_api_key: str | None = None) -> str:
+    cfg = config or {}
+    local_cfg = cfg.get("local_runtime") or {}
+    model_cfg = cfg.get("model") or {}
+    model_provider = ""
+    if isinstance(model_cfg, dict) and isinstance(model_cfg.get("provider"), str):
+        model_provider = model_cfg["provider"].strip().lower()
+    scoped_model_key = (
+        model_cfg.get("api_key")
+        if isinstance(model_cfg, dict) and model_provider in LLAMACPP_ALIASES
+        else None
+    )
+    for candidate in (
+        explicit_api_key,
+        local_cfg.get("api_key") if isinstance(local_cfg, dict) else None,
+        scoped_model_key,
+        os.environ.get("LLAMACPP_API_KEY"),
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+    return ""
 
-    Boot-race rung: on a fresh backend start there is NO state file yet — the lifespan boot thread
-    is still spawning the server (≈1-3 s) while the desktop's readiness probe fires the moment the
-    WebSocket connects.
-    """
+
+def _verify_llamacpp_auth_probe(base_url: str, api_key: str, timeout_s: float = 3.0) -> bool:
+    """Confirm the key authenticates and fingerprints a genuine llama-server via /props."""
+    root = base_url.rsplit("/v1", 1)[0]
+    req = urllib.request.Request(f"{root}/props", headers={"Authorization": f"Bearer {api_key}"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as r:
+            if r.status != 200:
+                return False
+            raw = r.read()
+            props = json.loads(raw) if raw else None
+            return isinstance(props, dict) and bool(str(props.get("build_info", "")).strip())
+    except Exception:
+        return False
+
+
+def resolve_llamacpp_endpoint(config: dict | None = None,
+                              wait_for_boot_s: float = 8.0,
+                              explicit_api_key: str | None = None) -> dict | None:
+    """Managed-first, detection-second endpoint for llamacpp aliases."""
     managed = _state_endpoint()
     if managed:
         return managed
@@ -103,8 +138,12 @@ def resolve_llamacpp_endpoint(config: dict | None = None,
 
     ports = ((config or {}).get("local_runtime") or {}).get("detect_ports") or []
     hit = detect_server(extra_ports=tuple(int(p) for p in ports))
-    if hit and not hit.auth_required:
-        return {"base_url": hit.base_url, "api_key": ""}
+    if hit:
+        if not hit.auth_required:
+            return {"base_url": hit.base_url, "api_key": ""}
+        api_key = _detected_server_api_key(config, explicit_api_key)
+        if api_key and _verify_llamacpp_auth_probe(hit.base_url, api_key):
+            return {"base_url": hit.base_url, "api_key": api_key}
 
     if wait_for_boot_s > 0 and _boot_in_flight(config):
         _kick_managed_boot(config)

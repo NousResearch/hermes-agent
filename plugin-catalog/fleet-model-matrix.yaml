@@ -1,34 +1,30 @@
 name: fleet-model-matrix
 title: "Fleet Model Matrix"
 repo: https://github.com/cygnostik/hermes-FMM
-sha: "c64f72a4b318d2e235c840fca0247c493b8ba50f"
+sha: "7e0a5b82d43eb84ad33a26b602842372b66f9c35"
 description: >-
-  Unified multi-profile and cross-machine manager for Auxiliary task models,
-  Delegation model_map routes/presets, and Mixture-of-Agents (MoA) presets with
-  preflight readiness checks, structural diff preview, readback verification,
-  and one-click rollback. Disclosure — reads and writes the auxiliary,
-  delegation, and moa sections (plus main model, fallback_providers, and
-  non-secret provider endpoint stubs only when explicitly toggled on) in
-  selected profiles' config.yaml through public Hermes config and Gateway
-  JSON-RPC seams across machines registered in Hermes Desktop. Makes zero
-  third-party network calls, runs no background daemons, never opens .env or
-  auth.json, and strips credential literals from saved/exported preset packs
-  while preserving target api_key and ${ENV_VAR} references on write;
-  pre-change rollback snapshots of modified routing sections are stored locally
-  in 0700 directories with 0600 permissions.
+  Compare model settings across Hermes agents. Preview changes, apply them
+  to selected agents and restore from backups. Save presets for auxiliary
+  tasks, delegation and Mixture of Agents. Disclosure — reads routing settings
+  from connected profiles and writes selected sections through Hermes config
+  and gateway APIs. Main model, fallbacks and provider endpoints are optional.
+  Presets and backups are stored in plugin data with recognized credential
+  values filtered out. With explicit consent, Hermes can enable plugins or
+  download them from the catalog on destination agents. Compatible older
+  gateways may use profile-scoped Hermes CLI commands.
 maintainer: "cygnostik"
 tier: community
 category: models
 requires_hermes: ">=1.0.0"
-version: "1.0.0"
+version: "1.1.0"
 docs_url: https://github.com/cygnostik/hermes-FMM#readme
 readme: true
-image: https://raw.githubusercontent.com/cygnostik/hermes-FMM/c64f72a4b318d2e235c840fca0247c493b8ba50f/docs/screenshots/catalog-banner-1200x600.png
+image: https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/catalog-banner-1200x600.png
 screenshots:
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/c64f72a4b318d2e235c840fca0247c493b8ba50f/docs/screenshots/01-matrix-overview-dark.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/c64f72a4b318d2e235c840fca0247c493b8ba50f/docs/screenshots/02-fleet-diff-preview.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/c64f72a4b318d2e235c840fca0247c493b8ba50f/docs/screenshots/03-moa-and-delegation-editor.png
-  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/c64f72a4b318d2e235c840fca0247c493b8ba50f/docs/screenshots/04-light-theme.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/01-matrix-overview-dark.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/02-fleet-diff-preview.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/03-moa-and-delegation-editor.png
+  - https://raw.githubusercontent.com/cygnostik/hermes-FMM/7e0a5b82d43eb84ad33a26b602842372b66f9c35/docs/screenshots/04-light-theme.png
 platforms: []
 capabilities:
   provides_tools: []

@@ -71,12 +71,12 @@ def test_valid_shapes_are_accepted(hermes_env):
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
 
     no_agent_job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local"
     )
     assert no_agent_job["no_agent"] is True
 
     script_only_agent_job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", deliver="local"
     )
     assert script_only_agent_job["script"] == "w.sh"
     assert script_only_agent_job["no_agent"] is False
@@ -126,7 +126,7 @@ def test_update_job_rejects_removing_script_from_a_no_agent_job(hermes_env, blan
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local"
     )
 
     with pytest.raises(ValueError, match="no_agent=True requires a script"):
@@ -140,7 +140,7 @@ def test_update_job_rejects_swapping_script_for_prompt_on_a_no_agent_job(hermes_
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local"
     )
 
     with pytest.raises(ValueError, match="no_agent=True requires a script"):
@@ -152,7 +152,7 @@ def test_update_job_allows_dropping_script_when_no_agent_is_turned_off(hermes_en
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local"
     )
 
     update_job(job["id"], {"no_agent": False, "script": None, "prompt": "check the news"})
@@ -166,7 +166,7 @@ def test_update_job_allows_swapping_the_script_of_a_no_agent_job(hermes_env):
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local"
     )
 
     update_job(job["id"], {"script": "other.sh"})
@@ -178,7 +178,7 @@ def test_update_job_allows_clearing_prompt_when_script_remains(hermes_env):
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt="summarize this", schedule="every 5m", script="w.sh", deliver="local"
+        prompt="summarize this", schedule="every 5m", target="scheduler", script="w.sh", deliver="local"
     )
 
     update_job(job["id"], {"prompt": ""})
@@ -272,7 +272,7 @@ def _legacy_no_agent_scriptless_job(hermes_env, script_value=None):
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="every 5m", script="w.sh", no_agent=True, deliver="local"
+        prompt=None, schedule="every 5m", target="scheduler", script="w.sh", no_agent=True, deliver="local"
     )
     jobs = load_jobs()
     for stored in jobs:
@@ -397,7 +397,7 @@ def test_tool_update_rejects_the_destructive_shape_on_a_script_job(hermes_env):
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="0 2 * * *", script="w.sh",
+        prompt=None, schedule="0 2 * * *", target="scheduler", script="w.sh",
         name="Daily Wiki Backup", deliver="local",
     )
     before = dict(get_job(job["id"]))
@@ -415,7 +415,7 @@ def test_tool_update_rejects_the_destructive_shape_on_a_no_agent_job(hermes_env)
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="0 8 * * *", script="w.sh", no_agent=True,
+        prompt=None, schedule="0 8 * * *", target="scheduler", script="w.sh", no_agent=True,
         name="Lil'Log RSS ingest watchdog", deliver="local",
     )
     before = dict(get_job(job["id"]))
@@ -439,7 +439,7 @@ def test_tool_update_blank_name_is_a_no_op(hermes_env):
 
     (hermes_env / "scripts" / "w.sh").write_text("echo hi\n")
     job = create_job(
-        prompt=None, schedule="0 2 * * *", script="w.sh",
+        prompt=None, schedule="0 2 * * *", target="scheduler", script="w.sh",
         name="Daily Wiki Backup", deliver="local",
     )
 

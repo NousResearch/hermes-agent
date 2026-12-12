@@ -1301,7 +1301,7 @@ def test_managed_gateway_restart_preserves_active_worker_and_single_side_effect(
             prompt=None,
             schedule="every 1h",
             name="restart probe",
-            script=probe.name,
+            target="scheduler", script=probe.name,
             no_agent=True,
             deliver="telegram:123",
         )

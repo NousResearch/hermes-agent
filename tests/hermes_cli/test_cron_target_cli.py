@@ -14,11 +14,25 @@ def parser():
     return root
 
 
-def test_create_help_states_scheduler_default(capsys):
+def test_create_help_states_backend_default(capsys):
     with pytest.raises(SystemExit) as exc:
         parser().parse_args(["cron", "create", "--help"])
     assert exc.value.code == 0
-    assert "New script jobs default to scheduler." in " ".join(capsys.readouterr().out.split())
+    assert "New script jobs default to backend." in " ".join(capsys.readouterr().out.split())
+
+
+def test_create_without_target_persists_backend(tmp_path, monkeypatch):
+    from cron.jobs import list_jobs
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    script = tmp_path / "task.py"
+    script.write_text("print('scheduled')\n")
+    args = parser().parse_args([
+        "cron", "create", "1h", "--name", "backend default", "--no-agent", "--script", str(script),
+    ])
+    assert cron_cli.cron_create(args) == 0
+    job = next(job for job in list_jobs() if job["name"] == "backend default")
+    assert job["target"] == "backend"
 
 
 @pytest.mark.parametrize("target", ["scheduler", "backend"])

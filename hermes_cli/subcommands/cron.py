@@ -78,7 +78,7 @@ def build_cron_parser(subparsers, *, cmd_cron: Callable) -> None:
             "else via Python.")
     cron_create.add_argument("--target", choices=("scheduler", "backend"),
         help="Script execution target: scheduler host or configured terminal backend. "
-             "New script jobs default to scheduler.")
+             "New script jobs default to backend.")
     _flag(cron_create, "--no-agent", dest="no_agent", default=False,
         help="Skip the LLM entirely — run --script on schedule and deliver "
             "its stdout directly. Empty stdout = silent. Classic watchdog "

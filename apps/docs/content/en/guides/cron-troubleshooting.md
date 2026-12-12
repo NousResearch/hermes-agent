@@ -154,10 +154,10 @@ If a job ran and failed, you may see error context in:
 ### Check 2: Common error patterns
 
 **"No such file or directory" for scripts**
-The `script` path must be an absolute path (or relative to the Hermes config directory). Verify:
+For `backend`, verify the absolute path inside the configured terminal backend, not on the scheduler host. For `scheduler`, verify the script under the profile’s `scripts/` directory:
 ```bash
 ls ~/.hermes/scripts/your-script.py   # Must exist
-hermes cron edit <job_id> --script ~/.hermes/scripts/your-script.py
+hermes cron edit <job_id> --script your-script.py
 ```
 
 **"Skill not found" at job execution**

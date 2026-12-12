@@ -58,7 +58,7 @@ def cron_env(tmp_path, monkeypatch):
         prompt="probe",
         schedule="every 10m",
         no_agent=True,
-        script="probe.py",
+        target="scheduler", script="probe.py",
     )
     now = datetime.now(UTC)
     jobs_mod.update_job(job["id"], {"next_run_at": (now - timedelta(minutes=1)).isoformat()})

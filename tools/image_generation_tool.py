@@ -810,8 +810,8 @@ def _confine_source_images(image_url, reference_image_urls, task_id, *, permitte
         # Providers open local paths themselves: hand them the on-disk spelling of a name the
         # model retyped with a plain space (macOS screenshot names carry U+202F before AM/PM).
         if isinstance(reference_image_urls, (list, tuple)):
-            reference_image_urls = [local_source_spelling(r) for r in reference_image_urls]
-        return local_source_spelling(image_url), reference_image_urls, None
+            reference_image_urls = [local_source_spelling(r, task_id) for r in reference_image_urls]
+        return local_source_spelling(image_url, task_id), reference_image_urls, None
     from tools.image_source import ImageResolutionError, resolve_local_source_to_data_url
 
     def resolve(ref):

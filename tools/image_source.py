@@ -11,11 +11,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
+
+from terminal_backends.workspace_paths import _resolve_base_dir
+
+logger = logging.getLogger(__name__)
 
 # Raw-bytes INGEST budget for sandbox and data: sources (50 MiB). The sandbox exec-read returns
 # the file as base64 on stdout, so captured text + decoded bytes + copies peak near 4x the file
@@ -84,7 +89,7 @@ async def resolve_image_source(
     # Local backend only: under a sandbox a miss must still reach the in-container read, so the
     # confinement boundary in this module's docstring holds.
     if host_target is not None and not host_target.is_file() and _is_local_terminal_backend():
-        alt = _on_disk_spelling(p)
+        alt = _on_disk_spelling(host_target)
         if alt is not None:
             host_target = _permitted_host_read_target(alt, ctx)
     if host_target is not None and host_target.is_file():
@@ -181,6 +186,20 @@ async def _download_to_bytes(url: str) -> bytes:
         tmp.unlink(missing_ok=True)
 
 
+def _anchor_local_path(p: Path, task_id: Optional[str] = None) -> Path:
+    """Anchor a relative local path to the session's working directory rather than the daemon's
+    process cwd, matching the file and terminal tools. Falls back to ``p`` (process cwd) if the
+    base directory cannot be resolved."""
+    if p.is_absolute():
+        return p
+    try:
+        base = _resolve_base_dir(task_id or "default")
+    except Exception:
+        logger.debug("session working directory unavailable for task %s", task_id, exc_info=True)
+        return p
+    return Path(base) / p if base else p
+
+
 def _on_disk_spelling(p: Path) -> Optional[Path]:
     """The one file beside ``p`` whose name differs from it only invisibly (NFC/NFD, a Unicode
     space such as the U+202F macOS puts before AM/PM in screenshot names, a curly apostrophe).
@@ -189,6 +208,8 @@ def _on_disk_spelling(p: Path) -> Optional[Path]:
     ``None`` when there is no such file or several (guessing between twins would read the wrong
     one). The caller still applies its confinement and credential-read guard to the result.
     """
+    if not p.name or p.exists():
+        return None
     from tools.builtin.files.models import filename_match_key
     target = filename_match_key(p.name)
     try:
@@ -199,14 +220,21 @@ def _on_disk_spelling(p: Path) -> Optional[Path]:
     return matches[0] if len(matches) == 1 else None
 
 
-def local_source_spelling(src):
-    """``src``, or the on-disk spelling of a local path that misses only by an invisible character
+def local_source_spelling(src, task_id: Optional[str] = None):
+    """``src``, anchored to the session's working directory when relative on the local backend, or
+    the on-disk spelling of a local path that misses only by an invisible character
     (:func:`_on_disk_spelling`). URLs, ``data:`` and non-strings pass through. For callers that
     open model-supplied paths themselves on the local backend (video, image/video generation)."""
     if not isinstance(src, str) or not src.strip() or _SCHEME_RE.match(src.strip()) \
             or src.strip().startswith("data:"):
         return src
     p = Path(os.path.expanduser(src.strip()))
+    if not p.is_absolute() and _is_local_terminal_backend():
+        anchored = _anchor_local_path(p, task_id)
+        if anchored.exists():
+            return str(anchored)
+        alt = _on_disk_spelling(anchored)
+        return str(alt) if alt is not None else src
     if p.exists():
         return src
     alt = _on_disk_spelling(p)
@@ -249,10 +277,11 @@ def _permitted_host_read_target(p: Path, ctx: ResolveContext) -> Optional[Path]:
     if hosted_scope() is not None:
         return None
     if _is_local_terminal_backend():
+        anchored = _anchor_local_path(p, ctx.task_id)
         try:
-            return p.resolve()
-        except Exception:
-            return p
+            return anchored.resolve()
+        except (OSError, RuntimeError):
+            return anchored
     from terminal_backends.credential_files import from_agent_visible_cache_path
     try:
         real = Path(from_agent_visible_cache_path(str(p))).resolve()

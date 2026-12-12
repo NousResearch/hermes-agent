@@ -98,6 +98,235 @@ class TestLocalBackend:
         assert res.origin == "file"
 
 
+class TestLocalSessionWorkingDirectory:
+    """Regression for #167433: under the local backend, relative media paths must anchor
+    to the session's working directory (TERMINAL_CWD / _resolve_base_dir), not the gateway
+    daemon's process cwd."""
+
+    @pytest.mark.asyncio
+    async def test_relative_path_resolves_against_terminal_cwd_not_process_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        (workspace / "shots").mkdir(parents=True)
+        (workspace / "shots" / "pic.png").write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        res = await isrc.resolve_image_source("shots/pic.png", isrc.ResolveContext())
+        assert res.data == PNG
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    async def test_relative_unicode_space_fallback_searches_terminal_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        (workspace / "Screenshot 2026-07-10 at 9.23.58\u202fAM.png").write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        res = await isrc.resolve_image_source(
+            "Screenshot 2026-07-10 at 9.23.58 AM.png", isrc.ResolveContext()
+        )
+        assert res.data == PNG
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    async def test_absolute_path_ignores_terminal_cwd(self, tmp_path, monkeypatch):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        elsewhere = tmp_path / "elsewhere"
+        for d in (daemon_dir, workspace, elsewhere):
+            d.mkdir()
+        img = elsewhere / "abs.png"
+        img.write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        res = await isrc.resolve_image_source(str(img), isrc.ResolveContext())
+        assert res.data == PNG
+        assert res.origin == "file"
+
+    @pytest.mark.asyncio
+    async def test_missing_relative_path_under_terminal_cwd_raises_not_found(
+        self, tmp_path, monkeypatch
+    ):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        with pytest.raises(isrc.SourceNotFound):
+            await isrc.resolve_image_source("missing.png", isrc.ResolveContext())
+
+    @pytest.mark.asyncio
+    async def test_credential_guard_blocks_relative_secret_under_terminal_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        (workspace / ".env").write_bytes(b"SECRET_KEY=topsecret\n")
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        with pytest.raises(isrc.SourceUnsafe):
+            await isrc.resolve_image_source(".env", isrc.ResolveContext())
+
+    @pytest.mark.asyncio
+    async def test_non_local_backend_does_not_host_read_relative_terminal_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        (workspace / "pic.png").write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "docker")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        with patch("tools.image_source._get_active_env", return_value=None):
+            with pytest.raises(isrc.SourceNotFound):
+                await isrc.resolve_image_source("pic.png", isrc.ResolveContext(task_id="t1"))
+
+    @pytest.mark.asyncio
+    async def test_hosted_scope_does_not_host_read_relative_terminal_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        from agent.runtime_scope import bind_state
+        from hermes_scope import Principal, Scope
+
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        (workspace / "pic.png").write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        hosted = Scope(
+            "tenant-test", "agent-1", Principal("user"),
+            owner=Principal("user"), can_administer=True,
+        )
+        with bind_state(hosted):
+            with patch("tools.image_source._get_active_env", return_value=None):
+                with pytest.raises(isrc.SourceNotFound):
+                    await isrc.resolve_image_source(
+                        "pic.png", isrc.ResolveContext(task_id="t1")
+                    )
+
+    @pytest.mark.asyncio
+    async def test_relative_path_honors_per_task_cwd_override(self, tmp_path, monkeypatch):
+        from tools.terminal_tool import clear_task_env_overrides, register_task_env_overrides
+
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        default_ws = tmp_path / "default_ws"
+        task_ws = tmp_path / "task_ws"
+        for d in (daemon_dir, default_ws, task_ws):
+            d.mkdir()
+        (task_ws / "scoped.png").write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(default_ws))
+        monkeypatch.chdir(daemon_dir)
+        register_task_env_overrides("sess-vision", {"cwd": str(task_ws)})
+        try:
+            res = await isrc.resolve_image_source(
+                "scoped.png", isrc.ResolveContext(task_id="sess-vision")
+            )
+            assert res.data == PNG
+            assert res.origin == "file"
+        finally:
+            clear_task_env_overrides("sess-vision")
+
+    def test_local_source_spelling_anchors_relative_paths_to_terminal_cwd(
+        self, tmp_path, monkeypatch
+    ):
+        isrc = _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        exact = workspace / "pic.png"
+        exact.write_bytes(PNG)
+        unicode_shot = workspace / "Screenshot 2026-07-10 at 9.23.58\u202fAM.png"
+        unicode_shot.write_bytes(PNG)
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        assert Path(isrc.local_source_spelling("pic.png")).resolve() == exact.resolve()
+        assert (
+            Path(
+                isrc.local_source_spelling("Screenshot 2026-07-10 at 9.23.58 AM.png")
+            ).resolve()
+            == unicode_shot.resolve()
+        )
+        assert isrc.local_source_spelling("missing.png") == "missing.png"
+
+    @pytest.mark.asyncio
+    async def test_materialize_video_and_confine_source_images_anchor_relative_paths(
+        self, tmp_path, monkeypatch
+    ):
+        from tools.image_generation_tool import _confine_source_images
+        from tools.vision_tools import _materialize_video
+
+        _reload(monkeypatch, tmp_path / "hermes")
+        daemon_dir = tmp_path / "daemon_install"
+        workspace = tmp_path / "workspace"
+        daemon_dir.mkdir()
+        workspace.mkdir()
+        img = workspace / "ref.png"
+        img.write_bytes(PNG)
+        clip = workspace / "clip.mp4"
+        clip.write_bytes(b"\x00\x00\x00\x18ftypmp42")
+
+        monkeypatch.setenv("TERMINAL_ENV", "local")
+        monkeypatch.setenv("TERMINAL_CWD", str(workspace))
+        monkeypatch.chdir(daemon_dir)
+
+        url, refs, err = _confine_source_images("ref.png", ["ref.png", "https://x/y.png"], "t1")
+        assert err is None
+        assert Path(url).resolve() == img.resolve()
+        assert Path(refs[0]).resolve() == img.resolve()
+        assert refs[1] == "https://x/y.png"
+
+        mat = await _materialize_video("clip.mp4", "t1", [])
+        assert mat.resolve() == clip.resolve()
+
+
 class TestBoundedHostRead:
     """Host reads stay within the ingest cap DURING the read, not after buffering the file."""
 

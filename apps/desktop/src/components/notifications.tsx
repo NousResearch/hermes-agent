@@ -279,7 +279,9 @@ export function toastTitleClassName() {
 }
 
 function NotificationItem({ notification, stack }: { notification: AppNotification; stack: CardStackAction }) {
-  const styles = tone[notification.kind]
+  // A plugin can pass any string as `kind` through the SDK notify door; a kind
+  // outside the tone map must degrade to the info look, not crash the stack.
+  const styles = tone[notification.kind] ?? tone.info
   const Icon = styles.icon
   const hasDetail = Boolean(notification.detail && notification.detail !== notification.message)
   const { t } = useI18n()
@@ -408,7 +410,8 @@ export function InlineNotice({
   children: ReactNode
   className?: string
 }) {
-  const styles = tone[kind]
+  // Same seatbelt as NotificationItem: an unknown kind degrades to info.
+  const styles = tone[kind] ?? tone.info
   const Icon = styles.icon
 
   return (

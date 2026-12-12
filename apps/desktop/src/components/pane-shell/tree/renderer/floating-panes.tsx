@@ -121,6 +121,11 @@ function FloatingPane({ pane }: { pane: Contribution }) {
       return
     }
 
+    // Primary button only: a non-primary press must not start (or steal) a drag.
+    if (event.button !== 0) {
+      return
+    }
+
     event.currentTarget.setPointerCapture(event.pointerId)
     drag.current = { x: event.clientX, y: event.clientY }
     event.preventDefault()
@@ -131,6 +136,14 @@ function FloatingPane({ pane }: { pane: Contribution }) {
       const from = drag.current
 
       if (!from) {
+        return
+      }
+
+      // No button held means the gesture was already taken away from us
+      // (capture can survive its press); without this a later free move
+      // teleports the pane.
+      if (event.buttons === 0) {
+        drag.current = null
         return
       }
 
@@ -146,7 +159,7 @@ function FloatingPane({ pane }: { pane: Contribution }) {
     [setRect]
   )
 
-  const onPointerUp = useCallback(
+  const endDrag = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
       if (!drag.current) {
         return
@@ -158,6 +171,12 @@ function FloatingPane({ pane }: { pane: Contribution }) {
     },
     [pane.id, rect, collapsed, persist]
   )
+
+  // A system-cancelled gesture (CaptureEnded, touch takeover, alt-tab mid-drag)
+  // must clear the drag the same way pointerup does, or the drag state sticks.
+  const onPointerCancel = endDrag
+
+  const onPointerUp = endDrag
 
   const toggleCollapsed = () => persist(rect, !collapsed)
 
@@ -178,6 +197,7 @@ function FloatingPane({ pane }: { pane: Contribution }) {
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
         style={{ touchAction: 'none' }}
       >
         <span className="truncate font-medium">{pane.title ?? pane.id}</span>

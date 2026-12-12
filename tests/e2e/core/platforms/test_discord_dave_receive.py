@@ -20,7 +20,7 @@ discord = pytest.importorskip("discord")
 davey = pytest.importorskip("davey")
 nacl_secret = pytest.importorskip("nacl.secret")
 
-from plugins.platforms.discord.adapter import VoiceReceiver
+from plugins.platforms.discord.voice.receiver import VoiceReceiver
 from plugins.platforms.discord.adapter_opus import load_opus_codec
 
 SSRC, SPEAKER, BOT = 100, 42, 9999

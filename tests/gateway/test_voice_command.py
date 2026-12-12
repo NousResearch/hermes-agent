@@ -371,7 +371,7 @@ class TestVoiceReceiver:
     """Test VoiceReceiver silence detection, SSRC mapping, and lifecycle."""
 
     def _make_receiver(self):
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         mock_vc = MagicMock()
         mock_vc._connection.secret_key = [0] * 32
         mock_vc._connection.dave_session = None
@@ -821,7 +821,7 @@ class TestDiscordVoiceChannelMethods:
 
         pcm_data = b"\x00" * 96000
 
-        with patch("plugins.platforms.discord.adapter.VoiceReceiver.pcm_to_wav"), \
+        with patch("plugins.platforms.discord.voice.receiver.VoiceReceiver.pcm_to_wav"), \
              patch("speech.transcription.transcriber.transcribe_audio",
                    return_value={"success": True, "transcript": "Hello"}), \
              patch("speech.voice_mode_transcript.is_whisper_hallucination", return_value=False):
@@ -953,7 +953,7 @@ class TestStopAcquiresLock:
 
     @staticmethod
     def _make_receiver():
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         vc = MagicMock()
         vc._connection.secret_key = [0] * 32
         vc._connection.dave_session = None
@@ -1208,7 +1208,7 @@ class TestVoiceReception:
 
     @staticmethod
     def _make_receiver(allowed_ids=None, members=None, dave=False, bot_id=9999):
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         vc = MagicMock()
         vc._connection.secret_key = [0] * 32
         vc._connection.dave_session = MagicMock() if dave else None
@@ -1290,7 +1290,7 @@ class TestVoiceReception:
 
     def _make_receiver_with_nacl(self, dave_session=None, mapped_ssrcs=None):
         """Create a receiver that can process _on_packet with mocked NaCl + Opus."""
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         vc = MagicMock()
         vc._connection.secret_key = [0] * 32
         vc._connection.dave_session = dave_session
@@ -1476,7 +1476,7 @@ class TestUDPKeepalive:
         adapter._voice_clients[111] = mock_vc
         mock_vc._connection = mock_conn
 
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
         mock_receiver_vc = MagicMock()
         mock_receiver_vc._connection.secret_key = [0] * 32
         mock_receiver_vc._connection.dave_session = None
@@ -1648,7 +1648,7 @@ class TestPcmToWav:
         import struct
         import wave
 
-        from plugins.platforms.discord.adapter import VoiceReceiver
+        from plugins.platforms.discord.voice.receiver import VoiceReceiver
 
         frames = 48000  # 1s @ 48kHz stereo
         pcm = b"".join(

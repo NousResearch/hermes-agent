@@ -1,9 +1,10 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
 
 import { DropdownMenu, DropdownMenuContent } from '@/components/ui/dropdown-menu'
 import { $localModelsEnabled } from '@/store/local-models-flag'
+import { setFullModelNamesFromConfig } from '@/store/model-name-display'
 import { $visibleModels } from '@/store/model-visibility'
 
 import { ModelCatalogMenu, type ModelMenuController } from './model-catalog-menu'
@@ -34,7 +35,30 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  setFullModelNamesFromConfig(false)
   vi.clearAllMocks()
+})
+
+it('shows distinct raw IDs when enabled and keeps matching raw routes in either mode', async () => {
+  const [first, second] = ['lab-east/claude-max', 'lab/east/claude-max']
+  getGlobalModelOptions.mockResolvedValue({
+    providers: [{ models: [first, second], name: 'Custom', slug: 'custom' }]
+  })
+  renderMenu()
+  expect(await screen.findAllByText('Max', { exact: true })).toHaveLength(2)
+
+  act(() => setFullModelNamesFromConfig(true))
+  expect(screen.getByText(first, { exact: true })).toBeTruthy()
+  expect(screen.getByText(second, { exact: true })).toBeTruthy()
+
+  fireEvent.change(screen.getByRole('textbox', { name: 'Search models' }), {
+    target: { value: first }
+  })
+  expect(await screen.findByText(first, { selector: 'mark' })).toBeTruthy()
+  expect(screen.queryByText(second, { exact: true })).toBeNull()
+
+  act(() => setFullModelNamesFromConfig(false))
+  expect(screen.getAllByText('Max', { exact: true })).toHaveLength(1)
 })
 
 function renderMenu() {

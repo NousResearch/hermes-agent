@@ -1163,6 +1163,8 @@ export const deOverrides = {
       introSplashDesc: 'Das Logo und der Prompt, die bei einem leeren Chat angezeigt werden.',
       modelPricingTitle: 'Modellpreise',
       modelPricingDesc: 'Eingabe-, Ausgabe- und Cache-Lesepreise pro Million Tokens in der Modellauswahl anzeigen.',
+      fullModelNamesTitle: 'Vollständige Modellnamen',
+      fullModelNamesDesc: 'Die ganze Modell-ID samt Routen-Präfix anzeigen – „group/claude-max“ statt nur „Max“.',
       reactionsTitle: 'Nachrichten-Reaktionen',
       reactionsDesc:
         'Emoji-Tapbacks im iMessage-Stil – reagieren Sie auf Nachrichten, und Hermes kann auf Ihre reagieren.',

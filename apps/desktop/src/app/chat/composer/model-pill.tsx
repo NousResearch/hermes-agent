@@ -17,6 +17,7 @@ import { contextBudgetLabel, contextPickBase } from '@/lib/context-variant'
 import { ChevronDown } from '@/lib/icons'
 import { formatModelPillLabel, providerDisplayName } from '@/lib/model-status-label'
 import { cn } from '@/lib/utils'
+import { $fullModelNames } from '@/store/model-name-display'
 import { $currentModelSource, setModelPickerOpen } from '@/store/session'
 import { usePortalShell } from '@/store/shell-variant'
 
@@ -71,6 +72,7 @@ export function ModelPill({
   const serviceTier = useStore(view.$serviceTier ?? UNKNOWN_TIER)
   const reasoningEffort = useStore(view.$reasoningEffort)
   const modelSource = useStore($currentModelSource)
+  const fullModelNames = useStore($fullModelNames)
   const runtimeId = useStore(view.$runtimeId)
   const [open, setOpen] = useState(false)
 
@@ -158,6 +160,7 @@ export function ModelPill({
       compact={compact}
       currentModel={currentModel}
       fastMode={fastMode}
+      full={fullModelNames}
       model={model}
       pillLabel={pillLabel}
       pinnedLabel={copy.modelPinned}
@@ -260,6 +263,7 @@ function ModelPillLabel({
   compact,
   currentModel,
   fastMode,
+  full,
   model,
   pillLabel,
   pinnedLabel,
@@ -270,6 +274,7 @@ function ModelPillLabel({
   compact: boolean
   currentModel: string
   fastMode: boolean
+  full: boolean
   model: ChatBarState['model']
   pillLabel: null | string | undefined
   pinnedLabel: string
@@ -282,15 +287,16 @@ function ModelPillLabel({
   }
 
   // A `…-900k` pick is the base model with the larger window: name the base, chip the window (the picker's chip).
-  const shownModel = contextPickBase(currentModel) ?? currentModel
+  const shownModel = full ? currentModel : (contextPickBase(currentModel) ?? currentModel)
 
   return (
     <>
       {currentModel.trim() ? (
         <span className="portal-composer-model-name truncate">
-          {pillLabel ??
+          {(full ? null : pillLabel) ??
             formatModelPillLabel(shownModel, {
               fastMode,
+              full,
               requireCapabilities: !runtimeId,
               serviceTier,
               supportsFast: model.supportsFast,

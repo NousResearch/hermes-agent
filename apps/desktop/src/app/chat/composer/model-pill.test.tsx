@@ -8,6 +8,7 @@ import { type SessionView, SessionViewProvider } from '@/app/chat/session-view'
 import { ModelMenuCloseContext } from '@/app/shell/model-menu-panel'
 import { registry } from '@/contrib/registry'
 import { formatModelPillLabel } from '@/lib/model-status-label'
+import { setFullModelNamesFromConfig } from '@/store/model-name-display'
 import {
   $activeSessionId,
   $currentModel,
@@ -37,7 +38,18 @@ afterEach(() => {
   setCurrentModel('')
   setCurrentModelSource('')
   setCurrentServiceTier('')
+  setFullModelNamesFromConfig(false)
   $shellChoice.set(null)
+})
+
+it('shows the exact routed ID on the composer pill when full names are on', () => {
+  const model = 'lab-east/gpt-6-900k'
+  render(<ModelPill disabled={false} model={modelState({ model })} />)
+  expect(screen.getByText(formatModelPillLabel('lab-east/gpt-6'))).toBeTruthy()
+
+  act(() => setFullModelNamesFromConfig(true))
+
+  expect(screen.getByText(model, { exact: true })).toBeTruthy()
 })
 
 // #62055: a manual composer pick is sticky and silently overrides the

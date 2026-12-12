@@ -177,8 +177,17 @@ function splitTrailingTags(base: string): { base: string; variant: string; quant
 }
 
 /** Split a model id into a clean display name plus an optional grayed variant
- *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse. */
-export function modelDisplayParts(model: string): { name: string; tag: string } {
+ *  tag, so distinct ids (e.g. `…-4.8` vs `…-4.8-fast`) don't collapse.
+ *
+ *  `full` (`display.full_model_names`) preserves the exact catalog ID.
+ *  Case, separators and suffixes distinguish routes on compatible gateways. */
+export function modelDisplayParts(model: string, options?: { full?: boolean }): { name: string; tag: string } {
+  const trimmed = model.trim()
+
+  if (options?.full) {
+    return { name: trimmed || 'No model', tag: '' }
+  }
+
   let { base, variant, quant } = splitTrailingTags(modelBaseId(model))
 
   const tags = [variant, quant].filter(Boolean)
@@ -196,14 +205,16 @@ export function modelDisplayParts(model: string): { name: string; tag: string } 
   // Drop a trailing date-pin (`…-20251101`) — snapshot noise, not a name.
   base = base.replace(/-\d{8}$/, '')
 
-  return { name: prettifyBase(base) || model.trim() || 'No model', tag: tags.join(' ') }
+  const name = prettifyBase(base)
+
+  return { name: name || trimmed || 'No model', tag: tags.join(' ') }
 }
 
 /** Friendly one-line model name for menus and the status bar. The variant
  *  tag is part of the name: `…-4.8` vs `…-4.8-thinking` must never collapse
  *  to the same label on any surface (#88597). */
-export function displayModelName(model: string): string {
-  const { name, tag } = modelDisplayParts(model)
+export function displayModelName(model: string, options?: { full?: boolean }): string {
+  const { name, tag } = modelDisplayParts(model, options)
 
   return tag ? `${name} ${tag}` : name
 }
@@ -249,14 +260,18 @@ export function formatModelPillLabel(
   model: string,
   options?: {
     fastMode?: boolean
+    /** `display.full_model_names` — keep the route/vendor prefix in the name. */
+    full?: boolean
     requireCapabilities?: boolean
     serviceTier?: string
     supportsFast?: boolean
     supportsUltrafast?: boolean
   }
 ): string {
-  const name = modelDisplayParts(model).name
-  const tag = model.trim() ? pillSpeedTag(options) || modelVariantTag(model) : ''
+  const name = modelDisplayParts(model, { full: options?.full }).name
+  const variant = modelVariantTag(model)
+  const speed = pillSpeedTag(options)
+  const tag = model.trim() ? (options?.full ? (speed === variant ? '' : speed) : speed || variant) : ''
 
   return tag ? `${name} · ${tag}` : name
 }

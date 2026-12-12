@@ -549,6 +549,8 @@ export interface HermesConfig {
     busy_input_mode?: string
     timestamps?: boolean
     tool_progress?: boolean | string
+    /** Show the whole model id (route prefix included) instead of the short name. */
+    full_model_names?: boolean | string
   }
   desktop?: {
     font_family?: string

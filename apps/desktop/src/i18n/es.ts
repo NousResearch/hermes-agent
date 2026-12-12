@@ -1166,6 +1166,9 @@ export const esOverrides = {
       modelPricingTitle: 'Precios de modelos',
       modelPricingDesc:
         'Muestra los precios de entrada, salida y lectura de caché por millón de tokens en el selector de modelos.',
+      fullModelNamesTitle: 'Nombres completos de modelos',
+      fullModelNamesDesc:
+        'Muestra el ID completo del modelo, incluido el prefijo de ruta: «group/claude-max» en vez de solo «Max».',
       reactionsTitle: 'Reacciones a mensajes',
       reactionsDesc:
         'Reacciones emoji estilo iMessage — reacciona a los mensajes, y Hermes puede reaccionar a los tuyos.',

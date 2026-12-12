@@ -2119,6 +2119,10 @@ display:
   # Show [HH:MM] timestamps on user input and assistant response labels.
   # timestamps: false
 
+  # Desktop: show the exact model ID (e.g. "group/claude-max") instead of
+  # the short friendly name ("Max"). Display-only.
+  # full_model_names: false
+
   # ───────────────────────────────────────────────────────────────────────────
   # Skin / Theme
   # ───────────────────────────────────────────────────────────────────────────

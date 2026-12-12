@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { $terminalFontFamily, setTerminalFontFamilyFromConfig } from '@/app/right-sidebar/terminal/terminal-font'
 import { getHermesConfig } from '@/hermes'
 import { persistString } from '@/lib/storage'
+import { $fullModelNames, commitFullModelNames, setFullModelNamesFromConfig } from '@/store/model-name-display'
 import { $showReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import {
   $currentCwd,
@@ -41,6 +42,7 @@ describe('useHermesConfig refreshHermesConfig', () => {
     // Reset atoms and localStorage between tests
     setShowReasoningFromConfig(undefined)
     setShowToolActivityFromConfig(undefined)
+    setFullModelNamesFromConfig(undefined)
     setCurrentCwd('')
     setCurrentFastMode(false)
     setCurrentModelSource('')
@@ -67,6 +69,37 @@ describe('useHermesConfig refreshHermesConfig', () => {
       await result.current.refreshHermesConfig()
     })
     expect($showReasoning.get()).toBe(true)
+  })
+
+  it('mirrors display.full_model_names and resets a missing key to off', async () => {
+    mockConfig({ display: { full_model_names: 'true' } })
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+    expect($fullModelNames.get()).toBe(true)
+
+    mockConfig({})
+    await act(async () => {
+      await result.current.refreshHermesConfig()
+    })
+    expect($fullModelNames.get()).toBe(false)
+  })
+
+  it('keeps the saved model-name preference when a pre-save config refresh completes', async () => {
+    const oldConfig = deferred<Awaited<ReturnType<typeof getHermesConfig>>>()
+    vi.mocked(getHermesConfig).mockReturnValueOnce(oldConfig.promise)
+    const { result } = renderHook(() => useHermesConfig({ activeSessionIdRef: { current: null } }))
+
+    await act(async () => {
+      const refresh = result.current.refreshHermesConfig()
+      commitFullModelNames(true)
+      oldConfig.resolve({ display: { full_model_names: false, show_reasoning: false } })
+      await refresh
+    })
+    expect($fullModelNames.get()).toBe(true)
+    expect($showReasoning.get()).toBe(false)
   })
 
   it('mirrors display.tool_progress independently of show_reasoning', async () => {

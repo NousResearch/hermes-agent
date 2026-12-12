@@ -8,6 +8,7 @@ import { normalize } from '@/lib/text'
 import { noteLiveGrantConfig } from '@/lib/voice-live-grant'
 import { $busyInputConfig, busyInputOwnerKey, normalizeBusyInputMode } from '@/store/busy-input-mode'
 import { setDisplayTimestampsFromConfig } from '@/store/display-timestamps'
+import { getFullModelNamesConfigVersion, setFullModelNamesFromConfig } from '@/store/model-name-display'
 import { $activeGatewayProfile } from '@/store/profile'
 import { localShowReasoning, setShowReasoningFromConfig } from '@/store/reasoning-disclosure'
 import { $connection } from '@/store/session'
@@ -75,6 +76,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
 
       const profileRefreshEpoch = profileRefreshEpochRef.current
       const selectionGeneration = getComposerSelectionGeneration()
+      const modelNamesVersion = getFullModelNamesConfigVersion()
       const connection = $connection.get()
       const profile = $activeGatewayProfile.get()
 
@@ -156,6 +158,7 @@ export function useHermesConfig({ activeSessionIdRef }: HermesConfigOptions) {
             connection,
             mode: normalizeBusyInputMode(config.display?.busy_input_mode)
           })
+          setFullModelNamesFromConfig(config.display?.full_model_names, modelNamesVersion)
         }
 
         setDisplayTimestampsFromConfig(config.display?.timestamps)

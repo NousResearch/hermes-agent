@@ -192,3 +192,27 @@ def test_install_id_persists_across_calls(tmp_path, monkeypatch):
     assert first in (tmp_path / "config.yaml").read_text()
 
 
+
+
+def test_status_update_without_a_state_change_skips_profile_lookup(monkeypatch):
+    """Most runtime-status updates (heartbeats, in-flight counts) change no state. They emit no
+    transition event, so they must not resolve the profile/version either: the emitter runs on
+    the publishing thread, usually the gateway event loop."""
+    from agent.monitoring import emitter, gateway_health
+
+    lookups, events = [], []
+    monkeypatch.setattr(gateway_health, "_safe_profile", lambda: lookups.append("profile") or "default")
+    monkeypatch.setattr(gateway_health, "_safe_version", lambda: lookups.append("version") or "1.0")
+    monkeypatch.setattr(emitter, "emit", events.append)
+    before = {"gateway_state": "running", "active_agents": 0,
+              "platforms": {"telegram": {"state": "connected", "updated_at": "a"}}}
+
+    gateway_health.emit_runtime_status_transition(
+        before, {**before, "active_agents": 3, "platforms": {"telegram": {"state": "connected", "updated_at": "b"}}})
+    assert lookups == [] and events == []
+
+    gateway_health.emit_runtime_status_transition(before, {**before, "gateway_state": "draining"})
+    gateway_health.emit_runtime_status_transition(
+        before, {**before, "platforms": {"telegram": {"state": "fatal", "error_code": "x"}}})
+    assert [event.name for event in events] == ["gateway.lifecycle", "platform.state_change", "platform.fatal"]
+    assert all(event.profile == "default" for event in events)

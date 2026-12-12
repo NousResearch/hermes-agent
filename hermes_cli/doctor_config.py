@@ -614,6 +614,36 @@ def _drift_stale_root_keys(f: Finding, should_fix: bool, config_path) -> None:
     f.fixed += 1
 
 
+def _drift_legacy_top_toolsets(f: Finding, should_fix: bool, config_path) -> None:
+    """Top-level ``toolsets:`` gates nothing — session resolution reads only ``platform_toolsets.<platform>``.
+
+    DEFAULT_CONFIG still ships the key and ``hermes config show`` echoes it, so a user who edits the
+    list believes an allowlist is in force. No session path honors it:
+    ``tools.toolsets._get_platform_tools`` reads only the saved platform rows and a missing row falls
+    back to the full platform default composite — i.e. everything. Only a ``kanban`` entry has any
+    legacy effect, and only while no platform row is saved. Warn-only by design: silently moving the
+    list into a platform row would flip a mistyped entry from "no effect" to "half the tools gone".
+    """
+    from hermes_cli.config import read_user_config_raw
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+    raw_config = read_user_config_raw(config_path)
+    top = raw_config.get("toolsets")
+    if not isinstance(top, list) or top == DEFAULT_CONFIG.get("toolsets"):
+        return
+    names = ", ".join(str(t).strip() for t in top) or "(empty)"
+    check_warn(f"Top-level `toolsets: [{names}]` gates nothing — no session path reads it",
+               "(gating resolves only from platform_toolsets.<platform>; a missing row = full default composite)")
+    platforms = raw_config.get("platform_toolsets")
+    saved = sorted(k for k, v in (platforms.items() if isinstance(platforms, dict) else ()) if isinstance(v, list))
+    if saved:
+        check_info(f"platform_toolsets rows actually in effect: {', '.join(saved)}")
+    if "kanban" in [str(t).strip() for t in top]:
+        check_info("only a 'kanban' entry has a legacy effect, and only while no platform_toolsets row is saved")
+    f.manual_issues.append(
+        "Top-level `toolsets` in config.yaml is inert — move every name meant to gate into a "
+        "platform_toolsets.<platform> row (e.g. platform_toolsets.cli) and drop the top-level key")
+
+
 def _drift_max_iterations_ghost(f: Finding, should_fix: bool, config_path) -> None:
     """A stale HERMES_MAX_ITERATIONS in .env shadows agent.max_turns in config.yaml.
 
@@ -705,8 +735,8 @@ def _drift_legacy_custom_providers(f: Finding, should_fix: bool, config_path) ->
 
 
 _CONFIG_DRIFT_STEPS = (
-    _drift_config_version, _drift_stale_root_keys, _drift_max_iterations_ghost, _drift_deprecations, _drift_structure,
-    _drift_legacy_custom_providers,
+    _drift_config_version, _drift_stale_root_keys, _drift_legacy_top_toolsets, _drift_max_iterations_ghost,
+    _drift_deprecations, _drift_structure, _drift_legacy_custom_providers,
 )
 
 
@@ -793,7 +823,7 @@ def _check_channel_record_hygiene() -> None:
 
 @doctor_check()
 def _check_config_drift(should_fix: bool, f: Finding) -> None:
-    """Config version, stale root keys, HERMES_MAX_ITERATIONS ghost, deprecations, structure.
+    """Config version, stale root keys, inert top-level toolsets, HERMES_MAX_ITERATIONS ghost, deprecations, structure.
 
     Each step is independent and best-effort: a failure in one never hides the next.
     """

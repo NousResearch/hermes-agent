@@ -144,10 +144,22 @@ class Machine:
     hermes_env: Callable[[str], str | None] = _no_env
     # Content of a HOST_FILES entry, `None` when absent or unreadable.
     host_file: Callable[[str], bytes | None] = _no_host_file
+    # What a NAIVE local wall time means as an epoch for a process started here: the release's
+    # `naive.timestamp()`, which follows the C library (the TZ variable when set, else the system
+    # zone) through gaps and folds. `None` derives it from `local_zone`.
+    naive_timestamp: Callable[[datetime], float] | None = None
 
     def created_mode(self, requested: int = 0o666) -> int:
         """Mode of a file the release creates with ``requested`` bits and no later chmod."""
         return requested & ~self.umask
+
+    def local_timestamp(self, naive: datetime) -> float:
+        """Epoch of a naive local wall time, as the release's own process would compute it."""
+        if naive.tzinfo is not None:
+            raise ValueError("local_timestamp takes a naive datetime")
+        if self.naive_timestamp is not None:
+            return self.naive_timestamp(naive)
+        return naive.replace(tzinfo=self.local_zone).timestamp()
 
     def new_uuid(self) -> str:
         return str(UUID(hex=self.new_uuid_hex()))
@@ -172,4 +184,5 @@ class Machine:
                 time.sleep,
                 _hermes_env,
                 _host_file,
+                datetime.timestamp,
             )

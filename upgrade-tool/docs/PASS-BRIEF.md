@@ -61,7 +61,12 @@ target release, which passes exist and which slots each has.
 - UNKNOWN COLUMNS (user decision): where the release rebuilds a table from its declared columns,
   a column the release does not declare is dropped with its data, exactly as a real update drops
   it, and nothing is reported. Not a deviation, not a hold, not a notice. The original store is
-  kept until `finalize`.
+  kept until `finalize`. The same holds for everything else the release's rebuild takes with the
+  old table: indexes, constraints and triggers it does not declare, also one that carries a stock
+  name with another definition. No heuristic decides whether a schema object 'is Hermes's'.
+- LOCAL TIME: where the release turns a naive local time into an epoch (`naive.timestamp()`), use
+  `machine.local_timestamp(naive)`; an explicitly configured zone is applied as the release
+  applies it, with the release's own coercion of the setting's value.
 - A datum at its path IS Hermes's datum: no heuristics deciding whether a file 'looks like' Hermes
   data. Levels are detection's job (`ctx.evidence`); a pass does not re-detect.
 - MACHINE FACTS only through `Machine`; platform-dependent bytes only through the writers with an

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import type { OwnerScope } from '@/api/client'
 import { type ResolvedOwner, resolveOwnerNow } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { IncrementalSpeechSentenceBuffer } from '@/lib/speech-text'
@@ -50,9 +51,10 @@ interface VoiceConversationOptions {
    *  interrupting it; false when the turn refused them. */
   onAside?: (text: string) => Promise<boolean> | boolean
   onSubmit: (text: string) => Promise<void> | void
-  /** A line the voice said that is not the reply (acknowledgement, progress, "Got it, adding that."),
-   *  once its audio started: shown in the chat only (store/voice-spoken-lines.ts), never submitted. */
-  onSpokenLine?: (text: string) => void
+  /** The voice starts a line that is not the reply (acknowledgement, progress, "Got it, adding
+   *  that."): where to show it once its audio starts (bound now, to the chat on screen), or null.
+   *  Shown in the chat only (store/voice-spoken-lines.ts), never submitted. */
+  beginSpokenLine?: () => null | ((text: string) => void)
   /** A clarify question or approval the turn is blocked on: asked aloud, the next words answer it. */
   voicePrompts?: VoicePrompts
   onTranscribeAudio?: (audio: Blob, owner?: ResolvedOwner) => Promise<string>
@@ -165,6 +167,26 @@ const voiceProgressCopy = (voiceCopy: VoiceCopy) =>
     search: [voiceCopy.progressSearch, voiceCopy.progressSearchLater]
   }) as const
 
+/** Play a cached acknowledgement line; once its audio starts, mark the turn's timing and show
+ *  the line where it was bound when it began (`show`). */
+function speakVoiceAck(
+  text: string,
+  owner: OwnerScope,
+  ackLines: readonly string[],
+  timing: VoiceTurnClock,
+  show: null | ((text: string) => void)
+): Promise<boolean> {
+  return playSpeechText(text, {
+    ...owner,
+    onFirstAudio: () => {
+      timing.mark('ack_play')
+      show?.(text)
+    },
+    prerendered: () => cachedVoiceAck(text, owner, ackLines),
+    source: 'voice-conversation'
+  })
+}
+
 /** How often a voice conversation looks for a card (clarify, approval) to ask aloud. */
 const VOICE_PROMPT_POLL_MS = 300
 
@@ -177,7 +199,7 @@ export function useVoiceConversation({
   onStopWord,
   onAside,
   onSubmit,
-  onSpokenLine,
+  beginSpokenLine,
   voicePrompts,
   onTranscribeAudio,
   pendingResponse: pendingReply,
@@ -309,16 +331,7 @@ export function useVoiceConversation({
     progressCopy,
     steerCopy: () => voiceCopy.ackSteer,
     hasReplyText: () => responseIdRef.current !== null || pendingResponse() !== null,
-    speak: text =>
-      playSpeechText(text, {
-        ...ownerRef.current,
-        onFirstAudio: () => {
-          timing.mark('ack_play')
-          onSpokenLine?.(text)
-        },
-        prerendered: () => cachedVoiceAck(text, ownerRef.current, ackLines()),
-        source: 'voice-conversation'
-      })
+    speak: text => speakVoiceAck(text, ownerRef.current, ackLines(), timing, beginSpokenLine?.() ?? null)
   })
 
   const beforeMicOpenRef = useRef(beforeMicOpen)

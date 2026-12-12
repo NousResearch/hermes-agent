@@ -10,12 +10,20 @@
  * transcript reads `$voiceSpokenLines`. The agent's history, its prompt cache and the turn it is
  * running never see them.
  *
- * Scope: one entry per voice turn, keyed by the turn's prompt row identity (its submission id,
- * a per-send UUID that belongs to exactly one stored session and survives the live → stored
- * re-key and a reload). Persisted in this origin's localStorage, bounded to the newest
- * `MAX_TURNS` turns, so the lines come back after a reload without touching the agent's history.
+ * Scope: one entry per voice turn of one stored session (`voiceTurnKey`: the chat's stored id plus
+ * the prompt's submission id, which survives the live → stored re-key and a reload; a branch
+ * copies its parent's prompts with their submission ids, so the chat id is what keeps a branch's
+ * new lines out of its parent). A compression rotation carries the entries to the new stored id
+ * (`migrateVoiceSpokenLines`). Persisted in this origin's localStorage, shared by every window:
+ * each write merges into what storage holds now, so one window never drops another's lines.
+ * Bounded to the newest `MAX_TURNS` turns.
  */
 import { atom, onMount } from 'nanostores'
+
+import { chatMessageText } from '@/lib/chat-messages'
+import { isVoiceAsideNote } from '@/lib/voice-progress'
+
+import { $sessionStates } from './session-states'
 
 export const VOICE_SPOKEN_LINES_STORAGE_KEY = 'hermes.desktop.voice-spoken-lines.v1'
 
@@ -62,24 +70,16 @@ function writeStored(turns: VoiceSpokenTurns) {
 
 const hasWindow = typeof window !== 'undefined'
 
-/** Every voice turn's spoken lines, by turn id (`voiceTurnId`). Read from storage on first use. */
+/** Every voice turn's spoken lines, by `voiceTurnKey`. Storage is the truth: it is re-read
+ *  whenever the store gains a subscriber, on every other window's write, and before each write. */
 export const $voiceSpokenLines = atom<VoiceSpokenTurns>({})
-
-let loaded = false
-
-function loadOnce() {
-  if (!loaded && hasWindow) {
-    loaded = true
-    $voiceSpokenLines.set(readStored())
-  }
-}
 
 onMount($voiceSpokenLines, () => {
   if (!hasWindow) {
     return undefined
   }
 
-  loadOnce()
+  $voiceSpokenLines.set(readStored())
 
   // Another window recorded a line (it may show the same chat).
   const onStorage = (event: StorageEvent) => {
@@ -101,6 +101,11 @@ export function voiceTurnId(id: string, submissionId?: unknown): string {
   }
 
   return id.startsWith('user-') ? id.slice('user-'.length) : id
+}
+
+/** One turn of one chat: a branch shares its parent's prompt submission ids, not its stored id. */
+export function voiceTurnKey(storedSessionId: string, turnId: string): string {
+  return `${storedSessionId}::${turnId}`
 }
 
 /** The spoken lines of one turn, oldest first (a shared empty list when there are none). */
@@ -133,14 +138,35 @@ export function recordVoiceSpokenLine(
     return
   }
 
-  loadOnce()
-  const turns = $voiceSpokenLines.get()
+  const turns = hasWindow ? readStored() : $voiceSpokenLines.get()
   const lines = [...voiceSpokenLinesFor(turns, turnId), { at, placement, text: clean }].slice(-MAX_LINES_PER_TURN)
   const next = withoutOldest({ ...turns, [turnId]: { at, lines } })
 
   $voiceSpokenLines.set(next)
 
   if (hasWindow) {
+    writeStored(next)
+  }
+}
+
+/** A compression rotated `from` to `to`: its turns' lines follow it (copied, so the old id keeps them). */
+export function migrateVoiceSpokenLines(from: string, to: string): void {
+  if (!hasWindow || !from || !to || from === to) {
+    return
+  }
+
+  const turns = readStored()
+  const prefix = voiceTurnKey(from, '')
+  const moved = Object.entries(turns).flatMap(([key, turn]) =>
+    key.startsWith(prefix) && !turns[voiceTurnKey(to, key.slice(prefix.length))]
+      ? [[voiceTurnKey(to, key.slice(prefix.length)), turn] as const]
+      : []
+  )
+
+  if (moved.length) {
+    const next = { ...turns, ...Object.fromEntries(moved) }
+
+    $voiceSpokenLines.set(next)
     writeStored(next)
   }
 }
@@ -173,6 +199,35 @@ export function voiceSpokenLineAnchor(
     .some(message => message.role === 'assistant' && !message.hidden && /\S/.test(message.text))
 
   return { placement: answered ? 'after' : 'work', turnId: voiceTurnId(prompt.id, prompt.submissionId) }
+}
+
+/**
+ * Where a line the voice starts saying now will be shown: in chat `storedSessionId` (the chat on
+ * screen when it began), under that chat's newest prompt once the line is over. Switching chats
+ * mid-line therefore cannot move it into the other chat. Null when there is no chat yet.
+ */
+export function voiceSpokenLineRecorder(storedSessionId: null | string | undefined): null | ((text: string) => void) {
+  if (!storedSessionId) {
+    return null
+  }
+
+  return text => {
+    const state = Object.values($sessionStates.get()).find(entry => entry?.storedSessionId === storedSessionId)
+
+    const messages = (state?.messages ?? []).map(message => ({
+      hidden: message.hidden,
+      id: message.id,
+      role: message.role,
+      submissionId: message.submissionId,
+      text: chatMessageText(message)
+    }))
+
+    const anchor = voiceSpokenLineAnchor(messages, message => !isVoiceAsideNote(message.text))
+
+    if (anchor) {
+      recordVoiceSpokenLine(voiceTurnKey(storedSessionId, anchor.turnId), text, anchor.placement)
+    }
+  }
 }
 
 // CJK scripts write no spaces between words: each character is its own token there.
@@ -215,10 +270,12 @@ export function echoesShownText(line: string, shown: readonly string[]): boolean
   return linePairs.filter(pair => shownPairs.has(pair)).length / linePairs.length >= ECHO_SHARE
 }
 
-interface LiveSpokenLineBufferOptions {
+interface LiveSpokenLineBufferOptions<Context> {
+  /** A line starts: capture where it belongs now (the chat on screen), not when it ends. */
+  begin: () => Context
   /** The voice is still producing audio: its line is not over yet. */
   isSpeaking: () => boolean
-  onLine: (text: string) => void
+  onLine: (text: string, context: Context) => void
   /** Quiet after the last transcript delta before the line counts as said. */
   settleMs?: number
 }
@@ -226,18 +283,21 @@ interface LiveSpokenLineBufferOptions {
 export interface LiveSpokenLineBuffer {
   /** A transcript delta of the voice's own speech. */
   push: (delta: string) => void
-  /** The line is over (the user spoke, the call ended): hand it on now. */
+  /** The line is over (the user spoke, the voice was handed Hermes' answer, the call ended): hand
+   *  it on now, so the next words start a line of their own. */
   flush: () => void
   dispose: () => void
 }
 
 /** Joins a live engine's transcript deltas into whole spoken lines. */
-export function createLiveSpokenLineBuffer({
+export function createLiveSpokenLineBuffer<Context>({
+  begin,
   isSpeaking,
   onLine,
   settleMs = 1_200
-}: LiveSpokenLineBufferOptions): LiveSpokenLineBuffer {
+}: LiveSpokenLineBufferOptions<Context>): LiveSpokenLineBuffer {
   let text = ''
+  let context: Context | undefined
   let timer: null | ReturnType<typeof setTimeout> = null
 
   const clear = () => {
@@ -250,10 +310,12 @@ export function createLiveSpokenLineBuffer({
   const flush = () => {
     clear()
     const line = text.replace(/\s+/g, ' ').trim()
+    const owner = context
     text = ''
+    context = undefined
 
     if (line) {
-      onLine(line)
+      onLine(line, owner as Context)
     }
   }
 
@@ -271,9 +333,14 @@ export function createLiveSpokenLineBuffer({
     dispose: () => {
       clear()
       text = ''
+      context = undefined
     },
     flush,
     push: delta => {
+      if (!text) {
+        context = begin()
+      }
+
       text += delta
       clear()
       timer = setTimeout(settle, settleMs)

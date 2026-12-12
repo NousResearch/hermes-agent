@@ -3,21 +3,45 @@
 // bounded, back after a reload, and never mistaken for the answer the chat already shows.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { createClientSessionState } from '@/lib/chat-runtime'
+
+import { $sessionStates } from './session-states'
 import {
   $voiceSpokenLines,
   createLiveSpokenLineBuffer,
   echoesShownText,
+  migrateVoiceSpokenLines,
   recordVoiceSpokenLine,
   VOICE_SPOKEN_LINES_STORAGE_KEY,
   voiceSpokenLineAnchor,
+  voiceSpokenLineRecorder,
   voiceSpokenLinesFor,
-  voiceTurnId
+  voiceTurnId,
+  voiceTurnKey
 } from './voice-spoken-lines'
 
 beforeEach(() => {
   window.localStorage.clear()
   $voiceSpokenLines.set({})
+  $sessionStates.set({})
 })
+
+const stored = () => JSON.parse(window.localStorage.getItem(VOICE_SPOKEN_LINES_STORAGE_KEY) ?? '{}')
+
+/** What another window of the app writes: its own copy of the store, straight to storage. */
+function anotherWindowRecords(key: string, text: string) {
+  window.localStorage.setItem(
+    VOICE_SPOKEN_LINES_STORAGE_KEY,
+    JSON.stringify({ ...stored(), [key]: { at: 5, lines: [{ at: 5, placement: 'work', text }] } })
+  )
+}
+
+function chatState(storedSessionId: string, messages: Array<{ id: string; role: 'assistant' | 'user'; submissionId?: string; text: string }>) {
+  return {
+    ...createClientSessionState(storedSessionId),
+    messages: messages.map(({ text, ...message }) => ({ ...message, parts: [{ text, type: 'text' as const }] }))
+  }
+}
 
 afterEach(() => {
   vi.useRealTimers()
@@ -87,6 +111,76 @@ describe('voice spoken lines store', () => {
   })
 })
 
+describe('voice spoken lines across windows', () => {
+  it("never drops a line another window saved, even while this window's copy is stale", () => {
+    // This window's store gets a subscriber (a chat with captions), then loses it (an empty draft).
+    const off = $voiceSpokenLines.listen(() => undefined)
+    recordVoiceSpokenLine('chat::turn-a', 'One moment.', 'work', 1)
+    off()
+
+    anotherWindowRecords('chat::turn-b', 'Got it, adding that.')
+    recordVoiceSpokenLine('chat::turn-c', 'Checking that now.', 'work', 9)
+
+    expect(Object.keys(stored()).sort()).toEqual(['chat::turn-a', 'chat::turn-b', 'chat::turn-c'])
+  })
+
+  it('a store that gains a subscriber again shows what other windows saved meanwhile', () => {
+    vi.useFakeTimers()
+    $voiceSpokenLines.listen(() => undefined)()
+    // nanostores unmounts a store a moment after its last subscriber leaves.
+    vi.advanceTimersByTime(2_000)
+    anotherWindowRecords('chat::turn-b', 'Got it, adding that.')
+    const off = $voiceSpokenLines.listen(() => undefined)
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), 'chat::turn-b').map(line => line.text)).toEqual([
+      'Got it, adding that.'
+    ])
+    off()
+  })
+})
+
+describe('voice spoken lines are kept per chat', () => {
+  it("a branch's new line stays out of the parent that shares its prompt", () => {
+    // Branching copies the prompt rows with their submission ids into the child.
+    const prompt = { id: '1765-0-user', role: 'user' as const, submissionId: 'send-1', text: 'Compare the forecasts' }
+    const answer = { id: 'a1', role: 'assistant' as const, text: 'Rome is warmer.' }
+    $sessionStates.set({ rt1: chatState('parent', [prompt, answer]), rt2: chatState('branch', [prompt, answer]) })
+
+    voiceSpokenLineRecorder('branch')?.('Happy to help!')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('parent', 'send-1'))).toEqual([])
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('branch', 'send-1')).map(line => line.text)).toEqual(
+      ['Happy to help!']
+    )
+  })
+
+  it('a line is filed in the chat it began in, under that chat\'s newest prompt', () => {
+    $sessionStates.set({
+      rt1: chatState('first', [{ id: 'user-s1', role: 'user', text: 'first chat question' }]),
+      rt2: chatState('second', [{ id: 'user-s2', role: 'user', text: 'second chat question' }])
+    })
+
+    const show = voiceSpokenLineRecorder('first')
+    // The user switched to the second chat before the line was over: it still lands in the first.
+    show?.('Still on it.')
+
+    expect(Object.keys(stored())).toEqual([voiceTurnKey('first', 's1')])
+    expect(voiceSpokenLineRecorder(null)).toBeNull()
+  })
+
+  it('a compression rotation carries the lines to the new stored id', () => {
+    recordVoiceSpokenLine(voiceTurnKey('old', 's1'), 'One moment.', 'work', 1)
+    recordVoiceSpokenLine(voiceTurnKey('other', 's2'), 'Elsewhere.', 'work', 2)
+
+    migrateVoiceSpokenLines('old', 'new')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('new', 's1')).map(line => line.text)).toEqual([
+      'One moment.'
+    ])
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('new', 's2'))).toEqual([])
+  })
+})
+
 describe('a live voice line that repeats what the chat shows', () => {
   const answer = 'Rome is the warmest today at 24 degrees. Lisbon is close behind at 22.'
 
@@ -109,19 +203,25 @@ describe('live spoken line buffer', () => {
     vi.useFakeTimers()
     const lines: string[] = []
     let speaking = true
-    const buffer = createLiveSpokenLineBuffer({ isSpeaking: () => speaking, onLine: line => lines.push(line) })
+    let chat = 'first'
+    const buffer = createLiveSpokenLineBuffer({
+      begin: () => chat,
+      isSpeaking: () => speaking,
+      onLine: (line, owner) => lines.push(`${owner}: ${line}`)
+    })
 
     buffer.push('On it, ')
+    chat = 'second'
     buffer.push("I'll compare them.")
     vi.advanceTimersByTime(2_000)
     expect(lines).toEqual([])
 
     speaking = false
     vi.advanceTimersByTime(1_300)
-    expect(lines).toEqual(["On it, I'll compare them."])
+    expect(lines).toEqual(["first: On it, I'll compare them."])
 
     buffer.push('Still checking.')
     buffer.flush()
-    expect(lines).toEqual(["On it, I'll compare them.", 'Still checking.'])
+    expect(lines).toEqual(["first: On it, I'll compare them.", 'second: Still checking.'])
   })
 })

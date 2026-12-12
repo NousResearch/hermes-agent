@@ -61,7 +61,9 @@ afterEach(() => {
 describe('useVoiceConversation spoken lines', () => {
   it('shows the acknowledgement it said, and submits only what the user said', async () => {
     let setBusy: (busy: boolean) => void = () => undefined
-    const onSpokenLine = vi.fn()
+    // Where the line is shown is bound when the voice starts it, then handed the line on audio.
+    const show = vi.fn()
+    const beginSpokenLine = vi.fn(() => show)
     const onSubmit = vi.fn(async () => setBusy(true))
     const onAside = vi.fn(async () => true)
     let tool: null | string = null
@@ -74,7 +76,7 @@ describe('useVoiceConversation spoken lines', () => {
           consumePendingResponse: vi.fn(),
           enabled: true,
           onAside,
-          onSpokenLine,
+          beginSpokenLine,
           onSubmit,
           onTranscribeAudio: async () => "what's the weather in Lisbon",
           pendingResponse: () => null
@@ -95,7 +97,8 @@ describe('useVoiceConversation spoken lines', () => {
     await waitFor(() => expect(hook.result.current.status).toBe('thinking'))
 
     tool = 'web_search'
-    await waitFor(() => expect(onSpokenLine).toHaveBeenCalledWith('Checking that now.'))
+    await waitFor(() => expect(show).toHaveBeenCalledWith('Checking that now.'))
+    expect(beginSpokenLine).toHaveBeenCalledTimes(1)
 
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit).toHaveBeenCalledWith("what's the weather in Lisbon")

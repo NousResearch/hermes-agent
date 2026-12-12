@@ -55,59 +55,69 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
+type Reply = null | { id: string; pending: boolean; text: string }
+
+/** A GPT-Live call driven through its handlers; `beginSpokenLine` is the composer's binding. */
+async function liveCall(beginSpokenLine: () => null | ((text: string) => void)) {
+  const turn = { reply: null as Reply }
+  const onSubmit = vi.fn()
+  const onSteer = vi.fn(async () => true)
+
+  const hook = renderHook(
+    ({ busy }) =>
+      useVoiceLiveConversation({
+        beginSpokenLine,
+        busy,
+        consumePendingResponse: () => {
+          turn.reply = null
+        },
+        enabled: true,
+        onSteer,
+        onSubmit,
+        pendingResponse: () => turn.reply,
+        seedHistory: () => []
+      }),
+    { initialProps: { busy: false } }
+  )
+
+  await act(async () => {
+    await hook.result.current.start()
+  })
+
+  const wait = (ms: number) =>
+    act(async () => {
+      await vi.advanceTimersByTimeAsync(ms)
+    })
+
+  return { handlers: transport.handlers.at(-1)!, hook, onSteer, onSubmit, session: transport.sessions.at(-1)!, turn, wait }
+}
+
+const REQUEST = [{ endMs: 1, speaker: 'user' as const, startMs: 0, text: 'Which is warmer today, Rome or Lisbon?' }]
+const ANSWER = 'Rome is warmer today at 24 degrees. Lisbon is at 22.'
+
 describe('live voice spoken lines', () => {
   it("captions the voice's own words, never the answer it reads out, and submits only the request", async () => {
-    const turn = { reply: null as null | { id: string; pending: boolean; text: string } }
-    const onSpokenLine = vi.fn()
-    const onSubmit = vi.fn()
-    const onSteer = vi.fn(async () => true)
-
-    const hook = renderHook(
-      ({ busy }) =>
-        useVoiceLiveConversation({
-          busy,
-          consumePendingResponse: () => {
-            turn.reply = null
-          },
-          enabled: true,
-          onSpokenLine,
-          onSteer,
-          onSubmit,
-          pendingResponse: () => turn.reply,
-          seedHistory: () => []
-        }),
-      { initialProps: { busy: false } }
-    )
-
-    await act(async () => {
-      await hook.result.current.start()
-    })
-    const handlers = transport.handlers.at(-1)!
-    const session = transport.sessions.at(-1)!
-    const wait = (ms: number) =>
-      act(async () => {
-        await vi.advanceTimersByTimeAsync(ms)
-      })
+    const show = vi.fn()
+    const { handlers, hook, onSteer, onSubmit, session, turn, wait } = await liveCall(() => show)
 
     // "Which is warmer today, Rome or Lisbon?" → the voice says it is on it while it hands off.
     act(() => {
       handlers.onSpeakingChange?.(true)
       handlers.onTranscript?.(said('On it, '))
       handlers.onTranscript?.(said("I'll compare the forecasts."))
-      handlers.onDelegation('d1', [{ endMs: 1, speaker: 'user', startMs: 0, text: 'Which is warmer today, Rome or Lisbon?' }])
+      handlers.onDelegation('d1', REQUEST)
     })
     hook.rerender({ busy: true })
     await wait(500)
     act(() => handlers.onSpeakingChange?.(false))
     await wait(1_500)
-    expect(onSpokenLine.mock.calls).toEqual([["On it, I'll compare the forecasts."]])
+    expect(show.mock.calls).toEqual([["On it, I'll compare the forecasts."]])
 
     // Hermes answers; the voice reads that answer out.
-    const answer = 'Rome is warmer today at 24 degrees. Lisbon is at 22.'
-    turn.reply = { id: 'a1', pending: false, text: answer }
+    turn.reply = { id: 'a1', pending: false, text: ANSWER }
     hook.rerender({ busy: false })
     await wait(2_500)
-    expect(session.speak).toHaveBeenCalledWith('d1', answer)
+    expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
 
     act(() => {
       handlers.onSpeakingChange?.(true)
@@ -116,18 +126,73 @@ describe('live voice spoken lines', () => {
       handlers.onSpeakingChange?.(false)
     })
     await wait(2_000)
-    expect(onSpokenLine).toHaveBeenCalledTimes(1)
+    expect(show).toHaveBeenCalledTimes(1)
 
     // Small talk it answers itself after the task is a caption too.
     act(() => {
       handlers.onTranscript?.(said("You're welcome, enjoy the sun!"))
     })
     await wait(2_000)
-    expect(onSpokenLine).toHaveBeenLastCalledWith("You're welcome, enjoy the sun!")
+    expect(show).toHaveBeenLastCalledWith("You're welcome, enjoy the sun!")
 
     // Only the user's request ever became a turn.
     expect(onSubmit).toHaveBeenCalledTimes(1)
     expect(onSubmit.mock.calls[0]?.[0]).toBe('Which is warmer today, Rome or Lisbon?')
     expect(onSteer).not.toHaveBeenCalled()
+  })
+
+  it('a line stays in the chat it began in when the user switches chats before it is over', async () => {
+    const inFirstChat = vi.fn()
+    const inOtherChat = vi.fn()
+    let onScreen = inFirstChat
+    const { handlers, hook } = await liveCall(() => onScreen)
+
+    act(() => {
+      handlers.onSpeakingChange?.(true)
+      handlers.onTranscript?.(said('Sure, one second, '))
+    })
+    // The user opens another chat, then hangs up while the line is still being said.
+    onScreen = inOtherChat
+    act(() => handlers.onTranscript?.(said('let me look.')))
+    await act(async () => {
+      await hook.result.current.end()
+    })
+
+    expect(inFirstChat.mock.calls).toEqual([['Sure, one second, let me look.']])
+    expect(inOtherChat).not.toHaveBeenCalled()
+  })
+
+  it('an acknowledgement right before a fast answer is still its own caption', async () => {
+    const show = vi.fn()
+    const { handlers, hook, session, turn, wait } = await liveCall(() => show)
+
+    // "On it, I'll check." while it hands off; Hermes answers before that audio has finished.
+    act(() => {
+      handlers.onSpeakingChange?.(true)
+      handlers.onTranscript?.(said("On it, I'll check."))
+      handlers.onDelegation('d1', REQUEST)
+    })
+    hook.rerender({ busy: true })
+    await wait(1_000)
+    turn.reply = { id: 'a1', pending: false, text: ANSWER }
+    hook.rerender({ busy: false })
+    await wait(250)
+    act(() => handlers.onSpeakingChange?.(false))
+
+    // The voice is handed the answer 600 ms later and reads it straight away, before the line's
+    // settle timer would have closed "On it" on its own.
+    for (let tick = 0; tick < 20 && !session.speak.mock.calls.length; tick += 1) {
+      await wait(50)
+    }
+
+    expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
+    act(() => {
+      handlers.onSpeakingChange?.(true)
+      handlers.onTranscript?.(said('Rome is warmer today at 24 degrees. Lisbon is at 22.'))
+      handlers.onSpeakingChange?.(false)
+    })
+    await wait(3_000)
+
+    expect(show.mock.calls).toEqual([["On it, I'll check."]])
   })
 })

@@ -1,0 +1,16 @@
+name: rostertrac
+repo: https://github.com/mijiaco/rostertrac-plugin
+sha: 93c359dde495ef6c435e5fcc59ea93cec4846f51
+description: "Your real fantasy football leagues in Hermes: live lineups with injury and bye flags, start/sit with league-scored projections, dynasty trade values (draft picks priced by slot), fantasy contracts and cap room, who rosters a player, offense and IDP rankings, and player news, for leagues synced from MyFantasyLeague, Sleeper, ESPN (public leagues) and Fantrax. Portable Agent Plugins v1 package (plugin.json + mcp.json + skills/) pointing at the hosted RosterTrac MCP server (Streamable HTTP, OAuth 2.1 with CIMD), with two bundled skills: weekly-lineup-check and dynasty-trade-review. Disclosure — hosted-only connector; Hermes runs no code from the package. Every tool call goes to the publisher's remote MCP server at www.rostertrac.com (authorization server clerk.rostertrac.com, browser sign-in); all 8 tools are read-only (readOnlyHint) and return only the signed-in member's own leagues. Requires a RosterTrac account on Roster Power. OAuth tokens are held and refreshed by Hermes, never by the package. No telemetry, background process or self-update code."
+maintainer: Mijiaco LLC
+tier: community
+category: tools
+version: "1.0.2"
+docs_url: https://www.rostertrac.com/ai
+title: RosterTrac
+platforms: []
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

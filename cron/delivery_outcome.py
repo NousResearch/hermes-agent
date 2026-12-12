@@ -246,6 +246,21 @@ def _last_message_outcome(job_id: str) -> Optional[str]:
         cursor = rows[-1]["claimed_at"]
 
 
+def delivery_error_is_current(job: dict) -> bool:
+    """True while the stored ``last_delivery_error`` still describes the job's newest run.
+
+    The field is sticky on purpose (a silent tick sends nothing, and the next message-bearing
+    run's continuity caveat reads the reason from it), so presence alone is history, not health.
+    A newest run that finished ``ok`` -- a send that landed, or a silent tick after the refusal --
+    supersedes it. ``delivery_failed``/``delivery_queued``, a failed run, or a record with no run
+    status keep it current (conservative). Health surfaces (cron doctor/list, manual-run summary)
+    use this; the continuity caveat deliberately does not (#168142).
+    """
+    if not str(job.get("last_delivery_error") or "").strip():
+        return False
+    return str(job.get("last_status") or "").strip().lower() != "ok"
+
+
 def previous_output_delivery_note(job: dict) -> str:
     """Caveat for ``context_from: self``: "" when the previous run's message reached the user."""
     try:

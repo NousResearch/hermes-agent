@@ -283,6 +283,13 @@ def spill_overrides(profile: ModelProfile, spill_bytes: int | None = None) -> li
     blocks to cover ``spill_bytes`` (their n_head_kv==0 layers carry no KV worth protecting, and
     full-attention FFNs stay on the GPU)."""
     if profile.moe:
+        if spill_bytes is None or spill_bytes <= 0:
+            return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
+        # On multi-GPU, don't blanket-evict all experts when only a small spill is needed;
+        # let llama.cpp place layers across cards. Only force experts to CPU when the spill
+        # is large enough to warrant it (>=10% of model weights).
+        if spill_bytes < profile.weights_bytes * 0.10:
+            return []
         return ["-ot", r"blk\.\d+\.ffn_.*_exps\.weight=CPU"]
     blocks = recurrent_spill_blocks(profile, spill_bytes)
     if blocks:

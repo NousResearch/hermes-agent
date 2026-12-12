@@ -110,3 +110,34 @@ def test_two_branches_adding_one_target_from_different_files_merge_green():
     later = "tools/x.py:30 plugins.a"
     assert lint.regressions(tally(x, later), _merge(tally(x), tally(later))) == [
         "core_to_module: tools/x.py plugins.a (2, baseline 1)"]
+
+
+def test_decide_modules_are_pure():
+    """Gate 1: ``agent/turn/decide`` imports only computation-only stdlib and does no I/O."""
+    lint = _load()
+    assert lint.decide_purity() == []
+
+
+def test_decide_purity_names_each_impure_site(tmp_path):
+    lint = _load()
+    _write(tmp_path / "agent" / "turn" / "decide" / "__init__.py")
+    _write(tmp_path / "agent" / "turn" / "decide" / "sizes.py",
+           "from __future__ import annotations\n"
+           "import re, os\n"
+           "from dataclasses import dataclass\n"
+           "from . import other\n"
+           "from agent.turn.decide.other import X\n"
+           "from .. import turn_overflow\n"
+           "from agent.error_classifier import FailoverReason\n"
+           "from typing import TYPE_CHECKING\n"
+           "if TYPE_CHECKING:\n"
+           "    from agent.turn_retry_state import TurnRetryState\n"
+           "def f():\n"
+           "    print(open('x').read())\n")
+    assert lint.decide_purity(tmp_path) == [
+        "agent/turn/decide/sizes.py:2 os",
+        "agent/turn/decide/sizes.py:6 agent.turn",
+        "agent/turn/decide/sizes.py:7 agent.error_classifier",
+        "agent/turn/decide/sizes.py:12 print()",
+        "agent/turn/decide/sizes.py:12 open()",
+    ]

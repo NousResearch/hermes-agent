@@ -768,7 +768,7 @@ class TestClassifyApiError:
         e = MockAPIError("Request Entity Too Large", status_code=413)
         result = classify_api_error(e)
         assert result.reason == FailoverReason.payload_too_large
-        assert result.should_compress is True
+        assert result.should_compress is False
 
     # ── Context overflow ──
 
@@ -1872,7 +1872,7 @@ class TestExpandedOverflowPatterns:
         )
         result = classify_api_error(e, provider="anthropic", model="m")
         assert result.reason == FailoverReason.payload_too_large
-        assert result.should_compress is True
+        assert result.should_compress is False
 
     def test_longer_than_context_length_still_overflow(self):
         # Regression guard for wordings that already matched.

@@ -387,6 +387,10 @@ _ONE_OFF_COPY: dict[str, str] = {
         "Hermes couldn't shrink it enough automatically. Start a new session with /new (your "
         "history is kept), or try /compress once more."
     ),
+    "attachments_too_large": (
+        "The images attached to this message are too large to send to {model} together, even "
+        "after Hermes shrank them. Send fewer or smaller images; the conversation is unchanged."
+    ),
     "compression_disabled": (
         "This conversation is too long for {model} and automatic shrinking is turned off in "
         "your settings (compression.enabled). Run /compress to shrink it now, /new to start "

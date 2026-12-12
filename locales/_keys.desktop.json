@@ -1232,6 +1232,7 @@
     "composer.voiceAccessKeyMissing",
     "composer.voiceAccessNextApiKey",
     "composer.voiceAccessNextNone",
+    "composer.voiceAccessNextPinned",
     "composer.voiceAccessNextSubscription",
     "composer.voiceAccessNoSubscription",
     "composer.voiceAccessNotSignedIn",

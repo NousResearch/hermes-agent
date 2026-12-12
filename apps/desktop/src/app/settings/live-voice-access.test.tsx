@@ -82,7 +82,9 @@ describe('LiveVoiceAccess', () => {
     expect((await row('gpt-live')).getByText('Next call: your OpenAI API key (billed per minute)')).toBeTruthy()
     // Grok pinned to a subscription nobody signed in to: nothing to start on, and a sign-in to fix it.
     const grok = await row('grok-live')
-    expect(grok.getByText('Next call: not available. Sign in or add an API key.')).toBeTruthy()
+    expect(
+      grok.getByText('Next call: not available with this choice. Sign in, or pick another option above.')
+    ).toBeTruthy()
     fireEvent.click(grok.getByRole('button', { name: 'Sign in with xAI' }))
     expect(peekPendingProviderOAuth()).toBe('xai-oauth')
   })

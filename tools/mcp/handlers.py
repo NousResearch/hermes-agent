@@ -676,11 +676,12 @@ def _render_call_tool_result(result, server_name: str, image_paths: Optional[lis
     (structuredContent-only servers); ``_meta`` minus reserved keys is always surfaced."""
     if mcp_field(result, "is_error", "isError", False):
         # A failed call's screenshots (a browser server showing the page it could not click) are
-        # cached like a success's, so the error names files the model can open instead of
-        # dropping them unseen. Paths only: a multimodal envelope would hide the top-level error.
+        # cached like a success's and listed beside the error, so the model can open them instead
+        # of losing them unseen. Their own key: the bounded error text can never cut a path, and
+        # a multimodal envelope would hide the top-level error the failure checks read.
         media = [tag for tag in map(_cache_mcp_image_block, result.content or []) if tag.startswith("MEDIA:")]
         message = _sanitize_error(_truncate_mcp_text_result(_error_result_text(result) or "MCP tool returned an error"))
-        return tool_error("\n".join([message, *media]))
+        return tool_error(message, images=media) if media else tool_error(message)
     text_result, usable_parts, cached_images = _render_content_blocks(result, server_name)
     if image_paths is not None:
         image_paths.extend(cached_images)

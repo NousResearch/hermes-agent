@@ -56,7 +56,7 @@ import { isTreePaneParked } from './parked-panes'
 import { FLOATING_PLACEMENT } from './renderer/floating-rect'
 import { resolveDisplayedGroupPanes, tabStripVisibleForZone } from './renderer/strip-visibility'
 import { $routeCollapsedPanes, toggledSet } from './store-route-collapse'
-import { findSplitWeights, setViewSplitWeights } from './store-view-splits'
+import { findSplitWeights, keptAsViewSplit } from './store-view-splits'
 import { followTabOpeners } from './tab-opener'
 
 export { $panesWithCloser, registerPaneCloser, registerPaneOpener }
@@ -2162,14 +2162,8 @@ export function toggleTargetZoneTabStrip(): TabStripMode | null {
 export function setTreeSplitWeights(splitId: string, weights: number[]) {
   const tree = $layoutTree.get()
 
-  if (tree && !findSplitWeights(tree, splitId)) {
-    setViewSplitWeights(splitId, weights)
-
-    return
-  }
-
-  if (tree) {
-    // Weight drags are high-frequency: update live, persist on the trailing edge.
+  // Weight drags are high-frequency: update live, persist on the trailing edge.
+  if (tree && !keptAsViewSplit(tree, splitId, weights)) {
     $layoutTree.set(setSplitWeightsOp(tree, splitId, weights))
   }
 }

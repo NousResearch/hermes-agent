@@ -49,6 +49,43 @@ function replaceGroup(node: LayoutNode, id: string, next: LayoutNode | null): La
   return { ...node, children: node.children.map(child => replaceGroup(child, id, next)) }
 }
 
+/** Every saved split's child count, by id. */
+function splitSizes(node: LayoutNode, sizes = new Map<string, number>()): Map<string, number> {
+  if (node.type === 'split') {
+    sizes.set(node.id, node.children.length)
+    node.children.forEach(child => splitSizes(child, sizes))
+  }
+
+  return sizes
+}
+
+/**
+ * A split the view reshaped (it lost the terminal's column, or took a flattened child's) gets a
+ * view-only id, so its divider resizes into `weights` and never writes a weight list of the wrong
+ * length into the saved split: the loader rejects that tree and the layout falls back to default.
+ */
+function viewOnlyReshaped(
+  node: LayoutNode,
+  saved: Map<string, number>,
+  weights: ReadonlyMap<string, number[]>
+): LayoutNode {
+  if (node.type !== 'split') {
+    return node
+  }
+
+  const children = node.children.map(child => viewOnlyReshaped(child, saved, weights))
+  const size = saved.get(node.id)
+
+  if (size === undefined || size === children.length) {
+    return { ...node, children }
+  }
+
+  const id = `${node.id}:phone-view`
+  const kept = weights.get(id)
+
+  return { ...node, children, id, weights: kept?.length === children.length ? kept : node.weights }
+}
+
 /**
  * How a phone shows `tree`: a terminal on screen in a row beside the chat is drawn under it, as
  * classic's bottom terminal is. Beside it, its column kept its width and crushed the chat to a sliver
@@ -78,11 +115,13 @@ export function phoneTerminalView(
     return tree
   }
 
-  const withoutTerminal = normalize(replaceGroup(tree, terminal.id, null))
+  const lifted = normalize(replaceGroup(tree, terminal.id, null))
 
-  if (!withoutTerminal) {
+  if (!lifted) {
     return tree
   }
+
+  const withoutTerminal = viewOnlyReshaped(lifted, splitSizes(tree), weights)
 
   const id = `${chat.id}:phone-terminal`
 

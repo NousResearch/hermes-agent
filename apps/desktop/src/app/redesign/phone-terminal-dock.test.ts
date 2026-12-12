@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest'
 
-import { allPaneIds, findGroupOfPane, group, type LayoutNode, split } from '@/components/pane-shell/tree/model'
+import {
+  allPaneIds,
+  findGroupOfPane,
+  group,
+  isLayoutNode,
+  type LayoutNode,
+  split
+} from '@/components/pane-shell/tree/model'
 import {
   $activePresetId,
   $hiddenTreePanes,
@@ -201,4 +208,35 @@ it("keeps a drag of the phone stack's divider without writing the saved tree", (
   expect(resized?.id).toBe(stack!.id)
   expect(resized?.type === 'split' && resized.weights).toEqual([2, 1])
   expect($layoutTree.get()).toBe(saved)
+})
+
+// Review: lifting the terminal out of a row that keeps a tile leaves that row a column short. A drag
+// of its divider on the phone must not write the view's two weights into the saved three-column row,
+// or the loader rejects the saved tree on reload and the whole layout falls back to default.
+it('keeps a saved three-column row loadable after a phone drag of its divider', () => {
+  registerRedesignPanes()
+  const columns = [
+    group(['workspace'], { id: 'main' }),
+    group(['preview-tile:1'], { id: 'tile' }),
+    group(['terminal'], { id: 'tools' })
+  ]
+  applyTree({ ...split('row', columns), id: 'row', weights: [2, 1, 1] }, 'default')
+  const before = $layoutTree.get()!
+  $widthClass.set('compact')
+
+  const view = $workspaceLayoutView.get()!
+
+  expect(view.type === 'split' && view.children.length).toBe(2)
+  setTreeSplitWeights(view.id, [3, 1])
+
+  const saved = $layoutTree.get()!
+
+  expect(saved.type === 'split' && saved.weights).toEqual(before.type === 'split' && before.weights)
+  expect(saved.type === 'split' && saved.children.length).toBe(3)
+  expect(isLayoutNode(saved)).toBe(true)
+  expect(savedTrees().every(isLayoutNode)).toBe(true)
+  // The drag still holds on the phone.
+  const resized = $workspaceLayoutView.get()!
+
+  expect(resized.type === 'split' && resized.weights).toEqual([3, 1])
 })

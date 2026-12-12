@@ -58,7 +58,7 @@ from hermes_cli.config_read_errors import (
     _mark_empty_read_saved, _refuse_empty_read_overwrite, _refuse_failed_read, _refuse_overwrite,
     _warn_config_parse_failure, _yaml_error_details, _yaml_error_location, section_mapping)
 from hermes_cli.config_strict_read import require_readable_strict_config
-from hermes_cli.profile_env import invalidate_env_file_cache, load_env_file
+from hermes_cli.profile_env import EnvFileValues, invalidate_env_file_cache, load_env_file
 
 logger = logging.getLogger(__name__)
 
@@ -2182,14 +2182,14 @@ def save_config(
     record_config_saved(_raw_for_paths, current_normalized)
 
 
-def load_env() -> dict[str, str]:
+def load_env() -> EnvFileValues:
     """Load ~/.hermes/.env as a dict. Memoised inside ``load_env_file`` (``get_env_value()`` runs
     hundreds of times per interactive menu render). Each assignment's value is opaque data for
     boundary discovery."""
     # A frozen-policy worker never opens the profile's files; its secrets arrive
     # through the owner-installed scope, so the .env layer is empty here.
     if _worker_config_snapshot() is not None:
-        return {}
+        return EnvFileValues()
 
     env = load_env_file(get_env_path())
     _note_policy("note_env_policy", env.get("HERMES_REDACT_SECRETS"))
@@ -2572,16 +2572,16 @@ def get_env_value_prefer_dotenv(key: str) -> Optional[str]:
     """Resolve a Hermes-managed credential preferring ``~/.hermes/.env`` over ``os.environ``, so a
     deliberate .env edit beats a stale value inherited from the parent shell.
 
-    An unresolved ``op://`` reference left in .env yields to the already-resolved value from the
-    active secret scope (set by the 1Password secret source) — otherwise a provider auth attempt
-    would receive a URL instead of a key. Same carve-out as
-    ``agent.credential_pool.get_env_prefer_dotenv``."""
-    raw = load_env().get(key) or ""
-    if str(raw).lstrip().startswith("op://"):
-        scoped = _scoped_environ_get(key)
-        if scoped:
-            return scoped
-    return raw or _scoped_environ_get(key)
+    An unresolved ``op://`` reference in .env yields to the active secret scope; templates expand
+    from the current file. Same carve-out as ``agent.credential_pool.get_env_prefer_dotenv``."""
+    env = load_env()
+    raw = env.get(key) or ""
+    if templated := "${" in str(raw):
+        from hermes_cli.env_loader import expand_home_template
+        raw = expand_home_template(key, env.text)
+    if str(raw).lstrip().startswith("op://") and (scoped := _scoped_environ_get(key)):
+        return scoped
+    return raw if templated else raw or _scoped_environ_get(key)
 
 
 # ---- Config display ----

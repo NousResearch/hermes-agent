@@ -82,6 +82,17 @@ def _stored_close(db, sid):
 
 
 @pytest.mark.asyncio
+async def test_orphan_grace_read_does_not_create_peer_backup(tmp_path, monkeypatch):
+    from gateway.session_viewer_close import orphan_close_grace
+
+    authority, _ = await _owner(tmp_path / 'peer', monkeypatch)
+    home = authority.persistence.scope.profile_dir
+    (home / 'config.yaml').write_text('sessions:\n  orphan_end_grace_s: 17\n', encoding='utf-8')
+    assert orphan_close_grace(authority) == 17.0
+    assert not (home / 'backups' / 'config').exists()
+
+
+@pytest.mark.asyncio
 async def test_a_dropped_viewer_ends_the_session_after_its_turn_settles(tmp_path, monkeypatch):
     import gateway.session_finite as finite
     import agent.subagents.background as delegation

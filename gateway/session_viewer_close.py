@@ -190,7 +190,7 @@ def orphan_close_grace(authority, *, startup=False):
     home = authority_persistence(authority).scope.profile_dir
     # A dropped socket detaches outside the RPC's owner scope: expand ``${VAR}`` against this profile.
     with profile_env_scope(home):
-        config = load_user_config_effective(home / 'config.yaml')
+        config = load_user_config_effective(home / 'config.yaml', backup=False)
     sessions, dashboard = _section(config, 'sessions'), _section(config, 'dashboard')
     if 'orphan_end_grace_s' in sessions:
         return _seconds(sessions['orphan_end_grace_s'], default)

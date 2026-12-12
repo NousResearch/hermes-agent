@@ -230,6 +230,9 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   private transcript: LiveTranscriptFragment[] = []
   /** The model turn in progress answers a relayed notice: it reads out Hermes' text. */
   private relaying = false
+  /** When that notice went out: Gemini transcribes the user late, so only a transcript of words the
+   *  mic heard after it (`lastUserVoiceAt`) is new speech that ends the reading. */
+  private relayedAt = 0
   private readonly cancelledCalls = new Set<string>()
 
   sessionId: null | string = null
@@ -1013,7 +1016,10 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     if (content.inputTranscription?.text) {
-      this.relaying = false
+      if (this.lastUserVoiceAt > this.relayedAt) {
+        this.relaying = false
+      }
+
       this.setUserSpeaking(true)
       this.pushTranscript('user', content.inputTranscription.text)
     }
@@ -1280,6 +1286,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
 
     if (text) {
       this.relaying = notices.some(entry => entry.relayed)
+      this.relayedAt = now
       this.send({ realtimeInput: { text } })
     }
   }

@@ -39,6 +39,9 @@ const RECONNECT_ATTEMPTS = 4
 const GO_AWAY_FALLBACK_MS = 4_000
 const USER_SPEAKING_IDLE_MS = 2_500
 const NOTICE_USER_WAIT_MAX_MS = 8_000
+// A spoken notice is answered by a model turn that starts a beat later; a second notice sent before
+// it starts interrupts it. Bounded so a reply that never comes cannot strand the queue.
+const NOTICE_REPLY_START_MAX_MS = 3_000
 const APPEND_CHAR_LIMIT = 1_400
 const FALLBACK_MODEL = 'gemini-2.5-flash-native-audio-latest'
 const MIC_WORKLET_NAME = 'hermes-gemini-mic-capture'
@@ -246,6 +249,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
   /** When that notice went out: Gemini transcribes the user late, so only a transcript of words the
    *  mic heard after it (`lastUserVoiceAt`) is new speech that ends the reading. */
   private relayedAt = 0
+  /** A spoken notice went out and its model turn has not started yet. */
+  private noticeReplyPending = false
   /** Output transcription cleaned of leaked tool-call text (gemini-live-captions). */
   private readonly captions = new GeminiCaptionFilter()
   private readonly cancelledCalls = new Set<string>()
@@ -1080,6 +1085,10 @@ export class GeminiLiveSession implements VoiceLiveTransport {
       part => part.inlineData?.data && (part.inlineData.mimeType ?? '').startsWith('audio/pcm')
     )
 
+    if (content.interrupted || content.turnComplete || content.modelTurn?.parts) {
+      this.noticeReplyPending = false
+    }
+
     if (content.modelTurn?.parts) {
       this.turnOpen = true
       this.setUserSpeaking(false)
@@ -1309,7 +1318,8 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     }
 
     const now = Date.now()
-    const modelBusy = this.turnOpen || this.playing.size > 0 || now - this.lastModelAudioAt < 600
+    const replyStarting = this.noticeReplyPending && now - this.relayedAt < NOTICE_REPLY_START_MAX_MS
+    const modelBusy = replyStarting || this.turnOpen || this.playing.size > 0 || now - this.lastModelAudioAt < 600
     const ignoreUserBusy = this.pendingNotices.some(entry => entry.ignoreUserBusy)
     const userBusy =
       !ignoreUserBusy &&
@@ -1339,6 +1349,7 @@ export class GeminiLiveSession implements VoiceLiveTransport {
     if (text) {
       this.relaying = notices.some(entry => entry.relayed)
       this.relayedAt = now
+      this.noticeReplyPending = true
       this.send({ realtimeInput: { text } })
     }
   }

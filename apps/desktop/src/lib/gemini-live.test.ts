@@ -353,6 +353,35 @@ describe('GeminiLiveSession', () => {
     session.close()
   })
 
+  // Hermes' answer reaches the voice a sentence at a time; the last sentence went out before Gemini
+  // had started reading the first ones, interrupted that reply, and only the last sentence was said.
+  it("a result's later sentences wait for Gemini to start reading the earlier ones", async () => {
+    vi.useFakeTimers()
+    const { session, ws } = await startLiveSession()
+    const notices = () =>
+      ws.parsedSent().flatMap(frame => {
+        const input = frame.realtimeInput as undefined | { text?: string }
+
+        return input?.text ? [input.text] : []
+      })
+
+    session.speak('call-1', 'Lisbon will be warmest overall. Saturday highs are 14 in Lisbon and 14 in Rome.')
+    await vi.advanceTimersByTimeAsync(10)
+    session.speak('call-1', 'Lisbon and Rome are tied for the warmest.')
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(notices()).toHaveLength(1)
+
+    ws.receive({ serverContent: { modelTurn: { parts: [] } } })
+    ws.receive({ serverContent: { turnComplete: true } })
+    await vi.advanceTimersByTimeAsync(1_000)
+
+    expect(notices()).toHaveLength(2)
+    expect(notices()[1]).toContain('Lisbon and Rome are tied for the warmest.')
+
+    session.close()
+  })
+
   it('auto-clears userSpeaking after 2.5s idle so queued notices are not stranded', async () => {
     vi.useFakeTimers()
     const { session, ws } = await startLiveSession()

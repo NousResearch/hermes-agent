@@ -109,7 +109,8 @@ def main():
     env = os.environ.copy()
     env["GOOGLE_WORKSPACE_CLI_TOKEN"] = access_token
 
-    result = subprocess.run(["gws"] + sys.argv[1:], env=env, check=False)
+    # Pass-through wrapper: gws keeps the caller's stdin (piped uploads/bodies).
+    result = subprocess.run(["gws"] + sys.argv[1:], stdin=sys.stdin, env=env, check=False)  # health: allow HX006 -- pass-through wrapper; the caller's terminal tool bounds the run
     sys.exit(result.returncode)
 
 

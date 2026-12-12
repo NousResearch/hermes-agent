@@ -267,8 +267,16 @@ export function validateProviderCredential(
   value: string,
   apiKey?: string,
   profile?: ProfileScope
-): Promise<{ ok: boolean; reachable: boolean; message: string; models?: string[]; resolved_base_url?: string }> {
+): Promise<{
+  default_model?: string
+  message: string
+  models?: string[]
+  ok: boolean
+  reachable: boolean
+  resolved_base_url?: string
+}> {
   return window.hermesDesktop.api<{
+    default_model?: string
     ok: boolean
     reachable: boolean
     message: string

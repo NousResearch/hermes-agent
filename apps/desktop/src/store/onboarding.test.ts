@@ -1148,6 +1148,37 @@ describe('saveOnboardingLocalEndpoint', () => {
     expect($desktopOnboarding.get().configured).toBe(true)
   })
 
+  it('assigns the probe default_model, not an audio model that heads the list', async () => {
+    const calls: { body?: unknown; path: string }[] = []
+
+    installApiMock(async ({ body, path }: { body?: unknown; path: string }) => {
+      calls.push({ body, path })
+
+      if (path === '/api/providers/validate') {
+        return {
+          default_model: 'llama-3.3-70b-versatile',
+          message: '',
+          models: ['whisper-large-v3', 'llama-3.3-70b-versatile'],
+          ok: true,
+          reachable: true
+        }
+      }
+
+      if (path === '/api/model/set') {
+        return { ok: true, provider: 'custom', model: 'llama-3.3-70b-versatile', base_url: 'http://127.0.0.1:8000/v1' }
+      }
+
+      throw new Error(`unexpected api path: ${path}`)
+    })
+
+    const result = await saveOnboardingLocalEndpoint('http://127.0.0.1:8000/v1', '', {
+      requestGateway: readyGateway()
+    })
+
+    expect(result.ok).toBe(true)
+    expect(calls.find(c => c.path === '/api/model/set')?.body).toMatchObject({ model: 'llama-3.3-70b-versatile' })
+  })
+
   it('forwards the API key to the probe and persists it for auth-gated endpoints', async () => {
     const calls: { body?: unknown; path: string }[] = []
 

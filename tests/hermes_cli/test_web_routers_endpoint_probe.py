@@ -219,3 +219,56 @@ def test_custom_endpoint_probe_passes_on_a_json_models_reply(monkeypatch):
     assert data["ok"] is True and data["reachable"] is True
     assert data["models"] == ["gpt-4o", "gpt-4o-mini"]
     assert data["message"] == ""
+
+
+def _probe_default_model(monkeypatch, model_ids):
+    import hermes_cli.web_routers.config_env as mod
+    from hermes_cli.web_models import EnvVarUpdate
+
+    class _Resp:
+        status_code = 200
+        is_success = True
+
+        def json(self):
+            return {"data": [{"id": m} for m in model_ids]}
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, *a, **k):
+            return _Resp()
+
+    monkeypatch.setattr(mod, "_endpoint_probe_client", lambda url, timeout: _Client())
+    monkeypatch.setattr(mod, "_require_token", lambda request: None)
+    body = EnvVarUpdate(key="OPENAI_BASE_URL", value="http://127.0.0.1:8080/v1", api_key="")
+    return asyncio.run(mod.validate_provider_credential(body, request=None))  # type: ignore[arg-type]
+
+
+def test_probe_default_model_skips_audio_and_embedding_models(monkeypatch):
+    """A Groq-style catalog lists whisper first; the GUI must not make it the chat model."""
+    out = _probe_default_model(
+        monkeypatch,
+        ["whisper-large-v3", "distil-whisper-large-v3-en", "text-embedding-3-small", "llama-3.3-70b-versatile"],
+    )
+
+    assert out["default_model"] == "llama-3.3-70b-versatile"
+    assert out["models"][0] == "whisper-large-v3"  # the full list is still reported unchanged
+
+
+def test_probe_default_model_keeps_audio_capable_chat_models(monkeypatch):
+    out = _probe_default_model(monkeypatch, ["gpt-4o-audio-preview", "gpt-4o-mini-tts"])
+
+    assert out["default_model"] == "gpt-4o-audio-preview"
+
+
+def test_probe_default_model_falls_back_to_first_when_nothing_looks_like_chat(monkeypatch):
+    out = _probe_default_model(monkeypatch, ["whisper-large-v3", "tts-1"])
+
+    assert out["default_model"] == "whisper-large-v3"

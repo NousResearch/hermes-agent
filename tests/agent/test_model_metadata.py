@@ -1292,6 +1292,57 @@ class TestGetModelContextLength:
 
 
 # =========================================================================
+# Known-provider base_url with no profile window (#165079)
+# =========================================================================
+
+class TestKnownProviderEndpointContext:
+    """A known-provider host skips step 2's ``/models`` probe so a provider-imposed limit cannot
+    overrule the profile window. When neither the profile nor models.dev has the model, the
+    endpoint metadata that probe would have written (still on disk, keyed on this exact base URL
+    and API key) is the only source that knows the window, so the resolver must read it instead of
+    warning and returning the 256K fallback (#165079)."""
+
+    _BASE_URL = "https://tokenhub.tencentmaas.com/v1"
+    _API_KEY = "tokenhub-test-key"
+
+    def setup_method(self):
+        import agent.model_metadata as mm
+        mm._endpoint_model_metadata_cache.clear()
+        mm._endpoint_model_metadata_cache_time.clear()
+
+    def _seed_endpoint_metadata_memo(self, tmp_path, monkeypatch):
+        """Write the disk memo a live probe leaves, keyed as ``fetch_endpoint_model_metadata``
+        keys it: normalized base URL plus a fingerprint of the sending key."""
+        import json
+
+        import agent.model_metadata as mm
+        from agent.credential_persistence import fingerprint_secret_value
+
+        path = tmp_path / "endpoint_model_metadata.json"
+        slot = f"{self._BASE_URL} [{fingerprint_secret_value(self._API_KEY)}]"
+        path.write_text(
+            json.dumps({slot: {"at": time.time(), "models": {"hy4-flash": {"context_length": 1_024_000}}}}),
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(mm, "_get_endpoint_metadata_cache_path", lambda: path)
+
+    @pytest.mark.parametrize("provider", ["tencent", "custom"])
+    @patch("agent.models_dev.lookup_models_dev_context", return_value=None)
+    @patch("agent.model_metadata.fetch_model_metadata")
+    def test_endpoint_metadata_beats_fallback_when_profile_lacks_the_model(
+        self, mock_fetch, mock_models_dev, provider, tmp_path, monkeypatch,
+    ):
+        mock_fetch.return_value = {}
+        self._seed_endpoint_metadata_memo(tmp_path, monkeypatch)
+
+        ctx = get_model_context_length(
+            "hy4-flash", base_url=self._BASE_URL, api_key=self._API_KEY, provider=provider,
+        )
+
+        assert ctx == 1_024_000
+
+
+# =========================================================================
 # Bedrock context resolution — must run BEFORE custom-endpoint probe
 # =========================================================================
 

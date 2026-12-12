@@ -439,7 +439,8 @@ class CLIStreamMixin:
         ``source_row`` is the same row before markdown stripping: with ``final_response_markdown:
         strip`` the fence markers are gone from what prints, and only the source can still say
         whether a row is code."""
-        from cli import _RST, _STREAM_PAD, _cprint
+        from cli import _RST, _STREAM_PAD, _cprint, _cprint_links_raw
+        from hermes_cli.cli_render import _OSC8_RUN_RE
         _tc = getattr(self, "_stream_text_ansi", "")
         rows = [printed_line]
         # display.answer_wrap: "word" (default) breaks prose onto word boundaries itself instead of
@@ -452,13 +453,23 @@ class CLIStreamMixin:
                 printed_line, _terminal_width_for_streaming(), source_row=source_row,
                 fence=getattr(self, "_wrap_in_fence", None))
         for row in rows:
-            _cprint(f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}")
+            line = f"{_STREAM_PAD}{_tc}{row}{_RST}" if _tc else f"{_STREAM_PAD}{row}"
+            # A hyperlink cannot go through prompt_toolkit's ANSI parser (it eats the OSC 8 pair
+            # and prints the target as text), so link-bearing response lines are written raw.
+            # wrap_prose leaves an escape-bearing row whole, so a link never meets the wrapper.
+            if _OSC8_RUN_RE.search(row):
+                _cprint_links_raw(line)
+            else:
+                _cprint(line)
 
     def _flush_stream_table_buf(self) -> None:
         """Emit the held table block re-aligned as a whole. Cell-level markdown is stripped FIRST
-        so the realigner pads to the final visible width, not the marker-decorated width."""
+        so the realigner pads to the final visible width, not the marker-decorated width. Strip
+        mode keeps a cell's hyperlink (the realigner measures escapes as zero-width, and
+        ``_emit_stream_line`` writes a link-bearing line raw) — the same as every other
+        streamed line; dropping it here would make a table the one place a link disappears."""
         from cli import (
-            _strip_markdown_syntax, _terminal_width_for_streaming, realign_markdown_tables)
+            _strip_markdown_syntax_keep_links, _terminal_width_for_streaming, realign_markdown_tables)
         buf = self._stream_table_buf
         self._stream_table_buf = []
         self._in_stream_table = False
@@ -466,7 +477,7 @@ class CLIStreamMixin:
             return
         joined = "\n".join(buf)
         if self.final_response_markdown == "strip":
-            joined = _strip_markdown_syntax(joined)
+            joined = _strip_markdown_syntax_keep_links(joined)
         block = realign_markdown_tables(joined, _terminal_width_for_streaming())
         for ln in block.split("\n"):
             self._emit_stream_line(ln)
@@ -475,7 +486,8 @@ class CLIStreamMixin:
         """Emit filtered text to the streaming display."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
         from cli import (
-            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint, _strip_markdown_syntax, datetime)
+            HermesCLI, _ACCENT, _RST, _STREAM_PARTIAL_PREVIEW_LEN, _cprint,
+            _strip_markdown_syntax_keep_links, datetime)
         if not text:
             return
         # Close a still-open reasoning box on the first content token so the answer streams
@@ -532,7 +544,7 @@ class CLIStreamMixin:
                 continue
             source = line
             if self.final_response_markdown == "strip":
-                line = _strip_markdown_syntax(line)
+                line = _strip_markdown_syntax_keep_links(line)
             self._emit_stream_line(line, source_row=source)
 
         # Partial lines are emitted ONLY at real newlines, so a completed row is word-wrapped whole
@@ -557,7 +569,7 @@ class CLIStreamMixin:
     def _flush_stream(self) -> None:
         """Emit any remaining partial line from the stream buffer and close the box."""
         from agent.markdown_tables import is_table_divider, looks_like_table_row
-        from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax
+        from cli import _ACCENT, _RST, _cprint, _strip_markdown_syntax_keep_links
         # Still inside a "reasoning block" at end-of-stream = false positive (the model
         # mentioned a tag in prose and never closed it): recover the buffer as regular text.
         if getattr(self, "_in_reasoning_block", False) and getattr(self, "_stream_prefilt", ""):
@@ -577,7 +589,7 @@ class CLIStreamMixin:
             self._flush_stream_table_buf()
         if self._stream_buf:
             source = self._stream_buf
-            line = _strip_markdown_syntax(source) if self.final_response_markdown == "strip" else source
+            line = _strip_markdown_syntax_keep_links(source) if self.final_response_markdown == "strip" else source
             self._emit_stream_line(line, source_row=source)
             self._stream_buf = ""
         if self._stream_box_opened and getattr(self, "_stream_box_live", False):

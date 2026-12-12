@@ -1174,6 +1174,12 @@ class SegmentPage:
 class MessageRepository(Protocol):
     """Transcript operations; scope first, each verb the store's transaction for the operation it names."""
 
+    def append_unique_discord_thread(self, *, chat_id: str, thread_id: Optional[str], message: NewMessage,
+                                     user_id: Optional[str] = None, expected_session_id: Optional[str] = None,
+                                     routing_snapshot: Optional[Mapping[str, str]] = None) -> bool:
+        """Append for one live target. A foreign routing snapshot can become stale before the write."""
+        ...
+
     def append(self, session_id: SessionId, message: NewMessage, *, turn_lease_holder: Optional[str] = None, turn_lease_ttl_seconds: float = 300.0) -> MessageId:
         """Append one row and bump the session counters in one transaction; returns its id. With ``turn_lease_holder`` the turn lease on the session's conversation must still name that holder (an expired row that still names it is renewed for ``turn_lease_ttl_seconds``), else ``TurnLeaseLost``; ``None`` or an empty holder appends unfenced. A live compression lock never blocks an append. A session ended by compression raises ``CompressionClosed`` and a missing session row ``SessionRowMissing``."""
         ...

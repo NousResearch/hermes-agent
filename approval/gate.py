@@ -55,7 +55,7 @@ from approval.floors import (
     _matching_permanent_allowlist_entry, _match_user_deny_rule, _mirror_push_keys, _sudo_stdin_block_result, _user_deny_block_result,
     _allowlist_advice,
 )
-from approval.gateway_wait import _await_gateway_decision, live_entries
+from approval.gateway_wait import _await_gateway_decision, live_entries, release_covered_waiters
 from approval.gate_cards import _gateway_command_prompt, _kept_jobs, _kind_field
 from approval.policy_breaker import policy_denial
 from approval.provenance import allowlisted_result, nearest_saved_rule, preapproved_result, prompt_reason
@@ -648,6 +648,8 @@ def _persist_choice(session_key: str, choice: str, keys: list[str]) -> None:
                 with _lock:
                     grants = _permanent_set() - _permanent_baseline_by_home.get(_baseline_key(), set())
                 save_permanent_allowlist(grants)
+    if choice in ("session", "always"):
+        release_covered_waiters(session_key, keys)
 
 
 # --- Config persistence for permanent allowlist ---------------------------------------------------------------------

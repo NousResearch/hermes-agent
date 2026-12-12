@@ -1968,6 +1968,52 @@ def _run_agent_with_watchdog(
     return result
 
 
+def _completed_delegate_summaries(messages: Any) -> str:
+    """Non-silent summaries from completed ``delegate_task`` results, in turn order.
+
+    The tool result is already on the turn (``messages``) when delivery is decided.
+    A dispatched ack, a failed child, a budget-exhausted child (``truncated``), and a
+    summary that is itself a silence marker are not a substitute for the parent's reply.
+    Empty when nothing completed with deliverable text, so a bare silent tick stays silent.
+    """
+    if not isinstance(messages, list):
+        return ""
+    texts: list[str] = []
+    for msg in messages:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            continue
+        if (msg.get("tool_name") or msg.get("name")) != "delegate_task":
+            continue
+        content = msg.get("content")
+        payload: Any = content
+        if isinstance(content, str):
+            text = content.strip()
+            if not text or text[0] not in "{[":
+                continue
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+        results = payload.get("results") if isinstance(payload, dict) else None
+        if not isinstance(results, list):
+            continue
+        for entry in results:
+            if not isinstance(entry, dict) or entry.get("status") != "completed":
+                continue
+            # A budget-exhausted child keeps status "completed" with a partial summary and
+            # ``truncated: True`` (agent/subagents/child_run.py); that is not a finished report.
+            if entry.get("truncated"):
+                continue
+            summary = entry.get("summary")
+            if not isinstance(summary, str) or not summary.strip():
+                continue
+            summary = summary.strip()
+            if _is_cron_silence_response(summary):
+                continue
+            texts.append(summary)
+    return "\n\n".join(texts)
+
+
 def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgent) -> str:
     """Deliverable final response from a ``run_conversation`` result. Raises RuntimeError on
     `failed=True`/`completed=False`: the error text may sit in `final_response` and would otherwise
@@ -2011,6 +2057,19 @@ def _final_response_from_result(result: dict, job_id: str, job_name: str, AIAgen
                 "Job '%s': abnormal empty turn (%s) — suppressing explainer for cron delivery",
                 job_id, turn_exit_reason)
             final_response = ""
+    # Empty is never intentional: the parent produced no reply at all, and a child that already
+    # finished with text is the report the parent failed to forward (#167733). Without this the
+    # run is booked as an empty-response failure and the child's report is never sent; with it the
+    # report is delivered and the run is booked as ok. ``[SILENT]`` (and the other
+    # markers) are deliberately NOT covered: ``_CRON_HINT`` and the cron docs define the marker as
+    # an intentional suppression, so a parent that emitted it keeps suppressing delivery.
+    if not final_response.strip():
+        child = _completed_delegate_summaries(result.get("messages"))
+        if child:
+            logger.info(
+                "Job '%s': parent reply empty — delivering completed delegate_task summary",
+                job_id)
+            return child
     return final_response
 
 

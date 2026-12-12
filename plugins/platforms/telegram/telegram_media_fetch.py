@@ -12,11 +12,15 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 from urllib.parse import unquote, urlsplit
 
 logger = logging.getLogger("plugins.platforms.telegram.adapter")
+
+# Bytes of a host file that classify it and pass the image check before the whole file is copied.
+HOST_FILE_HEAD_BYTES = 64 * 1024
 
 # Backoff (seconds) before each further attempt of one inbound file fetch.
 FETCH_RETRY_DELAYS = (2.0, 5.0)
@@ -75,10 +79,18 @@ def is_retryable_fetch_error(exc: Exception) -> bool:
         "ReadTimeout", "ReadError", "ConnectTimeout", "ConnectError", "RemoteProtocolError"}
 
 
-async def fetch_telegram_file(source: Any, what: str, local_root: str | None = None) -> tuple[Any, bytes]:
-    """``(file_obj, bytes)`` for one attachment. ``get_file()`` and the download retry as one unit:
-    a half-read download is not resumable. ``local_root`` (``extra.local_bot_api_root``): where a
-    ``--local`` server's storage is mounted on this host (``local_bot_api_path``)."""
+def local_host_file(file_path: Any, root: str | None) -> Path | None:
+    """The host copy of a ``--local`` Bot API file: under ``root`` (``local_bot_api_path``), else
+    ``file_path`` itself when it is an absolute path to a file here, the same file python-telegram-bot's
+    ``File.download_*`` would read directly. Blocking: call it via ``to_thread``."""
+    if root and (found := local_bot_api_path(file_path, root)):
+        return found
+    path = Path(str(file_path or ""))
+    return path if path.is_absolute() and path.is_file() else None
+
+
+async def _fetch(source: Any, what: str, local_root: str | None, *, as_path: bool) -> tuple[Any, bytes | Path]:
+    """``get_file()`` and the download retry as one unit: a half-read download is not resumable."""
     from plugins.platforms.telegram.adapter import _redact_telegram_error_text
     delays = list(FETCH_RETRY_DELAYS)
     attempt = 0
@@ -86,8 +98,11 @@ async def fetch_telegram_file(source: Any, what: str, local_root: str | None = N
         attempt += 1
         try:
             file_obj = await source.get_file()
-            if local_root and (host_path := await asyncio.to_thread(
-                    local_bot_api_path, getattr(file_obj, "file_path", None), local_root)):
+            file_path = getattr(file_obj, "file_path", None)
+            if as_path:
+                if host_path := await asyncio.to_thread(local_host_file, file_path, local_root):
+                    return file_obj, host_path
+            elif local_root and (host_path := await asyncio.to_thread(local_bot_api_path, file_path, local_root)):
                 return file_obj, await asyncio.to_thread(host_path.read_bytes)
             return file_obj, bytes(await file_obj.download_as_bytearray())
         except Exception as exc:
@@ -97,6 +112,73 @@ async def fetch_telegram_file(source: Any, what: str, local_root: str | None = N
             logger.warning("[Telegram] %s: fetch failed on attempt %d/%d (%s), retrying in %ss",
                            what, attempt, len(FETCH_RETRY_DELAYS) + 1, _redact_telegram_error_text(exc), delay)
             await asyncio.sleep(delay)
+
+
+async def fetch_telegram_file(source: Any, what: str, local_root: str | None = None) -> tuple[Any, bytes]:
+    """``(file_obj, bytes)`` for one attachment. ``local_root`` (``extra.local_bot_api_root``): where a
+    ``--local`` server's storage is mounted on this host (``local_bot_api_path``)."""
+    file_obj, data = await _fetch(source, what, local_root, as_path=False)
+    return file_obj, cast(bytes, data)  # as_path=False never returns a Path
+
+
+async def fetch_telegram_attachment(source: Any, what: str, local_root: str | None = None) -> tuple[Any, bytes | Path]:
+    """``fetch_telegram_file``, except that a host copy of a ``--local`` Bot API file (``local_host_file``)
+    comes back as its unread ``Path``, for ``cache_fetched`` to copy: a file of up to 2 GiB is never
+    held in memory."""
+    return await _fetch(source, what, local_root, as_path=True)
+
+
+def cache_host_file(path: Path, *, filename: str = "", mime_type: str = "", default_kind: str | None = None):
+    """``cache_media_bytes`` for a file already on this machine's disk. The kind, the cache name and the
+    image check come from its first bytes; then the whole file is copied over that entry, never read
+    into memory. ``gateway.max_inbound_media_bytes`` applies to image, video and audio by the file's
+    size, before the copy; documents have no cap, as on the bytes path. Blocking: call it via ``to_thread``."""
+    from gateway.platforms.base import cache_media_bytes, validate_inbound_media_size
+    size = path.stat().st_size
+    with path.open("rb") as handle:
+        head = handle.read(HOST_FILE_HEAD_BYTES)
+    cached = cache_media_bytes(head, filename=filename, mime_type=mime_type, default_kind=default_kind)
+    if cached is None:
+        return None
+    try:
+        if cached.kind != "document":
+            validate_inbound_media_size(size, media_type=cached.kind)
+        shutil.copyfile(path, cached.path)  # keeps the 0600 mode the cached entry was created with
+    except BaseException:
+        Path(cached.path).unlink(missing_ok=True)
+        raise
+    logger.info("[Telegram] Copied inbound %s from the local Bot API disk (%d bytes)", cached.kind, size)
+    return cached
+
+
+async def cache_fetched(data: bytes | Path, *, filename: str = "", mime_type: str = "", default_kind: str | None = None):
+    """``cache_media_bytes_async`` for what ``fetch_telegram_attachment`` gave: a host file is copied."""
+    from gateway.platforms.base import cache_media_bytes_async
+    if isinstance(data, Path):
+        return await asyncio.to_thread(
+            cache_host_file, data, filename=filename, mime_type=mime_type, default_kind=default_kind)
+    return await cache_media_bytes_async(data, filename=filename, mime_type=mime_type, default_kind=default_kind)
+
+
+async def cache_fetched_av(data: bytes | Path, kind: str, ext: str, mime: str, cache_bytes) -> tuple[str, str]:
+    """``(cached path, mime)`` of a video or audio from ``fetch_telegram_attachment``. Bytes go through
+    ``cache_bytes`` (the adapter's ``cache_video_from_bytes_async`` or ``cache_audio_from_bytes_async``)."""
+    if not isinstance(data, Path):
+        return await cache_bytes(data, ext=ext), mime
+    cached = await cache_fetched(data, filename=f"{kind}{ext}", mime_type=mime,
+                                 default_kind="video" if kind == "video" else "audio")
+    if cached is None:
+        raise ValueError(f"Refusing to cache {kind} {data.name}: it is not a {kind} file")
+    return cached.path, cached.media_type
+
+
+async def read_small_file(path: str, limit: int) -> bytes | None:
+    """The bytes of ``path`` when it holds at most ``limit`` bytes, else ``None``; off the event loop."""
+    def read() -> bytes | None:
+        with open(path, "rb") as handle:
+            data = handle.read(limit + 1)
+        return data if len(data) <= limit else None
+    return await asyncio.to_thread(read)
 
 
 async def cache_replied_media(adapter: Any, msg: Any, event: Any) -> None:

@@ -272,8 +272,17 @@ would. They are the only paths outside the installation the tool may change, and
   every installation of the OS user, so when something else has changed it since, `rollback` leaves
   it alone, says so, and still rolls the installation back; a changed external file never makes
   `rollback` refuse. Directories the tool created for it are removed again when empty.
-- Preflight refuses a chain whose external destination can be neither written nor created. Tests
-  inject the locations; no test may resolve or touch a real one.
+- Preflight refuses a chain whose external destination can be neither written nor created. It is a
+  read-only estimate, not a reservation, and the installation lock does not serialize other
+  writers of a shared external file. Tests inject the locations; no test may resolve or touch a
+  real one.
+- Declarations have unique ids and at least one absolute location; a destination may not lie
+  inside a home or the working directory. Stages and pre-images stay in the working directory
+  (section 4.1); only the temporary file of the publication is beside the destination. A read-only
+  predicate (`needed`, a marker, a notice, a hold) cannot write an external. Whether an external
+  changed since the tool wrote it is decided by size and SHA-256, not by inode or mode. A link at
+  the destination is followed and kept, as for links inside the installation (section 9); a
+  directory there is refused.
 
 ### 4.8 Failure
 

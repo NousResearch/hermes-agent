@@ -1,6 +1,7 @@
 import type { ModelCapabilities, ModelOptionProvider, ModelOptionsResult } from '@hermes/shared'
 
 import { getGlobalModelOptions, type HermesGateway } from '@/hermes'
+import { queryClient } from '@/lib/query-client'
 
 type CatalogProviderIdentity = Partial<Pick<ModelOptionProvider, 'aliases' | 'name'>> &
   Pick<ModelOptionProvider, 'slug'>
@@ -17,6 +18,18 @@ export function catalogProviderMatches(provider: CatalogProviderIdentity, curren
     provider.name === currentProvider ||
     (provider.aliases?.includes(currentProvider) ?? false)
   )
+}
+
+/** A row connected by pasting a key: the onboarding key catalog's rule (no auth type, or `api_key`). */
+export function connectsWithApiKey(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
+  return !row.auth_type || row.auth_type === 'api_key'
+}
+
+/** A row the Providers connect flow can set up itself: a pasted key or a sign-in (`oauth_*`). Cloud
+ *  SDK or ambient credentials (`aws_sdk`, `vertex`), local and external-process providers are set
+ *  up outside it, so their rows cannot say whether anything is missing. */
+export function connectableInProviders(row: Pick<ModelOptionProvider, 'auth_type'>): boolean {
+  return !!row.auth_type && (connectsWithApiKey(row) || row.auth_type.startsWith('oauth'))
 }
 
 /** The catalog row for `currentProvider`, matched the same way as
@@ -37,6 +50,31 @@ export function currentModelCapabilities(
   model: string
 ): ModelCapabilities | undefined {
   return findCatalogProvider(options?.providers ?? [], provider)?.capabilities?.[model]
+}
+
+/** The current model's declared effort levels (`capabilities.reasoning_efforts`, #164122) from
+ *  the owner's cached `model.options` catalog — this session's query, else the same owner's
+ *  `global` one, never another profile's or connection's — for callers outside the menu's React
+ *  tree (the reasoning step shortcut). undefined = none known. */
+export function cachedDeclaredEffortLevels(
+  owner: { ownerConnectionId?: null | string; profile: null | string | undefined; sessionId?: null | string },
+  provider: string,
+  model: string
+): readonly string[] | undefined {
+  const keys = [
+    modelOptionsQueryKey(owner.profile, owner.sessionId, owner.ownerConnectionId),
+    modelOptionsQueryKey(owner.profile, null, owner.ownerConnectionId)
+  ]
+
+  for (const key of keys) {
+    const caps = currentModelCapabilities(queryClient.getQueryData<ModelOptionsResult>(key), provider, model)
+
+    if (caps) {
+      return caps.reasoning_efforts ?? undefined
+    }
+  }
+
+  return undefined
 }
 
 // A picked (provider, model) pair is never retargeted from catalog membership.
@@ -100,7 +138,8 @@ export function customDefaultSupersedesPick(pickProvider: string, defaultProvide
   return key.length > 0 && pick === key
 }
 
-interface ModelOptionsRequest {
+export interface ModelOptionsRequest {
+  pickerUsage?: boolean
   /** When false, include ambient/unconfigured providers (onboarding/setup
    *  surfaces). Chat pickers default to true so only explicitly configured
    *  providers are listed (#56974). */
@@ -135,17 +174,51 @@ function hasSelectableModels(options: ModelOptionsResult | null | undefined): bo
 function restModelOptions(
   explicitOnly: boolean,
   refresh: boolean,
+  pickerUsage: boolean,
   profile?: null | string
 ): Promise<ModelOptionsResult> {
-  const opts = { explicitOnly, ...(refresh ? { refresh: true } : {}) }
+  const opts = { explicitOnly, ...(pickerUsage ? { pickerUsage } : {}), ...(refresh ? { refresh: true } : {}) }
   const profileKey = (profile ?? '').trim()
 
   return profileKey ? getGlobalModelOptions(opts, profileKey) : getGlobalModelOptions(opts)
 }
 
+function modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId }: ModelOptionsRequest) {
+  const params: Record<string, unknown> = {}
+
+  if (sessionId) {
+    params.session_id = sessionId
+  }
+
+  if (pickerUsage) {
+    params.picker_usage = true
+  }
+
+  if (refresh) {
+    params.refresh = true
+  }
+
+  if (explicitOnly) {
+    params.explicit_only = true
+  }
+
+  const profileKey = (profile ?? '').trim()
+
+  // An owner-routed session read is scoped by its session_id. The backend lets
+  // an explicit `profile` override that, and callers hand in the window's
+  // ambient profile, so sending it built the launch profile's catalog; the
+  // router adds the owner's own profile where its socket needs one.
+  if (profileKey && !(request && sessionId)) {
+    params.profile = profileKey
+  }
+
+  return params
+}
+
 export async function requestModelOptions({
   explicitOnly = true,
   gateway,
+  pickerUsage = false,
   profile,
   refresh = false,
   request,
@@ -154,29 +227,7 @@ export async function requestModelOptions({
   const dispatch = request ?? (gateway ? gateway.request.bind(gateway) : null)
 
   if (dispatch) {
-    const params: Record<string, unknown> = {}
-
-    if (sessionId) {
-      params.session_id = sessionId
-    }
-
-    if (refresh) {
-      params.refresh = true
-    }
-
-    if (explicitOnly) {
-      params.explicit_only = true
-    }
-
-    const profileKey = (profile ?? '').trim()
-
-    // An owner-routed session read is scoped by its session_id. The backend lets
-    // an explicit `profile` override that, and callers hand in the window's
-    // ambient profile, so sending it built the launch profile's catalog; the
-    // router adds the owner's own profile where its socket needs one.
-    if (profileKey && !(request && sessionId)) {
-      params.profile = profileKey
-    }
+    const params = modelOptionsParams({ explicitOnly, pickerUsage, profile, refresh, request, sessionId })
 
     let gatewayError: unknown
     let gatewayOptions: ModelOptionsResult | undefined
@@ -187,7 +238,7 @@ export async function requestModelOptions({
       gatewayError = error
     }
 
-    if (gatewayOptions && hasSelectableModels(gatewayOptions)) {
+    if (gatewayOptions && (pickerUsage || hasSelectableModels(gatewayOptions))) {
       return gatewayOptions
     }
 
@@ -196,9 +247,9 @@ export async function requestModelOptions({
     // profile names are not unique across sources, so doing so can cache B's
     // catalog under A's tile. Ambient gateway requests retain the compatibility
     // recovery used by older backends with incomplete model.options responses.
-    if (!request) {
+    if (!request && !pickerUsage) {
       try {
-        const restOptions = await restModelOptions(explicitOnly, refresh, profile)
+        const restOptions = await restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 
         if (hasSelectableModels(restOptions)) {
           return {
@@ -220,5 +271,5 @@ export async function requestModelOptions({
     throw gatewayError
   }
 
-  return restModelOptions(explicitOnly, refresh, profile)
+  return restModelOptions(explicitOnly, refresh, pickerUsage, profile)
 }

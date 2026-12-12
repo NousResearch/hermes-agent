@@ -32,7 +32,7 @@ from hermes_scope import (
     TurnScope,
     current_scope,
 )
-from tools.terminal_scope import (
+from terminal_backends.terminal_scope import (
     build_profile_terminal_scope,
     get_terminal_scope,
     install_profile_terminal_scope,
@@ -416,7 +416,7 @@ def test_legacy_switch_builds_the_target_policy_on_first_read_only(two_profiles,
     terminal policy on its first read: a caller that only redirects file paths (a credential reader
     inside the profile's first config load) never reads the profile's config. The policy, once
     read, is the same one an eager bind builds."""
-    from tools import terminal_scope
+    from terminal_backends import terminal_scope
 
     a, b = two_profiles
     built = []
@@ -461,7 +461,7 @@ def test_a_bind_hydrates_the_target_profile_under_its_own_home(two_profiles, mon
 def test_a_deferred_policy_keeps_the_overlay_it_was_bound_with(two_profiles):
     """The terminal policy a legacy switch defers is built from the overlay passed at the switch; a
     caller changing its own mapping afterwards changes nothing."""
-    from tools.terminal_scope import install_profile_terminal_scope, reset_terminal_scope
+    from terminal_backends.terminal_scope import install_profile_terminal_scope, reset_terminal_scope
 
     a, b = two_profiles
     (b / "config.yaml").write_text("terminal: {}\n")
@@ -634,19 +634,19 @@ def test_claim_fence_reads_the_claimed_admission(tmp_path):
     """The fence a turn binds is the one the claim stamped on its admission row."""
     from contextlib import closing
 
-    import hermes_state_runtime as rt
-    from hermes_state import SessionDB
-    from tests.hermes_state.test_target_advance_fence import _local_session
+    from gateway.session_authority import admission_row
+    from persistence_assembly import open_persistence, profile_scope
+    from tests.persistence_sqlite.authority.test_target_advance_fence import _local_session
 
-    with closing(SessionDB(tmp_path / "state.db")) as db:
-        rt.begin_runtime_epoch(db, instance_id="owner")
-        epoch = rt.begin_runtime_epoch(db, instance_id="owner")  # a restarted owner: epoch 2
+    with closing(open_persistence(profile_scope(home=tmp_path))) as db:
+        db.runtime.begin_epoch(instance_id="owner")
+        epoch = db.runtime.begin_epoch(instance_id="owner")  # a restarted owner: epoch 2
         sid = _local_session(db, epoch, tmp_path)
         for n in range(3):
-            rt.admit_session_input(db, epoch=epoch, principal_id="human", session_id=sid,
-                                   request_id=f"r{n}", payload={"text": "hi"})
-            row = rt.claim_session_input(db, epoch=epoch, session_id=sid)
-            rt.settle_session_input(db, epoch=epoch, admission_id=row["admission_id"],
-                                    generation=row["generation"], outcome="completed", result={})
+            db.admissions.admit(epoch=epoch, principal_id="human", session_id=sid,
+                                request_id=f"r{n}", payload={"text": "hi"})
+            row = admission_row(db.admissions.claim(epoch=epoch, session_id=sid))
+            db.admissions.settle(epoch=epoch, admission_id=row["admission_id"],
+                                 generation=row["generation"], outcome="completed", result={})
         assert (epoch, row["generation"]) == (2, 3)
-        assert claim_fence(row) == Fence(2, 3) == Fence(epoch, db.get_session(sid)["runtime_generation"])
+        assert claim_fence(row) == Fence(2, 3) == Fence(epoch, db.sessions.get(sid).runtime_generation)

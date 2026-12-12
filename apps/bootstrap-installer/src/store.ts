@@ -2,6 +2,8 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen, type UnlistenFn } from '@tauri-apps/api/event'
 import { atom, computed } from 'nanostores'
 
+import { settleLaunch } from './lib/launch'
+
 /*
  * Bootstrap state store — single source of truth for installer screens.
  *
@@ -76,6 +78,24 @@ export const $mode = atom<AppMode>('install')
 export const $bootstrap = atom<BootstrapStateModel>(INITIAL)
 export const $logPath = atom<string | null>(null)
 export const $hermesHome = atom<string | null>(null)
+/// Welcome screen's "Run Hermes in the background at login" box; checked by default.
+export const $installGatewayService = atom<boolean>(true)
+
+/** What the gateway stage actually did with that box, for the success screen. */
+export type GatewayServiceOutcome = 'installed' | 'failed' | 'declined' | null
+export const $gatewayServiceOutcome = atom<GatewayServiceOutcome>(null)
+
+/** A gateway frame with a reason (install.sh/install.ps1: "gateway service not enabled") or a
+ * non-succeeded state means login start did not turn on, even though the install went on. */
+export function gatewayServiceOutcome(
+  wanted: boolean,
+  state: StageState,
+  reason?: string | null
+): GatewayServiceOutcome {
+  if (!wanted) {return 'declined'}
+
+  return state === 'succeeded' && !reason ? 'installed' : 'failed'
+}
 
 export const $progress = computed($bootstrap, (b) => {
   const total = b.stageOrder.length
@@ -137,6 +157,8 @@ interface BootstrapStageEvent {
   name: string
   state: StageState
   durationMs?: number
+  /** The stage's JSON frame, on terminal states (src-tauri/src/events.rs StageResultPayload). */
+  result?: { ok: boolean; skipped?: boolean; reason?: string | null } | null
   error?: string
 }
 
@@ -227,6 +249,7 @@ export async function initialize(): Promise<void> {
           error: null,
           logs: []
         })
+        $gatewayServiceOutcome.set(null)
         $route.set('progress')
 
         break
@@ -242,6 +265,12 @@ export async function initialize(): Promise<void> {
         $bootstrap.set(
           withStageState(cur, payload.name, payload.state, payload.durationMs, payload.error)
         )
+
+        if (payload.name === 'gateway' && payload.state !== 'running') {
+          $gatewayServiceOutcome.set(
+            gatewayServiceOutcome($installGatewayService.get(), payload.state, payload.result?.reason)
+          )
+        }
 
         break
       }
@@ -317,7 +346,8 @@ export async function startInstall(opts?: { branch?: string }): Promise<void> {
       commit: null,
       branch: opts?.branch ?? null,
       include_desktop: true,
-      hermes_home: null
+      hermes_home: null,
+      install_gateway_service: $installGatewayService.get()
     }
   })
 }
@@ -352,7 +382,9 @@ export async function launchHermesDesktop(): Promise<void> {
   const installRoot = $bootstrap.get().installRoot
 
   if (!installRoot) {throw new Error('no install root')}
-  await invoke('launch_hermes_desktop', { installRoot })
+
+  // Bounded so the Launch button always settles: see lib/launch.ts.
+  await settleLaunch(() => invoke('launch_hermes_desktop', { installRoot }))
 }
 
 export async function openLogDir(): Promise<void> {
@@ -474,6 +506,7 @@ async function runFakeBoot(kind: FakeMode): Promise<void> {
     }
 
     $bootstrap.set({ ...$bootstrap.get(), status: 'completed', currentStage: null })
+    $gatewayServiceOutcome.set($installGatewayService.get() ? 'installed' : 'declined')
 
     // Install lands on success; update stays on progress (the real updater
     // relaunches the desktop and exits from there).

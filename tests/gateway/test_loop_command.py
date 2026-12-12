@@ -13,9 +13,8 @@ from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
 from gateway.session import SessionSource
-from hermes_cli import goals, loops
-
-
+from hermes_cli import loops
+from hermes_cli.goals import manager as goals
 class _FakeSessionEntry:
     session_id = "sid-gateway-loop"
 
@@ -218,8 +217,7 @@ async def test_failed_turn_with_text_never_drives_goal_or_until_judge(loop_env, 
     goal judge must not run on it (it burned the whole turn budget in seconds) and the /loop tick is
     released with no text, so a --until judge never grades it; the loop still reschedules."""
     from gateway.session_results import execution_result
-    from hermes_cli import goals
-
+    from hermes_cli.goals import manager as goals
     runner = _make_runner()
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI --until CI is green"))
     mgr = loops.LoopManager(session_id="sid-gateway-loop")
@@ -291,6 +289,7 @@ async def test_loop_wakeup_watcher_runs_every_sessiondb_call_off_loop_thread(loo
         thread_id=evt["thread_id"] or None, user_id=evt["user_id"], user_name=evt["user_name"],
     )
     runner._session_key_for_source = lambda source: "agent:main:discord:channel:chat-loop"
+    runner._is_user_authorized_for_source = lambda source: True  # the loop's sender is still allowed
 
     # A slash-command loop that is due now.
     await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m /status"))
@@ -353,11 +352,11 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
     """A secondary profile with no ACTIVE loop must not get its runtime scope entered on
     every tick (each entry re-parses the profile's config/secrets — the dominant idle-CPU
     cost on multiplex gateways); a profile holding an active loop must still be scanned."""
-    from hermes_state import SessionDB
+    from persistence_assembly import open_persistence, profile_scope
 
     work_home = tmp_path / "profiles" / "work"
     work_home.mkdir(parents=True)
-    work_db = SessionDB(db_path=work_home / "state.db")
+    work_db = open_persistence(profile_scope(home=work_home))
     goals._DB_CACHE[str(work_home)] = work_db
 
     scopes = [(None, None), ("work", work_home)]
@@ -415,9 +414,9 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
 
         # An ACTIVE loop row in the work profile's store opens the gate.
         await GatewayRunner._handle_loop_command(runner, _make_event("/loop 5m poll CI"))
-        raw = loops._get_session_db().get_meta("loop:sid-gateway-loop")
+        raw = loops._get_session_db().state_meta.get("loop:sid-gateway-loop")
         assert raw
-        work_db.set_meta("loop:sid-work-loop", raw)
+        work_db.state_meta.set("loop:sid-work-loop", raw)
         await _run_one_tick()
         assert entered == [work_home], (
             f"profile with an active loop must still be scanned; got {entered}")
@@ -426,7 +425,7 @@ async def test_loop_wakeup_watcher_gates_profile_scope_on_active_loops(loop_env,
         entered.clear()
         cleared = loops.LoopState.from_json(raw)
         cleared.status = "cleared"
-        work_db.set_meta("loop:sid-work-loop", cleared.to_json())
+        work_db.state_meta.set("loop:sid-work-loop", cleared.to_json())
         await _run_one_tick()
         assert entered == [], f"cleared loop row must not open the gate; got {entered}"
 

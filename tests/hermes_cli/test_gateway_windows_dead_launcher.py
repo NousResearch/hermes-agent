@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 import hermes_constants
-from hermes_cli import gateway, gateway_windows
+from hermes_cli import gateway, gateway_windows, gateway_windows_store
 from hermes_cli import gateway_runtime_service as service
 from hermes_cli.gateway_runtime_service_identity import _vbs_identity, launcher_text
 
@@ -121,7 +121,7 @@ def test_a_named_profile_client_renders_the_root_launcher_for_the_root(store_upd
     profile.mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(profile))
 
-    assert gateway_windows.refresh_dead_launcher(store_update.home, store_update.name)
+    assert gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
 
     assert [path.read_bytes() for path, _, _ in installed] == [content.encode(enc) for _, content, enc in installed]
 
@@ -141,26 +141,26 @@ def test_the_repair_keeps_the_installed_home_spelling(store_update, monkeypatch)
     monkeypatch.setattr(gateway, "get_python_path", lambda: str(store_update.new))
     installed = gateway_windows._render_launchers(gateway_windows._launcher_settings(link), cmd)
 
-    assert gateway_windows.refresh_dead_launcher(store_update.home.resolve(), store_update.name)
+    assert gateway_windows_store.refresh_dead_launcher(store_update.home.resolve(), store_update.name)
 
     assert [path.read_bytes() for path, _, _ in installed] == [content.encode(enc) for _, content, enc in installed]
 
 
 def test_a_live_or_foreign_launcher_is_left_alone(store_update, monkeypatch):
-    assert gateway_windows.refresh_dead_launcher(store_update.home, store_update.name)
+    assert gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
     before = store_update.vbs.read_bytes()
-    assert not gateway_windows.refresh_dead_launcher(store_update.home, store_update.name)
+    assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
     assert store_update.vbs.read_bytes() == before
 
     edited = store_update.vbs.read_bytes().decode("utf-16").replace(str(store_update.new), str(store_update.old))
     store_update.vbs.write_bytes(edited.replace("Option Explicit", "Option Explicit\r\nMsgBox 1").encode("utf-16"))
     hand_written = store_update.vbs.read_bytes()
-    assert not gateway_windows.refresh_dead_launcher(store_update.home, store_update.name)
+    assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
     assert store_update.vbs.read_bytes() == hand_written
 
     other = store_update.home.parent / "other-home"
     other.mkdir()
     store_update.vbs.write_bytes(edited.replace(str(store_update.home), str(other)).encode("utf-16"))
     foreign = store_update.vbs.read_bytes()
-    assert not gateway_windows.refresh_dead_launcher(store_update.home, store_update.name)
+    assert not gateway_windows_store.refresh_dead_launcher(store_update.home, store_update.name)
     assert store_update.vbs.read_bytes() == foreign

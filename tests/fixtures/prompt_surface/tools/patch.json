@@ -17,7 +17,7 @@
       },
       "replace_all": {
         "default": false,
-        "description": "Replace all occurrences instead of requiring a unique match (default: false)",
+        "description": "Replace all occurrences instead of requiring a unique match",
         "type": "boolean"
       }
     },

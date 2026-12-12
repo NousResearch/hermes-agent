@@ -69,9 +69,10 @@ async def gapped(answer, run):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("own, code", [("queued", 3), (None, 0)])
-async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_it(own, code):
+async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_it(own, code, capsys):
     """Queued behind another turn's approval: adoption wakes the one-shot, which detaches (3). Ended in the hole
-    while a successor waits for approval: its own receipt settles it (0)."""
+    while a successor waits for approval: its own receipt settles it (0), with the full-disk warning its
+    completion frame carried."""
     async def answer(method, params):
         if method == "prompt.submit":
             return {"admission_id": "a", "status": "queued"}
@@ -80,9 +81,10 @@ async def test_adopted_approval_ends_the_oneshot_only_while_the_snapshot_lists_i
                                                                              if own else [])],
                     "prompts": [{"prompt_id": "p", "kind": "approval", "execution_generation": 8}]}
         return {"admission_id": "a", "status": "terminal", "outcome": "completed",
-                "result": {"final_response": "DONE", "completed": True}}
+                "result": {"final_response": "DONE", "completed": True, "storage_warning": "DISK IS FULL"}}
     view, result = await gapped(answer, lambda view: view.run("q", oneshot=True))
     assert result == code and (own or view.completions["a"]["text"] == "DONE")
+    assert ("DISK IS FULL" in capsys.readouterr().err) == (own is None)
 
 
 @pytest.mark.asyncio

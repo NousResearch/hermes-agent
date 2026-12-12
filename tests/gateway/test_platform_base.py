@@ -709,6 +709,10 @@ class TestMediaDeliveryDefaultMode:
         monkeypatch.setattr("gateway.platforms.base._HERMES_ROOT", hermes_dir)
 
         assert BasePlatformAdapter.validate_media_delivery_path(str(token)) is None
+        client_secret = hermes_dir / "google_client_secret.json"  # the skill's other credential (#149056)
+        client_secret.write_text('{"installed": {"client_secret": "***"}}')
+        monkeypatch.setenv("HERMES_MEDIA_TRUST_RECENT_FILES", "1")  # fresh mtime must not make it deliverable
+        assert BasePlatformAdapter.validate_media_delivery_path(str(client_secret)) is None
 
 
     def test_denylist_blocks_non_cache_file_under_hermes_home(self, tmp_path, monkeypatch):
@@ -1637,8 +1641,8 @@ class TestDockerProfileSandboxMediaTranslation:
 
     @staticmethod
     def _sandbox_dir(task_id: str = "default"):
-        from tools.environments.base import get_sandbox_dir
-        from tools.environments.path_utils import sanitize_task_id_for_path
+        from terminal_backends.environment import get_sandbox_dir
+        from terminal_backends.path_utils import sanitize_task_id_for_path
 
         name = task_id if task_id == "default" else sanitize_task_id_for_path(task_id)
         return get_sandbox_dir() / "docker" / name

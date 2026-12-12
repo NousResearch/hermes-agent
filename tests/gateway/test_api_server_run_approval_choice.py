@@ -1,4 +1,4 @@
-"""POST /v1/runs/{id}/approval normalizes the answer through tools.approval before its allow-list check."""
+"""POST /v1/runs/{id}/approval normalizes the answer through approval.gate before its allow-list check."""
 
 from unittest.mock import patch
 
@@ -6,8 +6,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from tests.gateway.test_api_server_runs import _create_runs_app, _make_adapter, _make_slow_agent
-from tools import approval as approval_mod
-from tools import approval_gateway_wait
+from approval import gate as approval_mod
+from approval import gateway_wait as approval_gateway_wait
 
 
 @pytest.mark.asyncio

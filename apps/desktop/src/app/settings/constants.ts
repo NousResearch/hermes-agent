@@ -728,7 +728,8 @@ export const FIELD_DESCRIPTIONS: Record<string, string> = defineFieldCopy({
     elevenlabsLive: {
       model: 'ElevenLabs Realtime model: Mini is the fastest and cheapest, Max reasons before it answers.',
       voice: 'Voice for ElevenLabs Realtime mode (an ElevenLabs Realtime voice name).',
-      instructions: 'Extra sentences for the ElevenLabs voice persona (tone, pace, language). Hermes keeps its own system prompt.'
+      instructions:
+        'Extra sentences for the ElevenLabs voice persona (tone, pace, language). Hermes keeps its own system prompt.'
     },
     geminiLive: {
       model: 'Gemini Live native-audio model used for full-duplex voice chat.',

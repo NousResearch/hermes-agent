@@ -29,12 +29,10 @@ export function fieldCopy(field: MessagingEnvVarInfo, m: Translations['messaging
   }
 }
 
-
 /** Stable row identity: a user id is only unique within its platform. */
 export const pairingKey = (user: PairingUser) => `${user.platform}:${user.user_id}`
 
 export const pairingLabel = (user: PairingUser) => user.user_name || user.user_id
-
 
 const PLATFORM_INTRO: Record<string, string> = {
   telegram:
@@ -75,4 +73,3 @@ const PLATFORM_INTRO: Record<string, string> = {
 
 export const introCopy = (platform: MessagingPlatformInfo, m: Translations['messaging']) =>
   m.platformIntro[platform.id] || PLATFORM_INTRO[platform.id] || platform.description
-

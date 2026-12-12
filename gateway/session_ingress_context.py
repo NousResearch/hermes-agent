@@ -217,6 +217,31 @@ def capture_provenance(runner, event):
     return provenance
 
 
+_HOME_FIELDS = frozenset({'transport_home', 'runtime_home'})
+
+
+def _same_provenance(stored, expected):
+    """Whether a committed provenance still names this binding. The home fields may be another
+    spelling of the same directory (a home moved on the same host, the old path left as a symlink
+    to the new one); every other field — connector, platform, profile — must match exactly. A relay
+    seal covers the home strings, so a sealed provenance keeps the exact comparison."""
+    if stored == expected:
+        return True
+    if not isinstance(stored, dict) or 'relay' in stored or set(stored) != set(expected):
+        return False
+    from hermes_constants import hermes_home_key
+    for key, value in stored.items():
+        if key not in _HOME_FIELDS:
+            if value != expected[key]:
+                return False
+            continue
+        if not (isinstance(value, str) and value and Path(value).is_absolute()):
+            return False
+        if hermes_home_key(value) != hermes_home_key(expected[key]):
+            return False
+    return True
+
+
 def restore_provenance(runner, source, provenance):
     """Resolve current owned connector/home before installing in-process auth context."""
     if not isinstance(provenance, dict):
@@ -224,7 +249,7 @@ def restore_provenance(runner, source, provenance):
     candidate = copy(source)
     candidate.delivered_via_upstream_relay = 'relay' in provenance
     adapter, home, runtime_home, expected = _binding(runner, candidate, provenance.get('transport_profile'))
-    if provenance != expected:
+    if not _same_provenance(provenance, expected):
         raise AuthorityRefusal('profile_mismatch')
     source.delivered_via_upstream_relay = candidate.delivered_via_upstream_relay
     source._transport_adapter_ref = weakref.ref(adapter)

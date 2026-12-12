@@ -123,6 +123,34 @@ def _no_env(name: str) -> str | None:
     return None
 
 
+# The administrator's managed scope: values that win over the user's per leaf key. The release
+# strips pinned leaves when it saves the user's config and refuses to edit pinned `.env` names, so
+# its content is an input of those writes. Read-only; its `.env` may hold secrets: use the names
+# only, never copy, log or report a value.
+MANAGED_FILES = frozenset({"config.yaml", ".env"})
+_MANAGED_DEFAULT = "/etc/hermes"
+
+
+def _managed_file(name: str) -> bytes | None:
+    if name not in MANAGED_FILES:
+        raise ValueError(f"not a managed-scope file: {name}")
+    # Copied from hermes-agent v2026.8.31 hermes_cli/managed_scope.py:52-71; changes: returns bytes.
+    override = (os.environ.get("HERMES_MANAGED_DIR") or "").strip()
+    root = Path(override) if override else Path(_MANAGED_DEFAULT)
+    if not root.is_dir():
+        return None
+    try:
+        return (root / name).read_bytes()
+    except OSError:
+        return None
+
+
+def _no_managed_file(name: str) -> bytes | None:
+    if name not in MANAGED_FILES:
+        raise ValueError(f"not a managed-scope file: {name}")
+    return None
+
+
 def _no_host_file(name: str) -> bytes | None:
     HOST_FILES[name]
     return None
@@ -160,6 +188,9 @@ class Machine:
     # `naive.timestamp()`, which follows the C library (the TZ variable when set, else the system
     # zone) through gaps and folds. `None` derives it from `local_zone`.
     naive_timestamp: Callable[[datetime], float] | None = None
+    # A file of the administrator's managed scope (`MANAGED_FILES`), `None` when there is no scope
+    # or no such file. Check per target whether the release has the scope at all.
+    managed_file: Callable[[str], bytes | None] = _no_managed_file
 
     def created_mode(self, requested: int = 0o666) -> int:
         """Mode of a file the release creates with ``requested`` bits and no later chmod."""
@@ -197,4 +228,5 @@ class Machine:
                 _hermes_env,
                 _host_file,
                 datetime.timestamp,
+                _managed_file,
             )

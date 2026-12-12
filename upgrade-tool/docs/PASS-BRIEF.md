@@ -81,6 +81,12 @@ target release, which passes exist and which slots each has.
   (Hermes's own switches only, as set for the tool) and `machine.host_file(name)` (the entries of
   `machine.HOST_FILES`); a marker file inside the home is installation data. Injected machines
   have neither, so test both outcomes.
+- MANAGED SCOPE: where the release's writer consults the administrator's managed scope (pinned
+  YAML leaves stripped on save, pinned `.env` names not edited), read it with
+  `machine.managed_file("config.yaml")` / `machine.managed_file(".env")` and apply the release's
+  own parser and rule for that target; never copy, log or report a value from it. This is distinct
+  from the coarse `HERMES_MANAGED` write lock, which the release tests environment-first and then
+  by the home's `.managed` marker: copy that predicate per target too.
 - HOLDS PER TARGET: a pass module's `HOLDS` is a tuple (every target) or a dict
   `{target: (Hold, ...)}` when what the release cannot convert changes with its reader.
 - A HELD HOME IS BYTE-IDENTICAL: no diagnostic copy, no partial write, even where the release

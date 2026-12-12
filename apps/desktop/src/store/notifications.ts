@@ -307,6 +307,22 @@ function isLaunchCredentialsRefusal(error: unknown): boolean {
   return error instanceof Error && error.message.trim() === 'launch_credentials_unavailable'
 }
 
+// A FastAPI `{"detail": "..."}` string, unescaped: a sentence that quotes something (`\"`) is read
+// whole instead of ending at its first quote.
+function jsonStringDetail(text: string): string | undefined {
+  const quoted = text.match(/"detail"\s*:\s*("(?:[^"\\]|\\.)+")/)?.[1]
+
+  if (!quoted) {
+    return undefined
+  }
+
+  try {
+    return JSON.parse(quoted) as string
+  } catch {
+    return undefined
+  }
+}
+
 // Exported so flows that surface errors inline (e.g. ConfirmDialog's onConfirm
 // rethrow) can reuse the same IPC-unwrapping + summarizing as notifyError.
 export function readableError(
@@ -355,7 +371,7 @@ export function readableError(
 
   const unwrapped = raw.match(/Error invoking remote method '[^']+': Error: (.+)$/)?.[1] ?? raw
   const cleaned = cleanErrorText(unwrapped)
-  const rawDetail = cleaned.match(/"detail"\s*:\s*"([^"]+)"/)?.[1] ?? cleaned
+  const rawDetail = jsonStringDetail(cleaned) ?? cleaned
   const classified = summarizeErrorMessage(rawDetail, fallback)
   const plain = classified.category === 'unclassified' ? objectDetailMessage(rawDetail) : undefined
   const detail = plain ?? rawDetail

@@ -79,7 +79,8 @@ SOURCE_CHATGPT = "ChatGPT subscription"
 NO_CREDENTIAL_REASON = ("Sign in with ChatGPT or add an OpenAI API key "
                         "(hermes auth add openai-codex, OPENAI_API_KEY or voice.gpt_live.api_key)")
 ACCESS = live_auth.EngineAccess(engine="GPT-Live", account="ChatGPT", vendor="OpenAI",
-                                config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex")
+                                config_key="voice.gpt_live.auth", sign_in="hermes auth add openai-codex",
+                                key_env="OPENAI_API_KEY")
 
 
 def _chatgpt_sign_in(read_only: bool) -> Optional[LiveCredential]:

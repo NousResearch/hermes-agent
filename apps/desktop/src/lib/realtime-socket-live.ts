@@ -4,7 +4,7 @@ import { base64FromBytes, float32ToPcm16 } from './live-pcm'
 import { openRealtimeMic, type RealtimeMic } from './realtime-socket-mic'
 import { RealtimePlayback } from './realtime-socket-playback'
 import { CompletedToolCalls, type FunctionCallItem, parseArgs, TOOL_ACTIONS } from './realtime-socket-tool-calls'
-import { ResponseTurns } from './realtime-socket-turns'
+import { ResponseTurns, type TurnKind } from './realtime-socket-turns'
 import {
   closeReason,
   REALTIME_SOCKET_VENDORS,
@@ -577,25 +577,26 @@ export class RealtimeSocketLiveSession implements VoiceLiveTransport {
   }
 
   progress(_delegationId: null | string, note: null | string): void {
-    this.instruct(progressInstruction(note))
+    this.ask(progressInstruction(note), 'progress')
   }
 
   /** The close of a long answer, in the voice's words but restating Hermes' answer. */
   wrapUp(_delegationId: null | string, fullAnswer: string, remainingItems: number): void {
-    this.ask(wrapUpInstruction(fullAnswer, remainingItems), true)
+    this.ask(wrapUpInstruction(fullAnswer, remainingItems), 'close')
   }
 
+  /** Steer the voice to answer now (e.g. "Respond now to what they said."). */
   instruct(content: string): void {
-    this.ask(content, false)
+    this.ask(content, 'nudge')
   }
 
-  /** A system note the voice answers now; `relayed`: its answer restates Hermes' text. */
-  private ask(content: string, relayed: boolean): void {
+  /** A system note the voice answers in a turn of `kind`. */
+  private ask(content: string, kind: TurnKind): void {
     const text = content.replace(/\s+/g, ' ').trim()
 
     if (text) {
       this.systemNote(`[System] ${text}`)
-      this.turns.requestResponse(relayed)
+      this.turns.requestResponse(kind)
     }
   }
 

@@ -5,6 +5,12 @@ const RESPONSE_ACK_MS = 2_500
 // After the user stops talking the server answers them first; deferred work waits this long for it.
 const USER_TURN_SETTLE_MS = 1_500
 
+/**
+ * What a turn we ask the model for is: a `progress` line (a hand-off's restatement too), the
+ * `close` of a long answer (restates Hermes' text), or a `nudge` to answer the user now.
+ */
+export type TurnKind = 'close' | 'nudge' | 'progress'
+
 /** How the turn scheduler reaches the socket. */
 export interface ResponseTurnsIO {
   /** Send the vendor events that make the voice say `text`. */
@@ -33,8 +39,8 @@ export class ResponseTurns {
   private readonly relayedResponses = new Set<string>()
   /** Sent once the response in progress is done and the user is not talking. */
   private readonly afterResponse: Array<() => void> = []
-  /** The deferred turn restates Hermes' text (a long answer's close), not a progress line. */
-  private deferredRelayed = false
+  /** What the turn waiting in `afterResponse` is. */
+  private deferredKind: TurnKind | null = null
   private userSpeaking = false
   /**
    * The user's turn after they stop talking: `awaiting` the server's answer (up to
@@ -145,9 +151,11 @@ export class ResponseTurns {
     }
 
     // Hermes' answer is here: a progress line (or a hand-off's restatement) still waiting would be
-    // said after it, as if the task were still running, and restate the answer from its notes.
-    if (relayed && !this.deferredRelayed) {
+    // said after it, as if the task were still running, and restate the answer from its notes. A
+    // long answer's close and a nudge to answer the user are not stale: they still run.
+    if (relayed && this.deferredKind === 'progress') {
       this.afterResponse.length = 0
+      this.deferredKind = null
     }
 
     if (!this.canStartTurn() || this.speechQueue.length > 0) {
@@ -159,20 +167,26 @@ export class ResponseTurns {
     this.sayLine(trimmed, relayed)
   }
 
-  /** Ask the model for a turn now, or once the slot is free and the user is not talking. `relayed`:
-   *  the turn restates text Hermes handed over (a long answer's close). */
-  requestResponse(relayed = false): void {
+  /** Ask the model for a turn now, or once the slot is free and the user is not talking. */
+  requestResponse(kind: TurnKind = 'progress'): void {
     const create = () => {
-      this.reserveSlot(relayed)
+      this.reserveSlot(kind === 'close')
       this.io.create()
     }
 
-    if (!this.canStartTurn()) {
-      this.afterResponse.splice(0, this.afterResponse.length, create)
-      this.deferredRelayed = relayed
-    } else {
+    if (this.canStartTurn()) {
       create()
+
+      return
     }
+
+    // A waiting nudge already makes the model speak: a progress line must not take its place.
+    if (kind === 'progress' && this.deferredKind === 'nudge') {
+      return
+    }
+
+    this.afterResponse.splice(0, this.afterResponse.length, create)
+    this.deferredKind = kind
   }
 
   dispose(): void {
@@ -220,6 +234,8 @@ export class ResponseTurns {
 
       return
     }
+
+    this.deferredKind = null
 
     for (const next of this.afterResponse.splice(0)) {
       next()

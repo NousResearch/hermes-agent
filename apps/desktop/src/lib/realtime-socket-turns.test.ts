@@ -39,7 +39,7 @@ describe('ResponseTurns', () => {
     turns.speak('First of three picks.', true)
     turns.responseCreated('say1')
     // The close restates Hermes' answer: it is not a stale progress line.
-    turns.requestResponse(true)
+    turns.requestResponse('close')
     turns.speak('Second of three picks.', true)
     turns.responseDone('say1')
     turns.responseCreated('say2')

@@ -370,6 +370,39 @@ describe('RealtimeSocketLiveSession (Grok Voice)', () => {
     session.close()
   })
 
+  it("a 'Respond now' nudge waiting behind the voice still runs when Hermes' answer arrives", async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+    socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
+    // The user taps "stop turn" while the voice is still talking: the nudge waits for the slot.
+    session.instruct('The user has finished speaking. Respond now to what they said.')
+    session.speak('call_1', 'Lisbon will be warmest this weekend.')
+    socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
+    expect(forced(socket)).toEqual(['Lisbon will be warmest this weekend.'])
+    socket.receive({ response: { id: 'resp_say' }, type: 'response.created' })
+    socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
+
+    expect(creates()).toBe(1)
+    session.close()
+  })
+
+  it("a progress line asked for after a waiting nudge neither replaces it nor drops it with Hermes' answer", async () => {
+    installApi('')
+    const { session, socket } = await connect()
+    const creates = () => socket.sent.filter(event => event.type === 'response.create').length
+    socket.receive({ response: { id: 'resp_ack' }, type: 'response.created' })
+    session.instruct('The user has finished speaking. Respond now to what they said.')
+    session.progress('call_1', 'Still working, nothing is finished yet. Now searching the web.')
+    session.speak('call_1', 'Lisbon will be warmest this weekend.')
+    socket.receive({ response: { id: 'resp_ack', status: 'completed' }, type: 'response.done' })
+    socket.receive({ response: { id: 'resp_say' }, type: 'response.created' })
+    socket.receive({ response: { id: 'resp_say', status: 'completed' }, type: 'response.done' })
+
+    expect(creates()).toBe(1)
+    session.close()
+  })
+
   it('a hand-off the model already acknowledged out loud asks for no extra turn', async () => {
     installApi('')
     const { session, socket } = await connect()

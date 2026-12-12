@@ -1620,7 +1620,7 @@ def redact_credential_shapes(text: str, *, force: bool = False, code_file: bool 
         text = _redact_kv_connection_strings(text, code_file)
 
     if "eyJ" in text:
-        text = _JWT_RE.sub(lambda m: _mask_token(m.group(0)), text)
+        from agent.redact_cursors import is_json_cursor_segment as _is_cursor; text = _JWT_RE.sub(lambda m: m.group(0) if _is_cursor(m.group(0)) else _mask_token(m.group(0)), text)
 
     # A Webapp sign-in link signs a browser in as the user, so its credential is masked whatever the
     # web-URL policy below.

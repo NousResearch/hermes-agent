@@ -813,7 +813,7 @@ class TestSkillDeclaredAgentState:
         for rel in (*self._AGENT_STATE, "google_token.json", "google_client_secret.json"):
             (home / rel).parent.mkdir(parents=True, exist_ok=True)
             (home / rel).write_text(f"host {rel}")
-        google_md = Path(__file__).resolve().parents[2] / "skills/productivity/google-workspace/SKILL.md"
+        google_md = Path(__file__).resolve().parents[2] / "optional-skills/productivity/google-workspace/SKILL.md"
         google_files = parse_frontmatter(google_md.read_text(encoding="utf-8"))[0]["required_credential_files"]
         declared = [*self._AGENT_STATE, *google_files]
         skill = home / "skills" / "demo" / "SKILL.md"

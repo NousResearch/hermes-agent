@@ -20,6 +20,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 
 import pytest
 
@@ -931,3 +932,102 @@ def test_multiple_rotated_good_backups_and_sidecar_render_with_distinct_reasons(
     for rel in expected_rotated:
         assert f"tolerated (config backup rotation) {rel}" in rendered
     assert "tolerated (sidecar or lock) cron/executions.db-wal" in rendered
+
+
+def _install_in_flight(monkeypatch, profile_home):
+    """A half-written config backup under *profile_home* whose install finishes only once the
+    verifier has seen its marker: returns (backup, started writer). The writer gives up after
+    10s, so a verifier that never looks for markers snapshots the half-written file."""
+    backups = profile_home / "backups" / "config"
+    backups.mkdir(parents=True, exist_ok=True)
+    (profile_home / "cache").mkdir(exist_ok=True)
+    marker = profile_home / "cache" / "default-plugins.installing-demo-connector"
+    marker.write_text("", encoding="utf-8")
+    backup = backups / "config.yaml.good.20261211-104327"
+    backup.write_text("timezone: ", encoding="utf-8")
+    seen = threading.Event()
+    real = vus.in_flight_installs
+
+    def watched(*args, **kwargs):
+        markers = real(*args, **kwargs)
+        if str(marker) in markers:
+            seen.set()
+        return markers
+
+    monkeypatch.setattr(vus, "in_flight_installs", watched)
+
+    def finish_install():
+        seen.wait(10)
+        backup.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+        marker.unlink()
+
+    writer = threading.Thread(target=finish_install)
+    writer.start()
+    return backup, writer
+
+
+def test_snapshot_waits_for_an_in_flight_default_plugin_install(tmp_path, monkeypatch):
+    """The product's automatic install writes a timestamped config backup while its
+    marker exists; a snapshot taken mid-write recorded a file the install then
+    finished, and the verify called that MODIFIED."""
+    home = _home(tmp_path)
+    _backup, writer = _install_in_flight(monkeypatch, home / "profiles" / "work")
+    snap = tmp_path / "snap.json"
+    try:
+        assert vus.main(["snapshot", "--home", str(home), "--out", str(snap)]) == 0
+    finally:
+        writer.join()
+    assert vus.main(["verify", "--home", str(home), "--snapshot", str(snap)]) == 0
+
+
+def test_verify_waits_on_the_profiles_root_the_snapshot_recorded(tmp_path, monkeypatch):
+    home = _home(tmp_path)
+    external = tmp_path / "elsewhere"
+    finished = external / "work" / "backups" / "config" / "config.yaml.good.20261211-104327"
+    finished.parent.mkdir(parents=True)
+    finished.write_text("timezone: utc\nplugins: [demo-connector]\n", encoding="utf-8")
+    snap = tmp_path / "snap.json"
+    assert vus.main(["snapshot", "--home", str(home), "--out", str(snap), "--profiles-dir", str(external)]) == 0
+    # A later install rewrites that backup: read mid-write, it reads as MODIFIED.
+    backup, writer = _install_in_flight(monkeypatch, external / "work")
+    try:
+        # No --profiles-dir: the snapshot's own root is where the install runs.
+        assert vus.main(["verify", "--home", str(home), "--snapshot", str(snap)]) == 0
+    finally:
+        writer.join()
+    assert "plugins: [demo-connector]" in backup.read_text(encoding="utf-8")
+
+
+@pytest.mark.platforms("posix")  # Windows holds the lock as an OS byte-range lock, not a pid stamp
+def test_a_held_installer_lock_keeps_the_snapshot_waiting_between_plugins(tmp_path):
+    """One pass clears each plugin's marker before the next starts: the lock it holds spans the gaps."""
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    lock = home / "cache" / "default-plugins.lock"
+    lock.write_text(f"{os.getpid()}\n", encoding="utf-8")  # what installer_lock stamps while held
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(lock) + " (held)"]
+    lock.write_text("", encoding="utf-8")  # released
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == []
+
+
+@pytest.mark.platforms("posix")
+@pytest.mark.skipif(os.geteuid() == 0 if hasattr(os, "geteuid") else False,
+                    reason="root reads a mode-0 directory")
+def test_an_unlistable_cache_is_a_scan_error_not_a_preservation_failure(tmp_path):
+    home = _home(tmp_path)
+    cache = home / "profiles" / "work" / "cache"
+    cache.mkdir()
+    cache.chmod(0)
+    try:
+        result = _run(["snapshot", "--home", str(home), "--out", str(tmp_path / "snap.json")])
+    finally:
+        cache.chmod(0o700)
+    assert result.returncode == 2 and "snapshot failed:" in result.stderr, result.stderr
+
+
+def test_an_install_that_never_finishes_is_named_not_snapshotted(tmp_path):
+    home = _home(tmp_path)
+    (home / "cache").mkdir()
+    stale = home / "cache" / "left-core.installing-demo"
+    stale.write_text("", encoding="utf-8")
+    assert vus.wait_for_plugin_installs(str(home), timeout=0.3) == [str(stale)]

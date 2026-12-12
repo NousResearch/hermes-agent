@@ -463,6 +463,7 @@ async def _retire_profile_authority(authority, timeout=None):
     # waiting): release them all. Their rows stay queued for the next owner, so nothing is resent.
     from persistence.core.errors import AuthorityRefusal
     authority.native_waiters.clear()
+    authority.admission_raw.clear()  # the rows stay queued for the successor, which never had them
     for waiter in authority.waiters.values():
         if not waiter.done():
             waiter.set_exception(AuthorityRefusal('runtime_draining'))

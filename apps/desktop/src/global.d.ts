@@ -89,7 +89,7 @@ declare global {
       // Credential-free routes across the union connection registry. The
       // optional profile list is used only by the single-local v1 fallback;
       // endpoint and auth material never crosses the IPC boundary.
-      getProfileRoutes: (profiles: string[]) => Promise<DesktopPluginProfileRoute[]>
+      getProfileRoutes: (profiles: string[], connectionId?: string) => Promise<DesktopPluginProfileRoute[]>
       // Loopback origin serving the YouTube player wrapper (packaged file:// renderer).
       getEmbedHostOrigin?: () => Promise<string>
       // Reconnect-after-wake recovery: liveness-probe the cached PRIMARY backend
@@ -598,7 +598,12 @@ declare global {
       /** The same refresh, also naming each package whose desktop half it refused and why. */
       reconcileDesktopPluginsReport?: () => Promise<{
         published: string[]
-        refused: { name: string; reason: string }[]
+        refused: { name: string; profile?: string; reason: string }[]
+      }>
+      /** Make the app's copy of package `name` the desktop half from `profile`'s installed package. */
+      adoptDesktopHalf?: (payload: { name: string; profile: string }) => Promise<{
+        published: string[]
+        refused: { name: string; profile?: string; reason: string }[]
       }>
       /** LOCAL `<HERMES_HOME>/logs` of `profile` (default: the active Desktop
        *  profile) — error card "Open Logs". */
@@ -938,9 +943,10 @@ export interface HermesTerminalSession {
   cwd: string
   id: string
   shell: string
-  /** No shell was started: the tab's gateway was removed (`missing`) or has
-   *  no shell transport (`no-shell`). */
-  unavailable?: 'missing' | 'no-shell'
+  /** No shell was started: the tab's gateway was removed (`missing`), has no
+   *  shell transport (`no-shell`), or runs a Hermes that predates remote host
+   *  terminals (`too-old`). */
+  unavailable?: 'missing' | 'no-shell' | 'too-old' | 'unresolved'
   /** Server-owned process and replay; do not restore renderer scrollback. */
   persistent?: boolean
 }

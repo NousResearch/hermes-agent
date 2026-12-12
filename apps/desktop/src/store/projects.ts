@@ -31,6 +31,7 @@ import { setGatewayProjectAppearance } from '@/store/gateway-project-looks'
 import { $sidebarShowAllSessions, setSidebarAgentsGrouped } from '@/store/layout'
 import { notify } from '@/store/notifications'
 import { scopedPinnedIdsForConnection } from '@/store/pinned-session-hints'
+import { evictRemovedPortalRows } from '@/store/portal-project-delta'
 import { ownerSupportsProjectMembership } from '@/store/portal-projects'
 import {
   $activeGatewayProfile,
@@ -57,6 +58,7 @@ import {
   captureSessionTombstoneGenerations,
   sessionRemovalIntersected,
   type SessionTombstoneGenerationSnapshot,
+  takeSessionRemovalOwners,
   tombstoneRowIds
 } from '@/store/session-removal'
 import type { ProjectInfo, ProjectsPayload } from '@/types/hermes'
@@ -576,6 +578,8 @@ function applyProjectTreePayload(
     const pending = new Set([...tombstones].filter(id => scoped.has(id) || inFlight.has(id)))
 
     if (pending.size !== tombstones.size) {
+      // Settled removals: drop the cached copies the tombstone hid BEFORE it goes, or they flash back.
+      evictRemovedPortalRows(takeSessionRemovalOwners([...tombstones].filter(id => !pending.has(id))))
       $removedSessionIds.set(pending)
     }
   }

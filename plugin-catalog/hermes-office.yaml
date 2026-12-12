@@ -1,12 +1,14 @@
 name: hermes-office
 repo: https://github.com/Adolanium/hermes-office
-sha: 614f3cb69670bd16c1421866ae1bb20d4178ee0c
+sha: 327e4dc114cda58a67fbf4664fcf8e54e4452ca7
 description: View and manage Bot Mode agents in a shared office in Hermes Desktop.
 maintainer: Adolanium
 tier: community
 category: desktop
+requires_hermes: ">=0.21.6"
 docs_url: https://github.com/Adolanium/hermes-office#readme
-image: https://raw.githubusercontent.com/Adolanium/hermes-office/614f3cb69670bd16c1421866ae1bb20d4178ee0c/assets/catalog-banner.png
+version: "0.1.1"
+image: https://raw.githubusercontent.com/Adolanium/hermes-office/327e4dc114cda58a67fbf4664fcf8e54e4452ca7/assets/catalog-banner.png
 capabilities:
   provides_tools: []
   provides_hooks: []

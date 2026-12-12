@@ -9,15 +9,6 @@
 
 # Production critical sections (SessionStore._lock)
 session_store gateway/run_startup.py:GatewayStartupMixin._ledger_crash_left_replies
-session_store gateway/session.py:SessionStore.adopt_compression_child
-session_store gateway/session.py:SessionStore.purge_profile_routing
-session_store gateway/session.py:SessionStore.rekey_profile_routing
-session_store gateway/session.py:SessionStore.release_route
-session_store gateway/session.py:SessionStore.remove_by_session_id
-session_store gateway/session.py:SessionStore.reset_session
-session_store gateway/session.py:SessionStore.restore_route
-session_store gateway/session.py:SessionStore.set_model_override
-session_store gateway/session.py:SessionStore.switch_session
 session_store gateway/session_bot.py:release_superseded_bot_chat
 session_store gateway/session_lifecycle.py:SessionLifecycleMixin._update_all_entries_locked
 session_store gateway/session_lifecycle.py:SessionLifecycleMixin.prune_old_entries

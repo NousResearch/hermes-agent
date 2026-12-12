@@ -14,6 +14,7 @@ import platform
 import shlex
 import subprocess
 import tempfile
+import time
 import importlib.util as _ilu
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -90,21 +91,53 @@ def _normalize_local_model(model_name: Optional[str]) -> str:
     return model_name
 
 
+# A failed on-demand install is not retried for this long: one dictation's warm-up (recording start)
+# and its transcription would otherwise each run the same failing install.
+_INSTALL_RETRY_AFTER_S = 120.0
+_install_failure: Optional[tuple[float, str]] = None
+
+
+def lazy_install_failure() -> Optional[str]:
+    """Why the last on-demand faster-whisper install failed, while that still holds off a retry.
+
+    An install that succeeded since (the Voice settings button runs it in another process) ends
+    the hold at once: the package is re-checked before the remembered failure is honoured."""
+    global _install_failure
+    if _install_failure is not None and _ilu.find_spec("faster_whisper"):
+        from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
+        transcriber._HAS_FASTER_WHISPER = True
+        _install_failure = None
+    if _install_failure is not None and time.monotonic() - _install_failure[0] < _INSTALL_RETRY_AFTER_S:
+        return _install_failure[1]
+    return None
+
+
 def _try_lazy_install_stt() -> bool:
     """Install faster-whisper and re-check dynamically so it's usable without a restart.
 
-    ACTION paths only (``_transcribe_local``). Nothing that merely *resolves* or *reports* a
+    ACTION paths only (``_transcribe_local``, warm-up). Nothing that merely *resolves* or *reports* a
     provider may call this: the install takes the per-install lock for as long as a full extra-set
-    rebuild, and a status probe must never start one."""
+    rebuild, and a status probe must never start one. A failure is remembered (``lazy_install_failure``)
+    so the user sees its real reason and the same dictation does not run it twice."""
+    global _install_failure
+    if lazy_install_failure() is not None:
+        return False
     try:
         # pm installs are gated by security.allow_lazy_installs; never a blocking
         # prompt mid-session. See #40490.
         import pm
         pm.ensure_import("stt-whisper")
         if _ilu.find_spec("faster_whisper"):
+            # Resolution reads the transcriber's import-time flag: once installed, status probes
+            # and the next transcription see Local Whisper without a restart.
+            from speech.transcription import transcriber  # health: allow PLC0415 -- transcriber imports this module
+            transcriber._HAS_FASTER_WHISPER = True
+            _install_failure = None
             return True
+        reason = "faster-whisper installed, but this process can't load it yet; restart Hermes"
         logger.warning("faster-whisper was installed but importlib still cannot find it (may require Python restart)")
-    except Exception as exc:
+    except Exception as exc:  # health: allow BLE001 -- any install failure is reported to the user, not raised
+        reason = getattr(exc, "cause", None) or str(exc)
         logger.warning(
             "Lazy install of faster-whisper failed: %s. "
             "When the message names a restart, this process selected its dependency generation at "
@@ -112,6 +145,7 @@ def _try_lazy_install_stt() -> bool:
             "may not be able to write to the dependency environment. Run `hermes tools` as the "
             "Hermes installation owner and select Local Whisper under Speech-to-Text.",
             exc)
+    _install_failure = (time.monotonic(), reason)
     return False
 
 

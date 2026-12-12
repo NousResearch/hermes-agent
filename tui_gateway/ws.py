@@ -674,12 +674,19 @@ class _WSDispatchLanes:
         step.cancel()
         return self.stop
 
+    @staticmethod
+    def _concurrent_read(req, method) -> bool:
+        # The picker's on-demand usage read can wait on a provider; never queue model selection behind it.
+        return method in _WS_CONCURRENT_READ_METHODS or (
+            method == "model.options" and isinstance(req.get("params"), dict)
+            and req["params"].get("picker_usage") is True)
+
     async def _dispatch_loop(self) -> None:
         """Dispatch controls in arrival order; bounded expensive read-only projections run alongside them."""
         while (req := await self._next_request()) is not self.stop:
             req_id = req.get("id") if isinstance(req, dict) else None
             req_method = req.get("method") if isinstance(req, dict) else None
-            if req_method in _WS_CONCURRENT_READ_METHODS:
+            if self._concurrent_read(req, req_method):
                 task = asyncio.create_task(self._dispatch_concurrent_read(req))
                 self.concurrent_reads.add(task)
                 task.add_done_callback(self._finish_concurrent_read)
@@ -727,7 +734,7 @@ class _WSDispatchLanes:
             # order among control verbs instead of spilling ahead onto the serial lane.
             await self.bounded_park(self.control_pending.put(req), "control_pending.put")
             return
-        if method in _WS_CONCURRENT_READ_METHODS:
+        if self._concurrent_read(req, method):
             # A read past the waiting cap parks the reader, as the serial lane did; released
             # when its task ends (a read cancelled before it ran releases it too).
             await self.bounded_park(self.read_admission.acquire(), "read_admission.acquire")

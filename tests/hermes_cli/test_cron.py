@@ -699,3 +699,44 @@ class TestSlashCronRunSkipped:
         out = capsys.readouterr().out
         assert "Job is paused/disabled; resume it before running." in out
         assert "Triggered" not in out and "next scheduler tick" not in out
+
+
+class TestCronListRevealsJobMechanism:
+    """`cron list` must show how a job works, not only where it delivers.
+
+    A job was once copied by matching ``Deliver: local`` alone: for a script-only job that
+    means "write a file", for an agent job "post into a Bot Chat". The mode, the toolset
+    allowlist and the first prompt line are the fields that tell the two apart.
+    """
+
+    def test_agent_job_rows_show_mode_toolsets_and_prompt(self):
+        job = {
+            "id": "abc123", "name": "agent job", "schedule": {"value": "30 17 * * *"},
+            "deliver": ["local"], "no_agent": False,
+            "prompt": "You are the twice-daily audit.\nSecond line never shown.",
+            "enabled_toolsets": ["terminal", "file"], "model": "some/model", "pinned": True,
+        }
+        rows = dict(cron_cli._job_rows(job))
+        assert rows["Mode"].startswith("agent")
+        assert rows["Toolsets"] == "terminal, file"
+        assert rows["Prompt"].startswith("You are the twice-daily audit.")
+        assert "Second line" not in rows["Prompt"]
+        assert rows["Model"] == "some/model (pinned)"
+
+    def test_script_only_job_still_says_no_agent_and_hides_prompt(self):
+        job = {
+            "id": "def456", "name": "watchdog", "schedule": {"value": "every 5m"},
+            "deliver": ["telegram"], "no_agent": True,
+            "script": "watchdog.sh", "prompt": "ignored for no-agent jobs",
+        }
+        rows = dict(cron_cli._job_rows(job))
+        assert rows["Mode"].startswith("no-agent")
+        assert "Prompt" not in rows
+        assert "Toolsets" not in rows
+
+    def test_explicit_empty_toolset_allowlist_is_distinguishable_from_unset(self):
+        base = {"id": "x", "name": "n", "schedule": {"value": "every 1h"}, "deliver": ["local"],
+                "no_agent": False}
+        assert "Toolsets" not in dict(cron_cli._job_rows(base))
+        rows = dict(cron_cli._job_rows({**base, "enabled_toolsets": []}))
+        assert rows["Toolsets"] == "none (explicit empty allowlist)"

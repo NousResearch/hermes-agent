@@ -51,6 +51,14 @@ export function useVoiceSpokenLineBinding($chat: ReadableAtom<null | string>) {
     return accepted
   }
 
+  /** The call ended: lines held in a fresh draft go only to a chat a submission of this call is
+   *  creating now, never to whatever chat a later call's first request creates. */
+  const endSpokenLines = () => {
+    if (!submittingFromDraftRef.current) {
+      draft.abandon()
+    }
+  }
+
   /** Run a voice submission; from a fresh draft, the chat it creates adopts the draft's lines. */
   const submitFromVoice = async <T>(submit: () => Promise<T> | T): Promise<T> => {
     submittingFromDraftRef.current = $chat.get() === null
@@ -64,5 +72,5 @@ export function useVoiceSpokenLineBinding($chat: ReadableAtom<null | string>) {
     }
   }
 
-  return { beginSpokenLine, sendSpokenAside, submitFromVoice }
+  return { beginSpokenLine, endSpokenLines, sendSpokenAside, submitFromVoice }
 }

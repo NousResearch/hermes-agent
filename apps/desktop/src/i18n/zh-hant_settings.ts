@@ -398,6 +398,8 @@ export const zhHantSettings = {
       },
       backdropTitle: '聊天背景',
       backdropDesc: '對話後方那張淡淡的雕像圖片。',
+      edgeHoverRevealTitle: '游標停在視窗邊緣時展開隱藏側邊欄',
+      edgeHoverRevealDesc: '將指標移到視窗邊緣時會滑出隱藏的側邊欄或檔案面板。關閉後，只有使用切換按鈕或快速鍵才會開啟。',
       userBubbleTitle: '訊息氣泡',
       userBubbleDesc: '你自己的訊息有多透明。0 為不透明，100 時只保留邊框。',
       textDirectionTitle: '文字方向',

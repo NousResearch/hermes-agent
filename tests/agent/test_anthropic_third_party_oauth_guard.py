@@ -170,7 +170,7 @@ class TestOAuthFlagOnRefresh:
         from agent.chat_completion_helpers import _context_thread_target
         from agent.turn_context import _publish_runtime_main
 
-        old, new = "sk-ant...aaaa", "sk-ant...bbbb"
+        old, new = "sk-ant-oat01-aaaa", "sk-ant-oat01-bbbb"  # OAuth-shaped: refresh admission reads the key
         agent.api_mode, agent.provider, agent.model = "anthropic_messages", "anthropic", "claude-opus-4-6"
         agent.base_url = agent._anthropic_base_url = "https://api.anthropic.com"
         agent.api_key = agent._anthropic_api_key = old
@@ -207,8 +207,8 @@ class TestOAuthFlagOnRefresh:
             assert seen["api_key"] == new
             # A scoped runtime rotates in place and leaves the outer binding alone.
             with aux.scoped_runtime_main({"provider": "anthropic", "api_key": new, "model": "m"}):
-                rotate_runtime_main_api_key(new, "sk-ant...cccc")
-                assert aux._RUNTIME_MAIN_CONTEXT.get()["api_key"] == "sk-ant...cccc"
+                rotate_runtime_main_api_key(new, "sk-ant-oat01-cccc")
+                assert aux._RUNTIME_MAIN_CONTEXT.get()["api_key"] == "sk-ant-oat01-cccc"
             assert aux._normalize_main_runtime(None).get("api_key") == new
         finally:
             aux.clear_runtime_main()

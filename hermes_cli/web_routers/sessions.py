@@ -143,7 +143,8 @@ def _prune_sessions(body: SessionPrune):
             media_root=_media_root())
         after_sessions_removed(store, store.scope.profile_dir, outcome.deleted_ids, reason="prune",
                                sessions_dir=sessions_dir if sessions_dir.exists() else None)
-        return {"ok": True, "removed": outcome.count, "skipped_open": skipped_open}
+        return {"ok": True, "removed": outcome.count, "skipped_open": skipped_open,
+                "incomplete": bool(getattr(outcome, "incomplete", False))}
 
 
 _ACTIVE_WINDOW_S = 300
@@ -1303,4 +1304,5 @@ async def prune_sessions_endpoint(body: SessionPrune):
     def _open_matches():  # what the owner's prune left: open sessions are never pruned
         with _profile_store(body.profile, read_only=True) as store:
             return store.maintenance.count_open_prune_matches(older_than, source, criteria=PruneCriteria(**fields))
-    return {"ok": True, "removed": result["deleted"], "skipped_open": await asyncio.to_thread(_open_matches)}
+    return {"ok": True, "removed": result["deleted"], "skipped_open": await asyncio.to_thread(_open_matches),
+            "incomplete": bool(result.get("incomplete", False))}

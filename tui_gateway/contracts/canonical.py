@@ -127,6 +127,7 @@ class SessionPruneParams(Params):
 
 class SessionPruneResult(Result):
     deleted: int
+    incomplete: bool = False
     routing_deleted: int | None = None
     skipped: int | None = None
     #: ``ids`` only: the selected rows a live turn or compression still owns, kept.

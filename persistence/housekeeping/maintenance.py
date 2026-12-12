@@ -140,10 +140,16 @@ class PruneCandidate:
 
 @dataclass(frozen=True, slots=True)
 class PruneResult:
-    """Outcome of ``prune_sessions``: the count and the deleted ids."""
+    """Outcome of ``prune_sessions``: committed deletes and completion state.
+
+    ``incomplete`` is true only when a later delete batch could not start after an
+    earlier batch committed.  Post-delete cleanup failures have different retry
+    semantics and do not set this flag.
+    """
 
     count: int
     deleted_ids: tuple[SessionId, ...] = ()
+    incomplete: bool = False
 
 
 @dataclass(frozen=True, slots=True)

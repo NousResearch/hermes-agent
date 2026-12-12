@@ -5100,6 +5100,7 @@ export interface SessionPruneParams {
 }
 export interface SessionPruneResult {
   deleted: number
+  incomplete?: boolean
   routing_deleted?: number | null
   skipped?: number | null
   skipped_ids?: string[] | null

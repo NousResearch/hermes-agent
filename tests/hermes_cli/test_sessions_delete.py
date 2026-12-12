@@ -101,7 +101,8 @@ def test_sessions_delete_with_unfinished_turn_points_to_discard(tmp_path, monkey
         assert session_row(reopened, 's1') is not None
 
 
-def _run_prune(monkeypatch, capsys, argv_tail, candidates=None, skipped_open=0, sub="prune"):
+def _run_prune(monkeypatch, capsys, argv_tail, candidates=None, skipped_open=0, sub="prune", incomplete=False,
+               owner_result=None):
     """Run `hermes sessions <sub> <argv_tail>` (prune/archive) against a fake store handle, capturing
     the bounds and criteria passed to list_prune_candidates. Auto-confirms."""
     import hermes_cli.main as main_mod
@@ -137,13 +138,17 @@ def _run_prune(monkeypatch, capsys, argv_tail, candidates=None, skipped_open=0, 
             return 0 if pinned_only else len(rows)
 
         def prune_sessions(self, older_than_days=90, source=None, **kwargs):
-            return PruneResult(count=len(rows))
+            return PruneResult(count=len(rows), incomplete=incomplete)
 
     class FakeSessions:
         def set_archived(self, session_id, archived, notify=True):
             return ArchiveChange(changed=True)
 
     _use_store(monkeypatch, _FakeStore(maintenance=FakeMaintenance(), sessions=FakeSessions()))
+    if owner_result is not None:
+        from hermes_cli import sessions_owner
+        monkeypatch.setattr(sessions_owner, "live_owner", lambda: object())
+        monkeypatch.setattr(sessions_owner, "owner_prune", lambda *_args, **_kwargs: owner_result)
     monkeypatch.setattr(
         sys, "argv", ["hermes", "sessions", sub, *argv_tail]
     )
@@ -178,3 +183,18 @@ def test_archive_without_flag_reports_open_skips(monkeypatch, capsys):
     assert filters["criteria"].include_open is False
     assert "2 matching sessions still open" in out
     assert "--include-open" in out
+
+
+def test_local_prune_reports_partial_completion_without_changing_exit_code(monkeypatch, capsys):
+    _filters, out = _run_prune(monkeypatch, capsys, ["--yes"], incomplete=True)
+
+    assert "Pruned 2 session(s)." in out
+    assert "Pruning did not finish; retry to remove the remaining sessions." in out
+
+
+def test_gateway_prune_reports_partial_completion_without_changing_exit_code(monkeypatch, capsys):
+    _filters, out = _run_prune(
+        monkeypatch, capsys, ["--yes"], owner_result={"deleted": 200, "incomplete": True})
+
+    assert "Pruned 200 session(s)." in out
+    assert "Pruning did not finish; retry to remove the remaining sessions." in out

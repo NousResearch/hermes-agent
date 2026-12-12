@@ -69,5 +69,18 @@ async def test_a_prune_that_deleted_nothing_still_collects_retired_media(monkeyp
     as every other prune caller (CLI, dashboard, auto-maintenance) runs it."""
     from gateway.session_prune import _apply
     authority, calls = _owner(monkeypatch, _Maintenance(PruneResult(count=0, deleted_ids=())))
-    assert await _apply(authority, {"older_than_days": 30}, None) == {"deleted": 0}
+    assert await _apply(authority, {"older_than_days": 30}, None) == {"deleted": 0, "incomplete": False}
     assert calls.cleanup == [[]]
+
+
+@pytest.mark.asyncio
+async def test_partial_prune_returns_committed_count_and_incomplete_status(monkeypatch):
+    from gateway.session_prune import _apply
+
+    authority, calls = _owner(
+        monkeypatch,
+        _Maintenance(PruneResult(count=200, deleted_ids=tuple(f"s-{i}" for i in range(200)), incomplete=True)),
+    )
+
+    assert await _apply(authority, {"older_than_days": 30}, None) == {"deleted": 200, "incomplete": True}
+    assert len(calls.cleanup) == 1 and len(calls.cleanup[0]) == 200

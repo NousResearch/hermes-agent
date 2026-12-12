@@ -15,6 +15,10 @@ import { $sessions } from './session'
 // deep archive from re-reading that prefix once per 200 rows.
 const ARCHIVED_FETCH_PAGE_SIZE = 500
 
+// A hard stop for a backend whose pages never run dry (offset ignored, or a total that keeps
+// growing): 100,000 archived rows, far past any archive the Settings list can show.
+const ARCHIVED_FETCH_MAX_PAGES = 200
+
 /**
  * Pages through `archived=only` until every archived row is loaded.
  *
@@ -31,10 +35,11 @@ const ARCHIVED_FETCH_PAGE_SIZE = 500
  * and id on the way in. Termination: `page.total` counts only archived rows, so stop
  * after that many distinct archived rows have arrived. Older backends can
  * let a live pin displace an archived row from a page; cursor >= total would
- * leave that final row unread. An empty page also stops the loop. Live pins
- * can ride along even past the end, so once the cursor has covered `total`,
- * a page with no new archived row stops it too: a row archived or reordered
- * mid-load can leave the distinct count short for good.
+ * leave that final row unread. An empty page also stops the loop, and so does
+ * a page with no new archived row: past the end only live pins ride along, and
+ * before it a page that repeats what came in means the backend is not
+ * advancing (a row archived or reordered mid-load can also leave the distinct
+ * count short for good). ARCHIVED_FETCH_MAX_PAGES bounds the rest.
  */
 interface ArchivedSessionsPageResult {
   excludedConnections: string[]
@@ -51,7 +56,7 @@ async function fetchArchivedSessionsWithCoverage(): Promise<ArchivedSessionsPage
 
   let offset = 0
 
-  while (true) {
+  for (let pageIndex = 1; ; pageIndex += 1) {
     const page = await listAllProfileSessions(ARCHIVED_FETCH_PAGE_SIZE, 0, 'only', 'recent', 'all', {}, offset)
     const archivedBefore = archivedCount
 
@@ -85,7 +90,8 @@ async function fetchArchivedSessionsWithCoverage(): Promise<ArchivedSessionsPage
     if (
       page.sessions.length === 0 ||
       archivedCount >= page.total ||
-      (offset >= page.total && archivedCount === archivedBefore)
+      archivedCount === archivedBefore ||
+      pageIndex >= ARCHIVED_FETCH_MAX_PAGES
     ) {
       return {
         excludedConnections: [...excludedConnections],
@@ -124,6 +130,8 @@ export async function loadArchivedSessions(): Promise<void> {
     return
   }
 
+  lastArchiveLoadAt = Date.now()
+
   const generation = ++archiveGeneration
   const fetchConnectionId = $apiRequestScope.get().connectionId
   const fetchStartedAt = nextDeltaFenceTick()
@@ -153,6 +161,41 @@ export async function loadArchivedSessions(): Promise<void> {
       $archivedSessionsLoading.set(false)
     }
   }
+}
+
+// A sessions.changed that touched archived rows refetches the open Archived view, and a run of cron
+// completions sends them back to back. Those refetches coalesce: they start at most once per
+// ARCHIVE_REFRESH_GAP_MS (counting any load), and one that lands while a load runs waits for the
+// next slot, so a burst costs a full read every few seconds instead of one per event, and the last
+// event of a burst is still read.
+const ARCHIVE_REFRESH_GAP_MS = 10_000
+let lastArchiveLoadAt = -Infinity
+let archiveRefreshTimer: null | ReturnType<typeof setTimeout> = null
+
+export function refreshArchivedSessionsSoon(): void {
+  if (archiveRefreshTimer) {
+    return
+  }
+
+  archiveRefreshTimer = setTimeout(
+    () => {
+      archiveRefreshTimer = null
+
+      if (!$sidebarShowArchived.get()) {
+        return
+      }
+
+      if ($archivedSessionsLoading.get()) {
+        lastArchiveLoadAt = Date.now()
+        refreshArchivedSessionsSoon()
+
+        return
+      }
+
+      void loadArchivedSessions()
+    },
+    Math.max(0, lastArchiveLoadAt + ARCHIVE_REFRESH_GAP_MS - Date.now())
+  )
 }
 
 // Rows from another connection/profile must not linger (or be acted on), and

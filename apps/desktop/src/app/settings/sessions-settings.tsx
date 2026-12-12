@@ -111,12 +111,11 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   const [busyKey, setBusyKey] = useState<string | null>(null)
   const [archiveOpen, setArchiveOpen] = useState(false)
   const archiveListId = useId()
-  // The redesign lists the archive inside a card that View archive (or a link to one of its rows)
-  // opens, so it reads every profile's archive only then: a deep archive is thousands of rows the
-  // closed page never shows. Classic counts the archive in its fold's heading, so it reads on mount.
-  const wantsList = archiveOpen || !redesign
-  const { loaded, sessions, setLocalSessions } = useArchivedSessions(wantsList, s.failedLoad)
-  const loading = wantsList && !loaded
+  // Both shells list the archive only once View archive (or a link to one of its rows) opens it, and
+  // read every profile's archive only then: a deep archive is thousands of rows the closed page never
+  // shows.
+  const { loaded, sessions, setLocalSessions } = useArchivedSessions(archiveOpen, s.failedLoad)
+  const loading = archiveOpen && !loaded
 
   const unarchive = useCallback(
     async (session: SessionInfo) => {
@@ -181,17 +180,28 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
   const linkedSession = useDeepLinkHighlight({
     elementId: id => `archived-session-${id}`,
     param: 'session',
-    ready: id => !loading && (archiveOpen || !redesign) && sessions.some(session => session.id === id)
+    ready: id => !loading && archiveOpen && sessions.some(session => session.id === id)
   })
 
-  // A link to an archived chat opens the redesign's collapsed archive so the row can be shown —
+  // A link to an archived chat opens the collapsed archive so the row can be shown —
   // once per link: the param outlives the open when the row never appears, and Hide must stick.
   const [archiveOpenedFor, setArchiveOpenedFor] = useState<null | string>(null)
 
-  if (linkedSession && redesign && linkedSession !== archiveOpenedFor) {
+  if (linkedSession && linkedSession !== archiveOpenedFor) {
     setArchiveOpenedFor(linkedSession)
     setArchiveOpen(true)
   }
+
+  const archiveToggle = (
+    <Button
+      aria-controls={archiveListId}
+      aria-expanded={archiveOpen}
+      onClick={() => setArchiveOpen(open => !open)}
+      variant="secondary"
+    >
+      {archiveOpen ? pages.archiveChats.hide : pages.archiveChats.view}
+    </Button>
+  )
 
   const archivedList =
     sessions.length === 0 ? (
@@ -243,10 +253,6 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
       </div>
     )
 
-  if (loading && !redesign) {
-    return <SettingsSkeleton sections={[{ rows: 1 }, { heading: true, rows: 4 }]} />
-  }
-
   return (
     <SettingsContent>
       <SettingsPageDescription>{pages.intro.sessions}</SettingsPageDescription>
@@ -259,16 +265,7 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
               <SettingsCard>
                 <AutoArchivePeriodRow />
                 <ListRow
-                  action={
-                    <Button
-                      aria-controls={archiveListId}
-                      aria-expanded={archiveOpen}
-                      onClick={() => setArchiveOpen(open => !open)}
-                      variant="secondary"
-                    >
-                      {archiveOpen ? pages.archiveChats.hide : pages.archiveChats.view}
-                    </Button>
-                  }
+                  action={archiveToggle}
                   description={pages.archiveChats.archivedDesc}
                   title={pages.archiveChats.archived}
                 />
@@ -289,18 +286,25 @@ function ArchivedSessionsSettings({ includeDefaultDirectory }: { includeDefaultD
                 classicHeading={
                   <SectionHeading
                     icon={Archive}
-                    meta={sessions.length ? String(sessions.length) : undefined}
+                    meta={loaded && sessions.length ? String(sessions.length) : undefined}
                     title={s.archivedTitle}
                   />
                 }
-                count={sessions.length}
+                count={loaded ? sessions.length : undefined}
                 title={s.archivedTitle}
               >
-                <p className="mb-2 text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
-                  {s.archivedIntro}
-                </p>
+                <div className="mb-2 flex items-center justify-between gap-3">
+                  <p className="text-[length:var(--conversation-caption-font-size)] text-(--ui-text-tertiary)">
+                    {s.archivedIntro}
+                  </p>
+                  {archiveToggle}
+                </div>
 
-                {archivedList}
+                {archiveOpen && (
+                  <div aria-busy={loading || undefined} id={archiveListId}>
+                    {loading ? <SettingsSkeleton inline sections={[{ rows: 3 }]} /> : archivedList}
+                  </div>
+                )}
               </SettingsDisclosure>
             </>
           )}

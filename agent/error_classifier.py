@@ -52,7 +52,7 @@ class FailoverReason(enum.Enum):
     image_too_large = "image_too_large"   # Native image part exceeds provider's per-image limit — shrink and retry
     image_corrupt = "image_corrupt"       # Provider can't decode image bytes — strip and retry (shrinking won't help)
     model_not_found = "model_not_found"  # 404 or invalid model — fallback to different model
-    provider_policy_blocked = "provider_policy_blocked"  # Aggregator account data/privacy policy excluded the only endpoint
+    provider_policy_blocked = "provider_policy_blocked"  # Provider refused under its own policy (account, region or content)
     data_policy_denied = "data_policy_denied"  # Context holds a connector result needing a no-training model; none serves it
     content_policy_blocked = "content_policy_blocked"  # Provider safety filter rejected this prompt — deterministic per-request, don't retry unchanged
     guardrail_blocked = "guardrail_blocked"  # Provider-side prompt-injection guardrail (OpenRouter Guardrails) rejected the request payload — account setting, not the key
@@ -355,7 +355,7 @@ _CONTEXT_OVERFLOW_PATTERNS = (
 # ``invalid-argument`` ("Incorrect API key provided"), Google's ``INVALID_ARGUMENT`` with
 # ``details[].reason == API_KEY_INVALID`` ("API key not valid").
 _400_AUTH_PATTERNS = (
-    "incorrect api key provided", "api key not valid", "api_key_invalid",
+    "incorrect api key provided", "api key not valid", "api_key_invalid", "invalid_api_key",
     # LiteLLM proxy without a database: a virtual key it cannot look up, or no key at all (#150575).
     "no connected db", "no api key passed in",
 )
@@ -512,6 +512,10 @@ _AUTH_PATTERNS = (
     # ``chatgpt_account_id`` claim; arrives as a bare ``detail`` string.
     "failed to extract accountid from token",
 )
+
+# Credential advice is a claim: a 403 refusing in a script these lists cannot match is a refusal we
+# cannot read, not a bad key (#159038). Two+ non-Latin letters; curly quotes and dashes are not.
+_NON_LATIN_REFUSAL = re.compile(r"[^\W\d_A-Za-z\u00C0-\u024F]{2,}")
 
 # Empty-response advisories (OpenRouter / nano-gpt). Checked before overflow
 # because the text often mentions "max_tokens" (caused compression spirals).
@@ -1308,17 +1312,13 @@ def _off_route_host(c: _Ctx) -> str:
 
 # ── Status code handlers ────────────────────────────────────────────────
 
-# Structured codes some gateways put on a 403 that mean "the upstream is down,
-# retry later" — not a credential refusal (#75388). Checked before the auth
-# default so the configured retry budget applies and no credential is benched.
+# Structured codes some gateways put on a 403 that mean "the upstream is down, retry later" — not a
+# credential refusal (#75388): checked before the auth default so the retry budget applies.
 _403_TRANSIENT_CODES = frozenset({"upstream_unavailable"})
-# ``server_error`` on a 403 is accepted ONLY when the body carries the relay
-# wrapper this was verified on (OpenCode stamping "Upstream request failed:
-# [...]" when the upstream answer was unparseable, #117869): the code alone is
-# not proof, because ``error.code`` falls back to ``error.type`` and several
-# providers reuse the same word for plain permission refusals. The bracketed inner
-# code must say ``server_error`` too: the relay reuses the same wrapper for a missing
-# subscription and for region refusals, which retrying cannot fix.
+# ``server_error`` on a 403 counts ONLY with the relay wrapper it was verified on (OpenCode's
+# "Upstream request failed: [server_error]", #117869): ``error.code`` falls back to ``error.type``,
+# which several providers reuse for plain permission refusals, and the same wrapper also carries a
+# missing subscription or a region refusal — neither of which retrying fixes.
 _403_SERVER_ERROR_WRAPPER_MARKERS = ("upstream request failed: [server_error]",)
 
 
@@ -1332,11 +1332,9 @@ def _explicit_error_code_field(body: Any) -> str:
 
 
 # A 403 whose structured ``error.type`` names a permission refusal was refused for access, not for
-# money. Relays reuse a billing-shaped ``code`` for their default 403 — OmniRoute 3.8.49 answers a
-# combo allow-list denial with ``type: permission_error, code: insufficient_quota``, which is that
-# release's default 403 code rather than a claim about a balance (#146649). The serialized body
-# lands in ``c.msg``, so the word alone benched credentials that were healthy and told the user to
-# top up an account with no billing relationship to the gateway.
+# money: relays reuse a billing-shaped ``code`` for their default 403 (OmniRoute 3.8.49 answers a
+# combo allow-list denial with ``type: permission_error, code: insufficient_quota`` — that release's
+# default code, not a claim about a balance, #146649), and the serialized body lands in ``c.msg``.
 _PERMISSION_REFUSAL_TYPES = frozenset({"permission_error", "permission_denied"})
 
 
@@ -1362,47 +1360,48 @@ def _reasoning_403(c: _Ctx) -> Optional[Verdict]:
     return _V_REASONING_CONFIGURATION if rejected else None
 
 
+def _has_auth_evidence(c: _Ctx) -> bool:
+    """Whether a 403 body names a credential problem, not merely a refusal (#159038)."""
+    named = {str(_error_payload(c.body).get(k) or "").strip().upper() for k in ("code", "type")}
+    return bool(named & _400_AUTH_ERROR_INFO_REASONS) or any(p in c.msg for p in _400_AUTH_PATTERNS)
+
+
 def _status_403(c: _Ctx) -> Verdict:
-    # Billing and WAF verdicts stay decisive even when the body also carries a
-    # transient-looking code: a "Budget limit exceeded" or a CDN block page
-    # wrapped in ``type=server_error`` needs rotation or WAF fallback, not a
-    # retry loop on the same credential.
+    # Billing and WAF stay decisive even when the body also carries a transient-looking code: a
+    # "Budget limit exceeded" or a CDN page inside ``type=server_error`` needs rotate/fallback, no retry.
     xai_spend = c.provider_slug == "xai-oauth" and c.code == _XAI_SPENDING_LIMIT_ERROR_CODE
-    # A provider's own structured spending-limit code outranks its type label; anything else that
-    # calls itself a permission refusal is an access-control block — a different provider or a key
-    # with the right allowance can serve it, the credential in hand never did anything wrong.
-    # A permission type is generic: a region or workspace-reasoning code on the same body names the
-    # specific cause, and a reasoning refusal must stop rather than fall back.
+    # A provider's spending-limit code outranks its type label; any other permission-typed body is an
+    # access-control block (a key with the right allowance can serve it, ours did nothing wrong), and
+    # a region or workspace-reasoning code on it names the specific cause, which must not fall back.
     if not xai_spend and _permission_refusal_403(c):
         return _region_403(c) or _reasoning_403(c) or _V_POLICY_BLOCKED
     billing = xai_spend or any(p in c.msg for p in _403_404_WALL_PATTERNS)
     if billing:
         return _V_BILLING
-    # The provider itself refuses the request by region/territory (#148727): the key reached it and
-    # was accepted, so this is not auth and rotation is wrong. Checked before the WAF markers so a
-    # provider body that mentions both still reads as a region refusal.
+    # The provider itself refuses by region/territory (#148727): the key reached it and was accepted,
+    # so this is not auth. Checked before the WAF markers so a body naming both reads as a region refusal.
     if region := _region_403(c):
         return region
-    # A WAF/CDN in front of the provider answered, not the provider: the credential never
-    # reached it, so key guidance and credential rotation are wrong (#53099, #70566). Gated on
-    # 403 and on established block/challenge markers; any other 403 stays auth.
+    # A WAF/CDN answered, not the provider: the credential never reached it, so key guidance and
+    # rotation are wrong (#53099, #70566). Any other 403 stays auth.
     if any(p in c.msg for p in _UPSTREAM_BLOCKED_PATTERNS):
         return _V_UPSTREAM_BLOCKED
     if reasoning := _reasoning_403(c):
         return reasoning
-    # A proxy soft throttle names its reset window in the 403 body ("HTTP 403 (reset after
-    # 2m)", #42167): the key is fine and the window reopens, so it is the 429 rate limit. Only
-    # the message grammar counts: a structured ``retry_after`` on a permission refusal (Nous
-    # fairshare bodies) is not the refusal saying it will lift.
+    # A soft throttle names its reset window ("HTTP 403 (reset after 2m)", #42167): the key is fine and
+    # the window reopens, so it is the 429 rate limit. Message grammar only — a structured
+    # ``retry_after`` on a permission refusal (Nous fairshare bodies) is not the refusal saying it lifts.
     reset = reset_delay_from_message(c.msg)
     if reset:
         return _v(_R.rate_limit, **_ROTATE_FALLBACK, error_context={"reset_at": time.time() + reset})
-    if c.code in _403_TRANSIENT_CODES:
-        return _V_OVERLOADED
-    if _explicit_error_code_field(c.body) == "server_error" and any(
-        m in c.msg for m in _403_SERVER_ERROR_WRAPPER_MARKERS
+    if c.code in _403_TRANSIENT_CODES or (
+        _explicit_error_code_field(c.body) == "server_error"
+        and any(m in c.msg for m in _403_SERVER_ERROR_WRAPPER_MARKERS)
     ):
         return _V_OVERLOADED
+    # A 403 refusing in a script these lists cannot match is a refusal we cannot read (#159038).
+    if not _has_auth_evidence(c) and _NON_LATIN_REFUSAL.search(c.msg):
+        return _V_POLICY_BLOCKED
     return _V_POLICY_BLOCKED if c.provider_slug in {"nous", "nous-portal", "nousresearch"} else _V_AUTH_FALLBACK  # Nous: bad key = 401
 
 

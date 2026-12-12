@@ -103,6 +103,35 @@ def test_gateway_resync_follows_config_and_allowlist_without_prompting(home, tmp
     assert _wired() == []
 
 
+def test_resync_uses_the_edited_timeout_once_for_the_same_hook(home, tmp_path, monkeypatch):
+    from gateway import run
+    from gateway.session_policy import build_policy, refresh_profile_hooks
+    from hermes_cli.plugins import get_plugin_manager
+
+    monkeypatch.setattr(run, "_hermes_home", home)
+    policy = build_policy({"source": "cli", "cwd": str(tmp_path)}, {})
+    cfg = _cfg(_script(tmp_path, "guard.sh"))
+    hook = cfg["hooks"]["pre_tool_call"][0]
+    hook.update(matcher="terminal", fail_closed=True)
+    shell_hooks.register_from_config(cfg, accept_hooks=True)
+    calls = []
+
+    def spawn(spec, payload):
+        calls.append(spec.timeout)
+        return {"timed_out": True, "elapsed_seconds": spec.timeout, "error": None}
+
+    monkeypatch.setattr(shell_hooks, "_spawn", spawn)
+    for timeout in (300, 10):
+        hook["timeout"] = timeout
+        (home / "config.yaml").write_text(json.dumps(cfg))
+        refresh_profile_hooks(policy)
+        refresh_profile_hooks(policy)
+        results = get_plugin_manager().invoke_hook("pre_tool_call", tool_name="terminal")
+        assert calls == [timeout]
+        assert len(results) == 1 and results[0]["action"] == "block"
+        calls.clear()
+
+
 def test_resync_keeps_in_memory_consent_and_never_disarms_on_bad_input(home, tmp_path, monkeypatch):
     """Review of #139067: a launch's --accept-hooks survives a failed allowlist write; the gateway's
     own --accept-hooks covers hooks added later; a malformed hooks: entry never disarms a guard and

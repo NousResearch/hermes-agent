@@ -1307,7 +1307,7 @@ def _(rid, params: dict, session: dict) -> dict:
         try:
             if persistence.sessions.get(key) is None:
                 persistence.sessions.set_title(key, f"handoff-{key[:8]}")
-            if not persistence.coordination.request_handoff(session_id=key, platform=platform_name):
+            if not persistence.coordination.request_handoff(session_id=key, platform=platform_name, summarize=bool(params.get("summarize", False))):
                 return _err(rid, 4027, "session is already in flight for handoff — wait for it to settle, then retry")
         except Exception as e:
             return _err(rid, 5007, str(e))

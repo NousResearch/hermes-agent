@@ -86,7 +86,10 @@ async def request(connection, ref, params):
     if not isinstance(platform_name, str) or not platform_name.strip():
         raise HandoffRefusal('invalid_params', 'platform required', field='platform')
     platform_name = platform_name.strip().lower()
-    summarize = bool(params.get('summarize', False))
+    raw_summarize = params.get('summarize', False)
+    if not isinstance(raw_summarize, bool):
+        raise HandoffRefusal('invalid_params', 'summarize must be a boolean', field='summarize')
+    summarize = raw_summarize
     live = connection.authority.sessions[ref.session_id]
     if live.task is not None and not live.task.done():
         # The watcher's repoint and synthetic turn would race the running one.

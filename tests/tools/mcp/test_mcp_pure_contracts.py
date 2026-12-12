@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -109,6 +111,17 @@ def test_content_blocks_rendering_and_truncation_golden() -> None:
     assert "embedded body" in rendered
     assert "https://example.com/doc" in rendered
     assert "truncated" in _truncate_mcp_text_result("a" * 500, max_chars=80).lower()
+
+
+def test_failed_call_keeps_its_screenshot_as_a_media_path() -> None:
+    png = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    res = SimpleNamespace(content=[SimpleNamespace(type="text", text="not clickable"),
+                                   SimpleNamespace(type="image", data=png, mimeType="image/png")],
+                          structuredContent=None, isError=True)
+    error = json.loads(_render_call_tool_result(res, server_name="srv"))["error"]
+    text, media = error.split("\n")
+    assert text == "not clickable" and media.startswith("MEDIA:")
+    assert Path(media[len("MEDIA:"):]).read_bytes().startswith(b"\x89PNG")
 
 
 def test_tool_name_sanitization_and_64_char_openai_limit() -> None:

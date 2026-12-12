@@ -23,6 +23,7 @@ from gateway.session import (
     SessionSource, _session_key_namespace, build_channel_continuity_note,
     build_session_context,
 )
+from gateway.run_session_metadata import bind_session_context_for_turn, source_with_trigger_message_id
 from gateway.session_transcript import TranscriptReadError
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
@@ -888,7 +889,6 @@ class GatewayTurnPrepareMixin:
         from approval.yolo import restore_gateway_yolo
         _was_auto_reset, _is_new_session = await self._hmwa_open_session(session_entry, session_key, source)
         restore_gateway_yolo(session_key, session_entry.yolo)  # None: TurnRunner seeds the launch policy
-        from gateway.run_session_metadata import bind_session_context_for_turn, source_with_trigger_message_id
         context = build_session_context(
             source_with_trigger_message_id(event, source), self.config, session_entry, event)
         # Session context variables for tools (task-local, concurrency-safe), plus the routed

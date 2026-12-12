@@ -2,9 +2,12 @@
 
 import dataclasses
 import logging
-from contextvars import ContextVar
+from contextlib import contextmanager
 
+from agent.runtime_cwd import reset_session_cwd, scoped_session_cwd, set_session_cwd
 from gateway.session import SessionContext
+from gateway.session_context import _SESSION_REDACT_PII
+from gateway.session_identity import replace_source
 
 logger = logging.getLogger(__name__)
 
@@ -43,11 +46,9 @@ def bind_session_context_for_turn(runner, context: SessionContext) -> tuple[list
                 redact_pii = _load_redact_pii_policy()
         else:
             redact_pii = _load_redact_pii_policy()
-    except Exception:
-        # Do not log raw identifiers or config values while handling a privacy failure.
+    except Exception:  # health: allow BLE001 -- parser errors can contain raw secrets, including in tracebacks
         logger.warning("Session privacy policy unavailable; omitting external MCP session metadata")
         redact_pii = None
-    from gateway.session_context import _SESSION_REDACT_PII
     tokens = runner._set_session_env(context)
     _SESSION_REDACT_PII.set(redact_pii)
     return tokens, redact_pii
@@ -57,40 +58,27 @@ def source_with_trigger_message_id(event, source=None):
     source = source if source is not None else event.source
     message_id = str(getattr(event, "message_id", None) or "").strip()
     if message_id and dataclasses.is_dataclass(source) and message_id != getattr(source, "message_id", None):
-        source = dataclasses.replace(source, message_id=message_id)
-        event.source = source
+        return replace_source(source, message_id=message_id)
     return source
 
 
-def bind_followup_event_context(runner, event, *, session_key: str, session_id: str):
-    # Recursive queued turns execute in the original task, so they must replace
-    # its identity before starting any work for the next authenticated event.
-    source = source_with_trigger_message_id(event)
-    context = SessionContext(source=source, connected_platforms=[], home_channels={},
-                             session_key=session_key, session_id=session_id, turn_event=event)
+@contextmanager
+def scoped_followup_session(runner, event, session_key: str | None, session_id: str | None):
+    """Rebind the queued event in the opener's task, then restore the opener even on cancellation."""
+    policy = _SESSION_REDACT_PII.set(None)
+    tokens = []
+    cwd = set_session_cwd(scoped_session_cwd())
     try:
-        bind_session_context_for_turn(runner, context)
-    except Exception:
-        # The opener's identity must not ride into this turn: withhold external metadata instead.
-        from gateway.session_context import _SESSION_REDACT_PII
-        logger.warning("Queued follow-up identity could not be bound; omitting external MCP session metadata")
-        _SESSION_REDACT_PII.set(None)
-    return source
-
-
-def _session_context_vars() -> list[ContextVar]:
-    from gateway import session_context
-
-    found = {id(v): v for v in vars(session_context).values() if isinstance(v, ContextVar)}
-    found.update({id(v): v for v in session_context._VAR_MAP.values()})
-    return list(found.values())
-
-
-def snapshot_session_binding() -> list[tuple[ContextVar, object]]:
-    """Every gateway session context variable with its current value (identity, actor, privacy)."""
-    return [(var, var.get()) for var in _session_context_vars()]
-
-
-def restore_session_binding(snapshot: list[tuple[ContextVar, object]]) -> None:
-    for var, value in snapshot:
-        var.set(value)
+        if session_key and session_id and getattr(event, "source", None) is not None:
+            context = SessionContext(source=source_with_trigger_message_id(event), connected_platforms=[],
+                                     home_channels={}, session_key=session_key, session_id=session_id, turn_event=event)
+            try:
+                tokens, _ = bind_session_context_for_turn(runner, context)
+            except (AttributeError, TypeError, ValueError):
+                logger.warning("Queued identity unavailable; omitting external MCP session metadata")
+        yield
+    finally:
+        for token in reversed(tokens or ()):
+            token.var.reset(token)
+        reset_session_cwd(cwd)
+        _SESSION_REDACT_PII.reset(policy)

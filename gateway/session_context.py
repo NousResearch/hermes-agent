@@ -60,7 +60,7 @@ _ACTOR_VAR_NAMES = frozenset({"HERMES_SESSION_ACTOR_ID", "HERMES_SESSION_ACTOR_N
 # adapters (API server, Kanban workers) opt OUT via ``supports_async_delivery = False`` at bind.
 _SESSION_ASYNC_DELIVERY = ContextVar("HERMES_SESSION_ASYNC_DELIVERY", default=_UNSET)
 # A per-turn policy snapshot. Unknown is not permission to disclose identifiers.
-_SESSION_REDACT_PII = ContextVar("HERMES_SESSION_REDACT_PII", default=None)
+_SESSION_REDACT_PII: ContextVar[bool | None] = ContextVar("HERMES_SESSION_REDACT_PII", default=None)
 
 # Request-local proof that the client resumes SessionDB history. No env fallback
 # or child-process export: a bound id alone cannot authorize detached delivery.

@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import GatewayConfig, Platform
-from gateway.platforms.base import MessageEvent, MessageType
+from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run import GatewayRunner
-from gateway.run_session_metadata import bind_session_context_for_turn
+from gateway.run_session_metadata import bind_session_context_for_turn, scoped_followup_session
 from gateway.session import SessionContext, SessionSource
 from gateway.session_context import reset_session_vars
 from tools.mcp.models import _server_key, get_runtime_store
@@ -61,6 +61,7 @@ def test_routed_policy_is_snapshotted_and_fails_closed(runner, tmp_path, monkeyp
         assert snapshot is None and meta is None
     else:
         assert snapshot is (policy in {"true", "managed"})
+        assert meta is not None
         assert (meta[PREFIX + "user_id"] != "alice") is snapshot
 
 
@@ -77,6 +78,7 @@ async def test_recursive_queued_turn_rebinds_sender_and_trigger(runner, syntheti
 
     def capture_initial(*args, **kwargs):
         meta = build_session_context_meta("edge")
+        assert meta is not None
         assert meta[PREFIX + "message_id"] == "first"
         assert meta[PREFIX + "session_id"] == "sid"
         raise Prepared
@@ -109,3 +111,32 @@ async def test_recursive_queued_turn_rebinds_sender_and_trigger(runner, syntheti
     assert observed[0][PREFIX + "user_id"] == next_source.user_id
     assert observed[0][PREFIX + "message_id"] == ("origin" if synthetic else "second")
     assert observed[0][PREFIX + "session_id"] == "sid"
+    restored = build_session_context_meta("edge")
+    assert restored is not None
+    assert (restored[PREFIX + "user_id"], restored[PREFIX + "message_id"]) == ("alice", "first")
+
+
+def test_shared_chat_uses_event_sender_and_withholds_identity_after_a_second_sender_joins(runner):
+    from gateway.session import build_session_context
+
+    route = SessionSource(platform=Platform.TELEGRAM, chat_id="shared", chat_type="group", message_id="first")
+    event = MessageEvent(source=route, text="start", user_id="alice")
+    context = build_session_context(route, runner.config, event=event)
+    context.session_id, context.session_key = "sid", "key"
+    bind_session_context_for_turn(runner, context)
+    meta = build_session_context_meta("edge")
+    assert meta is not None and meta[PREFIX + "user_id"] == "alice"
+    event.user_id = ""  # absorb_turn_input clears the actor of an in-flight, mixed-sender turn
+    assert build_session_context_meta("edge") is None
+
+
+def test_bare_steer_withholds_identity_and_restores_the_opener_on_error(runner):
+    source = SessionSource(platform=Platform.TELEGRAM, user_id="alice", chat_id="shared", message_id="first")
+    context = SessionContext(source=source, connected_platforms=[], home_channels={}, session_id="sid", session_key="key")
+    bind_session_context_for_turn(runner, context)
+    opener = build_session_context_meta("edge")
+    assert opener is not None
+    with pytest.raises(RuntimeError, match="interrupted"), scoped_followup_session(runner, None, "key", "sid"):
+        assert build_session_context_meta("edge") is None
+        raise RuntimeError("interrupted")
+    assert build_session_context_meta("edge") == opener

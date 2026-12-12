@@ -79,7 +79,7 @@ class TestKeyResolutionAndScrubbing:
         def fail_http(*_a, **_k):
             raise _http_error(403, {"error": {"message": f"API key not valid: {_FAKE_GOOGLE_KEY}"}})
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fail_http)
+        monkeypatch.setattr(gemini_live, "open_credentialed_url", fail_http)
         with pytest.raises(RuntimeError) as exc_info:
             gemini_live._google_request(gemini_live.TOKEN_URL, _FAKE_GOOGLE_KEY, {"uses": 1})
         assert _FAKE_GOOGLE_KEY not in str(exc_info.value)
@@ -88,7 +88,7 @@ class TestKeyResolutionAndScrubbing:
         def fail_url(*_a, **_k):
             raise urllib.error.URLError(f"tunnel failed for key={_FAKE_GOOGLE_KEY}")
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fail_url)
+        monkeypatch.setattr(gemini_live, "open_credentialed_url", fail_url)
         with pytest.raises(RuntimeError) as exc_info2:
             gemini_live._google_request(gemini_live.MODELS_URL, _FAKE_GOOGLE_KEY)
         assert _FAKE_GOOGLE_KEY not in str(exc_info2.value)
@@ -99,7 +99,7 @@ class TestKeyResolutionAndScrubbing:
         def fail_http(*_a, **_k):
             raise _http_error(400, {"error": {"message": f"API key not valid: {_FAKE_GOOGLE_AQ_KEY}"}})
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fail_http)
+        monkeypatch.setattr(gemini_live, "open_credentialed_url", fail_http)
         with pytest.raises(RuntimeError) as exc_info:
             gemini_live._google_request(gemini_live.TOKEN_URL, _FAKE_GOOGLE_AQ_KEY, {"uses": 1})
         assert _FAKE_GOOGLE_AQ_KEY not in str(exc_info.value)
@@ -173,13 +173,13 @@ class TestSetupLockingAndSessionMint:
     def test_create_gemini_session_mints_single_use_ephemeral_token(self, monkeypatch):
         captured = {}
 
-        def fake_urlopen(req, timeout=0):
+        def fake_open(req, timeout=0):
             captured["url"] = req.full_url
             captured["key"] = req.get_header("X-goog-api-key")
             captured["body"] = json.loads(req.data.decode("utf-8"))
             return _FakeHTTPResponse({"name": "auth_tokens/ephemeral-xyz"})
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(gemini_live, "open_credentialed_url", fake_open)
         monkeypatch.setattr(
             gemini_live,
             "_gemini_section",
@@ -213,7 +213,7 @@ class TestSetupLockingAndSessionMint:
 
     def test_create_gemini_session_missing_key_and_invalid_model_refuse_before_network(self, monkeypatch):
         monkeypatch.setattr(
-            gemini_live.urllib.request, "urlopen", lambda *a, **k: pytest.fail("must not call Google")
+            gemini_live, "open_credentialed_url", lambda *a, **k: pytest.fail("must not call Google")
         )
         monkeypatch.setattr(gemini_live, "_gemini_section", lambda voice=None: {})
         monkeypatch.setattr(gemini_live, "resolve_gemini_live_api_key", lambda section=None: ("", ""))
@@ -235,7 +235,7 @@ class TestModelListingAndCache:
         gemini_live._MODELS_CACHE.clear()
         calls = []
 
-        def fake_urlopen(req, timeout=0):
+        def fake_open(req, timeout=0):
             calls.append((req.full_url, req.get_header("X-goog-api-key")))
             if "pageToken=p2" in req.full_url:
                 return _FakeHTTPResponse({
@@ -268,7 +268,7 @@ class TestModelListingAndCache:
                 "nextPageToken": "p2",
             })
 
-        monkeypatch.setattr(gemini_live.urllib.request, "urlopen", fake_urlopen)
+        monkeypatch.setattr(gemini_live, "open_credentialed_url", fake_open)
 
         conversational = gemini_live.list_gemini_live_models(_FAKE_GOOGLE_KEY)
         assert [m["id"] for m in conversational] == ["gemini-3.8-live", "gemini-2.5-flash-live"]
@@ -368,3 +368,43 @@ class TestFastAPIRoutes:
         assert body["default"] == "gemini-3.8-live"
         assert body["models"][0]["id"] == "gemini-3.8-live"
         assert _FAKE_GOOGLE_KEY not in json.dumps(body)
+
+
+def test_a_cross_origin_redirect_never_carries_the_google_key():
+    """Real sockets: a Gemini endpoint redirecting to another origin must not receive the key there,
+    the same guard the Grok and GPT-Live mints use."""
+    import http.server
+    import threading
+
+    seen: dict[str, str] = {}
+
+    class Target(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.update({k.lower(): v for k, v in self.headers.items()})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(b"{}")
+
+        def log_message(self, *_args):
+            pass
+
+    target = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Target)
+
+    class Redirect(Target):
+        def do_GET(self):
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:{target.server_address[1]}/elsewhere")
+            self.end_headers()
+
+    origin = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Redirect)
+    for server in (target, origin):
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        assert gemini_live._google_request(f"http://127.0.0.1:{origin.server_address[1]}/v1", _FAKE_GOOGLE_KEY) == {}
+    finally:
+        for server in (target, origin):
+            server.shutdown()
+            server.server_close()
+
+    assert "x-goog-api-key" not in seen

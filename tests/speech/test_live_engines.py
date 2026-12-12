@@ -67,7 +67,7 @@ def vendor(monkeypatch):
 
     monkeypatch.setattr(live, "open_credentialed_url", openai)
     monkeypatch.setattr(grok_live, "open_credentialed_url", xai)
-    monkeypatch.setattr(gemini_live.urllib.request, "urlopen", google)
+    monkeypatch.setattr(gemini_live, "open_credentialed_url", google)
     return sent
 
 

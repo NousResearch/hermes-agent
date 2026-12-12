@@ -196,8 +196,10 @@ async def create_voice_live_session(payload: VoiceLiveSessionRequest, profile: O
     """Open a session on one live voice engine with the profile's credentials.
 
     Vendor keys stay on this host. GPT-Live exchanges the renderer's WebRTC SDP offer for the
-    answer (client delegation fixed at creation); Grok Voice and Gemini Live mint a short-lived
-    token with the persona and hand-off tools locked server-side. Every answer carries
+    answer (client delegation fixed at creation). Gemini Live mints a single-use token with the
+    persona and hand-off tools locked into it server-side. Grok Voice mints a short-lived client
+    secret and returns the server-built ``session_update`` (persona + tools), which the renderer
+    sends verbatim on connect; the secret itself does not lock it. Every answer carries
     ``greeting`` (``voice.greeting``).
     """
     from speech.voice.live_engines import LiveSessionRequest, create_live_session

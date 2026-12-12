@@ -30,6 +30,7 @@ import urllib.request
 from typing import Any, Optional
 
 from agent.voice_turn_route import voice_instructions
+from hermes_cli.urllib_security import open_credentialed_url
 from speech.voice.live_policy import (
     LIVE_PERSONA, MissingLiveCredential, gemini_function_declarations, history_brief, tool_guidance,
     voice_section)
@@ -157,7 +158,7 @@ def _google_request(url: str, api_key: str, body: Optional[dict[str, Any]] = Non
         headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
     )
     try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+        with open_credentialed_url(req, timeout=HTTP_TIMEOUT) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         try:

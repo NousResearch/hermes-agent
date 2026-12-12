@@ -726,7 +726,9 @@ class GatewayStatusCommandsMixin:
         # Account usage off the event loop so slow provider APIs don't block the gateway;
         # failures are non-fatal (account_lines stays []).
         account_snapshot = provider and await _quiet(
-            lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
+            lambda: asyncio.to_thread(
+                fetch_account_usage, provider, base_url=base_url, api_key=api_key, allow_account_fallback=True,
+            )
         )
         account_lines = (
             render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []

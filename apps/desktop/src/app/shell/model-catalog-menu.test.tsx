@@ -151,6 +151,32 @@ describe('the current row effort', () => {
   })
 })
 
+describe('namespace-qualified model ids', () => {
+  const namespaceOf = (row: Element) => row.querySelector('[data-model-menu-row-namespace]')?.textContent ?? null
+
+  it('labels look-alike rows with their namespace and selects the exact id', async () => {
+    getGlobalModelOptions.mockResolvedValue({
+      providers: [
+        {
+          models: ['team-a/deepseek-v4-pro', 'team-b/deepseek-v4-pro', 'team-b/gemini-3.1-pro'],
+          name: 'Gateway',
+          slug: 'gateway'
+        }
+      ]
+    })
+
+    const select = renderMenu()
+    const rows = (await screen.findAllByText('DeepSeek V4 Pro')).map(name => name.closest('[role="menuitem"]')!)
+
+    expect(rows.map(namespaceOf)).toEqual(['team-a', 'team-b'])
+    // A name that is unique in its provider stays bare.
+    expect(namespaceOf(screen.getByText('Gemini 3.1 Pro').closest('[role="menuitem"]')!)).toBeNull()
+
+    fireEvent.click(rows[1])
+    await waitFor(() => expect(select.mock.calls[0]?.slice(0, 2)).toEqual(['team-b/deepseek-v4-pro', 'gateway']))
+  })
+})
+
 describe('usage-window plan rows', () => {
   it('says a spent all-model allowance once, never as a note on every row', async () => {
     getGlobalModelOptions.mockResolvedValue({

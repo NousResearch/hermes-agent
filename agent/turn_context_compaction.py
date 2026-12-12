@@ -264,16 +264,41 @@ def _idle_compaction(
         out.current_turn_user_idx = _reanchor(agent, out.messages, user_message)
 
 
-def _codex_native_auto_compaction(agent: Any) -> bool:
-    """Codex app-server threads are compacted by the codex agent itself; Hermes only
-    initiates compaction in "hermes" mode."""
-    return (
-        # See #36801.
-        getattr(agent, "api_mode", None) == "codex_app_server"
-        and str(
-            getattr(agent, "codex_app_server_auto_compaction", "native") or "native"
-        ).lower()
-        in {"native", "off"}
+def _delegated_runtime_skips_auto_compaction(agent: Any) -> bool:
+    """True when the active delegated runtime owns its own compaction so Hermes must not
+    initiate preflight auto-compaction."""
+    from agent.delegated_runtime import get_delegated_runtime
+
+    spec = get_delegated_runtime(getattr(agent, "api_mode", None))
+    if spec is None:
+        return False
+    if spec.api_mode == "codex_app_server":
+        return (
+            str(
+                getattr(agent, "codex_app_server_auto_compaction", "native") or "native"
+            ).lower()
+            in {"native", "off"}
+        )
+    return not spec.supports_hermes_compaction
+
+
+_codex_native_auto_compaction = _delegated_runtime_skips_auto_compaction
+
+
+def _log_delegated_preflight_skip(agent: Any) -> None:
+    """Log why Hermes skipped preflight auto-compaction for a delegated runtime."""
+    delegated_mode = getattr(agent, "api_mode", None)
+    if delegated_mode == "codex_app_server":
+        logger.info(
+            "Skipping Hermes preflight compression for codex app-server "
+            "(mode=%s); Hermes will not start thread compaction here.",
+            getattr(agent, "codex_app_server_auto_compaction", "native"),
+        )
+        return
+    logger.info(
+        "Skipping Hermes preflight compression for delegated runtime %s; "
+        "Hermes will not start thread compaction here.",
+        delegated_mode,
     )
 
 
@@ -352,11 +377,7 @@ def _preflight_compression(
             _cooldown_secs = _compression_cooldown.get("remaining_seconds", 0.0)
             _compress_block_reason = f"cooldown:{_cooldown_secs:.0f}"
     elif _codex_native_auto:
-        logger.info(
-            "Skipping Hermes preflight compression for codex app-server "
-            "(mode=%s); Hermes will not start thread compaction here.",
-            getattr(agent, "codex_app_server_auto_compaction", "native"),
-        )
+        _log_delegated_preflight_skip(agent)
     else:
         _should_compress_now = _compressor.should_compress(_preflight_tokens)
         if not _should_compress_now:

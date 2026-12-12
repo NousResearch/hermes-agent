@@ -378,8 +378,10 @@ class PreparedCompaction:
     def _blocked(self, agent: Any, compressor: Any, origin: str) -> bool:
         if not getattr(agent, "compression_enabled", False) or getattr(agent, "_persist_disabled", False):
             return True  # compression off, or a background-review fork of the live session
+        from agent.delegated_runtime import get_delegated_runtime
+        _delegated_spec = get_delegated_runtime(getattr(agent, "api_mode", None))
         if (
-            getattr(agent, "api_mode", None) == "codex_app_server"
+            (_delegated_spec is not None and not _delegated_spec.supports_hermes_compaction)
             or native_compaction_enabled(agent)
             or getattr(compressor, "_micro_compact_enabled", False)
         ):

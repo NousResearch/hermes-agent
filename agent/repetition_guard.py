@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import math
 from collections import Counter
+from itertools import pairwise
 
 # Below this length the check doesn't run: short truncations trivially
 # contain repeated tokens and are legitimately continued.
@@ -45,6 +46,27 @@ _RUNAWAY_DISTINCT_LINE_RATIO = 0.5
 # identical table rows, templated YAML) stay in the low KB and must be delivered.
 STOP_PATH_MIN_CHARS = 16_000
 
+# A third loop shape has no exact period at all: the model cycles a handful of SHORT lines in a
+# varying order ("OK.", "Go.", "Emit.", "Write.", "Produce."). Each window's bytes differ, so the
+# window and periodic scans never see it, and no single line covers half the chars, so the line
+# fast path misses it — while the reply is pure filler (a real 32k-char delivery had 2,966 lines
+# drawn from 187 distinct values, 6.3%). It is judged by vocabulary instead of periodicity: many
+# short lines drawn from a few values, in changing order.
+_SHORT_LINE_MAX_CHARS = 24
+_SHORT_LINE_VOCAB = 8
+_SHORT_LINE_MIN_LINES = 200
+# Each value of the cycle has to recur: a table whose rows merely share a short shape does not.
+_SHORT_LINE_MIN_REPEATS = 10
+# A cycle alternates several values; one recurring short value is the line fast path's job (and
+# structured data repeats a constant field without looping).
+_SHORT_LINE_MIN_VALUES = 3
+# Share of the fragment's word lines that may be distinct: a loop's vocabulary is closed, while
+# the distinct rows of a table, a CSV or a code block keep producing new lines.
+_SHORT_LINE_DISTINCT_RATIO = 0.1
+# Consecutive covered lines that differ from each other, as a share of covered lines: identical
+# short rows (asked-for repeats, deduplicated tables) never change and must be delivered.
+_SHORT_LINE_MIN_CHANGES = 0.5
+
 # A live stream is judged on at most this much of its latest text, so one check stays bounded
 # however long the reply grows.
 _STREAM_TAIL_CHARS = 4 * STOP_PATH_MIN_CHARS
@@ -53,7 +75,9 @@ _STREAM_TAIL_CHARS = 4 * STOP_PATH_MIN_CHARS
 def is_repetition_dominated(text: str) -> bool:
     """True when a contiguous run of at least five exact repetitions covers at least half
     of ``text`` — the signature of a model repetition loop (issue #86581). Coverage is measured
-    with the true period, so long multi-line loop units count fully. Fail-open for short input.
+    with the true period, so long multi-line loop units count fully. A reply cycling a few short
+    lines in a changing order (no exact period) is caught by vocabulary instead. Fail-open for
+    short input.
     """
     if not isinstance(text, str):
         return False
@@ -65,9 +89,54 @@ def is_repetition_dominated(text: str) -> bool:
     if _line_repetition_dominated(text, n):
         return True
 
+    if _short_line_cycle_dominated(text):
+        return True
+
     # Window-count scan (#86581) catches loops whose repeats differ by a counter or noise token;
     # the periodic scan catches long exact units whose 60-char windows each recur too rarely.
     return _window_count_dominated(text, n) or _periodic_run_dominated(text, n)
+
+
+def _short_line_cycle_dominated(text: str) -> bool:
+    """True when the fragment's lines are mostly a few short values cycling in a changing order.
+
+    The periodicity scans below cannot see this shape: a cycle whose lines come back in a
+    different order has no repeating window, and its lines are too short to cover half the
+    fragment on their own. What it does have is a tiny vocabulary — at most
+    ``_SHORT_LINE_VOCAB`` values under ``_SHORT_LINE_MAX_CHARS``, each recurring at least
+    ``_SHORT_LINE_MIN_REPEATS`` times, holding half the fragment's lines. Requiring the
+    order to keep changing separates it from delivered repetition the user asked for: identical
+    rows and tables repeat one value without ever alternating.
+
+    Only lines carrying words count, and the fragment's own vocabulary has to be tiny: a long
+    reply with 300 short lines at the end still has thousands of distinct lines around them, so
+    its distinct-line share stays far above the loop's. Share is measured in lines, not
+    characters: a loop's lines are short by construction, so a long preamble outweighs them by
+    character while the loop still holds nearly every line.
+    """
+    raw = [line.strip() for line in text.splitlines()]
+    raw = [line for line in raw if line]
+    if len(raw) < _SHORT_LINE_MIN_LINES:
+        return False
+    lines = [line for line in raw if sum(ch.isalpha() for ch in line) >= 2]
+    if len(lines) < _SHORT_LINE_MIN_LINES:
+        return False
+    if len(set(lines)) > len(lines) * _SHORT_LINE_DISTINCT_RATIO:
+        return False
+    counts = Counter(lines)
+    cycle = {
+        line for line, count in counts.most_common(_SHORT_LINE_VOCAB)
+        if count >= _SHORT_LINE_MIN_REPEATS
+    }
+    if len(cycle) < _SHORT_LINE_MIN_VALUES:
+        return False
+    if max(len(line) for line in cycle) > _SHORT_LINE_MAX_CHARS:
+        return False
+    covered = [line for line in lines if line in cycle]
+    if len(covered) < len(lines) * _DOMINANCE_RATIO:
+        return False
+    changes = sum(1 for prev, cur in pairwise(covered) if prev != cur)
+    return changes >= (len(covered) - 1) * _SHORT_LINE_MIN_CHANGES
 
 
 def _window_count_dominated(text: str, n: int) -> bool:

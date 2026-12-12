@@ -858,7 +858,7 @@ interface MarkdownTextContentProps extends MarkdownTextSurfaceProps {
  * directive cards and rich fences (```svg, ```mermaid, ```listing, shown as
  * their source) stay inert, and only an explicit web link to a public host
  * opens, on a click. */
-export function MessageTextContent({
+export const MessageTextContent = memo(function MessageTextContent({
   decorateText,
   media = true,
   previewOnly = false,
@@ -873,9 +873,17 @@ export function MessageTextContent({
       text={media ? renderMediaTags(text) : text}
     />
   )
-}
+})
 
-export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: MarkdownTextContentProps) {
+/**
+ * Memoised on its own text and surface props: a room row (or a streaming neighbour)
+ * re-rendering does not re-parse markdown that did not change.
+ */
+export const MarkdownTextContent = memo(function MarkdownTextContent({
+  isRunning,
+  text,
+  ...surfaceProps
+}: MarkdownTextContentProps) {
   // No `smooth` on purpose — same as the assistant answer. `TextMessagePartProvider`
   // mints a fresh part object on every `text` change, and useSmooth resets its
   // reveal to empty whenever the part identity changes, so a smoothed reasoning
@@ -887,7 +895,7 @@ export function MarkdownTextContent({ isRunning, text, ...surfaceProps }: Markdo
       <MarkdownTextSurface {...surfaceProps} />
     </TextMessagePartProvider>
   )
-}
+})
 
 const MarkdownTextImpl = () => {
   const textDirection = useForcedTextDirection()

@@ -762,17 +762,42 @@ function paintMathFace(svg: SVGSVGElement, t: number) {
   svg.style.transformOrigin = '50% 70%'
 }
 
+/** React-mounted math-face SVGs tracked in O(1) so the clock never walks `document.querySelectorAll('*')`. */
+const registeredMathFaces = new Set<SVGSVGElement>()
+
+function registerMathFace(node: SVGSVGElement | null) {
+  if (node) {
+    registeredMathFaces.add(node)
+    startFaceClock()
+
+    return () => {
+      registeredMathFaces.delete(node)
+    }
+  }
+
+  return undefined
+}
+
 function walkMathFaces(root: Document | ShadowRoot | null, acc: SVGSVGElement[]): SVGSVGElement[] {
+  if (registeredMathFaces.size > 0) {
+    for (const node of registeredMathFaces) {
+      if (node.isConnected) {
+        acc.push(node)
+      } else {
+        registeredMathFaces.delete(node)
+      }
+    }
+
+    return acc
+  }
+
   if (!root || !root.querySelectorAll) {
     return acc
   }
 
+  // Fallback for tests or non-React embeds that append `svg[data-hb-math]` directly;
+  // never scan `querySelectorAll('*')` over the whole document.
   root.querySelectorAll<SVGSVGElement>('svg[data-hb-math]').forEach(node => acc.push(node))
-  root.querySelectorAll('*').forEach(el => {
-    if (el.shadowRoot) {
-      walkMathFaces(el.shadowRoot, acc)
-    }
-  })
 
   return acc
 }
@@ -1004,8 +1029,6 @@ interface BotFaceProps {
  * the clock can move them (a baked PNG cannot).
  */
 export function BotFace({ shape, color, image, size = 36, name = 'agent', mood = 'idle' }: BotFaceProps) {
-  startFaceClock()
-
   if (image) {
     return (
       <img
@@ -1104,6 +1127,7 @@ export function BotFace({ shape, color, image, size = 36, name = 'agent', mood =
       data-hb-mood={mood}
       data-hb-shape={shape || 'circle'}
       height={size}
+      ref={registerMathFace}
       viewBox="0 0 40 44"
       width={size}
     >

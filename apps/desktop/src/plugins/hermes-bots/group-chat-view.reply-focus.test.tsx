@@ -4,6 +4,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 
 import { translateBots } from './i18n-test-helper'
 
+const bodyRenders = vi.hoisted(() => ({ count: 0 }))
+
 vi.mock('@hermes/plugin-sdk', async () => {
   const { pluginSdkMock, createGroupGateway } = await import('./group-test-utils')
   const { en } = await import('@/i18n/en')
@@ -23,13 +25,20 @@ vi.mock('@hermes/plugin-sdk', async () => {
     DialogTitle: () => null,
     Input: (p: ComponentProps<'input'>) => <input {...p} />,
     ToggleRow: () => null,
-    MessageTextContent: ({text}: {text: string}) => <span>{text}</span>,
+    MessageTextContent: ({text}: {text: string}) => {
+      bodyRenders.count++
+
+      return <span>{text}</span>
+    },
     useI18n: () => ({ t: en }),
     usePluginI18n: () => translateBots
   }
 })
 vi.mock('./avatar', () => ({ avatarColor: () => '#888', botAppearance: () => ({}), BotBadge: () => null }))
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  bodyRenders.count = 0
+})
 
 it('legacy Reply focuses the seeded main or matching thread input without disturbing another draft', async () => {
   Element.prototype.scrollIntoView = vi.fn()
@@ -64,4 +73,36 @@ it('legacy Reply focuses the seeded main or matching thread input without distur
   await waitFor(() => expect(window.document.activeElement).toBe(main))
   expect(main.value).toBe('@ops @builder existing draft')
   expect(thread.value).toBe('@builder thread draft')
+})
+
+it('legacy typing in main and thread composers re-renders zero log entries', async () => {
+  Element.prototype.scrollIntoView = vi.fn()
+  const { $groupChats } = await import('./group-chat')
+  const { GroupChatWorkspace } = await import('./group-chat-view')
+  const log = Array.from({ length: 12 }, (_, i) => ({
+    id: `m${i}`,
+    thread: 't1',
+    from: i % 2 === 0 ? { kind: 'user' as const, name: 'You' } : { kind: 'member' as const, name: 'builder' },
+    text: `Entry ${i}`,
+    at: 1000 + i
+  }))
+  $groupChats.set({ TypingRoom: { log, watermarks: {}, sessions: {} } })
+  render(<GroupChatWorkspace group="TypingRoom" members={[{ name: 'builder' }]} />)
+  const main = (await screen.findByRole('textbox')) as HTMLTextAreaElement
+
+  const beforeMain = bodyRenders.count
+  for (const text of ['a', 'ab', 'abc', 'abcd']) {
+    fireEvent.change(main, { target: { value: text } })
+  }
+  expect(main.value).toBe('abcd')
+  expect(bodyRenders.count - beforeMain).toBe(0)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reply in thread' }))
+  const thread = screen.getByRole('textbox', { name: 'Reply in thread' }) as HTMLTextAreaElement
+  const beforeThread = bodyRenders.count
+  for (const text of ['r', 're', 'rep', 'reply']) {
+    fireEvent.change(thread, { target: { value: text } })
+  }
+  expect(thread.value).toBe('reply')
+  expect(bodyRenders.count - beforeThread).toBe(0)
 })

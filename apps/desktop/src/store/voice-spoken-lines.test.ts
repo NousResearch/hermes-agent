@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // Voice Chat's spoken lines are display-only captions: kept per voice turn in renderer storage,
 // bounded, back after a reload, and never mistaken for the answer the chat already shows.
+import { atom } from 'nanostores'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { createClientSessionState } from '@/lib/chat-runtime'
@@ -49,9 +50,9 @@ afterEach(() => {
 
 describe('voice spoken lines store', () => {
   it('keeps each line under its turn, in order, and brings them back after a reload', async () => {
-    recordVoiceSpokenLine('turn-a', 'One moment.', 'work', 1)
-    recordVoiceSpokenLine('turn-a', '  Still researching,\n looking through sources now. ', 'work', 2)
-    recordVoiceSpokenLine('turn-b', 'Got it, adding that.', 'work', 3)
+    recordVoiceSpokenLine('turn-a', 'One moment.', 'work', { at: 1 })
+    recordVoiceSpokenLine('turn-a', '  Still researching,\n looking through sources now. ', 'work', { at: 2 })
+    recordVoiceSpokenLine('turn-b', 'Got it, adding that.', 'work', { at: 3 })
 
     expect(voiceSpokenLinesFor($voiceSpokenLines.get(), 'turn-a').map(line => line.text)).toEqual([
       'One moment.',
@@ -71,7 +72,7 @@ describe('voice spoken lines store', () => {
 
   it('is bounded: the oldest turns fall out, and a turn keeps only its newest lines', () => {
     for (let index = 0; index < 230; index += 1) {
-      recordVoiceSpokenLine(`turn-${index}`, `line ${index}`, 'work', index)
+      recordVoiceSpokenLine(`turn-${index}`, `line ${index}`, 'work', { at: index })
     }
 
     const turns = JSON.parse(window.localStorage.getItem(VOICE_SPOKEN_LINES_STORAGE_KEY) ?? '{}')
@@ -81,7 +82,7 @@ describe('voice spoken lines store', () => {
     expect(turns['turn-229']).toBeDefined()
 
     for (let index = 0; index < 30; index += 1) {
-      recordVoiceSpokenLine('long-turn', `progress ${index}`, 'work', 1_000 + index)
+      recordVoiceSpokenLine('long-turn', `progress ${index}`, 'work', { at: 1_000 + index })
     }
 
     const lines = voiceSpokenLinesFor($voiceSpokenLines.get(), 'long-turn')
@@ -107,6 +108,15 @@ describe('voice spoken lines store', () => {
       placement: 'after',
       turnId: '1f2e'
     })
+    // Commentary while the turn works, or a reply still streaming, is not its answer yet.
+    expect(voiceSpokenLineAnchor([...working, { id: 'c1', interim: true, role: 'assistant', text: 'Looking at the tests.' }])).toEqual({
+      placement: 'work',
+      turnId: '1f2e'
+    })
+    expect(voiceSpokenLineAnchor([...working, { id: 'a2', pending: true, role: 'assistant', text: 'Lisbon is' }])).toEqual({
+      placement: 'work',
+      turnId: '1f2e'
+    })
     expect(voiceSpokenLineAnchor([{ id: 'a', role: 'assistant', text: 'Hi' }])).toBeNull()
   })
 })
@@ -115,11 +125,11 @@ describe('voice spoken lines across windows', () => {
   it("never drops a line another window saved, even while this window's copy is stale", () => {
     // This window's store gets a subscriber (a chat with captions), then loses it (an empty draft).
     const off = $voiceSpokenLines.listen(() => undefined)
-    recordVoiceSpokenLine('chat::turn-a', 'One moment.', 'work', 1)
+    recordVoiceSpokenLine('chat::turn-a', 'One moment.', 'work', { at: 1 })
     off()
 
     anotherWindowRecords('chat::turn-b', 'Got it, adding that.')
-    recordVoiceSpokenLine('chat::turn-c', 'Checking that now.', 'work', 9)
+    recordVoiceSpokenLine('chat::turn-c', 'Checking that now.', 'work', { at: 9 })
 
     expect(Object.keys(stored()).sort()).toEqual(['chat::turn-a', 'chat::turn-b', 'chat::turn-c'])
   })
@@ -168,9 +178,51 @@ describe('voice spoken lines are kept per chat', () => {
     expect(voiceSpokenLineRecorder(null)).toBeNull()
   })
 
+  it('a line begun in a fresh draft is filed in the chat that draft becomes', () => {
+    vi.useFakeTimers()
+    const $onScreen = atom<null | string>(null)
+    $sessionStates.set({ rtOld: chatState('older', [{ id: 'user-o', role: 'user', text: 'an older chat' }]) })
+
+    // "Sure, I'll get on that." is over before the first request has created the chat.
+    voiceSpokenLineRecorder(null, $onScreen)?.("Sure, I'll get on that.")
+    expect(stored()).toEqual({})
+
+    $sessionStates.set({
+      ...$sessionStates.get(),
+      rtNew: chatState('fresh', [{ id: 'user-s1', role: 'user', text: 'fix the failing test' }])
+    })
+    $onScreen.set('fresh')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('fresh', 's1')).map(line => line.text)).toEqual([
+      "Sure, I'll get on that."
+    ])
+  })
+
+  it('a draft line is not adopted by an older chat the user opens instead', () => {
+    vi.useFakeTimers()
+    const $onScreen = atom<null | string>(null)
+    $sessionStates.set({ rtOld: chatState('older', [{ id: 'user-o', role: 'user', text: 'an older chat' }]) })
+
+    voiceSpokenLineRecorder(null, $onScreen)?.('One moment.')
+    $onScreen.set('older')
+    vi.advanceTimersByTime(40_000)
+
+    expect(stored()).toEqual({})
+  })
+
+  it('keeps the words a user said to the voice as a "You said" line', () => {
+    $sessionStates.set({ rt: chatState('chat', [{ id: 'user-s1', role: 'user', text: 'fix it' }]) })
+
+    voiceSpokenLineRecorder('chat')?.('What have you found so far?', 'user')
+
+    expect(voiceSpokenLinesFor($voiceSpokenLines.get(), voiceTurnKey('chat', 's1'))).toEqual([
+      expect.objectContaining({ speaker: 'user', text: 'What have you found so far?' })
+    ])
+  })
+
   it('a compression rotation carries the lines to the new stored id', () => {
-    recordVoiceSpokenLine(voiceTurnKey('old', 's1'), 'One moment.', 'work', 1)
-    recordVoiceSpokenLine(voiceTurnKey('other', 's2'), 'Elsewhere.', 'work', 2)
+    recordVoiceSpokenLine(voiceTurnKey('old', 's1'), 'One moment.', 'work', { at: 1 })
+    recordVoiceSpokenLine(voiceTurnKey('other', 's2'), 'Elsewhere.', 'work', { at: 2 })
 
     migrateVoiceSpokenLines('old', 'new')
 

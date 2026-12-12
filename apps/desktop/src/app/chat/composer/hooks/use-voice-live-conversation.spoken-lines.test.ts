@@ -195,4 +195,51 @@ describe('live voice spoken lines', () => {
 
     expect(show.mock.calls).toEqual([["On it, I'll check."]])
   })
+
+  it("a follow-up the voice answers itself shows the user's words and that answer, restated result included", async () => {
+    const show = vi.fn()
+    const { handlers, hook, session, turn, wait } = await liveCall(() => show)
+
+    act(() => {
+      void handlers.onDelegation('d1', REQUEST)
+    })
+    hook.rerender({ busy: true })
+    await wait(2_000)
+    turn.reply = { id: 'a1', pending: false, text: ANSWER }
+    hook.rerender({ busy: false })
+    await wait(4_000)
+    expect(session.speak).toHaveBeenCalledWith('d1', ANSWER)
+
+    // It reads the answer (already in the chat), then the user asks how far along it is.
+    act(() => handlers.onTranscript?.(said(ANSWER)))
+    await wait(2_000)
+    act(() => {
+      handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: 'What have you found so far?' })
+    })
+    await wait(1_500)
+    act(() => handlers.onTranscript?.(said("That's done: Rome is warmer today at 24 degrees.")))
+    // Held until the user has been quiet a moment: no Hermes turn took the question.
+    await wait(5_000)
+
+    expect(show.mock.calls).toEqual([
+      ['What have you found so far?', 'user'],
+      ["That's done: Rome is warmer today at 24 degrees."]
+    ])
+  })
+
+  it('empty user transcript deltas never cut what the voice is saying into separate lines', async () => {
+    const show = vi.fn()
+    const { handlers, wait } = await liveCall(() => show)
+
+    act(() => {
+      handlers.onSpeakingChange?.(true)
+      handlers.onTranscript?.(said('Still on it, '))
+      handlers.onTranscript?.({ endMs: 0, speaker: 'user', startMs: 0, text: '' })
+      handlers.onTranscript?.(said('looking through the project now.'))
+      handlers.onSpeakingChange?.(false)
+    })
+    await wait(2_000)
+
+    expect(show.mock.calls).toEqual([['Still on it, looking through the project now.']])
+  })
 })

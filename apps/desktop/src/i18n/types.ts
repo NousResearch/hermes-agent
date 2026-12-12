@@ -4314,6 +4314,8 @@ export interface Translations extends NoticeTranslations, BillingTranslations {
       readAloudFailed: string
       /** Caption group of lines Voice Chat said that are not the answer. */
       saidAloud: string
+      /** Lead of a caption row with words the user said to a live voice that answered them itself. */
+      youSaid: string
       preparingAudio: string
       stopReading: string
       readAloud: string

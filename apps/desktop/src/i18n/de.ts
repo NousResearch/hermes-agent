@@ -5461,6 +5461,7 @@ export const deOverrides = {
       reviewChanges: 'Prüfen',
       readAloudFailed: 'Vorlesen fehlgeschlagen',
       saidAloud: 'Laut gesagt',
+      youSaid: 'Du hast gesagt:',
       preparingAudio: 'Bereitet Audio vor...',
       stopReading: 'Vorlesen stoppen',
       readAloud: 'Vorlesen',

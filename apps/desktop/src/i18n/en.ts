@@ -4863,6 +4863,7 @@ export const en: Translations = {
       reviewChanges: 'Review',
       readAloudFailed: 'Read aloud failed',
       saidAloud: 'Said aloud',
+      youSaid: 'You said:',
       preparingAudio: 'Preparing audio...',
       stopReading: 'Stop reading',
       readAloud: 'Read aloud',

@@ -18,7 +18,7 @@
  * each write merges into what storage holds now, so one window never drops another's lines.
  * Bounded to the newest `MAX_TURNS` turns.
  */
-import { atom, onMount } from 'nanostores'
+import { atom, onMount, type ReadableAtom } from 'nanostores'
 
 import { chatMessageText } from '@/lib/chat-messages'
 import { isVoiceAsideNote } from '@/lib/voice-progress'
@@ -34,8 +34,14 @@ export type VoiceSpokenLinePlacement = 'after' | 'work'
 export interface VoiceSpokenLine {
   at: number
   placement: VoiceSpokenLinePlacement
+  /** `user`: words the user said to a live voice that it answered itself (no Hermes turn and so
+   *  no prompt bubble for them), shown as a "You said" row above the voice's reply. */
+  speaker?: 'user'
   text: string
 }
+
+/** Files a finished line where its recorder was bound (`voiceSpokenLineRecorder`). */
+export type VoiceSpokenLineSink = (text: string, speaker?: 'user') => void
 
 interface VoiceSpokenTurn {
   at: number
@@ -130,7 +136,7 @@ export function recordVoiceSpokenLine(
   turnId: string,
   text: string,
   placement: VoiceSpokenLinePlacement,
-  at = Date.now()
+  { at = Date.now(), speaker }: { at?: number; speaker?: 'user' } = {}
 ): void {
   const clean = text.replace(/\s+/g, ' ').trim().slice(0, MAX_LINE_CHARS)
 
@@ -139,7 +145,8 @@ export function recordVoiceSpokenLine(
   }
 
   const turns = hasWindow ? readStored() : $voiceSpokenLines.get()
-  const lines = [...voiceSpokenLinesFor(turns, turnId), { at, placement, text: clean }].slice(-MAX_LINES_PER_TURN)
+  const line: VoiceSpokenLine = { at, placement, ...(speaker ? { speaker } : {}), text: clean }
+  const lines = [...voiceSpokenLinesFor(turns, turnId), line].slice(-MAX_LINES_PER_TURN)
   const next = withoutOldest({ ...turns, [turnId]: { at, lines } })
 
   $voiceSpokenLines.set(next)
@@ -173,6 +180,9 @@ export function migrateVoiceSpokenLines(from: string, to: string): void {
 
 interface AnchorMessage {
   hidden?: boolean
+  /** A sealed mid-turn commentary bubble: the turn is still working. */
+  interim?: boolean
+  pending?: boolean
   id: string
   role: string
   submissionId?: string
@@ -181,7 +191,8 @@ interface AnchorMessage {
 
 /**
  * The turn a line said now belongs to: the newest visible prompt, and whether that turn already
- * shows answer text (then the line was said after it). Null before the chat has a prompt.
+ * shows its finished answer (then the line was said after it; commentary while it works and a
+ * reply still streaming do not count). Null before the chat has a prompt.
  */
 export function voiceSpokenLineAnchor(
   messages: readonly AnchorMessage[],
@@ -196,37 +207,108 @@ export function voiceSpokenLineAnchor(
 
   const answered = messages
     .slice(index + 1)
-    .some(message => message.role === 'assistant' && !message.hidden && /\S/.test(message.text))
+    .some(
+      message =>
+        message.role === 'assistant' && !message.hidden && !message.interim && !message.pending && /\S/.test(message.text)
+    )
 
   return { placement: answered ? 'after' : 'work', turnId: voiceTurnId(prompt.id, prompt.submissionId) }
 }
 
+function chatMessages(storedSessionId: string) {
+  const state = Object.values($sessionStates.get()).find(entry => entry?.storedSessionId === storedSessionId)
+
+  return (state?.messages ?? []).map(message => ({
+    hidden: message.hidden,
+    id: message.id,
+    interim: message.interim,
+    pending: message.pending,
+    role: message.role,
+    submissionId: message.submissionId,
+    text: chatMessageText(message),
+    timestamp: message.timestamp
+  }))
+}
+
+const isPrompt = (message: { text: string }) => !isVoiceAsideNote(message.text)
+
+/** File `text` under chat `storedSessionId`'s newest prompt; false when it has none (yet). */
+function fileIn(
+  storedSessionId: string,
+  text: string,
+  speaker: 'user' | undefined,
+  accepts: (prompt: { id: string; timestamp?: number }) => boolean = () => true
+): boolean {
+  const messages = chatMessages(storedSessionId)
+  const anchor = voiceSpokenLineAnchor(messages, isPrompt)
+  const prompt = messages.findLast(message => message.role === 'user' && !message.hidden && isPrompt(message))
+
+  if (!anchor || !prompt || !accepts(prompt)) {
+    return false
+  }
+
+  recordVoiceSpokenLine(voiceTurnKey(storedSessionId, anchor.turnId), text, anchor.placement, { speaker })
+
+  return true
+}
+
+/** How long a line said in a fresh draft waits for the chat that draft becomes. */
+const DRAFT_ADOPTION_MS = 30_000
+
 /**
  * Where a line the voice starts saying now will be shown: in chat `storedSessionId` (the chat on
  * screen when it began), under that chat's newest prompt once the line is over. Switching chats
- * mid-line therefore cannot move it into the other chat. Null when there is no chat yet.
+ * mid-line therefore cannot move it into the other chat.
+ *
+ * A line begun in a fresh draft (`storedSessionId` null: a live voice says "Sure, I'll get on
+ * that." while its first request is still creating the chat) waits for `$onScreen` to name the
+ * chat that draft becomes. Only a chat that did not exist when the line began, whose newest prompt
+ * was sent after it, adopts the line; opening some older chat instead drops it.
  */
-export function voiceSpokenLineRecorder(storedSessionId: null | string | undefined): null | ((text: string) => void) {
-  if (!storedSessionId) {
+export function voiceSpokenLineRecorder(
+  storedSessionId: null | string | undefined,
+  $onScreen?: ReadableAtom<null | string>
+): null | VoiceSpokenLineSink {
+  if (storedSessionId) {
+    return (text, speaker) => void fileIn(storedSessionId, text, speaker)
+  }
+
+  if (!$onScreen) {
     return null
   }
 
-  return text => {
-    const state = Object.values($sessionStates.get()).find(entry => entry?.storedSessionId === storedSessionId)
+  const began = Date.now()
 
-    const messages = (state?.messages ?? []).map(message => ({
-      hidden: message.hidden,
-      id: message.id,
-      role: message.role,
-      submissionId: message.submissionId,
-      text: chatMessageText(message)
-    }))
+  const existing = new Set(
+    Object.values($sessionStates.get()).flatMap(state =>
+      state?.storedSessionId && state.messages.length ? [state.storedSessionId] : []
+    )
+  )
 
-    const anchor = voiceSpokenLineAnchor(messages, message => !isVoiceAsideNote(message.text))
+  const sentSince = (prompt: { id: string; timestamp?: number }) =>
+    typeof prompt.timestamp === 'number' ? prompt.timestamp * 1000 >= began - DRAFT_ADOPTION_MS : prompt.id.startsWith('user-')
 
-    if (anchor) {
-      recordVoiceSpokenLine(voiceTurnKey(storedSessionId, anchor.turnId), text, anchor.placement)
+  return (text, speaker) => {
+    const adopt = () => {
+      const chat = $onScreen.get()
+
+      return Boolean(chat && !existing.has(chat) && fileIn(chat, text, speaker, sentSince))
     }
+
+    if (adopt()) {
+      return
+    }
+
+    const stop = () => {
+      offScreen()
+      offStates()
+      clearTimeout(timer)
+    }
+
+    const retry = () => adopt() && stop()
+    const offScreen = $onScreen.listen(retry)
+    const offStates = $sessionStates.listen(retry)
+    const timer = setTimeout(stop, DRAFT_ADOPTION_MS)
   }
 }
 

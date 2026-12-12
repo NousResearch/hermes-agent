@@ -1,6 +1,10 @@
 """Linux AppImage FUSE mount dirs must never be persisted into the gateway systemd unit."""
 
+import pytest
+
 import hermes_cli.gateway as gateway_cli
+
+pytestmark = pytest.mark.platforms("linux")
 
 
 def test_unit_drops_appimage_mount_ld_library_path_components(monkeypatch, tmp_path):

@@ -36,10 +36,23 @@ function cacheKey(engine: LiveEngineMode, owner: null | OwnerScope): string {
   return `${engine}|${JSON.stringify(ownerScoped(owner ?? undefined))}`
 }
 
+// The grant bakes the history into the persona, so only the exact same history may reuse it:
+// a shape summary collides across chats once their replies hit the history caps.
 function historyKey(history: LiveHistoryMessage[]): string {
-  const last = history.at(-1)
+  return JSON.stringify(history)
+}
 
-  return `${history.length}:${last?.role ?? ''}:${last?.content[0]?.text.length ?? 0}`
+let configRevision: null | string = null
+
+/**
+ * The `voice` config the grants were minted under (its persona, voice, model and greeting).
+ * A different revision drops every cached grant, so a Settings edit applies to the next call.
+ */
+export function noteLiveGrantConfig(revision: string): void {
+  if (revision !== configRevision) {
+    configRevision = revision
+    cache.clear()
+  }
 }
 
 /** One mint, no cache. Throws with the backend's detail (no key, vendor refusal). */

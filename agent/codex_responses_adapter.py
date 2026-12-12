@@ -724,8 +724,13 @@ def _replay_tool_call_items(
     return replayed
 
 
-def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] = None) -> list[dict[str, Any]]:
-    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable)."""
+def _tool_output_items(
+    msg: dict[str, Any], *, tool_audio: bool = False, wire_ids: Optional[_WireCallIds] = None,
+) -> list[dict[str, Any]]:
+    """Convert a tool-role message to ``[function_call_output]`` (``[]`` if unpairable). ``tool_audio``:
+    the route takes ``input_audio`` in a tool result. Only the ChatGPT Codex backend is proven to (as Codex
+    CLI sends it); the public Responses API documents audio in user messages only, so elsewhere the clip
+    becomes an explicit omission rather than a part that could 400 every later turn."""
     raw_tool_call_id = msg.get("tool_call_id")
     call_id, tool_response_item_id = _split_responses_tool_id(raw_tool_call_id)
     if not _nonblank(call_id):
@@ -736,10 +741,13 @@ def _tool_output_items(msg: dict[str, Any], *, wire_ids: Optional[_WireCallIds] 
             call_id = raw_tool_call_id.strip()
     if not _nonblank(call_id):
         return []
-    # ``output`` may be a string or an ``input_text``/``input_image`` array.
+    # ``output`` may be a string or an ``input_text``/``input_image``/``input_audio`` array.
     tool_content = msg.get("content")
     is_parts = isinstance(tool_content, list)
-    output_value: Any = (_chat_content_to_responses_parts(tool_content, role="tool") or "") if is_parts else str(tool_content or "")
+    parts_role = "user" if tool_audio else "tool"
+    output_value: Any = (
+        (_chat_content_to_responses_parts(tool_content, role=parts_role) or "") if is_parts else str(tool_content or "")
+    )
     wire_call_id = wire_ids.for_output(call_id) if wire_ids else _clamp_responses_call_id(call_id)
     return [{"type": "function_call_output", "call_id": wire_call_id, "output": output_value}]
 
@@ -807,7 +815,7 @@ def _chat_messages_to_responses_input(
             continue
         role = msg.get("role")
         if role == "tool":
-            emit(_tool_output_items(msg, wire_ids=wire_ids), msg)
+            emit(_tool_output_items(msg, tool_audio=current_issuer_kind == "codex_backend", wire_ids=wire_ids), msg)
             continue
         if role not in {"user", "assistant"}:
             continue
@@ -981,14 +989,16 @@ def _preflight_function_call_output(item: dict[str, Any], idx: int, ctx: _Prefli
         raise ValueError(f"Codex Responses input[{idx}] function_call_output is missing call_id.")
     output = item.get("output", "")
     if isinstance(output, list):
-        # Multimodal tool result: keep recognised input_text/input_image parts, drop the rest (4xx otherwise).
+        # Multimodal tool result: keep recognised input_text/input_image/input_audio parts, drop the rest (4xx otherwise).
         cleaned: list[dict[str, Any]] = []
         for part in output:
-            ptype = part.get("type") if isinstance(part, dict) else None
+            ptype = _part_type(part) if isinstance(part, dict) else None
             if ptype == "input_text" and _nonempty_str(part.get("text")):
                 cleaned.append({"type": "input_text", "text": ctx.sanitize_text(part["text"])})
             elif ptype == "input_image" and _nonempty_str(part.get("image_url")):
                 cleaned.append(_input_image_part(part, keep_empty_url=False))
+            elif ptype in _AUDIO_PART_TYPES:
+                cleaned.append(_input_audio_part(part))
         output_value: Any = cleaned or ""
     else:
         output_value = ctx.sanitize_text(_str_or_empty(output))
@@ -1067,6 +1077,8 @@ def _preflight_role_message(item: dict[str, Any], idx: int, ctx: _PreflightCtx) 
             validated.append({"type": text_type, "text": ctx.sanitize_text(text)})
         elif ptype in _IMAGE_PART_TYPES:
             validated.append(_input_image_part(part, role, keep_empty_url=True))
+        elif ptype in _AUDIO_PART_TYPES:
+            validated.append(_input_audio_part(part, role))
         else:
             raise ValueError(
                 f"Codex Responses input[{idx}].content[{part_idx}] has unsupported type {part.get('type')!r}."

@@ -4384,7 +4384,9 @@ export const en: Translations = {
       smart: 'Smart',
       smartDescription: 'Automatically assess actions and ask when needed',
       off: 'Off',
-      offDescription: 'Run without approval prompts'
+      offDescription: 'Run without approval prompts',
+      unread: 'Unknown',
+      unreadDescription: "This agent isn't connected right now, so its approval mode can't be read yet."
     },
     statusbar: {
       unknown: 'unknown',

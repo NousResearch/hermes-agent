@@ -65,6 +65,8 @@ import {
   secondaryDialTarget,
   wakingDial
 } from '@/store/gateway-socket-entry'
+import { noteGatewaySocketState } from '@/store/gateway-socket-states'
+import { cancelTurnLeaseRelease, releaseTurnLeasesForScope, turnLeaseKey } from '@/store/gateway-turn-leases'
 import { notifyError, RECOVERY_ACTIONS } from '@/store/notifications'
 import { markNativeNotifyBaseline } from '@/store/notify-baseline'
 import { refreshServedAgent } from '@/store/served-agent-refresh'
@@ -447,6 +449,8 @@ export function liveSecondaryGatewayScopes(): Set<string> {
 // Mirror a backend's connection state into the composer state only for the backend the user is
 // looking at, so a background reconnect never flips the foreground enabled/disabled state.
 function reportGatewayState(profile: string, state: ConnectionState): void {
+  noteGatewaySocketState()
+
   // Any socket opening replays parked prompts; hold OS notifications so a
   // launch/reconnect doesn't alert about state that already existed.
   if (state === 'open') {
@@ -1387,35 +1391,9 @@ export async function retainGatewayForAgent(
 
 import { acceptExecutionEvent } from '@/lib/execution-authority'
 
-const turnLeaseKey = (scope: string, sessionId: string): string => `${scope}\u0000${sessionId}`
 const TURN_LEASE_SETTLE_DELAY_MS = 500
 const turnExecutionAuthorities = new Map()
 
-function cancelTurnLeaseRelease(key: string): void {
-  const timer = g.turnLeaseReleaseTimers.get(key)
-
-  if (timer !== undefined) {
-    clearTimeout(timer)
-    g.turnLeaseReleaseTimers.delete(key)
-  }
-}
-
-function releaseTurnLeasesForScope(scope: string): void {
-  const prefix = `${scope}\u0000`
-
-  for (const [key, timer] of [...g.turnLeaseReleaseTimers]) {
-    if (key.startsWith(prefix)) {
-      clearTimeout(timer)
-      g.turnLeaseReleaseTimers.delete(key)
-    }
-  }
-
-  for (const [key, release] of [...g.turnLeases]) {
-    if (key.startsWith(prefix)) {
-      release()
-    }
-  }
-}
 
 /**
  * Keep a routed Desktop prompt's socket alive after prompt.submit ACKs.
@@ -1981,6 +1959,8 @@ function disposeSecondary(entry: Secondary): void {
   entry.offRequest()
   entry.offState()
   entry.gateway.close()
+  // Its listener is detached above, so report the close here for route-state readers.
+  noteGatewaySocketState()
   // Release can re-enter disposal at refcount zero. wantOpen is already false,
   // and listeners are detached, so explicit teardown never rearms reconnect.
   releaseTurnLeasesForScope(entry.scope)

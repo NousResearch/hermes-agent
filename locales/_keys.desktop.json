@@ -4954,6 +4954,8 @@
     "shell.approvalMode.smart",
     "shell.approvalMode.smartDescription",
     "shell.approvalMode.title",
+    "shell.approvalMode.unread",
+    "shell.approvalMode.unreadDescription",
     "shell.gatewayMenu.address",
     "shell.gatewayMenu.checkAgain",
     "shell.gatewayMenu.checkingInference",

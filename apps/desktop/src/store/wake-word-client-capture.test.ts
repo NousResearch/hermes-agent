@@ -11,7 +11,8 @@ const capture = vi.hoisted(() => ({
   stop: vi.fn()
 }))
 
-vi.mock('@/lib/wake-client-capture', () => ({
+vi.mock('@/lib/wake-client-capture', async () => ({
+  ...(await vi.importActual<Record<string, unknown>>('@/lib/wake-client-capture')),
   startClientWakeCapture: vi.fn(async (options: typeof capture.options) => {
     capture.options = options
 
@@ -35,7 +36,7 @@ vi.mock('@/store/gateway', () => ({
   retainGatewayForAgent: vi.fn(async () => sockets.release)
 }))
 
-import { startClientWakeCapture } from '@/lib/wake-client-capture'
+import { startClientWakeCapture, WakeFeedError } from '@/lib/wake-client-capture'
 import { retainGatewayForAgent } from '@/store/gateway'
 
 import {
@@ -46,6 +47,7 @@ import {
   pauseWakeWord,
   releaseWakeForConnectionSwitch,
   resetWakeWordState,
+  resumeWakeAfterVoice,
   stopClientCapture,
   toggleWakeWord,
   wakeListenerConnectionId,
@@ -76,6 +78,22 @@ describe('client capture failure surfacing (issue #119089)', () => {
       listening: false,
       notice: 'client wake capture hears only silence'
     })
+  })
+})
+
+describe('an armed but failing engine (#127034)', () => {
+  it('keeps the backend hint on a listening ear whose engine fails every frame', () => {
+    const hint = 'The wake engine fails on every frame, so the phrase cannot be detected: RuntimeError: boom'
+
+    applyWakeStatus({ available: true, enabled: true, engine_error: 'RuntimeError: boom', hint, listening: true })
+
+    expect($wakeWord.get()).toMatchObject({ listening: true, notice: hint })
+    // What the Portal wake menus show.
+    expect(wakeWordProblem($wakeWord.get())).toBe(hint)
+
+    // The engine scores again: the listening ear shows no problem.
+    applyWakeStatus({ available: true, enabled: true, hint: '', listening: true })
+    expect(wakeWordProblem($wakeWord.get())).toBe('')
   })
 })
 
@@ -202,6 +220,262 @@ describe('one socket per arm', () => {
     expect(sockets.release).toHaveBeenCalledTimes(1)
     expect(methods(unarmed)).toEqual(['wake.status'])
     expect(methods(next)).toEqual(['wake.start'])
+  })
+})
+
+describe('a client mic failure holds the ear off (#145749)', () => {
+  const fakeSocket = () => {
+    const handlers = new Set<(state: string) => void>()
+
+    const socket = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => {
+        handlers.add(handler)
+        handler(socket.connectionState)
+
+        return () => handlers.delete(handler)
+      },
+      request: vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+        method === 'wake.status'
+          ? { available: true, capture: 'client', enabled: true, listening: false }
+          : method === 'wake.start'
+            ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+            : { resumed: false, stopped: true }
+      ),
+      setState: (state: string) => {
+        socket.connectionState = state
+        handlers.forEach(handler => handler(state))
+      }
+    }
+
+    return socket
+  }
+
+  const calls = (socket: ReturnType<typeof fakeSocket>) => socket.request.mock.calls.map(([m, p]) => [m, p ?? {}])
+
+  beforeEach(() => {
+    sockets.connectionId = null
+    sockets.onPrimary = true
+  })
+
+  it('no passive arm re-opens a failed mic; only the toggle does', async () => {
+    const socket = fakeSocket()
+    sockets.onScreen = socket
+
+    await armWakeWord()
+    await flush()
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+    await flush()
+
+    // Released without persisting: the saved wake_word.enabled stays the user's.
+    expect(calls(socket).at(-1)).toEqual(['wake.stop', {}])
+    socket.request.mockClear()
+
+    // Every passive trigger: the gateway-open effect, a reconnect of that socket, a voice turn ending.
+    await armWakeWord()
+    socket.setState('closed')
+    socket.setState('open')
+    await resumeWakeAfterVoice(socket.request as never)
+    await flush()
+
+    expect(socket.request).not.toHaveBeenCalled()
+    expect($wakeWord.get()).toMatchObject({
+      listening: false,
+      notice: 'microphone track ended during client wake capture'
+    })
+
+    // The user turns it on again: that gesture arms, and capture opens.
+    vi.mocked(startClientWakeCapture).mockClear()
+    await toggleWakeWord()
+    await flush()
+
+    expect(calls(socket).map(([m]) => m)).toEqual(['wake.start'])
+    expect(startClientWakeCapture).toHaveBeenCalledTimes(1)
+    expect($wakeWord.get().listening).toBe(true)
+  })
+
+  it('an arm already waiting on its reply when the mic fails does not re-open it', async () => {
+    const socket = fakeSocket()
+    sockets.onScreen = socket
+
+    await armWakeWord()
+    await flush()
+
+    // A second arm (a reconnect racing the gateway-open effect) is waiting on wake.status...
+    let answer: (value: unknown) => void = () => undefined
+    socket.request.mockImplementationOnce(() => new Promise(resolve => (answer = resolve)) as never)
+    const late = armWakeWord()
+    await flush()
+
+    // ...when the mic fails. Its reply lands afterwards.
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+    socket.request.mockClear()
+    vi.mocked(startClientWakeCapture).mockClear()
+    answer({ available: true, capture: 'client', enabled: true, listening: false })
+    await late
+    await flush()
+
+    expect(calls(socket).map(([m]) => m)).not.toContain('wake.start')
+    expect(startClientWakeCapture).not.toHaveBeenCalled()
+    expect($wakeWord.get()).toMatchObject({
+      listening: false,
+      notice: 'microphone track ended during client wake capture'
+    })
+  })
+
+  it("a late passive start's cleanup does not stop the listener the user turned back on", async () => {
+    const socket = fakeSocket()
+    sockets.onScreen = socket
+
+    await armWakeWord()
+    await flush()
+
+    // A passive re-arm is waiting on its wake.start reply when the mic fails...
+    let started: (value: unknown) => void = () => undefined
+    socket.request
+      .mockImplementationOnce(async () => ({ available: true, capture: 'client', enabled: true, listening: false }))
+      .mockImplementationOnce(() => new Promise(resolve => (started = resolve)) as never)
+    const late = armWakeWord()
+    await flush()
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+
+    // ...and the user turns the ear on again before that reply lands.
+    await toggleWakeWord()
+    await flush()
+    socket.request.mockClear()
+    started({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await late
+    await flush()
+
+    expect(calls(socket).map(([m]) => m)).not.toContain('wake.stop')
+    expect($wakeWord.get().listening).toBe(true)
+  })
+})
+
+describe('a lost link is not a dead mic (#145749 review)', () => {
+  const linkSocket = () => {
+    const handlers = new Set<(state: string) => void>()
+
+    const socket = {
+      connectionState: 'open',
+      onState: (handler: (state: string) => void) => {
+        handlers.add(handler)
+        handler(socket.connectionState)
+
+        return () => handlers.delete(handler)
+      },
+      request: vi.fn(async (method: string, _params?: Record<string, unknown>) => {
+        if (socket.connectionState !== 'open') {
+          throw new Error('socket is not open')
+        }
+
+        return method === 'wake.status'
+          ? { available: true, capture: 'client', enabled: true, listening: false }
+          : method === 'wake.start'
+            ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+            : { fed: true, stopped: true }
+      }),
+      setState: (state: string) => {
+        socket.connectionState = state
+        handlers.forEach(handler => handler(state))
+      }
+    }
+
+    return socket
+  }
+
+  const refused = (reason: null | string = null) =>
+    new WakeFeedError('client wake capture deaf: wake.feed refused 5 consecutive frames — re-toggle the ear to re-arm', reason)
+
+  beforeEach(() => {
+    sockets.connectionId = null
+    sockets.onPrimary = true
+  })
+
+  it('a backend restart stops the capture, and the reconnect re-arms it', async () => {
+    const socket = linkSocket()
+    sockets.onScreen = socket
+    await armWakeWord()
+    await flush()
+    capture.stop.mockClear()
+
+    // hermes update / sleep / a Wi-Fi blip: the socket drops. Capture stops with it, and a
+    // watchdog trip from the feeds that were already rejected changes nothing.
+    socket.setState('closed')
+    expect(capture.stop).toHaveBeenCalled()
+    capture.options?.onError?.(refused())
+    socket.request.mockClear()
+    socket.setState('open')
+    await flush()
+    await armWakeWord() // the gateway-open effect too
+    await flush()
+
+    expect(socket.request.mock.calls.map(([m]) => m)).toContain('wake.start')
+    expect($wakeWord.get().listening).toBe(true)
+  })
+
+  it('feeds refused on an open socket stop the capture without holding the ear off', async () => {
+    const socket = linkSocket()
+    sockets.onScreen = socket
+    await armWakeWord()
+    await flush()
+
+    capture.options?.onError?.(refused())
+    expect($wakeWord.get().listening).toBe(false)
+    socket.request.mockClear()
+    await armWakeWord()
+    await flush()
+
+    expect(socket.request.mock.calls.map(([m]) => m)).toEqual(['wake.status', 'wake.start'])
+  })
+
+  it('failing feeds on an open socket release this ear\'s detector; a not_owner refusal leaves the owner\'s alone', async () => {
+    const socket = linkSocket()
+    sockets.onScreen = socket
+    await armWakeWord()
+    await flush()
+
+    // feed_audio raising (5026) or a hung backend timing out: still our lease, so stop it.
+    socket.request.mockClear()
+    capture.options?.onError?.(refused())
+    await flush()
+    expect(socket.request.mock.calls).toEqual([['wake.stop', {}]])
+
+    // Another surface owns the listener: leave it running.
+    await armWakeWord()
+    await flush()
+    socket.request.mockClear()
+    capture.options?.onError?.(refused('not_owner'))
+    await flush()
+    expect(socket.request).not.toHaveBeenCalled()
+  })
+
+  it('`/wake on` after a mic failure lifts the hold, so the next voice turn re-arms', async () => {
+    const request = vi.fn(async (method: string, _params?: Record<string, unknown>) =>
+      method === 'wake.status'
+        ? { available: true, capture: 'client', enabled: true, frame_length: 1280, listening: true }
+        : method === 'wake.start'
+          ? { capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true }
+          : { fed: true, resumed: true, stopped: true }
+    )
+
+    sockets.onScreen = { connectionState: 'open', onState: (h: (s: string) => void) => (h('open'), () => undefined), request }
+    await armWakeWord()
+    await flush()
+    capture.options?.onError?.(new Error('microphone track ended during client wake capture'))
+    await flush()
+
+    // slash.ts `/wake on`: wake.start persist:true, then applyWakeStartResult.
+    applyWakeStartResult({ capture: 'client', frame_length: 1280, phrase: 'hey hermes', started: true })
+    await flush()
+    // "hey hermes" fires (client PCM stops), the voice turn ends.
+    stopClientCapture()
+    vi.mocked(startClientWakeCapture).mockClear()
+    await resumeWakeAfterVoice()
+    await flush()
+
+    expect(startClientWakeCapture).toHaveBeenCalledTimes(1)
+    expect($wakeWord.get().listening).toBe(true)
   })
 })
 

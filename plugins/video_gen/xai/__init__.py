@@ -17,15 +17,30 @@ import mimetypes
 import uuid
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from agent.video_gen_provider import VideoGenProvider, error_response, success_response
 from hermes_cli.config import load_config
 from tools.registry import tool_error
 
 logger = logging.getLogger(__name__)
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~60ms) off plugin discovery
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 DEFAULT_XAI_BASE_URL = "https://api.x.ai/v1"
 DEFAULT_TEXT_TO_VIDEO_MODEL = DEFAULT_MODEL = "grok-imagine-video"
@@ -280,6 +295,7 @@ async def _submit_xai_video_payload(api_key: str, base_url: str, endpoint: str, 
     if storage_options is not None:
         payload["storage_options"] = storage_options
     headers = _xai_headers(api_key)
+    httpx = _httpx()
     async with httpx.AsyncClient() as client:
         try:
             response = await client.post(f"{base_url}/videos/{endpoint}", headers={**headers, "x-idempotency-key": str(uuid.uuid4())},

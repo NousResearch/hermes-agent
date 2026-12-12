@@ -37,15 +37,30 @@ Use Firecrawl / Exa / Parallel when a verbatim full-page dump is required.
 from __future__ import annotations
 
 import logging
-from typing import Any, Dict, List
+from typing import TYPE_CHECKING, Any, Dict, List
 from urllib.parse import urlparse
 
-import httpx
+if TYPE_CHECKING:
+    import httpx
 
 from agent.web_search_provider import WebSearchProvider
 from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger(__name__)
+
+
+def _httpx():
+    mod = globals().get("httpx")
+    if mod is None:
+        import httpx as mod  # health: allow PLC0415 -- defer httpx (~60ms) off plugin discovery
+        globals()["httpx"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "httpx":
+        return _httpx()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 _DEFAULT_BASE_URL = "https://api.perplexity.ai"
 _KEY_URL = "https://www.perplexity.ai/account/api"
@@ -104,7 +119,7 @@ def _perplexity_request(endpoint: str, payload: dict[str, Any], gateway=None) ->
     url = f"{base_url}/{endpoint.lstrip('/')}"
     logger.info("Perplexity %s request to %s", endpoint, url)
 
-    response = httpx.post(
+    response = _httpx().post(
         url,
         json=payload,
         timeout=60,

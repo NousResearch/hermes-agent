@@ -8,14 +8,23 @@ from __future__ import annotations
 import logging
 import threading
 import uuid
-from typing import Any, Dict, Optional
+from typing import TYPE_CHECKING, Any, Dict, Optional
 
-import requests
+if TYPE_CHECKING:
+    import requests
 
 from agent.secret_scope import get_secret
 from plugins.browser._common import CloudBrowserProvider
 
 logger = logging.getLogger(__name__)
+
+
+def __getattr__(name: str):
+    if name == "requests":
+        import requests as mod  # health: allow PLC0415 -- defer requests (~55ms) off plugin discovery
+        globals()["requests"] = mod
+        return mod
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 # Managed-mode create idempotency keys: the gateway answers retried POSTs with 409 "already in
 # progress", so the original key is forwarded; cleared on success or terminal failure.

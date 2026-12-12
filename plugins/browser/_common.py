@@ -7,14 +7,29 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
-import requests
+if TYPE_CHECKING:
+    import requests
 
 from agent.browser_provider import BrowserProvider
 from agent.ssl_verify import requests_verify
 
 _CLOSE_OK = {200, 201, 204}
+
+
+def _requests():
+    mod = globals().get("requests")
+    if mod is None:
+        import requests as mod  # health: allow PLC0415 -- defer requests (~55ms) off plugin discovery
+        globals()["requests"] = mod
+    return mod
+
+
+def __getattr__(name: str):
+    if name == "requests":
+        return _requests()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class CloudBrowserProvider(BrowserProvider):
@@ -77,7 +92,7 @@ class CloudBrowserProvider(BrowserProvider):
         if body is not None:
             kwargs["json"] = body
         url = f"{config['base_url']}{self.release_path.format(session_id=session_id)}"
-        return getattr(requests, self.release_method)(url, **kwargs)
+        return getattr(_requests(), self.release_method)(url, **kwargs)
 
     @staticmethod
     def _session_name(task_id: str) -> str:
@@ -88,6 +103,7 @@ class CloudBrowserProvider(BrowserProvider):
     ) -> requests.Response:
         """POST the create request; network failures → RuntimeError unless the managed gateway
         caller needs the raw exception to retry."""
+        requests = _requests()
         try:
             return requests.post(url, headers=headers, json=payload, timeout=30, verify=requests_verify())
         except requests.RequestException as exc:

@@ -11,7 +11,9 @@ org's private repos (#122689).
 from __future__ import annotations
 
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from urllib.parse import quote
@@ -30,7 +32,7 @@ def validate_contract(value: str | None) -> str:
 
 def _api(endpoint: str, *, query: str | None = None, paginate: bool = False,
          profile_home: str | None = None):
-    command = ["gh", "api", endpoint, "--hostname", "github.com"]
+    command = [_gh_exe(), "api", endpoint, "--hostname", "github.com"]
     if query is not None:
         command += ["-f", "query=" + query]
     if paginate:
@@ -59,6 +61,32 @@ class _GateAuthError(RuntimeError):
     """gh was refused at HTTP 401/403/404 (or GraphQL returned no repository):
     this profile's login cannot see the repo — an identity problem to fix, not
     an infrastructure blip to retry."""
+
+
+class _GateInfraError(RuntimeError):
+    """The validator itself cannot run — the ``gh`` binary is not resolvable from
+    this process. A host/PATH problem to fix, reported explicitly instead of
+    being swallowed into the generic auth-hint infra receipt."""
+
+
+# A launchd/cron-started gateway carries a minimal PATH (/usr/bin:/bin:/usr/sbin:/sbin),
+# where a homebrew-installed ``gh`` is invisible: subprocess.run raised FileNotFoundError,
+# the generic handler below classified it as "infra" with an auth hint, and the whole
+# receipt collapsed to checks:[] / head_sha:null in ~0.1 s — before any GitHub call.
+# Same dir completion as tools.environments.local._SANE_PATH, plus the user bin dir.
+_GH_FALLBACK_DIRS = ("/opt/homebrew/bin", "/opt/homebrew/sbin", "/usr/local/bin",
+                     "/usr/local/sbin", os.path.expanduser("~/.local/bin"))
+
+
+def _gh_exe() -> str:
+    """Absolute path to ``gh``: PATH first, then the standard macOS/Linux bin dirs
+    a service launcher omits. Resolved per call (``which`` is microseconds; caching
+    it process-wide would freeze whichever PATH entry a test shim installed first)."""
+    exe = shutil.which("gh") or next(
+        (found for d in _GH_FALLBACK_DIRS if (found := shutil.which("gh", path=d))), "")
+    if not exe:
+        raise _GateInfraError("no gh executable on this host's PATH or fallback bin dirs")
+    return exe
 
 
 # Every key gh can read a login from, github.com and GitHub Enterprise alike. All of them are
@@ -218,6 +246,11 @@ def collect_acceptance(contract: str, published_pr: str | None,
         receipt.update(classification="auth",
                        detail=f"GitHub refused the acceptance read ({exc}) as {login}; "
                               "fix that profile's GitHub credentials/access to the repository, then retry completion.")
+        return receipt
+    except _GateInfraError as exc:
+        receipt.update(classification="infra",
+                       detail=f"Acceptance validator cannot run on this host ({exc}); "
+                              "install gh or fix the gateway process's PATH, then retry completion.")
         return receipt
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
         # Never persist gh stderr (credentials/host details); the failed phase is actionable.

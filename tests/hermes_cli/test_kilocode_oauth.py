@@ -364,6 +364,17 @@ def test_auxiliary_refreshes_expired_oauth_and_preserves_api_key_headers(kilo, m
         model="kilo/test-model", messages=[], extra_headers={"X-KiloCode-OrganizationId": "fixture-org"},
     )
     assert seen == [(f"{GATEWAY}/chat/completions", "Bearer fixture-api-key", "fixture-org")]
+    from agent.agent_runtime_helpers import create_openai_client
+
+    previous = SimpleNamespace(provider="kilocode", auth_mode="oauth", _client_log_context=lambda: "",
+                               _build_keepalive_http_client=lambda *_a, **_kw: httpx.Client(
+                                   transport=httpx.MockTransport(api_request)))
+    switched = create_openai_client(previous, {"base_url": GATEWAY, "api_key": "switched-api-key"},
+                                    reason="switch_model", shared=False)
+    switched.chat.completions.create(model="kilo/test-model", messages=[],
+                                     extra_headers={"X-KiloCode-OrganizationId": "fixture-org"})
+    assert previous.auth_mode == "api_key"
+    assert seen[-1] == (f"{GATEWAY}/chat/completions", "Bearer switched-api-key", "fixture-org")
 
 
 def test_refresh_persists_fence_and_cooldown_before_reuse(kilo, monkeypatch):

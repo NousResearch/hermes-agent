@@ -1566,8 +1566,8 @@ def create_openai_client(agent, client_kwargs: dict, *, reason: str, shared: boo
     # ``process_bootstrap.OpenAI`` is a lazy SDK proxy; resolved at call time so tests can patch it.
     from agent import process_bootstrap
     provider = str(getattr(agent, "provider", "") or "")
-    bound = (profile if profile and profile.oauth_base_url and getattr(agent, "auth_mode", "") == "oauth" else
-             process_bootstrap.bound_oauth_profile(provider, client_kwargs.get("api_key"), getattr(agent, "_credential_pool", None)))
+    bound = (profile if profile and profile.oauth_base_url and reason != "switch_model" and getattr(agent, "auth_mode", "") == "oauth"
+             else process_bootstrap.bound_oauth_profile(provider, client_kwargs.get("api_key"), getattr(agent, "_credential_pool", None)))
     if bound is not None:
         process_bootstrap.install_bound_oauth_request_policy(client_kwargs.get("http_client"), bound)
         agent.auth_mode = "oauth"
@@ -1608,7 +1608,7 @@ def _apply_switched_provider_request_overrides(agent, new_provider):
 
 # Pool reload is part of the switch and must be reversible on rollback, hence the pool fields.
 _SWITCH_SNAPSHOT_FIELDS = (
-    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client",
+    "model", "provider", "requested_provider", "base_url", "api_mode", "api_key", "client", "auth_mode",
     "_anthropic_client", "_anthropic_api_key", "_anthropic_base_url", "_is_anthropic_oauth",
     "_config_context_length", "_reasoning_echo_flag", "runtime_capabilities",
     "_credential_pool", "_credential_pool_entry_id", *ROUTE_VERDICT_FIELDS,

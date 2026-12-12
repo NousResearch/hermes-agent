@@ -28,13 +28,16 @@ from tests.providers.fake_pkce_idp import FakeIdP
 from tests.waiting import wait_until
 
 
-@pytest.mark.parametrize("issuers", [(), ("https://wrong.test",), ("https://issuer.test", ""),
-                                    ("https://issuer.test", "https://issuer.test")])
-def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkeypatch, issuers):
+@pytest.mark.parametrize("issuers,bad_state", [
+    ((), False), (("https://wrong.test",), False), (("https://issuer.test", ""), False),
+    (("https://issuer.test", "https://issuer.test"), False), (("https://issuer.test",), True),
+])
+def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkeypatch, issuers, bad_state):
     from urllib.error import HTTPError
 
     idp = FakeIdP().start()
     idp.callback_issuers = issuers
+    idp.override_state = "wrong-state" if bad_state else None
     seen = []
 
     def browser(url):
@@ -47,6 +50,7 @@ def test_issuer_bound_loopback_rejects_missing_wrong_and_duplicate_issuer(monkey
             if seen[0][0] == 400:
                 assert not idp.token_requests
                 idp.callback_issuers = ("https://issuer.test",)
+                idp.override_state = None
                 with urlopen(url, timeout=3) as reply:
                     seen.append((reply.status, reply.read()))
         worker = threading.Thread(target=request)

@@ -58,7 +58,8 @@ def _call(humans: int, utterance: str):
                            lambda guild, name, call_id, args: fired.append((name, call_id, json.loads(args)["request"])))
     session = _Session()
     calls._sessions[GUILD] = session
-    asyncio.run(calls._on_transcript(GUILD, utterance))
+    calls._on_speech_stopped(GUILD, "item_1")
+    asyncio.run(calls._on_transcript(GUILD, utterance, "item_1"))
     calls._gate_function_call(GUILD, "ask_hermes", "c1", json.dumps({"request": "check the weather"}), loop=None)
     return fired, session, calls
 
@@ -92,9 +93,10 @@ class _Loop:
 def test_a_new_utterance_is_never_judged_by_the_previous_ones_wake_decision():
     fired, session, calls = _call(2, "Hermes, what's the weather like")  # A: addressed, its ask ran
     calls._on_speech_started(GUILD, _Loop())  # B starts: a side conversation
+    calls._on_speech_stopped(GUILD, "item_2")
     calls._gate_function_call(GUILD, "ask_hermes", "c2", json.dumps({"request": "book it"}), loop=_Loop())
     assert len(fired) == 1  # B's ask waits for B's own transcript instead of riding A's
-    asyncio.run(calls._on_transcript(GUILD, "yeah book it for Friday"))
+    asyncio.run(calls._on_transcript(GUILD, "yeah book it for Friday", "item_2"))
     assert len(fired) == 1 and session.outputs[-1][0] == "c2" and session.outputs[-1][1]["status"] == "ignored"
 
 
@@ -191,10 +193,32 @@ def test_a_hand_off_is_credited_to_the_person_whose_utterance_caused_it():
     for user in (1001, 2002):  # Alice, then Bob: started -> audio -> stopped, on the session thread
         room.talker = user
         calls._on_speech_started(GUILD, _Loop())
-        calls._on_speech_stopped(GUILD)
+        calls._on_speech_stopped(GUILD, f"item_{user}")
     room.talker = 1001  # Alice starts talking again before Bob's hand-off is dispatched
     calls._gate_function_call(GUILD, "ask_hermes", "c1", json.dumps({"request": "book it"}), loop=None)
-    asyncio.run(calls._on_transcript(GUILD, "Alice: sounds good"))  # late, out of order: changes nothing
-    asyncio.run(calls._on_transcript(GUILD, "Bob: book it for Friday"))
+    asyncio.run(calls._on_transcript(GUILD, "Alice: sounds good", "item_1001"))  # late, out of order: changes nothing
+    asyncio.run(calls._on_transcript(GUILD, "Bob: book it for Friday", "item_2002"))
     assert credited == [2002]
     assert calls._dispatch_speaker == {}  # the dispatch-scoped speaker never outlives its hand-off
+
+
+def test_one_speakers_late_wake_name_never_releases_another_speakers_hand_off():
+    """Alice says "Hermes, hello"; Bob, in a side conversation, says "check the build" and the voice
+    calls ask_hermes for it before either transcript reached the loop. Alice's transcript (wake name)
+    lands first: it decides Alice's utterance, never Bob's held hand-off."""
+    room = _Room()
+    fired: list[str] = []
+    calls = GrokVoiceCalls(room, lambda guild, name, call_id, args: fired.append(call_id))
+    session = _Session()
+    calls._sessions[GUILD] = session
+    for user in (1001, 2002):
+        room.talker = user
+        calls._on_speech_started(GUILD, _Loop())
+        calls._on_speech_stopped(GUILD, f"item_{user}")
+    calls._gate_function_call(GUILD, "ask_hermes", "c-bob", json.dumps({"request": "check the build"}), loop=_Loop())
+    asyncio.run(calls._on_transcript(GUILD, "Hermes, hello", "item_1001"))
+    assert fired == []  # Alice's wake name is Alice's, not a pass for Bob's request
+    assert session.cancelled == 0  # nor does it cut the reply in flight
+    asyncio.run(calls._on_transcript(GUILD, "check the build", "item_2002"))
+    assert fired == []
+    assert [(c, o["status"]) for c, o, _r in session.outputs] == [("c-bob", "ignored")]

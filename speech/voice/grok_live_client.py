@@ -50,8 +50,10 @@ RECONNECT_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0, 8.0)
 _PREBUFFER_MAX_FRAMES = 20
 # A connection that stays up at least this long resets the reconnect budget.
 _STABLE_CONNECTION_S = 5.0
-# A forced message that never starts (dropped server-side) must not hold the speech queue.
-_FORCED_MESSAGE_START_S = 2.5
+# A response we asked for that the server never acknowledges (dropped) must not hold the slot.
+_RESPONSE_ACK_S = 2.5
+# After the user stops talking the server answers them first; deferred work waits this long for it.
+_USER_TURN_SETTLE_S = 1.5
 # A response whose transcript has fewer words than this did not acknowledge the hand-off.
 SPOKEN_ACK_MIN_WORDS = 2
 # 408 (timeout) and 429 (rate limit) clear up on their own; any other 4xx is the request itself
@@ -256,6 +258,73 @@ class _SounddeviceMic:
             self._stream.close()
 
 
+class _CompletedToolCalls:
+    """Which function calls may run: only those whose item finished ``completed``. A call in a
+    response the user interrupted ends ``cancelled``/``incomplete`` and must not start work. The
+    completed item arrives as ``response.output_item.done``; the response's own terminal status
+    settles calls known only from ``response.function_call_arguments.done``. Each call id runs at
+    most once. The Python twin of the Desktop's ``CompletedToolCalls`` (``grok-live.ts``); every
+    method runs on the session's receive thread."""
+
+    _FINISHED_KEEP = 64
+
+    def __init__(self, run: Callable[[dict], None]):
+        self._run = run
+        self._pending: dict[str, tuple[dict, str]] = {}  # call_id -> (call, response_id)
+        self._settled: set[str] = set()
+        self._finished: dict[str, str] = {}  # response_id -> terminal status
+
+    def reset(self) -> None:
+        """A new connection: calls of the old one never complete."""
+        self._pending.clear()
+        self._finished.clear()
+
+    def arguments_done(self, call: dict, response_id: str) -> None:
+        call_id = str(call.get("call_id") or "")
+        if not call_id or call_id in self._settled:
+            return
+        status = self._finished.get(response_id) if response_id else None
+        if status is not None:
+            self._settle(call, status)
+        else:
+            self._pending[call_id] = (call, response_id)
+
+    def item_done(self, item: Any) -> None:
+        if not isinstance(item, dict) or item.get("type") != "function_call":
+            return
+        call_id = str(item.get("call_id") or "")
+        if call_id and call_id not in self._settled:
+            stashed = self._pending.get(call_id, ({}, ""))[0]
+            self._settle({**stashed, **item}, str(item.get("status") or ""))
+
+    def response_done(self, response_id: str, status: str, output: Any) -> None:
+        if response_id:
+            self._finished[response_id] = status
+            while len(self._finished) > self._FINISHED_KEEP:
+                self._finished.pop(next(iter(self._finished)))
+        for item in output if isinstance(output, list) else ():
+            if isinstance(item, dict) and item.get("type") == "function_call":
+                call_id = str(item.get("call_id") or "")
+                if call_id and call_id not in self._settled:
+                    stashed = self._pending.get(call_id, ({}, ""))[0]
+                    self._settle({**stashed, **item}, str(item.get("status") or status))
+        for call_id, (call, owner) in list(self._pending.items()):
+            if not owner or owner == response_id:
+                self._settle(call, status)
+
+    def _settle(self, call: dict, status: str) -> None:
+        call_id = str(call.get("call_id") or "")
+        self._settled.add(call_id)
+        self._pending.pop(call_id, None)
+        if status == "completed":
+            self._run(call)
+
+
+def _response_of(event: dict[str, Any]) -> dict[str, Any]:
+    response = event.get("response")
+    return response if isinstance(response, dict) else {}
+
+
 def _rms(frame: bytes) -> int:
     sample_bytes = len(frame) - (len(frame) % 2)
     if not sample_bytes:
@@ -272,14 +341,16 @@ class GrokVoiceSession:
 
     Callbacks fire on session threads; keep them fast and thread-safe:
 
-    * ``on_transcript(text)`` — the user's finished utterance (armed and gate open only)
+    * ``on_transcript(text, utterance_id)`` — the user's finished utterance (armed and gate open
+      only); ``utterance_id`` is the server's item id for it ("" when the server names none)
     * ``on_reply_text(text)`` — what the voice said in a finished response
-    * ``on_speech_started()`` / ``on_speech_stopped()`` — server VAD edges
+    * ``on_speech_started()`` / ``on_speech_stopped(utterance_id)`` — server VAD edges
     * ``on_state(state, detail)`` — ``connected`` | ``reconnecting`` | ``dead``
     * ``on_idle_pause()`` — the idle timer fired; the session disarmed itself first
     * ``input_gate()`` — False drops mic frames and suppresses speech events
     * ``activity_hold()`` — True while the user is correctly silent; the idle timer waits
-    * ``on_function_call(name, call_id, args_json)`` — a hand-off tool call
+    * ``on_function_call(name, call_id, args_json)`` — a hand-off tool call whose item completed
+      (never one of a response the user interrupted), once per call id
     * ``history()`` — recent chat turns for the engine's prior-context brief, read at each mint
     """
 
@@ -287,10 +358,10 @@ class GrokVoiceSession:
         self,
         cfg: GrokVoiceSurfaceConfig,
         *,
-        on_transcript: Callable[[str], Any],
+        on_transcript: Callable[[str, str], Any],
         on_reply_text: Optional[Callable[[str], Any]] = None,
         on_speech_started: Optional[Callable[[], Any]] = None,
-        on_speech_stopped: Optional[Callable[[], Any]] = None,
+        on_speech_stopped: Optional[Callable[[str], Any]] = None,
         on_state: Optional[Callable[[str, str], Any]] = None,
         on_idle_pause: Optional[Callable[[], Any]] = None,
         input_gate: Optional[Callable[[], bool]] = None,
@@ -338,18 +409,32 @@ class GrokVoiceSession:
         self._playout_thread: Optional[threading.Thread] = None
         self._playout_sink: Any = None
         self._playing = False
-        # Response bookkeeping: xAI refuses a second response while one runs, and a forced message
-        # cuts off the one still being spoken, so both wait for ``response.done``.
+        # The response slot: xAI runs one response at a time and a forced message cuts off the one
+        # still being spoken. ``requested`` from the moment we send a forced message or
+        # ``response.create`` until the server acknowledges it (``response.created``), then
+        # ``active`` until that response's own ``response.done`` (the Desktop's rule, grok-live.ts).
         self._speech_lock = threading.Lock()
-        self._active_response = False
+        self._slot: Literal["free", "requested", "active"] = "free"
+        self._active_response_id = ""
+        self._ack_timer: Optional[threading.Timer] = None
         self._response_words = 0
         self._response_text: list[str] = []
         self._speech_queue: deque[str] = deque()
         self._pending_response = False
+        # The user's turn: talking, then ``awaiting`` the server's answer once they stop (up to
+        # _USER_TURN_SETTLE_S), then ``answering`` until that answer's response.done. No turn of
+        # ours starts until it is ``idle`` again, so a late response.done of the reply they cut
+        # off cannot release deferred work ahead of their answer.
+        self._user_speaking = False
+        self._user_turn: Literal["idle", "awaiting", "answering"] = "idle"
+        self._answer_response_id = ""
+        self._settle_timer: Optional[threading.Timer] = None
+        self._utterance_id = ""
+        self._utterances = 0
+        self._tool_calls = _CompletedToolCalls(self._dispatch_tool_call)
         # The current connection took the session config (``session.updated``). Until then (and
         # through a reconnect) forced speech waits in the queue instead of being lost.
         self._ready = False
-        self._forced_timer: Optional[threading.Timer] = None
         # Loud barge-in while half-duplex speech plays: the tracked speaker-bleed floor,
         # consecutive hot frames, the open-mic window after a trigger, and a short tail of gated
         # frames replayed so the start of the user's words is not clipped.
@@ -427,6 +512,9 @@ class GrokVoiceSession:
         """Tear down mic, socket and threads. Idempotent."""
         self._stop.set()
         self._armed.clear()
+        with self._speech_lock:
+            self._cancel_timer_locked("_ack_timer")
+            self._cancel_timer_locked("_settle_timer")
         self.clear_playout()
         mic, self._mic = self._mic, None
         if mic is not None:
@@ -445,17 +533,19 @@ class GrokVoiceSession:
         return unsaid
 
     def set_armed(self, armed: bool) -> None:
-        """Arm or disarm listening; disarming clears the server buffer so a paused mic cannot
-        produce a stale utterance."""
+        """Arm or disarm listening; disarming clears the server buffer and the audio held for a
+        reconnect, so a paused mic cannot produce a stale utterance."""
         if armed:
             self._last_voice_activity = time.monotonic()
             self._armed.set()
-            with self._speech_lock:
-                flush = self._ready and bool(self._speech_queue) and not self._active_response
-            if flush:  # answers that finished while paused: said on resume, in order
-                self._response_finished()
+            self._pump()  # answers that finished while paused: said on resume, in order
             return
         self._armed.clear()
+        with self._speech_lock:
+            # The server drops the paused user's turn with the buffer: nobody is talking any more.
+            self._user_speaking = False
+            self._end_user_turn_locked()
+        self._prebuffer.clear()
         self._send_event({"type": "input_audio_buffer.clear"})
         self.clear_playout()
 
@@ -468,10 +558,8 @@ class GrokVoiceSession:
         if not text or self._dead.is_set() or self._stop.is_set():
             return False
         with self._speech_lock:
-            if self._active_response or self._speech_queue or not self._ready or not self._armed.is_set():
-                self._speech_queue.append(text)
-                return True
-        self._send_forced(text)
+            self._speech_queue.append(text)
+        self._pump()
         return True
 
     def system_note(self, text: str) -> bool:
@@ -482,21 +570,23 @@ class GrokVoiceSession:
         })
 
     def send_function_output(self, call_id: str, output: Any, *, respond: bool = True) -> None:
-        """Complete a tool call; ``respond`` asks the voice for a turn (now, or once the response
-        in progress is done). ``respond=False`` completes it silently (a wake-name miss)."""
+        """Complete a tool call; ``respond`` asks the voice for a turn (now, or once the slot is
+        free and the user is not talking). ``respond=False`` completes it silently (a wake-name miss)."""
         payload = output if isinstance(output, str) else json.dumps(output)
         self._send_event({
             "type": "conversation.item.create",
             "item": {"type": "function_call_output", "call_id": call_id, "output": payload},
         })
         if respond:
-            self._request_response()
+            with self._speech_lock:
+                self._pending_response = True
+            self._pump()
 
     def cancel_response(self) -> None:
-        """Stop the voice's speech in flight (wake-name miss, barge-in)."""
+        """Stop the voice's speech in flight (wake-name miss, barge-in). The slot stays held until
+        the cancelled response's own ``response.done``: a turn started sooner would be refused."""
         self.clear_playout()
         with self._speech_lock:
-            self._active_response = False
             self._speech_queue.clear()
             self._pending_response = False
         self._send_event({"type": "response.cancel"})
@@ -515,62 +605,92 @@ class GrokVoiceSession:
             except Exception:
                 logger.debug("playout sink clear failed", exc_info=True)
 
-    # -- responses and forced speech ----------------------------------------
+    # -- the response slot and forced speech --------------------------------
 
-    def _request_response(self) -> None:
+    def _can_start_turn_locked(self) -> bool:
+        """Caller holds ``_speech_lock``. A turn of ours may start: connected and configured,
+        listening, the slot free, and the user neither talking nor awaiting an answer."""
+        return (self._ready and self._armed.is_set() and self._slot == "free"
+                and not self._user_speaking and self._user_turn == "idle")
+
+    def _pump(self) -> None:
+        """Start what waited: queued speech first, then a deferred ``response.create``. The slot is
+        reserved before anything is sent, so no second turn can start ahead of the ack."""
         with self._speech_lock:
-            if self._active_response:
-                self._pending_response = True
+            if not self._can_start_turn_locked():
                 return
-        self._send_event({"type": "response.create"})
-
-    def _send_forced(self, text: str) -> None:
-        """Send one forced message; a socket that just dropped puts it back at the head of the
-        queue for the next connection."""
-        with self._speech_lock:
-            # response.created marks it active; until then nothing else may start speaking over it.
-            self._active_response = True
-            self._response_words = 0
-            self._response_text = []
-            if self._forced_timer is not None:
-                self._forced_timer.cancel()
-            self._forced_timer = threading.Timer(_FORCED_MESSAGE_START_S, self._forced_never_started)
-            self._forced_timer.daemon = True
-            self._forced_timer.start()
-        sent = self._send_event({
-            "type": "conversation.item.create",
-            "item": {"type": "force_message", "role": "assistant", "interruptible": True,
-                     "content": [{"type": "output_text", "text": text}]},
-        })
-        if not sent:
+            text = self._speech_queue.popleft() if self._speech_queue else None
+            create = text is None and self._pending_response
+            if text is None and not create:
+                return
+            self._pending_response = False
+            self._reserve_slot_locked()
+        if text is not None:
+            sent = self._send_event({
+                "type": "conversation.item.create",
+                "item": {"type": "force_message", "role": "assistant", "interruptible": True,
+                         "content": [{"type": "output_text", "text": text}]},
+            })
+        else:
+            sent = self._send_event({"type": "response.create"})
+        if not sent:  # a socket that just dropped: the turn waits for the next connection
             with self._speech_lock:
-                self._speech_queue.appendleft(text)
-                self._end_response_locked()
+                if text is not None:
+                    self._speech_queue.appendleft(text)
+                else:
+                    self._pending_response = True
+                self._release_slot_locked()
 
-    def _end_response_locked(self) -> None:
-        """Caller holds ``_speech_lock``."""
-        self._active_response = False
-        if self._forced_timer is not None:
-            self._forced_timer.cancel()
-            self._forced_timer = None
+    def _reserve_slot_locked(self) -> None:
+        self._slot = "requested"
+        self._active_response_id = ""
+        # The never-acknowledged check and the spoken-ack count read this response, not the last.
+        self._response_words = 0
+        self._response_text = []
+        self._cancel_timer_locked("_ack_timer")
+        timer = threading.Timer(_RESPONSE_ACK_S, self._ack_expired)
+        timer.daemon = True
+        self._ack_timer = timer
+        timer.start()
 
-    def _forced_never_started(self) -> None:
-        if not self._response_text:
-            self._response_finished()
+    def _release_slot_locked(self) -> None:
+        self._cancel_timer_locked("_ack_timer")
+        self._slot = "free"
+        self._active_response_id = ""
 
-    def _response_finished(self) -> None:
+    def _cancel_timer_locked(self, name: str) -> None:
+        timer = getattr(self, name)
+        if timer is not None:
+            timer.cancel()
+            setattr(self, name, None)
+
+    def _end_user_turn_locked(self) -> None:
+        self._cancel_timer_locked("_settle_timer")
+        self._user_turn = "idle"
+        self._answer_response_id = ""
+
+    def _ack_expired(self) -> None:
+        """The response we asked for was never acknowledged (dropped server-side): free the slot."""
         with self._speech_lock:
-            self._end_response_locked()
-            if not self._ready or not self._armed.is_set():  # reconnecting or paused: the queue waits
+            if self._slot != "requested":
                 return
-            queued = self._speech_queue.popleft() if self._speech_queue else None
-            respond = queued is None and self._pending_response
-            if respond:
-                self._pending_response = False
-        if queued:
-            self._send_forced(queued)
-        elif respond:
-            self._send_event({"type": "response.create"})
+            self._release_slot_locked()
+        self._pump()
+
+    def _settle_expired(self) -> None:
+        """No answer to the user started in time: our deferred work may go."""
+        with self._speech_lock:
+            if self._user_turn != "awaiting":
+                return
+            self._end_user_turn_locked()
+        self._pump()
+
+    def _dispatch_tool_call(self, call: dict) -> None:
+        name, call_id = str(call.get("name") or ""), str(call.get("call_id") or "")
+        args = call.get("arguments")
+        if name and call_id:
+            self._emit(self._on_function_call, name, call_id,
+                       args if isinstance(args, str) else json.dumps(args or {}))
 
     # -- internals ----------------------------------------------------------
 
@@ -705,11 +825,16 @@ class GrokVoiceSession:
                 logger.debug("Grok Voice receive loop ended", exc_info=True)
             finally:
                 with self._speech_lock:
+                    # The next connection starts with no turn asked, no response running and
+                    # nobody mid-utterance; its forced speech waits for its session.updated.
                     self._ready = False
-                    self._pending_response = False  # the next connection starts with no turn asked
+                    self._pending_response = False
+                    self._release_slot_locked()
+                    self._user_speaking = False
+                    self._end_user_turn_locked()
+                self._tool_calls.reset()
                 self._ws = None
                 _close_quietly(ws, "socket")
-                self._response_finished()
             if self._stop.is_set():
                 return
             # A connection that lived was healthy: reconnect at once with a fresh budget. One the
@@ -750,6 +875,8 @@ class GrokVoiceSession:
             raise GrokVoiceError("session stopped during connect")
         with self._send_lock:
             ws.send(json.dumps(grant["session_update"]))
+            if not self._armed.is_set():
+                self._prebuffer.clear()  # paused since: that audio must never become an utterance
             while self._prebuffer:  # audio buffered while disconnected
                 frame = self._prebuffer.popleft()
                 ws.send(json.dumps({"type": "input_audio_buffer.append",
@@ -843,29 +970,44 @@ class GrokVoiceSession:
     def _evt_session_updated(self, event: dict[str, Any]) -> None:
         with self._speech_lock:
             self._ready = True
-            flush = bool(self._speech_queue) and not self._active_response
+            queued = bool(self._speech_queue)
         if not self._greeted:
             self._greeted = True
             greeting = greeting_text(self._cfg.voice)
-            if greeting and not flush:
+            if greeting and not queued:
                 self.speak_verbatim(greeting)
-        if flush:  # speech accepted while (re)connecting: say it now, in order
-            self._response_finished()
+                return
+        self._pump()  # speech accepted while (re)connecting: said now, in order
 
     def _evt_speech_started(self, event: dict[str, Any]) -> None:
         self._last_voice_activity = time.monotonic()
+        self._utterances += 1
+        self._utterance_id = str(event.get("item_id") or f"utterance-{self._utterances}")
         # The server interrupts its own response in VAD mode; drop the local remainder and any
-        # queued forced speech to match.
+        # queued forced speech to match. Nothing of ours starts while the user talks.
         self.clear_playout()
         with self._speech_lock:
             self._speech_queue.clear()
+            self._user_speaking = True
+            self._end_user_turn_locked()
         if self._armed.is_set() and self._gate_open():
             self._emit(self._on_speech_started)
 
     def _evt_speech_stopped(self, event: dict[str, Any]) -> None:
         self._last_voice_activity = time.monotonic()
+        utterance = str(event.get("item_id") or self._utterance_id)
+        with self._speech_lock:
+            self._user_speaking = False
+            # The server's answer to what the user just said comes first; only when none starts in
+            # time does our own work run.
+            self._end_user_turn_locked()
+            self._user_turn = "awaiting"
+            timer = threading.Timer(_USER_TURN_SETTLE_S, self._settle_expired)
+            timer.daemon = True
+            self._settle_timer = timer
+            timer.start()
         if self._armed.is_set() and self._gate_open():
-            self._emit(self._on_speech_stopped)
+            self._emit(self._on_speech_stopped, utterance)
 
     def _evt_transcription_completed(self, event: dict[str, Any]) -> None:
         self._last_voice_activity = time.monotonic()
@@ -875,19 +1017,39 @@ class GrokVoiceSession:
             return
         transcript = str(event.get("transcript") or "").strip()
         if transcript and self._armed.is_set() and self._gate_open():
-            self._emit(self._on_transcript, transcript)
+            self._emit(self._on_transcript, transcript, str(event.get("item_id") or ""))
 
     def _evt_response_created(self, event: dict[str, Any]) -> None:
+        response = _response_of(event)
         with self._speech_lock:
-            self._active_response = True
+            self._cancel_timer_locked("_ack_timer")
+            self._slot = "active"
+            self._active_response_id = str(response.get("id") or "")
             self._response_words = 0
             self._response_text = []
+            if self._user_turn == "awaiting":
+                self._cancel_timer_locked("_settle_timer")
+                self._user_turn = "answering"
+                self._answer_response_id = self._active_response_id
 
     def _evt_response_done(self, event: dict[str, Any]) -> None:
+        response = _response_of(event)
+        response_id = str(response.get("id") or "")
+        # Tool calls first: a hand-off's follow-up turn then queues behind this response's release.
+        self._tool_calls.response_done(response_id, str(response.get("status") or ""), response.get("output"))
         said = "".join(self._response_text).strip()
         if said:
             self._emit(self._on_reply_text, said)
-        self._response_finished()
+        with self._speech_lock:
+            if self._user_turn == "answering" and (not self._answer_response_id
+                                                    or response_id == self._answer_response_id):
+                self._end_user_turn_locked()
+            # Only the response holding the slot frees it: an older response ending late, or one
+            # ending while ours is still unacknowledged, must not let a second response start.
+            if self._slot == "active" and not (response_id and self._active_response_id
+                                               and response_id != self._active_response_id):
+                self._release_slot_locked()
+        self._pump()
 
     def _evt_reply_transcript(self, event: dict[str, Any]) -> None:
         delta = event.get("delta")
@@ -903,12 +1065,11 @@ class GrokVoiceSession:
             except (ValueError, TypeError):
                 logger.debug("Grok Voice: bad base64 audio delta")
 
-    def _evt_function_call_done(self, event: dict[str, Any]) -> None:
-        name, call_id = str(event.get("name") or ""), str(event.get("call_id") or "")
-        args = event.get("arguments")
-        if name and call_id:
-            self._emit(self._on_function_call, name, call_id,
-                       args if isinstance(args, str) else json.dumps(args or {}))
+    def _evt_function_call_arguments_done(self, event: dict[str, Any]) -> None:
+        self._tool_calls.arguments_done(event, str(event.get("response_id") or ""))
+
+    def _evt_output_item_done(self, event: dict[str, Any]) -> None:
+        self._tool_calls.item_done(event.get("item"))
 
     def _evt_error(self, event: dict[str, Any]) -> None:
         logger.warning("Grok Voice server error: %s", event.get("error") or event.get("message") or event)
@@ -924,7 +1085,8 @@ class GrokVoiceSession:
         "response.audio_transcript.delta": _evt_reply_transcript,
         "response.output_audio.delta": _evt_audio_delta,
         "response.audio.delta": _evt_audio_delta,
-        "response.function_call_arguments.done": _evt_function_call_done,
+        "response.function_call_arguments.done": _evt_function_call_arguments_done,
+        "response.output_item.done": _evt_output_item_done,
         "error": _evt_error,
     }
 

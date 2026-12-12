@@ -20,8 +20,11 @@ SESSION_UPDATE = {"type": "session.update", "session": {"voice": "ara"}}
 
 
 class _Mic:
+    opened: list[_Mic] = []
+
     def __init__(self, on_frame):
         self.on_frame = on_frame
+        _Mic.opened.append(self)
 
     def close(self):
         pass
@@ -83,17 +86,18 @@ def standin():
     server.close()
 
 
-def _session(mint, on_transcript=lambda text: None, on_state=None):
-    return GrokVoiceSession(load_surface_config({"greeting": True}), mint_fn=mint, on_transcript=on_transcript,
-                            on_state=on_state, mic_factory=_Mic, playout_sink_factory=_Sink,
-                            require_local_audio=False)
+def _session(mint, on_transcript=lambda text, utterance: None, on_state=None, on_function_call=None,
+             greeting=True):
+    return GrokVoiceSession(load_surface_config({"greeting": greeting}), mint_fn=mint, on_transcript=on_transcript,
+                            on_state=on_state, on_function_call=on_function_call, mic_factory=_Mic,
+                            playout_sink_factory=_Sink, require_local_audio=False)
 
 
 def test_call_uses_the_engines_grant_and_queues_forced_speech(standin):
     heard: list[str] = []
     session = _session(lambda voice, history: {"url": standin.url, "token": "eph-123",
                                                "session_update": SESSION_UPDATE},
-                       on_transcript=heard.append)
+                       on_transcript=lambda text, utterance: heard.append(text))
     session.start()
     session.set_armed(True)
     try:
@@ -181,7 +185,7 @@ def test_an_answer_finished_while_paused_is_said_on_resume(standin):
         standin.push({"type": "session.updated"})
         standin.wait_for(_forced)  # the greeting
         standin.push({"type": "response.done"})
-        wait_until(lambda: not session._active_response, what="the greeting to finish")  # an idle call
+        wait_until(lambda: session._slot == "free", what="the greeting to finish")  # an idle call
 
         session.set_armed(False)  # Ctrl+B: its audio would be dropped while paused
         assert session.speak_verbatim("The build passed.")
@@ -214,3 +218,107 @@ def test_an_answer_still_waiting_when_the_paused_call_ends_is_handed_back(standi
         session.stop()
     assert session.take_unsaid() == ["The build passed."]
     assert session.take_unsaid() == []  # handed back once
+
+
+def _grant(standin):
+    return lambda voice, history: {"url": standin.url, "token": "eph", "session_update": SESSION_UPDATE}
+
+
+def _connected(standin, **kwargs):
+    session = _session(_grant(standin), greeting=False, **kwargs)
+    session.start()
+    session.set_armed(True)
+    assert standin.connected.wait(5)
+    standin.wait_for(lambda e: True)
+    standin.push({"type": "session.updated"})
+    wait_until(lambda: session._ready, what="the session config")
+    return session
+
+
+def _call_item(call_id, status):
+    return {"type": "function_call", "call_id": call_id, "name": "ask_hermes", "status": status,
+            "arguments": json.dumps({"request": "check the build"})}
+
+
+def _arguments_done(call_id, response_id):
+    return {"type": "response.function_call_arguments.done", "response_id": response_id, "call_id": call_id,
+            "name": "ask_hermes", "arguments": json.dumps({"request": "check the build"})}
+
+
+def test_a_tool_call_runs_only_once_its_item_completes_never_from_an_interrupted_response(standin):
+    calls: list[str] = []
+    session = _connected(standin, on_function_call=lambda name, call_id, args: calls.append(call_id))
+    try:
+        # The user barges in while the voice is calling the tool: the call's arguments finished, but
+        # its response was cancelled, so the work must never start.
+        standin.push({"type": "response.created", "response": {"id": "r1"}})
+        standin.push(_arguments_done("c1", "r1"))
+        standin.push({"type": "response.done", "response": {
+            "id": "r1", "status": "cancelled", "output": [_call_item("c1", "incomplete")]}})
+        # A completed call runs once, though both its item and its response report it.
+        standin.push({"type": "response.created", "response": {"id": "r2"}})
+        standin.push(_arguments_done("c2", "r2"))
+        standin.push({"type": "response.output_item.done", "item": _call_item("c2", "completed")})
+        standin.push({"type": "response.done", "response": {
+            "id": "r2", "status": "completed", "output": [_call_item("c2", "completed")]}})
+        wait_until(lambda: calls, what="the completed call")
+        time.sleep(0.3)  # health: allow HX013 -- a negative check: no second dispatch, none for c1
+        assert calls == ["c2"]
+    finally:
+        session.stop()
+
+
+def _turns(standin):
+    return [e for e in standin.received if _forced(e) or e.get("type") == "response.create"]
+
+
+def test_one_response_at_a_time_and_none_of_ours_while_the_user_speaks(standin):
+    session = _connected(standin)
+    try:
+        # Reserved on send: a forced line asked for while a requested response is not yet
+        # acknowledged waits for that response to finish.
+        session.send_function_output("c1", {"status": "working"})
+        standin.wait_for(lambda e: e.get("type") == "response.create")
+        session.speak_verbatim("The build passed.")
+        time.sleep(0.3)  # health: allow HX013 -- a negative check: nothing may start over the unacknowledged response
+        assert len(_turns(standin)) == 1
+        standin.push({"type": "response.created", "response": {"id": "r1"}})
+        standin.push({"type": "response.done", "response": {"id": "r1", "status": "completed"}})
+        standin.wait_for(lambda e: _forced(e) and _text(e) == "The build passed.")
+        standin.push({"type": "response.created", "response": {"id": "r2"}})
+        standin.push({"type": "response.done", "response": {"id": "r2", "status": "completed"}})
+        wait_until(lambda: session._slot == "free", what="the forced line to finish")
+
+        # The user talks: deferred work waits through their utterance AND the server's answer to it.
+        standin.push({"type": "input_audio_buffer.speech_started", "item_id": "u1"})
+        wait_until(lambda: session._user_speaking, what="the speech start")
+        session.send_function_output("c2", {"status": "working"})
+        session.speak_verbatim("Still working on it.")
+        standin.push({"type": "input_audio_buffer.speech_stopped", "item_id": "u1"})
+        standin.push({"type": "response.created", "response": {"id": "r3"}})  # the answer to the user
+        time.sleep(0.3)  # health: allow HX013 -- a negative check: nothing of ours during the user's turn
+        assert len(_turns(standin)) == 2
+        standin.push({"type": "response.done", "response": {"id": "r3", "status": "completed"}})
+        standin.wait_for(lambda e: _forced(e) and _text(e) == "Still working on it.")
+    finally:
+        session.stop()
+
+
+def test_audio_held_through_a_reconnect_is_dropped_when_the_call_is_paused(standin):
+    states: list[str] = []
+    _Mic.opened = []
+    session = _connected(standin, on_state=lambda state, detail: states.append(state))
+    try:
+        standin.drop()
+        wait_until(lambda: "reconnecting" in states, what="the client to notice the drop")
+        mic = _Mic.opened[-1]
+        for _ in range(3):  # the user was still talking when the network went
+            mic.on_frame(b"\x01\x00" * 1600)
+        wait_until(lambda: session._prebuffer, what="the held audio")
+        session.set_armed(False)  # Ctrl+B
+        wait_until(lambda: len(standin.subprotocols) == 2, timeout=10, what="the reconnect")
+        standin.wait_for(lambda e: e["_conn"] == 2)  # its session.update
+        time.sleep(0.3)  # health: allow HX013 -- a negative check: no paused audio reaches the new connection
+        assert [e for e in standin.received if e["_conn"] == 2 and e["type"] == "input_audio_buffer.append"] == []
+    finally:
+        session.stop()

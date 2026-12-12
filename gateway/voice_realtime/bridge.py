@@ -17,6 +17,10 @@ import logging
 from concurrent.futures import Future
 from typing import Any, Awaitable, Callable, Optional
 
+from gateway.session_authorities import active_authority, authority_for_home
+from gateway.session_automation import withdraw_queued
+from gateway.session_persistence import authority_persistence
+
 logger = logging.getLogger(__name__)
 
 
@@ -110,7 +114,7 @@ class DiscordVoiceTurnRunner:
         session_key = self._session_key()
         if not session_key:
             return
-        adapter = self._adapter
+        adapter, runner, source = self._adapter, self._runner, self._source()
 
         async def _withdraw() -> None:
             pending = getattr(adapter, "_pending_messages", {})
@@ -118,6 +122,8 @@ class DiscordVoiceTurnRunner:
             # Only the hand-off's own queued turn; a typed message merged into it keeps its turn.
             if event is not None and event.voice_consult and not event.voice_text_mirror and event.text in texts:
                 pending.pop(session_key, None)
+            # The shared runtime queues a busy hand-off in its durable FIFO instead of that slot.
+            await _withdraw_durable_hand_offs(runner, source, session_key, texts)
 
         self._enqueue(_withdraw)
 
@@ -128,6 +134,32 @@ class DiscordVoiceTurnRunner:
         # the key would otherwise report "not empty" forever and permanently
         # block stale-consult recovery for the guild.
         return not session_key or not pending.get(session_key)
+
+
+def _is_spoken_hand_off(payload: Any, texts: list[str]) -> bool:
+    """A queued row is a hand-off's own turn: a voice consult not merged with typed text
+    (``voice_text_mirror``), under one of the task's texts."""
+    envelope = payload.get("native_text_v1") if isinstance(payload, dict) else None
+    flags = envelope.get("event") if isinstance(envelope, dict) else None
+    return (isinstance(flags, dict) and flags.get("voice_consult") is True
+            and flags.get("voice_text_mirror") is not True and payload.get("text") in texts)
+
+
+async def _withdraw_durable_hand_offs(runner: Any, source: Any, session_key: str, texts: list[str]) -> None:
+    """Cancel the task's hand-off turns still queued in the route's durable FIFO (the shared
+    runtime's busy path, ``dispatch_shared_busy``): their waiters settle with nothing to send, so a
+    cancelled task never runs or posts later. A row already claimed keeps running; the controller
+    interrupts it."""
+    home = runner._resolve_profile_home_for_source(source) if source is not None else None
+    authority = (authority_for_home(runner, home) if home is not None else None) or active_authority(runner)
+    if authority is None:
+        return
+    owners = [sid for sid, live in list(authority.sessions.items()) if live.route == session_key]
+    for owner in owners:
+        rows = await asyncio.to_thread(authority_persistence(authority).admissions.list, session_id=owner)
+        for row in rows:
+            if row.status == "queued" and _is_spoken_hand_off(row.payload, texts):
+                await withdraw_queued(authority, row)
 
 
 __all__ = ["DiscordVoiceTurnRunner"]

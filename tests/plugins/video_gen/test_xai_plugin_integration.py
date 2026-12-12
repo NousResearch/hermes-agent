@@ -166,5 +166,132 @@ class TestXAIClamping:
 
     def test_invalid_aspect_ratio_soft_clamps(self, xai_provider):
         provider, captured = xai_provider
-        provider.generate("x", aspect_ratio="21:9")
+        provider.generate("x", aspect_ratio="7:3")  # not in the documented set
         assert _last_post(captured)["json"]["aspect_ratio"] == "16:9"
+
+    def test_wide_aspect_ratios_are_documented_and_pass_through(self, xai_provider):
+        provider, captured = xai_provider
+        for ratio in ("21:9", "5:2"):  # docs list both for all three video models
+            provider.generate("x", aspect_ratio=ratio)
+            assert _last_post(captured)["json"]["aspect_ratio"] == ratio
+
+    def test_1080p_reaches_15_but_ref_mode_caps_at_720p(self, xai_provider):
+        provider, captured = xai_provider
+        provider.generate("x", resolution="1080p", model="grok-imagine-video-1.5")
+        assert _last_post(captured)["json"]["resolution"] == "1080p"
+        refs = ["https://example.com/ref.png"]
+        provider.generate("x", resolution="1080p", model="grok-imagine-video-1.5", reference_image_urls=refs)
+        # reference-to-video answers 400 for 1080p live, so the plugin clamps instead of failing
+        assert _last_post(captured)["json"]["resolution"] == "720p"
+
+    def test_base_model_has_no_1080p_tier(self, xai_provider):
+        provider, captured = xai_provider
+        provider.generate("x", resolution="1080p", model="grok-imagine-video")
+        assert _last_post(captured)["json"]["resolution"] == "720p"
+
+    def test_image_to_video_omits_aspect_ratio(self, xai_provider):
+        provider, captured = xai_provider
+        provider.generate("x", image_url="https://example.com/still.png", aspect_ratio="21:9")
+        payload = _last_post(captured)["json"]
+        assert "image" in payload and "aspect_ratio" not in payload
+
+
+class TestXAIPinnedFramesAndVoices:
+    """1.5-only surfaces: preset voices, last frame and mid-clip keyframes (payload shapes verified live)."""
+
+    def test_last_frame_and_keyframes_payload(self, xai_provider):
+        provider, captured = xai_provider
+        provider.generate("x", model="grok-imagine-video-1.5", last_frame="https://example.com/end.png",
+                          keyframes=[{"url": "https://example.com/mid.png", "timestamp_s": 2.0}])
+        payload = _last_post(captured)["json"]
+        assert payload["last_frame"] == {"url": "https://example.com/end.png"}
+        assert payload["keyframes"] == [{"image": {"url": "https://example.com/mid.png"}, "timestamp_s": 2.0}]
+
+    def test_pinned_frame_allows_empty_prompt(self, xai_provider):
+        provider, captured = xai_provider
+        result = provider.generate("", model="grok-imagine-video-1.5", last_frame="https://example.com/end.png")
+        assert result["success"] is True
+        assert "prompt" not in _last_post(captured)["json"]
+
+    def test_voice_ids_become_reference_audios(self, xai_provider):
+        provider, captured = xai_provider
+        provider.generate("x", model="grok-imagine-video-1.5", voice_ids=["eve", "leo"])
+        assert _last_post(captured)["json"]["reference_audios"] == [{"voice_id": "eve"}, {"voice_id": "leo"}]
+
+    def test_pins_fall_back_to_15_with_a_note(self, xai_provider):
+        """No per-request model override exists, so a configured model without pins/voices falls back to 1.5."""
+        provider, captured = xai_provider
+        result = provider.generate("x", model="grok-imagine-video", last_frame="https://example.com/e.png")
+        assert result["success"] is True
+        assert _last_post(captured)["json"]["model"] == "grok-imagine-video-1.5"
+        assert "grok-imagine-video has no preset voices" in result["model_note"]
+
+    def test_keyframe_outside_clip_rejected(self, xai_provider):
+        provider, _ = xai_provider
+        result = provider.generate("x", model="grok-imagine-video-1.5", duration=6,
+                                   keyframes=[{"url": "https://example.com/m.png", "timestamp_s": 9.5}])
+        assert result["success"] is False and result["error_type"] == "invalid_keyframes"
+
+    def test_too_many_keyframes(self, xai_provider):
+        provider, _ = xai_provider
+        frames = [{"url": f"https://example.com/{i}.png", "timestamp_s": 0.5 + i} for i in range(5)]
+        result = provider.generate("x", model="grok-imagine-video-1.5", duration=10, keyframes=frames)
+        assert result["success"] is False and result["error_type"] == "too_many_keyframes"
+
+    def test_image_plus_refs_is_a_first_frame_pin_on_15(self, xai_provider):
+        provider, captured = xai_provider
+        provider.generate("x", model="grok-imagine-video-1.5", image_url="https://example.com/s.png",
+                          reference_image_urls=["https://example.com/r.png"])
+        payload = _last_post(captured)["json"]
+        assert "image" in payload and "reference_images" in payload
+
+    def test_image_plus_refs_falls_back_to_15_with_note(self, xai_provider):
+        """Base cannot pin a first frame with references; the plugin upgrades instead of refusing."""
+        provider, captured = xai_provider
+        result = provider.generate("x", model="grok-imagine-video", image_url="https://example.com/s.png",
+                                   reference_image_urls=["https://example.com/r.png"])
+        assert result["success"] is True
+        payload = _last_post(captured)["json"]
+        assert payload["model"] == "grok-imagine-video-1.5"
+        assert "image" in payload and "reference_images" in payload
+        assert "first-frame pin" in result["model_note"]
+
+    def test_capabilities_follow_the_configured_model(self, xai_provider, monkeypatch):
+        provider, _ = xai_provider
+        import plugins.video_gen.xai as xai_plugin
+
+        monkeypatch.setattr(xai_plugin, "load_config", lambda: {"video_gen": {"model": "grok-imagine-video"}})
+        base = provider.capabilities()
+        assert base["resolutions"] == ["480p", "720p"]
+        # declared on every model: the plugin falls back to 1.5 rather than hiding the surface
+        assert {"voice_ids", "last_frame", "keyframes"} <= set(base["extra_properties"])
+
+        monkeypatch.setattr(xai_plugin, "load_config", lambda: {"video_gen": {"model": "grok-imagine-video-1.5"}})
+        full = provider.capabilities()
+        assert "1080p" in full["resolutions"]
+        assert {"voice_ids", "last_frame", "keyframes"} <= set(full["extra_properties"])
+
+    def test_extend_reports_the_base_model_pin(self, monkeypatch):
+        """Edit/extend exist only on the base model, so the swap is reported instead of happening silently."""
+        import plugins.video_gen.xai as xai_plugin
+
+        monkeypatch.setenv("XAI_API_KEY", "test-key")
+        captured: dict[str, Any] = {}
+
+        async def _fake_video_input(url, *, api_key, base_url):
+            return {"url": url}
+
+        async def _fake_submit(api_key, base_url, endpoint, payload, *, modality, operation,
+                               aspect_ratio, duration, resolution=None):
+            captured.update(endpoint=endpoint, payload=payload)
+            return {"success": True, "model": payload["model"], "operation": operation}
+
+        monkeypatch.setattr(xai_plugin, "_video_input_from_public_url", _fake_video_input)
+        monkeypatch.setattr(xai_plugin, "_submit_xai_video_payload", _fake_submit)
+        monkeypatch.setattr(xai_plugin, "_configured_model_id", lambda: "grok-imagine-video-1.5")
+
+        result = xai_plugin.run_xai_video_extend(prompt="she walks forward", video_url="https://example.com/in.mp4",
+                                                 duration=4)
+        assert captured["endpoint"] == "extensions"
+        assert captured["payload"]["model"] == "grok-imagine-video"
+        assert "runs on grok-imagine-video" in result["model_note"]

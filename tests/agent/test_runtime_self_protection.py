@@ -381,3 +381,48 @@ def test_a_bare_assignment_keeps_the_or_that_follows_it(fake_runtime, tmp_path, 
         for tail in (" ; rm -rf ../hermes-agent/venv", " && rm -rf ../hermes-agent/venv", "\nrm -rf ../hermes-agent/venv"):
             command = f"{assign} || cd ..{tail}"
             assert rsp.command_deletes_runtime(command) is not None, command
+
+
+# --- `$PWD` is the shell's directory, not the Hermes process's (#163732) ----
+#
+# `$PWD` used to be expanded from the Hermes process environment, so after a
+# `cd` it still named the gateway's own directory: `cd /tmp/x && rmdir "$PWD"`
+# was refused whenever that directory held the install, and
+# `cd <install> && rm -rf "$PWD/venv"` passed whenever it did not.
+
+
+def test_pwd_after_cd_names_the_directory_the_shell_moved_to(fake_runtime, tmp_path, monkeypatch):
+    from approval import gate as approval
+
+    monkeypatch.chdir(tmp_path)  # the gateway's cwd is an ancestor of the install
+    monkeypatch.setenv("PWD", str(tmp_path))
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    for word in ('"$PWD"', "${PWD}", '"$PWD"/.'):
+        command = f"cd {scratch} && rm -f a.* && rmdir {word}"
+        assert rsp.command_deletes_runtime(command) is None, command
+    monkeypatch.setattr(approval, "_yolo_active", lambda: True)
+    assert approval._floor_block(f'cd {scratch} && rm -f a.* && rmdir "$PWD"') is None
+    # Path arithmetic on `$PWD` still reaches the install.
+    assert rsp.command_deletes_runtime(f'cd {scratch} && rm -rf "$PWD/.."') is not None
+
+
+def test_pwd_after_cd_into_the_install_blocks_the_venv_delete(fake_runtime, tmp_path, monkeypatch):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(elsewhere)
+    monkeypatch.setenv("PWD", str(elsewhere))
+    install = Path(fake_runtime["venv"]).parent
+    assert rsp.command_deletes_runtime(f'cd {install} && rm -rf "$PWD/venv"') is not None
+    assert rsp.command_deletes_runtime(f"cd {install}; rm -rf ${{PWD}}/venv/bin") is not None
+
+
+def test_pwd_without_a_known_cd_reads_like_a_relative_target(fake_runtime, tmp_path, monkeypatch):
+    # No cd, or one only the shell resolves: `$PWD` gets the process-cwd reading `.` gets,
+    # not whatever the inherited PWD variable says.
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(Path(fake_runtime["venv"]).parent)
+    monkeypatch.setenv("PWD", str(elsewhere))
+    assert rsp.command_deletes_runtime('rm -rf "$PWD/venv"') is not None
+    assert rsp.command_deletes_runtime('cd "$TARGET" && rm -rf "$PWD/venv"') is not None

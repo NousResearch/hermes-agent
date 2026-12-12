@@ -1,0 +1,1127 @@
+//! Thread-safe SQLite-backed persistence for sessions, memories, and cron state.
+//!
+//! [`StateStore`] serializes access to a single `rusqlite::Connection` behind a
+//! mutex. All compound mutations run in SQLite transactions and all reads use
+//! parameterized statements.
+
+use std::fs;
+use std::io::ErrorKind;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use hermes_core::{
+    HermesError, HermesResult, Message, Role, SessionId, SessionMetadata, TokenUsage,
+};
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, TransactionBehavior, params};
+use serde::de::DeserializeOwned;
+use tracing::{debug, warn};
+use uuid::Uuid;
+
+use crate::models::{
+    CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, SearchHit,
+};
+use crate::schema;
+
+const SESSION_COLUMNS: &str = "id, title, platform, provider, model, cwd, parent_session_id, \
+    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, reasoning_tokens, \
+    message_count, created_at, updated_at";
+
+const MEMORY_COLUMNS: &str = "id, scope, key, content, tags_json, updated_at";
+
+const CRON_JOB_COLUMNS: &str = "id, name, schedule, prompt, platform, target, enabled, \
+    next_run_at, last_run_at, last_status, created_at";
+
+const CRON_RUN_COLUMNS: &str = "id, job_id, started_at, finished_at, status, summary";
+
+const COMPRESSION_COLUMNS: &str =
+    "id, session_id, before_count, after_count, summary_note, created_at";
+
+/// Internal conversion error attached to `rusqlite` column failures.
+#[derive(Debug, thiserror::Error)]
+enum StorageErr {
+    /// A role or scope discriminator contained an unsupported value.
+    #[error("invalid {kind} value `{value}`")]
+    InvalidEnum {
+        /// Kind of discriminator being parsed.
+        kind: &'static str,
+        /// Unsupported database value.
+        value: String,
+    },
+    /// A JSON column could not be decoded.
+    #[error("invalid JSON at column {column}: {source}")]
+    Json {
+        /// Zero-based column index.
+        column: usize,
+        /// Underlying JSON parse failure.
+        #[source]
+        source: serde_json::Error,
+    },
+    /// A timestamp column could not be decoded.
+    #[error("invalid timestamp at column {column}: {source}")]
+    Timestamp {
+        /// Zero-based column index.
+        column: usize,
+        /// Underlying RFC 3339 parse failure.
+        #[source]
+        source: chrono::ParseError,
+    },
+    /// A non-negative integer column was negative or too large for its target.
+    #[error("integer at column {column} is outside the supported range: {value}")]
+    IntegerRange {
+        /// Zero-based column index.
+        column: usize,
+        /// Rejected database value.
+        value: String,
+    },
+    /// A write value cannot be represented by SQLite's signed 64-bit integers.
+    #[error("integer exceeds the SQLite INTEGER range")]
+    IntegerOverflow,
+}
+
+/// Conversion extension for `rusqlite` results.
+trait StorageResultExt<T> {
+    /// Convert a `rusqlite` result into the workspace error taxonomy.
+    fn storage(self) -> HermesResult<T>;
+}
+
+impl<T> StorageResultExt<T> for rusqlite::Result<T> {
+    fn storage(self) -> HermesResult<T> {
+        self.map_err(|error| HermesError::Storage(error.to_string()))
+    }
+}
+
+/// A thread-safe SQLite state store shared by the agent runtime and scheduler.
+pub struct StateStore {
+    connection: Mutex<Connection>,
+}
+
+impl std::fmt::Debug for StateStore {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("StateStore").finish_non_exhaustive()
+    }
+}
+
+impl StateStore {
+    /// Open or create a SQLite state store at `path`.
+    ///
+    /// Missing parent directories are created. The database path itself must
+    /// not be a symbolic link. Newly created database files receive owner-only
+    /// (`0600`) permissions on Unix.
+    pub fn open(path: &Path) -> HermesResult<Self> {
+        let existed = match fs::symlink_metadata(path) {
+            Ok(metadata) => {
+                if metadata.file_type().is_symlink() {
+                    return Err(HermesError::Security(format!(
+                        "refusing symlink state database: {}",
+                        path.display()
+                    )));
+                }
+                true
+            }
+            Err(error) if error.kind() == ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+
+        let mut connection = Connection::open(path).storage()?;
+        if !existed {
+            set_private_file_mode(path)?;
+        }
+        schema::initialize(&mut connection)?;
+        debug!(path = %path.display(), "opened Hermes state store");
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
+    }
+
+    /// Open an ephemeral in-memory state store, primarily for tests and tools.
+    pub fn open_in_memory() -> HermesResult<Self> {
+        let mut connection = Connection::open_in_memory().storage()?;
+        schema::initialize(&mut connection)?;
+        debug!("opened in-memory Hermes state store");
+        Ok(Self {
+            connection: Mutex::new(connection),
+        })
+    }
+
+    /// Persist a new session record.
+    pub fn create_session(&self, meta: &SessionMetadata) -> HermesResult<()> {
+        let input_tokens = u64_to_i64(meta.usage.input_tokens)?;
+        let output_tokens = u64_to_i64(meta.usage.output_tokens)?;
+        let cache_read_tokens = u64_to_i64(meta.usage.cache_read_tokens)?;
+        let cache_write_tokens = u64_to_i64(meta.usage.cache_write_tokens)?;
+        let reasoning_tokens = u64_to_i64(meta.usage.reasoning_tokens)?;
+        let message_count = usize_to_i64(meta.message_count)?;
+        let parent_session_id = meta.parent_session_id.as_ref().map(SessionId::as_str);
+        let created_at = encode_time(meta.created_at);
+        let updated_at = encode_time(meta.updated_at);
+
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "INSERT INTO sessions (
+                    id, title, platform, provider, model, cwd, parent_session_id,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    reasoning_tokens, message_count, created_at, updated_at
+                ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15
+                )",
+                params![
+                    meta.id.as_str(),
+                    meta.title,
+                    meta.platform,
+                    meta.provider,
+                    meta.model,
+                    meta.cwd,
+                    parent_session_id,
+                    input_tokens,
+                    output_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    reasoning_tokens,
+                    message_count,
+                    created_at,
+                    updated_at,
+                ],
+            )
+            .storage()?;
+        Ok(())
+    }
+
+    /// Look up a session by ID.
+    pub fn get_session(&self, id: &SessionId) -> HermesResult<Option<SessionMetadata>> {
+        let connection = self.lock()?;
+        let query = format!("SELECT {SESSION_COLUMNS} FROM sessions WHERE id = ?1");
+        connection
+            .query_row(&query, params![id.as_str()], session_from_row)
+            .optional()
+            .storage()
+    }
+
+    /// List sessions in most-recently-updated order.
+    pub fn list_sessions(&self, limit: usize, offset: usize) -> HermesResult<Vec<SessionMetadata>> {
+        let limit = usize_to_i64(limit)?;
+        let offset = usize_to_i64(offset)?;
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions \
+             ORDER BY updated_at DESC, id DESC LIMIT ?1 OFFSET ?2"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement
+            .query_map(params![limit, offset], session_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// List direct child sessions for a parent session.
+    pub fn list_child_sessions(&self, parent: &SessionId) -> HermesResult<Vec<SessionMetadata>> {
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {SESSION_COLUMNS} FROM sessions \
+             WHERE parent_session_id = ?1 ORDER BY created_at ASC, id ASC"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement
+            .query_map(params![parent.as_str()], session_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Rename a session, returning `false` when no matching session exists.
+    pub fn rename_session(&self, id: &SessionId, title: &str) -> HermesResult<bool> {
+        let updated_at = encode_time(Utc::now());
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE sessions SET title = ?2, updated_at = ?3 WHERE id = ?1",
+                params![id.as_str(), title, updated_at],
+            )
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Replace a session's cumulative token usage and message count.
+    pub fn update_session_usage(
+        &self,
+        id: &SessionId,
+        usage: TokenUsage,
+        message_count: usize,
+    ) -> HermesResult<()> {
+        let input_tokens = u64_to_i64(usage.input_tokens)?;
+        let output_tokens = u64_to_i64(usage.output_tokens)?;
+        let cache_read_tokens = u64_to_i64(usage.cache_read_tokens)?;
+        let cache_write_tokens = u64_to_i64(usage.cache_write_tokens)?;
+        let reasoning_tokens = u64_to_i64(usage.reasoning_tokens)?;
+        let message_count = usize_to_i64(message_count)?;
+        let updated_at = encode_time(Utc::now());
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "UPDATE sessions SET input_tokens = ?2, output_tokens = ?3, \
+                 cache_read_tokens = ?4, cache_write_tokens = ?5, reasoning_tokens = ?6, \
+                 message_count = ?7, updated_at = ?8 WHERE id = ?1",
+                params![
+                    id.as_str(),
+                    input_tokens,
+                    output_tokens,
+                    cache_read_tokens,
+                    cache_write_tokens,
+                    reasoning_tokens,
+                    message_count,
+                    updated_at,
+                ],
+            )
+            .storage()?;
+        if changed == 0 {
+            return Err(HermesError::NotFound(format!("session {id}")));
+        }
+        Ok(())
+    }
+
+    /// Delete a session and all cascaded messages, FTS rows, and compressions.
+    pub fn delete_session(&self, id: &SessionId) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute("DELETE FROM sessions WHERE id = ?1", params![id.as_str()])
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Append a message to a session and return its SQLite row ID.
+    pub fn append_message(&self, session_id: &SessionId, msg: &Message) -> HermesResult<i64> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !exists {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+
+        let next_seq: i64 = transaction
+            .query_row(
+                "SELECT COALESCE(MAX(seq), 0) + 1 FROM messages WHERE session_id = ?1",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        let tool_calls_json = if msg.tool_calls.is_empty() {
+            None
+        } else {
+            Some(serde_json::to_string(&msg.tool_calls)?)
+        };
+        let created_at = encode_time(msg.created_at);
+        transaction
+            .execute(
+                "INSERT INTO messages (
+                    session_id, seq, role, content, reasoning, tool_calls_json,
+                    tool_call_id, tool_name, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    session_id.as_str(),
+                    next_seq,
+                    role_to_str(msg.role),
+                    msg.content,
+                    msg.reasoning,
+                    tool_calls_json,
+                    msg.tool_call_id,
+                    msg.name,
+                    created_at,
+                ],
+            )
+            .storage()?;
+        let row_id = transaction.last_insert_rowid();
+        let updated_at = encode_time(Utc::now());
+        transaction
+            .execute(
+                "UPDATE sessions SET message_count = message_count + 1, updated_at = ?2 \
+                 WHERE id = ?1",
+                params![session_id.as_str(), updated_at],
+            )
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok(row_id)
+    }
+
+    /// Load all messages for a session in transcript order.
+    pub fn load_messages(&self, session_id: &SessionId) -> HermesResult<Vec<Message>> {
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT role, content, reasoning, tool_calls_json, tool_call_id,
+                        tool_name, created_at
+                 FROM messages WHERE session_id = ?1 ORDER BY seq ASC, id ASC",
+            )
+            .storage()?;
+        let rows = statement
+            .query_map(params![session_id.as_str()], message_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Atomically replace a transcript with a compressed set of messages.
+    ///
+    /// The previous rows and FTS entries are removed transactionally, the new
+    /// messages are inserted, a compression audit row is recorded, and the
+    /// session's message count and update timestamp are refreshed.
+    pub fn replace_messages_compressed(
+        &self,
+        session_id: &SessionId,
+        messages: &[Message],
+        summary_note: &str,
+    ) -> HermesResult<()> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions WHERE id = ?1)",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !exists {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+
+        let before_count: i64 = transaction
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE session_id = ?1",
+                params![session_id.as_str()],
+                |row| row.get(0),
+            )
+            .storage()?;
+        let before_count = count_to_usize(before_count)?;
+        transaction
+            .execute(
+                "DELETE FROM messages WHERE session_id = ?1",
+                params![session_id.as_str()],
+            )
+            .storage()?;
+
+        for (index, message) in messages.iter().enumerate() {
+            let next_index = index
+                .checked_add(1)
+                .ok_or_else(|| HermesError::Validation("message sequence overflow".to_owned()))?;
+            let seq = usize_to_i64(next_index)?;
+            let tool_calls_json = if message.tool_calls.is_empty() {
+                None
+            } else {
+                Some(serde_json::to_string(&message.tool_calls)?)
+            };
+            let created_at = encode_time(message.created_at);
+            transaction
+                .execute(
+                    "INSERT INTO messages (
+                        session_id, seq, role, content, reasoning, tool_calls_json,
+                        tool_call_id, tool_name, created_at
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![
+                        session_id.as_str(),
+                        seq,
+                        role_to_str(message.role),
+                        message.content,
+                        message.reasoning,
+                        tool_calls_json,
+                        message.tool_call_id,
+                        message.name,
+                        created_at,
+                    ],
+                )
+                .storage()?;
+        }
+
+        let after_count = messages.len();
+        let now = encode_time(Utc::now());
+        transaction
+            .execute(
+                "INSERT INTO session_compressions (
+                    session_id, before_count, after_count, summary_note, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    session_id.as_str(),
+                    usize_to_i64(before_count)?,
+                    usize_to_i64(after_count)?,
+                    summary_note,
+                    now,
+                ],
+            )
+            .storage()?;
+        let changed = transaction
+            .execute(
+                "UPDATE sessions SET message_count = ?2, updated_at = ?3 WHERE id = ?1",
+                params![session_id.as_str(), usize_to_i64(after_count)?, now,],
+            )
+            .storage()?;
+        if changed == 0 {
+            return Err(HermesError::NotFound(format!("session {session_id}")));
+        }
+        transaction.commit().storage()?;
+        Ok(())
+    }
+
+    /// List compression audit records for a session, newest first.
+    pub fn list_compressions(
+        &self,
+        session_id: &SessionId,
+    ) -> HermesResult<Vec<CompressionRecord>> {
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {COMPRESSION_COLUMNS} FROM session_compressions \
+             WHERE session_id = ?1 ORDER BY id DESC"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement
+            .query_map(params![session_id.as_str()], compression_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Search session message content using FTS5 with a LIKE fallback.
+    ///
+    /// Query text is reduced to quoted alphanumeric tokens before being passed
+    /// to FTS5, so punctuation and other operator-looking input cannot produce
+    /// a malformed MATCH expression. If no tokens remain, a literal LIKE lookup
+    /// is used instead.
+    pub fn search_sessions(&self, query: &str, limit: usize) -> HermesResult<Vec<SearchHit>> {
+        let query = query.trim();
+        if query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = usize_to_i64(limit)?;
+        if let Some(fts_query) = sanitize_fts_query(query) {
+            let connection = self.lock()?;
+            let mut statement = connection
+                .prepare(
+                    "SELECT m.session_id, s.title,
+                            snippet(messages_fts, 1, '', '', '...', 16),
+                            bm25(messages_fts)
+                     FROM messages_fts
+                     JOIN messages m ON m.id = messages_fts.rowid
+                     JOIN sessions s ON s.id = m.session_id
+                     WHERE messages_fts MATCH ?1
+                     ORDER BY bm25(messages_fts), m.id
+                     LIMIT ?2",
+                )
+                .storage()?;
+            let rows = statement
+                .query_map(params![fts_query, limit], search_hit_from_row)
+                .storage()?;
+            return rows.collect::<rusqlite::Result<Vec<_>>>().storage();
+        }
+
+        debug!(
+            query,
+            "FTS query had no searchable tokens; using LIKE fallback"
+        );
+        let escaped = escape_like(query);
+        let pattern = format!("%{escaped}%");
+        let connection = self.lock()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT m.session_id, s.title, m.content, 0.0
+                 FROM messages m
+                 JOIN sessions s ON s.id = m.session_id
+                 WHERE m.content LIKE ?1 ESCAPE '\\'
+                 ORDER BY m.id DESC
+                 LIMIT ?2",
+            )
+            .storage()?;
+        let rows = statement
+            .query_map(params![pattern, limit], search_hit_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Insert or update a memory entry, returning its canonical stored form.
+    pub fn upsert_memory(
+        &self,
+        scope: MemoryScope,
+        key: &str,
+        content: &str,
+        tags: &[String],
+    ) -> HermesResult<MemoryEntry> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let now = encode_time(Utc::now());
+        let tags_json = serde_json::to_string(tags)?;
+        let id = Uuid::new_v4().to_string();
+        transaction
+            .execute(
+                "INSERT INTO memories (id, scope, key, content, tags_json, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(scope, key) DO UPDATE SET
+                     content = excluded.content,
+                     tags_json = excluded.tags_json,
+                     updated_at = excluded.updated_at",
+                params![id, scope.as_str(), key, content, tags_json, now],
+            )
+            .storage()?;
+        let query = format!("SELECT {MEMORY_COLUMNS} FROM memories WHERE scope = ?1 AND key = ?2");
+        let entry = transaction
+            .query_row(&query, params![scope.as_str(), key], memory_from_row)
+            .storage()?;
+        transaction.commit().storage()?;
+        Ok(entry)
+    }
+
+    /// List memory entries, optionally filtered by scope.
+    pub fn list_memory(&self, scope: Option<MemoryScope>) -> HermesResult<Vec<MemoryEntry>> {
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {MEMORY_COLUMNS} FROM memories \
+             WHERE (?1 IS NULL OR scope = ?1) \
+             ORDER BY scope ASC, updated_at DESC, key ASC"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement
+            .query_map(params![scope.map(MemoryScope::as_str)], memory_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Delete a scoped memory entry, returning whether it existed.
+    pub fn delete_memory(&self, scope: MemoryScope, key: &str) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute(
+                "DELETE FROM memories WHERE scope = ?1 AND key = ?2",
+                params![scope.as_str(), key],
+            )
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Search memory keys, content, and tags using a literal LIKE match.
+    pub fn search_memory(&self, query: &str, limit: usize) -> HermesResult<Vec<MemoryEntry>> {
+        let query = query.trim();
+        if query.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = usize_to_i64(limit)?;
+        let escaped = escape_like(query);
+        let pattern = format!("%{escaped}%");
+        let connection = self.lock()?;
+        let sql = format!(
+            "SELECT {MEMORY_COLUMNS} FROM memories \
+             WHERE LOWER(content) LIKE LOWER(?1) ESCAPE '\\' \
+                OR LOWER(key) LIKE LOWER(?1) ESCAPE '\\' \
+                OR LOWER(tags_json) LIKE LOWER(?1) ESCAPE '\\' \
+             ORDER BY updated_at DESC, scope ASC, key ASC LIMIT ?2"
+        );
+        let mut statement = connection.prepare(&sql).storage()?;
+        let rows = statement
+            .query_map(params![pattern, limit], memory_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Render up to `max_entries` memory entries as a deterministic markdown block.
+    pub fn render_memory_block(&self, max_entries: usize) -> HermesResult<String> {
+        if max_entries == 0 {
+            return Ok(String::new());
+        }
+        let entries = self.list_memory(None)?;
+        if entries.is_empty() {
+            return Ok(String::new());
+        }
+
+        let mut output = String::from("# Memory\n");
+        let mut active_scope = None;
+        for entry in entries.iter().take(max_entries) {
+            if active_scope != Some(entry.scope) {
+                let heading = match entry.scope {
+                    MemoryScope::Agent => "Agent",
+                    MemoryScope::User => "User",
+                };
+                output.push_str("\n## ");
+                output.push_str(heading);
+                output.push('\n');
+                active_scope = Some(entry.scope);
+            }
+            output.push_str("- **");
+            output.push_str(&entry.key);
+            output.push_str("**: ");
+            output.push_str(entry.content.trim());
+            output.push('\n');
+        }
+        if output.ends_with('\n') {
+            output.pop();
+        }
+        Ok(output)
+    }
+
+    /// Insert or update a cron job definition.
+    pub fn upsert_cron_job(&self, job: &CronJobRecord) -> HermesResult<()> {
+        let next_run_at = job.next_run_at.map(encode_time);
+        let last_run_at = job.last_run_at.map(encode_time);
+        let created_at = encode_time(job.created_at);
+        let enabled = i64::from(job.enabled);
+        let connection = self.lock()?;
+        connection
+            .execute(
+                "INSERT INTO cron_jobs (
+                    id, name, schedule, prompt, platform, target, enabled,
+                    next_run_at, last_run_at, last_status, created_at
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                ON CONFLICT(id) DO UPDATE SET
+                    name = excluded.name,
+                    schedule = excluded.schedule,
+                    prompt = excluded.prompt,
+                    platform = excluded.platform,
+                    target = excluded.target,
+                    enabled = excluded.enabled,
+                    next_run_at = excluded.next_run_at,
+                    last_run_at = excluded.last_run_at,
+                    last_status = excluded.last_status",
+                params![
+                    job.id,
+                    job.name,
+                    job.schedule,
+                    job.prompt,
+                    job.platform,
+                    job.target,
+                    enabled,
+                    next_run_at,
+                    last_run_at,
+                    job.last_status,
+                    created_at,
+                ],
+            )
+            .storage()?;
+        Ok(())
+    }
+
+    /// Look up a cron job by ID.
+    pub fn get_cron_job(&self, id: &str) -> HermesResult<Option<CronJobRecord>> {
+        let connection = self.lock()?;
+        let query = format!("SELECT {CRON_JOB_COLUMNS} FROM cron_jobs WHERE id = ?1");
+        connection
+            .query_row(&query, params![id], cron_job_from_row)
+            .optional()
+            .storage()
+    }
+
+    /// List every configured cron job in creation order.
+    pub fn list_cron_jobs(&self) -> HermesResult<Vec<CronJobRecord>> {
+        let connection = self.lock()?;
+        let query =
+            format!("SELECT {CRON_JOB_COLUMNS} FROM cron_jobs ORDER BY created_at ASC, id ASC");
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement.query_map([], cron_job_from_row).storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Delete a cron job and all of its run records.
+    pub fn delete_cron_job(&self, id: &str) -> HermesResult<bool> {
+        let connection = self.lock()?;
+        let changed = connection
+            .execute("DELETE FROM cron_jobs WHERE id = ?1", params![id])
+            .storage()?;
+        Ok(changed > 0)
+    }
+
+    /// Record a cron execution, update job status metadata, and return the row ID.
+    pub fn record_cron_run(&self, run: &CronRunRecord) -> HermesResult<i64> {
+        let mut connection = self.lock()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .storage()?;
+        let job_id = run.job_id.as_str();
+        let exists: bool = transaction
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM cron_jobs WHERE id = ?1)",
+                params![job_id],
+                |row| row.get(0),
+            )
+            .storage()?;
+        if !exists {
+            return Err(HermesError::NotFound(format!("cron job {job_id}")));
+        }
+        let started_at = encode_time(run.started_at);
+        let finished_at = run.finished_at.map(encode_time);
+        transaction
+            .execute(
+                "INSERT INTO cron_runs (
+                    job_id, started_at, finished_at, status, summary
+                ) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![job_id, started_at, finished_at, run.status, run.summary,],
+            )
+            .storage()?;
+        let id = transaction.last_insert_rowid();
+        let changed = transaction
+            .execute(
+                "UPDATE cron_jobs SET last_run_at = ?2, last_status = ?3 WHERE id = ?1",
+                params![job_id, started_at, run.status],
+            )
+            .storage()?;
+        if changed == 0 {
+            return Err(HermesError::NotFound(format!("cron job {job_id}")));
+        }
+        transaction.commit().storage()?;
+        Ok(id)
+    }
+
+    /// List recent cron runs for a job, newest first.
+    pub fn list_cron_runs(&self, job_id: &str, limit: usize) -> HermesResult<Vec<CronRunRecord>> {
+        let limit = usize_to_i64(limit)?;
+        let connection = self.lock()?;
+        let query = format!(
+            "SELECT {CRON_RUN_COLUMNS} FROM cron_runs \
+             WHERE job_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2"
+        );
+        let mut statement = connection.prepare(&query).storage()?;
+        let rows = statement
+            .query_map(params![job_id, limit], cron_run_from_row)
+            .storage()?;
+        rows.collect::<rusqlite::Result<Vec<_>>>().storage()
+    }
+
+    /// Write a consistent snapshot to `dest` using `VACUUM INTO` and atomic rename.
+    ///
+    /// The temporary snapshot is created beside the destination to keep the
+    /// final rename on one filesystem. It is owner-read/write only on Unix.
+    pub fn backup_to(&self, dest: &Path) -> HermesResult<()> {
+        let Some(file_name) = dest.file_name() else {
+            return Err(HermesError::Validation(format!(
+                "backup destination has no file name: {}",
+                dest.display()
+            )));
+        };
+        if let Some(parent) = dest
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
+            fs::create_dir_all(parent)?;
+        }
+        let file_label = file_name.to_string_lossy();
+        let backup_id = Uuid::new_v4();
+        let temp_name = format!(".{file_label}.{backup_id}.tmp");
+        let temp_path = dest.with_file_name(temp_name);
+        let temp_sql = temp_path.to_str().ok_or_else(|| {
+            HermesError::Validation(format!(
+                "backup temporary path is not valid UTF-8: {}",
+                temp_path.display()
+            ))
+        })?;
+
+        let connection = self.lock()?;
+        let result = (|| -> HermesResult<()> {
+            connection
+                .execute("VACUUM INTO ?1", params![temp_sql])
+                .storage()?;
+            set_private_file_mode(&temp_path)?;
+            fs::rename(&temp_path, dest)?;
+            Ok(())
+        })();
+
+        if let Err(error) = result {
+            cleanup_temp_file(&temp_path);
+            return Err(error);
+        }
+        debug!(path = %dest.display(), "wrote Hermes state backup");
+        Ok(())
+    }
+
+    /// Lock the database connection, converting mutex poisoning into an error.
+    fn lock(&self) -> HermesResult<MutexGuard<'_, Connection>> {
+        self.connection.lock().map_err(|_| {
+            HermesError::Storage("state database connection mutex is poisoned".to_owned())
+        })
+    }
+}
+
+fn session_from_row(row: &Row<'_>) -> rusqlite::Result<SessionMetadata> {
+    let parent_session_id: Option<String> = row.get(6)?;
+    Ok(SessionMetadata {
+        id: SessionId(row.get(0)?),
+        title: row.get(1)?,
+        platform: row.get(2)?,
+        provider: row.get(3)?,
+        model: row.get(4)?,
+        cwd: row.get(5)?,
+        parent_session_id: parent_session_id.map(SessionId),
+        usage: TokenUsage {
+            input_tokens: column_u64(row, 7)?,
+            output_tokens: column_u64(row, 8)?,
+            cache_read_tokens: column_u64(row, 9)?,
+            cache_write_tokens: column_u64(row, 10)?,
+            reasoning_tokens: column_u64(row, 11)?,
+        },
+        message_count: column_usize(row, 12)?,
+        created_at: column_time(row, 13)?,
+        updated_at: column_time(row, 14)?,
+    })
+}
+
+fn message_from_row(row: &Row<'_>) -> rusqlite::Result<Message> {
+    let role = column_role(row, 0)?;
+    let tool_calls_json: Option<String> = row.get(3)?;
+    let tool_calls = match tool_calls_json {
+        Some(raw) => serde_json::from_str(&raw)
+            .map_err(|source| conversion_error(3, StorageErr::Json { column: 3, source }))?,
+        None => Vec::new(),
+    };
+    Ok(Message {
+        role,
+        content: row.get(1)?,
+        reasoning: row.get(2)?,
+        tool_calls,
+        tool_call_id: row.get(4)?,
+        name: row.get(5)?,
+        created_at: column_time(row, 6)?,
+    })
+}
+
+fn compression_from_row(row: &Row<'_>) -> rusqlite::Result<CompressionRecord> {
+    Ok(CompressionRecord {
+        id: row.get(0)?,
+        session_id: SessionId(row.get(1)?),
+        before_count: column_usize(row, 2)?,
+        after_count: column_usize(row, 3)?,
+        summary_note: row.get(4)?,
+        created_at: column_time(row, 5)?,
+    })
+}
+
+fn memory_from_row(row: &Row<'_>) -> rusqlite::Result<MemoryEntry> {
+    let raw_scope: String = row.get(1)?;
+    let scope = MemoryScope::parse(&raw_scope).ok_or_else(|| {
+        conversion_error(
+            1,
+            StorageErr::InvalidEnum {
+                kind: "memory scope",
+                value: raw_scope,
+            },
+        )
+    })?;
+    Ok(MemoryEntry {
+        id: row.get(0)?,
+        scope,
+        key: row.get(2)?,
+        content: row.get(3)?,
+        tags: column_json(row, 4)?,
+        updated_at: column_time(row, 5)?,
+    })
+}
+
+fn cron_job_from_row(row: &Row<'_>) -> rusqlite::Result<CronJobRecord> {
+    let enabled: i64 = row.get(6)?;
+    Ok(CronJobRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        schedule: row.get(2)?,
+        prompt: row.get(3)?,
+        platform: row.get(4)?,
+        target: row.get(5)?,
+        enabled: enabled != 0,
+        next_run_at: column_optional_time(row, 7)?,
+        last_run_at: column_optional_time(row, 8)?,
+        last_status: row.get(9)?,
+        created_at: column_time(row, 10)?,
+    })
+}
+
+fn cron_run_from_row(row: &Row<'_>) -> rusqlite::Result<CronRunRecord> {
+    Ok(CronRunRecord {
+        id: row.get(0)?,
+        job_id: row.get(1)?,
+        started_at: column_time(row, 2)?,
+        finished_at: column_optional_time(row, 3)?,
+        status: row.get(4)?,
+        summary: row.get(5)?,
+    })
+}
+
+fn search_hit_from_row(row: &Row<'_>) -> rusqlite::Result<SearchHit> {
+    Ok(SearchHit {
+        session_id: SessionId(row.get(0)?),
+        session_title: row.get(1)?,
+        snippet: row.get(2)?,
+        rank: row.get(3)?,
+    })
+}
+
+fn column_u64(row: &Row<'_>, column: usize) -> rusqlite::Result<u64> {
+    let value: i64 = row.get(column)?;
+    u64::try_from(value).map_err(|_| {
+        conversion_error(
+            column,
+            StorageErr::IntegerRange {
+                column,
+                value: value.to_string(),
+            },
+        )
+    })
+}
+
+fn column_usize(row: &Row<'_>, column: usize) -> rusqlite::Result<usize> {
+    let value = column_u64(row, column)?;
+    usize::try_from(value).map_err(|_| {
+        conversion_error(
+            column,
+            StorageErr::IntegerRange {
+                column,
+                value: value.to_string(),
+            },
+        )
+    })
+}
+
+fn column_role(row: &Row<'_>, column: usize) -> rusqlite::Result<Role> {
+    let raw: String = row.get(column)?;
+    role_from_str(&raw).ok_or_else(|| {
+        conversion_error(
+            column,
+            StorageErr::InvalidEnum {
+                kind: "role",
+                value: raw,
+            },
+        )
+    })
+}
+
+fn column_json<T: DeserializeOwned>(row: &Row<'_>, column: usize) -> rusqlite::Result<T> {
+    let raw: String = row.get(column)?;
+    serde_json::from_str(&raw)
+        .map_err(|source| conversion_error(column, StorageErr::Json { column, source }))
+}
+
+fn column_time(row: &Row<'_>, column: usize) -> rusqlite::Result<DateTime<Utc>> {
+    let raw: String = row.get(column)?;
+    parse_time(column, &raw)
+}
+
+fn column_optional_time(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<DateTime<Utc>>> {
+    let raw: Option<String> = row.get(column)?;
+    raw.map_or(Ok(None), |value| parse_time(column, &value).map(Some))
+}
+
+fn parse_time(column: usize, raw: &str) -> rusqlite::Result<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(raw)
+        .map(|value| value.with_timezone(&Utc))
+        .map_err(|source| conversion_error(column, StorageErr::Timestamp { column, source }))
+}
+
+fn conversion_error(column: usize, source: StorageErr) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(source))
+}
+
+fn role_to_str(role: Role) -> &'static str {
+    match role {
+        Role::System => "system",
+        Role::User => "user",
+        Role::Assistant => "assistant",
+        Role::Tool => "tool",
+    }
+}
+
+fn role_from_str(raw: &str) -> Option<Role> {
+    match raw {
+        "system" => Some(Role::System),
+        "user" => Some(Role::User),
+        "assistant" => Some(Role::Assistant),
+        "tool" => Some(Role::Tool),
+        _ => None,
+    }
+}
+
+fn encode_time(value: DateTime<Utc>) -> String {
+    value.to_rfc3339_opts(SecondsFormat::Nanos, true)
+}
+
+fn u64_to_i64(value: u64) -> HermesResult<i64> {
+    i64::try_from(value).map_err(|_| HermesError::Storage(StorageErr::IntegerOverflow.to_string()))
+}
+
+fn usize_to_i64(value: usize) -> HermesResult<i64> {
+    let value = u64::try_from(value)
+        .map_err(|_| HermesError::Storage(StorageErr::IntegerOverflow.to_string()))?;
+    u64_to_i64(value)
+}
+
+fn count_to_usize(value: i64) -> HermesResult<usize> {
+    usize::try_from(value).map_err(|_| {
+        HermesError::Storage(
+            StorageErr::IntegerRange {
+                column: 0,
+                value: value.to_string(),
+            }
+            .to_string(),
+        )
+    })
+}
+
+fn sanitize_fts_query(raw: &str) -> Option<String> {
+    let mut clauses = Vec::new();
+    for token in raw
+        .split(|character: char| !character.is_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .take(16)
+    {
+        let escaped = token.replace('"', "\"\"");
+        clauses.push(format!("\"{escaped}\""));
+    }
+    if clauses.is_empty() {
+        None
+    } else {
+        Some(clauses.join(" AND "))
+    }
+}
+
+fn escape_like(raw: &str) -> String {
+    let mut escaped = String::with_capacity(raw.len());
+    for character in raw.chars() {
+        if matches!(character, '%' | '_' | '\\') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
+}
+
+fn cleanup_temp_file(path: &Path) {
+    match fs::remove_file(path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) => {
+            warn!(
+                path = %path.display(),
+                error = %error,
+                "failed to remove temporary backup file"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+fn set_private_file_mode(path: &Path) -> HermesResult<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn set_private_file_mode(path: &Path) -> HermesResult<()> {
+    let _ = path;
+    Ok(())
+}

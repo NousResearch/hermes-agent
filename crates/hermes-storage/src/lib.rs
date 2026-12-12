@@ -1,4 +1,766 @@
-//! `hermes-storage` crate of the Hermes Agent Rust workspace.
+//! `hermes-storage`: a transactional SQLite state engine for Hermes Agent.
+//!
+//! The crate owns persistent sessions, transcripts, full-text search indexes,
+//! compression audit records, durable memories, and cron schedules. Access is
+//! serialized through [`StateStore`], which is `Send + Sync` and safe to share
+//! across the TUI, gateway, and scheduler tasks.
+
+#![forbid(unsafe_code)]
+
+pub mod models;
+pub mod schema;
+pub mod store;
+
+pub use models::{
+    CompressionRecord, CronJobRecord, CronRunRecord, MemoryEntry, MemoryScope, SearchHit,
+};
+pub use schema::SCHEMA_VERSION;
+pub use store::StateStore;
 
 /// Crate version string.
 pub const CRATE_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
+    use chrono::{Duration, Utc};
+    use hermes_core::{Message, Role, SessionId, SessionMetadata, TokenUsage, ToolCall};
+    use rusqlite::Connection;
+    use tempfile::tempdir;
+
+    use super::*;
+
+    fn test_session(id: &str) -> SessionMetadata {
+        let now = Utc::now();
+        SessionMetadata {
+            id: SessionId(id.to_owned()),
+            title: format!("Session {id}"),
+            platform: "cli".to_owned(),
+            provider: "test-provider".to_owned(),
+            model: "test-model".to_owned(),
+            cwd: "/workspace".to_owned(),
+            parent_session_id: None,
+            usage: TokenUsage::default(),
+            message_count: 0,
+            created_at: now,
+            updated_at: now,
+        }
+    }
+
+    fn test_job(id: &str) -> CronJobRecord {
+        CronJobRecord {
+            id: id.to_owned(),
+            name: "Morning brief".to_owned(),
+            schedule: "0 8 * * *".to_owned(),
+            prompt: "Summarize overnight events.".to_owned(),
+            platform: "telegram".to_owned(),
+            target: Some("chat-42".to_owned()),
+            enabled: true,
+            next_run_at: Some(Utc::now() + Duration::hours(1)),
+            last_run_at: None,
+            last_status: None,
+            created_at: Utc::now(),
+        }
+    }
+
+    #[test]
+    fn crate_version_and_shared_state_store_contract() {
+        fn assert_send_sync<T: Send + Sync>() {}
+
+        assert_ne!(CRATE_VERSION, "");
+        assert_send_sync::<StateStore>();
+    }
+
+    #[test]
+    fn open_creates_parent_and_enables_wal() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("nested/state.db");
+        let store = StateStore::open(&database).unwrap();
+        store.create_session(&test_session("wal-session")).unwrap();
+        drop(store);
+
+        assert!(database.is_file());
+        let connection = Connection::open(&database).unwrap();
+        let mode: String = connection
+            .query_row("PRAGMA journal_mode", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(mode, "wal");
+        let version: i64 = connection
+            .query_row("SELECT MAX(version) FROM schema_version", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn opening_existing_database_is_idempotent() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("state.db");
+        {
+            let store = StateStore::open(&database).unwrap();
+            store.create_session(&test_session("reopen")).unwrap();
+        }
+        {
+            let store = StateStore::open(&database).unwrap();
+            let session = store
+                .get_session(&SessionId("reopen".to_owned()))
+                .unwrap()
+                .unwrap();
+            assert_eq!(session.title, "Session reopen");
+        }
+        let connection = Connection::open(&database).unwrap();
+        let versions: i64 = connection
+            .query_row("SELECT COUNT(*) FROM schema_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(versions, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn newly_created_database_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("private.db");
+        let store = StateStore::open(&database).unwrap();
+        drop(store);
+        let mode = std::fs::metadata(&database).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[test]
+    fn session_crud_and_rename_roundtrip() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("crud");
+        store.create_session(&session).unwrap();
+        assert_eq!(
+            store
+                .get_session(&SessionId("crud".to_owned()))
+                .unwrap()
+                .unwrap(),
+            session
+        );
+        assert!(
+            store
+                .rename_session(&SessionId("crud".to_owned()), "Renamed")
+                .unwrap()
+        );
+        assert_eq!(
+            store
+                .get_session(&SessionId("crud".to_owned()))
+                .unwrap()
+                .unwrap()
+                .title,
+            "Renamed"
+        );
+        assert!(store.delete_session(&SessionId("crud".to_owned())).unwrap());
+        assert!(
+            store
+                .get_session(&SessionId("crud".to_owned()))
+                .unwrap()
+                .is_none()
+        );
+        assert!(!store.delete_session(&SessionId("crud".to_owned())).unwrap());
+        assert!(
+            !store
+                .rename_session(&SessionId("missing".to_owned()), "No")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn duplicate_session_creation_is_rejected() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("duplicate");
+        store.create_session(&session).unwrap();
+        assert!(store.create_session(&session).is_err());
+    }
+
+    #[test]
+    fn session_usage_update_roundtrips() {
+        let store = StateStore::open_in_memory().unwrap();
+        store.create_session(&test_session("usage")).unwrap();
+        let usage = TokenUsage {
+            input_tokens: 101,
+            output_tokens: 202,
+            cache_read_tokens: 303,
+            cache_write_tokens: 404,
+            reasoning_tokens: 505,
+        };
+        store
+            .update_session_usage(&SessionId("usage".to_owned()), usage, 9)
+            .unwrap();
+        let stored = store
+            .get_session(&SessionId("usage".to_owned()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.usage, usage);
+        assert_eq!(stored.message_count, 9);
+        assert!(
+            store
+                .update_session_usage(&SessionId("missing".to_owned()), usage, 0)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn sessions_list_with_limit_and_offset_in_recent_order() {
+        let store = StateStore::open_in_memory().unwrap();
+        let base = Utc::now();
+        for (index, id) in ["oldest", "middle", "newest"].iter().enumerate() {
+            let mut session = test_session(id);
+            let delta = i64::try_from(index).unwrap() - 3;
+            session.updated_at = base + Duration::seconds(delta);
+            store.create_session(&session).unwrap();
+        }
+
+        let first_page = store.list_sessions(2, 0).unwrap();
+        assert_eq!(first_page.len(), 2);
+        assert_eq!(first_page[0].id.as_str(), "newest");
+        assert_eq!(first_page[1].id.as_str(), "middle");
+        let second_page = store.list_sessions(2, 2).unwrap();
+        assert_eq!(second_page.len(), 1);
+        assert_eq!(second_page[0].id.as_str(), "oldest");
+        assert_eq!(store.list_sessions(0, 0).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn child_sessions_preserve_lineage() {
+        let store = StateStore::open_in_memory().unwrap();
+        let parent = test_session("parent");
+        store.create_session(&parent).unwrap();
+        let now = Utc::now();
+        for (index, id) in ["child-a", "child-b"].iter().enumerate() {
+            let mut child = test_session(id);
+            child.parent_session_id = Some(parent.id.clone());
+            child.created_at = now + Duration::seconds(i64::try_from(index).unwrap());
+            store.create_session(&child).unwrap();
+        }
+        store.create_session(&test_session("unrelated")).unwrap();
+
+        let children = store.list_child_sessions(&parent.id).unwrap();
+        assert_eq!(
+            children
+                .iter()
+                .map(|session| session.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["child-a", "child-b"]
+        );
+    }
+
+    #[test]
+    fn deleting_session_cascades_transcript_and_search_rows() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("cascade");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(&session.id, &Message::user("unique cascade marker"))
+            .unwrap();
+        assert_eq!(store.search_sessions("cascade", 10).unwrap().len(), 1);
+        assert!(store.delete_session(&session.id).unwrap());
+        assert_eq!(store.load_messages(&session.id).unwrap().len(), 0);
+        assert_eq!(store.search_sessions("cascade", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn append_and_load_messages_preserve_roles_and_tool_calls() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("messages");
+        store.create_session(&session).unwrap();
+        let call = ToolCall {
+            id: "call-7".to_owned(),
+            name: "read_file".to_owned(),
+            arguments: serde_json::json!({"path": "src/lib.rs"}),
+        };
+        let messages = vec![
+            Message::system("You are Hermes."),
+            Message::user("Inspect the crate."),
+            Message::assistant(
+                "I will inspect it.",
+                Some("internal plan".to_owned()),
+                vec![call],
+            ),
+            Message::tool_result("call-7", "read_file", "file contents"),
+        ];
+        let mut ids = Vec::new();
+        for message in &messages {
+            ids.push(store.append_message(&session.id, message).unwrap());
+        }
+        assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+
+        let loaded = store.load_messages(&session.id).unwrap();
+        assert_eq!(loaded, messages);
+        assert_eq!(loaded[2].role, Role::Assistant);
+        assert_eq!(loaded[3].role, Role::Tool);
+        assert_eq!(loaded[3].tool_call_id.as_deref(), Some("call-7"));
+        let stored = store.get_session(&session.id).unwrap().unwrap();
+        assert_eq!(stored.message_count, messages.len());
+    }
+
+    #[test]
+    fn append_to_missing_session_returns_not_found() {
+        let store = StateStore::open_in_memory().unwrap();
+        let error = store
+            .append_message(&SessionId("absent".to_owned()), &Message::user("hello"))
+            .unwrap_err();
+        assert!(matches!(error, hermes_core::HermesError::NotFound(_)));
+        assert_eq!(
+            store
+                .load_messages(&SessionId("absent".to_owned()))
+                .unwrap()
+                .len(),
+            0
+        );
+    }
+
+    #[test]
+    fn fts_search_returns_session_hit_and_snippet() {
+        let store = StateStore::open_in_memory().unwrap();
+        let mut session = test_session("search-hit");
+        session.title = "Rust architecture".to_owned();
+        store.create_session(&session).unwrap();
+        store
+            .append_message(
+                &session.id,
+                &Message::user("Ownership and borrowing keep Rust memory safe."),
+            )
+            .unwrap();
+
+        let hits = store.search_sessions("borrowing", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].session_id, session.id);
+        assert_eq!(hits[0].session_title, "Rust architecture");
+        assert!(hits[0].snippet.to_lowercase().contains("borrowing"));
+        assert!(hits[0].rank.is_finite());
+    }
+
+    #[test]
+    fn fts_search_sanitizes_punctuation_and_operator_text() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("punctuation");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(
+                &session.id,
+                &Message::user("Rust: ownership, borrowing & lifetimes; NEAR(agent)."),
+            )
+            .unwrap();
+
+        assert_ne!(
+            store
+                .search_sessions("ownership, borrowing!", 10)
+                .unwrap()
+                .len(),
+            0
+        );
+        assert_ne!(store.search_sessions("lifetimes?!)", 10).unwrap().len(), 0);
+        assert_ne!(store.search_sessions("NEAR(agent)", 10).unwrap().len(), 0);
+        assert_eq!(store.search_sessions("(?:[]{}^~)", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn fts_search_falls_back_to_like_for_tokenless_query() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("fallback");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(
+                &session.id,
+                &Message::user("Release candidate C++ !!! is ready."),
+            )
+            .unwrap();
+
+        let hits = store.search_sessions("!!!", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].snippet.contains("!!!"));
+    }
+
+    #[test]
+    fn fts_search_honors_limit_and_empty_queries() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("limit");
+        store.create_session(&session).unwrap();
+        for text in ["quantum one", "quantum two", "quantum three"] {
+            store
+                .append_message(&session.id, &Message::user(text))
+                .unwrap();
+        }
+        assert_eq!(store.search_sessions("quantum", 2).unwrap().len(), 2);
+        assert_eq!(store.search_sessions("quantum", 0).unwrap().len(), 0);
+        assert_eq!(store.search_sessions("   ", 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn compression_replaces_transcript_searches_and_records_audit() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("compress");
+        store.create_session(&session).unwrap();
+        for text in [
+            "ancient obsolete xyzzy one",
+            "ancient obsolete xyzzy two",
+            "ancient obsolete xyzzy three",
+        ] {
+            store
+                .append_message(&session.id, &Message::user(text))
+                .unwrap();
+        }
+        let compressed = vec![
+            Message::user("Summary of the old work."),
+            Message::assistant("Fresh compressed context is ready.", None, Vec::new()),
+        ];
+        store
+            .replace_messages_compressed(&session.id, &compressed, "kept recent turns")
+            .unwrap();
+
+        assert_eq!(store.load_messages(&session.id).unwrap(), compressed);
+        assert_eq!(store.search_sessions("xyzzy", 10).unwrap().len(), 0);
+        assert_eq!(store.search_sessions("compressed", 10).unwrap().len(), 1);
+        assert_eq!(
+            store
+                .get_session(&session.id)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            compressed.len()
+        );
+        let records = store.list_compressions(&session.id).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].before_count, 3);
+        assert_eq!(records[0].after_count, 2);
+        assert_eq!(records[0].summary_note, "kept recent turns");
+    }
+
+    #[test]
+    fn compression_rejects_missing_session_without_touching_other_data() {
+        let store = StateStore::open_in_memory().unwrap();
+        let session = test_session("safe");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(&session.id, &Message::user("original"))
+            .unwrap();
+        assert!(
+            store
+                .replace_messages_compressed(
+                    &SessionId("missing".to_owned()),
+                    &[Message::user("replacement")],
+                    "no-op",
+                )
+                .is_err()
+        );
+        assert_eq!(store.load_messages(&session.id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn memory_upsert_keeps_stable_id_and_supports_delete() {
+        let store = StateStore::open_in_memory().unwrap();
+        let tags = vec!["style".to_owned(), "rust".to_owned()];
+        let first = store
+            .upsert_memory(MemoryScope::Agent, "style", "Use explicit types.", &tags)
+            .unwrap();
+        let second = store
+            .upsert_memory(MemoryScope::Agent, "style", "Prefer explicit types.", &tags)
+            .unwrap();
+        assert_eq!(first.id, second.id);
+        assert_eq!(second.content, "Prefer explicit types.");
+        assert_eq!(second.tags, tags);
+        assert_eq!(
+            store.list_memory(Some(MemoryScope::Agent)).unwrap().len(),
+            1
+        );
+        assert!(store.delete_memory(MemoryScope::Agent, "style").unwrap());
+        assert!(!store.delete_memory(MemoryScope::Agent, "style").unwrap());
+        assert_eq!(store.list_memory(None).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn memory_scopes_parse_and_serialize() {
+        assert_eq!(MemoryScope::parse(" AGENT "), Some(MemoryScope::Agent));
+        assert_eq!(MemoryScope::parse("User"), Some(MemoryScope::User));
+        assert_eq!(MemoryScope::parse("global"), None);
+        assert_eq!(MemoryScope::Agent.as_str(), "agent");
+        assert_eq!(
+            serde_json::to_string(&MemoryScope::User).unwrap(),
+            "\"user\""
+        );
+    }
+
+    #[test]
+    fn memory_search_matches_content_key_and_tags() {
+        let store = StateStore::open_in_memory().unwrap();
+        store
+            .upsert_memory(
+                MemoryScope::User,
+                "meal",
+                "Miso soup is a favorite.",
+                &["food".to_owned(), "japanese".to_owned()],
+            )
+            .unwrap();
+        store
+            .upsert_memory(
+                MemoryScope::Agent,
+                "editor",
+                "Use four-space indentation.",
+                &["style".to_owned()],
+            )
+            .unwrap();
+
+        assert_eq!(store.search_memory("miso", 10).unwrap().len(), 1);
+        assert_eq!(store.search_memory("food", 10).unwrap().len(), 1);
+        assert_eq!(store.search_memory("EDITOR", 10).unwrap().len(), 1);
+        assert_eq!(store.search_memory("   ", 10).unwrap().len(), 0);
+        assert_eq!(store.search_memory("miso", 0).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn memory_render_is_bounded_and_grouped_by_scope() {
+        let store = StateStore::open_in_memory().unwrap();
+        store
+            .upsert_memory(MemoryScope::Agent, "agent-a", "Alpha", &[])
+            .unwrap();
+        store
+            .upsert_memory(MemoryScope::Agent, "agent-b", "Beta", &[])
+            .unwrap();
+        store
+            .upsert_memory(MemoryScope::User, "user-a", "Gamma", &[])
+            .unwrap();
+        store
+            .upsert_memory(MemoryScope::User, "user-b", "Delta", &[])
+            .unwrap();
+
+        let rendered = store.render_memory_block(3).unwrap();
+        assert!(rendered.starts_with("# Memory"));
+        assert!(rendered.contains("## Agent"));
+        assert_eq!(
+            rendered
+                .lines()
+                .filter(|line| line.starts_with("- **"))
+                .count(),
+            3
+        );
+        assert_eq!(store.render_memory_block(0).unwrap(), "");
+        assert_eq!(store.render_memory_block(100).unwrap().lines().count(), 9);
+    }
+
+    #[test]
+    fn memory_render_is_empty_for_empty_store() {
+        let store = StateStore::open_in_memory().unwrap();
+        assert_eq!(store.render_memory_block(5).unwrap(), "");
+    }
+
+    #[test]
+    fn cron_job_upsert_get_list_and_delete_roundtrip() {
+        let store = StateStore::open_in_memory().unwrap();
+        let job = test_job("job-1");
+        let created_at = job.created_at;
+        store.upsert_cron_job(&job).unwrap();
+        assert_eq!(store.get_cron_job("job-1").unwrap().unwrap(), job);
+        assert_eq!(store.list_cron_jobs().unwrap().len(), 1);
+
+        let mut updated = job.clone();
+        updated.name = "Updated job".to_owned();
+        updated.enabled = false;
+        updated.target = None;
+        store.upsert_cron_job(&updated).unwrap();
+        let stored = store.get_cron_job("job-1").unwrap().unwrap();
+        assert_eq!(stored.name, "Updated job");
+        assert!(!stored.enabled);
+        assert!(stored.target.is_none());
+        assert_eq!(stored.created_at, created_at);
+        assert!(store.delete_cron_job("job-1").unwrap());
+        assert!(!store.delete_cron_job("job-1").unwrap());
+        assert!(store.get_cron_job("job-1").unwrap().is_none());
+    }
+
+    #[test]
+    fn cron_runs_are_recorded_listed_and_cascade_deleted() {
+        let store = StateStore::open_in_memory().unwrap();
+        let job = test_job("runs");
+        store.upsert_cron_job(&job).unwrap();
+        let first_start = Utc::now() - Duration::minutes(5);
+        let first = CronRunRecord {
+            id: 0,
+            job_id: job.id.clone(),
+            started_at: first_start,
+            finished_at: Some(first_start + Duration::minutes(1)),
+            status: "success".to_owned(),
+            summary: "First run".to_owned(),
+        };
+        let first_id = store.record_cron_run(&first).unwrap();
+        assert!(first_id > 0);
+        assert_eq!(
+            store.get_cron_job(&job.id).unwrap().unwrap().last_status,
+            Some("success".to_owned())
+        );
+
+        let second_start = Utc::now();
+        let second = CronRunRecord {
+            id: 0,
+            job_id: job.id.clone(),
+            started_at: second_start,
+            finished_at: None,
+            status: "running".to_owned(),
+            summary: "Second run".to_owned(),
+        };
+        let second_id = store.record_cron_run(&second).unwrap();
+        assert!(second_id > first_id);
+        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 2);
+        let newest = store.list_cron_runs(&job.id, 1).unwrap();
+        assert_eq!(newest.len(), 1);
+        assert_eq!(newest[0].status, "running");
+        assert_eq!(newest[0].id, second_id);
+        assert!(
+            store
+                .get_cron_job(&job.id)
+                .unwrap()
+                .unwrap()
+                .last_run_at
+                .is_some()
+        );
+
+        assert!(store.delete_cron_job(&job.id).unwrap());
+        assert_eq!(store.list_cron_runs(&job.id, 10).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn backup_produces_restorable_snapshot() {
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("state.db");
+        let backup = directory.path().join("backups/state-copy.db");
+        let store = StateStore::open(&database).unwrap();
+        let session = test_session("backup");
+        store.create_session(&session).unwrap();
+        store
+            .append_message(&session.id, &Message::user("persist across backup"))
+            .unwrap();
+        store.backup_to(&backup).unwrap();
+        assert!(backup.is_file());
+
+        let restored = StateStore::open(&backup).unwrap();
+        assert_eq!(
+            restored.get_session(&session.id).unwrap().unwrap().title,
+            session.title
+        );
+        assert_eq!(restored.load_messages(&session.id).unwrap().len(), 1);
+        assert_eq!(restored.search_sessions("persist", 10).unwrap().len(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn backup_file_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempdir().unwrap();
+        let store = StateStore::open(&directory.path().join("state.db")).unwrap();
+        let backup = directory.path().join("snapshot.db");
+        store.backup_to(&backup).unwrap();
+        let mode = std::fs::metadata(&backup).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_refuses_symlink_database_file() {
+        use std::os::unix::fs::symlink;
+
+        let directory = tempdir().unwrap();
+        let target = directory.path().join("real.db");
+        let link = directory.path().join("link.db");
+        symlink(&target, &link).unwrap();
+        let Err(error) = StateStore::open(&link) else {
+            panic!("symlink database was unexpectedly accepted");
+        };
+        assert!(matches!(error, hermes_core::HermesError::Security(_)));
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn concurrent_appends_are_serialized_and_counted_once() {
+        const THREADS: usize = 8;
+        const PER_THREAD: usize = 10;
+
+        let store = Arc::new(StateStore::open_in_memory().unwrap());
+        let session = test_session("concurrent");
+        store.create_session(&session).unwrap();
+        let session_id = session.id.clone();
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::new();
+        for worker in 0..THREADS {
+            let store = Arc::clone(&store);
+            let barrier = Arc::clone(&barrier);
+            let session_id = session_id.clone();
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                for index in 0..PER_THREAD {
+                    let message = Message::user(format!("worker {worker} message {index}"));
+                    store.append_message(&session_id, &message).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let messages = store.load_messages(&session_id).unwrap();
+        assert_eq!(messages.len(), THREADS * PER_THREAD);
+        assert_eq!(
+            store
+                .get_session(&session_id)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            THREADS * PER_THREAD
+        );
+        let unique = messages
+            .iter()
+            .map(|message| message.content.as_str())
+            .collect::<std::collections::HashSet<_>>();
+        assert_eq!(unique.len(), THREADS * PER_THREAD);
+    }
+
+    #[test]
+    fn independent_stores_share_wal_database_safely() {
+        const THREADS: usize = 2;
+        const PER_THREAD: usize = 8;
+
+        let directory = tempdir().unwrap();
+        let database = directory.path().join("shared.db");
+        let first = Arc::new(StateStore::open(&database).unwrap());
+        let session = test_session("shared");
+        first.create_session(&session).unwrap();
+        let second = Arc::new(StateStore::open(&database).unwrap());
+        let session_id = session.id.clone();
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let mut handles = Vec::new();
+        for (worker, store) in [Arc::clone(&first), second].into_iter().enumerate() {
+            let barrier = Arc::clone(&barrier);
+            let session_id = session_id.clone();
+            handles.push(thread::spawn(move || {
+                barrier.wait();
+                for index in 0..PER_THREAD {
+                    let message = Message::user(format!("store {worker} message {index}"));
+                    store.append_message(&session_id, &message).unwrap();
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        assert_eq!(
+            first.load_messages(&session_id).unwrap().len(),
+            THREADS * PER_THREAD
+        );
+        assert_eq!(
+            first
+                .get_session(&session_id)
+                .unwrap()
+                .unwrap()
+                .message_count,
+            THREADS * PER_THREAD
+        );
+    }
+}

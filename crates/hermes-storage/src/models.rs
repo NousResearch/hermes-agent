@@ -1,0 +1,129 @@
+//! Public storage records returned by the Hermes SQLite state store.
+//!
+//! These types are deliberately transport-neutral: every record is
+//! serializable so it can be surfaced by the CLI, gateway, or TUI without
+//! tying callers to `rusqlite` row types.
+
+use chrono::{DateTime, Utc};
+use hermes_core::SessionId;
+use serde::{Deserialize, Serialize};
+
+/// A full-text session search result.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// Session containing the matching message.
+    pub session_id: SessionId,
+    /// Human-readable title of the matching session.
+    pub session_title: String,
+    /// Matched excerpt from the message content.
+    pub snippet: String,
+    /// Raw SQLite FTS5 BM25 rank (lower values sort before higher values).
+    pub rank: f64,
+}
+
+/// Visibility scope for a persisted memory entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MemoryScope {
+    /// Guidance visible to the agent itself, such as working preferences.
+    Agent,
+    /// Durable facts explicitly scoped to the user.
+    User,
+}
+
+impl MemoryScope {
+    /// Return the canonical lowercase SQLite representation.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Agent => "agent",
+            Self::User => "user",
+        }
+    }
+
+    /// Parse a case-insensitive canonical scope string.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "agent" => Some(Self::Agent),
+            "user" => Some(Self::User),
+            _ => None,
+        }
+    }
+}
+
+/// A durable agent or user memory entry.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemoryEntry {
+    /// Stable UUID-like memory identifier.
+    pub id: String,
+    /// Whether the entry belongs to the agent or the user.
+    pub scope: MemoryScope,
+    /// Scope-unique memory key.
+    pub key: String,
+    /// Memory body.
+    pub content: String,
+    /// Searchable tags attached to the entry.
+    pub tags: Vec<String>,
+    /// Last update timestamp in UTC.
+    pub updated_at: DateTime<Utc>,
+}
+
+/// A configured cron job persisted by the state store.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CronJobRecord {
+    /// Stable job identifier.
+    pub id: String,
+    /// Human-readable job name.
+    pub name: String,
+    /// Cron expression controlling execution.
+    pub schedule: String,
+    /// Prompt sent when the job fires.
+    pub prompt: String,
+    /// Platform surface that launched or owns the job.
+    pub platform: String,
+    /// Optional platform-specific delivery target.
+    pub target: Option<String>,
+    /// Whether the scheduler should execute this job.
+    pub enabled: bool,
+    /// Next scheduled execution time, when known.
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// Last execution time, when the job has run.
+    pub last_run_at: Option<DateTime<Utc>>,
+    /// Status of the most recent execution.
+    pub last_status: Option<String>,
+    /// Creation timestamp in UTC.
+    pub created_at: DateTime<Utc>,
+}
+
+/// A single execution record for a cron job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CronRunRecord {
+    /// SQLite-assigned execution identifier.
+    pub id: i64,
+    /// Parent cron job identifier.
+    pub job_id: String,
+    /// Execution start timestamp in UTC.
+    pub started_at: DateTime<Utc>,
+    /// Execution completion timestamp, or `None` while still running.
+    pub finished_at: Option<DateTime<Utc>>,
+    /// Terminal or in-progress status label.
+    pub status: String,
+    /// Short human-readable execution summary.
+    pub summary: String,
+}
+
+/// An audit record for a context compression pass.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompressionRecord {
+    /// SQLite-assigned compression identifier.
+    pub id: i64,
+    /// Session whose transcript was compressed.
+    pub session_id: SessionId,
+    /// Number of messages before compression.
+    pub before_count: usize,
+    /// Number of messages retained after compression.
+    pub after_count: usize,
+    /// Human-readable note describing the compression result.
+    pub summary_note: String,
+    /// Compression timestamp in UTC.
+    pub created_at: DateTime<Utc>,
+}

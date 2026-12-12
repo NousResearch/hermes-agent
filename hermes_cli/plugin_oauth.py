@@ -26,7 +26,11 @@ from typing import Any, Callable, Mapping, Optional
 from urllib.parse import urlparse
 
 _SECTION = "plugin_oauth"
-_EXPIRY_MARGIN_MS = 120_000  # refresh this long before expiry, as the credential pool does
+_REFRESH_MARGIN_S = 120  # default: refresh this long before expiry, as the credential pool does
+# An IdP that will not refresh an access token which is still valid says so in ``error_description``
+# (hh.ru: ``invalid_grant`` / "token not expired"). The grant is fine, the refresh was only too early.
+_NOT_EXPIRED_DESCRIPTIONS = frozenset({"token not expired"})
+_NOT_EXPIRED = "oauth_token_not_expired"
 _TOKEN_TIMEOUT = 10.0  # below AUTH_LOCK_TIMEOUT_SECONDS: a peer waiting for the refresh lock outlives the POST
 _CLIENT_ERROR_CODES = frozenset({"invalid_client", "unauthorized_client", "invalid_scope"})
 _ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -51,16 +55,20 @@ class OAuthClient:
     redirect_port: int = 0  # 0 = OS-assigned; pinned for an IdP that allowlists an exact redirect URI
     redirect_path: str = "/callback"
     redirect_host: str = "127.0.0.1"  # "localhost" for an IdP that refuses IP-address redirect URIs
+    refresh_margin_seconds: int = _REFRESH_MARGIN_S  # 0 for an IdP that refuses to refresh a live token (hh.ru)
 
     @property
     def fingerprint(self) -> str:
         """Hash of every field: a grant is used only with the entry it was made for. A field left at its
-        default is not hashed, so an entry that declares none of the later fields keeps its old grant."""
-        fields = {k: v for k, v in asdict(self).items() if k not in _DEFAULTED or v != _DEFAULTED[k]}
+        default is not hashed, so an entry that declares none of the later fields keeps its old grant.
+        When to refresh is not part of the consent, so a plugin may tune it without a new sign-in."""
+        fields = {k: v for k, v in asdict(self).items()
+                  if k not in _UNHASHED and (k not in _DEFAULTED or v != _DEFAULTED[k])}
         return hashlib.sha256(json.dumps(fields, sort_keys=True).encode("utf-8")).hexdigest()
 
 
 _DEFAULTED = {"scope_separator": " ", "redirect_port": 0, "redirect_path": "/callback", "redirect_host": "127.0.0.1"}
+_UNHASHED = frozenset({"refresh_margin_seconds"})
 # fullmatch; no "//" and no "." / ".." segment, since clients and the server rewrite those and the callback would 404
 _REDIRECT_PATH_RE = re.compile(r"(?!.*//)(?!(?:.*/)?\.\.?(?:/|$))/[A-Za-z0-9._~/-]*")
 
@@ -129,6 +137,9 @@ def _entry_problems(entry: dict, where: str) -> list[str]:
         problems.append(f"{where}.redirect_path: must be a URL path starting with / (letters, digits, ._~-/; no // or . / .. segments)")
     if entry.get("redirect_host", "127.0.0.1") not in ("127.0.0.1", "localhost"):
         problems.append(f"{where}.redirect_host: must be 127.0.0.1 or localhost")
+    margin = entry.get("refresh_margin_seconds", _REFRESH_MARGIN_S)
+    if isinstance(margin, bool) or not isinstance(margin, int) or not 0 <= margin <= 3600:
+        problems.append(f"{where}.refresh_margin_seconds: must be a whole number of seconds from 0 to 3600")
     return problems
 
 
@@ -139,7 +150,8 @@ def _client(entry: dict) -> OAuthClient:
         client_secret_env=entry.get("client_secret_env") or "",
         authorize_params=tuple(sorted((entry.get("authorize_params") or {}).items())),
         scope_separator=entry.get("scope_separator", " "), redirect_port=entry.get("redirect_port", 0),
-        redirect_path=entry.get("redirect_path", "/callback"), redirect_host=entry.get("redirect_host", "127.0.0.1"))
+        redirect_path=entry.get("redirect_path", "/callback"), redirect_host=entry.get("redirect_host", "127.0.0.1"),
+        refresh_margin_seconds=entry.get("refresh_margin_seconds", _REFRESH_MARGIN_S))
 
 
 def parse_oauth_clients(manifest: Mapping[str, Any]) -> tuple[list[OAuthClient], list[str]]:
@@ -324,6 +336,9 @@ def _token_error(key: str, status: int, payload: Mapping[str, Any]):
     from hermes_cli.auth import _OAUTH_GRANT_DEAD_CODES
 
     error = str(payload.get("error") or "").strip()
+    description = str(payload.get("error_description") or "").strip().lower()
+    if error == "invalid_grant" and description in _NOT_EXPIRED_DESCRIPTIONS:  # too early, not revoked
+        return _auth_error(key, "the token endpoint refreshes the access token only after it expires.", _NOT_EXPIRED)
     if error in _OAUTH_GRANT_DEAD_CODES or error in _CLIENT_ERROR_CODES:
         return _auth_error(key, f"the token endpoint refused the request (HTTP {status}, {error}).", error)
     return _auth_error(key, f"the token endpoint failed with HTTP {status}.", "oauth_refresh_failed")
@@ -407,10 +422,10 @@ def _usable_grant(row: Optional[dict], client: OAuthClient, key: str) -> dict:
     return row
 
 
-def _live_token(row: Mapping[str, Any]) -> str:
+def _live_token(row: Mapping[str, Any], client: OAuthClient) -> str:
     token = str(row.get("access_token") or "")
     expires = row.get("expires_at_ms")
-    live = expires is None or int(expires) > int(time.time() * 1000) + _EXPIRY_MARGIN_MS
+    live = expires is None or int(expires) > int(time.time() * 1000) + client.refresh_margin_seconds * 1000
     return token if token and live else ""
 
 
@@ -440,14 +455,23 @@ def _bearer(plugin_dir: Path, client: OAuthClient) -> str:
     """A live access token for the plugin's grant. Reading takes no lock (writes are atomic); a refresh
     re-reads under the lock, because a peer may have rotated the grant meanwhile."""
     from hermes_cli.auth import _auth_store_lock
+    from hermes_cli.auth_constants import AuthError
 
     key = f"{plugin_key(plugin_dir)}:{client.id}"
-    token = _live_token(_usable_grant(_read_grant(key), client, key))
+    token = _live_token(_usable_grant(_read_grant(key), client, key), client)
     if token:
         return token
     with _auth_store_lock():
         row = _usable_grant(_read_grant(key), client, key)
-        return _live_token(row) or _refresh(client, key, row)
+        token = _live_token(row, client)
+        if token:
+            return token
+        try:
+            return _refresh(client, key, row)
+        except AuthError as exc:
+            if exc.code != _NOT_EXPIRED or not row.get("access_token"):
+                raise
+            return str(row["access_token"])  # the IdP says the token it issued is still valid
 
 
 def _plugin_oauth_spec(plugin_dir: Path, provider: str):
@@ -540,7 +564,11 @@ def _cli_refresh(args: Any, client: OAuthClient, key: str) -> bool:
     try:
         with _auth_store_lock():
             _refresh(client, key, _usable_grant(_read_grant(key), client, key))
-    except (AuthError, ProviderNotSignedIn) as exc:
+    except AuthError as exc:
+        if exc.code == _NOT_EXPIRED:
+            raise SystemExit(f"Not refreshed: {exc} The sign-in is kept.") from None
+        raise SystemExit(f"Refresh failed: {exc}") from None
+    except ProviderNotSignedIn as exc:
         raise SystemExit(f"Refresh failed: {exc}") from None
     print(f"{key}: refreshed")
     return True

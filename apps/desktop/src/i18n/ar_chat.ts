@@ -37,8 +37,10 @@ export const arChat = {
     voiceEngineGeminiLive: 'Gemini Live (ثنائي الاتجاه، يفوّض إلى Hermes)',
     voiceEngineLiveNeedsKey: 'GPT-Live: سجّل الدخول أو أضف مفتاح OpenAI API',
     voiceEngineGeminiLiveNeedsKey: 'Gemini Live: أضف مفتاح Gemini API',
-    voiceEngineNotInNous: 'تعمل الأصوات المباشرة عبر حسابك الخاص في OpenAI أو xAI أو Google، وليس عبر اشتراك Nous. تحويل الكلام إلى نص + صوت Hermes يعمل مع Nous.',
-    voiceAccessDescription: 'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو عبر مفتاح API الخاص بك. عند توفر الاثنين يُستخدم الاشتراك أولاً، ثم يتولى مفتاح API عندما تنفد حصة الصوت في الخطة.',
+    voiceEngineNotInNous:
+      'تعمل الأصوات المباشرة عبر حسابك الخاص في OpenAI أو xAI أو Google، وليس عبر اشتراك Nous. تحويل الكلام إلى نص + صوت Hermes يعمل مع Nous.',
+    voiceAccessDescription:
+      'تعمل الأصوات المباشرة عبر تسجيل الدخول إلى اشتراكك أو عبر مفتاح API الخاص بك. عند توفر الاثنين يُستخدم الاشتراك أولاً، ثم يتولى مفتاح API عندما تنفد حصة الصوت في الخطة.',
     voiceAccessUse: engine => `يعمل ${engine} عبر`,
     voiceAccessAuto: 'الاشتراك أولاً، ثم مفتاح API',
     voiceAccessSubscriptionOnly: 'الاشتراك فقط',
@@ -49,7 +51,8 @@ export const arChat = {
     voiceAccessKeyAdded: vendor => `مفتاح ${vendor} API: مُضاف`,
     voiceAccessKeyMissing: vendor => `مفتاح ${vendor} API: غير مُضاف`,
     voiceAccessAddKey: 'إضافة مفتاح API',
-    voiceAccessNextSubscription: (account, fallsBack) => (fallsBack ? `المكالمة التالية: خطة ${account}، ثم مفتاح API إذا نفدت` : `المكالمة التالية: خطة ${account}`),
+    voiceAccessNextSubscription: (account, fallsBack) =>
+      fallsBack ? `المكالمة التالية: خطة ${account}، ثم مفتاح API إذا نفدت` : `المكالمة التالية: خطة ${account}`,
     voiceAccessNextApiKey: vendor => `المكالمة التالية: مفتاح ${vendor} API (يُحتسب بالدقيقة)`,
     voiceAccessNextNone: 'المكالمة التالية: غير متاحة بعد.',
     voiceAccessNextPinned: 'المكالمة التالية: غير متاحة مع هذا الاختيار. سجّل الدخول أو اختر خيارًا آخر أعلاه.',
@@ -130,7 +133,8 @@ export const arChat = {
       '/usage': 'عرض استخدام الرموز وحدود الطلبات؛ reset يسترد إعادة ضبط محفوظة لحدود Codex',
       '/platform': 'إيقاف منصة بوابة متعثرة مؤقتًا أو استئنافها أو عرضها',
       '/version': 'عرض إصدار Hermes Agent',
-      '/debug': 'تقرير تصحيح الأخطاء (الإصدارات وأسماء مفاتيح الإعداد وأعداد الأخطاء؛ دون نص السجلات): يعرض إشعار الخصوصية أولًا؛ /debug upload يشارك الروابط',
+      '/debug':
+        'تقرير تصحيح الأخطاء (الإصدارات وأسماء مفاتيح الإعداد وأعداد الأخطاء؛ دون نص السجلات): يعرض إشعار الخصوصية أولًا؛ /debug upload يشارك الروابط',
       '/model': 'تبديل نموذج هذه الجلسة'
     },
     hotkeyDescs: {
@@ -169,8 +173,7 @@ export const arChat = {
     queueDroppedBody:
       'أُسقط هذا العنصر في الخلفية لأن جلسته تعذّر استئنافها بعد محاولات متكررة. بقية قائمة الانتظار لم تتأثر.',
     terminalSelectionMissingTitle: 'تحديد الطرفية غير متاح',
-    terminalSelectionMissingBody:
-      'أعد تحديد أسطر الطرفية (Ctrl/Cmd+L) قبل الإرسال — لا يحتوي هذا الوسم على النص الأصلي.',
+    terminalSelectionMissingBody: 'أعد تحديد أسطر الطرفية (Ctrl/Cmd+L) قبل الإرسال — لا يحتوي هذا الوسم على النص الأصلي.',
     queuedTerminalSelectionExpiredBody:
       'تحديد الطرفية في قائمة الانتظار لم يعد متاحا. أعد تحديد الأسطر (Ctrl/Cmd+L) وضع الرسالة في القائمة مجددا.',
     previewUnavailable: 'المعاينة غير متاحة',
@@ -468,7 +471,8 @@ export const arChat = {
     branchStopCurrent: 'أوقف الدور الحالي قبل التفريع',
     branchNoText: 'لا يوجد نص للتفريع',
     branchHistoryMissing: 'لم يعد هذا الدور في السجل المحفوظ للمحادثة، لذا لا يوجد ما يمكن التفريع منه.',
-    branchHistoryTooLarge: 'هذه المحادثة أكبر من أن تُحمَّل كاملة، لذا لا يمكن التفريع من دور في السجل السابق. فرِّع من دور أحدث بدلًا من ذلك.',
+    branchHistoryTooLarge:
+      'هذه المحادثة أكبر من أن تُحمَّل كاملة، لذا لا يمكن التفريع من دور في السجل السابق. فرِّع من دور أحدث بدلًا من ذلك.',
     branchHistoryUnreadable: 'تعذّرت قراءة السجل المحفوظ للمحادثة، لذا لم يُفرَّع هذا الدور. حاول مرة أخرى.',
     branchTitle: n => `مسودة: تفريع #${n}`,
     branchFailed: 'فشل التفريع',

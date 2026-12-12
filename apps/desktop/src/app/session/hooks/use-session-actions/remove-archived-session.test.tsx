@@ -146,5 +146,4 @@ describe('removeSession × archived view store', () => {
     await act(() => handle.removeSession(row.id, row))
     expect(deleteSession).toHaveBeenCalledWith(row.id, { connectionId: 'remote-b', profile: 'research' })
   })
-
 })

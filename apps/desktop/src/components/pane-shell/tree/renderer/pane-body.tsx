@@ -45,9 +45,7 @@ export function PaneBody({ wrap, hidden, children }: PaneBodyProps) {
     }
 
     const next = latestSize.current
-    setSize(previous =>
-      previous?.width === next.width && previous.height === next.height ? previous : next
-    )
+    setSize(previous => (previous?.width === next.width && previous.height === next.height ? previous : next))
   }, [hidden])
 
   const body = (

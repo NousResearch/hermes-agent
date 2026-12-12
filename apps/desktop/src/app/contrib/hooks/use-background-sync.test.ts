@@ -65,7 +65,9 @@ const { refreshProjectTree, refreshProjects } = await import('@/store/projects')
 
 const ACTIVE_RUNTIME_ID = 'runtime-active'
 const ACTIVE_STORED_ID = 'stored-active'
-const TAIL_CAPTURE_OPT = expect.objectContaining({ tailCapture: expect.objectContaining({ capture: expect.any(Function) }) })
+const TAIL_CAPTURE_OPT = expect.objectContaining({
+  tailCapture: expect.objectContaining({ capture: expect.any(Function) })
+})
 const PASSIVE_TAIL_CAPTURE_OPT = expect.objectContaining({
   passive: true,
   tailCapture: expect.objectContaining({ capture: expect.any(Function) })
@@ -1085,7 +1087,11 @@ describe('reconcileActiveTranscript', () => {
 
     await fixture.refresh()
 
-    expect(getLatestSessionMessages).toHaveBeenCalledWith(S, expect.objectContaining({ profile: 'omar' }), TAIL_CAPTURE_OPT)
+    expect(getLatestSessionMessages).toHaveBeenCalledWith(
+      S,
+      expect.objectContaining({ profile: 'omar' }),
+      TAIL_CAPTURE_OPT
+    )
     expect(getLatestSessionMessages).not.toHaveBeenCalledWith(S, 'default', expect.anything())
     expect(getLatestSessionMessages).not.toHaveBeenCalledWith(
       S,

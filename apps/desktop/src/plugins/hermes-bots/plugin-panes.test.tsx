@@ -347,7 +347,6 @@ describe('a desktop without host.paneVisibility', () => {
   })
 })
 
-
 it('removes only the Bots sidebar tab while the redesign is on and restores it when rolled back', () => {
   const unbind = bindBotsPaneToShell()
   setPortalPreferred(false)

@@ -47,7 +47,12 @@ export function publishRosterSnapshot({
 
   // Names were already reconciled when the snapshot was fetched
   // (data.ts::fetchRosterSnapshot), for every reader, pane open or not.
-  pullServerAvatars(activeSourceRoster)
+  // Rows of other connections read their art from their own backend; rows of a
+  // source that is offline or does not serve them would only dial a dead link.
+  pullServerAvatars(
+    activeSourceRoster,
+    roster.filter(row => row.remoteSource && !row.ghost && !row.retained && !row.unserved)
+  )
   trackInboundActivity(roster)
   backfillMessagingProtocol(activeSourceRoster)
 }

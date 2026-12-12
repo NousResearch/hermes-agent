@@ -345,3 +345,79 @@ describe('roster avatar sync (#102978)', () => {
     expect(reads()).toBe(2)
   })
 })
+
+/**
+ * Rows of OTHER connections (`remoteRoster`) cannot be read through the active
+ * gateway: it would answer from its own same-named profile — another machine's
+ * face. Each asks its own backend, and no local art is ever pushed to it.
+ */
+describe('remote roster avatars', () => {
+  const remoteRow = (name: string, extra: Partial<RosterRow> = {}) =>
+    ({
+      connectionId: 'vera',
+      connectionKind: 'remote',
+      has_avatar: true,
+      name,
+      remoteSource: true,
+      route: { connectionId: 'vera', mode: 'remote', profile: name, targetProfile: name },
+      sourceScoped: true,
+      ...extra
+    }) as RosterRow
+
+  it("reads a remote bot's avatar from its own backend, never the active gateway", async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    const image = 'data:image/png;base64,REMOTE'
+    hostMock.requestProfile.mockResolvedValue({ data: image, found: true })
+
+    pullServerAvatars([], [remoteRow('scout')])
+
+    await vi.waitFor(() => expect($botMeta.get()['vera::scout']?.image).toBe(image))
+    expect(hostMock.request).not.toHaveBeenCalled()
+    expect(hostMock.requestProfile).toHaveBeenCalledWith(
+      { connectionId: 'vera', mode: 'remote', profile: 'scout', targetProfile: 'scout' },
+      'profiles.get_asset',
+      { asset: 'avatar', name: 'scout' }
+    )
+  })
+
+  it('addresses an aliased remote row by its backend profile name', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    hostMock.requestProfile.mockResolvedValue({ found: false })
+
+    pullServerAvatars(
+      [],
+      [
+        remoteRow('mara', {
+          route: { connectionId: 'vera', mode: 'remote', profile: 'mara', targetProfile: 'default' }
+        })
+      ]
+    )
+
+    await vi.waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
+    expect(hostMock.requestProfile.mock.calls[0][2]).toEqual({ asset: 'avatar', name: 'default' })
+  })
+
+  it('never pushes local art to a remote backend that has none', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    $botMeta.set({ 'vera::scout': { image: 'data:image/png;base64,LOCAL' } })
+
+    pullServerAvatars([], [remoteRow('scout', { has_avatar: false })])
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    expect(hostMock.request).not.toHaveBeenCalled()
+    expect(hostMock.requestProfile).not.toHaveBeenCalled()
+  })
+
+  it('stops asking a remote backend that has no asset RPC', async () => {
+    const { pullServerAvatars } = await import('./profile-ops')
+    hostMock.requestProfile.mockRejectedValue(Object.assign(new Error('Method not found'), { code: -32601 }))
+
+    pullServerAvatars([], [remoteRow('legacy')])
+    await vi.waitFor(() => expect(hostMock.requestProfile).toHaveBeenCalledTimes(1))
+    await new Promise(resolve => setTimeout(resolve, 0))
+
+    pullServerAvatars([], [remoteRow('legacy')])
+    await new Promise(resolve => setTimeout(resolve, 0))
+    expect(hostMock.requestProfile).toHaveBeenCalledTimes(1)
+  })
+})

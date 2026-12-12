@@ -191,7 +191,8 @@ describe('guardSourceToBundleMigration', () => {
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
-      reason: 'migrated-deleted'
+      reason: 'migrated-deleted',
+      sourceRoot: '/home/u/.hermes/hermes-agent'
     })
 
     expect(dialog.showMessageBox).toHaveBeenCalledWith(
@@ -232,7 +233,8 @@ describe('guardSourceToBundleMigration', () => {
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
-      reason: 'migrated-switched-over'
+      reason: 'migrated-switched-over',
+      sourceRoot: '/home/u/.hermes/hermes-agent'
     })
 
     // Never offers a delete button for dirty/forked checkouts.
@@ -310,7 +312,8 @@ describe('guardSourceToBundleMigration', () => {
 
     await expect(guardSourceToBundleMigration(deps)).resolves.toEqual({
       action: 'continue',
-      reason: 'migrated-deleted'
+      reason: 'migrated-deleted',
+      sourceRoot: '/home/u/.hermes/hermes-agent'
     })
 
     expect(migrateSource).toHaveBeenNthCalledWith(1, expect.objectContaining({ forceStop: false }))
@@ -355,5 +358,71 @@ describe('guardSourceToBundleMigration', () => {
         buttons: ['Clean up old shims & switch over', 'Not now']
       })
     )
+  })
+})
+
+describe('source migration consent wording', () => {
+  const keepCheckout = { can_delete_checkout: false, git: undefined }
+
+  it('discloses the installer shortcut handoff on Windows for every switch-over choice, without promising CLI and gateway only', async () => {
+    for (const inspection of [makeInspection(keepCheckout), makeInspection({ can_delete_checkout: true })]) {
+      const { deps, dialog } = makeDeps({ platform: 'win32', inspectSource: vi.fn(async () => inspection) })
+      dialog.showMessageBox.mockResolvedValueOnce({ response: inspection.can_delete_checkout ? 2 : 1, checkboxChecked: false })
+      await guardSourceToBundleMigration(deps)
+      const options = (dialog.showMessageBox.mock.calls[0] as unknown as [{ detail: string; buttons: string[] }])[0]
+      const detail = String(options.detail)
+      const lead = inspection.can_delete_checkout ? 'Migrating or switching over' : 'Switching over'
+
+      // "Not now" is always offered, so the shortcut change must never be attributed to "either choice".
+      expect(options.buttons).toContain('Not now')
+      expect(detail).not.toMatch(/Either choice/i)
+      expect(detail).toContain(
+        `${lead} also removes the Start Menu Hermes shortcut the installer created for this checkout ` +
+          '(bundled Hermes Agent has its own Start Menu entry) and points its Desktop Hermes shortcut at bundled Hermes Agent; ' +
+          'other shortcuts are left unchanged.'
+      )
+      expect(detail).not.toMatch(/points the Desktop and Start Menu/)
+      expect(detail).not.toMatch(/only hands off/)
+
+      if (!inspection.can_delete_checkout) {
+        expect(detail).toContain(
+          "Switching over hands off CLI links, the gateway and the installer's Hermes shortcuts to bundled Hermes Agent."
+        )
+      }
+    }
+  })
+
+  it('keeps the non-Windows wording unchanged', async () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const { deps, dialog } = makeDeps({ platform, inspectSource: vi.fn(async () => makeInspection(keepCheckout)) })
+      dialog.showMessageBox.mockResolvedValueOnce({ response: 1, checkboxChecked: false })
+      await guardSourceToBundleMigration(deps)
+      const detail = String((dialog.showMessageBox.mock.calls[0] as unknown as [{ detail: string }])[0].detail)
+
+      expect(detail).toContain('Switching over only hands off CLI links and the gateway to bundled Hermes Agent.')
+      expect(detail).not.toMatch(/shortcut/i)
+    }
+  })
+})
+
+describe('accepted migration source root', () => {
+  it('names the migrated checkout on a successful switch with warnings (migrated-partial), never on failures', async () => {
+    const partial = makeDeps({
+      migrateSource: vi.fn(async () =>
+        makeMigrationResult({ status: 'switched_only', deleted_checkout: false, warnings: ['kept checkout'] })
+      )
+    })
+
+    await expect(guardSourceToBundleMigration(partial.deps)).resolves.toEqual({
+      action: 'continue',
+      reason: 'migrated-partial',
+      sourceRoot: '/home/u/.hermes/hermes-agent'
+    })
+
+    const failed = makeDeps({ migrateSource: vi.fn(async () => makeMigrationResult({ ok: false, status: 'failed' })) })
+    const result = await guardSourceToBundleMigration(failed.deps)
+
+    expect(result.reason).toBe('migration-failed')
+    expect(result.sourceRoot).toBeUndefined()
   })
 })

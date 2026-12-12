@@ -14,7 +14,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import type { App, Dialog } from 'electron'
+import type { App, Dialog, Shell } from 'electron'
 
 import {
   gatewayUnitDirs,
@@ -60,6 +60,11 @@ import {
 } from './source-migration-guard'
 import { bundleStampVersion, isStableBundledDesktop } from './stable-bundle-guard'
 import { relaunchUpdatedAppImage } from './updater/appimage-client'
+import {
+  type PackageActivation,
+  repairSourceDesktopShortcuts,
+  RESOLVE_PACKAGE_ACTIVATION_PS
+} from './windows-source-shortcuts'
 
 const SOURCE_MIGRATION_INSPECT_TIMEOUT_MS = 15_000
 const SOURCE_MIGRATION_RUN_TIMEOUT_MS = 45_000
@@ -545,8 +550,78 @@ export interface BundleLaunchGuardsDeps {
   installStamp: Readonly<InstallStamp> | null
   hermesHome: string
   resourcesPath: string
+  /** Windows: per-user shortcut access for handing off installer-created source shortcuts. */
+  shortcuts?: Pick<Shell, 'readShortcutLink' | 'writeShortcutLink'>
   onMacGuardResult?: (result: MacApplicationsGuardResult) => void
   log: (message: string) => void
+}
+
+/** Only an affirmative, successful migration of a source checkout on this launch authorizes shortcut changes. */
+const SHORTCUT_REPAIR_REASONS = new Set<SourceMigrationGuardResult['reason']>([
+  'migrated-switched-over',
+  'migrated-deleted',
+  'migrated-partial'
+])
+
+/**
+ * Windows only: right after this launch's accepted source switch, hand off the installer-created
+ * `Hermes.lnk` for that checkout: remove the Start Menu one (the package has its own entry) and
+ * point the Desktop one at the registered package. Never blocks startup.
+ */
+export function scheduleSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceMigrationResult: SourceMigrationGuardResult | null,
+  userDataDir: string
+): Promise<unknown> | null {
+  const sourceRoot = sourceMigrationResult?.sourceRoot
+
+  if (process.platform !== 'win32' || !sourceMigrationResult || !sourceRoot || !SHORTCUT_REPAIR_REASONS.has(sourceMigrationResult.reason)) {
+    return null
+  }
+
+  return runSourceShortcutRepair(deps, sourceRoot, userDataDir).catch(error => {
+    deps.log(`[migration] source shortcut repair failed: ${error instanceof Error ? error.message : String(error)}`)
+  })
+}
+
+async function runSourceShortcutRepair(
+  deps: BundleLaunchGuardsDeps,
+  sourceRoot: string,
+  userDataDir: string
+): Promise<unknown> {
+  const shortcuts = deps.shortcuts ?? (await import('electron')).shell
+
+  return repairSourceDesktopShortcuts({
+    platform: process.platform,
+    env: process.env,
+    sourceRoot,
+    desktopFolders: [deps.app.getPath('desktop')],
+    startMenuFolders: [path.win32.join(deps.app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs')],
+    prepareIcon: () => {
+      const source = path.join(deps.resourcesPath, 'icon.ico')
+
+      if (!fs.existsSync(source)) {
+        return null
+      }
+
+      const target = path.join(userDataDir, 'Hermes.ico')
+      fs.copyFileSync(source, target)
+
+      return target
+    },
+    readShortcutLink: shortcutPath => shortcuts.readShortcutLink(shortcutPath),
+    writeShortcutLink: (shortcutPath, operation, options) => shortcuts.writeShortcutLink(shortcutPath, operation, options),
+    resolveActivation: async (): Promise<PackageActivation> => {
+      const { runChannelPowerShell } = await import('./updater/channel-native')
+      const result = await runChannelPowerShell(
+        RESOLVE_PACKAGE_ACTIVATION_PS,
+        JSON.stringify({ executable: process.execPath })
+      )
+
+      return JSON.parse(result.stdout) as PackageActivation
+    },
+    log: deps.log
+  })
 }
 
 /**
@@ -719,6 +794,8 @@ export async function runBundleLaunchGuards(deps: BundleLaunchGuardsDeps): Promi
       log: deps.log
     })
   }
+
+  void scheduleSourceShortcutRepair(deps, sourceMigrationResult, userDataDir)
 
   return {
     macGuardResult,

@@ -129,6 +129,8 @@ export type SourceMigrationGuardResult = {
     | 'user-declined'
   remembered?: boolean
   error?: string
+  /** Set only when THIS launch completed an accepted migration of this source checkout. */
+  sourceRoot?: string
 }
 
 export interface SourceMigrationGuardDeps {
@@ -283,7 +285,8 @@ function buildHandoffParts(report: SourceInspectionReport): string[] {
 function buildMigrationDetailLines(
   appName: string,
   report: SourceInspectionReport,
-  hasDowngradeRisk: boolean
+  hasDowngradeRisk: boolean,
+  platform: NodeJS.Platform
 ): string[] {
   const lines: string[] = []
 
@@ -313,7 +316,17 @@ function buildMigrationDetailLines(
     const reasonText = formatKeepReasons(report.git?.keep_reasons ?? [])
     lines.push(
       `Your source checkout will NOT be deleted because ${reasonText || 'it may contain local work'}. ` +
-        `Switching over only hands off CLI links and the gateway to bundled ${appName}.`
+        (platform === 'win32'
+          ? `Switching over hands off CLI links, the gateway and the installer's Hermes shortcuts to bundled ${appName}.`
+          : `Switching over only hands off CLI links and the gateway to bundled ${appName}.`)
+    )
+  }
+
+  if (platform === 'win32' && report.source_root) {
+    lines.push(
+      `${report.can_delete_checkout ? 'Migrating or switching over' : 'Switching over'} also removes the Start Menu Hermes shortcut the installer created for this checkout ` +
+        `(bundled ${appName} has its own Start Menu entry) and points its Desktop Hermes shortcut at bundled ${appName}; ` +
+        `other shortcuts are left unchanged.`
     )
   }
 
@@ -326,7 +339,8 @@ function buildMigrationDetailLines(
 
 function buildMigrationPromptOptions(
   appName: string,
-  report: SourceInspectionReport
+  report: SourceInspectionReport,
+  platform: NodeJS.Platform
 ): {
   options: MessageBoxOptions
   deleteIndex: number | null
@@ -334,7 +348,7 @@ function buildMigrationPromptOptions(
   cancelIndex: number
 } {
   const hasDowngradeRisk = report.downgrade_risk.newer_than_bundle || report.downgrade_risk.schema_newer
-  const detail = buildMigrationDetailLines(appName, report, hasDowngradeRisk).join('\n')
+  const detail = buildMigrationDetailLines(appName, report, hasDowngradeRisk, platform).join('\n')
 
   if (report.can_delete_checkout) {
     return {
@@ -537,7 +551,7 @@ async function finalizeMigrationOutcome(
       noLink: true
     })
 
-    return { action: 'continue', reason: 'migrated-partial' }
+    return { action: 'continue', reason: 'migrated-partial', ...migratedRoot(report, execResult) }
   }
 
   deps.log(
@@ -552,8 +566,14 @@ async function finalizeMigrationOutcome(
 
   return {
     action: 'continue',
-    reason: execResult.deleted_checkout ? 'migrated-deleted' : 'migrated-switched-over'
+    reason: execResult.deleted_checkout ? 'migrated-deleted' : 'migrated-switched-over',
+    ...migratedRoot(report, execResult)
   }
+}
+
+/** The checkout this launch's successful migration acted on (never a saved, possibly stale root). */
+function migratedRoot(report: SourceInspectionReport, execResult: SourceMigrationExecutionResult): { sourceRoot?: string } {
+  return execResult.status !== 'cleaned_dangling_shims' && report.source_root ? { sourceRoot: report.source_root } : {}
 }
 
 function precheckSourceMigration(deps: SourceMigrationGuardDeps): SourceMigrationGuardResult | null {
@@ -628,7 +648,7 @@ export async function guardSourceToBundleMigration(
       return { action: 'continue', reason: 'dismissed' }
     }
 
-    const prompt = buildMigrationPromptOptions(deps.appName, report)
+    const prompt = buildMigrationPromptOptions(deps.appName, report, deps.platform ?? process.platform)
     const { response, checkboxChecked } = await deps.dialog.showMessageBox(prompt.options)
 
     if (response === prompt.cancelIndex || (response !== prompt.deleteIndex && response !== prompt.switchIndex)) {

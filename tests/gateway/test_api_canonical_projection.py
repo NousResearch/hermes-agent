@@ -134,10 +134,35 @@ def _wired_agent(turn):
     """The agent's tool sinks as TurnRunner wires them for an API admission."""
     from gateway.session_api_turn import wire_api_observers
     agent = SimpleNamespace(tool_progress_callback=None, status_callback=None, interim_assistant_callback=None,
+                            tool_gen_callback=None,
                             tool_start_callback=turn.combined_tool_start_callback,
                             tool_complete_callback=turn.combined_tool_complete_callback)
     wire_api_observers(agent, turn._approval_owner, False)
     return agent
+
+
+@pytest.mark.asyncio
+async def test_run_sse_projects_tool_generating_without_internal_tools(api, owner):
+    """The agent-side tool_gen callback reaches /v1/runs observers as ``tool.generating``."""
+    admitted = admit_api_turn(api, session_id='generating', user_message='hello', conversation_history=[])
+    _, ref, _ = admitted
+    launch, queue = _launch(api, admitted)
+
+    async def handle(event):
+        from gateway.session_results import execution_result
+        agent = _wired_agent(_turn_runner(owner, ref))
+        agent.tool_gen_callback('_thinking')
+        agent.tool_gen_callback('write_file')
+        execution_result.get()['result'] = {'final_response': 'ok'}
+        return 'ok'
+    owner.runner._handle_message = handle
+    await _execute_run(api, launch, _api_server=_api_server)
+    await asyncio.sleep(0)  # call_soon_threadsafe projection lands on the loop
+    events = _events(queue)
+    generating = [e for e in events if e['event'] == 'tool.generating']
+    assert [e['tool'] for e in generating] == ['write_file'], events
+    assert '_thinking' not in str(events)
+
 
 
 @pytest.mark.asyncio

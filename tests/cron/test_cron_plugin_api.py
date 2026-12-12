@@ -207,6 +207,8 @@ def test_provider_registers_under_that_profiles_secrets(target, caller_scope, mo
     slots: list[str | None] = []
     provider = make_cron_provider(register_job=lambda job: slots.append(get_secret("REVIEW_SLOT")))
     monkeypatch.setattr("cron.scheduler_provider.resolve_cron_scheduler", lambda: provider)
+    # Pins the scope the provider registers in, not the multi-profile fallback to the built-in ticker.
+    monkeypatch.setattr("cron.scheduler_provider.cron_registry_profile_count", lambda *_a, **_k: 1)
 
     ensure_named_job("follow-up", prompt="check in", schedule="every 1h", home=target)
 
@@ -404,7 +406,7 @@ def register(ctx):
 @pytest.mark.platforms("any")  # the host is a child process
 def test_a_hook_in_a_plugin_host_reads_firing_delivery_platforms_through_ctx(tmp_path, monkeypatch):
     from hermes_cli.plugins import PluginManager
-    from tests.hermes_cli.test_plugin_host import _home_with_plugins
+    from tests.hermes_cli.plugin_host_support import _home_with_plugins
 
     _home_with_plugins(tmp_path / "plugins", monkeypatch, {"hostedcron": HOSTED_HOOK_PLUGIN}, isolation="host")
     job = jobs.create_job(

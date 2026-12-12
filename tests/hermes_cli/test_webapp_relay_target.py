@@ -6,14 +6,22 @@ executor, which this gateway's own ``/api/ws`` handshake and routes run on, and 
 behind one dial must not each dial again, least of all after the connection is removed.
 """
 import asyncio
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 import pytest
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route, WebSocketRoute
+from starlette.testclient import TestClient
+from starlette.websockets import WebSocket
 
 from tests.hermes_cli.test_webapp_socket_tickets import _SESSION, serve_webapp
-from tests.waiting import async_wait_until
+from tests.waiting import async_wait_until, wait_until
+from tests.loopback_ports import listen_port as _free_port
 
 _WORKERS = 4
 
@@ -126,3 +134,95 @@ def test_a_caller_that_gives_up_leaves_the_shared_resolution_to_the_others(unans
     outcomes = asyncio.run(scenario())
     assert [type(outcome) for outcome in outcomes] == [reach.Unreachable, reach.Unreachable]
     assert unanswered.dials == ["192.0.2.1", "192.0.2.2"]
+
+
+def test_a_saved_ssh_gateway_relays_profiles_and_websocket_with_its_tunnel_token(tmp_path, monkeypatch):
+    import uvicorn
+
+    from hermes_cli import gateway_connections_ssh as ssh
+
+    served = serve_webapp(tmp_path, monkeypatch)
+    cid = _save_ssh("box.example")
+    tunnel_token = "ssh-tunnel-session-token-0123456789"
+    seen: dict[str, list] = {"profiles": [], "ws": []}
+
+    async def profiles(request: Request):
+        seen["profiles"].append({k: v for k, v in request.headers.items()})
+        if request.headers.get("x-hermes-session-token") != tunnel_token:
+            return JSONResponse({"error": "unauthenticated"}, status_code=401)
+        return JSONResponse({"profiles": [{"name": "default"}, {"name": "research"}]})
+
+    async def ws_echo(ws: WebSocket):
+        seen["ws"].append(dict(ws.query_params))
+        if ws.query_params.get("token") != tunnel_token:
+            await ws.close(code=4401)
+            return
+        await ws.accept()
+        payload = json.loads(await ws.receive_text())
+        await ws.send_text(json.dumps({"echo": payload, "profile": ws.query_params.get("profile")}))
+        await ws.close(code=1000)
+
+    port = _free_port()
+    remote = uvicorn.Server(uvicorn.Config(
+        Starlette(routes=[Route("/api/profiles", profiles), WebSocketRoute("/api/ws", ws_echo)]),
+        host="127.0.0.1", port=port, lifespan="off", log_level="warning", ws="websockets",
+    ))
+    thread = threading.Thread(target=remote.run, daemon=True)
+    thread.start()
+    wait_until(lambda: remote.started or not thread.is_alive(), timeout=15, what="mock SSH serve starting")
+    try:
+        target = ssh.SshTarget(
+            base_url=f"http://127.0.0.1:{port}", token=tunnel_token,
+            local_port=port, remote_port=port, pid=1234, reused=False, hermes_version="test",
+        )
+        monkeypatch.setattr(ssh, "ensure_tunnel", lambda _entry: target)
+        browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
+
+        listed = browser.get(f"/api/relay/{cid}/api/profiles")
+        assert listed.status_code == 200, listed.text
+        assert listed.json() == {"profiles": [{"name": "default"}, {"name": "research"}]}
+        assert seen["profiles"][-1]["x-hermes-session-token"] == tunnel_token
+
+        ticket = browser.post("/api/webapp/socket-ticket?socket=relay").json()["ticket"]
+        ws_url = f"ws://localhost/api/relay/{cid}/api/ws?profile=research&relay_ticket={ticket}"
+        with browser.websocket_connect(ws_url, headers={"Origin": "http://localhost"}) as ws:
+            ws.send_text(json.dumps({"ping": 1}))
+            assert ws.receive_json() == {"echo": {"ping": 1}, "profile": "research"}
+        assert seen["ws"] == [{"profile": "research", "token": tunnel_token}]
+    finally:
+        remote.should_exit = True
+        thread.join(10)
+
+
+def test_an_ssh_unsupported_platform_refusal_relays_its_reason_as_409(tmp_path, monkeypatch):
+    from hermes_cli import gateway_connections_ssh as ssh
+    from hermes_cli.gateway_connections_ssh_transport import SshReachError
+
+    served = serve_webapp(tmp_path, monkeypatch)
+    cid = _save_ssh("box.example")
+    reason = "Gateway SSH connections need OpenSSH ControlMaster, which Windows does not support."
+
+    def refuse_platform():
+        raise SshReachError("unsupported-platform", reason)
+
+    def fail_if_control_dir_computed(_root):
+        raise AttributeError("module 'os' has no attribute 'getuid'")
+
+    monkeypatch.setattr(ssh, "resolve_ssh_binary", refuse_platform)
+    monkeypatch.setattr(ssh, "default_control_dir", fail_if_control_dir_computed)
+    browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
+    refused = browser.get(f"/api/relay/{cid}/api/profiles")
+    assert refused.status_code == 409, refused.text
+    assert refused.json() == {"error": "relay_reconnect", "connection_id": cid, "detail": reason}
+
+
+@pytest.mark.platforms("windows")
+def test_windows_serving_host_refuses_ssh_relay_with_controlmaster_reason(tmp_path, monkeypatch):
+    served = serve_webapp(tmp_path, monkeypatch)
+    cid = _save_ssh("box.example")
+    browser = TestClient(served.server.app, base_url="http://localhost", headers=_SESSION)
+    refused = browser.get(f"/api/relay/{cid}/api/profiles")
+    assert refused.status_code == 409, refused.text
+    body = refused.json()
+    assert body["error"] == "relay_reconnect" and body["connection_id"] == cid
+    assert "OpenSSH ControlMaster" in body["detail"] and "Windows" in body["detail"]

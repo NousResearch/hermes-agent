@@ -1,3 +1,5 @@
+import './redesign.css'
+
 import { useStore } from '@nanostores/react'
 import { createContext, memo, useCallback, useContext, useMemo, useRef, useState } from 'react'
 
@@ -9,12 +11,14 @@ import { SystemMessage } from '@/components/assistant-ui/thread/system-message'
 import { ThreadTimeline } from '@/components/assistant-ui/thread/timeline'
 import { useTranscriptWindow } from '@/components/assistant-ui/thread/transcript-window'
 import { type RestoreMessageTarget } from '@/components/assistant-ui/thread/types'
+import { useDelayedLoading } from '@/components/assistant-ui/thread/use-delayed-loading'
 import { UserEditComposer } from '@/components/assistant-ui/thread/user-edit-composer'
 import { UserMessage } from '@/components/assistant-ui/thread/user-message'
 import { Intro, type IntroProps } from '@/components/chat/intro'
 import { ConfirmDialog } from '@/components/ui/confirm-dialog'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
+import { type ChatMessage, messageRowIds } from '@/lib/chat-messages'
 import { $webappSignedOut } from '@/store/boot'
 import { notifyError } from '@/store/notifications'
 
@@ -42,13 +46,29 @@ interface ThreadProps {
   gateway?: HermesGateway | null
   intro?: IntroProps
   loading?: ThreadLoadingState
-  onBranchInNewChat?: (messageId: string) => void
+  /** `historyRowId` is set for a bubble on a history page: see historyBranchRowId. */
+  onBranchInNewChat?: (messageId: string, historyRowId?: null | number) => void
   onCancel?: () => Promise<void> | void
   onDismissError?: (messageId: string) => void
   onRestoreToMessage?: (messageId: string, target?: RestoreMessageTarget) => Promise<void> | void
+  /** Reload from a failed-turn notice's anchor. The prompt action re-admits the
+   *  turn it closes (prompt + original attachment refs), never a newer one. */
+  onRetryFailedTurn?: (parentId: string | null) => Promise<void> | void
   sessionId?: string | null
   sessionKey?: string | null
   scrollProfile?: string
+}
+
+// A history page (a timeline-rail jump) is a display window, not the live
+// transcript, so its bubbles are named to Branch by the last durable row they
+// show; the branch is then cut from the full transcript at the bubble showing
+// that row, never by the bubble's position on the page. Null for a page bubble
+// with no row (nothing to branch from).
+function historyBranchRowId(page: readonly ChatMessage[], messageId: string): null | number {
+  const message = page.find(candidate => candidate.id === messageId)
+  const rows = message ? messageRowIds(message) : []
+
+  return rows.length ? Math.max(...rows) : null
 }
 
 // memo'd on purpose, and load-bearing for session-switch cost. ChatView
@@ -68,22 +88,28 @@ export const Thread = memo(function Thread({
   onCancel,
   onDismissError,
   onRestoreToMessage,
+  onRetryFailedTurn,
   sessionId = null,
   scrollProfile,
   sessionKey
 }: ThreadProps) {
   const { t } = useI18n()
   const copy = t.assistant.thread
-  const { isHistorical } = useTranscriptWindow()
+  const { currentMessages, isHistorical } = useTranscriptWindow()
   // A signed-out Webapp tab keeps no conversation on the page under its sign-in view; the
-  // messages mount again from the session once the tab signs back in.
+  // Messages mount again from the session once the tab signs back in.
   const signedOut = useStore($webappSignedOut)
+  // A warm/cached switch lands inside this quiet window, so it never flashes a
+  // spinner on the way to its transcript. Slow loads still get the loader.
+  const showSessionSpinner = useDelayedLoading(loading === 'session')
 
+  // A history page is read-only except Branch, which copies the full transcript
+  // through the clicked row. Restore stays live-only: it rewinds the live chat.
   if (isHistorical) {
-    onBranchInNewChat = undefined
     onCancel = undefined
     onDismissError = undefined
     onRestoreToMessage = undefined
+    onRetryFailedTurn = undefined
   }
 
   const [restoreConfirmTarget, setRestoreConfirmTarget] = useState<
@@ -126,8 +152,17 @@ export const Thread = memo(function Thread({
   // transcript — thousands of renders of a thread that was about to be
   // replaced, all of it before the resume RPC had even been sent. They
   // reach the edit composer through ThreadEditContext instead (see above).
-  const callbacksRef = useRef({ onBranchInNewChat, onCancel, onDismissError, onRestoreToMessage })
-  callbacksRef.current = { onBranchInNewChat, onCancel, onDismissError, onRestoreToMessage }
+  const callbacks = {
+    historyPage: isHistorical ? currentMessages : null,
+    onBranchInNewChat,
+    onCancel,
+    onDismissError,
+    onRestoreToMessage,
+    onRetryFailedTurn
+  }
+
+  const callbacksRef = useRef(callbacks)
+  callbacksRef.current = callbacks
 
   // Only changes identity when one of the three values does, so Thread
   // re-renders for unrelated reasons never re-render the composer.
@@ -137,18 +172,35 @@ export const Thread = memo(function Thread({
   const hasCancel = Boolean(onCancel)
   const hasDismissError = Boolean(onDismissError)
   const hasRestoreToMessage = Boolean(onRestoreToMessage)
+  const hasRetryFailedTurn = Boolean(onRetryFailedTurn)
 
   const messageComponents = useMemo(
     () => ({
       AssistantMessage: () => (
         <AssistantMessage
           onBranchInNewChat={
-            hasBranchInNewChat ? messageId => callbacksRef.current.onBranchInNewChat?.(messageId) : undefined
+            hasBranchInNewChat
+              ? messageId => {
+                  const { historyPage, onBranchInNewChat: branch } = callbacksRef.current
+
+                  if (historyPage) {
+                    branch?.(messageId, historyBranchRowId(historyPage, messageId))
+                  } else {
+                    branch?.(messageId)
+                  }
+                }
+              : undefined
           }
           onDismissError={hasDismissError ? messageId => callbacksRef.current.onDismissError?.(messageId) : undefined}
         />
       ),
-      SystemMessage,
+      SystemMessage: () => (
+        <SystemMessage
+          onRetryFailedTurn={
+            hasRetryFailedTurn ? parentId => callbacksRef.current.onRetryFailedTurn?.(parentId) : undefined
+          }
+        />
+      ),
       UserEditComposer: () => {
         const { cwd: editCwd, gateway: editGateway, sessionId: editSessionId } = useContext(ThreadEditContext)
 
@@ -161,17 +213,25 @@ export const Thread = memo(function Thread({
         />
       )
     }),
-    [hasBranchInNewChat, hasCancel, hasDismissError, hasRestoreToMessage, requestRestoreConfirm]
+    [hasBranchInNewChat, hasCancel, hasDismissError, hasRestoreToMessage, hasRetryFailedTurn, requestRestoreConfirm]
   )
 
   // Core's splash belongs to a fresh draft; a session that exists but has
   // nothing in it yet gets whichever plugin owns it. The slot often renders
   // nothing, which costs an empty container — harmless, since there is no
   // content to lay out until the first message swaps this branch out.
-  const emptyBody = intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
+  // A routing switch empties the viewport while the next transcript loads. The
+  // empty slot is the session's landing/empty state, not a loading state: it
+  // must not paint for those frames or the switch reads as "this chat is
+  // empty" before its messages arrive (HADESK-620).
+  const emptyBody =
+    loading === 'session' ? null : intro ? <Intro {...intro} /> : sessionId ? <ChatEmptySlot sessionId={sessionId} /> : null
 
   const emptyPlaceholder = emptyBody ? (
-    <div className="flex min-h-0 w-full flex-col items-center justify-center pt-[var(--composer-measured-height)]">
+    <div
+      className="flex min-h-0 w-full flex-col items-center justify-center pt-[var(--composer-measured-height)]"
+      data-chat-empty-host={intro ? undefined : ''}
+    >
       {emptyBody}
     </div>
   ) : undefined
@@ -201,7 +261,7 @@ export const Thread = memo(function Thread({
               sessionKey={sessionKey}
               sessionLoading={loading === 'session'}
             />
-            {loading === 'session' && <CenteredThreadSpinner />}
+            {showSessionSpinner && <CenteredThreadSpinner />}
             <ThreadTimeline />
           </>
         )}

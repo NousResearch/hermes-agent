@@ -17,9 +17,25 @@ logger = logging.getLogger(__name__)
 _CONTEXT_ENGINE_PLUGINS_DIR = Path(__file__).parent
 # Synthetic parent package for user-installed engines (keeps them out of the bundled namespace).
 _USER_NAMESPACE = "_hermes_user_context_engine"
-# The ``context.engine`` value that keeps the built-in ContextCompressor and loads no plugin (the
-# check in ``agent.agent_init._select_context_engine``).
-_BUILTIN_ENGINE_NAMES = frozenset({"compressor"})
+#: The ``context.engine`` value that keeps the built-in ContextCompressor and loads no plugin.
+BUILTIN_ENGINE = "compressor"
+# Values that select the built-in: the name itself, unset, and ``default``, the placeholder the
+# dashboard and Desktop pickers offered before they listed the discovered engines. Read-side, like
+# ``memory.provider``'s sentinels, so a saved ``default`` needs no config rewrite; it was never an engine.
+_BUILTIN_ENGINE_NAMES = frozenset({BUILTIN_ENGINE, "", "default"})
+
+
+def normalize_engine_name(value: object) -> str:
+    """A ``context.engine`` value as every reader must take it: a plugin engine's name, or
+    :data:`BUILTIN_ENGINE` for an unset value or a built-in alias."""
+    name = value.strip() if isinstance(value, str) else ""
+    return BUILTIN_ENGINE if name.lower() in _BUILTIN_ENGINE_NAMES else name
+
+
+def configured_engine(config: object) -> str:
+    """The engine a config dict's ``context.engine`` selects (see :func:`normalize_engine_name`)."""
+    context_cfg = config.get("context") if isinstance(config, dict) else None
+    return normalize_engine_name(context_cfg.get("engine") if isinstance(context_cfg, dict) else None)
 
 
 def _is_context_engine_dir(path: Path) -> bool:
@@ -65,6 +81,14 @@ def find_engine_dir(name: str) -> Optional[Path]:
     user_dir = _loader.user_plugins_dir()
     user = user_dir / name if user_dir else None
     return user if user and user.is_dir() and _is_context_engine_dir(user) else None
+
+
+def is_turned_off(name: str) -> bool:
+    """True for a user engine parked in ``plugins.disabled``: ``load_context_engine`` refuses it even when
+    ``context.engine`` names it, so a picker must not offer it."""
+    engine_dir = find_engine_dir(name)
+    return (engine_dir is not None and not _is_bundled(engine_dir)
+            and _loader.read_plugin_choice().is_disabled(engine_dir, name))
 
 
 def load_context_engine(name: str) -> Optional[ContextEngine]:

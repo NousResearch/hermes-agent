@@ -1,5 +1,5 @@
 """Gateway slash commands that rotate, switch, fork or rewrite the session transcript:
-/new, /resume, /sessions, /branch, /title, /save, /undo, /retry, /topic, /compress.
+/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress.
 Split out of ``gateway/slash_commands.py``; bound onto ``GatewayRunner`` through
 ``GatewaySlashCommandsMixin``.  Origin internals are imported lazily inside the bodies to avoid
 the import cycle."""
@@ -13,9 +13,10 @@ import json
 import logging
 import os
 import shlex
-from typing import Optional, Union
+from typing import Literal, Optional, Union
 
 from agent.i18n import t
+from agent.session_activity import compaction_persists_session_activity
 from agent.turn_context import extract_api_content_sidecar
 from gateway.config import Platform
 from gateway.platforms.base import EphemeralReply
@@ -23,6 +24,7 @@ from gateway.platforms.event import MessageEvent, MessageType
 from gateway.run_topics import TopicLinkedElsewhere
 from gateway.session import SessionSource, build_session_key, is_shared_multi_user_session
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_usage import publish_compacted_context
 from gateway.slash_commands_branch_thread import (
     BRANCH_THREAD_PLATFORMS, branch_dest_source, branch_thread_parent, format_thread_ref, parse_branch_args,
 )
@@ -120,10 +122,10 @@ def _compress_preview_reply(history, partial: bool, keep_last, focus_topic, agg_
 def _reset_process_scoped_tool_state() -> None:
     """Drop env-passthrough and credential-file state at a conversation boundary (best-effort)."""
     with contextlib.suppress(Exception):
-        from tools.env_passthrough import clear_env_passthrough
+        from terminal_backends.env_passthrough import clear_env_passthrough
         clear_env_passthrough()
     with contextlib.suppress(Exception):
-        from tools.credential_files import clear_credential_files
+        from terminal_backends.credential_files import clear_credential_files
         clear_credential_files()
 
 
@@ -138,13 +140,20 @@ def _branch_message(msg: dict):
                       api_content=extract_api_content_sidecar(msg), **row)
 
 
-def _strip_resume_name(parts: list[str]) -> str:
-    """Join the non-flag /resume tokens; strip literal ``<...>``/``[...]``/quotes typed from the
-    usage hint (mirrors the CLI)."""
-    name = " ".join(p for p in parts if p not in {"--all", "--cross-room"}).strip()
+def _parse_resume_args(raw: str) -> tuple[bool, bool, bool, str, str | None]:
+    """``(allow_all, include_unnamed, cross_room, target, search_query)`` for ``/resume`` args.
+
+    ``--all``/``--cross-room`` count anywhere; ``all``/``full``/``list``/``search <q>`` lead (the
+    listing words shared with the CLI); the rest is the target, with literal ``<...>``/``[...]``/
+    quotes typed from the usage hint stripped (mirrors the CLI). Raises ``ValueError`` on bad quoting.
+    """
+    from hermes_cli.session_listing import parse_session_listing_parts
+    parts = shlex.split(raw)
+    include_all, include_unnamed, name, search_query = parse_session_listing_parts(
+        [p for p in parts if p not in {"--all", "--cross-room"}])
     if len(name) >= 2 and (name[0], name[-1]) in {("<", ">"), ("[", "]"), ('"', '"'), ("'", "'")}:
         name = name[1:-1].strip()
-    return name
+    return include_all or "--all" in parts, include_unnamed, "--cross-room" in parts, name, search_query
 
 
 def _authority_store(authority):
@@ -203,8 +212,40 @@ def discard_command_for(source) -> str:
     return '/hermes discard' if getattr(getattr(source, 'platform', None), 'value', None) == 'slack' else '/discard'
 
 
+@dataclasses.dataclass(frozen=True)
+class ManualCompressionOutcome:
+    """Result of a gateway manual ``/compress`` run: user-facing reply text and outcome status."""
+    text: str
+    status: Literal["compressed", "noop", "no_provider", "failed"]
+    message_count: Optional[int] = None
+
+
+async def _compress_codex_app_server_outcome(
+    runner, session_key: str, session_id: str, trigger: Optional[str] = None
+) -> ManualCompressionOutcome:
+    """Codex /compress: compact the LIVE cached agent's app-server thread (``force=True`` bypasses
+    the ``codex_app_server_auto`` gate), keeping it cached; a temporary agent cannot shrink the
+    server-side thread (#73503). ``trigger`` keeps background compaction off durable recency."""
+    from gateway.run import _AGENT_PENDING_SENTINEL
+
+    agent = runner._cached_agent_for(session_key, lockless_fallback=True)
+    if agent is None or agent is _AGENT_PENDING_SENTINEL or getattr(agent, "_codex_session", None) is None:
+        return ManualCompressionOutcome(t("gateway.compress.codex_nothing"), "noop")
+    compressor = getattr(agent, "context_compressor", None)
+    count_before = getattr(compressor, "compression_count", 0)
+    try:
+        await runner._run_in_executor_with_context(
+            lambda: agent._compress_context([], "", force=True, task_id=session_id or "default", trigger=trigger))
+    except Exception as exc:
+        logger.warning("Codex app-server /compress failed: %s", exc, exc_info=True)
+        return ManualCompressionOutcome(t("gateway.compress.failed", error=exc), "failed")
+    if getattr(compressor, "compression_count", 0) > count_before:
+        return ManualCompressionOutcome(t("gateway.compress.codex_compacted"), "compressed")
+    return ManualCompressionOutcome(t("gateway.compress.codex_incomplete"), "noop")
+
+
 class GatewaySessionCommandsMixin:
-    """Session-transcript slash commands (/new, /resume, /sessions, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
+    """Session-transcript slash commands (/new, /resume, /branch, /title, /save, /undo, /retry, /topic, /compress)."""
 
     # ------------------------------------------------------------------ /new, /reset
 
@@ -311,7 +352,7 @@ class GatewaySessionCommandsMixin:
         # In-flight async delegations end WITH the conversation: once the id rotates their
         # completions have no live owner. Expire by durable id, routing key as legacy fallback.
         with contextlib.suppress(Exception):
-            from tools.async_delegation import interrupt_for_session
+            from agent.subagents.background import interrupt_for_session
             interrupt_for_session(session_key=session_key, reason="session_reset",
                                   parent_session_id=str(getattr(old_entry, "session_id", "") or ""))
         _reset_process_scoped_tool_state()
@@ -465,7 +506,7 @@ class GatewaySessionCommandsMixin:
         return not row.get("user_id") and bool(getattr(source, "shared_session", False))
 
     def _resume_caller_is_admin(self, source: SessionSource) -> bool:
-        """Whether *source* is an EXPLICITLY-configured admin (cross-origin /resume, /sessions).
+        """Whether *source* is an EXPLICITLY-configured admin (cross-origin /resume).
         Stricter than ``SlashAccessPolicy.is_admin()``, which is True for every caller when slash
         gating is DISABLED — the default config would make everyone cross-origin-capable (IDOR)."""
         try:
@@ -591,6 +632,11 @@ class GatewaySessionCommandsMixin:
             handoff, _ = split_user_originated_turn(history[last_user_idx])
         except ValueError as exc:
             return t("gateway.retry.unsafe", error=exc)
+        note = "[The user sent an image"  # run_inbound._enrich_message_with_vision
+        if note in str(history[last_user_idx].get("api_content") or "") and note not in last_user_msg:
+            # A text-mode image turn keeps its vision note only in the sidecar (durable_user_text): a TEXT
+            # re-send would carry neither the image nor the description the model was given.
+            return t("gateway.retry.unsafe", error="retry does not support media content")
         # Answer the refusals the re-sent turn would hit BEFORE the transcript rewrite: /retry
         # passes the post-command gates as a canonical command, the plain-text re-send does not,
         # and a refusal after the rewrite leaves the transcript shorter and loses the user's turn.
@@ -599,8 +645,8 @@ class GatewaySessionCommandsMixin:
             return readmission_reply
 
         if owned:
-            return await self._retry_in_admission(
-                event, session_entry, owned, pinned, truncated, last_user_msg, handoff is not None)
+            return (await self._retry_in_admission(
+                event, session_entry, owned, pinned, truncated, last_user_msg, handoff is not None)) or ""
         if handoff is not None:
             # Composite carrier (one row = retained summary + live ask): the carrier-aware rewind
             # archives it and inserts the pure scaffold atomically, reselecting the latest carrier
@@ -798,28 +844,9 @@ class GatewaySessionCommandsMixin:
         with _profile_runtime_scope(self._resolve_profile_home_for_source(event.source)):
             return await self._handle_compress_command_inner(event)
 
-    async def _compress_codex_app_server_session(self, session_key: str, session_id: str) -> str:
-        """Manual /compress for codex_app_server sessions: compacts the LIVE cached agent's
-        app-server thread (``force=True`` bypasses the ``codex_app_server_auto`` gate) and keeps it
-        cached. A temporary agent or a mirror rewrite cannot shrink the server-side thread.
-
-        See #73503.
-        """
-        from gateway.run import _AGENT_PENDING_SENTINEL
-
-        agent = self._cached_agent_for(session_key, lockless_fallback=True)
-        if agent is None or agent is _AGENT_PENDING_SENTINEL or getattr(agent, "_codex_session", None) is None:
-            return t("gateway.compress.codex_nothing")
-        compressor = getattr(agent, "context_compressor", None)
-        count_before = getattr(compressor, "compression_count", 0)
-        try:
-            await self._run_in_executor_with_context(
-                lambda: agent._compress_context([], "", force=True, task_id=session_id or "default"))
-        except Exception as exc:
-            return t("gateway.compress.failed", error=exc)
-        if getattr(compressor, "compression_count", 0) > count_before:
-            return t("gateway.compress.codex_compacted")
-        return t("gateway.compress.codex_incomplete")
+    async def _compress_codex_app_server_session(self, session_key: str, session_id: str,
+                                                 trigger: Optional[str] = None) -> str:
+        return (await _compress_codex_app_server_outcome(self, session_key, session_id, trigger=trigger)).text
 
     async def _handle_compress_command_inner(self, event: MessageEvent) -> str:
         """Handle /compress -- manually compress conversation context; ``/compress <focus>`` tells
@@ -847,23 +874,31 @@ class GatewaySessionCommandsMixin:
             return t("gateway.compress.failed", error=e)
 
     async def _run_manual_compression(self, source, session_entry, history: list, request, *,
-                                      trigger: Optional[str] = None) -> str:
+                                      trigger: Optional[str] = None, session_agent=None) -> str:
         """Build a temporary agent, run the shared compress core, persist, and describe the outcome."""
+        return (await self._run_manual_compression_outcome(
+            source, session_entry, history, request, trigger=trigger, session_agent=session_agent)).text
+
+    async def _run_manual_compression_outcome(self, source, session_entry, history: list, request, *,
+                                              trigger: Optional[str] = None,
+                                              session_agent=None) -> ManualCompressionOutcome:
+        """Build a temporary agent, run the shared compress core, persist, and return text + status."""
         from agent.conversation_compression import finalize_context_engine_compression_notification
         from agent.conversation_compression_manual import compress_now, render_compress_result
         from gateway.run import _platform_config_key
 
-        session_key = self._session_key_for_source(source)
+        session_key = self._session_key_for_source(source)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         # Platform + stable gateway session key bind this agent (for external context engines) to
         # the original conversation, not a default "cli" host.
         platform_key = _platform_config_key(source.platform) if source.platform else None
-        model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, session_key=session_key)
+        model, runtime_kwargs = self._resolve_session_agent_runtime(source=source, session_key=session_key)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if str(runtime_kwargs.get("api_mode") or "").lower() == "codex_app_server":
             # Context lives in the server-side thread of the LIVE cached agent; a temporary agent
             # has none (and finally-eviction would destroy the real context).
-            return await self._compress_codex_app_server_session(session_key, session_entry.session_id)
+            return await _compress_codex_app_server_outcome(
+                self, session_key, session_entry.session_id, trigger=trigger)
         if not runtime_kwargs.get("api_key"):
-            return t("gateway.compress.no_provider")
+            return ManualCompressionOutcome(t("gateway.compress.no_provider"), "no_provider")
         # FULL transcript (tool results included), like auto-compress: user/assistant-only starves
         # tool-result pruning and can trip the protect-first/last early-return.
         msgs = [m for m in history if m.get("role") in {"user", "assistant", "tool"}]
@@ -874,30 +909,49 @@ class GatewaySessionCommandsMixin:
         runtime_kwargs["gateway_session_key"] = session_key
         # Same reasoning setting as a live turn (session ``/reasoning`` > per-model > global): without it
         # the transport applies its default effort — a 400 on non-reasoning models.
-        runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)
+        runtime_kwargs["reasoning_config"] = self._resolve_session_reasoning_config(source=source, model=model)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
 
         tmp_agent = await self._build_manual_compression_agent(session_entry.session_id, model, runtime_kwargs)
+        started_id, tell_viewers = session_entry.session_id, None
         try:
             # Not a bare run_in_executor: the profile secret scope is a contextvar the default
             # executor hop would drop, failing aux-client credential resolution closed.
-            result = await self._run_in_executor_with_context(
+            result = await self._run_in_executor_with_context(  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                 lambda: compress_now(tmp_agent, msgs, request, system_message="", skip_without_window=True,
                                      task_id=session_entry.session_id or "default", trigger=trigger))
             if result.status == "nothing_to_do":
-                return t("gateway.compress.nothing_to_do")
+                return ManualCompressionOutcome(t("gateway.compress.nothing_to_do"), "noop")
             if result.status != "compressed":
-                return "\n".join(render_compress_result(result))
-            await self._persist_manual_compression(tmp_agent, session_entry, source, result.after_messages)
+                return ManualCompressionOutcome("\n".join(render_compress_result(result)), "noop")
+            reply_text = "\n".join(_manual_compression_reply_lines(
+                result.summary, tmp_agent.context_compressor, request.focus_topic))
+            if not result.committed:
+                status = "failed" if (result.summary or {}).get("aborted") else "noop"
+                return ManualCompressionOutcome(reply_text, status)
+            compacted_id = session_entry.session_id  # the persist below moves it to a rotation's child
+            adopted = await self._persist_manual_compression(
+                tmp_agent, session_entry, source, result.after_messages,
+                touch_activity=compaction_persists_session_activity(tmp_agent, trigger))
+            if not adopted:
+                return ManualCompressionOutcome(reply_text, "noop")
             finalize_context_engine_compression_notification(tmp_agent, committed=True)
-            compressor = tmp_agent.context_compressor
-            summary = result.summary
+            # Off the viewer's turn (cache edge, idle, a messaging /compress): its bar still shows the
+            # pre-compaction context until told, since no turn of its own publishes usage.
+            tell_viewers = await asyncio.to_thread(publish_compacted_context, self, session_key, compacted_id,
+                                                   tmp_agent, result.after_messages, session_agent)
+            after_count = len([m for m in result.after_messages if m.get("role") in {"user", "assistant", "tool"}])
         finally:
             finalize_context_engine_compression_notification(tmp_agent, committed=False)
-            self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files
+            cached = self._cached_agent_for(session_key, lockless_fallback=True)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+            if cached is None or getattr(cached, "session_id", None) in {started_id, tmp_agent.session_id}:
+                self._evict_cached_agent(session_key)  # next turn rebuilds the prompt from current files  # ty: ignore[missing-attribute]
+            # else a /resume or /new took the key mid-summary: the cached agent is the new session's
+            if tell_viewers is not None:  # after the evict: a snapshot then answers the size the frame shows
+                tell_viewers()
             # Off-loop + bounded: teardown can block on subprocess/network/SQLite.
-            await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",
+            await self._cleanup_agent_resources_off_loop(tmp_agent, context="manual compression",  # ty: ignore[missing-attribute]  # GatewayRunner mixin
                                                          session_key=session_key)
-        return "\n".join(_manual_compression_reply_lines(summary, compressor, request.focus_topic))
+        return ManualCompressionOutcome(reply_text, "compressed", message_count=after_count)
 
     async def _build_manual_compression_agent(self, session_id: str, model, runtime_kwargs: dict):
         """Build the throwaway AIAgent that performs a manual /compress rewrite of *session_id*."""
@@ -940,27 +994,50 @@ class GatewaySessionCommandsMixin:
         tmp_agent._end_session_on_close = False
         return tmp_agent
 
-    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed) -> None:
+    async def _persist_manual_compression(self, tmp_agent, session_entry, source, compressed, *, touch_activity=True) -> bool:
         """Commit a manual /compress result to the session store.  Rotation (new continuation id)
         makes the NEW session durable (already published, else rewritten) so the original stays searchable;
         persist BEFORE repointing so a failed write is fatal and old history stays reachable.
         In-place compaction already archived + inserted rows, and a rewrite would DELETE the
-        archive; an unchanged id without in-place means rotation FAILED."""
-        new_session_id = tmp_agent.session_id
+        archive; an unchanged id without in-place means rotation FAILED.
+        Returns True when adopted/committed, False when an attached route moved on mid-summary."""
+        from gateway.session_detached import detached_route_of
+
+        new_session_id, sessions = tmp_agent.session_id, self.async_session_store  # ty: ignore[missing-attribute]  # GatewayRunner mixin
+        detached = detached_route_of(source) is not None
         if new_session_id != session_entry.session_id:
+            if detached:
+                # Register the owner hint BEFORE persisting so secondary-profile by-id writes/reads
+                # resolve to the secondary profile's store rather than the launch home.
+                self.session_store._lazy("_session_owner_hints", dict)[new_session_id] = session_entry.session_key  # ty: ignore[missing-attribute]  # GatewayRunner mixin
             # Published child is already durable; a rewrite would drop rows cloned at publish.
-            if not await self.async_session_store.persist_rotated_compression_child(
+            if not await sessions.persist_rotated_compression_child(
                     session_entry.session_id, new_session_id, compressed):
                 raise RuntimeError(f"failed to persist compressed transcript for session {new_session_id}")
-            session_entry.session_id = new_session_id
-            await self.async_session_store._save()
-            await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
-                                    reason="compress-command")
+            if detached:
+                # Detached sessions have no entry in SessionStore._entries (detached_entry() reads
+                # persistence.lineage.tip() directly) and must never retarget the chat's topic binding.
+                session_entry.session_id = new_session_id
+            else:
+                if not await sessions.adopt_compression_child(
+                        session_entry.session_key, session_entry.session_id, new_session_id):
+                    # A /resume or /new moved the route while the summary ran: the child stays a durable
+                    # continuation of the old session, but repointing the route or the topic binding to
+                    # it would undo that switch (the next message's binding heal follows the binding).
+                    logger.info("Manual /compress: route %s moved off %s during compaction; child %s not adopted",
+                                session_entry.session_key, session_entry.session_id, new_session_id)
+                    return False
+                session_entry.session_id = new_session_id
+                await asyncio.to_thread(self._sync_telegram_topic_binding, source, session_entry,
+                                        reason="compress-command")
         elif not getattr(tmp_agent, "_last_compaction_in_place", False):
             logger.warning(
                 "Manual /compress: session rotation did not occur (session_id unchanged) and in-place "
                 "mode is off — preserving original transcript instead of overwriting it (#44794).")
-        await self.async_session_store.update_session(session_entry.session_key, last_prompt_tokens=0)
+        if not detached:
+            await sessions.update_session(session_entry.session_key, last_prompt_tokens=0, touch_activity=touch_activity,
+                                          expected_session_id=session_entry.session_id)
+        return True
 
     # ------------------------------------------------------------------------ /topic
 
@@ -1137,36 +1214,54 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to rename Telegram topic from /title", exc_info=True)
         return t("gateway.title.set_to", title=sanitized)
 
-    # -------------------------------------------------------------- /resume, /sessions
+    # -------------------------------------------------------------- /resume
 
-    async def _list_titled_sessions(self, source, session_key: str, allow_all: bool) -> list[dict]:
-        """Titled sessions visible to the caller (origin-scoped unless admin ``--all``)."""
-        from persistence.conversation.sessions import SessionOrder, SessionQuery, SessionWindow
-        widen = allow_all and self._resume_caller_is_admin(source)
-        platform = source.platform.value if source.platform else None
-        # Rank by lineage activity, not root started_at: a lineage compressed for days is projected
-        # onto its live tip and must sit where the user last touched it (#114271).
-        entries = await self.persistence.aio.sessions.list_sessions(
-            SessionQuery(sources=(platform,) if platform else None, session_key=None if widen else session_key,
-                         order=SessionOrder.LAST_ACTIVE), SessionWindow(limit=10))
-        titled = [{"id": e.session.session_id, "title": e.session.title, "preview": e.preview}
-                  for e in entries if e.session.title][:10]
-        return [s for s in titled if await self._resume_row_visible(source, s, allow_all)]
+    async def _resume_listing_rows(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
+                                   search_query: str | None) -> tuple[list[dict], bool, str | None]:
+        """``(rows, cross_origin, scope_notice)`` behind ``/resume``'s listing and its numbers.
 
-    async def _resolve_resume_target(self, source, session_key: str, name: str, allow_all: bool):
-        """``(target_id, name)`` for a numbered choice, session id or title; else the error reply."""
+        Named sessions of this chat (``full`` adds unnamed, ``search`` filters), the current one
+        marked, ranked by lineage activity (#114271); ``all`` widens to every origin for an admin
+        only (else any caller could enumerate other origins' ids/titles/previews), and a non-admin
+        gets an explicit note instead of a silent narrowing.
+        """
+        from hermes_cli.session_listing import query_session_listing
+        store = self.persistence
+        cross_origin = allow_all and self._resume_caller_is_admin(source)
+        scope_notice = t("gateway.sessions.all_requires_admin") if allow_all and not cross_origin else None
+        current_entry = await self.async_session_store.get_or_create_session(source)
+        rows = await asyncio.to_thread(
+            query_session_listing, store, persistence=store,
+            source=source.platform.value if source.platform else None,
+            session_key=None if cross_origin else session_key,
+            current_session_id=current_entry.session_id, include_current_session=True,
+            include_all_sources=cross_origin, include_unnamed=include_unnamed,
+            search_query=search_query, order_by_last_active=True,
+            # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
+            # Cron runs mint a session per tick, so an active scheduler buries human rows in both the
+            # browse and search pages; they have their own surface (/cron, CLI ``--source cron``).
+            limit=50 if search_query else 10, exclude_sources=["tool", "cron"])
+        if not cross_origin:
+            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
+        return rows[:10], cross_origin, scope_notice
+
+    async def _resolve_resume_target(self, source, session_key: str, name: str, allow_all: bool,
+                                     include_unnamed: bool = False):
+        """``(target_id, name)`` for a numbered row of the matching ``/resume`` listing, a session id
+        or a title; else the error reply."""
         store = self.persistence
         if name.isdigit():
             try:
-                titled = await self._list_titled_sessions(source, session_key, allow_all)
+                rows, _, _ = await self._resume_listing_rows(source, session_key, allow_all, include_unnamed, None)
             except Exception as e:
-                logger.debug("Failed to list titled sessions for numeric resume: %s", e)
+                logger.debug("Failed to list sessions for numeric resume: %s", e)
                 return t("gateway.resume.list_failed", error=e)
+            picks = [row for row in rows if not row.get("is_current_session")]
             index = int(name)
-            if index < 1 or index > len(titled):
+            if index < 1 or index > len(picks):
                 return t("gateway.resume.out_of_range", index=index)
-            target = titled[index - 1]
-            target_id, name = target.get("id"), target.get("title") or name
+            target = picks[index - 1]
+            target_id, name = target.get("id"), target.get("title") or target.get("id") or name
         else:  # session id first, then title
             session = await store.aio.sessions.get(name)
             target_id = session.session_id if session else await store.aio.sessions.resolve_by_title(name)
@@ -1197,27 +1292,26 @@ class GatewaySessionCommandsMixin:
         return t("gateway.resume.blocked_not_owner", name=name)
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
-        """Handle /resume command — list or switch to a previous session."""
+        """Handle /resume [all|full|search <q>|<number|id|title>] — list sessions or switch to one."""
         if (store := self.persistence) is None:
             return self._session_db_unavailable_reply()
-        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
-        session_key = self._session_key_for_source(source)
         try:
-            parts = shlex.split(event.get_command_args().strip())
+            allow_all, include_unnamed, allow_cross_room, name, search_query = _parse_resume_args(
+                event.get_command_args().strip())
         except ValueError as exc:
             return t("gateway.resume.parse_error", error=exc)
-        allow_all = "--all" in parts
-        allow_cross_room = "--cross-room" in parts
-        name = _strip_resume_name(parts)
+        if search_query == "":
+            return t("gateway.sessions.usage_search")
+        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
+        session_key = self._session_key_for_source(source)
         if not name:
             try:
-                titled = await self._list_titled_sessions(source, session_key, allow_all)
-                return self._resume_listing_reply(source, titled, allow_all)
+                return await self._resume_listing_reply(source, session_key, allow_all, include_unnamed, search_query)
             except Exception as e:
-                logger.debug("Failed to list titled sessions: %s", e)
+                logger.debug("Failed to list sessions: %s", e)
                 return t("gateway.resume.list_failed", error=e)
 
-        resolved = await self._resolve_resume_target(source, session_key, name, allow_all)
+        resolved = await self._resolve_resume_target(source, session_key, name, allow_all, include_unnamed)
         if isinstance(resolved, str):
             return resolved
         target_id, name = resolved
@@ -1287,75 +1381,27 @@ class GatewaySessionCommandsMixin:
             return t("gateway.resume.resumed_one", title=title, count=msg_count) + left_notice
         return t("gateway.resume.resumed_many", title=title, count=msg_count) + left_notice
 
-    def _resume_listing_reply(self, source, titled: list[dict], allow_all: bool) -> str:
-        """Numbered /resume list; a non-admin ``--all`` falls back to same-origin scoping and says so
-        (sibling of the /sessions notice)."""
-        scope_note = None
-        if allow_all and not self._resume_caller_is_admin(source):
-            scope_note = t("gateway.resume.all_requires_admin")
-        if not titled:
-            if source.platform == Platform.MATRIX and not allow_all:
+    async def _resume_listing_reply(self, source, session_key: str, allow_all: bool, include_unnamed: bool,
+                                    search_query: str | None) -> str:
+        """The numbered ``/resume`` listing (Matrix rooms name each row's room when widened)."""
+        from hermes_cli.session_listing import format_gateway_session_listing
+        rows, cross_origin, scope_notice = await self._resume_listing_rows(
+            source, session_key, allow_all, include_unnamed, search_query)
+        if source.platform == Platform.MATRIX:
+            if not rows and not (allow_all or include_unnamed or search_query):
                 return t("gateway.resume.matrix_no_named_sessions")
-            base = t("gateway.resume.no_named_sessions")
-            return f"{base}\n{scope_note}" if scope_note else base
-        lines = [t("gateway.resume.list_header")]
-        for idx, s in enumerate(titled[:10], start=1):
-            title = s["title"]
-            if source.platform == Platform.MATRIX and allow_all:
-                origin = self._gateway_session_origin_for_id(str(s.get("id") or ""))
-                if origin:
-                    title = f"{title} — {origin.chat_name or origin.chat_id}"
-            preview = s.get("preview", "")[:40]
-            preview_part = t("gateway.resume.list_preview_suffix", preview=preview) if preview else ""
-            lines.append(t("gateway.resume.list_item_numbered", index=idx, title=title, preview_part=preview_part))
-        if scope_note:
-            lines.append(scope_note)
-        lines.append(t("gateway.resume.list_footer_numbered"))
-        return "\n".join(lines)
-
-    async def _handle_sessions_command(self, event: MessageEvent) -> str:
-        """Handle /sessions — list previous sessions for gateway chats."""
-        store = getattr(self, "persistence", None)
-        if store is None:
-            return self._session_db_unavailable_reply()
-        from hermes_cli.session_listing import (
-            format_gateway_session_listing, parse_session_listing_args, query_session_listing)
-        try:
-            include_all, include_unnamed, target, search_query = parse_session_listing_args(
-                event.get_command_args().strip())
-        except ValueError as exc:
-            return t("gateway.resume.parse_error", error=exc)
-        if search_query == "":
-            return t("gateway.sessions.usage_search")
-        if target:
-            return await self._handle_resume_command(dataclasses.replace(event, text=f"/resume {target}"))
-        source = await asyncio.to_thread(self._normalize_source_for_session_key, event.source)
-        session_key = self._session_key_for_source(source)
-        # `/sessions all` is admin-only like `/resume --all` (else any caller could enumerate other
-        # origins' ids/titles/previews); a non-admin gets explicit feedback, not a silent narrowing.
-        cross_origin = include_all and self._resume_caller_is_admin(source)
-        scope_notice = None
-        if include_all and not cross_origin:
-            scope_notice = t("gateway.sessions.all_requires_admin")
-        current_entry = await self.async_session_store.get_or_create_session(source)
-        rows = await asyncio.to_thread(
-            query_session_listing, store, persistence=store,
-            source=source.platform.value if source.platform else None,
-            session_key=None if cross_origin else session_key,
-            current_session_id=current_entry.session_id, include_current_session=True,
-            include_all_sources=cross_origin, include_unnamed=include_unnamed,
-            search_query=search_query,
-            # Search filters in SQL: over-fetch so origin-invisible matches don't consume the page.
-            limit=50 if search_query else 10, exclude_sources=["tool"])
-        if not cross_origin:
-            rows = [row for row in rows if await self._resume_row_visible(source, row, allow_all=False)]
-        rows = rows[:10]
+            if cross_origin:
+                for row in rows:
+                    if origin := self._gateway_session_origin_for_id(str(row.get("id") or "")):
+                        row["title"] = f"{row.get('title') or '—'} — {origin.chat_name or origin.chat_id}"
         if search_query:
             title = t("gateway.sessions.title_matching", query=search_query)
         else:
             title = t("gateway.sessions.title_all" if include_unnamed else "gateway.sessions.title_named")
-        return format_gateway_session_listing(rows, include_source=cross_origin, title=title,
-                                              notice=scope_notice)
+        words = " ".join(word for word, on in (("all", allow_all), ("full", include_unnamed)) if on)
+        return format_gateway_session_listing(
+            rows, include_source=cross_origin, title=title, notice=scope_notice,
+            resume_command=None if search_query else f"/resume {words}".rstrip())
 
     # ----------------------------------------------------------------------- /branch
 
@@ -1403,7 +1449,7 @@ class GatewaySessionCommandsMixin:
         with contextlib.suppress(Exception):
             _origin = (current_entry.origin or source) if in_place else dest_source
             _branch_origin = _json.loads(_json.dumps(_origin.to_dict()))
-        # ``_branched_from`` keeps the branch visible in /resume and /sessions after the parent is
+        # ``_branched_from`` keeps the branch visible in /resume after the parent is
         # reopened and re-ended. ALL routing columns go in at CREATE time: a crash before
         # switch_session() records the peer would otherwise leave the branch unroutable.
         # The child sends the parent's exact system prompt: a row without one makes the branch's

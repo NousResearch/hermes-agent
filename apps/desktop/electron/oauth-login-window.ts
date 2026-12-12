@@ -19,16 +19,17 @@
  */
 
 import type { LoginAttempt } from './oauth-login-flights'
+import { shellMessages } from './shell-wording'
 
 export interface OauthLoginWindowLike {
-  destroy: () => void
-  focus: () => void
-  isDestroyed: () => boolean
-  isVisible: () => boolean
-  loadURL: (url: string, options?: unknown) => Promise<unknown>
-  on: (event: 'closed', listener: () => void) => unknown
-  show: () => void
-  webContents: { on: (event: string, listener: (...args: any[]) => void) => unknown }
+  destroy(): void
+  focus(): void
+  isDestroyed(): boolean
+  isVisible(): boolean
+  loadURL(url: string, options?: unknown): Promise<unknown>
+  on(event: 'closed', listener: () => void): unknown
+  show(): void
+  webContents: { on(event: string, listener: (...args: any[]) => void): unknown }
 }
 
 export interface OauthLoginWindowDeps<S> {
@@ -115,7 +116,7 @@ export function startOauthLoginWindow<S>(
     try {
       win = deps.createWindow({
         session,
-        title: silent ? 'Connecting to Hermes Cloud agent…' : 'Sign in to Hermes gateway',
+        title: silent ? 'Connecting to Hermes Cloud agent…' : shellMessages.oauthWindowTitle(),
         // Silent windows start hidden: the auto-SSO chain normally finishes
         // in well under a second and never needs to be seen.
         show: !silent && !hiddenRecovery

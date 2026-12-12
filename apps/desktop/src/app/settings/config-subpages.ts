@@ -14,10 +14,9 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
     {
       id: 'main',
       labelKey: 'modelMain',
-      fields: ['model', 'model_context_length', 'agent.reasoning_effort', 'agent.service_tier'],
+      fields: ['model', 'fallback_providers', 'model_context_length', 'agent.reasoning_effort', 'agent.service_tier'],
       prefixes: ['model.']
     },
-    { id: 'fallbacks', labelKey: 'modelFallbacks', fields: ['fallback_providers'] },
     { id: 'auxiliary', labelKey: 'modelAuxiliary', prefixes: ['auxiliary.'] },
     { id: 'delegation', labelKey: 'advancedDelegation', prefixes: ['delegation.'] },
     { id: 'moa', labelKey: 'modelMoa', prefixes: ['moa.'] }
@@ -73,8 +72,15 @@ const CONFIG_SUBPAGE_DEFINITIONS: Record<string, ConfigSubpageDefinition[]> = {
     {
       id: 'conversation',
       labelKey: 'voiceConversation',
-      fields: ['voice.voice_chat_mode', 'voice.max_recording_seconds', 'voice.client_direct'],
-      prefixes: ['voice.gpt_live.']
+      fields: [
+        'voice.voice_chat_mode',
+        'voice.greeting',
+        'voice.instructions',
+        'voice.concise_responses',
+        'voice.max_recording_seconds',
+        'voice.client_direct'
+      ],
+      prefixes: ['voice.gpt_live.', 'voice.grok_live.', 'voice.gemini_live.']
     },
     { id: 'transcription', labelKey: 'voiceTranscription', prefixes: ['stt.'] },
     { id: 'speech', labelKey: 'voiceSpeech', fields: ['voice.auto_tts'], prefixes: ['tts.'] }

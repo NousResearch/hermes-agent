@@ -23,7 +23,7 @@ class _Conn:
 
 @pytest.fixture
 def cli(tmp_path, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.gateway_session_store import GatewaySessionStore
     from persistence_assembly import open_persistence, profile_scope
     store_handle = open_persistence(profile_scope(home=tmp_path))
@@ -57,7 +57,7 @@ def test_no_manager_before_the_gateway_session_is_open(cli):
 
 
 def test_judge_decision_comes_from_the_gateway(cli, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     monkeypatch.setattr(goals, 'judge_goal', lambda *a, **k: ('done', 'the report is written', False, None, False))
     mgr = cli.cli._get_goal_manager()
     mgr.set('write the report')
@@ -107,10 +107,10 @@ def test_the_watchdog_fires_a_heartbeat_another_viewer_resumed(cli, monkeypatch)
 
 
 def test_goal_draft_drafts_on_the_gateway(cli, monkeypatch):
-    from hermes_cli import goals
+    from hermes_cli.goals import manager as goals
     from hermes_cli.gateway_automation import dispatch_goal_command
     drafted = []
-    monkeypatch.setattr(goals, 'draft_contract', lambda objective, **k: drafted.append(objective) or None)
+    monkeypatch.setattr('hermes_cli.goals.draft_contract', lambda objective, **k: drafted.append(objective) or None)
     mgr = cli.cli._get_goal_manager()
     lines = []
     result = dispatch_goal_command(mgr, 'draft ship the API', authorize_gate=lambda: None, progress=lines.append)

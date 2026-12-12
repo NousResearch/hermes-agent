@@ -1,4 +1,4 @@
-"""Shared logic for the /codex-runtime slash command (CLI and gateway call into this module)."""
+"""Shared logic for the /model --runtime slash command (CLI and gateway call into this module)."""
 
 from __future__ import annotations
 
@@ -29,13 +29,25 @@ _HERMES_TOOLS_CALLBACK_NOTE = (
 
 @dataclass
 class CodexRuntimeStatus:
-    """Result of a /codex-runtime invocation; callers render it per surface (Rich panel / text)."""
+    """Result of a /model --runtime invocation; callers render it per surface (Rich panel / text)."""
 
     success: bool
     new_value: Optional[str] = None
     old_value: Optional[str] = None
     message: str = ""
     requires_new_session: bool = False
+
+
+RUNTIME_FLAG = "--runtime"
+
+
+def runtime_flag_args(model_args: str) -> Optional[str]:
+    """``/model --runtime [value]`` -> the runtime argument string (``""`` = show state); ``None`` when
+    the /model arguments are not the runtime form. Every /model surface routes on this."""
+    tokens = (model_args or "").strip().split(None, 1)
+    if not tokens or tokens[0].lower() != RUNTIME_FLAG:
+        return None
+    return tokens[1].strip() if len(tokens) > 1 else ""
 
 
 def parse_args(arg_string: str) -> tuple[Optional[str], list[str]]:
@@ -139,7 +151,7 @@ def apply(
         ok, ver = _check_binary_cached(codex_bin)
         msg = (
             f"openai_runtime: {current}\n"
-            f"codex CLI: {'OK ' + ver if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}"
+            f"codex CLI: {'OK ' + (ver or '') if ok else 'not available — ' + (ver or 'install with `npm i -g @openai/codex`')}"
         )
         return CodexRuntimeStatus(success=True, new_value=current, old_value=current, message=msg)
 

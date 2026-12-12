@@ -12,8 +12,9 @@ sys.path.insert(0,os.getcwd())
 home=tempfile.TemporaryDirectory(prefix='goals-probe-')
 os.environ['HERMES_HOME']=home.name
 os.environ['HERMES_TEST_MODE']='1'
-from hermes_cli import goals
-from tools import process_registry as pr,async_delegation as ad
+from hermes_cli.goals import manager as goals
+from agent.subagents import background as ad
+from terminal_backends import process_registry as pr
 from hermes_cli.cli_loops_mixin import CLILoopsMixin
 from gateway.run_goals import GatewayGoalsMixin
 from tui_gateway import server as pt
@@ -55,7 +56,7 @@ try:
   m.stop_waiting();m.wait_for_seconds(1200,reason='delegates');deleg['d']['status']='completed'
   with patch.object(goals,'judge_goal',side_effect=judge):
    before=len(captured)
-   kw={'active_delegations':0} if hasattr(goals,'count_active_delegations') else {}
+   kw: dict={'active_delegations':0} if hasattr(goals,'count_active_delegations') else {}
    out['after_delegation_complete']=m.evaluate_after_turn('Workers finished; next step is integration',**kw)
    out['completion_judge_calls']=len(captured)-before
   out['persisted_wait_until']=goals.GoalManager(session_id='expiry').state.waiting_until

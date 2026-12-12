@@ -19,9 +19,6 @@ def isolated_home(tmp_path, monkeypatch):
     (home / "skills").mkdir(parents=True)
     monkeypatch.setenv("HERMES_HOME", str(home))
 
-    import hermes_constants
-    monkeypatch.setattr(hermes_constants, "_hermes_home_cache", None, raising=False)
-
     from agent import skill_utils as su
     su._external_dirs_cache_clear()
 
@@ -34,7 +31,6 @@ def isolated_home(tmp_path, monkeypatch):
 def _write_config(home: Path, body: str):
     (home / "config.yaml").write_text(body, encoding="utf-8")
     from agent import skill_utils as su
-    su._raw_config_cache_clear()
     su._external_dirs_cache_clear()
 
 

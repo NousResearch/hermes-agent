@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 # The runtime ledger DDL: a target whose schema sources lack it predates the cutover.
 _RUNTIME_SCHEMA_MARKER = "CREATE TABLE IF NOT EXISTS session_admissions"
@@ -22,6 +22,8 @@ _RUNTIME_SCHEMA_MARKER = "CREATE TABLE IF NOT EXISTS session_admissions"
 STATE_MODULES = ("hermes_state*.py", "hermes_agent/hermes_state*.py", "hermes_agent/hermes_state/*.py")
 BACKEND_SCHEMA = "persistence/sqlite/_schema_ddl.py"
 SCHEMA_SOURCES = (*STATE_MODULES, BACKEND_SCHEMA)  # the state-store modules and the SQLite backend's schema
+# What a clone holds of a target: not its commit, the commit but not every schema object, or all of it.
+Presence = Literal["absent", "partial", "complete"]
 _DOCS = "https://hermes-agent.nousresearch.com/docs/getting-started/updating#rolling-back-to-an-older-release"
 
 
@@ -44,9 +46,31 @@ def defines_runtime(sources: Iterable[str]) -> bool:
     return any(_RUNTIME_SCHEMA_MARKER in source for source in sources)
 
 
+def local_presence(read: Callable[[list[str]], Optional[str]], target_ref: str,
+                   paths: Iterable[str] = SCHEMA_SOURCES) -> Presence:
+    """Which of ``target_ref``'s commit and ``paths`` objects this clone holds, asked without looking
+    any object up. ``read`` runs one git command and returns its stdout, or None when it failed.
+
+    In a partial clone every lookup of a missing object (``cat-file -e``, ``merge-base``,
+    ``rev-list --missing=error``) walks all promisor packs before failing, lazy fetch disabled or
+    not: tens of seconds on git 2.39-2.43 (#148759). ``--missing=print`` turns lookups off inside
+    rev-list and lists a missing object as ``?<oid>``; a missing start commit is ``?<oid>`` on newer
+    git and a fatal "bad object" (None here) on older git. With no ``paths`` only the commit is
+    asked about: ``--objects`` with an empty pathspec would list the target's whole tree.
+    """
+    paths = tuple(paths)
+    objects = ("--objects", "--sparse") if paths else ()
+    listing = read(["rev-list", *objects, "--no-walk", "--missing=print", target_ref, "--", *paths])
+    lines = (listing or "").splitlines()
+    if listing is None or not lines or lines[0].startswith("?"):
+        return "absent"
+    return "partial" if any(line.startswith("?") for line in lines) else "complete"
+
+
 def target_predates_runtime(git_cmd, root: Path, target_ref: str, *,
                             git: Optional[Callable[..., int]] = None,
-                            remote: Optional[Callable[[str], Optional[bool]]] = None) -> bool:
+                            remote: Optional[Callable[[str], Optional[bool]]] = None,
+                            read: Optional[Callable[[list[str]], Optional[str]]] = None) -> bool:
     """True when ``target_ref`` does not descend from HEAD and none of its ``SCHEMA_SOURCES`` files
     defines the runtime ledger. The pathspecs keep a blobless partial clone from fetching the whole
     tree. Any git failure proves nothing (False). ``git`` runs one git command and returns its exit
@@ -54,12 +78,19 @@ def target_predates_runtime(git_cmd, root: Path, target_ref: str, *,
 
     ``remote`` answers the same question for a target whose commit, tree or schema blobs are missing
     locally (True, False, or None when it cannot tell). The update check passes one because it never
-    fetches; the updater stays git-only."""
+    fetches; the updater stays git-only.
+
+    ``read`` (see :func:`local_presence`) lets a caller that never fetches learn what is local
+    before any probe looks a missing object up; the updater, which fetches, passes none."""
     git = git or _updater_git(git_cmd, root)
+    held = local_presence(read, target_ref) if read is not None else None
+    if held == "absent":
+        return remote is not None and remote(target_ref) is True
     if git("merge-base", "--is-ancestor", "HEAD", target_ref) == 0:
         return False  # forward update: whatever the target's schema, it was written knowing this one
     # grep can return 1 for unreadable blobs too: establish completeness before trusting no match.
-    if git("rev-list", "--objects", "--no-walk", "--sparse", "--missing=error", target_ref, "--", *SCHEMA_SOURCES) != 0:
+    if held == "partial" or (held is None and git(
+            "rev-list", "--objects", "--no-walk", "--sparse", "--missing=error", target_ref, "--", *SCHEMA_SOURCES) != 0):
         return remote is not None and remote(target_ref) is True
     # Exit 1 = no match in a complete local schema; 0 = found; anything else is a git error.
     result = git("grep", "-q", "-F", _RUNTIME_SCHEMA_MARKER, target_ref, "--", *SCHEMA_SOURCES)
@@ -120,12 +151,13 @@ def _ledgered_profiles(home: Path | None) -> list[tuple[str, Path]]:
 
 
 def would_refuse(root: Path, target_ref: str, home: Path | None = None, *, git: Callable[..., int],
-                 remote: Optional[Callable[[str], Optional[bool]]] = None) -> bool:
+                 remote: Optional[Callable[[str], Optional[bool]]] = None,
+                 read: Optional[Callable[[list[str]], Optional[str]]] = None) -> bool:
     """Whether ``hermes update`` would refuse ``target_ref`` here: the update check's read-only twin of
     :func:`downgrade_refusal`, so a release the updater refuses is never offered as an update.
     The store scan runs first, so ``remote`` is only consulted when some store has runtime history."""
     return bool(_ledgered_profiles(home)) and target_predates_runtime(
-        None, root, target_ref, git=git, remote=remote)
+        None, root, target_ref, git=git, remote=remote, read=read)
 
 
 def downgrade_refusal(git_cmd, root: Path, target_ref: str, home: Path | None = None) -> str | None:
@@ -143,7 +175,7 @@ def downgrade_refusal(git_cmd, root: Path, target_ref: str, home: Path | None = 
     for name, h in ledgered:
         snapshot = _pre_runtime_snapshot(h)
         hermes = f"hermes -p {name}" if name else "hermes"
-        lines.append(f"    {h}: run `{hermes}` and enter `/snapshot restore {snapshot}`." if snapshot else
+        lines.append(f"    {h}: run `{hermes}` and enter `/backup snapshot restore {snapshot}`." if snapshot else
                      f"    {h}: no pre-update snapshot predates the upgrade; restore a full backup taken before "
                      f"it with `{hermes} import <backup.zip>`.")
     lines += ["  Sessions created since the upgrade are not in that copy.", f"  Guide: {_DOCS}"]

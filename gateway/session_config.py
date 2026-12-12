@@ -84,7 +84,7 @@ async def config_get(connection, ref, params):
         from hermes_cli.config_backend import config_version_or_none, version_token
         from hermes_cli.config_effective import load_user_config_effective
         from hermes_constants import DEFAULT_INDICATOR_STYLE
-        from tools.approval_context import _get_approval_mode
+        from approval.context import _get_approval_mode
         home = Path(connection.authority.profile_id)
         with _profile_runtime_scope(home):
             cfg = load_config()
@@ -222,7 +222,7 @@ def _project(params, policy, cfg):
 
 
 async def model_options(connection, ref, params):
-    flags = {'explicit_only', 'include_unconfigured', 'refresh'}
+    flags = {'explicit_only', 'include_unconfigured', 'refresh', 'picker_usage'}
     if (set(params) - flags - {'profile', 'session_id'}
             or any(type(params[k]) is not bool for k in flags & params.keys())):
         raise AuthorityRefusal('invalid_params')

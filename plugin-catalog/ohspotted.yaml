@@ -1,0 +1,28 @@
+name: ohspotted
+title: OhSpotted
+repo: https://github.com/ohspotted/hermes-plugin-ohspotted
+sha: 82f4e16dd5147fe85bc49c8d20fd0ceb328b6b74
+version: "1.0.0"
+description: "Company and hiring signals from public LinkedIn company pages and job posts for Hermes, through the OhSpotted API: follow the accounts you sell to or compete with, and read what changed on them each day (openings, closed jobs, team size, posts). Company pages and job posts only: the plugin refuses personal profile addresses before any request. Disclosure — sends the tool arguments to www.ohspotted.com with your OHSPOTTED_API_KEY. The tools are free; each daily read of a followed page uses OhSpotted credits (3 for a company page, 1 for a job post, stated in the tool description). ohspotted_follow_page, ohspotted_update_page, ohspotted_unfollow_page and ohspotted_mark_all_seen change your OhSpotted list, and OhSpotted sends the account owner a daily email of what changed; ohspotted_unfollow_page removes a page from your list without a Hermes approval prompt. OhSpotted reads public pages only and connects to no LinkedIn account. Reads the key only through Hermes's secret scope. Registers 9 tools, no hooks or middleware, writes no files, starts no processes, has no telemetry or self-updater, and uses only the Python standard library."
+maintainer: ohspotted
+tier: community
+category: tools
+requires_hermes: ">=0.21.6"
+docs_url: https://github.com/ohspotted/hermes-plugin-ohspotted#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+    - ohspotted_follow_page
+    - ohspotted_list_pages
+    - ohspotted_page
+    - ohspotted_update_page
+    - ohspotted_unfollow_page
+    - ohspotted_page_signals
+    - ohspotted_signals
+    - ohspotted_mark_all_seen
+    - ohspotted_usage
+  provides_hooks: []
+  provides_middleware: []
+  requires_env:
+    - OHSPOTTED_API_KEY

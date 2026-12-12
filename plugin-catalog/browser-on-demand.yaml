@@ -1,0 +1,22 @@
+name: browser-on-demand
+title: Browser on Demand
+repo: https://github.com/akbarkanso/hermes-browser-on-demand
+sha: 5faa7ec21fa7ae783ee4f9e632cf3c08ceb72638
+version: "0.1.1"
+description: "Browser provider that runs every browser_exec session on Hermes's local Chromium (free) unless the session name asks for the cloud (default prefix \"cloud\", e.g. session=\"cloud-shop\"); those sessions run on Browser Use and the agent gets a live-view URL the user can open to watch or take over. Ships a browser_live_link tool and a skill telling the agent when to switch. Disclosure — cloud sessions call api.browser-use.com with BROWSER_USE_API_KEY (read via get_secret); local routing works by raising a private RouteLocal from create_session so Hermes builds its normal local session, and an opt-out stdlib logging.Filter (in-process mode, removed on unload) drops only the resulting route-local warnings; an opt-in (default off) self-check calls api.ipify.org and api.github.com, reads the Hermes checkout's .git/HEAD files to detect updates, and delivers failure and PR-merge notices by invoking Hermes's own `hermes send` CLI for the active profile."
+maintainer: akbarkanso
+tier: community
+category: web
+requires_hermes: ">=0.23.3"
+docs_url: https://github.com/akbarkanso/hermes-browser-on-demand#readme
+readme: true
+platforms: []
+capabilities:
+  provides_tools:
+  - browser_live_link
+  provides_hooks:
+  - transform_tool_result
+  - on_session_finalize
+  provides_middleware: []
+  requires_env:
+  - BROWSER_USE_API_KEY

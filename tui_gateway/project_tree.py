@@ -391,7 +391,7 @@ def _project_node(
     pid: str, label: str, path: Optional[str], repos: list[dict], session_count: int,
     last_active: float, preview_sessions: list[dict], sessions: Optional[list[dict]] = None,
     **flags: Any) -> dict:
-    """``flags`` overrides ``color``/``icon``/``isAuto``/``isNoProject``; key order = wire shape."""
+    """``flags`` overrides ``color``/``icon``/``isAuto``/``isNoProject`` (or adds ``folders``); key order = wire shape."""
     rows = sessions or []
     node = {
         "id": pid, "label": label, "path": path, "color": None, "icon": None,
@@ -523,7 +523,8 @@ def build_tree(
         result.append(_project_node(
             project["id"], project.get("name") or project["id"], project.get("primary_path"), repos,
             len(psessions), _last_active(psessions), _previews(psessions), psessions,
-            color=project.get("color"), icon=project.get("icon")))
+            color=project.get("color"), icon=project.get("icon"),
+            folders=[path for folder in project.get("folders") or [] if (path := _field(folder, "path"))]))
     # Auto projects never change an explicit project's node (Home's id is reserved).
     if only_project_id is not None and result and only_project_id != NO_PROJECT_ID:
         return {"projects": result, "scoped_session_ids": scoped_ids}

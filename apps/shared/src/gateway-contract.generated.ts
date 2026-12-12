@@ -2868,6 +2868,7 @@ export interface ProjectTreeNode {
   icon?: string | null
   isAuto?: boolean
   isNoProject?: boolean
+  folders?: string[] | null
   sessionCount?: number
   lastActive?: number
   totalTokens?: number

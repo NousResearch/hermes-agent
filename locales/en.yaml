@@ -4067,6 +4067,14 @@ tips:
     p10: "Set a reminder or schedule a recurring task"
     p11: "Type / to browse commands, or Ctrl+P for the palette"
 
+# A provider's persistent pooled allowance (account_usage_policy display_mode: persistent) in /usage and /status.
+account_usage:
+  persistent:
+    summary: "{label}: {used}% used ({remaining}% remaining)"
+    reset: "Resets {time}"
+    shares: "Share of usage by model:"
+    unavailable: "Usage temporarily unavailable"
+
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
 plan_usage:
   level_free: "Free"

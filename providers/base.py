@@ -59,6 +59,34 @@ class PKCEStartResult(TypedDict, total=False):
     on_complete: Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 
 
+class AccountUsagePolicy(TypedDict, total=False):
+    """Optional ``account_usage_policy()`` return value: how surfaces fetch and show account usage.
+
+    Every field is optional and normalized defensively (``agent.account_usage.account_usage_policy``):
+    an unknown or malformed value falls back to its default and never raises. A plugin returns a
+    plain ``dict``, so it never needs to import this class.
+
+    ``fetch_mode``: ``"background"`` (default; catalog reads refresh the cache) or ``"on_demand"``
+    (only an explicit picker/``/usage``/``/status`` read fetches; catalog reads never poll).
+    ``display_mode``: ``"low_only"`` (default; a chip only when nearly spent) or ``"persistent"``
+    (one pooled allowance, always shown). ``precision``: decimal places, 0 or 1 (default 0 for
+    low_only, 1 for persistent). ``warn_used_percent``/``danger_used_percent``: threshold colors
+    (defaults 80/95). ``show_in_status``: include the usage block in ``/status`` (default False).
+    ``show_unavailable``: say ``Usage temporarily unavailable`` instead of hiding a failed read
+    (default False for low_only, True for persistent). ``summary_label``: heading of the pooled
+    allowance in ``/usage`` and ``/status`` (fallback: the snapshot title).
+    """
+
+    fetch_mode: str
+    display_mode: str
+    precision: int
+    warn_used_percent: float
+    danger_used_percent: float
+    show_in_status: bool
+    show_unavailable: bool
+    summary_label: str
+
+
 def _profile_user_agent() -> str:
     """Return a ``hermes-cli/<version>`` UA string, with a stable fallback.
 
@@ -359,6 +387,14 @@ class ProviderProfile:
         usage fetcher owns the provider. Implementations may make their
         provider-specific request and must return an ``AccountUsageSnapshot``
         or ``None``; exceptions fail open at the dispatch boundary.
+        """
+        return None
+
+    def account_usage_policy(self) -> Mapping[str, Any] | None:
+        """How surfaces fetch and display this provider's account usage (see :class:`AccountUsagePolicy`).
+
+        None (the default) keeps the built-in behavior: background cache refresh, a chip only when
+        nearly spent. Return a plain ``dict``; unknown keys and bad values are ignored.
         """
         return None
 

@@ -212,7 +212,8 @@ _SIZE_KEY_BY_STYLE = {"image_size_preset": "image_size", "gpt_literal": "image_s
 
 def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=None) -> dict[str, Any]:
     """Text-to-image / edit payload (``image_urls`` selects edit mode): defaults + native size
-    spec + overrides, filtered to the model whitelist.
+    spec + overrides + ``pinned`` keys (last, so overrides cannot change them), filtered to the
+    model whitelist.
 
     Edit endpoints mostly auto-infer size, so the size key is sent only when ``edit_supports``
     lists it. ``prompt`` (and the source-image key on edits) survive a whitelist gap: every FAL
@@ -240,6 +241,7 @@ def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=N
     if isinstance(seed, int):
         payload["seed"] = seed
     payload.update({k: v for k, v in (overrides or {}).items() if v is not None})
+    payload.update(meta.get("pinned") or {})
     return {k: v for k, v in payload.items() if k in supports or k in required}
 
 

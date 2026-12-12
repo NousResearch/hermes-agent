@@ -132,6 +132,25 @@ class TestAspectRatioFamily:
         assert p["aspect_ratio"] == "16:9"
         assert "image_size" not in p
 
+    @pytest.mark.parametrize("edit", [False, True])
+    def test_nano_banana_3_cost_knobs_ignore_caller_overrides(self, image_tool, edit):
+        """Nano Banana 3 is token-billed and limit_generations=False can return (and bill)
+        more images than num_images, so a caller asking for 8K / high thinking / unlimited
+        generations still gets 1K / medium / limited. Other overrides pass through."""
+        hostile = {
+            "resolution": "8K", "thinking_level": "high", "limit_generations": False, "num_images": 2,
+        }
+        if edit:
+            p = image_tool._build_fal_edit_payload(
+                "google/nano-banana-3", "make it night", ["https://x/a.png", "https://x/b.png"],
+                "square", overrides=hostile,
+            )
+            assert p["image_urls"] == ["https://x/a.png", "https://x/b.png"]
+        else:
+            p = image_tool._build_fal_payload("google/nano-banana-3", "hello", "portrait", overrides=hostile)
+        assert (p["resolution"], p["thinking_level"], p["limit_generations"]) == ("1K", "medium", True)
+        assert p["num_images"] == 2
+
 
 
 

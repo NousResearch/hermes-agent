@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from dataclasses import dataclass, fields, replace
 from datetime import datetime, timezone, UTC
 from decimal import Decimal
 from typing import Any, Dict, Literal, Optional
 
+from agent import model_metadata_http
 from agent.model_metadata import fetch_endpoint_model_metadata, fetch_model_metadata, strip_codex_context_variant_suffix
 from agent.reasoning_effort import GPT62_MODEL_IDS
 from utils import base_url_host_matches, base_url_hostname, base_url_origin
@@ -147,6 +149,28 @@ _UTC_NOW = lambda: datetime.now(UTC)
 _INCLUDED_ENTRY = PricingEntry(
     input_cost_per_million=_ZERO, output_cost_per_million=_ZERO, cache_read_cost_per_million=_ZERO,
     cache_write_cost_per_million=_ZERO, source="none", pricing_version="included-route",
+)
+
+# A proxy's rate card lives on its management API, not on the OpenAI-shaped
+# ``/models`` it also serves: LiteLLM's ``GET <root>/model/info`` publishes
+# per-token money fields (``input_cost_per_token`` /
+# ``output_cost_per_token`` / ``cache_read_input_token_cost`` ...) for every
+# ``model_name`` alias, while its ``/v1/models`` emits only
+# id/object/created/owned_by plus limits, with no pricing object and no config
+# knob to add one (BerriAI/litellm#21855). Those rates are the proxy's declared
+# billing — often a markup over the vendor's list price — so where they exist
+# they outrank models.dev for that route.
+_MODEL_INFO_TTL_SECONDS = 300.0
+# The probe runs inside per-response cost accounting: a dead proxy must cost one
+# short stall per TTL window, never a stall per turn.
+_MODEL_INFO_TIMEOUT_SECONDS = 2.0
+# Proxy root -> (monotonic fetch time, rows or None). Negative results are
+# cached too: an endpoint with no management API must not be re-probed.
+_MODEL_INFO_CACHE: dict[str, tuple[float, Optional[list[dict[str, Any]]]]] = {}
+# LiteLLM ``model_info`` money field -> PricingEntry bucket (per-token USD).
+_MODEL_INFO_RATE_FIELDS = (
+    ("input_cost_per_token", "input"), ("output_cost_per_token", "output"),
+    ("cache_read_input_token_cost", "cache_read"), ("cache_creation_input_token_cost", "cache_write"),
 )
 
 
@@ -485,7 +509,9 @@ def resolve_billing_route(
         if snapshot_provider == "openai" and (not url or host("api.openai.com")):
             bare = strip_codex_context_variant_suffix(bare)
         return BillingRoute(provider=snapshot_provider, model=bare, base_url=url, billing_mode="official_docs_snapshot")
-    if provider_name in {"custom", "local"} or (base and base_url_hostname(base) in ("localhost", "127.0.0.1")):
+    # A proxy alias is opaque: ``litellm`` (like custom/local) may serve names that carry a
+    # slash (``team/alias``), and that whole string is the key its management API matches on.
+    if provider_name in {"custom", "local", "litellm"} or (base and base_url_hostname(base) in ("localhost", "127.0.0.1")):
         return BillingRoute(provider=provider_name or "custom", model=model, base_url=url, billing_mode="unknown")
     return BillingRoute(provider=provider_name or "unknown", model=bare if model else "", base_url=url, billing_mode="unknown")
 
@@ -618,15 +644,99 @@ def _pricing_entry_from_metadata(
 
 
 
+def _models_dev_authoritative(route: BillingRoute) -> bool:
+    """True when models.dev's rate card *is* the vendor's own list price for this route
+    (a first-party host over HTTPS:443, or no base URL at all — the provider default), so
+    no proxy rate card can exist to look for."""
+    domain = _MODELS_DEV_DIRECT_HOSTS.get(route.provider)
+    if not domain:
+        return False
+    if not route.base_url:
+        return True
+    scheme, host, port = base_url_origin(route.base_url)
+    return (scheme, port) == ("https", 443) and (host == domain or host.endswith("." + domain))
+
+
+def _model_info_root(base_url: str) -> str:
+    """Proxy root for a management probe: LiteLLM serves ``/model/info`` at the root, not
+    under the OpenAI-compatible ``/v1`` path (``http://host:4000/v1`` → ``http://host:4000``)."""
+    root = (base_url or "").strip().rstrip("/")
+    return root[:-3].rstrip("/") if root.endswith("/v1") else root
+
+
+def _fetch_model_info(base_url: str, api_key: str = "") -> Optional[list[dict[str, Any]]]:
+    """``data`` rows of ``GET <root>/model/info``, or None. Cached per root (negative results
+    included) and never raises: pricing metadata is optional and must not break a cost estimate."""
+    root = _model_info_root(base_url)
+    if not root:
+        return None
+    cached = _MODEL_INFO_CACHE.get(root)
+    if cached is not None and (time.monotonic() - cached[0]) < _MODEL_INFO_TTL_SECONDS:
+        return cached[1]
+    rows: Optional[list[dict[str, Any]]] = None
+    try:
+        response = model_metadata_http.get(
+            f"{root}/model/info",
+            headers={"Authorization": f"Bearer {api_key}"} if api_key else None,
+            timeout=_MODEL_INFO_TIMEOUT_SECONDS,
+            verify=model_metadata_http.resolve_verify(root),
+        )
+        if response.status_code == 200:
+            payload = response.json()
+            data = payload.get("data") if isinstance(payload, dict) else None
+            if isinstance(data, list):
+                rows = [row for row in data if isinstance(row, dict)]
+    except Exception as exc:  # health: allow BLE001 -- optional metadata; any failure means "no rate card"
+        logger.debug("LiteLLM /model/info probe failed for %s: %s", root, exc, exc_info=True)
+    _MODEL_INFO_CACHE[root] = (time.monotonic(), rows)
+    return rows
+
+
+def _model_info_pricing_entry(
+    route: BillingRoute, model_name: str = "", api_key: str = ""
+) -> Optional[PricingEntry]:
+    """Rates a proxy declares for ``route.model`` on ``GET <root>/model/info``.
+
+    The row is matched on ``model_name`` — the alias the caller actually invokes — and the
+    money fields are read straight off its ``model_info``. The upstream id in
+    ``litellm_params.model`` (``openai/private-upstream-model``) is deliberately not re-priced:
+    it names what the proxy calls upstream (with a litellm-style provider prefix), not a
+    route Hermes can bill, so resolving it through the catalog prices to nothing."""
+    rows = _fetch_model_info(route.base_url or "", api_key=api_key)
+    if not rows:
+        return None
+    wanted = {name for name in (route.model, model_name) if name}
+    for row in rows:
+        if str(row.get("model_name") or "") not in wanted:
+            continue
+        info = row.get("model_info")
+        if not isinstance(info, dict):
+            continue
+        rates: dict[str, Optional[Decimal]] = {}
+        for field_name, bucket in _MODEL_INFO_RATE_FIELDS:
+            value = _to_decimal(info.get(field_name))
+            # LiteLLM publishes 0.0 for a bucket the route does not bill: not a price. A
+            # negative/NaN/Infinity rate is a sentinel and would poison session totals.
+            rates[bucket] = value if value is not None and value.is_finite() and value > 0 else None
+        if rates["input"] is None and rates["output"] is None:
+            continue  # unknown pricing for this deployment; another row may know it
+        root = _model_info_root(route.base_url or "")
+        return PricingEntry(
+            input_cost_per_million=None if rates["input"] is None else rates["input"] * _ONE_MILLION,
+            output_cost_per_million=None if rates["output"] is None else rates["output"] * _ONE_MILLION,
+            cache_read_cost_per_million=None if rates["cache_read"] is None else rates["cache_read"] * _ONE_MILLION,
+            cache_write_cost_per_million=None if rates["cache_write"] is None else rates["cache_write"] * _ONE_MILLION,
+            source="provider_models_api", source_url=f"{root}/model/info",
+            pricing_version="litellm-model-info", fetched_at=_UTC_NOW(),
+        )
+    return None
+
+
 def _models_dev_pricing_entry(route: BillingRoute) -> Optional[PricingEntry]:
     """models.dev list price for a direct first-party route (see ``_MODELS_DEV_DIRECT_HOSTS``)."""
     domain = _MODELS_DEV_DIRECT_HOSTS.get(route.provider)
-    if not domain or not route.model:
+    if not domain or not route.model or not _models_dev_authoritative(route):
         return None
-    if route.base_url:
-        scheme, host, port = base_url_origin(route.base_url)
-        if (scheme, port) != ("https", 443) or not (host == domain or host.endswith("." + domain)):
-            return None
     from agent.models_dev import get_model_info
 
     model_info = get_model_info(route.provider, route.model)
@@ -656,13 +766,23 @@ def get_pricing_entry(
     if bundled_entry:
         return bundled_entry
     if route.base_url:
+        endpoint_metadata = fetch_endpoint_model_metadata(route.base_url, api_key=api_key or "")
         entry = _pricing_entry_from_metadata(
-            fetch_endpoint_model_metadata(route.base_url, api_key=api_key or ""), route.model,
+            endpoint_metadata, route.model,
             source_url=f"{route.base_url.rstrip('/')}/models",
             pricing_version="openai-compatible-models-api",
         )
         if entry:
             return entry
+        # An OpenAI-shaped /models with no rates is not the end of the road on a proxy: a
+        # LiteLLM gateway publishes the money fields on /model/info instead, and its rate card
+        # is the one the caller is actually billed by. Ask only where that answer can differ
+        # (a first-party host is already priced by models.dev) and only an endpoint that
+        # answered /models at all -- a dead or non-OpenAI host gets no second probe.
+        if endpoint_metadata and not _models_dev_authoritative(route):
+            entry = _model_info_pricing_entry(route, model_name, api_key or "")
+            if entry:
+                return entry
     return _models_dev_pricing_entry(route)
 
 

@@ -981,4 +981,11 @@ export const en: Translations = {
     installed: (title: string) => `${title} installed. Enter its credentials to connect it.`,
     installFailed: (title: string) => `Could not install ${title}`,
   },
+
+  chatPage: {
+    mobileOverlay: {
+      placeholder: 'Try "refactor the auth module"',
+      ariaLabel: "Chat prompt",
+    },
+  },
 };

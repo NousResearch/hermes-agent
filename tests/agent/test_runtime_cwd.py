@@ -18,6 +18,39 @@ def _raise_oserror(*args, **kwargs):
     raise OSError("cwd gone")
 
 
+def test_plugin_session_metadata_preserves_container_workspace(monkeypatch, caplog):
+    from types import SimpleNamespace
+    from agent.system_prompt import _plugin_session_info
+
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CWD", "/container-only-workspace")
+    info = _plugin_session_info(SimpleNamespace())
+    assert info["cwd"] == "/container-only-workspace"
+    assert "does not exist" not in caplog.text
+
+
+def test_plugin_session_metadata_prefers_scoped_session_workspace(monkeypatch):
+    from types import SimpleNamespace
+    from agent.system_prompt import _plugin_session_info
+
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setenv("TERMINAL_CWD", "/container-workspace")
+    token = set_session_cwd("/session-workspace")
+    try:
+        assert _plugin_session_info(SimpleNamespace())["cwd"] == "/session-workspace"
+    finally:
+        rt.reset_session_cwd(token)
+
+
+def test_plugin_session_metadata_preserves_local_missing_directory_behavior(monkeypatch, tmp_path):
+    from types import SimpleNamespace
+    from agent.system_prompt import _plugin_session_info
+
+    monkeypatch.setenv("TERMINAL_ENV", "local")
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path / "missing"))
+    assert _plugin_session_info(SimpleNamespace())["cwd"] == ""
+
+
 class TestResolveAgentCwd:
     def test_prefers_terminal_cwd_over_getcwd(self, monkeypatch, tmp_path):
         monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))

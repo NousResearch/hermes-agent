@@ -567,7 +567,7 @@ def is_project_env_basename(name: str) -> bool:
     return name.casefold() in _BLOCKED_PROJECT_ENV_BASENAMES
 
 
-def get_read_block_error(path: str) -> Optional[str]:
+def get_read_block_error(path: str, *, path_is_resolved: bool = False) -> Optional[str]:
     """Return an error message when a read targets a denied Hermes path.
 
     Blocked: device/fd/proc files that hang reads or leak process state (``/dev/zero``,
@@ -590,7 +590,7 @@ def get_read_block_error(path: str) -> Optional[str]:
         return nt_error
     from terminal_backends.hosted_scope import sandbox_lexical_path
     local = local_drive_spelling(path)
-    lexical = sandbox_lexical_path(local)
+    lexical = local if path_is_resolved else sandbox_lexical_path(local)
     resolved = Path(lexical) if lexical is not None else Path(local).expanduser().resolve()
     hermes_dirs = _credential_store_dirs()
     reason = None

@@ -500,6 +500,7 @@ def build_policy(params, config, *, private_secrets=None, profile_terminal=True,
             cwd = profile_cwd
         elif not Path(cwd).is_absolute() or not Path(cwd).is_dir():
             cwd, cwd_named = str(resolve_agent_cwd()), False
+
     if not isinstance(cwd, str) or not Path(cwd).is_absolute() or not Path(cwd).is_dir():
         _refuse('cwd', 'must be an absolute path to an existing directory')
     row_cwd = params.get('row_cwd')

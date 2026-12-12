@@ -551,6 +551,10 @@ def _current_project_root(trusted: bool) -> Optional[Path]:
     """cwd's project root when discovery is on and its trust state == *trusted*."""
     if _skills_cfg_get("project_discovery") is False:
         return None
+    # Without any trusted roots the trusted tier is empty regardless of cwd.
+    # The untrusted-project notice still performs its own discovery.
+    if trusted and not _project_trusted_dirs_from_config():
+        return None
     root = find_project_root()
     return root if root is not None and is_project_root_trusted(root) == trusted else None
 

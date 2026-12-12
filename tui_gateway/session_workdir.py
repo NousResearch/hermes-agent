@@ -502,6 +502,9 @@ def _register_session_cwd(session: dict | None) -> None:
     # Do not reinitialize memory providers or invalidate the cached system prompt.
     if hasattr(agent := session.get("agent"), "session_cwd"):
         agent.session_cwd = session.get("cwd") or None
+    if hasattr(agent, "_context_cwd_is_launch_artifact"):
+        # Workspace selection changes provenance, not the cached prompt itself.
+        agent._context_cwd_is_launch_artifact = _context_cwd_is_launch_artifact(session)
     # A session that adopted a real workspace out of a home-fallback cwd (#76902: the
     # packaged Desktop pins $HOME when no default project dir is configured) resumes
     # subdirectory-hint discovery anchored to that project. No prompt/system-prompt

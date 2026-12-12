@@ -145,3 +145,45 @@ async def edit_streamed_message(consumer: Any, source: Any, response: dict, cont
         return
     response["already_sent"] = True
     logger.info(*ok)
+
+
+def _delivered_transformed_final(consumer: Any, final_text: str) -> bool:
+    """Whether ``consumer`` explicitly confirmed delivering ``final_text``.
+
+    Requires strict ``True`` (never ``None`` / legacy trust) so a consumer that finalized
+    pre-transform text or failed to record a payload still falls back to normal delivery."""
+    matcher = getattr(consumer, "delivered_final_matches", None)
+    if not callable(matcher):
+        return False
+    try:
+        return matcher(final_text) is True
+    except Exception:  # health: allow BLE001 -- fail closed so a transformed reply is never dropped
+        return False
+
+
+async def reconcile_transformed_stream(
+    consumer: Any, source: Any, response: dict, final_text: str, *,
+    sk: str, streamed: bool, content_delivered: bool,
+) -> None:
+    """Reconcile a ``transform_llm_output`` rewrite after streaming finished.
+
+    Editable streams edit the streamed message in place so the rewrite replaces any pre-transform
+    preview. Non-editable native streams (``SUPPORTS_NATIVE_STREAMING``, no ``message_id``)
+    receive the transformed text via ``finish(final_response)``; suppress the duplicate normal
+    send when the consumer explicitly confirms that exact payload was delivered (#167937)."""
+    if consumer.message_id:
+        await edit_streamed_message(
+            consumer, source, response, final_text, sk=sk,
+            ok=("Edited streamed message %s for session %s to include plugin-transformed content.", consumer.message_id, sk),
+            fail_result="Transformed-final edit failed for session %s (%s); sending transformed response via normal final send.",
+            fail_exc="Failed to edit streamed message for session %s: %s",
+        )
+        return
+    if (streamed or content_delivered) and _delivered_transformed_final(consumer, final_text):
+        logger.info(
+            "Suppressing normal final send for session %s: transformed final already delivered by stream "
+            "(streamed=%s content_delivered=%s).",
+            sk, streamed, content_delivered,
+        )
+        response["already_sent"] = True
+        response["delivery_uncertain"] = getattr(consumer, "delivery_uncertain", False) is True

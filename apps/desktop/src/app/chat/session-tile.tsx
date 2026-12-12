@@ -1130,8 +1130,9 @@ export const watchSessionTiles = paneMirror<SessionTile>({
   before: t => t.before,
   minWidth: '20rem',
   title: tileCaption,
-  // Portal leads with the sidebar's live mark only while the chat is working
-  // or waiting (idle tabs stay quiet); Classic keeps the status dot.
+  // Portal leads with the sidebar's live mark while the chat is working,
+  // waiting, or finished unread (idle tabs stay quiet); Classic keeps the
+  // status dot.
   tabLead: storedSessionId => <SessionTileTabLead storedSessionId={storedSessionId} />,
   // takes its name from the composer instead — live, without re-registering. An
   // unsent draft's stub is not a real row: Portal names it locally until the first

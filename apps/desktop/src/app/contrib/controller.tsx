@@ -581,11 +581,11 @@ const syncWorkspaceTitle = () => {
       selected ? $botChatScopes.get()[selected] : undefined
     ),
     data: {
-      // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat is
-      // live — the sidebar row's working/needs-input mark leads the tab then,
-      // and idle tabs keep their icon-less width. A bot-mode agent chat's tab
-      // is the exception: its face replaces the floating identity pill so
-      // Advanced mode names the agent once.
+      // Per Figma 00 · Global: Portal chat tabs stay quiet unless the chat has
+      // something to say — the sidebar row's working/needs-input/unread mark
+      // leads the tab then, and idle tabs keep their icon-less width. A
+      // bot-mode agent chat's tab is the exception: its face replaces the
+      // floating identity pill so Advanced mode names the agent once.
       tabLead: $portalShell.get()
         ? botChatTab && selected
           ? () => (

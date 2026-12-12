@@ -9,7 +9,7 @@ import { createClientSessionState } from '@/lib/chat-runtime'
 import { $fleetRoster } from '@/store/fleet-roster'
 import { setInterfaceMode } from '@/store/interface-mode'
 import { $portalAgentProjects, $portalProjectExpanded } from '@/store/portal-projects'
-import { $connection, $gatewayState, $sessions } from '@/store/session'
+import { $connection, $gatewayState, $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { $subagentsBySession } from '@/store/subagents'
 import { stubMenuDomApis } from '@/test/jsdom'
@@ -60,6 +60,7 @@ beforeEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
 })
 
 afterEach(() => {
@@ -71,6 +72,7 @@ afterEach(() => {
   $portalProjectExpanded.set({})
   $sessions.set([])
   $subagentsBySession.set({})
+  $unreadFinishedSessionIds.set([])
   $fleetRoster.set(null)
   $connection.set(null)
   $gatewayState.set('idle')
@@ -428,5 +430,15 @@ describe('chat tab live mark', () => {
     })
 
     expect(markFor('tab-waiting')?.dataset.state).toBe('needs-input')
+  })
+
+  it('leads a tab whose turn finished unread with the unread dot', () => {
+    $sessions.set([chat('tab-unread', 'Unread chat')])
+    $unreadFinishedSessionIds.set(['tab-unread'])
+
+    const mark = markFor('tab-unread')
+
+    expect(mark?.dataset.state).toBe('unread')
+    expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
   })
 })

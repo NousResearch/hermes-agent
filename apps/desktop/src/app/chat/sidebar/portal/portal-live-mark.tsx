@@ -95,9 +95,9 @@ export function PortalRowMark({ state, slot, color, className }: PortalRowMarkPr
   )
 }
 
-/** A Portal chat tab's leading live mark: the same glyph a sidebar row draws,
- *  only while the conversation is live — running (incl. stalled, background,
- *  delegated) or waiting on the user. Idle, draft, and unread tabs render
+/** A Portal chat tab's leading mark: the same glyph a sidebar row draws while
+ *  the conversation is live — running (incl. stalled, background, delegated)
+ *  or waiting on the user — or finished unread. Idle and draft tabs render
  *  nothing, so the strip stays quiet (Figma 00 · Global). A canonical Bot
  *  Chat's face is its lead instead (see `BotChatTabLead`). */
 export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null | string }) {
@@ -105,5 +105,7 @@ export function PortalChatTabMark({ storedSessionId }: { storedSessionId: null |
     storedSessionId ? (states[storedSessionId] ?? 'idle') : 'idle'
   )
 
-  return hasLiveTurn(state) ? <PortalRowMark slot="session-status" state={state} /> : null
+  return hasLiveTurn(state) || state === 'unread' ? (
+    <PortalRowMark slot="session-status" state={state} />
+  ) : null
 }

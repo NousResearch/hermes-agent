@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type * as ChatAgentTab from '@/components/chat-agent-tab'
 import { createClientSessionState } from '@/lib/chat-runtime'
-import { $sessions } from '@/store/session'
+import { $sessions, $unreadFinishedSessionIds } from '@/store/session'
 import { clearAllSessionStates, publishSessionState } from '@/store/session-states'
 import { setPortalPreferred } from '@/store/shell-variant'
 import { makeCwdSession } from '@/test/session-info'
@@ -36,6 +36,7 @@ beforeEach(() => {
   botChat.canonical = false
   setPortalPreferred(true)
   $sessions.set([])
+  $unreadFinishedSessionIds.set([])
 })
 
 afterEach(() => {
@@ -43,6 +44,7 @@ afterEach(() => {
   clearAllSessionStates()
   setPortalPreferred(false)
   $sessions.set([])
+  $unreadFinishedSessionIds.set([])
 })
 
 describe('the session tile tab lead', () => {
@@ -78,6 +80,17 @@ describe('the session tile tab lead', () => {
 
     expect(mark?.dataset.state).toBe('needs-input')
     expect(mark?.querySelector('.portal-indicator-dot--attention')).not.toBeNull()
+  })
+
+  it('leads a Portal tab whose turn finished unread with the unread dot', () => {
+    $sessions.set([row('stored-unread')])
+    $unreadFinishedSessionIds.set(['stored-unread'])
+
+    const { container } = renderLead('stored-unread')
+    const mark = container.querySelector<HTMLElement>('.portal-row-mark')
+
+    expect(mark?.dataset.state).toBe('unread')
+    expect(mark?.querySelector('.portal-indicator-dot--unread')).not.toBeNull()
   })
 
   it('keeps a canonical Bot Chat’s own lead instead of a live mark', () => {

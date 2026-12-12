@@ -8,7 +8,7 @@ derived authority and the row is marked so the listing's message floor admits it
 import pytest
 
 from persistence.authority.runtime import parse_mutation
-from persistence.conversation.sessions import TitleSource
+from persistence.conversation.sessions import SessionQuery, SessionWindow, TitleSource
 from persistence.core.errors import AuthorityRefusal
 from persistence.sqlite.authority import _mutation
 from persistence.sqlite.authority._runtime_ends import begin_runtime_epoch
@@ -53,6 +53,9 @@ def test_voice_chat_is_titled_derived_and_listed_with_no_message(db, holder):
     assert db.sessions.get_title_source("voice-chat-1") is TitleSource.DERIVED
     assert db.sessions.get_model_config_value("voice-chat-1", "_voice_chat") is True
     assert "voice-chat-1" in _listed(holder)
+    # The row says so, for clients that keep a listed row on the same floor.
+    entries = db.sessions.list_sessions(SessionQuery(min_message_count=1), SessionWindow(limit=5), compact_rows=True)
+    assert {entry.as_list_row()["id"]: entry.as_list_row().get("_voice_chat") for entry in entries} == {"voice-chat-1": True}
 
 
 def test_a_plain_rename_of_an_empty_draft_stays_out_of_the_listing(db, holder):

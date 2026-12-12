@@ -108,6 +108,67 @@ afterEach(() => {
   vi.clearAllMocks()
 })
 
+it('keeps the original Codex chip, tooltip, rounding and request count without Ultra', async () => {
+  const windows = [{ label: 'Session', used_percent: 90.6 }, { label: 'Weekly', used_percent: 38 }]
+  vi.mocked(requestModelOptions).mockResolvedValue({ providers: [
+    { slug: 'openai-codex', name: 'OpenAI Codex', models: ['gpt-test'], usage: { windows } }
+  ] })
+  renderPicker()
+  const chip = await screen.findByText('9% left')
+  expect(screen.queryByText('62% left')).toBeNull()
+  fireEvent.pointerMove(chip, { pointerType: 'mouse' })
+  const tip = await screen.findByRole('tooltip')
+  expect(tip.textContent).toContain('Session: 9% left')
+  expect(tip.textContent).toContain('Weekly: 62% left')
+  expect(requestModelOptions).toHaveBeenCalledTimes(1)
+})
+
+it.each(['light', 'dark'])('keeps fractional Ultra allowance and the pooled breakdown in %s mode', async theme => {
+  const ultra = { slug: 'google-ai-ultra', name: 'Google AI Ultra plan', models: ['gemini-4-neon'] }
+  const onSelect = vi.fn()
+  const root = window.document.documentElement
+  root.classList.add(theme)
+  try {
+    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ ...ultra, usage: {
+      windows: [{ label: 'Monthly', used_percent: 99.9, resets_at: '2099-01-01T08:00:00Z' }],
+      model_shares: [{ model_id: 'gemini-4-neon', percent: 100 }]
+    } }] })
+    renderPicker({ onSelect })
+    const button = await screen.findByRole('button', { name: '0.1% left' })
+    fireEvent.pointerEnter(button, { pointerType: 'mouse' })
+    expect(await screen.findByText('99.9% used')).toBeTruthy()
+    expect(screen.getByText('0.1% remaining')).toBeTruthy()
+    expect(screen.getByText(/resets /)).toBeTruthy()
+    fireEvent.click(button)
+    fireEvent.keyDown(button, { key: 'Enter' })
+    expect(onSelect).not.toHaveBeenCalled()
+  } finally {
+    root.classList.remove(theme)
+  }
+})
+
+it.each([[0, '100% left', 'text-ds-success'], [79.9, '20.1% left', 'text-ds-success'],
+  [80, '20% left', 'text-ds-warning'], [94.9, '5.1% left', 'text-ds-warning'],
+  [95, '5% left', 'text-ds-danger'], [100, '0% left', 'text-ds-danger']] as const)(
+  'uses the monthly thresholds at %s percent used', async (used_percent, label, tone) => {
+    vi.mocked(requestModelOptions).mockResolvedValue({ providers: [{ slug: 'google-ai-ultra', name: 'Google AI Ultra', models: ['gemini-test'],
+      usage: { windows: [{ label: 'Monthly', used_percent }] } }] })
+    renderPicker()
+    const chip = await screen.findByText(label)
+    expect(chip.classList.contains(tone)).toBe(true)
+    fireEvent.click(chip)
+    expect(screen.queryByText('Share of usage by model')).toBeNull()
+  }
+)
+
+it('never invents a percentage when the Ultra request fails', async () => {
+  vi.mocked(requestModelOptions).mockResolvedValueOnce({ providers: [{ slug: 'google-ai-ultra', name: 'Google AI Ultra', models: ['gemini-test'],
+    usage: { on_demand: true } }] }).mockRejectedValueOnce(new Error('offline'))
+  renderPicker()
+  expect(await screen.findByText('Usage temporarily unavailable')).toBeTruthy()
+  expect(screen.queryByText(/% left/)).toBeNull()
+})
+
 describe('ModelPickerDialog download rows', () => {
   it('shows an in-flight download as a disabled progress row in the Local group', async () => {
     setRuntimeJobs([DOWNLOAD_JOB])

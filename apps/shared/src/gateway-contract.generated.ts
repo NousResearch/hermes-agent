@@ -857,6 +857,7 @@ export interface SharedMetricsDesktopConnectionSwitch {
 }
 export interface ModelOptionsParams {
   profile?: string | null
+  picker_usage?: boolean
   session_id?: string | null
   explicit_only?: boolean
   include_unconfigured?: boolean
@@ -929,6 +930,9 @@ export interface ProviderLimit {
 export interface ProviderUsage {
   windows?: ProviderUsageWindow[]
   accounts?: ProviderUsageAccount[] | null
+  on_demand?: boolean
+  model_shares?: ProviderUsageShare[] | null
+  unavailable?: boolean
 }
 /** One subscription usage window (``agent/account_usage.py::AccountUsageWindow``): e.g. the 5-hour session or the weekly cap, with how much of it is spent and when it rolls over (ISO). ``scope``: ``account`` — exhausting the window exhausts the whole login (Codex session/weekly, so a limited account's resets_at must wait for it); ``model`` — the window caps only one model family (Anthropic Opus/Sonnet weekly) and can never imply the account itself is out of quota. */
 export interface ProviderUsageWindow {
@@ -944,6 +948,11 @@ export interface ProviderUsageAccount {
   windows?: ProviderUsageWindow[]
   state: 'ready' | 'limited' | 'unknown' | 'unavailable'
   resets_at?: string | null
+}
+/** One model's share of total usage to date, not a model-specific cap. */
+export interface ProviderUsageShare {
+  model_id: string
+  percent: number
 }
 export interface ImageGenerateParams {
   prompt?: string | null

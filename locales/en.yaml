@@ -4068,6 +4068,12 @@ tips:
     p11: "Type / to browse commands, or Ctrl+P for the palette"
 
 # Window plans (Nous subscription with included usage): picker chips (Free, the 1× basis line), limit lines.
+monthly_allowance:
+  summary: "Google AI Ultra monthly allowance: {used}% used ({remaining}% remaining)"
+  reset: "Resets {time}"
+  shares: "Share of usage by model:"
+  unavailable: "Usage temporarily unavailable"
+
 plan_usage:
   level_free: "Free"
   basis_line: "1× = {model} price"

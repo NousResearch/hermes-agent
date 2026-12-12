@@ -514,6 +514,7 @@ method("shared_metrics.desktop_connections", params=SharedMetricsDesktopConnecti
 
 
 class ModelOptionsParams(ProfileParams):
+    picker_usage: bool = Field(False, description="Only on-demand usage rows; no catalog refresh.")
     session_id: str | None = None
     explicit_only: bool = False
     include_unconfigured: bool = False
@@ -596,6 +597,13 @@ class ProviderUsageAccount(Result):
     resets_at: str | None = None
 
 
+class ProviderUsageShare(Result):
+    """One model's share of total usage to date, not a model-specific cap."""
+
+    model_id: str
+    percent: float
+
+
 class ProviderUsage(Result):
     """``hermes_cli/inventory.py::_apply_usage`` — the provider's subscription usage, from cache.
 
@@ -605,6 +613,9 @@ class ProviderUsage(Result):
 
     windows: list[ProviderUsageWindow] = Field(default_factory=list)
     accounts: list[ProviderUsageAccount] | None = None
+    on_demand: bool = False
+    model_shares: list[ProviderUsageShare] | None = None
+    unavailable: bool = False
 
 
 class ModelOptionProvider(OpenModel):

@@ -292,6 +292,29 @@ describe('the reasoning-effort badge (#51833)', () => {
   })
 })
 
+it('adds the cold allowance without blocking selection, expanding the group or refreshing the catalog', async () => {
+  const ultra = { name: 'Google AI Ultra plan', slug: 'google-ai-ultra', models: ['gemini-4-neon'], usage: { on_demand: true } }
+  const usage = { windows: [{ label: 'Monthly', used_percent: 25.4 }], model_shares: [{ model_id: 'gemini-4-neon', percent: 100 }] }
+  const pending = Promise.withResolvers<unknown>()
+  getGlobalModelOptions.mockImplementation(opts => opts.pickerUsage ? pending.promise : Promise.resolve({ providers: [ultra] }))
+  const select = renderMenu()
+  expect(await screen.findByText('Gemini 4 Neon')).toBeTruthy()
+  const heading = screen.getByText('Google AI Ultra plan')
+  fireEvent.click(heading)
+  await waitFor(() => expect(screen.queryByText('Gemini 4 Neon')).toBeNull())
+  pending.resolve({ providers: [{ ...ultra, usage }] })
+  const chip = await screen.findByText('74.6% left')
+  fireEvent.click(chip)
+  expect(await screen.findByText('25.4% used')).toBeTruthy()
+  expect(screen.getByText('74.6% remaining')).toBeTruthy()
+  expect(screen.getByText('100%')).toBeTruthy()
+  fireEvent.click(screen.getByLabelText('Close'))
+  expect(screen.queryByText('Gemini 4 Neon')).toBeNull()
+  expect(select).not.toHaveBeenCalled()
+  expect(getGlobalModelOptions.mock.calls.filter(([opts]) => opts.pickerUsage)).toHaveLength(1)
+  fireEvent.click(heading)
+})
+
 describe('the Daybreak switch', () => {
   const codexCatalog = {
     providers: [

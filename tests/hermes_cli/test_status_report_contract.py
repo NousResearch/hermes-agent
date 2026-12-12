@@ -111,3 +111,16 @@ def test_three_status_surfaces_report_the_same_common_fields():
     assert HOME in outputs["cli"] and HOME in outputs["tui"]
     assert "Agent Running: Yes" in outputs["cli"] and "Agent Running: Yes" in outputs["tui"]
     assert "Yes" in outputs["gateway"]
+
+
+def test_monthly_allowance_on_explicit_status(monkeypatch):
+    import sys
+    from agent import account_usage
+
+    monkeypatch.setattr(sys.modules[__name__], "PROVIDER", "google-ai-ultra")
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, PROVIDER, lambda *_: account_usage.AccountUsageSnapshot(
+        PROVIDER, "test", datetime.now(), windows=(account_usage.AccountUsageWindow("Monthly", 25.4),),
+        model_shares=(("model-x", 100),)))
+    for render in (_render_cli, _render_tui, _render_gateway):
+        text = render()
+        assert "25.4% used (74.6% remaining)" in text and text.count("model-x: 100%") == 1

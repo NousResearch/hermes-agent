@@ -51,3 +51,33 @@ def test_picker_reads_cached_usage_and_refreshes_without_waiting(monkeypatch):
     (window,) = row["usage"]["windows"]
     assert window["label"] == "Current session" and window["used_percent"] == 92.0
     assert datetime.fromisoformat(window["resets_at"]) > datetime.now(UTC)
+
+def test_monthly_usage_is_opt_in_single_login_and_normalized(monkeypatch):
+    from hermes_cli import auth, inventory
+
+    slug = "google-ai-ultra"
+    calls = []
+    monkeypatch.setattr(auth, "read_credential_pool", dict)
+    reset = datetime.now(UTC) + timedelta(days=10)
+
+    def usage(*args):
+        calls.append(1)
+        return AccountUsageSnapshot(
+            provider=slug, source="test", fetched_at=datetime.now(UTC),
+            windows=(AccountUsageWindow("Monthly allowance", 99.9, reset),),
+            model_shares=(("model-a", 100.0),), raw={"private": "not on the wire"})
+
+    monkeypatch.setitem(account_usage._USAGE_FETCHERS, slug, usage)
+    row: dict = {"slug": slug, "authenticated": True}
+    inventory._apply_usage([row])
+    assert not calls and row["usage"] == {"on_demand": True}
+    ctx = load_picker_context()
+    row, = build_model_options_payload(ctx, picker_usage=True)["providers"]
+    assert row["usage"]["model_shares"] == [{"model_id": "model-a", "percent": 100.0}]
+    assert "private" not in str(row) and len(row["usage"]["windows"]) == 1
+    lines = account_usage.account_limit_lines(slug)
+    assert "99.9% used" in lines[0] and "0.1% remaining" in lines[0]
+    assert sum("[" in line for line in lines) == 1 and "model-a: 100%" in lines[-1]
+    monkeypatch.setattr(auth, "read_credential_pool", lambda: {slug: [{}, {}]})
+    assert not build_model_options_payload(ctx, picker_usage=True)["providers"]
+    assert len(calls) == 2

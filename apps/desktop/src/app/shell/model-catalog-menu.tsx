@@ -25,6 +25,7 @@ import {
 
 import { PlanLimitLine, UsageBasisLine, UsageMultiplierChip } from '@/components/model-picker'
 import { ProviderStatusChip } from '@/components/provider-status-chip'
+import { UltraAllowance } from '@/components/provider-usage-heading'
 import { Badge } from '@/components/ui/badge'
 import { Codicon } from '@/components/ui/codicon'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
@@ -41,6 +42,7 @@ import {
 import { HighlightMatches } from '@/components/ui/highlight-matches'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tip, TipHintLabel } from '@/components/ui/tooltip'
+import { isUltraLogin, usePickerUsage } from '@/components/use-picker-usage'
 import type { HermesGateway } from '@/hermes'
 import { useI18n } from '@/i18n'
 import { contextBudgetLabel } from '@/lib/context-variant'
@@ -345,7 +347,7 @@ export function ModelCatalogMenu({
 
   const error = queryErrorMessage(modelOptions.error)
 
-  const providers = modelOptions.data?.providers
+  const providers = usePickerUsage(modelOptions.data?.providers, { gateway, profile, request, sessionId, ownerConnectionId })
 
   // The catalog carries MoA presets as a virtual `moa` provider row. Keep it
   // out of the main groups so presets never show up twice.
@@ -800,30 +802,40 @@ export function ModelCatalogMenu({
             // spans every model regardless of collapse state).
             const collapsed = collapsedProviders.includes(slug) && !search
 
+            const ultra = isUltraLogin(group.provider) && group.provider.usage
+            const heading = (
+              <DropdownMenuItem
+                className={cn(
+                  catalogGroupLabel,
+                  'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
+                )}
+                data-model-picker-heading="true"
+                onSelect={event => {
+                  event.preventDefault()
+                  toggleCollapsedProvider(slug)
+                }}
+                textValue=""
+              >
+                <span className="truncate">
+                  <HighlightMatches foldSeparators query={search} text={providerDisplayName(group.provider.name)} />
+                </span>
+                <DisclosureCaret
+                  className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
+                  open={!collapsed}
+                  size="0.625rem"
+                />
+                {!ultra && <ProviderStatusChip className="ml-auto mr-0.5" provider={group.provider} />}
+              </DropdownMenuItem>
+            )
+
             return (
               <DropdownMenuGroup className="py-0.5" key={slug}>
-                <DropdownMenuItem
-                  className={cn(
-                    catalogGroupLabel,
-                    'group/label flex w-full cursor-pointer items-center gap-1 !bg-transparent focus:!bg-transparent focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-ring focus-visible:-outline-offset-2'
-                  )}
-                  data-model-picker-heading="true"
-                  onSelect={event => {
-                    event.preventDefault()
-                    toggleCollapsedProvider(slug)
-                  }}
-                  textValue=""
-                >
-                  <span className="truncate">
-                    <HighlightMatches foldSeparators query={search} text={providerDisplayName(group.provider.name)} />
-                  </span>
-                  <DisclosureCaret
-                    className="shrink-0 text-(--ui-text-tertiary) opacity-0 transition group-hover/label:opacity-100"
-                    open={!collapsed}
-                    size="0.625rem"
-                  />
-                  <ProviderStatusChip className="ml-auto mr-0.5" provider={group.provider} />
-                </DropdownMenuItem>
+                {ultra ? (
+                  <div className="flex items-center gap-1 pr-2">
+                    {heading}
+                    <UltraAllowance menu provider={group.provider} />
+                  </div>
+                ) : heading}
                 {/* Window plans past an allowance: one line saying what happens next (pay as you go
                     or wait for the reset) instead of a note on every row. */}
                 {!collapsed && !search ? <PlanLimitLine className="px-2 pb-1" provider={group.provider} /> : null}

@@ -210,7 +210,7 @@ def _strip_aggregator_overlaps(rows: list[dict]) -> None:
 
 def build_model_options_payload(
     ctx: ConfigContext, *, explicit_only: bool = False, include_unconfigured: bool = False,
-    refresh: bool = False,
+    refresh: bool = False, picker_usage: bool = False,
 ) -> dict:
     """Shared API-server/dashboard/TUI payload. Normal open probes only the current custom provider so
     offline saved endpoints don't block the picker; explicit refresh probes all and busts the cache.
@@ -224,6 +224,9 @@ def build_model_options_payload(
     mid-session even though another model under the same provider may still work (same contract
     as ``/model`` and the aux pickers, #66584 / #66624). Visibility only: ``fast_custom_probe=False``
     keeps the live probe of the current custom endpoint on its full 5s discovery budget."""
+    if picker_usage:
+        from hermes_cli.model_picker_usage import monthly_usage_payload
+        return monthly_usage_payload()
     refresh = bool(refresh)
     payload = build_models_payload(
         ctx, explicit_only=bool(explicit_only), include_unconfigured=bool(include_unconfigured),
@@ -275,8 +278,7 @@ def _apply_limits(rows: list[dict]) -> None:
 
 def _apply_usage(rows: list[dict]) -> None:
     """Attach ``usage`` (subscription windows: % spent + reset) to signed-in rows that can report it,
-    from the cache only, and ask for a background refresh, so the picker never waits on a usage API
-    and a chip can warn before the wall instead of at it.
+    from cache on catalog reads. Only the open picker's separate detail read may await usage.
 
     Single-account providers keep the legacy gauge (``usage.windows``). A provider with a
     MULTI-ENTRY credential pool reports ``usage.accounts`` instead — one row per account, each with
@@ -321,6 +323,10 @@ def _apply_usage(rows: list[dict]) -> None:
         if not slug or row.get("is_user_defined") or row.get("authenticated") is False:
             continue
         supports_usage = has_account_usage(slug)
+        if slug == "google-ai-ultra":
+            if supports_usage and pooled_sizes.get(slug, 0) < 2:
+                row["usage"] = {"on_demand": True}
+            supports_usage = False  # never refresh this account from automatic catalog queries
         # A single-entry pool (or no pool) is the single-account case: the legacy gauge stays
         # (chip contract unchanged). Only a genuinely multi-entry pool gets per-account rows —
         # there, a provider-wide percentage would be a fabricated average across logins.
@@ -379,7 +385,7 @@ def _pool_usage_accounts(slug: str, wire_windows, account_resets_at,
         return None
     live = [e for e in entries if e.last_status != STATUS_DEAD]
     sole = len(live) <= 1
-    supports_usage = has_account_usage(slug)
+    supports_usage = has_account_usage(slug) and slug != "google-ai-ultra"
     now = time.time()
     accounts: list[dict] = []
     seen: dict[tuple[str, str, str], dict] = {}

@@ -381,6 +381,10 @@ class GatewayStatusCommandsMixin:
                   session_key=self._redact_matrix_session_key(session_key)),
             ]
         lines += ["", t("gateway.status.platforms", platforms=', '.join(p.value for p in self.adapters))]
+        if fields["provider"] == "google-ai-ultra":
+            from hermes_cli.status_report import allowance_status_lines
+            with self._profile_scope_for_source(source):
+                lines += await asyncio.to_thread(allowance_status_lines, fields["provider"])
         lines += await asyncio.to_thread(self._status_egress_lines, source)
         return "\n".join(lines)
 
@@ -725,8 +729,13 @@ class GatewayStatusCommandsMixin:
 
         # Account usage off the event loop so slow provider APIs don't block the gateway;
         # failures are non-fatal (account_lines stays []).
+        def fetch_limits(provider, **kwargs):
+            with self._profile_scope_for_source(source):
+                return fetch_account_usage(provider, **kwargs)
+
+        fetch = fetch_limits if provider == "google-ai-ultra" else fetch_account_usage
         account_snapshot = provider and await _quiet(
-            lambda: asyncio.to_thread(fetch_account_usage, provider, base_url=base_url, api_key=api_key)
+            lambda: asyncio.to_thread(fetch, provider, base_url=base_url, api_key=api_key)
         )
         account_lines = (
             render_account_usage_lines(account_snapshot, markdown=True) if account_snapshot else []

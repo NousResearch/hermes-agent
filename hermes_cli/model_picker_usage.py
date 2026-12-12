@@ -18,6 +18,31 @@ import time
 from dataclasses import dataclass
 from typing import Any, Literal, Optional
 
+def monthly_usage_payload() -> dict:
+    """Only on explicit picker opens. Do not rebuild or refresh any other provider's catalog.
+
+    The plugin owns the profile + login cache. A provider-wide gauge may belong to a
+    previous login, so never serve that slot, even when a refresh fails.
+    """
+    from agent.account_usage import fetch_account_usage
+    from agent.account_usage_cache import has_account_usage
+    from hermes_cli.auth import read_credential_pool
+
+    slug = "google-ai-ultra"
+    if not has_account_usage(slug) or len(read_credential_pool().get(slug) or ()) >= 2:
+        return {"providers": []}
+    snapshot = fetch_account_usage(slug)
+    usage: dict = {"unavailable": True}
+    if snapshot and snapshot.available and snapshot.windows:
+        window = snapshot.windows[0]
+        usage = {
+            "windows": [{"label": window.label, "used_percent": window.used_percent,
+                         "resets_at": window.reset_at.isoformat() if window.reset_at else None}],
+            "model_shares": [{"model_id": model, "percent": share} for model, share in snapshot.model_shares],
+        }
+    return {"providers": [{"slug": slug, "name": "Google AI Ultra", "models": [], "usage": usage}]}
+
+
 BAR_WIDTH = 10
 BAR_FILL = "|"
 BAR_EMPTY = " "

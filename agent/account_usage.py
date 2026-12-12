@@ -55,6 +55,8 @@ class AccountUsageSnapshot:
     # Usage-window plans only: the stacked bar layout. Every other snapshot
     # renders exactly as before.
     usage_window: bool = False
+    # Proportions of usage so far, never independent windows or caps.
+    model_shares: tuple[tuple[str, float], ...] = ()
 
     @property
     def available(self) -> bool:
@@ -115,6 +117,8 @@ def _reset_phrase(dt: Optional[datetime]) -> str:
 def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, markdown: bool = False) -> list[str]:
     if not snapshot:
         return []
+    if snapshot.provider == "google-ai-ultra":
+        return _monthly_allowance_lines(snapshot)
     if snapshot.usage_window:
         return _render_usage_window_lines(snapshot)
     bold = "**" if markdown else ""
@@ -134,6 +138,24 @@ def render_account_usage_lines(snapshot: Optional[AccountUsageSnapshot], *, mark
     lines.extend(snapshot.details)
     if snapshot.unavailable_reason:
         lines.append(f"Unavailable: {snapshot.unavailable_reason}")
+    return lines
+
+
+def _monthly_allowance_lines(snapshot: AccountUsageSnapshot) -> list[str]:
+    from agent.i18n import t
+
+    window = snapshot.windows[0] if snapshot.available and snapshot.windows else None
+    if not window or window.used_percent is None or (window.reset_at and window.reset_at <= _utc_now()):
+        return [t("monthly_allowance.unavailable")]
+    used = window.used_percent
+    filled = round(used / 5)
+    lines = [t("monthly_allowance.summary", used=f"{used:g}", remaining=f"{100 - used:g}"),
+             f"[{'#' * filled}{'-' * (20 - filled)}]"]
+    if window.reset_at:
+        lines.append(t("monthly_allowance.reset", time=_format_reset(window.reset_at)))
+    if used and snapshot.model_shares:
+        lines.append(t("monthly_allowance.shares"))
+        lines.extend(f"  {model}: {percent:g}%" for model, percent in snapshot.model_shares)
     return lines
 
 
@@ -721,6 +743,8 @@ def fetch_account_usage(
                        slug or "<configured>", describe_fetch_error(exc))
         if on_error is not None:
             on_error(exc)
+        if slug == "google-ai-ultra":
+            return _snapshot(slug, "google", [], [], unavailable_reason="Usage temporarily unavailable")
         return None
     # Every fetch (``/usage``, the per-turn ``session.usage``) keeps the picker's cache current.
     # A per-credential fetch is remembered under its account slot only; the provider-wide fetch

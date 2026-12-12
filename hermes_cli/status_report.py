@@ -104,6 +104,18 @@ def build_status_fields(
     }
 
 
+def allowance_status_lines(provider: str) -> list[str]:
+    """Only the monthly plan opts into account usage on explicit /status reads."""
+    if provider != "google-ai-ultra":
+        return []
+    from agent.account_usage import account_limit_lines
+    return account_limit_lines(provider)
+
+
+def status_sections(provider: str) -> list[str]:
+    return allowance_status_lines(provider) + egress_status_lines()
+
+
 def egress_status_lines() -> list[str]:
     """The Docker egress proxy status, as a trailing ``/status`` section (blank line first); empty unless the
     egress proxy is enabled in config or has been set up, so users without it see no extra noise."""

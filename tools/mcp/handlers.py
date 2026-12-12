@@ -1671,7 +1671,8 @@ def _register_connected_into_current_scope(servers: dict) -> int:
         _record_scope_trust(name, config, scope)
         if registry.get_tool_names_for_toolset(f"mcp-{name}"):
             continue
-        candidates = _tool_candidates(name, server._tools, _make_tool_filter(name, config), server.tool_timeout)
+        should_register = _make_tool_filter(name, config)
+        candidates = _tool_candidates(name, server._tools, should_register, server.tool_timeout)
         candidates += _utility_candidates(
             name, _select_utility_schemas(name, server, config), server.tool_timeout)
         names = _register_candidates(
@@ -1679,6 +1680,8 @@ def _register_connected_into_current_scope(servers: dict) -> int:
             check_fn=_make_check_fn(name), scope=lambda: scope, lazy=False, key=key,
             execution_timeout=config.get("timeout"))
         if names:
+            if not scope.startswith("editor-session:"):
+                _write_schema_cache(name, server, config, should_register)
             registered_servers += 1
             with _store.lock:
                 adopter_tools = getattr(server, "_adopter_tool_names", None)

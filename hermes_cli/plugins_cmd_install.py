@@ -710,28 +710,47 @@ def _plugins_one_level_down(target: Path) -> list[tuple[str, Path]]:
                   if entry[4] and Path(str(entry[4])).resolve().parent == root)
 
 
-def _settle_installed_plugin(console, target: Path, manifest: dict, name: str,
-                             enable: Optional[bool]) -> tuple[Path, dict, str, Optional[bool], bool]:
+def _split_by_loadable(nested: list[tuple[str, Path]]) -> tuple[list[tuple[str, Path]], list[tuple[str, Path]]]:
+    """``(enableable, stranded)`` of the plugins one level down. A model provider is loaded by
+    ``providers._scan_home_layer``, which does not look inside a category directory (other than
+    ``model-providers/``), so a ``plugins.enabled`` entry for one kept there loads nothing."""
+    from providers import _declares_model_provider_kind
+    stranded = [entry for entry in nested
+                if _declares_model_provider_kind(entry[1]) and not _pc()._default_on(entry[1], "user")]
+    return [entry for entry in nested if entry not in stranded], stranded
+
+
+def _settle_installed_plugin(console, target: Path, manifest: dict, name: str, enable: Optional[bool],
+                             source: tuple[str, Optional[str]]) -> tuple[Path, dict, str, Optional[bool], bool]:
     """``(target, manifest, name, enable, enableable)`` for the plugin an install actually placed.
 
     A tree with no manifest of its own is read by discovery as a category: a plugin one level down is
     registered as ``<repo>/<subfolder>``. That key, never the repo name, is what enable, the consent
-    questions and the closing hint have to name. One such plugin stands in for the tree. None or several
-    leave nothing to enable (*enable* comes back False), and the keys that exist are named."""
+    questions and the closing hint have to name. One such plugin stands in for the tree. None, several or
+    a model provider leave nothing to enable (*enable* comes back False), and what to run instead is named.
+    *source* is the ``(git url, subdir)`` the tree came from."""
     if _pc()._looks_like_plugin_dir(target):
         return target, manifest, name, enable, True
     nested = _plugins_one_level_down(target)
-    if len(nested) == 1:
+    enableable, stranded = _split_by_loadable(nested)
+    if len(nested) == 1 and enableable:
         name, target = nested[0]
         console.print(f"[dim]The plugin sits in a subfolder of this repository: {name}.[/dim]")
         return target, _pc()._read_manifest(target), name, enable, True
-    console.print(
-        f"[yellow]Warning:[/yellow] {name} doesn't contain plugin.yaml, "
-        f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
-    console.print(
-        f"[dim]It holds {len(nested)} plugins: {', '.join(key for key, _ in nested)}. "
-        f"Enable the ones you want with `hermes plugins enable <name>`.[/dim]" if nested
-        else "[dim]Nothing here can be turned on.[/dim]")
+    if not stranded or enableable:
+        console.print(
+            f"[yellow]Warning:[/yellow] {name} doesn't contain plugin.yaml, "
+            f"plugin.json, or __init__.py. It may not be a valid Hermes plugin.")
+    if enableable:
+        console.print(f"[dim]It holds {len(nested)} plugins. Enable the ones you want with "
+                      f"`hermes plugins enable <name>`: {', '.join(key for key, _ in enableable)}.[/dim]")
+    for key, path in stranded:
+        subdir = "/".join(part for part in (source[1], path.name) if part)
+        console.print(f"[yellow]Warning:[/yellow] {key} is a model provider in a subfolder, and Hermes does not "
+                      f"load one from there. Install it on its own: "
+                      f"`hermes plugins install {_pc()._canonical_source(source[0], subdir)}`.")
+    if not nested:
+        console.print("[dim]Nothing here can be turned on.[/dim]")
     return target, manifest, name, False, False
 
 
@@ -837,7 +856,7 @@ def cmd_install(
         _pc()._fail(console, f"[red]{'Blocked' if isinstance(e, _pc().PluginScanBlocked) else 'Error'}:[/red] "
                              f"{escape(str(e))}")
     target, installed_manifest, installed_name, enable, enableable = _settle_installed_plugin(
-        console, target, installed_manifest, installed_name, enable)
+        console, target, installed_manifest, installed_name, enable, (git_url, _subdir))
     _prompt_plugin_env_vars(installed_manifest, console)
 
     # Active replacements (and default-on model providers) settled consent against the staged tree

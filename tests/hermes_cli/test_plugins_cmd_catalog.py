@@ -865,3 +865,45 @@ def test_install_enables_nothing_when_the_repo_holds_several_plugins(world, tmp_
     assert not {"hermes-nested", "hermes-nested/alpha", "hermes-nested/beta"} & pc._get_enabled_set()
     assert "enabled." not in text
     assert "hermes-nested/alpha" in text and "hermes-nested/beta" in text
+
+
+def test_install_says_a_model_provider_kept_in_a_subfolder_does_not_load(world, tmp_path, monkeypatch):
+    """Provider discovery imports ``plugins/<name>/`` and ``plugins/model-providers/<name>/`` only, so a model
+    provider one level down never loads, listed in ``plugins.enabled`` or not. The install says so and names
+    the source that puts it where discovery looks, and that source works."""
+    from providers import _declares_model_provider_kind
+    printed = _capture_console(monkeypatch)
+    repo = _repo_with_the_plugin_in_a_subfolder(tmp_path, plugins=("my-provider",))
+    manifest = repo / "my-provider" / "plugin.yaml"
+    manifest.write_text(manifest.read_text() + "kind: model-provider\n")
+    _commit(repo, "provider")
+
+    pc.cmd_install(repo.as_uri(), enable=True, yes_deps=True)
+
+    text = "\n".join(map(str, printed))
+    assert pc._get_enabled_set() == set()
+    assert "enabled." not in text and "hermes plugins enable" not in text
+    source = f"{repo.as_uri()}#my-provider"
+    assert f"hermes plugins install {source}" in text
+
+    pc.cmd_install(source, enable=False)
+    installed = pc._plugins_dir() / "my-provider"
+    assert _declares_model_provider_kind(installed) and pc._default_on(installed, "user")
+
+
+def test_install_offers_enable_only_for_the_plugins_it_works_on(world, tmp_path, monkeypatch):
+    """A repo holding a plugin and a model provider: the enable hint lists the plugin, the provider gets its
+    own install source."""
+    printed = _capture_console(monkeypatch)
+    repo = _repo_with_the_plugin_in_a_subfolder(tmp_path, plugins=("alpha", "my-provider"))
+    manifest = repo / "my-provider" / "plugin.yaml"
+    manifest.write_text(manifest.read_text() + "kind: model-provider\n")
+    _commit(repo, "provider")
+
+    pc.cmd_install(repo.as_uri(), enable=True, yes_deps=True)
+
+    text = "\n".join(map(str, printed))
+    hint = next(line for line in text.splitlines() if "hermes plugins enable" in line)
+    assert "hermes-nested/alpha" in hint and "my-provider" not in hint
+    assert f"hermes plugins install {repo.as_uri()}#my-provider" in text
+    assert pc._get_enabled_set() == set()

@@ -74,7 +74,6 @@ test('page-level OpenGraph keeps the site card and name the root layout set', ()
   assert.equal(metadata.openGraph.siteName, root.openGraph.siteName);
   assert.deepEqual(metadata.openGraph.images, root.openGraph.images);
   assert.deepEqual(metadata.openGraph.images, [{ url: publicHref('/img/og/docs.png'), width: 1200, height: 630 }]);
-  assert.deepEqual(metadata.openGraph.videos, root.openGraph.videos);
   assert.equal(metadata.openGraph.title, '指南');
   assert.equal(metadata.openGraph.url, 'https://hermesagent.com/docs/zh-Hans/guide');
 });
@@ -96,8 +95,8 @@ test('the site root declares the large Twitter card and share card the pages inh
   assert.equal(root.twitter.card, 'summary_large_image');
   assert.equal(root.openGraph.siteName, 'Hermes Agent');
   assert.deepEqual(root.openGraph.images, [{ url: publicHref('/img/og/docs.png'), width: 1200, height: 630 }]);
-  // Next prints og:video as given (no metadataBase), and crawlers need an absolute URL.
-  assert.equal(root.openGraph.videos[0].url, 'https://hermesagent.com/docs/img/og/docs.mp4');
+  // No og:video: Discord and Telegram render it as a player in place of the page's card.
+  assert.equal(root.openGraph.videos, undefined);
   assert.equal(root.other['docsearch:language'], 'en');
 });
 

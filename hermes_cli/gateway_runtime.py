@@ -242,6 +242,28 @@ def _standalone_multiplexer_reason(root: Path) -> str | None:
     return reason[:500] if reason else None
 
 
+def _parked_profile_reason(home: Path, waiting) -> str | None:
+    """Why a named profile that was deliberately parked (``gateway.parked``) will never get an owner.
+
+    ``hermes -p X gateway stop`` parks a profile: the host multiplexer drops it from its served set
+    and does not serve it again until ``hermes -p X gateway start`` removes the marker. A client that
+    ensures such a profile would otherwise wait out its whole deadline for a ``served_profiles`` entry
+    that cannot appear, then report ``starting``/``deadline``, which Desktop retries as a transient
+    start. ``waiting`` non-empty means this call already saw a start pending: that is not parked. A
+    ``gateway.standalone`` profile is never parked by the host (it starts its own gateway), and only
+    ``<root>/profiles/<name>`` can be parked: the root home IS the host.
+    """
+    from hermes_cli.profiles import profile_is_parked, profile_is_standalone
+    if waiting or home.parent.name != "profiles" or not profile_is_parked(home) or profile_is_standalone(home):
+        return None
+    return f"profile '{home.name}' is parked; start it with: hermes -p {home.name} gateway start"
+
+
+def _unserved_reason(home: Path, reserved: Path | None, waiting) -> str | None:
+    """The reason no owner can appear for *home*, from its parked marker or the root it awaits."""
+    return _parked_profile_reason(home, waiting) or _awaited_root_refusal(home, reserved, waiting)
+
+
 def _awaited_root_refusal(home: Path, reserved: Path | None, waiting) -> str | None:
     """The live standalone refusal of a multiplexer root *home* is joining (``reserved``) or already
     awaits (in ``waiting``), else None. *home*'s own pending start is never a root."""
@@ -613,7 +635,7 @@ def _ensure_gateway_runtime(profile_home: str | Path, *, timeout: float | None, 
             reserved = _starting_multiplexer_root(home, repair=repair) if observed.state == "absent" and not requested else None
             # Every pass, not only before joining: a root reserves before it publishes a standalone
             # refusal, and its CPU (now sampled) must not stretch a doomed wait.
-            if reason := _awaited_root_refusal(home, reserved, waiting):
+            if reason := _unserved_reason(home, reserved, waiting):
                 return GatewayDiscovery("inaccessible", reason_code="profile_parked", detail=reason)
             # A default multiplexer that is still starting will serve this named profile; never
             # spawn a competing per-profile daemon while its reservation is pending.

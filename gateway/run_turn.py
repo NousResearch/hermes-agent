@@ -37,6 +37,7 @@ from gateway.session import (
     build_session_context,
 )
 from gateway.session_transcript import TranscriptReadError
+from gateway.session_info_format import format_session_info
 from gateway.run_turn_bubble_cleanup import register_bubble_cleanup, settle_turn_senders
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
@@ -346,42 +347,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         Call via ``asyncio.to_thread``: resolution can block (credential refresh, context-length
         probes), and the scope is entered here so contextvars behave in the worker thread."""
         with self._profile_scope_for_source(source):
-            return self._format_session_info(source)
-
-    def _format_session_info(self, source: Optional[SessionSource] = None) -> str:
-        """Model / provider / context-length / endpoint block so users can spot bad context detection.
-        With ``source``, the chat's ``channel_overrides`` route is reported (what its turn runs)."""
-        from gateway.run import _resolve_gateway_model_context
-        from gateway.session_info_route import channel_override_route
-        model, route, force_provider = channel_override_route(source and self._serving_channel_config(source), source)
-        resolved = _resolve_gateway_model_context(model=model, route=route)
-        if force_provider:
-            resolved = dataclasses.replace(resolved, provider=force_provider)
-        context_length = resolved.context_length
-        ctx_source = {
-            "config": "config",
-            "default": "fallback, not a detected limit — set model.context_length in config to override",
-        }.get(resolved.context_source, "detected")
-        ctx_display = (
-            f"{context_length / 1_000_000:.1f}M" if context_length >= 1_000_000
-            else f"{context_length // 1_000}K" if context_length >= 1_000 else str(context_length)
-        )
-        lines = [
-            t("gateway.session.info_model", model=resolved.model),
-            t("gateway.session.info_provider", provider=resolved.provider or "openrouter"),
-            t("gateway.session.info_context", tokens=ctx_display, source=ctx_source),
-        ]
-        if (resolved.provider or "") == "moa":
-            # The preset name hides who pays: the aggregator runs every tool-loop step (#112359).
-            from hermes_cli.config import load_config
-            from hermes_cli.moa_config import normalize_moa_config
-            agg = normalize_moa_config(load_config().get("moa"))["presets"].get(resolved.model, {}).get("aggregator") or {}
-            if agg:
-                lines.append(t("gateway.session.info_acting_model", provider=agg.get("provider"), model=agg.get("model")))
-        base_url = resolved.base_url
-        if base_url and base_url_hostname(base_url) in ("localhost", "127.0.0.1", "0.0.0.0"):
-            lines.append(t("gateway.session.info_endpoint", url=base_url))
-        return "\n".join(lines)
+            return format_session_info(self._serving_channel_config, source)
 
     def _resolve_enabled_toolsets_for_source(
         self, user_config: dict, source: SessionSource, platform_key: str,
@@ -546,11 +512,44 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             float(getattr(scfg, "fresh_final_after_seconds", 0.0) or 0.0)
             if source.platform == Platform.TELEGRAM else 0.0
         )
+        # Preserve the established text↔tool-progress chronology unless progress is quiet.
+        # The gate asks for the mode the display path actually runs with (off|log is the
+        # quiet pair — the same one tool_progress_enabled uses), so the
+        # HERMES_TOOL_PROGRESS_MODE bridge can't leave bubbles on while this mode is set.
+        # Telegram-only: other adapters keep their current segment-boundary semantics.
+        from gateway.run import _load_gateway_config, _platform_config_key
+        from gateway.display_config import resolve_display_setting, resolve_tool_progress
+        _user_config = _load_gateway_config()
+        _platform_key = _platform_config_key(source.platform)
+        _single_message_per_turn = (
+            source.platform == Platform.TELEGRAM
+            and bool(resolve_display_setting(
+                _user_config, _platform_key, "streaming_single_message", False,
+            ))
+            and resolve_tool_progress(
+                _user_config, _platform_key, os.getenv("HERMES_TOOL_PROGRESS_MODE"),
+            )[0] in ("off", "log")
+        )
+        # Transient-overlay sub-switches: tool-start lines (default on — quiet progress
+        # would otherwise show nothing during tool runs) and thinking snippets (opt-in).
+        _single_message_activity = _single_message_per_turn and bool(resolve_display_setting(
+            _user_config, _platform_key, "streaming_single_message_activity", True,
+        ))
+        _single_message_thinking = _single_message_per_turn and bool(resolve_display_setting(
+            _user_config, _platform_key, "streaming_single_message_thinking", False,
+        ))
+        _single_message_4096_split = _single_message_per_turn and bool(resolve_display_setting(
+            _user_config, _platform_key, "streaming_single_message_4096_split", False,
+        ))
         _consumer_cfg = StreamConsumerConfig(
             edit_interval=scfg.edit_interval, buffer_threshold=scfg.buffer_threshold,
             cursor=_effective_cursor,
             fresh_final_after_seconds=_fresh_final_secs, transport=scfg.transport or "edit",
             chat_type=getattr(source, "chat_type", "") or "",
+            single_message_per_turn=_single_message_per_turn,
+            single_message_activity=_single_message_activity,
+            single_message_thinking=_single_message_thinking,
+            single_message_4096_split=_single_message_4096_split,
         )
         return _consumer_cfg, _pause_typing_before_finalize
 
@@ -790,6 +789,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if policy:
             enabled_toolsets = policy_turn_toolsets(active_authority(self), policy, user_config, source.chat_id)
         adapter = self._delivery_adapter_for(source)
+        # display.platforms.<platform>.<key> → display.<key> → built-in platform defaults.
         # Tool preview length (0 = no limit) and friendly tool labels (default on), per-platform.
         for _setter, _setting, _default, _cast in (
             ("set_tool_preview_max_len", "tool_preview_length", 0, lambda v: int(v) if v else 0),

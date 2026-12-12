@@ -1062,7 +1062,16 @@ display:
       # Or quiet them entirely
       interim_assistant_messages: false
       long_running_notifications: false
+      # Keep one editable streaming preview across tool calls
+      # (needs streaming enabled; quiet tool_progress: off or log)
+      streaming_single_message: true
 ```
+
+With streaming enabled (`streaming.enabled` / `display.platforms.telegram.streaming`), `streaming_single_message: true` keeps one editable preview alive for the whole turn — text emitted on both sides of tool calls keeps updating the same message instead of starting a new one at every tool boundary. It applies while text tool-progress is quiet (`off` or `log`).
+
+While that mode is active, a transient **activity overlay** can ride inside the same message: tool-start lines (default on; disable with `streaming_single_message_activity: false`) and thinking snippets (opt-in, `streaming_single_message_thinking: true`) render under a `---` rule beneath the evolving text, and are replaced the moment real text arrives — the final message never contains them.
+
+Over-limit handling follows `streaming_single_message_4096_split`: `true` cuts the preview into several ≤4096-character messages as it fills; the default `false` leaves the live message uncut and pages only at completion, when the text genuinely overflows — nothing is lost, pagination just arrives at the end (rich-eligible content first rides the platform's 32,768-character rich cap).
 
 ### Warning and error notifications (opt-in suppression)
 
@@ -1115,6 +1124,7 @@ Policy is resolved for the owning agent and logical destination. Agent turns
 use their turn policy; independent notifications and deferred deliveries evaluate
 policy at their own delivery boundary. Already delivered messages are not removed.
 Suppression does not fix an underlying failure or add another logging destination.
+
 
 ### Progress bubble cleanup (opt-in)
 

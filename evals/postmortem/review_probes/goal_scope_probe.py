@@ -56,7 +56,7 @@ try:
   m.stop_waiting();m.wait_for_seconds(1200,reason='delegates');deleg['d']['status']='completed'
   with patch.object(goals,'judge_goal',side_effect=judge):
    before=len(captured)
-   kw={'active_delegations':0} if hasattr(goals,'count_active_delegations') else {}
+   kw: dict={'active_delegations':0} if hasattr(goals,'count_active_delegations') else {}
    out['after_delegation_complete']=m.evaluate_after_turn('Workers finished; next step is integration',**kw)
    out['completion_judge_calls']=len(captured)-before
   out['persisted_wait_until']=goals.GoalManager(session_id='expiry').state.waiting_until

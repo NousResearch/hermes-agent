@@ -8,7 +8,6 @@ import threading
 import time
 
 from agent.i18n import t
-from agent.memory_provider import spawn_context_thread
 from hermes_cli.gateway_client import GatewayClientError
 from rich.markup import escape as _escape
 
@@ -723,7 +722,11 @@ class CLILoopsMixin:
             mgr = self._get_goal_manager()
             state = getattr(mgr, "state", None) if mgr is not None else None
             if state is not None and mgr.blocker_check_due():
-                self._start_blocker_recheck(mgr)
+                # Waiting on the user: the due re-check is one short verify turn, judged after it.
+                decision = mgr.start_blocker_verify()
+                _print_decision_message(decision)
+                if (pending := getattr(self, "_pending_input", None)) is not None and decision.get("continuation_prompt"):
+                    pending.put(decision["continuation_prompt"])
                 return
             if state is None or state.status != "active":
                 return
@@ -738,27 +741,6 @@ class CLILoopsMixin:
                 self._pending_input.put(prompt)
         except Exception as exc:
             logging.debug("parked-goal resume check failed: %s", exc)
-
-    def _start_blocker_recheck(self, mgr) -> None:
-        """A goal paused waiting on the user re-checks its blocker on its backoff without a reply: one
-        judge call, off the input loop; cleared queues the continuation like a reply would."""
-        if getattr(self, "_blocker_recheck_running", False):
-            return
-        self._blocker_recheck_running = True
-        last_response = self._last_assistant_response_text()
-        pending = getattr(self, "_pending_input", None)
-
-        def _run():
-            try:
-                decision = mgr.check_blocker(last_response)
-                _print_decision_message(decision)
-                if pending is not None and decision.get("should_continue") and decision.get("continuation_prompt"):
-                    pending.put(decision["continuation_prompt"])
-            except Exception:  # health: allow BLE001 -- idle background check: a failure must not kill the REPL
-                logging.debug("goal blocker recheck failed", exc_info=True)
-            finally:
-                self._blocker_recheck_running = False
-        spawn_context_thread(_run, name="goal-blocker-recheck").start()
 
     def _maybe_fire_loop_tick(self) -> None:
         """Idle hook run from process_loop: fire a due /loop wakeup.
@@ -917,8 +899,10 @@ class CLILoopsMixin:
             _active_deleg = count_active_delegations(getattr(self.agent, "session_id", None))
         except Exception:
             _bg_procs = None
+        # The idle verify turns are this surface's automatic blocker checks, so a reply's miss is free.
         decision = mgr.evaluate_after_turn(
-            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg)
+            last_response, user_initiated=True, background_processes=_bg_procs, active_delegations=_active_deleg,
+            count_reply_misses=False)
         _print_decision_message(decision)
         if decision.get("should_continue"):
             prompt = decision.get("continuation_prompt")

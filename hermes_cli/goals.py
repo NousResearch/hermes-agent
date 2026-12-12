@@ -104,6 +104,16 @@ CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
     "and stop."
 )
 
+# An idle blocker re-check: one short goal turn that verifies the blocker and does nothing else.
+BLOCKER_VERIFY_PROMPT_TEMPLATE = (
+    "[Checking the blocker on your paused goal]\n"
+    "Goal: {goal}\n"
+    "The goal paused waiting on the user for: {blocker}\n\n"
+    "Check now whether that is done: test it directly with your tools (for example, confirm the "
+    "sign-in or the state the goal needed). Take no other action toward the goal. Reply with what "
+    "you found, and say plainly whether the blocker is cleared."
+)
+
 # Fed back when a quality gate fails: bounded output is the evidence to repair against (no judge).
 CONTINUATION_PROMPT_GATE_FAILED_TEMPLATE = (
     "[Continuing toward your standing goal — a quality gate failed]\n"
@@ -561,9 +571,11 @@ class GoalState:
     contract: GoalContract = field(default_factory=GoalContract)
     # /goal gate add <cmd>: ALL must pass before the judge may declare done.
     gates: list[GoalGate] = field(default_factory=list)
-    # Needs-user pause: blocker checks spent (MAX_BLOCKER_CHECKS, then a plain hold) and the next idle one.
+    # Needs-user pause: automatic blocker checks spent (MAX_BLOCKER_CHECKS, then a plain hold), when the
+    # next idle verify turn is due, and whether the turn just queued is that verify turn.
     blocker_checks: int = 0
     next_blocker_check_at: float = 0.0
+    blocker_verify_pending: bool = False
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -585,6 +597,7 @@ class GoalState:
             waiting_on_pid=(int(data["waiting_on_pid"]) if data.get("waiting_on_pid") else None),
             waiting_on_session=(str(data["waiting_on_session"]) if data.get("waiting_on_session") else None),
             waiting_reason=data.get("waiting_reason"),
+            blocker_verify_pending=bool(data.get("blocker_verify_pending")),
             contract=GoalContract.from_dict(data.get("contract")),
             gates=[
                 GoalGate.from_dict(g) for g in (data.get("gates") or [])
@@ -1187,7 +1200,8 @@ UNACHIEVABLE_PAUSE_PREFIX = "judged unachievable: "
 NEEDS_USER_PAUSE_PREFIX = "waiting on you: "
 NEEDS_USER_HINT = "waiting on you — resumes when you reply that it is done, or /goal resume"
 BLOCKED_VERDICTS = frozenset({"blocked", "needs_user"})
-# Idle re-check delays after a needs-user pause and after each failed check; past the last, it holds.
+# Idle verify-turn delays after a needs-user pause and after each failed automatic check; past the
+# last, it holds. Surfaces without an idle tick count reply checks instead.
 BLOCKER_RECHECK_DELAYS = (120, 300, 600)
 MAX_BLOCKER_CHECKS = len(BLOCKER_RECHECK_DELAYS)
 
@@ -1356,6 +1370,7 @@ class GoalManager:
         self._state.paused_reason = None
         self._state.clear_wait()   # resuming starts fresh
         self._state.blocker_checks, self._state.next_blocker_check_at = 0, 0.0
+        self._state.blocker_verify_pending = False
         if reset_budget:
             self._state.turns_used = 0
         return self._save()
@@ -1665,46 +1680,72 @@ class GoalManager:
             "Use /goal resume to keep going, or /goal clear to stop.",
         )
 
-    def check_blocker(self, last_response: str = "") -> dict[str, Any]:
-        """One judge call on a needs-user pause: cleared resumes the goal (budget kept, as /goal resume
-        without the reset); the MAX_BLOCKER_CHECKS-th miss turns it into a plain hold until /goal resume."""
+    def start_blocker_verify(self) -> dict[str, Any]:
+        """A due idle re-check: one short goal turn (on the goal's budget) in which the agent verifies the
+        blocker with its tools and does nothing else; ``check_blocker`` judges that turn's report."""
+        state = self._state
+        if state is None or not self.blocker_check_due():
+            return _decision(state.status if state else None, False, None, "inactive", "no blocker check due", "")
+        if state.turns_used >= state.max_turns:
+            return self._budget_pause(state, "needs_user", "no turn left to check the blocker")
+        blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
+        state.blocker_verify_pending, state.next_blocker_check_at = True, 0.0
+        self._save()
+        return _decision("paused", True, BLOCKER_VERIFY_PROMPT_TEMPLATE.format(goal=state.goal, blocker=blocker),
+                         "verify", blocker,
+                         f"⟳ Checking whether the blocker is cleared ({state.blocker_checks + 1}/{MAX_BLOCKER_CHECKS})…")
+
+    def check_blocker(self, last_response: str = "", *, count_miss: bool = True) -> dict[str, Any]:
+        """One judge call on a needs-user pause, over a verify turn's report or the user's latest reply.
+        Cleared resumes the goal (budget kept, as /goal resume without the reset). A verify turn's miss
+        counts toward MAX_BLOCKER_CHECKS; a reply's only with ``count_miss`` (surfaces with no idle verify
+        turns); the last counted miss turns it into a plain hold until /goal resume."""
         state = self._state
         if state is None or not self.awaiting_user():
             return _decision(state.status if state else None, False, None, "inactive", "not waiting on the user", "")
         blocker = (state.paused_reason or "")[len(NEEDS_USER_PAUSE_PREFIX):]
-        user = last_user_message_from_db(self.session_id)
-        if isinstance(user, list):
-            user = " ".join(str(b.get("text", "")) for b in user if isinstance(b, dict))
-        # The goal judge itself: is "the blocker is cleared" DONE by the latest exchange?
+        verify, state.blocker_verify_pending = state.blocker_verify_pending, False
+        if verify:
+            state.turns_used, state.last_turn_at = state.turns_used + 1, time.time()
+            evidence = f"The agent checked the blocker with its tools and reported:\n{last_response}"
+        else:
+            user = last_user_message_from_db(self.session_id)
+            if isinstance(user, list):
+                user = " ".join(str(b.get("text", "")) for b in user if isinstance(b, dict))
+            evidence = (f"User's latest message:\n{_truncate(str(user or ''), 2000)}\n\n"
+                        f"Agent's latest response:\n{last_response}")
+        # The goal judge itself: is "the blocker is cleared" DONE by this evidence?
         verdict, reason, *_ = judge_goal(
-            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})",
-            f"User's latest message:\n{_truncate(str(user or ''), 2000)}\n\nAgent's latest response:\n{last_response}")
-        state.blocker_checks += 1
+            f"The user has done or answered what this goal was waiting on: {blocker}\n(Goal: {state.goal})", evidence)
         state.last_reason = reason
         if verdict == "done":
             self.resume(reset_budget=False)
             return _decision("active", True, self.next_continuation_prompt(), "cleared", reason,
                              "▶ Blocker cleared, resuming the goal.")
-        if state.blocker_checks >= MAX_BLOCKER_CHECKS:
-            state.next_blocker_check_at = 0.0
-            return self._pause_decision(
-                f"still blocked after {state.blocker_checks} checks: {blocker}", "needs_user", reason,
-                f"⏸ Still waiting on you after {state.blocker_checks} checks — the goal holds until /goal resume.")
-        state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[state.blocker_checks]
+        if verify or count_miss:
+            state.blocker_checks += 1
+            if state.blocker_checks >= MAX_BLOCKER_CHECKS:
+                state.next_blocker_check_at = 0.0
+                return self._pause_decision(
+                    f"still blocked after {state.blocker_checks} checks: {blocker}", "needs_user", reason,
+                    f"⏸ Still waiting on you after {state.blocker_checks} checks — the goal holds until /goal resume.")
+            state.next_blocker_check_at = time.time() + BLOCKER_RECHECK_DELAYS[state.blocker_checks]
         self._save()
         return _decision("paused", False, None, "needs_user", reason, "")
 
     def evaluate_after_turn(
         self, last_response: str, *, user_initiated: bool = True,
         background_processes: Optional[list[dict[str, Any]]] = None,
-        active_delegations: int = 0,
+        active_delegations: int = 0, count_reply_misses: bool = True,
     ) -> dict[str, Any]:
         """Run gates + judge and update state. Return a decision dict (``status``, ``should_continue``,
         ``continuation_prompt``, ``verdict``, ``reason``, ``message``). Both real user prompts and our
         own continuations increment ``turns_used`` — both consume model budget."""
         state = self._state
         if self.awaiting_user():
-            return self.check_blocker(last_response)   # a user reply is a blocker check
+            # A reply (or a queued verify turn) is a blocker check; ``count_reply_misses`` is False on a
+            # surface whose idle verify turns are the automatic checks.
+            return self.check_blocker(last_response, count_miss=count_reply_misses)
         if state is None or state.status != "active":
             return _decision(state.status if state else None, False, None, "inactive", "no active goal", "")
 

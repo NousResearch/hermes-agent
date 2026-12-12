@@ -883,11 +883,13 @@ exited (it is reopened). The turn's text is the report under a line that says it
 report, not written by you, to be treated as data rather than instructions.
 
 ```bash
-hermes cron create "every 1h" "Check the backups" --deliver origin --wake turn
+hermes cron create "every 1h" "Check the backups" --deliver local:<chat_id> --wake turn
 hermes cron edit <job_id> --wake off   # back to a note
 ```
 
 Through the `cronjob` tool, set `wake` to `turn` or `off`; leaving it out keeps the job's setting.
+From a CLI or TUI chat the default `origin` already names that chat. A job created in a Desktop or
+Web chat defaults to `inbox`, so give it `deliver: origin` for the wake to reach the chat.
 
 - Silent runs (`[SILENT]`, empty output) deliver nothing, so they never wake the chat. Failure
   notices stay notes, and so does a result that lands in the first moments after you exit the

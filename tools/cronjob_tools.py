@@ -1238,7 +1238,7 @@ Jobs run in a fresh session with no current-chat context, so prompts must be sel
             "wake": {
                 "type": "string",
                 "enum": ["off", "turn"],
-                "description": "Only when the user asks for it, for a result delivered into a CLI/TUI/Desktop chat: 'turn' starts one agent turn there on the result (framed as a scheduled report, not the user) instead of writing a note; 'off' (default) keeps the note. Failure notices and silent runs never start a turn."
+                "description": "Only when the user asks for it, for a result delivered into a local chat ('origin' from a CLI/TUI/Desktop chat, or 'local:<chat_id>'): 'turn' starts one agent turn there on the result (framed as a scheduled report, not the user) instead of writing a note; 'off' (default) keeps the note. Failure notices and silent runs never start a turn."
             },
             "script": {
                 "type": "string",

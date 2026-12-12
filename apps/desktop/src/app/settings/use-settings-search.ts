@@ -19,7 +19,13 @@ import { useOnProfileSwitch } from '../hooks/use-on-profile-switch'
 import { SECTIONS } from './constants'
 import { OTHER_SUBPAGES } from './other-subpages'
 import { settingSearchTargets } from './settings-manifest'
-import { buildConfigSearchEntries, buildCredentialSearchEntries, type SettingsSearchEntry } from './settings-search'
+import {
+  buildConfigSearchEntries,
+  buildCredentialSearchEntries,
+  mergeDuplicatePageEntries,
+  type SettingsSearchEntry
+} from './settings-search'
+import { settingsSubpageAliases } from './settings-search-keywords'
 import { settingsSubpages } from './subpages'
 import type { SettingsView } from './types'
 
@@ -165,27 +171,27 @@ export function useSettingsSearchCatalog(enabled: boolean) {
     }
   })
 
-  // A page named after its one setting (Appearance › Theme) would show up as
-  // two identical rows; the setting wins because it lands on the row itself.
-  const settingLabels = new Set(settingEntries.map(entry => `${entry.context}\u0000${entry.label}`))
-
-  const subpageEntries: SettingsSearchEntry[] = parents
-    .flatMap(parent =>
-      settingsSubpages(parent.view).map(page => ({
-        context: parent.label,
-        icon: parent.icon,
-        id: `settings-page:${parent.view}:${page.id}`,
-        keywords: [parent.label, page.id],
-        label: t.settings.subpages[page.labelKey],
-        target: { view: parent.view, subpage: page.id }
-      }))
-    )
-    .filter(entry => !settingLabels.has(`${entry.context}\u0000${entry.label}`))
+  // A page named after its one setting (Appearance › Theme) or the field it
+  // opens (Model › Fallback models) is one hit, not two: the deeper row wins
+  // and inherits the page's search words (so "dark mode" still finds Theme).
+  const pageEntries = parents.flatMap(parent =>
+    settingsSubpages(parent.view).map(page => ({
+      aliases: settingsSubpageAliases(parent.view, page.id),
+      context: parent.label,
+      icon: parent.icon,
+      id: `settings-page:${parent.view}:${page.id}`,
+      keywords: [parent.label, page.id],
+      label: t.settings.subpages[page.labelKey],
+      target: { view: parent.view, subpage: page.id }
+    }))
+  )
+  const settingPass = mergeDuplicatePageEntries(pageEntries, settingEntries)
+  const configPass = mergeDuplicatePageEntries(settingPass.pageEntries, configEntries)
 
   return {
-    subpageEntries,
-    settingEntries,
-    configEntries,
+    subpageEntries: configPass.pageEntries,
+    settingEntries: settingPass.fieldEntries,
+    configEntries: configPass.fieldEntries,
     credentialEntries,
     pluginEntries
   }

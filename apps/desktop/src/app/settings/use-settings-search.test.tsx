@@ -17,10 +17,15 @@ import {
 } from '@/store/agent-plugins'
 import { $activeGatewayProfile } from '@/store/profile'
 import { $gatewayState } from '@/store/session'
+import type { ConfigFieldSchema, HermesConfigRecord } from '@/types/hermes'
 
 import { useSettingsSearchCatalog } from './use-settings-search'
 
 const requestGateway = vi.fn()
+const catalog = vi.hoisted(() => ({
+  config: {} as HermesConfigRecord,
+  schema: {} as Record<string, ConfigFieldSchema>
+}))
 
 vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
   useGatewayRequest: () => ({ requestGateway })
@@ -29,11 +34,11 @@ vi.mock('@/app/gateway/hooks/use-gateway-request', () => ({
 vi.mock('@/hermes', async importOriginal => ({
   ...(await importOriginal<object>()),
   getEnvVars: async () => ({}),
-  getHermesConfigSchema: async () => ({ fields: {} })
+  getHermesConfigSchema: async () => ({ fields: catalog.schema })
 }))
 
 vi.mock('../hooks/use-config-record', () => ({
-  useHermesConfigRecord: () => ({ data: {} })
+  useHermesConfigRecord: () => ({ data: catalog.config })
 }))
 
 const row = (key: string, status: AgentPluginRow['status'] = 'enabled'): AgentPluginRow => ({
@@ -53,6 +58,8 @@ function Wrapper({ children }: { children: ReactNode }) {
 
 beforeEach(() => {
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  catalog.config = {}
+  catalog.schema = {}
   requestGateway.mockReset()
   $gatewayState.set('open')
   $activeGatewayProfile.set('default')
@@ -164,5 +171,32 @@ describe('command palette plugin inventory', () => {
     expect(search.result.current.pluginEntries.map(entry => entry.plugin)).toEqual(['research-plugin'])
     expect($agentPluginsProfile.get()).toBeUndefined()
     expect($agentPlugins.get()).toEqual([])
+  })
+
+  it('drops a page row the field already names and keeps natural-language aliases', async () => {
+    catalog.schema = {
+      'delegation.model': { type: 'string' },
+      fallback_providers: { type: 'array' }
+    }
+    catalog.config = { delegation: { model: 'provider:model' }, fallback_providers: ['provider:model'] }
+
+    const search = renderHook(() => useSettingsSearchCatalog(true), { wrapper: Wrapper })
+
+    await waitFor(() =>
+      expect(search.result.current.configEntries.map(entry => entry.id)).toEqual(
+        expect.arrayContaining(['config-field:fallback_providers', 'config-field:delegation.model'])
+      )
+    )
+
+    const subpages = search.result.current.subpageEntries
+    const fallback = search.result.current.configEntries.find(entry => entry.id === 'config-field:fallback_providers')
+
+    expect(subpages.some(entry => entry.target.subpage === 'fallbacks')).toBe(false)
+    expect(fallback?.aliases).toContain('backup model')
+    expect(subpages.find(entry => entry.target.subpage === 'auxiliary')?.aliases).toContain('vision model')
+    expect(subpages.find(entry => entry.target.subpage === 'delegation')?.aliases).toContain('subagent model')
+    expect(
+      search.result.current.settingEntries.find(entry => entry.id === 'setting:appearance.theme')?.aliases
+    ).toEqual(expect.arrayContaining(['dark mode']))
   })
 })

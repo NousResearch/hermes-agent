@@ -1,0 +1,23 @@
+name: cairn
+repo: https://github.com/Cairn-ink/cairn-memory
+sha: d050875a79e8bd8ccd50f8b5c08e0de0aafe7e28
+subdir: integrations/hermes/cairn
+version: "0.3.0"
+description: Cairn memory provider — recalls your own saved notes before each reply, and saves, finds
+  or forgets a note when you ask. Hosted mode uses your Cairn account over HTTPS with a memory-only
+  token; a local mode uses a Cairn you installed on the same machine. Maintained by Cairn.
+  Disclosure — in hosted mode the current user message goes to the configured Cairn server
+  (cairn.ink by default) as the recall query, once per non-trivial turn, with the conversation id;
+  the save, recall and forget tools send their arguments; no transcripts are sent and nothing is
+  saved automatically. Primary CLI sessions only — gateway, subagent and cron contexts are refused.
+  The token is stored by Hermes in the profile .env.
+maintainer: Cairn-ink
+tier: community
+category: memory
+requires_hermes: ">=0.23.0"
+docs_url: https://github.com/Cairn-ink/cairn-memory/tree/main/integrations/hermes/cairn#readme
+capabilities:
+  provides_tools: []
+  provides_hooks: []
+  provides_middleware: []
+  requires_env: []

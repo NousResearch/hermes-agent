@@ -141,21 +141,35 @@ function statusFor(mode: 'chained' | LiveEngineMode): VoiceLiveStatus {
 }
 
 function renderVoice() {
-  return renderHook(() =>
-    useComposerVoice({
-      busy: false,
-      clearDraft: vi.fn(),
-      disabled: false,
-      focusInput: vi.fn(),
-      insertText: vi.fn(),
-      maxRecordingSeconds: 60,
-      onSubmit: vi.fn(async () => true),
-      onTranscribeAudio: vi.fn(async () => ''),
-      sessionId: 'session-1',
-      sessionKey: 'session-1',
-      target: 'tile:test'
-    })
+  return renderHook(
+    ({ disabled }: { disabled: boolean }) =>
+      useComposerVoice({
+        busy: false,
+        clearDraft: vi.fn(),
+        disabled,
+        focusInput: vi.fn(),
+        insertText: vi.fn(),
+        maxRecordingSeconds: 60,
+        onSubmit: vi.fn(async () => true),
+        onTranscribeAudio: vi.fn(async () => ''),
+        sessionId: 'session-1',
+        sessionKey: 'session-1',
+        target: 'tile:test'
+      }),
+    { initialProps: { disabled: false } }
   )
+}
+
+/** Start a grok call and let the service end it: the end notice keeps that render's "Call again". */
+function endedCall() {
+  mocks.status = statusFor('grok-live')
+  const hook = renderVoice()
+
+  act(() => hook.result.current.startConversation())
+  act(() => mocks.liveRenders.at(-1)?.onFatalError?.())
+  const oldNoticeCallAgain = mocks.liveRenders.at(-1)?.onReconnect
+
+  return { hook, oldNoticeCallAgain }
 }
 
 /** Start engine A, let the call end, switch Settings to `next`, press "Call again". */
@@ -196,5 +210,28 @@ describe('useComposerVoice "Call again"', () => {
 
     expect(hook.result.current.voiceConversationActive).toBe(true)
     expect(rendersSinceCallAgain.filter(props => props.enabled)).toEqual([])
+  })
+
+  it('an old end notice does nothing while a newer call is running', () => {
+    const { hook, oldNoticeCallAgain } = endedCall()
+
+    act(() => hook.result.current.startConversation())
+    expect(mocks.liveRenders.at(-1)).toMatchObject({ enabled: true, mode: 'grok-live' })
+
+    mocks.status = statusFor('elevenlabs-live')
+    const duringCall = mocks.liveRenders.length
+    act(() => oldNoticeCallAgain?.())
+
+    expect(hook.result.current.voiceConversationActive).toBe(true)
+    expect(mocks.liveRenders.slice(duringCall).filter(props => props.mode !== 'grok-live')).toEqual([])
+  })
+
+  it('does not start a call on a composer that is disabled now', () => {
+    const { hook, oldNoticeCallAgain } = endedCall()
+
+    hook.rerender({ disabled: true })
+    act(() => oldNoticeCallAgain?.())
+
+    expect(hook.result.current.voiceConversationActive).toBe(false)
   })
 })

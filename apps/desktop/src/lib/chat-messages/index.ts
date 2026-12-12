@@ -7,6 +7,7 @@ export {
   assistantTextPart,
   chatMessageText,
   collectUnspokenTurnSpeech,
+  compactedOnly,
   completeOpenTimelineParts,
   dedupeRepeatedTextInParts,
   finalizeInterruptedMessages,

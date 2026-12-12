@@ -344,6 +344,18 @@ export function messageRowIds(message: ChatMessage): number[] {
   return ids.filter((id): id is number => typeof id === 'number' && Number.isInteger(id) && id > 0)
 }
 
+/**
+ * Whether every stored row a bubble shows text from is compaction-archived (a pre-compression
+ * turn read with `include_compacted`). The authority branches only through an active row
+ * (`_branch_boundary`), so such a bubble cannot be a message-level Branch point. A bubble with
+ * no stored text row (live, optimistic) is not compacted.
+ */
+export function compactedOnly(message: ChatMessage): boolean {
+  const stored = message.parts.filter(part => part.type === 'text' && part.sourceRowId !== undefined)
+
+  return stored.length > 0 && stored.every(part => part.type === 'text' && part.sourceRowArchived)
+}
+
 export function chatMessageText(message: ChatMessage): string {
   return partsText(message.parts)
 }

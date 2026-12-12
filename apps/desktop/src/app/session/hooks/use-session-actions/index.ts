@@ -145,7 +145,7 @@ import {
 } from '../session-context-drift'
 import { singleFlightSessionResume } from '../use-prompt-actions/single-flight-resume'
 
-import { branchThroughRowId, selectMessageBranch } from './branch-boundary'
+import { branchThroughRowId, noBranchText, selectMessageBranch } from './branch-boundary'
 import { branchCreateKey } from './branch-create-key'
 import type { SessionCreateOverrides } from './create-overrides'
 import { markSessionCreatedThisRun, sessionCreatedThisRun } from './created-this-run'
@@ -2765,6 +2765,7 @@ export function useSessionActions({
       // backend reads the durable display projection without materializing it in
       // the renderer.
       let authoritativeMessages: ChatMessage[] | null = null
+      let readError: unknown = null
 
       // The parent's exact owner. Same contract as branchStoredSession: the
       // transcript read and the branch RPC must both land on the backend that
@@ -2793,8 +2794,9 @@ export function useSessionActions({
           if (hydrated.length) {
             authoritativeMessages = hydrated
           }
-        } catch {
-          // The branch RPC has a backend-side display projection fallback.
+        } catch (error) {
+          // The branch RPC has a backend-side display projection fallback; a history page has none.
+          readError = error
         }
       }
 
@@ -2811,7 +2813,7 @@ export function useSessionActions({
       const branchMessages = selectMessageBranch(messages, authoritativeMessages, messageId, historyRowId)
 
       if (messageId && !branchMessages.length) {
-        notify({ kind: 'warning', title: copy.nothingToBranch, message: copy.branchNoText })
+        notify({ kind: 'warning', title: copy.nothingToBranch, message: noBranchText(copy, historyRowId, readError) })
 
         return false
       }

@@ -28,6 +28,7 @@ class _InputMixin:
         _session: Any
         _active_pid: Optional[int]
         _active_window_id: Optional[int]
+        _last_window_dims: Optional[tuple[int, int]]
 
         def bring_to_front(self, *, pid: int, window_id: Optional[int] = None) -> ActionResult: ...
         def _action(self, *args: Any, **kwargs: Any) -> ActionResult: ...
@@ -53,6 +54,17 @@ class _InputMixin:
                 args["window_id"] = self._active_window_id
                 return None
         return _refuse(tool, missing_msg) if missing_msg else None
+
+    def _desktop_args(self, tool: str, x: Optional[int], y: Optional[int]) -> Optional[dict[str, Any]]:
+        """Screen-absolute pointer args when no window is targeted (e.g. right after a full-screen capture, whose
+        coordinates ARE screen pixels). Shell surfaces — desktop icons, dock, top bar — are not windows, so the
+        sticky-target path can never reach them; the driver's ``scope: "desktop"`` form can. Only offered when the
+        live schema accepts ``scope`` (older drivers keep the original refusal)."""
+        if self._active_pid is not None or x is None or y is None:
+            return None
+        if not self._session.supports_input_property(tool, "scope"):
+            return None
+        return {"scope": "desktop", "x": x, "y": y}
 
     def _apply_delivery(self, action: str, args: dict[str, Any], delivery_mode: Optional[str]) -> Optional[ActionResult]:
         """Attach delivery_mode to an input-action args dict. Background is the default and needs no flag.
@@ -101,6 +113,17 @@ class _InputMixin:
     def click(self, *, element: Optional[int] = None, x: Optional[int] = None, y: Optional[int] = None,
               button: str = "left", click_count: int = 1, modifiers: Optional[list[str]] = None,
               delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+        desktop = self._desktop_args("click", x, y) if element is None else None
+        if desktop is not None:
+            button_norm = (button or "left").lower()
+            if button_norm not in {"left", "right", "middle"}:
+                return _refuse("click", f"unknown button {button!r} — expected left, right, middle.")
+            if modifiers:
+                return _refuse("click", "Modifier keys are not supported on a desktop-scope click; capture a window first.")
+            args = {**desktop, "button": button_norm}
+            if click_count > 1 and self._session.supports_input_property("click", "count"):
+                args["count"] = click_count
+            return self._run_input_action("click", args, delivery_mode, bring_to_front)
         refusal, args = self._target_args("click")
         if refusal is not None:
             return refusal
@@ -140,16 +163,26 @@ class _InputMixin:
     def scroll(self, *, direction: str, amount: int = 3, element: Optional[int] = None,
                x: Optional[int] = None, y: Optional[int] = None, modifiers: Optional[list[str]] = None,
                delivery_mode: Optional[str] = None, bring_to_front: bool = False) -> ActionResult:
+        desktop = self._desktop_args("scroll", x, y) if element is None else None
+        if desktop is not None:
+            return self._run_input_action("scroll", {**desktop, "direction": direction, "amount": max(1, min(50, amount))},
+                                          delivery_mode, bring_to_front)
         refusal, args = self._target_args("scroll")
         if refusal is not None:
             return refusal
+        if x is None and y is None and element is None and (dims := self._last_window_dims):
+            # Models scroll without a point; the wheel then lands under the REAL pointer, which on GNOME is often the
+            # shell (top bar / dock) and switches workspaces, so the window "disappears". Aim at the window centre.
+            x, y = dims[0] // 2, dims[1] // 2
         args.update(direction=direction, amount=max(1, min(50, amount)))
         # An element without a known window_id is not an addressing form here; scrolling then falls through
         # to the coordinate form or the bare window. Some driver schemas reject x/y on scroll: only send
-        # coordinates when the driver advertises support; otherwise it scrolls the targeted window
-        # (window_id is still sent for routing).
+        # coordinates when the driver advertises support or its live schema accepts them; otherwise it scrolls
+        # the targeted window (window_id is still sent for routing). Without a point the wheel lands wherever
+        # the real pointer is — on GNOME, over the shell, that switches workspaces instead of scrolling the window.
         xy = lambda: ({"x": x, "y": y}
-                      if self._session.supports_capability("input.scroll.coordinates", tool="scroll") else {})
+                      if self._session.supports_capability("input.scroll.coordinates", tool="scroll")
+                      or self._session.supports_input_property("scroll", "x") else {})
         refusal = self._pointer_args("scroll", args, (
             ("element scroll", {"element_index": element}
              if element is not None and self._active_window_id is not None else None),

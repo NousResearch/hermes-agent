@@ -166,14 +166,37 @@ def _resolve_git(git_cmd: str | None = None) -> str | None:
     return _git_binary()
 
 
+def _offline_git_env() -> dict[str, str]:
+    """The inherited environment with every network path and prompt of git switched off.
+
+    Source installs can be partial (``blob:none``) clones, where git lazily fetches any object it
+    lacks from the promisor remote, e.g. a bundle commit the clone has never seen. Inspection is
+    read-only and runs at Desktop startup, so it must never reach the network:
+    ``GIT_NO_LAZY_FETCH`` (git 2.45+ and some patched older releases) makes a missing object an
+    immediate error, and ``GIT_ALLOW_PROTOCOL`` set to no real protocol makes any transport
+    (including an older git's lazy fetch) fail at once without connecting.
+    """
+    return {
+        **os.environ,
+        "GIT_NO_LAZY_FETCH": "1",
+        "GIT_ALLOW_PROTOCOL": "none",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
+
+
 def _run_git(source_root: Path, *args: str, git_cmd: str | None = None) -> tuple[int, str]:
-    """``(returncode, stdout)``; ``(-1, "")`` when git is unusable, cannot start, or times out."""
+    """``(returncode, stdout)``; ``(-1, "")`` when git is unusable, cannot start, or times out.
+
+    Git runs offline (see ``_offline_git_env``): an object missing from a partial clone is an
+    error, never a fetch.
+    """
     exe = _resolve_git(git_cmd)
     if not exe:
         return (-1, "")
     try:
         proc = subprocess.run(
             [exe, "-C", str(source_root), *args],
+            env=_offline_git_env(),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -474,6 +497,9 @@ def assess_downgrade_risk(
         and re.fullmatch(r"[0-9a-f]{40}", bundle_commit, re.IGNORECASE)
         and source_git.commit.lower() != bundle_commit.lower()
     ):
+        # A bundle commit absent from the clone fails both checks without a fetch. Every commit
+        # reachable from HEAD is local even in a partial clone, so it cannot be an ancestor (not
+        # ahead); "is HEAD its ancestor" is unknown, so a newer-dated HEAD is reported (fail-safe).
         rc_ahead, _ = _run_git(source_root, "merge-base", "--is-ancestor", bundle_commit, "HEAD", git_cmd=git_cmd)
         if rc_ahead == 0:
             newer_than_bundle = True

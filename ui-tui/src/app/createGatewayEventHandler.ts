@@ -1847,9 +1847,8 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
         // `/usage` on the shared gateway reads this admission's committed result.
         noteCanonicalCompletion(ev.session_id, (ev.payload as { admission_id?: unknown } | undefined)?.admission_id)
 
-        const { finalMessages, finalText, interruptedReply, wasInterrupted } = turnController.recordMessageComplete(
-          ev.payload ?? {}
-        )
+        const { finalMessages, finalText, interruptedReply, spokenText, wasInterrupted } =
+          turnController.recordMessageComplete(ev.payload ?? {})
 
         // Ctrl+C sealed the reply before the agent stopped streaming: take the
         // persisted partial so the screen shows what state.db (and the next
@@ -1894,7 +1893,7 @@ export function createGatewayEventHandler(ctx: GatewayEventHandlerContext): (ev:
 
           msgs.forEach(appendMessage)
 
-          readReplyAloud(gw, rpc, failed ? '' : finalText, onVoiceError)
+          readReplyAloud(gw, rpc, failed ? '' : spokenText, onVoiceError)
 
           // Pet beat: celebrate a finished plan, otherwise a clean-finish wave.
           flashPet(isTodoDone(getTurnState().todos) ? 'jump' : 'wave')

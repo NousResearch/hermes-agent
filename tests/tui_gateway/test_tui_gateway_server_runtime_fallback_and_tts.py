@@ -482,6 +482,18 @@ def test_tts_stream_stop_cuts_a_reply_read_through_voice_tts(monkeypatch):
     assert reading[0].is_set() and not finished[0].is_set()
     assert stopped and ts.take_speech_interrupted() is True
 
+    # Read-aloud turned off on the client (`voice.tts {stop}`): the reading stops, as a non-barge.
+    reading = (threading.Event(), threading.Event())
+    with server._fd_listener_lock:
+        server._fd_speak_pipelines.add(reading)
+    try:
+        resp = server.handle_request({"id": "s", "method": "voice.tts", "params": {"stop": True}})
+    finally:
+        with server._fd_listener_lock:
+            server._fd_speak_pipelines.discard(reading)
+    assert resp["result"]["status"] == "stopped" and reading[0].is_set()
+    assert ts.take_speech_interrupted() is False
+
 
 def test_tts_stream_vad_barge_in_cuts_pipeline_and_submits_capture(monkeypatch, tmp_path):
     """User speech during playback cuts TTS at the moment of detection

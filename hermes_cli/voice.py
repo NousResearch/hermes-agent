@@ -606,8 +606,9 @@ def _speak_streaming(text: str, stop_event: Optional[threading.Event]) -> bool:
     return done_event.is_set()
 
 
-def _speak_whole_file(text: str) -> None:
-    """Sync path: clean, synthesize to a temp MP3 via ``text_to_speech_tool``, play, unlink."""
+def _speak_whole_file(text: str, stop_event: Optional[threading.Event] = None) -> None:
+    """Sync path: clean, synthesize to a temp MP3 via ``text_to_speech_tool``, play, unlink.
+    ``stop_event`` set while synthesizing (record key, barge-in) means nothing is played."""
     from tools.tts_tool import text_to_speech_tool
 
     # Shared cleaner (markdown, emoji, ⋗ blocks, verifier footer, units); the TTS tool owns
@@ -638,6 +639,8 @@ def _speak_whole_file(text: str) -> None:
     play_paths = tts_result.get("file_paths") or [tts_result.get("file_path") or mp3_path]
     played_any = False
     for play_path in play_paths if tts_result.get("success") else []:
+        if stop_event is not None and stop_event.is_set():
+            break
         if os.path.isfile(play_path) and os.path.getsize(play_path) > 0:
             _debug(f"speak_text: playing {play_path} ({os.path.getsize(play_path)} bytes)")
             play_audio_file(play_path)
@@ -680,7 +683,7 @@ def speak_text(text: str, stop_event: Optional[threading.Event] = None) -> None:
                 return
         except Exception as e:
             _debug(f"speak_text: streaming dispatch unavailable ({e}); using sync path")
-        _speak_whole_file(text)
+        _speak_whole_file(text, stop_event)
     except Exception as e:
         logger.warning("Voice TTS playback failed: %s", e)
         _debug(f"speak_text raised {type(e).__name__}: {e}")

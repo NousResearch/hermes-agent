@@ -22,6 +22,7 @@ function harness(rewindRefusal?: Error) {
       'config.get:full': () => ({ config: { display: { skin: 'ares', streaming: true }, voice: { auto_tts: true, record_key: 'ctrl+b' } } }),
       'config.get:voice': () => ({ value: voiceMode }),
       'process.stop': () => ({ killed: 0 }),
+      'voice.tts': () => ({ status: params.stop ? 'stopped' : 'speaking' }),
       'reload.mcp': () =>
         params.confirm
           ? { message: 'MCP servers reconciled (no server changes)', status: 'reloaded' }
@@ -386,6 +387,9 @@ it('/voice tts flips the TUI\'s own read-aloud on the shared gateway, after voic
 
   expect(voice.setVoiceTts).toHaveBeenLastCalledWith(false)
   expect(sys.mock.calls.map(([text]) => String(text))).toEqual(['Voice TTS disabled.'])
+  // The reply being read stops with read-aloud; the record key follows voice.record_key.
+  expect(request).toHaveBeenCalledWith('voice.tts', { stop: true })
+  expect(voice.setVoiceRecordKey).toHaveBeenCalled()
   expect(request.mock.calls.some(([method]) => method === 'voice.toggle')).toBe(false)
 })
 
